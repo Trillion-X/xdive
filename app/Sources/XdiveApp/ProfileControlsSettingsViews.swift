@@ -12,7 +12,6 @@ struct PartyPresencePill: View {
     var compactIconOnly: Bool = false
 
     @ViewState private var pickerPresented = false
-    @ViewState private var hovered = false
     @Environment(\.colorScheme) private var colorScheme
 
     private var descriptor: PartyModeDescriptor {
@@ -28,55 +27,22 @@ struct PartyPresencePill: View {
     }
 
     var body: some View {
-        Button {
+        ScreenLookTactileButton(
+            title: compactIconOnly ? nil : descriptor.plainLabel,
+            symbol: descriptor.symbol,
+            variant: .subtle,
+            isOpen: pickerPresented,
+            tint: tintColor,
+            tooltip: "Screen access: \(descriptor.plainLabel) — \(descriptor.summary)",
+            accessibilityLabelText: "Screen access: \(descriptor.plainLabel)"
+        ) {
             pickerPresented.toggle()
-        } label: {
-            Group {
-                if compactIconOnly {
-                    Image(systemName: descriptor.symbol)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(hovered || pickerPresented ? P.ink : tintColor)
-                        .frame(width: 24, height: 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                .fill(hovered || pickerPresented ? P.glassHover : Color.clear)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
-                } else {
-                    HStack(spacing: 3.5) {
-                        Image(systemName: descriptor.symbol)
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(tintColor)
-                        Text(descriptor.plainLabel)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .foregroundStyle(hovered ? P.ink : P.ink2)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .padding(.horizontal, 7)
-                    .frame(height: 22)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                            .fill(hovered || pickerPresented ? P.glassHover : P.glassWell)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                            .strokeBorder(P.glassBorder, lineWidth: 0.5)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
-                }
-            }
         }
-        .buttonStyle(TactilePressStyle())
-        .fixedSize(horizontal: true, vertical: false)
-        .onHover { hovered = $0 }
         .popover(isPresented: $pickerPresented, arrowEdge: .bottom) {
             PartyPresenceHoverContent(controller: controller) {
                 pickerPresented = false
             }
         }
-        .xdiveTooltip("Screen access: \(descriptor.plainLabel) — \(descriptor.summary)", visibleTriggerLabel: compactIconOnly ? nil : descriptor.plainLabel)
-        .accessibilityLabel("Screen access: \(descriptor.plainLabel)")
     }
 }
 
@@ -584,7 +550,8 @@ struct ProfileTriggersSettingsSection: View {
                     subtitle: "Bind any phrase, gesture, sound, or hotkey to any operation"
                 ) {
                     ScreenLookTactileButton(
-                        title: "+ Add trigger",
+                        title: "Add trigger",
+                        symbol: "plus",
                         variant: .secondary,
                         tooltip: "Add a new custom trigger binding"
                     ) {
@@ -673,7 +640,6 @@ struct ProfileTriggersSettingsSection: View {
                             symbol: soundRecordingNow ? "mic.fill" : "waveform",
                             variant: .secondary,
                             isActive: soundRecordingNow || soundRecordTakes == 3,
-                            height: 26,
                             tooltip: "Record 3 short takes of any custom sound (snap, clap, whistle, knock, click)",
                             accessibilityLabelText: recordTitle
                         ) {
@@ -709,7 +675,6 @@ struct ProfileTriggersSettingsSection: View {
                             ScreenLookTactileButton(
                                 symbol: "arrow.counterclockwise",
                                 variant: .subtle,
-                                height: 24,
                                 tooltip: "Reset recorded takes",
                                 accessibilityLabelText: "Reset sound recording"
                             ) {
@@ -980,7 +945,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                     title: "Custom sounds folder",
                     subtitle: "Drop your own audio files here"
                 ) {
-                    HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                    HStack(spacing: ScreenLookControlMetrics.gap) {
                         ScreenLookTactileButton(
                             title: "Rescan",
                             symbol: "arrow.clockwise",
@@ -1135,7 +1100,8 @@ struct ChimesAndSchedulesSettingsSection: View {
                         subtitle: "Play a chime, your own audio file, or a generated sound effect"
                     ) {
                         ScreenLookTactileButton(
-                            title: "+ Add chime",
+                            title: "Add chime",
+                            symbol: "plus",
                             variant: .secondary,
                             tooltip: "Add a new event chime rule"
                         ) {
@@ -1221,7 +1187,8 @@ struct ChimesAndSchedulesSettingsSection: View {
                         subtitle: "Automatically mute chimes and route drops to inbox"
                     ) {
                         ScreenLookTactileButton(
-                            title: "+ Add schedule",
+                            title: "Add schedule",
+                            symbol: "plus",
                             variant: .secondary,
                             tooltip: "Add a quiet hours or out-of-office schedule"
                         ) {
@@ -1245,7 +1212,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(P.ink)
                 Spacer()
-                ScreenLookTactileButton(title: "Browse file…", symbol: "folder", variant: .secondary, height: 24) {
+                ScreenLookTactileButton(title: "Browse file…", symbol: "folder", variant: .secondary) {
                     soundPickerRuleID = nil
                     pickAudioFile { path in
                         var updated = rule
@@ -1303,7 +1270,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                             }
                             .buttonStyle(.plain)
 
-                            ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, height: 24, accessibilityLabelText: "Preview \(preset.label)") {
+                            ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, accessibilityLabelText: "Preview \(preset.label)") {
                                 _ = engine.playProceduralPreset(preset)
                             }
                         }
@@ -1355,7 +1322,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                                 }
                                 .buttonStyle(.plain)
 
-                                ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, height: 24, accessibilityLabelText: "Preview \(file.name)") {
+                                ScreenLookTactileButton(symbol: "play.fill", variant: .subtle, accessibilityLabelText: "Preview \(file.name)") {
                                     _ = engine.playFile(atPath: file.path)
                                 }
                             }
@@ -1379,7 +1346,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                         text: $generatorPromptDraft,
                         height: 28
                     )
-                    ScreenLookTactileButton(title: "Bind", symbol: "sparkles", variant: .primary, height: 28) {
+                    ScreenLookTactileButton(title: "Bind", symbol: "sparkles", variant: .primary) {
                         let prompt = generatorPromptDraft.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !prompt.isEmpty else { return }
                         let encoded = prompt.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? prompt
@@ -1615,7 +1582,8 @@ struct PermissionsAndSpendSettingsSection: View {
                         subtitle: "Set Auto, Ask, or Off for any actor and tool"
                     ) {
                         ScreenLookTactileButton(
-                            title: "+ Add rule",
+                            title: "Add rule",
+                            symbol: "plus",
                             variant: .secondary,
                             tooltip: "Add a custom 3-state permission rule"
                         ) {

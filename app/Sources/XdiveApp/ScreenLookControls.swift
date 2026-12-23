@@ -23,7 +23,7 @@ enum ScreenLookMetrics {
     /// Uniform spacing inside right-aligned trailing action clusters.
     static let actionClusterSpacing: CGFloat = 8
     /// Uniform tactile control height (parity with `PrimaryButton` / `SecondaryButton`).
-    static let controlHeight: CGFloat = TactileButtonStyle.height
+    static let controlHeight: CGFloat = ScreenLookControlMetrics.height
     /// Uniform text / search input field height.
     static let fieldHeight: CGFloat = 30
     /// Standard spring confirmation animation (Emil Kowalski / Apple snappy curve).
@@ -108,137 +108,6 @@ struct ScreenLookSwitchButton: View {
         .fixedSize()
         .accessibilityLabel(accessibilityLabel)
         .accessibilityValue(isOn ? "On" : "Off")
-    }
-}
-
-// MARK: - 3. Shared Tactile Button (`ScreenLookTactileButton`)
-
-/// Reusable on-brand tactile button built on `TactileButtonFace` + `TactilePressStyle`
-/// with uniform corner radius, height, hover lift, active state, and optional tooltip.
-struct ScreenLookTactileButton: View {
-    enum Variant {
-        case primary
-        case secondary
-        case subtle
-        case destructive
-    }
-
-    var title: String? = nil
-    var symbol: String? = nil
-    var shortcut: String? = nil
-    var variant: Variant = .secondary
-    var isActive: Bool = false
-    var minWidth: CGFloat? = nil
-    var height: CGFloat = ScreenLookMetrics.controlHeight
-    var cornerRadius: CGFloat = ScreenLookMetrics.nestedCornerRadius
-    var tooltip: String? = nil
-    var accessibilityLabelText: String? = nil
-    let action: () -> Void
-
-    @ViewState private var hovered = false
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.isEnabled) private var isEnabled
-
-    private var foregroundColor: Color {
-        switch variant {
-        case .primary:
-            return P.buttonPrimaryText
-        case .destructive:
-            return hovered ? P.cutaway : P.ink2
-        case .secondary:
-            return isActive ? P.ink : (hovered ? P.ink : P.ink2)
-        case .subtle:
-            return isActive ? P.canopy : (hovered ? P.ink : P.ink2)
-        }
-    }
-
-    var body: some View {
-        let isDark = colorScheme == .dark
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let isIconOnly = (title == nil || title?.isEmpty == true)
-
-        Button(action: action) {
-            HStack(spacing: 5) {
-                if let symbol {
-                    Image(systemName: symbol)
-                        .font(.system(size: isIconOnly ? 12 : 11, weight: isActive ? .semibold : .medium))
-                }
-                if let title, !title.isEmpty {
-                    Text(title)
-                        .font(.system(size: 12, weight: (variant == .primary || isActive) ? .semibold : .medium))
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                if let shortcut, !shortcut.isEmpty {
-                    Text(shortcut)
-                        .font(T.mono)
-                        .foregroundStyle(P.ink3)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-            }
-            .foregroundStyle(foregroundColor)
-            .padding(.horizontal, isIconOnly ? 0 : 10)
-            .frame(minWidth: minWidth ?? (isIconOnly ? height : nil), minHeight: height)
-            .frame(height: height)
-            .background {
-                switch variant {
-                case .primary:
-                    TactileButtonFace(primary: true, pressed: false, cornerRadius: cornerRadius)
-                case .secondary:
-                    if isActive {
-                        ZStack {
-                            TactileButtonFace(primary: false, pressed: false, cornerRadius: cornerRadius)
-                            shape.strokeBorder(P.canopy.opacity(isDark ? 0.65 : 0.55), lineWidth: 1)
-                        }
-                    } else {
-                        TactileButtonFace(primary: false, pressed: false, cornerRadius: cornerRadius)
-                    }
-                case .subtle:
-                    shape
-                        .fill(
-                            isActive
-                                ? P.canopySoft
-                                : (hovered ? P.glassHover : (isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.04)))
-                        )
-                        .overlay(
-                            shape.strokeBorder(
-                                isActive ? P.canopy.opacity(0.45) : P.glassBorder,
-                                lineWidth: 0.5
-                            )
-                        )
-                case .destructive:
-                    if hovered {
-                        shape
-                            .fill(P.cutaway.opacity(isDark ? 0.16 : 0.11))
-                            .overlay(shape.strokeBorder(P.cutaway.opacity(0.35), lineWidth: 0.5))
-                    } else {
-                        TactileButtonFace(primary: false, pressed: false, cornerRadius: cornerRadius)
-                    }
-                }
-            }
-            .contentShape(shape)
-        }
-        .buttonStyle(TactilePressStyle())
-        .fixedSize(horizontal: true, vertical: false)
-        .opacity(isEnabled ? 1.0 : 0.48)
-        .onHover { hovered = $0 }
-        .modifier(OptionalXdiveTooltip(tooltip: tooltip, visibleLabel: title))
-        .accessibilityLabel(accessibilityLabelText ?? title ?? tooltip ?? "Button")
-        .accessibilityAddTraits(isActive ? .isSelected : [])
-    }
-}
-
-private struct OptionalXdiveTooltip: ViewModifier {
-    let tooltip: String?
-    let visibleLabel: String?
-
-    func body(content: Content) -> some View {
-        if let tooltip, !tooltip.isEmpty {
-            content.xdiveTooltip(tooltip, visibleTriggerLabel: visibleLabel)
-        } else {
-            content
-        }
     }
 }
 
@@ -545,43 +414,33 @@ struct ScreenLookAudioMixerPanel: View {
                     .foregroundStyle(P.ink2)
                 Spacer(minLength: 4)
                 if isSpeakingNow, let onSkipCurrentReply {
-                    Button(action: onSkipCurrentReply) {
-                        HStack(spacing: 4) {
-                            Image(systemName: "forward.end.fill")
-                                .font(.system(size: 9, weight: .semibold))
-                            Text("Skip current reply")
-                                .font(.system(size: 10.5, weight: .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(P.ink2)
-                        .padding(.horizontal, 7)
-                        .frame(height: 20)
-                        .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .xdiveTooltip("Stop the current spoken reply without muting")
-                    .accessibilityLabel("Skip current reply")
+                    ScreenLookTactileButton(
+                        title: "Skip current reply",
+                        symbol: "forward.end.fill",
+                        variant: .subtle,
+                        tooltip: "Stop the current spoken reply without muting",
+                        accessibilityLabelText: "Skip current reply",
+                        action: onSkipCurrentReply
+                    )
                 }
             }
 
             // AI Voice channel
             HStack(spacing: 8) {
-                Button {
+                ScreenLookTactileButton(
+                    symbol: voiceEffectivelyMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                    variant: .subtle,
+                    isActive: voiceEffectivelyMuted,
+                    tint: voiceEffectivelyMuted ? P.cutaway : nil,
+                    tooltip: voiceEffectivelyMuted ? "Unmute AI voice" : "Mute AI voice",
+                    accessibilityLabelText: voiceEffectivelyMuted ? "Unmute AI voice" : "Mute AI voice"
+                ) {
                     let nextMuted = !voiceEffectivelyMuted
                     voiceMuted = nextMuted
                     if !nextMuted && voiceVolume <= 0.01 {
                         voiceVolume = 1.0
                     }
-                } label: {
-                    Image(systemName: voiceEffectivelyMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(voiceEffectivelyMuted ? P.cutaway : P.ink2)
-                        .frame(width: 24, height: 24)
-                        .buttonFace(primary: false, pressed: voiceEffectivelyMuted, cornerRadius: Theme.Radius.chip)
                 }
-                .buttonStyle(TactilePressStyle())
-                .xdiveTooltip(voiceEffectivelyMuted ? "Unmute AI voice" : "Mute AI voice")
-                .accessibilityLabel(voiceEffectivelyMuted ? "Unmute AI voice" : "Mute AI voice")
 
                 Text("AI Voice")
                     .font(.system(size: 11.5, weight: .medium))
@@ -611,22 +470,20 @@ struct ScreenLookAudioMixerPanel: View {
 
             // Sound Effects channel
             HStack(spacing: 8) {
-                Button {
+                ScreenLookTactileButton(
+                    symbol: sfxEffectivelyMuted ? "bell.slash.fill" : "bell.fill",
+                    variant: .subtle,
+                    isActive: sfxEffectivelyMuted,
+                    tint: sfxEffectivelyMuted ? P.cutaway : nil,
+                    tooltip: sfxEffectivelyMuted ? "Unmute sound effects" : "Mute sound effects",
+                    accessibilityLabelText: sfxEffectivelyMuted ? "Unmute sound effects" : "Mute sound effects"
+                ) {
                     let nextMuted = !sfxEffectivelyMuted
                     sfxMuted = nextMuted
                     if !nextMuted && sfxVolume <= 0.01 {
                         sfxVolume = 0.72
                     }
-                } label: {
-                    Image(systemName: sfxEffectivelyMuted ? "bell.slash.fill" : "bell.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(sfxEffectivelyMuted ? P.cutaway : P.ink2)
-                        .frame(width: 24, height: 24)
-                        .buttonFace(primary: false, pressed: sfxEffectivelyMuted, cornerRadius: Theme.Radius.chip)
                 }
-                .buttonStyle(TactilePressStyle())
-                .xdiveTooltip(sfxEffectivelyMuted ? "Unmute sound effects" : "Mute sound effects")
-                .accessibilityLabel(sfxEffectivelyMuted ? "Unmute sound effects" : "Mute sound effects")
 
                 Text("Sound Effects")
                     .font(.system(size: 11.5, weight: .medium))
@@ -677,17 +534,15 @@ struct ScreenLookAudioMixerPanel: View {
                                 .truncationMode(.tail)
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                            Button {
+                            ScreenLookTactileButton(
+                                symbol: muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                variant: .subtle,
+                                isActive: muted,
+                                tint: muted ? P.cutaway : nil,
+                                accessibilityLabelText: muted ? "Unmute \(displayName)" : "Mute \(displayName)"
+                            ) {
                                 onTogglePeerMute(peer.id)
-                            } label: {
-                                Image(systemName: muted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(muted ? P.cutaway : P.ink2)
-                                    .frame(width: 24, height: 22)
-                                    .buttonFace(primary: false, pressed: muted, cornerRadius: Theme.Radius.chip)
                             }
-                            .buttonStyle(TactilePressStyle(isIcon: true))
-                            .accessibilityLabel(muted ? "Unmute \(displayName)" : "Mute \(displayName)")
                         }
                     }
                 }
@@ -745,15 +600,14 @@ struct ScreenLookSearchField: View {
             }
 
             if !text.isEmpty {
-                Button {
+                ScreenLookTactileButton(
+                    symbol: "xmark.circle.fill",
+                    variant: .subtle,
+                    tint: P.ink3,
+                    accessibilityLabelText: "Clear search"
+                ) {
                     text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(P.ink3)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear search")
             }
         }
         .padding(.horizontal, 10)

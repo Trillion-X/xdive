@@ -1067,83 +1067,56 @@ struct LiveSurfaceShareView: View {
         SettingsSection(title: "Share") {
             SettingsRow(title: "Live share", help: LiveShareHelp.liveShare) {
                 if controller.isSharing {
-                    HStack(spacing: 8) {
+                    HStack(spacing: ScreenLookControlMetrics.gap) {
                         if controller.isLoopbackRefused {
                             // Gate H1: Hard Loopback Refusal — disable/replace default "Copy link"
-                            Button {
+                            ScreenLookTactileButton(
+                                title: "Retry connection",
+                                symbol: "arrow.clockwise",
+                                isBusy: controller.isBusy
+                            ) {
                                 Task { await controller.retryConnection() }
-                            } label: {
-                                HStack(spacing: 5) {
-                                    if controller.isBusy {
-                                        ProgressView().controlSize(.mini)
-                                    } else {
-                                        Image(systemName: "arrow.clockwise")
-                                            .font(.system(size: 10.5, weight: .semibold))
-                                    }
-                                    Text("Retry connection")
-                                }
                             }
-                            .buttonStyle(SecondaryButton())
-                            .fixedSize()
-                            .disabled(controller.isBusy)
-                            .accessibilityLabel("Retry connection")
                         } else {
-                            Button {
+                            ScreenLookTactileButton(
+                                title: controller.copiedTargetID == "default" ? "Copied" : controller.copyLinkButtonTitle,
+                                symbol: controller.copiedTargetID == "default" ? "checkmark" : "doc.on.doc",
+                                variant: .secondary,
+                                accessibilityLabelText: "Copy share link"
+                            ) {
                                 controller.copyLink(controller.shareLink, targetID: "default")
-                            } label: {
-                                HStack(spacing: 5) {
-                                    Image(systemName: controller.copiedTargetID == "default" ? "checkmark" : "doc.on.doc")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                    Text(controller.copiedTargetID == "default" ? "Copied" : controller.copyLinkButtonTitle)
-                                }
                             }
-                            .buttonStyle(SecondaryButton())
-                            .fixedSize()
-                            .accessibilityLabel("Copy share link")
 
-                            Button {
+                            ScreenLookTactileButton(
+                                title: "QR",
+                                symbol: "qrcode",
+                                variant: .secondary,
+                                accessibilityLabelText: "Show phone join QR code"
+                            ) {
                                 showQRPopover.toggle()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: "qrcode")
-                                        .font(.system(size: 10.5, weight: .semibold))
-                                    Text("QR")
-                                }
                             }
-                            .buttonStyle(SecondaryButton())
-                            .fixedSize()
-                            .accessibilityLabel("Show phone join QR code")
                             .popover(isPresented: $showQRPopover, arrowEdge: .bottom) {
                                 ShareQRCodePopoverContent(link: controller.shareLink ?? "")
                             }
                         }
 
-                        Button("Stop") {
+                        ScreenLookTactileButton(
+                            title: "Stop",
+                            variant: .secondary,
+                            accessibilityLabelText: "Stop sharing"
+                        ) {
                             Task { await controller.stopSharing() }
                         }
-                        .buttonStyle(SecondaryButton())
-                        .fixedSize()
                         .disabled(controller.isBusy)
-                        .accessibilityLabel("Stop sharing")
                     }
                 } else {
-                    Button {
+                    ScreenLookTactileButton(
+                        title: "Start sharing",
+                        symbol: "rectangle.on.rectangle",
+                        isBusy: controller.isBusy
+                    ) {
                         Task { await controller.startSharing() }
-                    } label: {
-                        HStack(spacing: 5) {
-                            if controller.isBusy {
-                                ProgressView().controlSize(.mini)
-                            } else {
-                                Image(systemName: "rectangle.on.rectangle")
-                                    .font(.system(size: 11, weight: .medium))
-                            }
-                            Text("Start sharing")
-                        }
                     }
-                    .buttonStyle(SecondaryButton())
-                    .fixedSize()
-                    .disabled(controller.isBusy)
-                    .accessibilityLabel("Start sharing")
                 }
             }
 
@@ -1274,20 +1247,16 @@ struct LiveSurfaceShareView: View {
     private var customAccessSection: some View {
         SettingsSection(title: "Custom access") {
             SettingsRow(title: "Who can join", help: LiveShareHelp.customAccess) {
-                Button {
+                ScreenLookTactileButton(
+                    title: "Add access",
+                    symbol: "plus",
+                    variant: .secondary,
+                    accessibilityLabelText: "Add custom access"
+                ) {
                     withAnimation(Theme.Motion.snappy) {
                         controller.isAddingActor.toggle()
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 10.5, weight: .semibold))
-                        Text("Add access")
-                    }
                 }
-                .buttonStyle(SecondaryButton())
-                .fixedSize()
-                .accessibilityLabel("Add custom access")
             }
 
             if controller.isAddingActor {
@@ -1353,7 +1322,7 @@ struct LiveSurfaceShareView: View {
                     isDark: isDark
                 )
 
-                Button("Add") {
+                ScreenLookTactileButton(title: "Add", variant: .secondary) {
                     Task {
                         await controller.addActorGrant(
                             name: controller.draftActorName,
@@ -1365,11 +1334,9 @@ struct LiveSurfaceShareView: View {
                         )
                     }
                 }
-                .buttonStyle(SecondaryButton())
-                .fixedSize()
                 .disabled(!canAdd)
 
-                Button("Cancel") {
+                ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                     withAnimation(Theme.Motion.snappy) {
                         controller.draftActorName = ""
                         controller.draftActorScopeTarget = ""
@@ -1377,7 +1344,6 @@ struct LiveSurfaceShareView: View {
                         controller.isAddingActor = false
                     }
                 }
-                .buttonStyle(LinkButton(color: P.ink2))
             }
 
             HStack(spacing: 8) {
@@ -1461,13 +1427,14 @@ struct LiveSurfaceShareView: View {
 
                     SettingHelpButton(LiveShareHelp.joinShared)
 
-                    Button("Join") {
+                    ScreenLookTactileButton(
+                        title: "Join",
+                        variant: .secondary,
+                        accessibilityLabelText: "Join shared screen"
+                    ) {
                         controller.joinSharedScreen()
                     }
-                    .buttonStyle(SecondaryButton())
-                    .fixedSize()
                     .disabled(controller.joinLinkDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityLabel("Join shared screen")
                 }
 
                 if let err = controller.joinError {
@@ -1536,12 +1503,13 @@ struct LiveSurfaceShareView: View {
                             text: $controller.customRelayURL,
                             isDark: isDark
                         )
-                        Button("Test route") {
+                        ScreenLookTactileButton(
+                            title: "Test route",
+                            variant: .secondary,
+                            accessibilityLabelText: "Test connection route"
+                        ) {
                             Task { await controller.testSelectedRoute() }
                         }
-                        .buttonStyle(SecondaryButton())
-                        .fixedSize()
-                        .accessibilityLabel("Test connection route")
                     }
                 }
 
@@ -1714,14 +1682,10 @@ private struct ActorAccessRuleRow: View {
                 Spacer(minLength: 8)
 
                 if rule.joinURL != nil && allowCopy {
-                    Button(copied ? "Copied" : "Copy link", action: onCopyLink)
-                        .buttonStyle(SecondaryButton())
-                        .fixedSize()
+                    ScreenLookTactileButton(title: copied ? "Copied" : "Copy link", variant: .secondary, action: onCopyLink)
                 }
 
-                Button("Stop", action: onStop)
-                    .buttonStyle(LinkButton(color: P.ink3))
-                    .fixedSize()
+                ScreenLookTactileButton(title: "Stop", variant: .destructive, action: onStop)
             }
 
             HStack(spacing: 5) {
@@ -1859,16 +1823,17 @@ struct DisclosureView: View {
                 Text(Disclosure.privateModeHint).font(T.callout).foregroundStyle(P.ink2).padding(.bottom, 12)
             }
             HStack(spacing: 10) {
-                Button("I understand") {
+                ScreenLookTactileButton(title: "I understand", variant: .primary) {
                     state.acceptDisclosure()
                     done()
                 }
-                .buttonStyle(PrimaryButton())
                 .disabled(state.captureMode == .app && state.sharedApp == nil)
-                Button(state.captureMode == .screen ? "Use Private mode instead" : "Share the whole screen") {
+                ScreenLookTactileButton(
+                    title: state.captureMode == .screen ? "Use Private mode instead" : "Share the whole screen",
+                    variant: .secondary
+                ) {
                     state.captureMode = state.captureMode == .screen ? .app : .screen
                 }
-                .buttonStyle(LinkButton())
             }
             Spacer(minLength: 0)
         }

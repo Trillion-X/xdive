@@ -905,30 +905,17 @@ struct SurfaceViewerView: View {
             Spacer(minLength: 8)
 
             // Focus-safe interactive input routing toggle (zero foreground focus stealing)
-            Button {
-                controller.interactiveRoutingEnabled.toggle()
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: controller.interactiveRoutingEnabled ? "cursorarrow.click.2" : "eye")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text(controller.interactiveRoutingEnabled ? "Control" : "Observe")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .fixedSize()
-                }
-                .foregroundStyle(controller.interactiveRoutingEnabled ? P.landed : P.ink2)
-                .padding(.horizontal, 7)
-                .frame(height: 22)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                        .fill(controller.interactiveRoutingEnabled ? P.landedSoft : P.glassWell)
-                )
-            }
-            .buttonStyle(.plain)
-            .xdiveTooltip(
-                controller.interactiveRoutingEnabled
+            ScreenLookTactileButton(
+                title: controller.interactiveRoutingEnabled ? "Control" : "Observe",
+                symbol: controller.interactiveRoutingEnabled ? "cursorarrow.click.2" : "eye",
+                variant: .subtle,
+                isActive: controller.interactiveRoutingEnabled,
+                tooltip: controller.interactiveRoutingEnabled
                     ? "Interactive input routing active (zero focus steal)"
                     : "Enable non-focus-stealing click/scroll input routing"
-            )
+            ) {
+                controller.interactiveRoutingEnabled.toggle()
+            }
 
             // 1 / K / All / Spatial selector pills (open string modes, zero closed enums)
             HStack(spacing: 2) {
@@ -993,16 +980,16 @@ struct SurfaceViewerView: View {
     private func viewerModeButton(title: String, active: Bool, tooltip: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 10.5, weight: active ? .semibold : .medium))
+                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
                 .foregroundStyle(active ? P.ink : P.ink2)
                 .padding(.horizontal, 8)
-                .frame(height: 20)
+                .frame(height: 24)
                 .background {
                     if active {
-                        TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                        TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 2))
                     }
                 }
-                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
+                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 2), style: .continuous))
         }
         .buttonStyle(TactilePressStyle())
         .xdiveTooltip(tooltip, visibleTriggerLabel: title)
@@ -1064,11 +1051,13 @@ struct SurfaceViewerView: View {
                                     .lineLimit(1)
                             }
                             Spacer()
-                            Button("View") {
+                            ScreenLookTactileButton(
+                                title: "View",
+                                variant: .subtle,
+                                tooltip: "Inspect \(ActiveActors.shortName(for: z.name))"
+                            ) {
                                 controller.focusActor(z)
                             }
-                            .buttonStyle(SecondaryButton())
-                            .xdiveTooltip("Inspect \(ActiveActors.shortName(for: z.name))", visibleTriggerLabel: "View")
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 5)
@@ -1479,63 +1468,44 @@ struct ActorSurfaceTileView: View {
                         .disabled(sending)
 
                         if activeComposer == "drop" {
-                            Button {
+                            ScreenLookTactileButton(
+                                symbol: "photo",
+                                variant: .subtle,
+                                isActive: attachedImageData != nil,
+                                tooltip: "Attach photo or screenshot to drop",
+                                accessibilityLabelText: "Attach image"
+                            ) {
                                 pickDropImage()
-                            } label: {
-                                Image(systemName: "photo")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(attachedImageData != nil ? P.canopy : P.ink2)
-                                    .frame(width: 24, height: 24)
-                                    .buttonFace(primary: false, pressed: attachedImageData != nil, cornerRadius: Theme.Radius.chip)
                             }
-                            .buttonStyle(TactilePressStyle())
-                            .xdiveTooltip("Attach photo or screenshot to drop")
-                            .accessibilityLabel("Attach image")
 
-                            Button {
+                            ScreenLookTactileButton(
+                                symbol: "doc.on.clipboard",
+                                variant: .subtle,
+                                tooltip: "Paste image from clipboard",
+                                accessibilityLabelText: "Paste image"
+                            ) {
                                 pasteDropImageFromClipboard()
-                            } label: {
-                                Image(systemName: "doc.on.clipboard")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .foregroundStyle(P.ink2)
-                                    .frame(width: 24, height: 24)
-                                    .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
                             }
-                            .buttonStyle(TactilePressStyle())
-                            .xdiveTooltip("Paste image from clipboard")
-                            .accessibilityLabel("Paste image")
 
-                            Button {
-                                toggleDrawingMode()
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Image(systemName: isDrawingOnSurface ? "checkmark" : "pencil.tip")
-                                        .font(.system(size: 10, weight: .semibold))
-                                    Text(drawButtonLabel)
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                }
-                            }
-                            .buttonStyle(SecondaryButton())
-                            .fixedSize(horizontal: true, vertical: false)
-                            .xdiveTooltip(
-                                isDrawingOnSurface
+                            ScreenLookTactileButton(
+                                title: drawButtonLabel,
+                                symbol: isDrawingOnSurface ? "checkmark" : "pencil.tip",
+                                variant: .subtle,
+                                isActive: isDrawingOnSurface,
+                                tooltip: isDrawingOnSurface
                                     ? "Finish drawing on \(projection.spokenName)'s surface (Esc)"
-                                    : "Draw directly on \(projection.spokenName)'s live surface",
-                                visibleTriggerLabel: drawButtonLabel
-                            )
+                                    : "Draw directly on \(projection.spokenName)'s live surface"
+                            ) {
+                                toggleDrawingMode()
+                            }
                         }
 
-                        Button {
+                        ScreenLookTactileButton(
+                            title: sending ? "…" : (activeComposer == "drop" ? "Drop" : "Send"),
+                            variant: .primary
+                        ) {
                             submitComposer()
-                        } label: {
-                            Text(sending ? "…" : (activeComposer == "drop" ? "Drop" : "Send"))
-                                .lineLimit(1)
-                                .fixedSize(horizontal: true, vertical: false)
                         }
-                        .buttonStyle(PrimaryButton())
-                        .fixedSize(horizontal: true, vertical: false)
-                        .opacity(canSubmitComposer ? 1.0 : 0.45)
                         .disabled(!canSubmitComposer)
                     }
                     .transition(.opacity.combined(with: .move(edge: .top)))
@@ -1552,16 +1522,14 @@ struct ActorSurfaceTileView: View {
                             .font(.system(size: 11, weight: .medium))
                             .foregroundStyle(P.ink2)
                         Spacer(minLength: 4)
-                        Button {
+                        ScreenLookTactileButton(
+                            symbol: "xmark",
+                            variant: .subtle,
+                            accessibilityLabelText: "Remove attached image"
+                        ) {
                             attachedImageData = nil
                             attachedImagePreview = nil
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(P.ink3)
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Remove attached image")
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 3)
@@ -1668,45 +1636,35 @@ struct ActorSurfaceTileView: View {
 
             Divider().frame(height: 12)
 
-            Button {
+            ScreenLookTactileButton(
+                symbol: "arrow.uturn.backward",
+                variant: .subtle,
+                tooltip: "Undo last stroke",
+                accessibilityLabelText: "Undo stroke"
+            ) {
                 drawingState.undo()
-            } label: {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(drawingState.hasStrokes ? P.ink : P.ink3)
-                    .frame(width: 22, height: 22)
             }
-            .buttonStyle(.plain)
             .disabled(!drawingState.hasStrokes)
-            .xdiveTooltip("Undo last stroke")
-            .accessibilityLabel("Undo stroke")
 
-            Button {
+            ScreenLookTactileButton(
+                symbol: "trash",
+                variant: .destructive,
+                tooltip: "Clear strokes",
+                accessibilityLabelText: "Clear strokes"
+            ) {
                 drawingState.clear()
-            } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(drawingState.hasStrokes ? P.ink : P.ink3)
-                    .frame(width: 22, height: 22)
             }
-            .buttonStyle(.plain)
             .disabled(!drawingState.hasStrokes)
-            .xdiveTooltip("Clear strokes")
-            .accessibilityLabel("Clear strokes")
 
-            Button {
+            ScreenLookTactileButton(
+                title: "Done",
+                variant: .primary,
+                tooltip: "Finish drawing (Esc)",
+                tooltipShortcut: "Esc",
+                accessibilityLabelText: "Finish drawing"
+            ) {
                 exitDrawingMode()
-            } label: {
-                Text("Done")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(P.buttonPrimaryText)
-                    .padding(.horizontal, 9)
-                    .frame(height: 22)
-                    .background(Capsule().fill(P.canopy))
             }
-            .buttonStyle(.plain)
-            .xdiveTooltip("Finish drawing (Esc)", shortcut: "Esc", visibleTriggerLabel: "Done")
-            .accessibilityLabel("Finish drawing")
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
@@ -1947,13 +1905,13 @@ struct ActorSurfaceTileView: View {
                         .truncationMode(.tail)
                     Spacer(minLength: 4)
                     if virtualDisplayAvailable && screenRecordingGranted && attachment == nil && !isRemoteWebRTC {
-                        Button(SurfaceTileActionLayout.attachDisplayLabel) {
+                        ScreenLookTactileButton(
+                            title: SurfaceTileActionLayout.attachDisplayLabel,
+                            variant: .secondary,
+                            tooltip: "Attach an isolated off-screen virtual display for \(projection.spokenName)"
+                        ) {
                             onAttachVirtualDisplay()
                         }
-                        .font(.system(size: 10.5, weight: .medium))
-                        .buttonStyle(SecondaryButton())
-                        .fixedSize(horizontal: true, vertical: false)
-                        .xdiveTooltip("Attach an isolated off-screen virtual display for \(projection.spokenName)", visibleTriggerLabel: SurfaceTileActionLayout.attachDisplayLabel)
                     }
                 }
             }
@@ -1969,32 +1927,15 @@ struct ActorSurfaceTileView: View {
         tooltip: String,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Group {
-                if showsLabel {
-                    HStack(spacing: 3.5) {
-                        Image(systemName: icon)
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(label)
-                            .font(.system(size: 11, weight: .medium))
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .padding(.horizontal, 7)
-                    .frame(height: 24)
-                } else {
-                    Image(systemName: icon)
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .frame(width: 24, height: 24)
-                }
-            }
-            .foregroundStyle(active ? P.ink : P.ink2)
-            .buttonFace(primary: false, pressed: active, cornerRadius: Theme.Radius.chip)
-        }
-        .buttonStyle(TactilePressStyle())
-        .fixedSize(horizontal: true, vertical: false)
-        .xdiveTooltip(tooltip, visibleTriggerLabel: showsLabel ? label : nil)
-        .accessibilityLabel("\(label) \(projection.spokenName)")
+        ScreenLookTactileButton(
+            title: showsLabel ? label : nil,
+            symbol: icon,
+            variant: .subtle,
+            isActive: active,
+            tooltip: tooltip,
+            accessibilityLabelText: "\(label) \(projection.spokenName)",
+            action: action
+        )
     }
 
     private func pickDropImage() {

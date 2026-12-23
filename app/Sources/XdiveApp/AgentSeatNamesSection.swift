@@ -189,10 +189,10 @@ struct AgentSeatNamesSection: View {
                             title: item.name,
                             subtitle: item.sex == "male" ? "Male voice" : "Female voice"
                         ) {
-                            GlassActionButton(
-                                icon: "trash",
-                                tooltip: "Remove \(item.name)",
-                                destructive: true
+                            ScreenLookTactileButton(
+                                symbol: "trash",
+                                variant: .destructive,
+                                tooltip: "Remove \(item.name)"
                             ) {
                                 defaultNames.removeAll { $0.id == item.id }
                                 AgentSeatNamesStore.saveDefaultNames(defaultNames)

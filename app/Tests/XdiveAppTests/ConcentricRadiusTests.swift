@@ -126,13 +126,13 @@ import XdiveCore
         )
 
         // Popover Room Composer concentric ladder:
-        // Composer tray (16pt) -> 10pt symmetric railInset -> Action buttons (6pt == Theme.Radius.chip)
+        // Composer tray (16pt) -> 8pt symmetric railInset -> the shared popover control (8pt)
         #expect(PopoverRoomMetrics.cardRadius == Theme.Radius.card)
-        #expect(PopoverRoomMetrics.composerButtonRadius == Theme.Radius.chip)
+        #expect(PopoverRoomMetrics.composerTrayRadius == 16)
         #expect(
             Theme.Radius.isConcentric(
                 outer: PopoverRoomMetrics.composerTrayRadius,
-                inner: PopoverRoomMetrics.composerButtonRadius,
+                inner: ScreenLookControlMetrics.cornerRadius,
                 insetX: PopoverRoomMetrics.composerRailInset,
                 insetY: PopoverRoomMetrics.composerRailInset
             )

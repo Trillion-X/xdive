@@ -201,19 +201,14 @@ extension OnboardingView {
 
                 Spacer(minLength: Theme.Space.s8)
 
-                Button {
+                ScreenLookTactileButton(
+                    title: copiedConnectPrompt ? "Copied" : "Copy invite link",
+                    symbol: copiedConnectPrompt ? "checkmark" : "doc.on.doc",
+                    variant: .subtle,
+                    tint: copiedConnectPrompt ? OB.ok : nil
+                ) {
                     copyLiveInviteLink()
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: copiedConnectPrompt ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(copiedConnectPrompt ? OB.ok : P.ink)
-                        Text(copiedConnectPrompt ? "Copied" : "Copy invite link")
-                            .foregroundStyle(copiedConnectPrompt ? OB.ok : P.ink)
-                    }
                 }
-                .buttonStyle(OBSecondaryButton())
-                .fixedSize()
                 .obControl(
                     "Copy invite link",
                     hint: "Copies a live invite link you can paste into any single chat or send to a teammate."
@@ -295,14 +290,9 @@ extension OnboardingView {
                         .labelStyle(.titleAndIcon)
                         .obLabel("All AI apps connected")
                 } else {
-                    Button {
+                    ScreenLookTactileButton(title: "Connect all", variant: .subtle, minWidth: 76) {
                         connectAllDetectedApps()
-                    } label: {
-                        Text("Connect all")
-                            .frame(minWidth: 76)
                     }
-                    .buttonStyle(OBSecondaryButton())
-                    .fixedSize()
                     .obControl(
                         "Connect all",
                         hint: "Installs the xdive MCP server into every detected AI app on this computer at once."
@@ -364,13 +354,9 @@ extension OnboardingView {
                             .labelStyle(.titleAndIcon)
                             .obLabel("\(app.name): connected")
                     } else {
-                        Button {
+                        ScreenLookTactileButton(title: "Connect", variant: .subtle, minWidth: 64) {
                             connectSingleApp(app)
-                        } label: {
-                            Text("Connect")
-                                .frame(minWidth: 64)
                         }
-                        .buttonStyle(OBSecondaryButton())
                         .obControl(
                             "Connect \(app.name)",
                             hint: "Installs the xdive MCP server into \(app.name) so future chats connect automatically."
@@ -755,17 +741,13 @@ struct OnboardingHarnessMultiSelectSection: View {
 
                 Spacer(minLength: Theme.Space.s8)
 
-                Button {
+                ScreenLookTactileButton(
+                    title: "Import catalog pack",
+                    symbol: "square.and.arrow.down",
+                    variant: .subtle
+                ) {
                     importCatalogPackFromDisk()
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "square.and.arrow.down")
-                            .font(.system(size: 11, weight: .semibold))
-                        Text("Import catalog pack")
-                    }
                 }
-                .buttonStyle(OBSecondaryButton())
-                .fixedSize()
                 .obControl(
                     "Import catalog pack",
                     hint: "Import a declarative JSON harness catalog pack to add custom or community harnesses."
@@ -823,22 +805,15 @@ struct OnboardingHarnessMultiSelectSection: View {
         ) {
             ProviderLogoView(provider: row.logoKey, size: 18, foreground: nil)
         } trailing: {
-            Button {
+            ScreenLookTactileButton(
+                title: isSelected ? "Selected" : "Select",
+                symbol: isSelected ? "checkmark.square.fill" : "square",
+                variant: .subtle,
+                isActive: isSelected,
+                tint: isSelected ? P.canopy : P.ink3
+            ) {
                 toggleSelection(for: row)
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: isSelected ? "checkmark.square.fill" : "square")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(isSelected ? P.canopy : P.ink3)
-                    Text(isSelected ? "Selected" : "Select")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(isSelected ? P.ink : P.ink2)
-                }
-                .padding(.horizontal, 8)
-                .frame(height: 26)
-                .glassControlFace(elevated: isSelected, cornerRadius: Theme.Radius.button)
             }
-            .buttonStyle(.plain)
             .obControl(
                 "\(isSelected ? "Deselect" : "Select") \(row.name)",
                 hint: "Includes or removes \(row.name) from your quick-picker in ~/.xdive/selected-harnesses.json."

@@ -158,10 +158,9 @@ extension OnboardingView {
                         })
                     )
                     Spacer(minLength: 8)
-                    Button { state.playTestReply() } label: {
-                        Label("Play a test reply", systemImage: "speaker.wave.2.fill").labelStyle(.titleAndIcon)
+                    ScreenLookTactileButton(title: "Play a test reply", symbol: "speaker.wave.2.fill", variant: .secondary) {
+                        state.playTestReply()
                     }
-                    .buttonStyle(OBSecondaryButton())
                     .obControl("Play a test reply", hint: "Speaks one sample line in the chosen voice. No microphone needed.")
                 }
                 .padding(.top, 2)

@@ -838,8 +838,6 @@ struct MembershipCardSheet: View {
     }
 
     var body: some View {
-        let isDark = colorScheme == .dark
-
         ZStack(alignment: .topTrailing) {
             VStack(spacing: 20) {
                 // Hero 320×200pt Metal GPU embossed holographic card — pure iconic luxury, zero clutter
@@ -848,47 +846,34 @@ struct MembershipCardSheet: View {
 
                 // Exact card-width-aligned (154 + 12 + 154 = 320pt) structurally identical `Copy` & `Share` buttons
                 VStack(spacing: 10) {
-                    HStack(spacing: 12) {
-                        Button {
+                    HStack(spacing: ScreenLookControlMetrics.gap) {
+                        ScreenLookTactileButton(
+                            title: copiedActive ? "Copied" : "Copy",
+                            symbol: copiedActive ? "checkmark" : "doc.on.doc",
+                            variant: .primary,
+                            fillsWidth: true
+                        ) {
                             let copied = HoloMembershipCardExporter.copyToPasteboard(model: model, colorScheme: colorScheme)
                             triggerFeedback(
                                 copied ? "Copied to clipboard" : "Could not copy",
                                 isError: !copied,
                                 copiedFlash: copied
                             )
-                        } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: copiedActive ? "checkmark" : "doc.on.doc")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .contentTransition(.symbolEffect(.replace))
-                                Text(copiedActive ? "Copied" : "Copy")
-                                    .font(.system(size: 13, weight: .semibold))
-                            }
-                            .foregroundStyle(P.buttonPrimaryText)
-                            .frame(width: 154, height: 34)
-                            .buttonFace(primary: true, pressed: false, cornerRadius: Theme.Radius.button)
                         }
-                        .buttonStyle(TactilePressStyle())
 
-                        Button {
+                        ScreenLookTactileButton(
+                            title: "Share",
+                            symbol: "square.and.arrow.up",
+                            variant: .secondary,
+                            fillsWidth: true
+                        ) {
                             if let url = HoloMembershipCardExporter.saveToDesktop(model: model, colorScheme: colorScheme) {
                                 triggerFeedback("Saved \(url.lastPathComponent) to Desktop", isError: false, copiedFlash: false)
                                 NSWorkspace.shared.activateFileViewerSelecting([url])
                             } else {
                                 triggerFeedback("Could not save", isError: true, copiedFlash: false)
                             }
-                        } label: {
-                            HStack(spacing: 7) {
-                                Image(systemName: "square.and.arrow.up")
-                                    .font(.system(size: 12, weight: .semibold))
-                                Text("Share")
-                                    .font(.system(size: 13, weight: .semibold))
-                            }
-                            .foregroundStyle(P.ink)
-                            .frame(width: 154, height: 34)
-                            .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.button)
                         }
-                        .buttonStyle(TactilePressStyle())
                     }
                     .frame(width: HoloTiltPhysics.cardSize.width)
 
@@ -915,21 +900,14 @@ struct MembershipCardSheet: View {
             .frame(width: 388)
 
             if showCloseButton {
-                Button {
+                ScreenLookTactileButton(
+                    symbol: "xmark",
+                    variant: .subtle,
+                    accessibilityLabelText: "Close"
+                ) {
                     dismiss()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(P.ink2)
-                        .frame(width: 24, height: 24)
-                        .background(
-                            Circle()
-                                .fill(isDark ? Color.white.opacity(0.08) : Color.black.opacity(0.06))
-                        )
                 }
-                .buttonStyle(.plain)
                 .padding(12)
-                .accessibilityLabel("Close")
             }
         }
         .background(P.surface)

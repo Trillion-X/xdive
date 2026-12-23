@@ -749,6 +749,7 @@ struct SettingsView: View {
         .toolbarBackground(.hidden, for: .windowToolbar)
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
+                // macOS draws the shared glass capsule around toolbar items, so these stay bare.
                 Button(action: navigateBack) {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 12, weight: .semibold))
@@ -908,8 +909,7 @@ struct SettingsView: View {
                 )
 
                 SettingsRow(title: "Listening pill position") {
-                    Button("Reset to default") { state.resetFloatingPillPosition() }
-                        .buttonStyle(SecondaryButton())
+                    ScreenLookTactileButton(title: "Reset to default", variant: .secondary) { state.resetFloatingPillPosition() }
                         .disabled(!state.hasCustomFloatingPillOffset)
                         .accessibilityHint("Moves the floating listening pill back to its default screen position.")
                 }
@@ -949,21 +949,18 @@ struct SettingsView: View {
 
             SettingsSection(title: "Setup") {
                 SettingsRow(title: "Onboarding") {
-                    Button("Run again") { state.runOnboarding() }
-                        .buttonStyle(SecondaryButton())
+                    ScreenLookTactileButton(title: "Run again", variant: .secondary) { state.runOnboarding() }
                         .accessibilityHint("Opens the first-run setup from the start. Your settings and consent stay.")
                 }
                 SettingsRow(title: "Guided tour", subtitle: state.momentTourNote) {
-                    HStack(spacing: 8) {
-                        Button("Walk me through this") {
+                    HStack(spacing: ScreenLookControlMetrics.gap) {
+                        ScreenLookTactileButton(title: "Walk me through this", variant: .secondary) {
                             Task { await state.startMomentTour() }
                         }
-                        .buttonStyle(SecondaryButton())
                         .disabled(state.isStartingMomentTour)
                         .accessibilityHint("Builds a live walkthrough tailored to what is on your screen right now.")
 
-                        Button("Start tour") { state.openInteractiveGuide() }
-                            .buttonStyle(SecondaryButton())
+                        ScreenLookTactileButton(title: "Start tour", variant: .secondary) { state.openInteractiveGuide() }
                             .accessibilityHint("Starts the interactive guided walkthrough.")
                     }
                 }
@@ -1173,12 +1170,10 @@ struct SettingsView: View {
                         ScreenLookTextField(placeholder: "Model ID", text: $customModelDraft, monospaced: true) {
                             applyCustomModelDraft()
                         }
-                        .frame(width: 180)
-                        Button("Apply") { applyCustomModelDraft() }
-                            .buttonStyle(PrimaryButton())
+                        .frame(minWidth: 96, maxWidth: 180)
+                        ScreenLookTactileButton(title: "Apply", variant: .primary) { applyCustomModelDraft() }
                             .disabled(customModelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        Button("Cancel") { editingCustomModel = false }
-                            .buttonStyle(SecondaryButton())
+                        ScreenLookTactileButton(title: "Cancel", variant: .secondary) { editingCustomModel = false }
                     }
                 }
             }
@@ -1190,8 +1185,7 @@ struct SettingsView: View {
                 HStack(spacing: 8) {
                     statusDot
                     if case .unreachable = state.status {
-                        Button("Retry") { state.connect() }
-                            .buttonStyle(SecondaryButton())
+                        ScreenLookTactileButton(title: "Retry", variant: .secondary) { state.connect() }
                     }
                 }
             }
@@ -1215,10 +1209,9 @@ struct SettingsView: View {
                 subtitle: showingAdvancedBrain ? nil : "Local endpoint and automatic startup",
                 help: SettingsHelpCatalog.brainConnection
             ) {
-                Button(showingAdvancedBrain ? "Hide" : "Show") {
+                ScreenLookTactileButton(title: showingAdvancedBrain ? "Hide" : "Show", variant: .secondary) {
                     withAnimation(Theme.Motion.snappy) { showingAdvancedBrain.toggle() }
                 }
-                .buttonStyle(SecondaryButton())
             }
 
             if showingAdvancedBrain {
@@ -1290,8 +1283,7 @@ struct SettingsView: View {
                             Text("Saved")
                                 .font(T.caption)
                                 .foregroundStyle(P.landed)
-                            Button("Replace") { keyDraft.beginReplacement() }
-                                .buttonStyle(SecondaryButton())
+                            ScreenLookTactileButton(title: "Replace", variant: .secondary) { keyDraft.beginReplacement() }
                         }
                     }
                 } else {
@@ -1302,14 +1294,13 @@ struct SettingsView: View {
                     ) {
                         HStack(spacing: 8) {
                             ScreenLookTextField(placeholder: "Paste API key", text: $keyDraft.value, isSecure: true)
-                                .frame(width: 190)
+                                .frame(minWidth: 96, maxWidth: 190)
                                 .accessibilityLabel("API key value")
-                            Button("Save") {
+                            ScreenLookTactileButton(title: "Save", variant: .primary) {
                                 if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
                                     state.keySaved(account: keyAccount)
                                 }
                             }
-                            .buttonStyle(PrimaryButton())
                             .disabled(!keyDraft.canSave)
                         }
                     }
@@ -1423,8 +1414,7 @@ struct SettingsView: View {
                 Text(ok ? "Allowed" : "Not allowed")
                     .font(T.caption)
                     .foregroundStyle(ok ? P.ink2 : P.ink3)
-                Button(button, action: action)
-                    .buttonStyle(SecondaryButton())
+                ScreenLookTactileButton(title: button, variant: .secondary, action: action)
             }
         }
     }
@@ -1493,8 +1483,7 @@ struct SettingsView: View {
 
                 if state.companion.talk != .defaultTalk {
                     SettingsRow(title: "Push-to-talk shortcut") {
-                        Button("Restore ⌃⌥") { state.companion.talk = .defaultTalk }
-                            .buttonStyle(SecondaryButton())
+                        ScreenLookTactileButton(title: "Restore ⌃⌥", variant: .secondary) { state.companion.talk = .defaultTalk }
                     }
                 }
             }
@@ -1765,19 +1754,17 @@ struct SettingsView: View {
                     ? "Nothing remembered yet"
                     : "\(totalCount) \(totalCount == 1 ? "item" : "items") saved locally"
             ) {
-                HStack(spacing: 8) {
+                HStack(spacing: ScreenLookControlMetrics.gap) {
                     if !memoryContents.isEmpty {
-                        Button(showingMemoryItems ? "Hide items" : "View items") {
+                        ScreenLookTactileButton(title: showingMemoryItems ? "Hide items" : "View items", variant: .secondary) {
                             withAnimation(Theme.Motion.snappy) { showingMemoryItems.toggle() }
                         }
-                        .buttonStyle(SecondaryButton())
                     }
-                    Button("Clear memory") {
+                    ScreenLookTactileButton(title: "Clear memory", variant: .destructive) {
                         state.clearMemory()
                         memoryContents = state.memory.load()
                         showingMemoryItems = false
                     }
-                    .buttonStyle(SecondaryButton())
                     .disabled(memoryContents.isEmpty)
                 }
             }
@@ -1834,8 +1821,7 @@ struct SettingsView: View {
                     title: app,
                     subtitle: (appNotes.answer.apps[app] ?? []).joined(separator: " · ")
                 ) {
-                    Button("Remove") { removeNotesApp = app }
-                        .buttonStyle(SecondaryButton())
+                    ScreenLookTactileButton(title: "Remove", variant: .destructive) { removeNotesApp = app }
                         .disabled(appNotes.working)
                 }
             }
@@ -1843,13 +1829,12 @@ struct SettingsView: View {
             SettingsRow(title: "New note") {
                 HStack(spacing: 8) {
                     ScreenLookTextField(placeholder: "One line, up to 200 chars", text: $noteText)
-                        .frame(width: 210)
+                        .frame(minWidth: 96, maxWidth: 210)
                         .disabled(!appNotes.isAvailable)
                         .accessibilityLabel("New note")
-                    Button("Add note") {
+                    ScreenLookTactileButton(title: "Add note", variant: .secondary) {
                         appNotes.add(app: noteApp, note: noteText) { ok in if ok { noteText = "" } }
                     }
-                    .buttonStyle(SecondaryButton())
                     .disabled(!appNotes.isAvailable || appNotes.working || noteApp.isEmpty || noteText.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
@@ -1898,8 +1883,7 @@ struct SettingsView: View {
                             .foregroundStyle(P.ink2)
                     }
                     Spacer(minLength: 12)
-                    Button("Membership Card") { showingMembershipCard = true }
-                        .buttonStyle(SecondaryButton())
+                    ScreenLookTactileButton(title: "Membership Card", variant: .secondary) { showingMembershipCard = true }
                 }
                 .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
                 .padding(.vertical, 12)
@@ -1917,10 +1901,9 @@ struct SettingsView: View {
                                 .font(T.caption)
                                 .foregroundStyle(P.landed)
                         }
-                        Button("Copy report") {
+                        ScreenLookTactileButton(title: "Copy report", variant: .secondary) {
                             reportNote = state.pasteboard.write(state.diagnosticReport()) ? "Copied" : "Could not copy"
                         }
-                        .buttonStyle(SecondaryButton())
                     }
                 }
             }
@@ -2034,7 +2017,7 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
                     if state.speechModel == m.id {
                         ScreenLookBadgePill(text: "In use", tone: P.landed)
                     }
-                    ScreenLookTactileButton(title: "Remove", variant: .secondary) {
+                    ScreenLookTactileButton(title: "Remove", variant: .destructive) {
                         if state.speechModel == m.id { state.speechModel = "" }
                         models.remove(m.id)
                     }
@@ -2427,8 +2410,6 @@ struct SettingsStepperControl: View {
                 symbol: "minus",
                 variant: .subtle,
                 minWidth: 26,
-                height: 26,
-                cornerRadius: ScreenLookMetrics.nestedCornerRadius,
                 accessibilityLabelText: "Decrease \(accessibilityLabel)"
             ) {
                 if value > range.lowerBound { value -= 1 }
@@ -2439,8 +2420,6 @@ struct SettingsStepperControl: View {
                 symbol: "plus",
                 variant: .subtle,
                 minWidth: 26,
-                height: 26,
-                cornerRadius: ScreenLookMetrics.nestedCornerRadius,
                 accessibilityLabelText: "Increase \(accessibilityLabel)"
             ) {
                 if value < range.upperBound { value += 1 }
@@ -2494,14 +2473,16 @@ private struct HarnessesAndBYOModelsSection: View {
                 subtitle: customModels.isEmpty ? "Ollama, LM Studio, MLX, OpenRouter, Groq, DeepSeek" : "\(customModels.count) configured",
                 help: SettingsHelpCatalog.customModels
             ) {
-                Button(showingAddForm ? "Close" : "Add model") {
+                ScreenLookTactileButton(
+                    title: showingAddForm ? "Close" : "Add model",
+                    variant: .secondary
+                ) {
                     withAnimation(Theme.Motion.snappy) {
                         showingAddForm.toggle()
                         draftError = nil
                         if showingAddForm { applyPreset(selectedPresetId) }
                     }
                 }
-                .buttonStyle(SecondaryButton())
             }
 
             if showingAddForm {
@@ -2591,18 +2572,16 @@ private struct HarnessesAndBYOModelsSection: View {
                         .foregroundStyle(P.cutaway)
                 }
 
-                HStack(spacing: 8) {
+                HStack(spacing: ScreenLookControlMetrics.gap) {
                     Spacer(minLength: 0)
-                    Button("Cancel") {
+                    ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                         withAnimation(Theme.Motion.snappy) {
                             showingAddForm = false
                             draftError = nil
                             draftAPIKey = ""
                         }
                     }
-                    .buttonStyle(SecondaryButton())
-                    Button("Save model") { saveDraftModel() }
-                        .buttonStyle(PrimaryButton())
+                    ScreenLookTactileButton(title: "Save model", variant: .primary) { saveDraftModel() }
                 }
             }
         }
@@ -2637,7 +2616,7 @@ private struct HarnessesAndBYOModelsSection: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Enable \(model.displayName)")
 
-            GlassActionButton(icon: "trash", tooltip: "Remove \(model.displayName)", destructive: true) {
+            ScreenLookTactileButton(symbol: "trash", variant: .destructive, tooltip: "Remove \(model.displayName)") {
                 removeModel(model)
             }
         }
@@ -3262,9 +3241,6 @@ struct CreateCustomAvatarsCard: View {
             ? (isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.052))
             : (isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.032))
         let cardStroke: Color = isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.09)
-        let pillFill: Color = copied
-            ? P.landed.opacity(isDark ? 0.18 : 0.12)
-            : (isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.055))
 
         VStack(spacing: Theme.Space.s8) {
             HStack(spacing: -8) {
@@ -3293,23 +3269,15 @@ struct CreateCustomAvatarsCard: View {
                     .foregroundStyle(P.ink)
                     .lineLimit(1)
 
-                Button(action: copyPromptToClipboard) {
-                    HStack(spacing: 4) {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(copied ? CustomAvatarPromptCatalog.copiedButtonTitle : CustomAvatarPromptCatalog.buttonTitle)
-                            .font(.system(size: 10.5, weight: .medium))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.86)
-                    }
-                    .foregroundStyle(copied ? P.landed : P.ink2)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(Capsule(style: .continuous).fill(pillFill))
+                ScreenLookTactileButton(
+                    title: copied ? CustomAvatarPromptCatalog.copiedButtonTitle : CustomAvatarPromptCatalog.buttonTitle,
+                    symbol: copied ? "checkmark" : "doc.on.doc",
+                    variant: .subtle,
+                    tint: copied ? P.landed : nil,
+                    tooltip: "Copies a complete prompt for your AI to design and install a custom 24-character avatar pack into ~/.xdive/avatar-styles/"
+                ) {
+                    copyPromptToClipboard()
                 }
-                .buttonStyle(.plain)
-                .help("Copies a complete prompt for your AI to design and install a custom 24-character avatar pack into ~/.xdive/avatar-styles/")
-                .accessibilityLabel(copied ? CustomAvatarPromptCatalog.copiedButtonTitle : CustomAvatarPromptCatalog.buttonTitle)
             }
         }
         .padding(.horizontal, Theme.Space.s12)
@@ -3719,20 +3687,18 @@ struct SettingsHarnessesPane: View {
                 subtitle: selectionStatusNote ?? "\(selectedIDs.count) selected across streaming and turn-based peers",
                 help: SettingsHelpCatalog.agentHarnesses
             ) {
-                HStack(spacing: 8) {
-                    Button("Select all") {
+                HStack(spacing: ScreenLookControlMetrics.gap) {
+                    ScreenLookTactileButton(title: "Select all", variant: .secondary) {
                         selectedIDs = Set(detectedItems.map(\.id))
                         persistSelectedHarnesses()
                     }
-                    .buttonStyle(SecondaryButton())
                     .disabled(detectedItems.isEmpty)
 
-                    Button("Rescan") {
+                    ScreenLookTactileButton(title: "Rescan", variant: .secondary) {
                         Task { @MainActor in
                             await reloadAll()
                         }
                     }
-                    .buttonStyle(SecondaryButton())
                 }
             }
 
@@ -3843,12 +3809,11 @@ struct SettingsHarnessesPane: View {
             if filteredItems.isEmpty {
                 SettingsRow(title: "No matching harnesses") {
                     if activeKindFilter != nil || !searchQuery.isEmpty {
-                        Button("Show all") {
+                        ScreenLookTactileButton(title: "Show all", variant: .secondary) {
                             activeKindFilter = nil
                             navigation.harnessKindFilter = nil
                             searchQuery = ""
                         }
-                        .buttonStyle(SecondaryButton())
                     }
                 }
             } else {
@@ -3922,7 +3887,12 @@ struct SettingsHarnessesPane: View {
                         .foregroundStyle(ready ? P.ink2 : P.ink3)
                 }
 
-                Button {
+                ScreenLookTactileButton(
+                    title: isExpanded ? "Done" : "Configure",
+                    variant: .secondary,
+                    isOpen: isExpanded,
+                    opensMenu: true
+                ) {
                     withAnimation(Theme.Motion.snappy) {
                         if isExpanded {
                             expandedItemID = nil
@@ -3931,14 +3901,7 @@ struct SettingsHarnessesPane: View {
                             loadContextEditor(for: item)
                         }
                     }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(isExpanded ? "Done" : "Configure")
-                        Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
-                            .font(.system(size: 9, weight: .semibold))
-                    }
                 }
-                .buttonStyle(SecondaryButton())
             }
 
             if isExpanded {
@@ -3995,20 +3958,12 @@ struct SettingsHarnessesPane: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 6) {
                             ForEach(slots, id: \.self) { slot in
-                                Button {
+                                ScreenLookTactileButton(title: "+ \(slot)", variant: .subtle) {
                                     let uri = slot.hasPrefix("file://") || slot.hasPrefix("http") ? slot : "file://\(slot)"
                                     if !contextPointersDraft.contains(where: { $0.uri == uri }) {
                                         contextPointersDraft.append(PeerContextPointer(kind: "file", uri: uri, label: slot))
                                     }
-                                } label: {
-                                    Text("+ \(slot)")
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundStyle(P.ink2)
-                                        .padding(.horizontal, 8)
-                                        .frame(height: 22)
-                                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
                                 }
-                                .buttonStyle(TactilePressStyle())
                             }
                         }
                     }
@@ -4025,7 +3980,7 @@ struct SettingsHarnessesPane: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                         Spacer(minLength: 6)
-                        GlassActionButton(icon: "xmark", tooltip: "Remove pointer") {
+                        ScreenLookTactileButton(symbol: "xmark", variant: .subtle, tooltip: "Remove pointer") {
                             contextPointersDraft.removeAll { $0.id == pointer.id }
                         }
                     }
@@ -4038,11 +3993,9 @@ struct SettingsHarnessesPane: View {
                         monospaced: true,
                         onSubmit: appendPointerFromDraft
                     )
-                    Button("Add") { appendPointerFromDraft() }
-                        .buttonStyle(SecondaryButton())
+                    ScreenLookTactileButton(title: "Add", variant: .secondary) { appendPointerFromDraft() }
                         .disabled(newPointerURIDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button("Browse…") { browsePointerFile() }
-                        .buttonStyle(SecondaryButton())
+                    ScreenLookTactileButton(title: "Browse…", variant: .secondary) { browsePointerFile() }
                 }
             }
 
@@ -4053,10 +4006,9 @@ struct SettingsHarnessesPane: View {
                         .foregroundStyle(P.landed)
                 }
                 Spacer(minLength: 4)
-                Button("Save context pointers") {
+                ScreenLookTactileButton(title: "Save context pointers", variant: .secondary) {
                     saveContextPointers(for: item)
                 }
-                .buttonStyle(SecondaryButton())
             }
         }
         .padding(10)
@@ -4171,10 +4123,9 @@ struct SettingsHarnessesPane: View {
                         .font(T.caption)
                         .foregroundStyle(P.ink3)
                     Spacer(minLength: 8)
-                    Button(customSubmitting ? "Adding…" : "Add harness") {
+                    ScreenLookTactileButton(title: customSubmitting ? "Adding…" : "Add harness", variant: .primary) {
                         submitCustomAdapter()
                     }
-                    .buttonStyle(PrimaryButton())
                     .disabled(customSubmitting || customName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
@@ -4242,10 +4193,9 @@ struct SettingsHarnessesPane: View {
                         text: $importURLDraft,
                         monospaced: true
                     )
-                    Button("Choose file…") {
+                    ScreenLookTactileButton(title: "Choose file…", variant: .secondary) {
                         chooseCatalogPackFile()
                     }
-                    .buttonStyle(SecondaryButton())
                 }
 
                 TextEditor(text: $importJSONDraft)
@@ -4284,10 +4234,9 @@ struct SettingsHarnessesPane: View {
                         .font(T.caption)
                         .foregroundStyle(P.ink3)
                     Spacer(minLength: 8)
-                    Button(importSubmitting ? "Importing…" : "Import pack") {
+                    ScreenLookTactileButton(title: importSubmitting ? "Importing…" : "Import pack", variant: .primary) {
                         submitCatalogPackImport()
                     }
-                    .buttonStyle(PrimaryButton())
                     .disabled(
                         importSubmitting
                             || (importURLDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

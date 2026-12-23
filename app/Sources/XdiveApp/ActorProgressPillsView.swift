@@ -130,18 +130,15 @@ struct ActorProgressPillsView: View {
                                     .foregroundStyle(P.ink2)
                             }
                             Spacer()
-                            Button {
+                            ScreenLookTactileButton(
+                                symbol: "chevron.up",
+                                variant: .subtle,
+                                accessibilityLabelText: "Collapse actor progress"
+                            ) {
                                 withAnimation(ScreenLookMetrics.confirmationSpring(reduceMotion: reduceMotion)) {
                                     expanded = false
                                 }
-                            } label: {
-                                Image(systemName: "chevron.up")
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(P.ink3)
-                                    .frame(width: 22, height: 22)
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Collapse actor progress")
                         }
 
                         Divider()
@@ -171,21 +168,14 @@ struct ActorProgressPillsView: View {
                                     .buttonStyle(.plain)
                                     .accessibilityLabel("Talk directly to \(item.actor.name)")
 
-                                    Button {
+                                    ScreenLookTactileButton(
+                                        symbol: "macwindow",
+                                        variant: .subtle,
+                                        tooltip: "Open \(item.actor.name)'s live surface",
+                                        accessibilityLabelText: "Open \(item.actor.name)'s live surface"
+                                    ) {
                                         onOpenSurface(item.actor)
-                                    } label: {
-                                        Image(systemName: "macwindow")
-                                            .font(.system(size: 11, weight: .medium))
-                                            .foregroundStyle(P.ink2)
-                                            .frame(width: 24, height: 24)
-                                            .background(
-                                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                                    .fill(P.glassWell)
-                                            )
                                     }
-                                    .buttonStyle(.plain)
-                                    .help("Open \(item.actor.name)'s live surface")
-                                    .accessibilityLabel("Open \(item.actor.name)'s live surface")
                                 }
                             }
                         }

@@ -1396,7 +1396,13 @@ struct ProfileSetupView: View {
                 accessibilityLabel: "Switch profile"
             )
 
-            Button("+ New profile") {
+            ScreenLookTactileButton(
+                title: "New profile",
+                symbol: "plus",
+                variant: .secondary,
+                isOpen: showingNewProfileField,
+                accessibilityLabelText: "New profile"
+            ) {
                 newProfileName = ""
                 newProfileNickname = ""
                 withAnimation(Theme.Motion.snappy) {
@@ -1404,8 +1410,6 @@ struct ProfileSetupView: View {
                     showingNewProfileField.toggle()
                 }
             }
-            .buttonStyle(SecondaryButton())
-            .accessibilityLabel("New profile")
         }
         .padding(.horizontal, Theme.Space.s4)
     }
@@ -1421,7 +1425,7 @@ struct ProfileSetupView: View {
                         submitNewProfile()
                     }
                 }
-                HStack(spacing: Theme.Space.s8) {
+                HStack(spacing: ScreenLookControlMetrics.gap) {
                     Spacer()
                     ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                         withAnimation(Theme.Motion.snappy) { showingNewProfileField = false }
@@ -1468,7 +1472,12 @@ struct ProfileSetupView: View {
 
                     Spacer(minLength: Theme.Space.s8)
 
-                    Button(showingRenameField ? "Close" : "Edit profile") {
+                    ScreenLookTactileButton(
+                        title: showingRenameField ? "Close" : "Edit profile",
+                        variant: .secondary,
+                        isOpen: showingRenameField,
+                        accessibilityLabelText: "Edit profile"
+                    ) {
                         renameDraft = activeProfile?.name ?? ""
                         nicknameDraft = activeID.isEmpty ? "" : ProfileNicknameStore.nickname(for: activeID, defaults: state.defaults)
                         withAnimation(Theme.Motion.snappy) {
@@ -1476,8 +1485,6 @@ struct ProfileSetupView: View {
                             showingRenameField.toggle()
                         }
                     }
-                    .buttonStyle(SecondaryButton())
-                    .accessibilityLabel("Edit profile")
                 }
 
                 if showingRenameField, let id = activeProfile?.id {
@@ -1490,7 +1497,7 @@ struct ProfileSetupView: View {
                                 submitRename(id: id)
                             }
                         }
-                        HStack(spacing: Theme.Space.s8) {
+                        HStack(spacing: ScreenLookControlMetrics.gap) {
                             Spacer()
                             ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                                 withAnimation(Theme.Motion.snappy) { showingRenameField = false }
@@ -1731,11 +1738,10 @@ struct VoiceSignatureEnrollmentSheet: View {
                     .font(T.title)
                     .foregroundStyle(P.ink)
                 Spacer()
-                Button("Close") {
+                ScreenLookTactileButton(title: "Close", variant: .secondary) {
                     controller.cancelVoiceEnrollment()
                     dismiss()
                 }
-                .buttonStyle(SecondaryButton())
             }
 
             TimelineView(.animation(paused: reduceMotion)) { ctx in
@@ -1807,22 +1813,19 @@ struct VoiceSignatureEnrollmentSheet: View {
     }
 
     @ViewBuilder private var actionRow: some View {
-        HStack(spacing: Theme.Space.s8) {
+        HStack(spacing: ScreenLookControlMetrics.gap) {
             switch controller.enrollmentPhase {
             case .idle, .failed:
-                Button("Start recording") {
+                ScreenLookTactileButton(title: "Start recording", variant: .primary) {
                     controller.startVoiceEnrollment()
                 }
-                .buttonStyle(PrimaryButton())
             case .recording(let elapsed, _):
-                Button("Cancel") {
+                ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                     controller.cancelVoiceEnrollment()
                 }
-                .buttonStyle(SecondaryButton())
-                Button("Finish & save") {
+                ScreenLookTactileButton(title: "Finish & save", variant: .primary) {
                     Task { await controller.finishVoiceEnrollment() }
                 }
-                .buttonStyle(PrimaryButton())
                 .disabled(elapsed < ProfileSetupController.minEnrollmentSeconds)
             case .saving:
                 ProgressView()
@@ -1831,15 +1834,13 @@ struct VoiceSignatureEnrollmentSheet: View {
                     .font(T.callout)
                     .foregroundStyle(P.ink2)
             case .enrolled:
-                Button("Record again") {
+                ScreenLookTactileButton(title: "Record again", variant: .secondary) {
                     controller.startVoiceEnrollment()
                 }
-                .buttonStyle(SecondaryButton())
-                Button("Done") {
+                ScreenLookTactileButton(title: "Done", variant: .primary) {
                     controller.cancelVoiceEnrollment()
                     dismiss()
                 }
-                .buttonStyle(PrimaryButton())
             }
         }
         .padding(.top, Theme.Space.s4)
@@ -2380,11 +2381,10 @@ struct FaceRecognitionSetupSheet: View {
                     .font(T.title)
                     .foregroundStyle(P.ink)
                 Spacer()
-                Button("Close") {
+                ScreenLookTactileButton(title: "Close", variant: .secondary) {
                     session.cancel()
                     dismiss()
                 }
-                .buttonStyle(SecondaryButton())
             }
 
             // Guided circular camera viewfinder + real-time 3-pose progress ring
@@ -2559,13 +2559,12 @@ struct FaceRecognitionSetupSheet: View {
 
     @ViewBuilder
     private func actionRow(status: ProfileSetupStatus) -> some View {
-        HStack(spacing: Theme.Space.s8) {
+        HStack(spacing: ScreenLookControlMetrics.gap) {
             switch session.phase {
             case FaceCalibrationSession.phaseCapturing:
-                Button("Cancel") {
+                ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                     session.cancel()
                 }
-                .buttonStyle(SecondaryButton())
             case FaceCalibrationSession.phaseSaving:
                 ProgressView()
                     .controlSize(.small)
@@ -2573,32 +2572,28 @@ struct FaceRecognitionSetupSheet: View {
                     .font(T.callout)
                     .foregroundStyle(P.ink2)
             case FaceCalibrationSession.phaseCompleted:
-                Button("Calibrate again") {
+                ScreenLookTactileButton(title: "Calibrate again", variant: .secondary) {
                     beginGuidedCapture()
                 }
-                .buttonStyle(SecondaryButton())
-                Button("Done") {
+                ScreenLookTactileButton(title: "Done", variant: .primary) {
                     dismiss()
                 }
-                .buttonStyle(PrimaryButton())
             case FaceCalibrationSession.phaseFailed:
                 if (session.errorMessage ?? "").localizedCaseInsensitiveContains("camera access") {
-                    Button("Open Camera Settings") {
-                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
-                            NSWorkspace.shared.open(url)
-                        }
+                    ScreenLookTactileButton(title: "Open Camera Settings", variant: .secondary) {
+                        PermissionsModel.open("Privacy_Camera")
                     }
-                    .buttonStyle(SecondaryButton())
                 }
-                Button("Try again") {
+                ScreenLookTactileButton(title: "Try again", variant: .primary) {
                     beginGuidedCapture()
                 }
-                .buttonStyle(PrimaryButton())
             default:
-                Button(status.completed ? "Recalibrate face" : "Start face calibration") {
+                ScreenLookTactileButton(
+                    title: status.completed ? "Recalibrate face" : "Start face calibration",
+                    variant: .primary
+                ) {
                     beginGuidedCapture()
                 }
-                .buttonStyle(PrimaryButton())
             }
         }
         .padding(.top, Theme.Space.s4)
@@ -2633,8 +2628,7 @@ struct SilentSpeechSetupSheet: View {
                     .font(T.title)
                     .foregroundStyle(P.ink)
                 Spacer()
-                Button("Close") { dismiss() }
-                    .buttonStyle(SecondaryButton())
+                ScreenLookTactileButton(title: "Close", variant: .secondary) { dismiss() }
             }
 
             VStack(alignment: .leading, spacing: Theme.Space.s8) {
@@ -2665,7 +2659,11 @@ struct SilentSpeechSetupSheet: View {
 
                 HStack(spacing: Theme.Space.s8) {
                     ScreenLookTextField(placeholder: "Word to enroll (e.g. yes)", text: $enrollWord)
-                    Button(isEnrollingWord ? "Stop & save" : "Train cue") {
+                    ScreenLookTactileButton(
+                        title: isEnrollingWord ? "Stop & save" : "Train cue",
+                        variant: .secondary,
+                        isActive: isEnrollingWord
+                    ) {
                         if isEnrollingWord {
                             _ = motionBridge.finishEnrollment()
                             isEnrollingWord = false
@@ -2674,17 +2672,19 @@ struct SilentSpeechSetupSheet: View {
                             isEnrollingWord = motionBridge.isHardwareAvailable
                         }
                     }
-                    .buttonStyle(SecondaryButton())
                     .disabled(enrollWord.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
-                    Button(motionBridge.isListening ? "Stop live" : "Start live") {
+                    ScreenLookTactileButton(
+                        title: motionBridge.isListening ? "Stop live" : "Start live",
+                        variant: .secondary,
+                        isActive: motionBridge.isListening
+                    ) {
                         if motionBridge.isListening {
                             motionBridge.stop()
                         } else {
                             motionBridge.start()
                         }
                     }
-                    .buttonStyle(SecondaryButton())
                 }
             }
             .padding(Theme.Space.s12)
@@ -2693,7 +2693,10 @@ struct SilentSpeechSetupSheet: View {
 
             HStack {
                 Spacer()
-                Button(busy ? "Saving…" : "Save head motion setup") {
+                ScreenLookTactileButton(
+                    title: busy ? "Saving…" : "Save head motion setup",
+                    variant: .primary
+                ) {
                     let words = wordsDraft
                         .split(separator: ",")
                         .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -2713,7 +2716,6 @@ struct SilentSpeechSetupSheet: View {
                         dismiss()
                     }
                 }
-                .buttonStyle(PrimaryButton())
                 .disabled(busy)
             }
         }
@@ -2747,8 +2749,7 @@ struct CustomGesturesSetupSheet: View {
                     .font(T.title)
                     .foregroundStyle(P.ink)
                 Spacer()
-                Button("Done") { dismiss() }
-                    .buttonStyle(SecondaryButton())
+                ScreenLookTactileButton(title: "Done", variant: .secondary) { dismiss() }
             }
 
             SettingsGroupCard {

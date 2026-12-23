@@ -286,7 +286,7 @@ struct SpeechRecognitionSection: View {
                     if state.speechModel == m.id {
                         ScreenLookBadgePill(text: "In use", tone: P.landed)
                     }
-                    ScreenLookTactileButton(title: "Remove", variant: .secondary) {
+                    ScreenLookTactileButton(title: "Remove", variant: .destructive) {
                         if state.speechModel == m.id { state.speechModel = "" }
                         models.remove(m.id)
                     }

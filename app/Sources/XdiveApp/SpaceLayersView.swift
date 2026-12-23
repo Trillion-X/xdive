@@ -881,7 +881,7 @@ struct SpaceLayersView: View {
                 help: Self.layersHelp,
                 preventTitleTruncation: true
             ) {
-                HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                HStack(spacing: ScreenLookControlMetrics.gap) {
                     ScreenLookTactileButton(
                         title: "New layer",
                         symbol: "plus",
@@ -1060,16 +1060,14 @@ struct SpaceLayersView: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(P.ink)
                 }
-                HStack(spacing: 8) {
-                    Button("Try again") {
+                HStack(spacing: ScreenLookControlMetrics.gap) {
+                    ScreenLookTactileButton(title: "Try again", variant: .secondary) {
                         Task { await controller.refresh() }
                     }
-                    .buttonStyle(SecondaryButton())
 
-                    Button("Drawing tools (⌘⇧D)") {
+                    ScreenLookTactileButton(title: "Drawing tools (⌘⇧D)", variant: .secondary) {
                         controller.openDrawingToolbar()
                     }
-                    .buttonStyle(SecondaryButton())
                 }
                 .padding(.top, 2)
             }
@@ -1161,13 +1159,11 @@ struct SpaceLayerItemRow: View {
             .accessibilityLabel("Select layer \(layer.title)")
             .accessibilityAddTraits(isActive ? .isSelected : [])
 
-            HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+            HStack(spacing: ScreenLookControlMetrics.gap) {
                 ScreenLookTactileButton(
                     title: "Solo",
                     variant: isSolo ? .secondary : .subtle,
                     isActive: isSolo,
-                    height: 26,
-                    cornerRadius: ScreenLookMetrics.nestedCornerRadius,
                     tooltip: isSolo ? "Show all layers" : "Show only this layer",
                     accessibilityLabelText: isSolo ? "Un-solo \(layer.title)" : "Solo \(layer.title)",
                     action: onToggleSolo
@@ -1177,8 +1173,6 @@ struct SpaceLayerItemRow: View {
                     symbol: layer.visible ? "eye" : "eye.slash",
                     variant: .subtle,
                     isActive: !layer.visible,
-                    height: 26,
-                    cornerRadius: ScreenLookMetrics.nestedCornerRadius,
                     tooltip: layer.visible ? "Hide layer" : "Show layer",
                     accessibilityLabelText: layer.visible ? "Hide \(layer.title)" : "Show \(layer.title)",
                     action: onToggleVisibility

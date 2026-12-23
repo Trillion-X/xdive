@@ -734,4 +734,54 @@ struct EqualPeerPopoverTests {
             }
         }
     }
+
+    /// Every popover control is one height in every state, so no button can outgrow its neighbours.
+    @Test func everyPopoverControlSharesOneHeight() {
+        _ = NSApplication.shared
+        let variants: [ScreenLookTactileButton] = [
+            ScreenLookTactileButton(symbol: "plus", variant: .subtle) {},
+            ScreenLookTactileButton(title: "All", variant: .subtle) {},
+            ScreenLookTactileButton(title: "Filter", variant: .subtle, isOpen: true, opensMenu: true) {},
+            ScreenLookTactileButton(title: "Live", symbol: "waveform", variant: .subtle) {},
+            ScreenLookTactileButton(title: "Live", symbol: "waveform", variant: .subtle, isActive: true) {},
+            ScreenLookTactileButton(symbol: "arrow.up", variant: .primary) {},
+            ScreenLookTactileButton(symbol: "xmark", variant: .subtle) {},
+        ]
+        for (index, variant) in variants.enumerated() {
+            let size = NSHostingView(rootView: variant).fittingSize
+            #expect(size.height == ScreenLookControlMetrics.height, "variant \(index)")
+        }
+    }
+
+    /// The narrowest popover still fits both button rows without pushing past its edges.
+    @Test func controlRowsFitAtMinimumWidth() throws {
+        let (state, store, suite) = try makeIsolatedState()
+        defer { store.removePersistentDomain(forName: suite) }
+        state.actors = roomLikeARealMac
+        state.answer = "Accessibility is off."
+        state.answerIsProblem = true
+        let view = PopoverView(state: state, preferredWidth: PopoverView.minWidth)
+            .environment(\.colorScheme, .dark)
+            .environment(\.popoverShotStatic, true)
+            .environment(\.livingAvatarStatic, true)
+        let renderer = ImageRenderer(content: view)
+        renderer.scale = 2
+        var image: CGImage?
+        try #require(NSAppearance(named: .darkAqua)).performAsCurrentDrawingAppearance { image = renderer.cgImage }
+        let img = try #require(image)
+        #expect(img.width == Int(PopoverView.minWidth) * 2)
+        let png = try #require(NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]))
+        let outDir = URL(fileURLWithPath: "/tmp/xdive-equal-peer-proofs", isDirectory: true)
+        try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        try png.write(to: outDir.appendingPathComponent("popover-narrow-dark.png"))
+    }
+
+    /// The menu names the permission the way System Settings does, and opens it through
+    /// `PermissionsModel`, which first asks macOS to list xdive there.
+    @Test func permissionNoticeUsesTheNameSystemSettingsShows() {
+        let prompt = PopoverView.permissionPrompt(for: "Accessibility is off for xdive.")
+        #expect(prompt?.label == "\(ControlPermission.name()) off")
+        #expect(prompt?.pane == "Privacy_Accessibility")
+        #expect(PopoverView.permissionPrompt(for: "The brain is offline.") == nil)
+    }
 }

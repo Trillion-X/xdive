@@ -208,9 +208,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
     }
 
     func openCameraPrivacySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera") {
-            NSWorkspace.shared.open(url)
-        }
+        PermissionsModel.open("Privacy_Camera")
     }
 
     var selectedCameraName: String {
@@ -666,7 +664,8 @@ struct MultimodalGazeGesturesSection: View {
                         subtitle: "Bind a blink sequence to any action"
                     ) {
                         ScreenLookTactileButton(
-                            title: "+ Add blink",
+                            title: "Add blink",
+                            symbol: "plus",
                             variant: .secondary,
                             tooltip: "Add a custom multi-blink action"
                         ) {

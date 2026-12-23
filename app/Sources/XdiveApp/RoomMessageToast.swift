@@ -204,31 +204,16 @@ private struct RoomMessageToastView: View {
 
                         Spacer(minLength: 4)
 
-                        Button {
+                        ScreenLookTactileButton(title: "Reply", variant: .secondary) {
                             onReply(msg)
-                        } label: {
-                            Text("Reply")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(P.ink)
-                                .padding(.horizontal, 10)
-                                .frame(height: 24)
-                                .background {
-                                    TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                                }
                         }
-                        .buttonStyle(TactilePressStyle())
 
-                        Button(action: onDismiss) {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(P.ink2)
-                                .frame(width: 24, height: 24)
-                                .background {
-                                    TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                                }
-                        }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
-                        .accessibilityLabel("Dismiss message")
+                        ScreenLookTactileButton(
+                            symbol: "xmark",
+                            variant: .subtle,
+                            accessibilityLabelText: "Dismiss message",
+                            action: onDismiss
+                        )
                     }
 
                     Text(msg.text)

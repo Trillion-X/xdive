@@ -24,7 +24,7 @@ enum Shots {
         isolateSettings()
         let app = NSApplication.shared
         let outPath = argv.firstIndex(of: "--out").flatMap { $0 + 1 < argv.count ? argv[$0 + 1] : nil }
-        app.setActivationPolicy(outPath != nil ? .prohibited : .accessory)
+        app.setActivationPolicy(.prohibited)
         let isDark = argv.firstIndex(of: "--theme").flatMap { $0 + 1 < argv.count ? argv[$0 + 1] == "dark" : nil } ?? false
         let scheme: ColorScheme = isDark ? .dark : .light
         let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
@@ -326,65 +326,6 @@ enum Shots {
             }
         }
 
-        if let outPath, name == "settings" || name.hasPrefix("settings-") {
-            let suffix = name == "settings" ? "general" : String(name.dropFirst("settings-".count))
-            let isEmptyHistory = suffix == "history-empty"
-            if isEmptyHistory {
-                state.tasks = []
-            }
-            let targetPane: SettingsView.Pane = {
-                switch suffix {
-                case "history", "history-empty": return .history
-                case "profiles": return .profiles
-                case "voice": return .voice
-                case "models": return .models
-                case "safety": return .safety
-                case "shortcuts": return .shortcuts
-                case "privacy": return .privacy
-                case "about": return .about
-                default: return .general
-                }
-            }()
-            let customHeight = argv.firstIndex(of: "--height")
-                .flatMap { $0 + 1 < argv.count ? Double(argv[$0 + 1]) : nil }
-                .map { CGFloat($0) }
-            let winHeight = customHeight ?? SettingsMetrics.windowHeight
-            let cgImage: CGImage? = MainActor.assumeIsolated {
-                state.activeProfileName = "Alex Mercer"
-                let canvas = settingsHeadlessPreviewCanvas(
-                    state: state,
-                    pane: targetPane,
-                    isDark: isDark,
-                    windowHeight: winHeight
-                )
-                .environment(\.colorScheme, scheme)
-                .environment(\.livingAvatarStatic, true)
-                .environment(\.profileShotStatic, true)
-                let renderer = ImageRenderer(content: canvas)
-                renderer.scale = 2
-                var rendered: CGImage?
-                (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
-                    rendered = renderer.cgImage
-                }
-                return rendered
-            }
-            guard let cgImage,
-                  let png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]) else {
-                fputs("failed to render headless shot \(name)\n", stderr)
-                exit(1)
-            }
-            let url = URL(fileURLWithPath: outPath)
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            do {
-                try png.write(to: url)
-                print(url.path)
-                exit(0)
-            } catch {
-                fputs("failed to write \(outPath): \(error)\n", stderr)
-                exit(1)
-            }
-        }
-
         let w: NSWindow
         switch name {
         case "popover", "popover-demo", "popover-idle", "popover-8-actors":
@@ -421,19 +362,7 @@ enum Shots {
             if isEmptyHistory {
                 state.tasks = []
             }
-            let targetPane: SettingsView.Pane = {
-                switch suffix {
-                case "history", "history-empty": return .history
-                case "profiles": return .profiles
-                case "voice": return .voice
-                case "models": return .models
-                case "safety": return .safety
-                case "shortcuts": return .shortcuts
-                case "privacy": return .privacy
-                case "about": return .about
-                default: return .general
-                }
-            }()
+            let targetPane = SettingsView.Pane.allCases.first { suffix.hasPrefix($0.rawValue.lowercased()) } ?? .general
             w = AppWindows.make("settings", state: state)
             let customHeight = argv.firstIndex(of: "--height")
                 .flatMap { $0 + 1 < argv.count ? Double(argv[$0 + 1]) : nil }
@@ -449,22 +378,23 @@ enum Shots {
         default:
             w = AppWindows.make(name, state: state)
         }
-        w.level = .floating
-        w.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        w.center()
-        w.orderFrontRegardless()
-        keep.append(w)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
-            let mainH = CGDisplayBounds(CGMainDisplayID()).height
-            let f = w.frame
-            let s = String(format: "%.0f,%.0f,%.0f,%.0f", f.minX, mainH - f.maxY, f.width, f.height)
-            // Window id for `screencapture -l` (captures only this window).
-            if let i = argv.firstIndex(of: "--frame-file"), i + 1 < argv.count {
-                try? String(w.windowNumber).write(toFile: argv[i + 1], atomically: true, encoding: .utf8)
-            }
-            print("window \(w.windowNumber) \(s)")
+        // The window is laid out and drawn into a file but never ordered in, so a capture can
+        // never cover, flash on, or take focus from the person's screen.
+        guard let outPath, let view = w.contentView?.superview ?? w.contentView else {
+            fputs("--shot \(name) needs --out FILE\n", stderr)
+            exit(2)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { exit(0) }
+        keep.append(w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            view.layoutSubtreeIfNeeded()
+            let url = URL(fileURLWithPath: outPath)
+            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(1) }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            guard let png = rep.representation(using: .png, properties: [:]), (try? png.write(to: url)) != nil else { exit(1) }
+            print(url.path)
+            exit(0)
+        }
         app.run()
     }
 
@@ -1008,66 +938,6 @@ enum Shots {
             }
             .padding(24)
         }
-        .fixedSize()
-    }
-
-    /// 100% headless off-screen `ImageRenderer` stage for every Settings tab (ZERO window activation).
-    @MainActor
-    private static func settingsHeadlessPreviewCanvas(
-        state: AppState,
-        pane: SettingsView.Pane,
-        isDark: Bool,
-        windowHeight: CGFloat
-    ) -> some View {
-        let windowSurface = isDark ? srgb(0x16171A) : srgb(0xF6F6F7)
-        let windowStroke = isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.09)
-        let settings = SettingsView(state: state, initialPane: pane)
-        let profileController = ProfileSetupController.previewSample()
-
-        return ZStack {
-            HStack(alignment: .top, spacing: 0) {
-                SettingsSidebarColumn(
-                    selectedPane: .constant(pane),
-                    searchText: .constant(""),
-                    profile: settings.sidebarProfileSummary,
-                    showTrafficLights: true,
-                    cornerRadius: Theme.Radius.tahoeSidebar
-                )
-                .frame(width: SettingsMetrics.sidebarIdealWidth)
-                .padding(.vertical, Theme.Radius.tahoeSidebarInset)
-                .padding(.leading, Theme.Radius.tahoeSidebarInset)
-
-                VStack(alignment: .leading, spacing: 0) {
-                    SettingsStaticToolbarHeader(
-                        title: pane.rawValue,
-                        canGoBack: pane != .general,
-                        canGoForward: false,
-                        showCompactTitle: false
-                    )
-
-                    Group {
-                        if pane == .profiles {
-                            ProfileSetupView(state: state, controller: profileController)
-                        } else {
-                            settings.detailContent(for: pane)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .toggleStyle(CanopySwitch())
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            }
-            .frame(width: SettingsMetrics.windowWidth, height: windowHeight)
-            .background(windowSurface)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.tahoeWindow, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.tahoeWindow, style: .continuous)
-                    .strokeBorder(windowStroke, lineWidth: 0.75)
-            )
-            .shadow(color: Color.black.opacity(isDark ? 0.45 : 0.14), radius: 22, y: 10)
-            .padding(24)
-        }
-        .background(isDark ? srgb(0x0B0C10) : srgb(0xE6E5E3))
         .fixedSize()
     }
 

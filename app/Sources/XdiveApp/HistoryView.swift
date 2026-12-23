@@ -298,9 +298,7 @@ struct SettingsHistoryPane: View {
                             symbol: "gearshape",
                             variant: .secondary
                         ) {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") {
-                                NSWorkspace.shared.open(url)
-                            }
+                            PermissionsModel.open(pane)
                         }
                         .padding(.top, 2)
                     }
@@ -334,7 +332,7 @@ struct SettingsHistoryPane: View {
                 }
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: ScreenLookControlMetrics.gap) {
                 Spacer(minLength: 0)
                 ScreenLookTactileButton(title: "Preview replay", symbol: "play", variant: .secondary) {
                     state.mode = .dryRun

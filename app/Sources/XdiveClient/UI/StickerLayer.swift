@@ -1955,15 +1955,15 @@ public struct StickerGifMemePickerView: View {
                         model.scheduleFetch(immediate: false)
                     }
                 if !model.searchQuery.isEmpty {
-                    Button {
-                        model.searchQuery = ""
-                        model.scheduleFetch(immediate: true)
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Theme.Palette.ink3)
-                    }
-                    .buttonStyle(.plain)
+                    ScreenLookTactileButton(
+                        symbol: "xmark",
+                        variant: .subtle,
+                        accessibilityLabelText: "Clear search",
+                        action: {
+                            model.searchQuery = ""
+                            model.scheduleFetch(immediate: true)
+                        }
+                    )
                 }
             }
             .padding(.horizontal, 10)

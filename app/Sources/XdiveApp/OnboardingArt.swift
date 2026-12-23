@@ -966,7 +966,7 @@ struct PermissionsArt: View {
                     stepPill(step, done: isDone, current: isCurrent)
                 }
             }
-            .frame(width: 158, alignment: .leading)
+            .frame(width: 184, alignment: .leading)
 
             if let active {
                 guidedPreviewCard(for: active, t: t)
@@ -983,7 +983,7 @@ struct PermissionsArt: View {
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(done ? P.landed : (current ? P.canopy : P.ink3))
                 .frame(width: 18)
-            Text(step.paneTitle)
+            Text(step.paneTitle.replacingOccurrences(of: "System & App ", with: ""))
                 .font(.system(size: 12, weight: (current || done) ? .semibold : .medium))
                 .foregroundStyle(done ? P.ink2 : (current ? P.ink : P.ink3))
                 .lineLimit(1)

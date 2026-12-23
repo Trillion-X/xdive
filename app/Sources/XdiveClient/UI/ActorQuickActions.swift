@@ -632,7 +632,6 @@ public struct AgentOpenInPopover: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.livingAvatarStatic) private var avatarStatic
-    @ViewState private var chatHereHovered: Bool = false
 
     public init(
         actorName: String,
@@ -779,24 +778,13 @@ public struct AgentOpenInPopover: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let onChatHere {
-                    Button(action: onChatHere) {
-                        HStack(spacing: 3) {
-                            Image(systemName: "bubble.left")
-                                .font(.system(size: 9.5, weight: .semibold))
-                            Text("Chat here")
-                                .font(.system(size: 10, weight: .medium))
-                        }
-                        .foregroundStyle(Theme.Palette.ink2)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2.5)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(chatHereHovered ? Theme.Palette.glassHover : Theme.Palette.glassWell)
-                        )
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .onHover { chatHereHovered = $0 }
-                    .accessibilityLabel("Chat here with \(ActiveActors.shortName(for: actorName))")
+                    ScreenLookTactileButton(
+                        title: "Chat here",
+                        symbol: "bubble.left",
+                        variant: .subtle,
+                        accessibilityLabelText: "Chat here with \(ActiveActors.shortName(for: actorName))",
+                        action: onChatHere
+                    )
                 }
             }
             .padding(.horizontal, 8)
@@ -1409,42 +1397,34 @@ private struct HarnessPickerRow: View {
             .accessibilityLabel("Open in \(item.name)")
 
             if hovered && (canMoveUp || canMoveDown) {
-                HStack(spacing: 1) {
+                HStack(spacing: ScreenLookControlMetrics.gap) {
                     if canMoveUp, let onMoveUp {
-                        Button(action: onMoveUp) {
-                            Image(systemName: "chevron.up")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(Theme.Palette.ink3)
-                                .frame(width: 15, height: 18)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
-                        .accessibilityLabel("Move \(item.name) up")
+                        ScreenLookTactileButton(
+                            symbol: "chevron.up",
+                            variant: .subtle,
+                            accessibilityLabelText: "Move \(item.name) up",
+                            action: onMoveUp
+                        )
                     }
                     if canMoveDown, let onMoveDown {
-                        Button(action: onMoveDown) {
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(Theme.Palette.ink3)
-                                .frame(width: 15, height: 18)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
-                        .accessibilityLabel("Move \(item.name) down")
+                        ScreenLookTactileButton(
+                            symbol: "chevron.down",
+                            variant: .subtle,
+                            accessibilityLabelText: "Move \(item.name) down",
+                            action: onMoveDown
+                        )
                     }
                 }
             }
 
             if let onToggleFavorite, item.isFavorite || hovered {
-                Button(action: onToggleFavorite) {
-                    Image(systemName: item.isFavorite ? "star.fill" : "star")
-                        .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(item.isFavorite ? Theme.Palette.hold : Theme.Palette.ink3)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(TactilePressStyle(isIcon: true))
-                .accessibilityLabel(item.isFavorite ? "Unfavorite \(item.name)" : "Favorite \(item.name)")
+                ScreenLookTactileButton(
+                    symbol: item.isFavorite ? "star.fill" : "star",
+                    variant: .subtle,
+                    tint: item.isFavorite ? Theme.Palette.hold : nil,
+                    accessibilityLabelText: item.isFavorite ? "Unfavorite \(item.name)" : "Favorite \(item.name)",
+                    action: onToggleFavorite
+                )
             }
         }
         .padding(.horizontal, 8)
@@ -1492,11 +1472,10 @@ public struct FocusedActorDetailStrip: View {
     @ViewState private var messageDraft: String
     @ViewState private var sending: Bool = false
     @ViewState private var sentNotice: Bool = false
-    @ViewState private var openInHovered: Bool = false
-    @ViewState private var msgHovered: Bool = false
-    @ViewState private var muteHovered: Bool = false
-    @ViewState private var viewSurfaceHovered: Bool = false
-    @ViewState private var callActionHovered: Bool = false
+
+    private var canSendDraft: Bool {
+        !sending && !messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     @FocusState private var composerFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.livingAvatarStatic) private var avatarStatic
@@ -1625,23 +1604,18 @@ public struct FocusedActorDetailStrip: View {
 
                 HStack(spacing: 6) {
                     if onOpenIn != nil {
-                        Button {
-                            onLoadHarnesses?()
-                            openInPresented.toggle()
-                        } label: {
-                            HStack(spacing: 3) {
-                                Text("Open in")
-                                    .font(.system(size: 11, weight: .medium))
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 8, weight: .semibold))
+                        ScreenLookTactileButton(
+                            title: "Open in",
+                            variant: .subtle,
+                            isOpen: openInPresented,
+                            opensMenu: true,
+                            tooltip: "Open \(shortName) in an installed app or terminal",
+                            accessibilityLabelText: "Open \(shortName) in",
+                            action: {
+                                onLoadHarnesses?()
+                                openInPresented.toggle()
                             }
-                            .foregroundStyle(openInPresented || openInHovered ? Theme.Palette.ink : Theme.Palette.ink2)
-                            .padding(.horizontal, 7)
-                            .frame(height: 24)
-                            .buttonFace(primary: false, pressed: openInPresented, cornerRadius: Theme.Radius.chip)
-                        }
-                        .buttonStyle(TactilePressStyle())
-                        .onHover { openInHovered = $0 }
+                        )
                         .openInBubblePopover(
                             isPresented: $openInPresented,
                             actorName: actor.name,
@@ -1651,106 +1625,72 @@ public struct FocusedActorDetailStrip: View {
                             openInPresented = false
                             onOpenIn?(actor, chosen)
                         }
-                        .xdiveTooltip("Open \(shortName) in an installed app or terminal", visibleTriggerLabel: "Open in")
-                        .accessibilityLabel("Open \(shortName) in")
                     }
 
                     if let onViewSurface {
-                        Button {
-                            onViewSurface(actor)
-                        } label: {
-                            Image(systemName: "rectangle.inset.filled.on.rectangle")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(viewSurfaceHovered ? Theme.Palette.ink : Theme.Palette.ink2)
-                                .frame(minWidth: 26, minHeight: 24)
-                                .frame(height: 24)
-                                .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                        }
-                        .buttonStyle(TactilePressStyle())
-                        .onHover { viewSurfaceHovered = $0 }
-                        .xdiveTooltip("View \(shortName)'s live surface")
-                        .accessibilityLabel("View \(shortName) live surface")
+                        ScreenLookTactileButton(
+                            symbol: "rectangle.inset.filled.on.rectangle",
+                            variant: .subtle,
+                            tooltip: "View \(shortName)'s live surface",
+                            accessibilityLabelText: "View \(shortName) live surface",
+                            action: { onViewSurface(actor) }
+                        )
                     }
 
                     if onSendMessage != nil {
-                        Button {
-                            withAnimation(Theme.Motion.snappy) {
-                                messageExpanded.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: sentNotice ? "checkmark" : "bubble.left")
-                                    .font(.system(size: 10, weight: .semibold))
-                                if sentNotice {
-                                    Text("Sent")
-                                        .font(.system(size: 10.5, weight: .medium))
-                                        .fixedSize()
+                        ScreenLookTactileButton(
+                            title: sentNotice ? "Sent" : nil,
+                            symbol: sentNotice ? "checkmark" : "bubble.left",
+                            variant: .subtle,
+                            isOpen: messageExpanded,
+                            tint: sentNotice ? Theme.Palette.landed : nil,
+                            tooltip: "Message \(shortName)",
+                            accessibilityLabelText: "Message \(shortName)",
+                            action: {
+                                withAnimation(Theme.Motion.snappy) {
+                                    messageExpanded.toggle()
                                 }
                             }
-                            .foregroundStyle(sentNotice ? Theme.Palette.landed : (messageExpanded || msgHovered ? Theme.Palette.ink : Theme.Palette.ink2))
-                            .padding(.horizontal, sentNotice ? 7 : 0)
-                            .frame(minWidth: 26, minHeight: 24)
-                            .frame(height: 24)
-                            .buttonFace(primary: false, pressed: messageExpanded, cornerRadius: Theme.Radius.chip)
-                        }
-                        .buttonStyle(TactilePressStyle())
-                        .onHover { msgHovered = $0 }
-                        .xdiveTooltip("Message \(shortName)")
-                        .accessibilityLabel("Message \(shortName)")
+                        )
                     }
 
                     if let onToggleMute {
-                        Button {
-                            onToggleMute(actor)
-                        } label: {
-                            Image(systemName: isMuted ? "speaker.slash.fill" : "speaker.wave.2")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(isMuted ? Theme.Palette.cutaway : (muteHovered ? Theme.Palette.ink : Theme.Palette.ink2))
-                                .frame(minWidth: 26, minHeight: 24)
-                                .frame(height: 24)
-                                .buttonFace(primary: false, pressed: isMuted, cornerRadius: Theme.Radius.chip)
-                        }
-                        .buttonStyle(TactilePressStyle())
-                        .onHover { muteHovered = $0 }
-                        .xdiveTooltip(isMuted ? "Unmute \(shortName)'s voice" : "Mute \(shortName)'s voice")
-                        .accessibilityLabel(isMuted ? "Unmute \(shortName)" : "Mute \(shortName)")
+                        ScreenLookTactileButton(
+                            symbol: isMuted ? "speaker.slash.fill" : "speaker.wave.2",
+                            variant: .subtle,
+                            isActive: isMuted,
+                            tint: isMuted ? Theme.Palette.cutaway : nil,
+                            tooltip: isMuted ? "Unmute \(shortName)'s voice" : "Mute \(shortName)'s voice",
+                            accessibilityLabelText: isMuted ? "Unmute \(shortName)" : "Mute \(shortName)",
+                            action: { onToggleMute(actor) }
+                        )
                     }
 
                     if onCall {
                         if let onLeave {
-                            Button {
-                                onLeave(actor)
-                            } label: {
-                                Text("Kick")
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(callActionHovered ? Theme.Palette.cutaway : Theme.Palette.ink2)
-                                    .padding(.horizontal, 7)
-                                    .frame(height: 24)
-                                    .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                            }
-                            .buttonStyle(TactilePressStyle())
-                            .onHover { callActionHovered = $0 }
-                            .xdiveTooltip("Kick \(shortName) from this live call", visibleTriggerLabel: "Kick")
-                            .accessibilityLabel("Kick \(shortName) from call")
+                            ScreenLookTactileButton(
+                                title: "Kick",
+                                variant: .subtle,
+                                tooltip: "Kick \(shortName) from this live call",
+                                accessibilityLabelText: "Kick \(shortName) from call",
+                                action: { onLeave(actor) }
+                            )
                         } else if let onRename {
-                            Button("Rename") { onRename(actor) }
-                                .buttonStyle(LinkButton(color: Theme.Palette.ink2))
-                                .xdiveTooltip("Rename \(actor.name)", visibleTriggerLabel: "Rename")
+                            ScreenLookTactileButton(
+                                title: "Rename",
+                                variant: .subtle,
+                                tooltip: "Rename \(actor.name)",
+                                action: { onRename(actor) }
+                            )
                         }
                     } else if let onInvite {
-                        Button {
-                            onInvite(actor)
-                        } label: {
-                            Text(inviteCopied ? "Copied invite" : "Invite")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Theme.Palette.ink)
-                                .padding(.horizontal, 8)
-                                .frame(height: 24)
-                                .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                        }
-                        .buttonStyle(TactilePressStyle())
-                        .xdiveTooltip("Copy 1-line call invite and attach installed harnesses", visibleTriggerLabel: inviteCopied ? "Copied invite" : "Invite")
-                        .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite \(shortName) to call")
+                        ScreenLookTactileButton(
+                            title: inviteCopied ? "Copied invite" : "Invite",
+                            variant: .subtle,
+                            tooltip: "Copy 1-line call invite and attach installed harnesses",
+                            accessibilityLabelText: inviteCopied ? "Copied invite" : "Invite \(shortName) to call",
+                            action: { onInvite(actor) }
+                        )
                     }
                 }
                 .fixedSize()
@@ -1789,17 +1729,13 @@ public struct FocusedActorDetailStrip: View {
                             .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
                     )
 
-                    Button(action: submitMessage) {
-                        Text(sending ? "…" : (sentNotice ? "Sent" : "Send"))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(Theme.Palette.ink)
-                            .padding(.horizontal, 10)
-                            .frame(height: 28)
-                            .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .disabled(sending || messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityLabel("Send message to \(shortName)")
+                    ScreenLookTactileButton(
+                        title: sending ? "…" : (sentNotice ? "Sent" : "Send"),
+                        variant: canSendDraft ? .primary : .subtle,
+                        accessibilityLabelText: "Send message to \(shortName)",
+                        action: submitMessage
+                    )
+                    .disabled(!canSendDraft)
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))
                 .onAppear {
@@ -1844,9 +1780,10 @@ public struct MultiTargetActorDetailStrip: View {
     @ViewState private var messageDraft: String = ""
     @ViewState private var sending: Bool = false
     @ViewState private var sentNotice: Bool = false
-    @ViewState private var msgHovered: Bool = false
-    @ViewState private var viewHovered: Bool = false
-    @ViewState private var allHovered: Bool = false
+
+    private var canSendDraft: Bool {
+        !sending && !messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
     @FocusState private var composerFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.livingAvatarStatic) private var avatarStatic
@@ -1934,57 +1871,38 @@ public struct MultiTargetActorDetailStrip: View {
 
                 HStack(spacing: 4) {
                     if let onViewSurfaces {
-                        Button {
-                            onViewSurfaces(actors)
-                        } label: {
-                            HStack(spacing: 3) {
-                                Image(systemName: "square.grid.2x2")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                Text("View \(actors.count)")
-                                    .font(.system(size: 11, weight: .medium))
-                            }
-                            .foregroundStyle(viewHovered ? Theme.Palette.ink : Theme.Palette.ink2)
-                            .padding(.horizontal, 7)
-                            .frame(height: 24)
-                            .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                        }
-                        .buttonStyle(TactilePressStyle())
-                        .onHover { viewHovered = $0 }
-                        .xdiveTooltip("Open \(actors.count) live surfaces side-by-side", visibleTriggerLabel: "View \(actors.count)")
-                        .accessibilityLabel("View \(actors.count) surfaces")
+                        ScreenLookTactileButton(
+                            title: "View \(actors.count)",
+                            symbol: "square.grid.2x2",
+                            variant: .subtle,
+                            tooltip: "Open \(actors.count) live surfaces side-by-side",
+                            accessibilityLabelText: "View \(actors.count) surfaces",
+                            action: { onViewSurfaces(actors) }
+                        )
                     }
 
                     if onSendMessage != nil {
-                        Button {
-                            withAnimation(Theme.Motion.snappy) {
-                                messageExpanded.toggle()
+                        ScreenLookTactileButton(
+                            symbol: "bubble.left",
+                            variant: .subtle,
+                            isOpen: messageExpanded,
+                            tooltip: "Message \(actors.count) targeted agents",
+                            accessibilityLabelText: "Message \(actors.count) targeted agents",
+                            action: {
+                                withAnimation(Theme.Motion.snappy) {
+                                    messageExpanded.toggle()
+                                }
                             }
-                        } label: {
-                            Image(systemName: "bubble.left")
-                                .font(.system(size: 10, weight: .semibold))
-                                .foregroundStyle(messageExpanded || msgHovered ? Theme.Palette.ink : Theme.Palette.ink2)
-                                .frame(minWidth: 26, minHeight: 24)
-                                .frame(height: 24)
-                                .buttonFace(primary: false, pressed: messageExpanded, cornerRadius: Theme.Radius.chip)
-                        }
-                        .buttonStyle(TactilePressStyle())
-                        .onHover { msgHovered = $0 }
-                        .xdiveTooltip("Message \(actors.count) targeted agents")
-                        .accessibilityLabel("Message \(actors.count) targeted agents")
+                        )
                     }
 
-                    Button(action: onTargetAll) {
-                        Text("All")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(allHovered ? Theme.Palette.ink : Theme.Palette.ink2)
-                            .padding(.horizontal, 8)
-                            .frame(height: 24)
-                            .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .onHover { allHovered = $0 }
-                    .xdiveTooltip("Return to talking to all live agents", visibleTriggerLabel: "All")
-                    .accessibilityLabel("Target all agents")
+                    ScreenLookTactileButton(
+                        title: "All",
+                        variant: .subtle,
+                        tooltip: "Return to talking to all live agents",
+                        accessibilityLabelText: "Target all agents",
+                        action: onTargetAll
+                    )
                 }
                 .fixedSize()
                 .layoutPriority(1)
@@ -2022,17 +1940,13 @@ public struct MultiTargetActorDetailStrip: View {
                             .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
                     )
 
-                    Button(action: submitMessage) {
-                        Text(sending ? "…" : (sentNotice ? "Sent" : "Send"))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(Theme.Palette.ink)
-                            .padding(.horizontal, 10)
-                            .frame(height: 28)
-                            .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .disabled(sending || messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityLabel("Send message to \(actors.count) agents")
+                    ScreenLookTactileButton(
+                        title: sending ? "…" : (sentNotice ? "Sent" : "Send"),
+                        variant: canSendDraft ? .primary : .subtle,
+                        accessibilityLabelText: "Send message to \(actors.count) agents",
+                        action: submitMessage
+                    )
+                    .disabled(!canSendDraft)
                 }
                 .transition(.opacity.combined(with: .move(edge: .top)))
                 .onAppear {
@@ -2082,7 +1996,6 @@ public struct ActorQuickActionCard: View {
     public var onRename: ((ActorSeen) -> Void)?
     public var onDismiss: (() -> Void)?
 
-    @ViewState private var closeHovered: Bool = false
     @Environment(\.colorScheme) private var colorScheme
 
     public init(
@@ -2165,21 +2078,14 @@ public struct ActorQuickActionCard: View {
                 Spacer(minLength: 6)
 
                 if let onDismiss {
-                    Button(action: onDismiss) {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(closeHovered ? Theme.Palette.ink : Theme.Palette.ink3)
-                            .frame(width: 22, height: 22)
-                            .background(
-                                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                    .fill(closeHovered ? Theme.Palette.glassHover : Color.clear)
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .onHover { closeHovered = $0 }
-                    .xdiveTooltip("Close", shortcut: "Esc")
-                    .accessibilityLabel("Close \(shortName) actions")
+                    ScreenLookTactileButton(
+                        symbol: "xmark",
+                        variant: .subtle,
+                        tooltip: "Close",
+                        tooltipShortcut: "Esc",
+                        accessibilityLabelText: "Close \(shortName) actions",
+                        action: onDismiss
+                    )
                 }
             }
 

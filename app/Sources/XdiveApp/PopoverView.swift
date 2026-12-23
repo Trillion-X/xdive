@@ -20,9 +20,8 @@ typealias PopoverResizeEdge = ScreenLookResizeEdge
 /// mention dropdown, and decision actions. Every nested surface satisfies `R_outer - inset = R_inner`.
 enum PopoverRoomMetrics {
     static let cardRadius: CGFloat = Theme.Radius.card // 12pt
-    static let composerRailInset: CGFloat = 10
-    static let composerTrayRadius: CGFloat = Theme.Radius.concentricOuter(inner: Theme.Radius.chip, inset: composerRailInset) // 16pt
-    static let composerButtonRadius: CGFloat = Theme.Radius.concentricInner(outer: composerTrayRadius, inset: composerRailInset) // 6pt
+    static let composerRailInset: CGFloat = 8
+    static let composerTrayRadius: CGFloat = Theme.Radius.concentricOuter(inner: ScreenLookControlMetrics.cornerRadius, inset: composerRailInset) // 16pt
     static let headerBadgeInset: CGFloat = 6
     static let headerBadgeRadius: CGFloat = Theme.Radius.concentricInner(outer: cardRadius, inset: headerBadgeInset) // 6pt
     static let mentionOuterRadius: CGFloat = Theme.Radius.card // 12pt
@@ -424,24 +423,15 @@ struct PopoverView: View {
     @ViewState private var mentionPickerSuppressed: Bool = false
     @ViewState private var mentionHighlightedIndex: Int = 0
     @ViewState private var mentionHoveredIndex: Int? = nil
-    @ViewState private var composerCancelHovered = false
-    @ViewState private var composerDoneHovered = false
-    @ViewState private var composerMentionHovered = false
-    @ViewState private var composerMicHovered = false
     @ViewState private var resizeGripHovered = false
     @ViewState private var focusedActorID: String?
     @ViewState private var targetedActorIDs: [String] = []
     @ViewState private var savedTurnTargets: [String]? = nil
     @ViewState private var selectedKindFilter: String? = nil
     @ViewState private var liveBurstExpanded: Bool = false
-    @ViewState private var stepsHovered = false
     @ViewState private var showAddPeerLauncher: Bool
     @ViewState private var showRoomSwitcherCard: Bool = false
     @ViewState private var inviteCopied = false
-    @ViewState private var inviteHovered = false
-    @ViewState private var handHovered = false
-    @ViewState private var dropsHovered = false
-    @ViewState private var filterHovered = false
     @ViewState private var showShareQRPopover = false
     @ViewState private var dropTargetActor: ActorSeen? = nil
     @ViewState private var quickDropText: String = ""
@@ -452,8 +442,6 @@ struct PopoverView: View {
     @ViewState private var loadingHarnessesActorIDs: Set<String> = []
     @ViewState private var messageExpanded = false
     @ViewState private var multiMessageExpanded = false
-    @ViewState private var micMuteHovered = false
-    @ViewState private var speakerMixerHovered = false
     @FocusState private var inlineComposerFocused: Bool
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1249,11 +1237,11 @@ struct PopoverView: View {
         let status = statusText
         let showProblem = (state.status != .connected) || (state.menuBarActivity.displayLabel == .error)
         let partyDesc = state.partyPresence.currentDescriptor
-        let partyTint: Color = {
+        let partyTint: Color? = {
             switch state.partyPresence.effectiveMode {
             case "open": return P.landed
             case "lock": return P.cutaway
-            default: return P.ink2
+            default: return nil
             }
         }()
         let voiceMuted = state.voiceMuted || state.voiceVolume <= 0.001
@@ -1304,22 +1292,19 @@ struct PopoverView: View {
                     }
                 }
 
-            HStack(spacing: 4) {
+            HStack(spacing: ScreenLookControlMetrics.gap) {
                 // Invite (unified hover + direct-click popover)
-                Button {
+                ScreenLookTactileButton(
+                    title: inviteCopied ? "Copied" : "Invite",
+                    symbol: inviteCopied ? "checkmark" : "paperplane",
+                    variant: .subtle,
+                    isOpen: inviteActive,
+                    tint: inviteCopied ? P.landed : nil
+                ) {
                     ensureInviteLinkReady()
                     hoverPopoverGroup.toggleClickPin(id: "invite")
-                } label: {
-                    inviteHeaderLabel(active: inviteActive)
                 }
-                .buttonStyle(TactilePressStyle())
-                .fixedSize(horizontal: true, vertical: false)
-                .onHover { hovering in
-                    inviteHovered = hovering
-                    if hovering {
-                        ensureInviteLinkReady()
-                    }
-                }
+                .onHover { if $0 { ensureInviteLinkReady() } }
                 .screenLookHoverPopover(id: "invite", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
                     InviteHoverPopoverView(
                         surfaceShare: state.surfaceShare,
@@ -1333,17 +1318,9 @@ struct PopoverView: View {
 
                 // Hand / Screen access (unified hover + direct-click popover)
                 if !showProblem {
-                    Button {
+                    ScreenLookTactileButton(symbol: partyDesc.symbol, variant: .subtle, isOpen: handActive, tint: partyTint) {
                         hoverPopoverGroup.toggleClickPin(id: "hand")
-                    } label: {
-                        Image(systemName: partyDesc.symbol)
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(handHovered || handActive ? P.ink : partyTint)
-                            .frame(width: 28, height: 28)
-                            .glassControlFace(elevated: handActive, hovered: handHovered, cornerRadius: Theme.Radius.button)
                     }
-                    .buttonStyle(TactilePressStyle(isIcon: true))
-                    .onHover { handHovered = $0 }
                     .screenLookHoverPopover(id: "hand", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
                         PartyPresenceHoverContent(controller: state.partyPresence) {
                             hoverPopoverGroup.dismiss(id: "hand")
@@ -1353,32 +1330,25 @@ struct PopoverView: View {
                 }
 
                 // Drops inbox (unified hover + direct-click popover)
-                Button {
+                ScreenLookTactileButton(symbol: "tray", variant: .subtle, isOpen: dropsActive, tint: state.unreadDropsCount > 0 ? P.canopy : nil) {
                     if !shotStatic {
                         Task { _ = await state.refreshDropsInbox() }
                     }
                     hoverPopoverGroup.toggleClickPin(id: "drops")
-                } label: {
-                    ZStack(alignment: .topTrailing) {
-                        Image(systemName: "tray")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(state.unreadDropsCount > 0 ? P.canopy : (dropsHovered || dropsActive ? P.ink : P.ink2))
-                            .frame(width: 28, height: 28)
-                            .glassControlFace(elevated: dropsActive, hovered: dropsHovered, cornerRadius: Theme.Radius.button)
-                        if state.unreadDropsCount > 0 {
-                            Text("\(min(state.unreadDropsCount, 99))")
-                                .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(Color.white)
-                                .padding(.horizontal, 3.5)
-                                .frame(minWidth: 13, minHeight: 13)
-                                .background(Capsule().fill(P.canopy))
-                                .offset(x: 2, y: -1)
-                        }
+                }
+                .overlay(alignment: .topTrailing) {
+                    if state.unreadDropsCount > 0 {
+                        Text("\(min(state.unreadDropsCount, 99))")
+                            .font(.system(size: 8.5, weight: .bold))
+                            .foregroundStyle(Color.white)
+                            .padding(.horizontal, 3.5)
+                            .frame(minWidth: 13, minHeight: 13)
+                            .background(Capsule().fill(P.canopy))
+                            .offset(x: 2, y: -1)
+                            .allowsHitTesting(false)
                     }
                 }
-                .buttonStyle(TactilePressStyle(isIcon: true))
                 .onHover { hovering in
-                    dropsHovered = hovering
                     if hovering && !shotStatic {
                         Task { _ = await state.refreshDropsInbox() }
                     }
@@ -1389,17 +1359,15 @@ struct PopoverView: View {
                 .accessibilityLabel(state.unreadDropsCount > 0 ? "Drops inbox, \(state.unreadDropsCount) unread" : "Drops inbox")
 
                 // Sound mixer + per-peer mute toggles (unified hover + direct-click popover)
-                Button {
+                ScreenLookTactileButton(
+                    symbol: allOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                    variant: .subtle,
+                    isActive: allOutputMuted,
+                    isOpen: soundActive,
+                    tint: allOutputMuted ? P.cutaway : nil
+                ) {
                     hoverPopoverGroup.toggleClickPin(id: "sound")
-                } label: {
-                    Image(systemName: allOutputMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(allOutputMuted ? P.cutaway : (soundActive || speakerMixerHovered ? P.ink : P.ink2))
-                        .frame(width: 28, height: 28)
-                        .glassControlFace(elevated: soundActive || allOutputMuted, hovered: speakerMixerHovered, cornerRadius: Theme.Radius.button)
                 }
-                .buttonStyle(TactilePressStyle(isIcon: true))
-                .onHover { speakerMixerHovered = $0 }
                 .screenLookHoverPopover(id: "sound", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
                     ScreenLookAudioMixerPanel(
                         voiceMuted: $state.voiceMuted,
@@ -1425,50 +1393,44 @@ struct PopoverView: View {
 
                 // Mic Mute appears ONLY during active liveDuplex
                 if state.voiceCaptureMode == .liveDuplex {
-                    Button {
+                    ScreenLookTactileButton(
+                        symbol: state.isMicMuted ? "mic.slash.fill" : "mic.fill",
+                        variant: .subtle,
+                        isActive: state.isMicMuted,
+                        tint: state.isMicMuted ? P.cutaway : nil
+                    ) {
                         state.toggleMicMute()
-                    } label: {
-                        Image(systemName: state.isMicMuted ? "mic.slash.fill" : "mic.fill")
-                            .font(.system(size: 10.5, weight: .semibold))
-                            .foregroundStyle(state.isMicMuted ? P.cutaway : (micMuteHovered ? P.ink : P.ink2))
-                            .frame(width: 28, height: 28)
-                            .glassControlFace(elevated: state.isMicMuted, hovered: micMuteHovered, cornerRadius: Theme.Radius.button)
                     }
-                    .buttonStyle(TactilePressStyle())
-                    .onHover { micMuteHovered = $0 }
                     .xdiveTooltip(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
                     .accessibilityLabel(Self.micMuteTooltip(isMicMuted: state.isMicMuted))
-                    .fixedSize()
                 }
 
-                CompactHeaderIconButton(
-                    icon: cursorVisibility.showAllCursors ? "eye" : "eye.slash",
-                    tooltip: Self.allCursorsTooltip(showAll: cursorVisibility.showAllCursors),
-                    mutedAlert: !cursorVisibility.showAllCursors
+                ScreenLookTactileButton(
+                    symbol: cursorVisibility.showAllCursors ? "eye" : "eye.slash",
+                    variant: .subtle,
+                    isActive: !cursorVisibility.showAllCursors,
+                    tint: cursorVisibility.showAllCursors ? nil : P.cutaway
                 ) {
                     cursorVisibility.toggleShowAllCursors()
                 }
+                .iconTooltip(Self.allCursorsTooltip(showAll: cursorVisibility.showAllCursors))
 
                 if !liveAgents.visible.isEmpty {
-                    CompactHeaderIconButton(
-                        icon: "square.grid.2x2",
-                        tooltip: targetedActors.isEmpty ? "View all live actor surfaces" : "View \(targetedActors.count) selected actor surfaces"
-                    ) {
+                    ScreenLookTactileButton(symbol: "square.grid.2x2", variant: .subtle) {
                         openSurfaceViewer(targetedActors.isEmpty ? liveAgents.visible : targetedActors)
                     }
+                    .iconTooltip(targetedActors.isEmpty ? "View all live actor surfaces" : "View \(targetedActors.count) selected actor surfaces")
                 }
 
                 if let onToggleDock {
-                    CompactHeaderIconButton(
-                        icon: isFloating ? "pin.slash" : "pin",
-                        tooltip: isFloating ? "Unpin & dock back to menu bar" : "Pin as floating panel",
-                        isActive: isFloating
-                    ) {
+                    ScreenLookTactileButton(symbol: isFloating ? "pin.slash" : "pin", variant: .subtle, isActive: isFloating) {
                         onToggleDock()
                     }
+                    .iconTooltip(isFloating ? "Unpin & dock back to menu bar" : "Pin as floating panel")
                 }
 
-                CompactHeaderIconButton(icon: "gearshape", tooltip: "Settings", shortcut: "⌘,", action: openSettings)
+                ScreenLookTactileButton(symbol: "gearshape", variant: .subtle, action: openSettings)
+                    .iconTooltip("Settings", shortcut: "⌘,")
             }
             .fixedSize(horizontal: true, vertical: false)
         }
@@ -1531,7 +1493,7 @@ struct PopoverView: View {
         let titleText = state.rooms.count > 1
             ? "\(state.activeRoomDisplayName) · \(visibleCount)"
             : "Room · \(visibleCount) here"
-        Button {
+        ScreenLookTactileButton(title: titleText, variant: .subtle, isOpen: showRoomSwitcherCard, opensMenu: true, truncates: true) {
             withAnimation(Theme.Motion.snappy) {
                 showRoomSwitcherCard.toggle()
             }
@@ -1540,22 +1502,7 @@ struct PopoverView: View {
                     await state.refreshRooms()
                 }
             }
-        } label: {
-            HStack(spacing: 4) {
-                Text(titleText)
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(P.ink2)
-                    .lineLimit(1)
-                Image(systemName: showRoomSwitcherCard ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(P.ink3)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 24)
-            .glassControlFace(elevated: showRoomSwitcherCard, cornerRadius: Theme.Radius.chip)
         }
-        .buttonStyle(TactilePressStyle())
-        .fixedSize(horizontal: true, vertical: false)
         .accessibilityLabel("Switch or create room")
     }
 
@@ -1570,24 +1517,12 @@ struct PopoverView: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(P.ink)
                 Spacer(minLength: 4)
-                Button {
+                ScreenLookTactileButton(title: "New room", symbol: "plus", variant: .subtle) {
                     withAnimation(Theme.Motion.snappy) {
                         showRoomSwitcherCard = false
                     }
                     state.promptCreateRoom()
-                } label: {
-                    HStack(spacing: 3) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        Text("New room")
-                            .font(.system(size: 10.5, weight: .medium))
-                    }
-                    .foregroundStyle(P.ink)
-                    .padding(.horizontal, 8)
-                    .frame(height: 22)
-                    .glassControlFace(elevated: true, cornerRadius: Theme.Radius.chip)
                 }
-                .buttonStyle(TactilePressStyle())
             }
 
             VStack(spacing: 2) {
@@ -1619,21 +1554,13 @@ struct PopoverView: View {
                         }
                         .buttonStyle(.plain)
 
-                        Button {
+                        ScreenLookTactileButton(symbol: "pencil", variant: .subtle) {
                             showRoomSwitcherCard = false
                             state.promptRenameRoom(room: room)
-                        } label: {
-                            Image(systemName: "pencil")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(P.ink3)
-                                .frame(width: 22, height: 22)
-                                .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
                         }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
-                        .xdiveTooltip("Rename \(room.name)")
+                        .iconTooltip("Rename \(room.name)")
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
+                    .padding(.leading, 8)
                     .background(
                         RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
                             .fill(isCurrent ? P.glassHover : Color.clear)
@@ -1660,22 +1587,6 @@ struct PopoverView: View {
         }
     }
 
-    private func inviteHeaderLabel(active: Bool) -> some View {
-        HStack(spacing: 4) {
-            Image(systemName: inviteCopied ? "checkmark" : "paperplane")
-                .font(.system(size: 10.5, weight: .semibold))
-            Text(inviteCopied ? "Copied" : "Invite")
-                .font(.system(size: 11, weight: .medium))
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-        }
-        .foregroundStyle(inviteCopied ? P.landed : (active || inviteHovered ? P.ink : P.ink2))
-        .padding(.horizontal, 9)
-        .frame(height: 28)
-        .glassControlFace(elevated: active, hovered: inviteHovered, cornerRadius: Theme.Radius.button)
-        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
-    }
-
     /// Coalesced, sanitized room messages (zero `"Sent to "` acks, zero lone fillers, 45s same-speaker merge).
     private var visibleRoomMessages: [RoomMessageCoalescer.CoalescedMessage] {
         RoomMessageCoalescer.coalesce(state.coordinatorMessages)
@@ -1697,18 +1608,12 @@ struct PopoverView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(P.ink)
                 Spacer(minLength: 4)
-                Button {
+                ScreenLookTactileButton(symbol: "xmark", variant: .subtle) {
                     withAnimation(Theme.Motion.snappy) {
                         coordinatorChatExpanded = false
                     }
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(P.ink2)
-                        .frame(width: 20, height: 20)
-                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
                 }
-                .buttonStyle(TactilePressStyle(isIcon: true))
+                .accessibilityLabel("Hide room messages")
             }
             if msgs.isEmpty {
                 Text("Messages from you and peers in this room appear here.")
@@ -1829,24 +1734,16 @@ struct PopoverView: View {
             return RoomKindFilter.displayLabel(for: selectedKindFilter, catalog: state.peerCatalog)
         }()
 
-        Button {
+        ScreenLookTactileButton(
+            title: labelText,
+            variant: .subtle,
+            isActive: selectedKindFilter != nil,
+            isOpen: active,
+            opensMenu: true,
+            truncates: true
+        ) {
             hoverPopoverGroup.toggleClickPin(id: "filter")
-        } label: {
-            HStack(spacing: 3.5) {
-                Text(labelText)
-                    .font(.system(size: 10.5, weight: selectedKindFilter == nil ? .medium : .semibold))
-                    .foregroundStyle(selectedKindFilter == nil ? (filterHovered || active ? P.ink : P.ink2) : P.canopy)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(selectedKindFilter == nil ? P.ink3 : P.canopy)
-            }
-            .padding(.horizontal, 7)
-            .frame(height: 24)
-            .glassControlFace(elevated: active || selectedKindFilter != nil, hovered: filterHovered, cornerRadius: Theme.Radius.chip)
         }
-        .buttonStyle(TactilePressStyle())
-        .onHover { filterHovered = $0 }
         .screenLookHoverPopover(id: "filter", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Filter by how they work")
@@ -1910,14 +1807,14 @@ struct PopoverView: View {
         .buttonStyle(.plain)
     }
 
-    /// Pinned Row 2 toolbar: `[Room · N here ⌄] [+] [Filter ⌄]` — Spacer — `[Live/Talk] [💬 N] [All]`
+    /// Pinned Row 2 toolbar: `[Room · N here ⌄] [+] [Filter ⌄]` — Spacer — `[Live] [💬 N] [All]`
     @ViewBuilder
     private var roomToolbarRow: some View {
         let visible = liveAgents.visible
-        HStack(spacing: 6) {
+        HStack(spacing: ScreenLookControlMetrics.gap) {
             roomHeaderTitle
 
-            Button {
+            ScreenLookTactileButton(symbol: showAddPeerLauncher ? "xmark" : "plus", variant: .subtle, isOpen: showAddPeerLauncher) {
                 withAnimation(Theme.Motion.snappy) {
                     showAddPeerLauncher.toggle()
                     state.addPeerLauncherOpen = showAddPeerLauncher
@@ -1927,71 +1824,49 @@ struct PopoverView: View {
                         await state.refreshPeerCatalog()
                     }
                 }
-            } label: {
-                Image(systemName: showAddPeerLauncher ? "xmark" : "plus")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(P.ink)
-                    .frame(width: 24, height: 24)
-                    .glassControlFace(elevated: showAddPeerLauncher, cornerRadius: Theme.Radius.chip)
             }
-            .buttonStyle(TactilePressStyle(isIcon: true))
             .accessibilityLabel("Add peer")
             .xdiveTooltip("Add peer to room")
 
             kindFilterTrigger
 
-            Spacer(minLength: 6)
+            Spacer(minLength: 0)
 
-            FooterLiveButton(
-                icon: "waveform",
-                label: "Live",
-                active: isLiveOn,
-                tooltip: Self.liveButtonTooltip(isLiveOn: isLiveOn)
-            ) {
-                state.setLive(!isLiveOn)
-            }
-            .fixedSize()
+            // The right-hand controls keep their full words; a long room or filter name truncates first.
+            Group {
+                ScreenLookTactileButton(title: "Live", symbol: "waveform", variant: .subtle, isActive: isLiveOn) {
+                    state.setLive(!isLiveOn)
+                }
+                .xdiveTooltip(Self.liveButtonTooltip(isLiveOn: isLiveOn), visibleTriggerLabel: "Live")
 
-            if !visibleRoomMessages.isEmpty || coordinatorChatExpanded {
-                Button {
-                    withAnimation(Theme.Motion.snappy) {
-                        coordinatorChatExpanded.toggle()
-                    }
-                } label: {
-                    HStack(spacing: 3.5) {
-                        Image(systemName: "bubble.left.and.bubble.right")
-                            .font(.system(size: 9.5, weight: .semibold))
-                        if !visibleRoomMessages.isEmpty {
-                            Text("\(visibleRoomMessages.count)")
-                                .font(.system(size: 10, weight: .semibold))
+                if !visibleRoomMessages.isEmpty || coordinatorChatExpanded {
+                    ScreenLookTactileButton(
+                        title: visibleRoomMessages.isEmpty ? nil : "\(visibleRoomMessages.count)",
+                        symbol: "bubble.left.and.bubble.right",
+                        variant: .subtle,
+                        isOpen: coordinatorChatExpanded
+                    ) {
+                        withAnimation(Theme.Motion.snappy) {
+                            coordinatorChatExpanded.toggle()
                         }
                     }
-                    .foregroundStyle(coordinatorChatExpanded ? P.ink : P.ink2)
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .glassControlFace(elevated: coordinatorChatExpanded, cornerRadius: Theme.Radius.chip)
+                    .accessibilityLabel(coordinatorChatExpanded ? "Hide room messages" : "Show room messages")
+                    .xdiveTooltip("Room messages")
                 }
-                .buttonStyle(TactilePressStyle())
-                .accessibilityLabel(coordinatorChatExpanded ? "Hide room messages" : "Show room messages")
-                .xdiveTooltip("Room messages")
-            }
 
-            if !visible.isEmpty {
-                Button {
-                    clearTargets()
-                } label: {
-                    Text(targetedActorIDs.isEmpty ? "All" : "All (\(targetedActorIDs.count) picked)")
-                        .font(.system(size: 10.5, weight: targetedActorIDs.isEmpty ? .semibold : .medium))
-                        .foregroundStyle(P.ink)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .glassControlFace(elevated: targetedActorIDs.isEmpty, cornerRadius: Theme.Radius.chip)
+                if !visible.isEmpty {
+                    ScreenLookTactileButton(
+                        title: targetedActorIDs.isEmpty ? "All" : "All (\(targetedActorIDs.count) picked)",
+                        variant: .subtle,
+                        isActive: !targetedActorIDs.isEmpty
+                    ) {
+                        clearTargets()
+                    }
+                    .accessibilityLabel("Target all peers in room")
                 }
-                .buttonStyle(TactilePressStyle())
-                .accessibilityLabel("Target all peers in room")
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 2)
     }
 
     @ViewBuilder
@@ -2100,7 +1975,6 @@ struct PopoverView: View {
     /// Peer-attributed inline approval card (`"<Peer> asks: <title>"`).
     private func peerDecisionCard(_ decision: PeerDecisionItem) -> some View {
         let asker = decision.peerName(matching: liveAgents.visible)
-        let decisionRadius = PopoverRoomMetrics.decisionButtonRadius
         return VStack(alignment: .leading, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text("\(asker) asks: \(decision.title)")
@@ -2119,45 +1993,18 @@ struct PopoverView: View {
             HStack(spacing: 6) {
                 ForEach(Array(decision.quickActions.enumerated()), id: \.element.id) { index, choice in
                     let isPrimary = index == 0 || choice.isPrimaryAction
-                    Button {
+                    ScreenLookTactileButton(title: choice.label, variant: isPrimary ? .primary : .subtle, fillsWidth: isPrimary) {
                         Task { @MainActor in
                             await state.respondToDecision(id: decision.id, choice: choice.id)
                         }
-                    } label: {
-                        Text(choice.label)
-                            .font(.system(size: 11.5, weight: isPrimary ? .semibold : .medium))
-                            .foregroundStyle(isPrimary ? P.buttonPrimaryText : P.ink)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .padding(.horizontal, 10)
-                            .frame(maxWidth: isPrimary ? .infinity : nil)
-                            .frame(height: 28)
-                            .background {
-                                TactileButtonFace(primary: isPrimary, pressed: false, cornerRadius: decisionRadius)
-                            }
-                            .contentShape(RoundedRectangle(cornerRadius: decisionRadius, style: .continuous))
                     }
-                    .buttonStyle(TactilePressStyle())
                     .accessibilityLabel("\(choice.label): \(decision.title)")
                 }
 
                 if let proofURL = decision.proofURL {
-                    Button {
+                    ScreenLookTactileButton(title: "Proof", symbol: "arrow.up.right.square", variant: .subtle) {
                         NSWorkspace.shared.open(proofURL)
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.up.right.square")
-                                .font(.system(size: 10.5, weight: .semibold))
-                            Text("Proof")
-                                .font(.system(size: 11.5, weight: .medium))
-                                .lineLimit(1)
-                        }
-                        .foregroundStyle(P.ink)
-                        .padding(.horizontal, 9)
-                        .frame(height: 28)
-                        .glassControlFace(elevated: true, cornerRadius: decisionRadius)
                     }
-                    .buttonStyle(TactilePressStyle())
                     .accessibilityLabel("Open proof for \(decision.title)")
                     .xdiveTooltip("Open proof", visibleTriggerLabel: "Proof")
                 }
@@ -2468,8 +2315,6 @@ struct PopoverView: View {
     ) -> some View {
         let trayRadius = PopoverRoomMetrics.composerTrayRadius
         let railInset = PopoverRoomMetrics.composerRailInset
-        let buttonRadius = PopoverRoomMetrics.composerButtonRadius
-        let buttonSize: CGFloat = 28
 
         if mode == .liveDuplex {
             // Continuous live mode: velvety unclipped 40pt signal ribbon (zero clipping dark box!).
@@ -2554,20 +2399,12 @@ struct PopoverView: View {
                 .padding(.bottom, 4)
 
                 // Bottom action row INSIDE the borderless tonal Liquid Glass composer container
-                HStack(spacing: 6) {
+                HStack(spacing: ScreenLookControlMetrics.gap) {
                     if mode == .turnDictate {
                         // Lossless single-turn dictation: [ ✕ ] Cancel + fixed 28pt wave + [ ✓ ] Done + [ ↑ ] Send
-                        Button {
+                        ScreenLookTactileButton(symbol: "xmark", variant: .subtle) {
                             state.cancelTurnDictation()
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(composerCancelHovered ? P.ink : P.ink2)
-                                .frame(width: buttonSize, height: buttonSize)
-                                .glassControlFace(elevated: true, hovered: composerCancelHovered, cornerRadius: buttonRadius)
                         }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
-                        .onHover { composerCancelHovered = $0 }
                         .accessibilityLabel("Cancel dictation")
                         .xdiveTooltip("Cancel dictation without sending")
 
@@ -2577,90 +2414,42 @@ struct PopoverView: View {
                             shortcutWords: state.companion.talk.words,
                             reduceMotion: reduceMotion,
                             shotStatic: shotStatic,
-                            height: buttonSize
+                            height: ScreenLookControlMetrics.height
                         ) {
                             state.finishTurnDictation(autoSend: false)
                         }
                         .frame(maxWidth: .infinity)
 
-                        Button {
+                        ScreenLookTactileButton(symbol: "checkmark", variant: .subtle) {
                             state.finishTurnDictation(autoSend: false)
-                        } label: {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(composerDoneHovered ? P.ink : P.ink2)
-                                .frame(width: buttonSize, height: buttonSize)
-                                .glassControlFace(elevated: true, hovered: composerDoneHovered, cornerRadius: buttonRadius)
                         }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
-                        .onHover { composerDoneHovered = $0 }
                         .accessibilityLabel("Finish dictating into draft")
                         .xdiveTooltip("Done dictating (edit before sending)")
 
-                        Button {
+                        ScreenLookTactileButton(symbol: "arrow.up", variant: .primary) {
                             state.finishTurnDictation(autoSend: true)
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(P.buttonPrimaryText)
-                                .frame(width: buttonSize, height: buttonSize)
-                                .background {
-                                    TactileButtonFace(primary: true, pressed: false, cornerRadius: buttonRadius)
-                                }
-                                .contentShape(RoundedRectangle(cornerRadius: buttonRadius, style: .continuous))
                         }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
                         .accessibilityLabel("Finish dictating and send")
                         .xdiveTooltip("Finish dictating and send")
                     } else {
                         // Idle composer: [ @ ] Mention — Spacer — [ 🎙 ] Dictate + [ ↑ ] Send
-                        Button {
+                        ScreenLookTactileButton(symbol: "at", variant: .subtle, isActive: isMentionPickerVisible) {
                             toggleMentionPickerButton()
-                        } label: {
-                            Image(systemName: "at")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(isMentionPickerVisible ? P.canopy : (composerMentionHovered ? P.ink : P.ink2))
-                                .frame(width: buttonSize, height: buttonSize)
-                                .glassControlFace(elevated: true, hovered: composerMentionHovered, cornerRadius: buttonRadius)
                         }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
-                        .onHover { composerMentionHovered = $0 }
                         .accessibilityLabel("Mention a peer")
                         .xdiveTooltip("Mention a peer (@)")
 
                         Spacer(minLength: 6)
 
-                        Button {
+                        ScreenLookTactileButton(symbol: "mic.fill", variant: .subtle) {
                             state.startTurnDictation()
-                        } label: {
-                            Image(systemName: "mic.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(composerMicHovered ? P.ink : P.ink2)
-                                .frame(width: buttonSize, height: buttonSize)
-                                .glassControlFace(elevated: true, hovered: composerMicHovered, cornerRadius: buttonRadius)
                         }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
-                        .onHover { composerMicHovered = $0 }
                         .accessibilityLabel("Dictate message")
                         .xdiveTooltip("Dictate a single message (won't send until Done or Send)")
 
-                        Button {
+                        ScreenLookTactileButton(symbol: "arrow.up", variant: canSend ? .primary : .subtle) {
                             sendInlineChatMessage()
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(canSend ? P.buttonPrimaryText : P.ink3)
-                                .frame(width: buttonSize, height: buttonSize)
-                                .background {
-                                    if canSend {
-                                        TactileButtonFace(primary: true, pressed: false, cornerRadius: buttonRadius)
-                                    } else {
-                                        BorderlessTonalGlassWell(cornerRadius: buttonRadius, lifted: true)
-                                    }
-                                }
-                                .contentShape(RoundedRectangle(cornerRadius: buttonRadius, style: .continuous))
                         }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
                         .disabled(!canSend)
                         .accessibilityLabel("Send message")
                     }
@@ -2769,26 +2558,25 @@ struct PopoverView: View {
 
     // MARK: - Active Task & Problem Banner (zero spoken-reply Copy/Insert dictation relic)
 
-    private func permissionPrompt(for text: String) -> (label: String, settingsURL: String)? {
+    /// The macOS privacy page a problem points at, named the way System Settings names it.
+    static func permissionPrompt(for text: String) -> (label: String, pane: String)? {
         let lower = text.lowercased()
-        if lower.contains("screen recording") {
-            return ("Screen Recording off", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture")
-        }
+        if lower.contains("screen recording") { return ("Screen Recording off", "Privacy_ScreenCapture") }
         if lower.contains("accessibility") || lower.contains("protection override") {
-            return ("Accessibility off", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+            return ("\(ControlPermission.name()) off", "Privacy_Accessibility")
         }
         if lower.contains("microphone is off") || lower.contains("microphone is blocked") {
-            return ("Microphone off", "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+            return ("Microphone off", "Privacy_Microphone")
         }
         if lower.contains("camera access") || lower.contains("camera is off") || lower.contains("camera is blocked") {
-            return ("Camera off", "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
+            return ("Camera off", "Privacy_Camera")
         }
         return nil
     }
 
     func problemCard(_ text: String) -> some View {
         Group {
-            if let perm = permissionPrompt(for: text) {
+            if let perm = Self.permissionPrompt(for: text) {
                 HStack(spacing: 8) {
                     Image(systemName: "lock.shield")
                         .font(.system(size: 11.5, weight: .semibold))
@@ -2798,22 +2586,13 @@ struct PopoverView: View {
                         .foregroundStyle(P.ink)
                         .lineLimit(1)
                     Spacer(minLength: 6)
-                    Button {
-                        if let url = URL(string: perm.settingsURL) {
-                            NSWorkspace.shared.open(url)
-                        }
-                    } label: {
-                        Text("Open Settings")
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(P.ink)
-                            .padding(.horizontal, 8)
-                            .frame(height: 22)
-                            .glassControlFace(cornerRadius: Theme.Radius.chip)
+                    ScreenLookTactileButton(title: "Open Settings", variant: .subtle) {
+                        PermissionsModel.open(perm.pane)
                     }
-                    .buttonStyle(TactilePressStyle())
-                    AnswerDismissButton {
+                    ScreenLookTactileButton(symbol: "xmark", variant: .subtle) {
                         state.answer = nil
                     }
+                    .iconTooltip("Dismiss")
                 }
                 .padding(.horizontal, 11)
                 .padding(.vertical, 8)
@@ -2834,9 +2613,10 @@ struct PopoverView: View {
                             .lineLimit(3)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                        AnswerDismissButton {
+                        ScreenLookTactileButton(symbol: "xmark", variant: .subtle) {
                             state.answer = nil
                         }
+                        .iconTooltip("Dismiss")
                     }
                 }
                 .padding(11)
@@ -2995,15 +2775,7 @@ struct PopoverView: View {
                             .font(T.mono.monospacedDigit())
                             .foregroundStyle(P.ink3)
                             .fixedSize()
-                        Button { state.stop() } label: {
-                            Text("Stop")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(P.ink2)
-                                .padding(.horizontal, 9)
-                                .frame(height: 22)
-                                .glassControlFace(elevated: true, cornerRadius: Theme.Radius.chip)
-                        }
-                        .buttonStyle(TactilePressStyle())
+                        ScreenLookTactileButton(title: "Stop", variant: .subtle) { state.stop() }
                         .accessibilityLabel("Stop task")
                         .xdiveTooltip("Stop", shortcut: "Esc ×2", visibleTriggerLabel: "Stop")
                     }
@@ -3028,30 +2800,16 @@ struct PopoverView: View {
                     Spacer(minLength: 6)
 
                     if !t.steps.isEmpty {
-                        Button {
+                        ScreenLookTactileButton(
+                            title: "\(t.steps.count) \(t.steps.count == 1 ? "step" : "steps")",
+                            variant: .subtle,
+                            isOpen: stepsExpanded,
+                            opensMenu: true
+                        ) {
                             withAnimation(.easeOut(duration: 0.18)) {
                                 stepsExpanded.toggle()
                             }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text("\(t.steps.count) \(t.steps.count == 1 ? "step" : "steps")")
-                                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                                Image(systemName: "chevron.down")
-                                    .font(.system(size: 8.5, weight: .semibold))
-                                    .rotationEffect(.degrees(stepsExpanded ? 180 : 0))
-                            }
-                            .foregroundStyle(stepsHovered ? P.ink : P.ink3)
-                            .padding(.horizontal, 7)
-                            .frame(height: 22)
-                            .background(
-                                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                    .fill(stepsHovered ? P.glassHover : Color.clear)
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
                         }
-                        .buttonStyle(TactilePressStyle())
-                        .padding(.trailing, -7)
-                        .onHover { stepsHovered = $0 }
                         .accessibilityLabel(stepsExpanded ? "Hide \(t.steps.count) steps" : "Show \(t.steps.count) steps")
                         .accessibilityValue(stepsExpanded ? "Expanded" : "Collapsed")
                         .xdiveTooltip(stepsExpanded ? "Hide step trace" : "Inspect \(t.steps.count) steps")
@@ -3062,33 +2820,13 @@ struct PopoverView: View {
                 // Spacious, zero-duplication action row: pure "Allow" beside subtle "Stop".
                 if needsApproval {
                     HStack(spacing: 8) {
-                        Button {
+                        ScreenLookTactileButton(title: "Allow", symbol: "checkmark", variant: .primary, fillsWidth: true) {
                             state.approvePendingAction(source: .click)
-                        } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 11, weight: .bold))
-                                Text("Allow")
-                                    .font(.system(size: 12.5, weight: .semibold))
-                            }
-                            .foregroundStyle(P.buttonPrimaryText)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: 32)
-                            .buttonFace(primary: true, pressed: false, cornerRadius: Theme.Radius.button)
                         }
-                        .buttonStyle(TactilePressStyle())
                         .accessibilityLabel("Allow")
                         .xdiveTooltip("Approve now (auto-runs in \(countdownSecs) s)", visibleTriggerLabel: "Allow")
 
-                        Button { state.stop() } label: {
-                            Text("Stop")
-                                .font(.system(size: 12.5, weight: .medium))
-                                .foregroundStyle(P.ink2)
-                                .padding(.horizontal, 16)
-                                .frame(height: 32)
-                                .glassControlFace(elevated: true, cornerRadius: Theme.Radius.button)
-                        }
-                        .buttonStyle(TactilePressStyle())
+                        ScreenLookTactileButton(title: "Stop", variant: .subtle) { state.stop() }
                         .accessibilityLabel("Stop task")
                         .xdiveTooltip("Stop", shortcut: "Esc ×2", visibleTriggerLabel: "Stop")
                     }
@@ -3312,7 +3050,7 @@ private struct InviteHoverPopoverView: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
-                Button {
+                ScreenLookTactileButton(symbol: inviteCopied ? "checkmark" : "doc.on.doc", variant: .subtle, tint: inviteCopied ? P.landed : nil) {
                     let textToCopy = liveLink.isEmpty ? GroupCallInvite.line(port: controlSocketPort) : liveLink
                     let pb = NSPasteboard.general
                     pb.clearContents()
@@ -3322,32 +3060,14 @@ private struct InviteHoverPopoverView: View {
                         try? await Task.sleep(for: .milliseconds(1500))
                         withAnimation(Theme.Motion.snappy) { inviteCopied = false }
                     }
-                } label: {
-                    Image(systemName: inviteCopied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(inviteCopied ? P.landed : P.ink)
-                        .frame(width: 26, height: 24)
-                        .background {
-                            TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                        }
                 }
-                .buttonStyle(TactilePressStyle(isIcon: true))
-                .xdiveTooltip("Copy universal room link")
+                .iconTooltip("Copy universal room link")
 
                 if !liveLink.isEmpty {
-                    Button {
+                    ScreenLookTactileButton(symbol: "qrcode", variant: .subtle, isOpen: showShareQRPopover) {
                         showShareQRPopover.toggle()
-                    } label: {
-                        Image(systemName: "qrcode")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(P.ink)
-                            .frame(width: 26, height: 24)
-                            .background {
-                                TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                            }
                     }
-                    .buttonStyle(TactilePressStyle(isIcon: true))
-                    .xdiveTooltip("Show QR code")
+                    .iconTooltip("Show QR code")
                     .popover(isPresented: $showShareQRPopover, arrowEdge: .bottom) {
                         ShareQRCodePopoverContent(link: liveLink)
                     }
@@ -3361,130 +3081,6 @@ private struct InviteHoverPopoverView: View {
         }
         .padding(4)
         .frame(width: 288)
-    }
-}
-
-/// Clean trailing Live / Talk toggle pill in the single calm footer row.
-private struct FooterLiveButton: View {
-    let icon: String
-    let label: String
-    let active: Bool
-    let tooltip: String
-    let action: () -> Void
-    @ViewState private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(active ? P.canopy : P.ink2)
-                Text(label)
-                    .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                    .foregroundStyle(active ? P.ink : P.ink2)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            .glassControlFace(elevated: active, hovered: hovered, cornerRadius: Theme.Radius.button)
-        }
-        .buttonStyle(TactilePressStyle())
-        .onHover { hovered = $0 }
-        .xdiveTooltip(tooltip, visibleTriggerLabel: label)
-        .accessibilityLabel(label)
-        .accessibilityAddTraits(active ? .isSelected : [])
-    }
-}
-
-/// Whisper-quiet top-right dismiss control inside `answerCard`.
-private struct AnswerDismissButton: View {
-    let action: () -> Void
-    @ViewState private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "xmark")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(hovered ? P.ink2 : P.ink3)
-                .frame(width: 20, height: 20)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                        .fill(hovered ? P.glassHover : Color.clear)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
-        }
-        .buttonStyle(TactilePressStyle())
-        .onHover { hovered = $0 }
-        .accessibilityLabel("Dismiss")
-        .xdiveTooltip("Dismiss")
-    }
-}
-
-/// Sleek, whisper-quiet borderless micro-action control inside `answerCard`
-/// (compact icon + 11.5pt medium label, subtle hover tint only — zero chunky pill boxes).
-private struct AnswerMicroActionButton: View {
-    let icon: String
-    let label: String
-    let tooltip: String
-    let action: () -> Void
-    @ViewState private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4.5) {
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .medium))
-                Text(label)
-                    .font(.system(size: 11.5, weight: .medium))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(hovered ? P.ink : P.ink2)
-            .padding(.horizontal, 6)
-            .frame(height: 22)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                    .fill(hovered ? P.glassHover : Color.clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
-        }
-        .buttonStyle(TactilePressStyle())
-        .onHover { hovered = $0 }
-        .xdiveTooltip(tooltip, visibleTriggerLabel: label)
-        .accessibilityLabel(label)
-    }
-}
-
-/// Ultra-compact 24×24 glass header icon button keeping the 360pt popover header uncrowded.
-private struct CompactHeaderIconButton: View {
-    let icon: String
-    let tooltip: String
-    var shortcut: String? = nil
-    var destructive = false
-    var mutedAlert = false
-    var isActive = false
-    let action: () -> Void
-    @ViewState private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(
-                    mutedAlert
-                        ? P.cutaway
-                        : (isActive
-                            ? P.canopy
-                            : (destructive && hovered ? P.cutaway : (hovered ? P.ink : P.ink2)))
-                )
-                .frame(width: 28, height: 28)
-                .glassControlFace(elevated: isActive || mutedAlert, hovered: hovered, cornerRadius: Theme.Radius.button)
-                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
-        }
-        .buttonStyle(TactilePressStyle())
-        .onHover { hovered = $0 }
-        .xdiveTooltip(tooltip, shortcut: shortcut)
-        .accessibilityLabel(tooltip)
     }
 }
 

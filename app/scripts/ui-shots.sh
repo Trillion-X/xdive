@@ -5,13 +5,13 @@
 #   scripts/ui-shots.sh [overlay|windows|all]
 #
 # Uses `freefall-client overlay-demo` (own backdrop, no input injected) and
-# `FreefallApp --shot NAME` (renders one window offscreen-safe and exits).
+# `XdiveApp --shot NAME --out FILE` (draws one window to a file, never on screen).
 set -eu
 cd "$(dirname "$0")/.."
 OUT="../.scratch/ui"
 mkdir -p "$OUT"
 FREEFALL_CLIENT=".build/debug/freefall-client"
-APP=".build/debug/FreefallApp"
+APP=".build/debug/XdiveApp"
 WHAT="${1:-all}"
 FRAME="$(mktemp -t ffframe)"
 
@@ -33,13 +33,8 @@ shot_sheet() {  # theme
   echo "$OUT/buddy-states-$1.png"
 }
 
-shot_window() {  # name theme
-  "$APP" --shot "$1" --theme "$2" --frame-file "$FRAME" >/dev/null 2>&1 &
-  pid=$!
-  sleep 2.5
-  screencapture -x -o -l "$(cat "$FRAME")" "$OUT/$1-$2.png"
-  wait "$pid" 2>/dev/null || true
-  echo "$OUT/$1-$2.png"
+shot_window() {  # name theme: drawn straight to a file, never shown on screen
+  "$APP" --shot "$1" --theme "$2" --out "$OUT/$1-$2.png"
 }
 
 if [ "$WHAT" = overlay ] || [ "$WHAT" = all ]; then

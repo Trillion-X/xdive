@@ -1674,15 +1674,6 @@ public struct ActorHoverGlanceCard: View {
     @State private var sending = false
     @State private var sentNotice = false
     @State private var sendError: String? = nil
-    @State private var openInHovered = false
-    @State private var viewSurfaceHovered = false
-    @State private var msgHovered = false
-    @State private var audioHovered = false
-    @State private var cursorEyeHovered = false
-    @State private var callActionHovered = false
-    @State private var composerCancelHovered = false
-    @State private var composerDoneHovered = false
-    @State private var composerMicHovered = false
     @FocusState private var composerFocused: Bool
     @FocusState private var renameFieldFocused: Bool
 
@@ -1834,18 +1825,19 @@ public struct ActorHoverGlanceCard: View {
                                     }
                                     isRenamingBinding.wrappedValue = false
                                 }
-                            Button {
-                                let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                                if !trimmed.isEmpty {
-                                    onRenameInline?(actor, trimmed)
+                            ScreenLookTactileButton(
+                                symbol: "checkmark",
+                                variant: .subtle,
+                                tint: Theme.Palette.landed,
+                                accessibilityLabelText: "Save name",
+                                action: {
+                                    let trimmed = renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !trimmed.isEmpty {
+                                        onRenameInline?(actor, trimmed)
+                                    }
+                                    isRenamingBinding.wrappedValue = false
                                 }
-                                isRenamingBinding.wrappedValue = false
-                            } label: {
-                                Image(systemName: "checkmark")
-                                    .font(.system(size: 10, weight: .bold))
-                                    .foregroundStyle(Theme.Palette.landed)
-                            }
-                            .buttonStyle(.plain)
+                            )
                         }
                     } else {
                         HStack(spacing: 5) {
@@ -1856,22 +1848,21 @@ public struct ActorHoverGlanceCard: View {
                                 .truncationMode(.tail)
 
                             if onRenameInline != nil || onRename != nil {
-                                Button {
-                                    if onRenameInline != nil {
-                                        renameDraft = model.spokenName
-                                        isRenamingBinding.wrappedValue = true
-                                        renameFieldFocused = true
-                                    } else {
-                                        onRename?(actor)
+                                ScreenLookTactileButton(
+                                    symbol: "pencil",
+                                    variant: .subtle,
+                                    tooltip: "Rename \(model.spokenName)",
+                                    accessibilityLabelText: "Rename \(model.spokenName)",
+                                    action: {
+                                        if onRenameInline != nil {
+                                            renameDraft = model.spokenName
+                                            isRenamingBinding.wrappedValue = true
+                                            renameFieldFocused = true
+                                        } else {
+                                            onRename?(actor)
+                                        }
                                     }
-                                } label: {
-                                    Image(systemName: "pencil")
-                                        .font(.system(size: 9.5, weight: .medium))
-                                        .foregroundStyle(Theme.Palette.ink3)
-                                }
-                                .buttonStyle(.plain)
-                                .help("Rename \(model.spokenName)")
-                                .accessibilityLabel("Rename \(model.spokenName)")
+                                )
                             }
                         }
                     }
@@ -2015,23 +2006,18 @@ public struct ActorHoverGlanceCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 if onOpenIn != nil {
-                    Button {
-                        onLoadHarnesses?()
-                        openInBinding.wrappedValue.toggle()
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text("Open in")
-                                .font(.system(size: 11, weight: .medium))
-                            Image(systemName: "chevron.down")
-                                .font(.system(size: 8, weight: .semibold))
+                    ScreenLookTactileButton(
+                        title: "Open in",
+                        variant: .subtle,
+                        isOpen: openInBinding.wrappedValue,
+                        opensMenu: true,
+                        tooltip: "Open \(shortName) in an installed app or terminal",
+                        accessibilityLabelText: "Open \(shortName) in",
+                        action: {
+                            onLoadHarnesses?()
+                            openInBinding.wrappedValue.toggle()
                         }
-                        .foregroundStyle(openInBinding.wrappedValue || openInHovered ? Theme.Palette.ink : Theme.Palette.ink2)
-                        .padding(.horizontal, 7)
-                        .frame(height: 24)
-                        .buttonFace(primary: false, pressed: openInBinding.wrappedValue, cornerRadius: Theme.Radius.chip)
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .onHover { openInHovered = $0 }
+                    )
                     .popover(isPresented: openInBinding, arrowEdge: .bottom) {
                         AgentOpenInPopover(
                             actorName: actor.name,
@@ -2043,78 +2029,57 @@ public struct ActorHoverGlanceCard: View {
                             onOpenIn?(actor, chosen)
                         }
                     }
-                    .xdiveTooltip("Open \(shortName) in an installed app or terminal", visibleTriggerLabel: "Open in")
-                    .accessibilityLabel("Open \(shortName) in")
                 }
 
                 if let onViewSurface {
-                    Button {
-                        onViewSurface(actor)
-                    } label: {
-                        Image(systemName: "rectangle.inset.filled.on.rectangle")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(viewSurfaceHovered ? Theme.Palette.ink : Theme.Palette.ink2)
-                            .frame(minWidth: 26, minHeight: 24)
-                            .frame(height: 24)
-                            .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .onHover { viewSurfaceHovered = $0 }
-                    .xdiveTooltip("View \(shortName)'s live surface")
-                    .accessibilityLabel("View \(shortName) live surface")
+                    ScreenLookTactileButton(
+                        symbol: "rectangle.inset.filled.on.rectangle",
+                        variant: .subtle,
+                        tooltip: "View \(shortName)'s live surface",
+                        accessibilityLabelText: "View \(shortName) live surface",
+                        action: { onViewSurface(actor) }
+                    )
                 }
 
                 if onSendMessage != nil {
-                    Button {
-                        withAnimation(Theme.Motion.snappy) {
-                            let next = !messageBinding.wrappedValue
-                            messageBinding.wrappedValue = next
-                            if next { audioBinding.wrappedValue = false }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: sentNotice ? "checkmark" : "bubble.left")
-                                .font(.system(size: 10, weight: .semibold))
-                            if sentNotice {
-                                Text("Sent")
-                                    .font(.system(size: 10.5, weight: .medium))
-                                    .fixedSize()
+                    ScreenLookTactileButton(
+                        title: sentNotice ? "Sent" : nil,
+                        symbol: sentNotice ? "checkmark" : "bubble.left",
+                        variant: .subtle,
+                        isOpen: messageBinding.wrappedValue,
+                        tint: sentNotice ? Theme.Palette.landed : nil,
+                        tooltip: "Message \(shortName)",
+                        accessibilityLabelText: "Message \(shortName)",
+                        action: {
+                            withAnimation(Theme.Motion.snappy) {
+                                let next = !messageBinding.wrappedValue
+                                messageBinding.wrappedValue = next
+                                if next { audioBinding.wrappedValue = false }
                             }
                         }
-                        .foregroundStyle(sentNotice ? Theme.Palette.landed : (messageBinding.wrappedValue || msgHovered ? Theme.Palette.ink : Theme.Palette.ink2))
-                        .padding(.horizontal, sentNotice ? 7 : 0)
-                        .frame(minWidth: 26, minHeight: 24)
-                        .frame(height: 24)
-                        .buttonFace(primary: false, pressed: messageBinding.wrappedValue, cornerRadius: Theme.Radius.chip)
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .onHover { msgHovered = $0 }
-                    .xdiveTooltip("Message \(shortName)")
-                    .accessibilityLabel("Message \(shortName)")
+                    )
                 }
 
                 if onToggleMute != nil {
-                    Button {
-                        let next = !audioBinding.wrappedValue
-                        if next {
-                            XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
+                    ScreenLookTactileButton(
+                        symbol: allMuted ? "speaker.slash.fill" : (voiceMuted || sfxMuted ? "speaker.wave.1.fill" : "speaker.wave.2"),
+                        variant: .subtle,
+                        isActive: allMuted,
+                        isOpen: audioBinding.wrappedValue,
+                        tint: allMuted ? Theme.Palette.cutaway : nil,
+                        tooltip: audioBinding.wrappedValue ? nil : ActorAudioCopy.speakerTooltip(shortName: shortName, isMuted: allMuted),
+                        accessibilityLabelText: ActorAudioCopy.speakerTooltip(shortName: shortName, isMuted: allMuted),
+                        action: {
+                            let next = !audioBinding.wrappedValue
+                            if next {
+                                XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
+                            }
+                            withAnimation(Theme.Motion.snappy) {
+                                audioBinding.wrappedValue = next
+                                if next { messageBinding.wrappedValue = false }
+                            }
                         }
-                        withAnimation(Theme.Motion.snappy) {
-                            audioBinding.wrappedValue = next
-                            if next { messageBinding.wrappedValue = false }
-                        }
-                    } label: {
-                        Image(systemName: allMuted ? "speaker.slash.fill" : (voiceMuted || sfxMuted ? "speaker.wave.1.fill" : "speaker.wave.2"))
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(allMuted ? Theme.Palette.cutaway : (audioBinding.wrappedValue || audioHovered ? Theme.Palette.ink : Theme.Palette.ink2))
-                            .frame(minWidth: 26, minHeight: 24)
-                            .frame(height: 24)
-                            .buttonFace(primary: false, pressed: audioBinding.wrappedValue || allMuted, cornerRadius: Theme.Radius.chip)
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .onHover { audioHovered = $0 }
-                    .xdiveTooltip(audioBinding.wrappedValue ? nil : ActorAudioCopy.speakerTooltip(shortName: shortName, isMuted: allMuted))
-                    .accessibilityLabel(ActorAudioCopy.speakerTooltip(shortName: shortName, isMuted: allMuted))
+                    )
                 }
 
                 // Per-agent on-screen cursor visibility toggle (`eye` / `eye.slash`, persisted per actor ID).
@@ -2125,57 +2090,44 @@ public struct ActorHoverGlanceCard: View {
                     isActorHidden: actorHidden,
                     showAllCursors: cursorVisibilityStore.showAllCursors
                 )
-                Button {
-                    cursorVisibilityStore.toggleCursorVisibility(for: actor.id)
-                    onToggleCursorVisibility?(actor)
-                } label: {
-                    Image(systemName: cursorVisible ? "eye" : "eye.slash")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(!cursorVisible ? Theme.Palette.cutaway : (cursorEyeHovered ? Theme.Palette.ink : Theme.Palette.ink2))
-                        .frame(minWidth: 26, minHeight: 24)
-                        .frame(height: 24)
-                        .buttonFace(primary: false, pressed: !cursorVisible, cornerRadius: Theme.Radius.chip)
-                }
-                .buttonStyle(TactilePressStyle())
-                .onHover { cursorEyeHovered = $0 }
-                .xdiveTooltip(eyeTooltip)
-                .accessibilityLabel(cursorVisible ? "Hide \(shortName) cursor" : "Show \(shortName) cursor")
+                ScreenLookTactileButton(
+                    symbol: cursorVisible ? "eye" : "eye.slash",
+                    variant: .subtle,
+                    isActive: !cursorVisible,
+                    tint: !cursorVisible ? Theme.Palette.cutaway : nil,
+                    tooltip: eyeTooltip,
+                    accessibilityLabelText: cursorVisible ? "Hide \(shortName) cursor" : "Show \(shortName) cursor",
+                    action: {
+                        cursorVisibilityStore.toggleCursorVisibility(for: actor.id)
+                        onToggleCursorVisibility?(actor)
+                    }
+                )
 
                 if onCall {
                     if let onLeave {
-                        Button {
-                            onLeave(actor)
-                        } label: {
-                            Text("Kick")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(callActionHovered ? Theme.Palette.cutaway : Theme.Palette.ink2)
-                                .padding(.horizontal, 7)
-                                .frame(height: 24)
-                                .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                        }
-                        .buttonStyle(TactilePressStyle())
-                        .onHover { callActionHovered = $0 }
-                        .xdiveTooltip("Kick \(shortName) from this live call", visibleTriggerLabel: "Kick")
-                        .accessibilityLabel("Kick \(shortName) from call")
+                        ScreenLookTactileButton(
+                            title: "Kick",
+                            variant: .subtle,
+                            tooltip: "Kick \(shortName) from this live call",
+                            accessibilityLabelText: "Kick \(shortName) from call",
+                            action: { onLeave(actor) }
+                        )
                     } else if let onRename {
-                        Button("Rename") { onRename(actor) }
-                            .buttonStyle(LinkButton(color: Theme.Palette.ink2))
-                            .xdiveTooltip("Rename \(actor.name)", visibleTriggerLabel: "Rename")
+                        ScreenLookTactileButton(
+                            title: "Rename",
+                            variant: .subtle,
+                            tooltip: "Rename \(actor.name)",
+                            action: { onRename(actor) }
+                        )
                     }
                 } else if let onInvite {
-                    Button {
-                        onInvite(actor)
-                    } label: {
-                        Text(inviteCopied ? "Copied invite" : "Invite")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.Palette.ink)
-                            .padding(.horizontal, 8)
-                            .frame(height: 24)
-                            .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .xdiveTooltip("Copy 1-line call invite and attach installed harnesses", visibleTriggerLabel: inviteCopied ? "Copied invite" : "Invite")
-                    .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite \(shortName) to call")
+                    ScreenLookTactileButton(
+                        title: inviteCopied ? "Copied invite" : "Invite",
+                        variant: .subtle,
+                        tooltip: "Copy 1-line call invite and attach installed harnesses",
+                        accessibilityLabelText: inviteCopied ? "Copied invite" : "Invite \(shortName) to call",
+                        action: { onInvite(actor) }
+                    )
                 }
             }
             .fixedSize()
@@ -2232,27 +2184,26 @@ public struct ActorHoverGlanceCard: View {
         VStack(alignment: .leading, spacing: 7) {
             // Voice channel
             HStack(spacing: 7) {
-                Button {
-                    var updated = audioStore.levels(for: actor.id, fallbackVoiceMuted: isMuted)
-                    let nextMuted = !updated.isVoiceEffectivelyMuted
-                    updated.voiceMuted = nextMuted
-                    if !nextMuted && updated.voiceVolume <= 0.01 {
-                        updated.voiceVolume = 1.0
+                ScreenLookTactileButton(
+                    symbol: levels.isVoiceEffectivelyMuted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                    variant: .subtle,
+                    isActive: levels.isVoiceEffectivelyMuted,
+                    tint: levels.isVoiceEffectivelyMuted ? Theme.Palette.cutaway : nil,
+                    tooltip: levels.isVoiceEffectivelyMuted ? "Unmute \(shortName)'s voice" : "Mute \(shortName)'s voice",
+                    accessibilityLabelText: levels.isVoiceEffectivelyMuted ? "Unmute \(shortName) voice" : "Mute \(shortName) voice",
+                    action: {
+                        var updated = audioStore.levels(for: actor.id, fallbackVoiceMuted: isMuted)
+                        let nextMuted = !updated.isVoiceEffectivelyMuted
+                        updated.voiceMuted = nextMuted
+                        if !nextMuted && updated.voiceVolume <= 0.01 {
+                            updated.voiceVolume = 1.0
+                        }
+                        audioStore.setLevels(updated, for: actor.id, actor: actor)
+                        if audioStore.onActorAudioChanged == nil {
+                            onToggleMute?(actor)
+                        }
                     }
-                    audioStore.setLevels(updated, for: actor.id, actor: actor)
-                    if audioStore.onActorAudioChanged == nil {
-                        onToggleMute?(actor)
-                    }
-                } label: {
-                    Image(systemName: levels.isVoiceEffectivelyMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(levels.isVoiceEffectivelyMuted ? Theme.Palette.cutaway : Theme.Palette.ink2)
-                        .frame(width: 22, height: 22)
-                        .buttonFace(primary: false, pressed: levels.isVoiceEffectivelyMuted, cornerRadius: Theme.Radius.chip)
-                }
-                .buttonStyle(TactilePressStyle())
-                .xdiveTooltip(levels.isVoiceEffectivelyMuted ? "Unmute \(shortName)'s voice" : "Mute \(shortName)'s voice")
-                .accessibilityLabel(levels.isVoiceEffectivelyMuted ? "Unmute \(shortName) voice" : "Mute \(shortName) voice")
+                )
 
                 Text("Voice")
                     .font(.system(size: 10.5, weight: .medium))
@@ -2280,24 +2231,23 @@ public struct ActorHoverGlanceCard: View {
 
             // Sound Effects channel
             HStack(spacing: 7) {
-                Button {
-                    var updated = audioStore.levels(for: actor.id, fallbackVoiceMuted: isMuted)
-                    let nextMuted = !updated.isSfxEffectivelyMuted
-                    updated.sfxMuted = nextMuted
-                    if !nextMuted && updated.sfxVolume <= 0.01 {
-                        updated.sfxVolume = 0.72
+                ScreenLookTactileButton(
+                    symbol: levels.isSfxEffectivelyMuted ? "bell.slash.fill" : "bell.fill",
+                    variant: .subtle,
+                    isActive: levels.isSfxEffectivelyMuted,
+                    tint: levels.isSfxEffectivelyMuted ? Theme.Palette.cutaway : nil,
+                    tooltip: levels.isSfxEffectivelyMuted ? "Unmute \(shortName)'s sound effects" : "Mute \(shortName)'s sound effects",
+                    accessibilityLabelText: levels.isSfxEffectivelyMuted ? "Unmute \(shortName) sound effects" : "Mute \(shortName) sound effects",
+                    action: {
+                        var updated = audioStore.levels(for: actor.id, fallbackVoiceMuted: isMuted)
+                        let nextMuted = !updated.isSfxEffectivelyMuted
+                        updated.sfxMuted = nextMuted
+                        if !nextMuted && updated.sfxVolume <= 0.01 {
+                            updated.sfxVolume = 0.72
+                        }
+                        audioStore.setLevels(updated, for: actor.id, actor: actor)
                     }
-                    audioStore.setLevels(updated, for: actor.id, actor: actor)
-                } label: {
-                    Image(systemName: levels.isSfxEffectivelyMuted ? "bell.slash.fill" : "bell.fill")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(levels.isSfxEffectivelyMuted ? Theme.Palette.cutaway : Theme.Palette.ink2)
-                        .frame(width: 22, height: 22)
-                        .buttonFace(primary: false, pressed: levels.isSfxEffectivelyMuted, cornerRadius: Theme.Radius.chip)
-                }
-                .buttonStyle(TactilePressStyle())
-                .xdiveTooltip(levels.isSfxEffectivelyMuted ? "Unmute \(shortName)'s sound effects" : "Mute \(shortName)'s sound effects")
-                .accessibilityLabel(levels.isSfxEffectivelyMuted ? "Unmute \(shortName) sound effects" : "Mute \(shortName) sound effects")
+                )
 
                 Text("Effects")
                     .font(.system(size: 10.5, weight: .medium))
@@ -2349,9 +2299,7 @@ public struct ActorHoverGlanceCard: View {
     @ViewBuilder
     private func hoverMessageComposer(shortName: String, messageBinding: Binding<Bool>) -> some View {
         let trayRadius: CGFloat = 16
-        let railInset: CGFloat = 10
-        let buttonRadius: CGFloat = Theme.Radius.chip // 6pt (exact concentric: 16 - 10 = 6)
-        let buttonSize: CGFloat = 28
+        let railInset: CGFloat = 8 // same rail as PopoverView peerComposerTray (16 tray - 8 inset = 8 button corner)
         let placeholder = "Message \(shortName)…"
         let canSend = !messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending
 
@@ -2428,7 +2376,7 @@ public struct ActorHoverGlanceCard: View {
             }
 
             // Exact duplicate of the Mac menu popover borderless Liquid Glass composer tray
-            // (16pt tray, 10pt symmetric rail inset, 6pt 28×28 buttons, 0px stroke border, voice + multi-line)
+            // (16pt tray, 8pt symmetric rail inset, ScreenLookTactileButton controls, 0px stroke border, voice + multi-line)
             VStack(alignment: .leading, spacing: 4) {
                 Group {
                     if avatarStatic {
@@ -2474,28 +2422,22 @@ public struct ActorHoverGlanceCard: View {
                 .padding(.bottom, 4)
 
                 // Bottom action rail INSIDE the borderless Liquid Glass composer tray
-                HStack(spacing: 6) {
+                HStack(spacing: ScreenLookControlMetrics.gap) {
                     if voiceDictation.isListening {
                         // Left: [✕] Cancel dictation
-                        Button {
-                            voiceDictation.cancel()
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(composerCancelHovered ? Theme.Palette.ink : Theme.Palette.ink2)
-                                .frame(width: buttonSize, height: buttonSize)
-                                .glassControlFace(elevated: true, hovered: composerCancelHovered, cornerRadius: buttonRadius)
-                        }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
-                        .onHover { composerCancelHovered = $0 }
-                        .accessibilityLabel("Cancel dictation")
-                        .xdiveTooltip("Cancel dictation without sending")
+                        ScreenLookTactileButton(
+                            symbol: "xmark",
+                            variant: .subtle,
+                            tooltip: "Cancel dictation without sending",
+                            accessibilityLabelText: "Cancel dictation",
+                            action: { voiceDictation.cancel() }
+                        )
 
                         // Center: Live glowing silk-thread wave ribbon (tap to insert into draft)
                         HoverComposerVoiceWaveRibbon(
                             level: voiceDictation.audioLevel,
                             bands: voiceDictation.audioBands,
-                            height: buttonSize,
+                            height: ScreenLookControlMetrics.height,
                             shotStatic: avatarStatic || reduceMotion
                         )
                         .onTapGesture {
@@ -2505,91 +2447,58 @@ public struct ActorHoverGlanceCard: View {
                         }
 
                         // Right-1: [✓] Finish dictating into draft
-                        Button {
-                            let spoken = voiceDictation.finishAndCommit()
-                            appendHoverDictatedText(spoken)
-                            composerFocused = true
-                        } label: {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(composerDoneHovered ? Theme.Palette.ink : Theme.Palette.ink2)
-                                .frame(width: buttonSize, height: buttonSize)
-                                .glassControlFace(elevated: true, hovered: composerDoneHovered, cornerRadius: buttonRadius)
-                        }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
-                        .onHover { composerDoneHovered = $0 }
-                        .accessibilityLabel("Finish dictating into draft")
-                        .xdiveTooltip("Done dictating (edit before sending)")
+                        ScreenLookTactileButton(
+                            symbol: "checkmark",
+                            variant: .subtle,
+                            tooltip: "Done dictating (edit before sending)",
+                            accessibilityLabelText: "Finish dictating into draft",
+                            action: {
+                                let spoken = voiceDictation.finishAndCommit()
+                                appendHoverDictatedText(spoken)
+                                composerFocused = true
+                            }
+                        )
 
                         // Right-2: [↑] Finish dictating and send immediately
-                        Button {
-                            let spoken = voiceDictation.finishAndCommit()
-                            appendHoverDictatedText(spoken)
-                            submitText(messageDraft)
-                        } label: {
-                            Image(systemName: "arrow.up")
-                                .font(.system(size: 11, weight: .bold))
-                                .foregroundStyle(Theme.Palette.buttonPrimaryText)
-                                .frame(width: buttonSize, height: buttonSize)
-                                .background(TactileButtonFace(primary: true, pressed: false, cornerRadius: buttonRadius))
-                                .contentShape(RoundedRectangle(cornerRadius: buttonRadius, style: .continuous))
-                        }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
-                        .accessibilityLabel("Finish dictating and send to \(shortName)")
-                        .xdiveTooltip("Finish dictating and send")
+                        ScreenLookTactileButton(
+                            symbol: "arrow.up",
+                            variant: .primary,
+                            tooltip: "Finish dictating and send",
+                            accessibilityLabelText: "Finish dictating and send to \(shortName)",
+                            action: {
+                                let spoken = voiceDictation.finishAndCommit()
+                                appendHoverDictatedText(spoken)
+                                submitText(messageDraft)
+                            }
+                        )
                     } else {
                         Spacer(minLength: 6)
 
                         // Right-1: [🎙] Local on-device voice dictation (exact duplicate of Mac menu popover)
-                        Button {
-                            sendError = nil
-                            voiceDictation.onAutoCommit = { rescued in
-                                appendHoverDictatedText(rescued)
+                        ScreenLookTactileButton(
+                            symbol: "mic.fill",
+                            variant: .subtle,
+                            tooltip: "Dictate a message (won't send until Done or Send)",
+                            accessibilityLabelText: "Dictate message to \(shortName)",
+                            action: {
+                                sendError = nil
+                                voiceDictation.onAutoCommit = { rescued in
+                                    appendHoverDictatedText(rescued)
+                                }
+                                voiceDictation.start()
                             }
-                            voiceDictation.start()
-                        } label: {
-                            Image(systemName: "mic.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(composerMicHovered ? Theme.Palette.ink : Theme.Palette.ink2)
-                                .frame(width: buttonSize, height: buttonSize)
-                                .glassControlFace(elevated: true, hovered: composerMicHovered, cornerRadius: buttonRadius)
-                        }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
-                        .onHover { composerMicHovered = $0 }
+                        )
                         .disabled(sending)
-                        .accessibilityLabel("Dictate message to \(shortName)")
-                        .xdiveTooltip("Dictate a message (won't send until Done or Send)")
 
                         // Right-2: [↑] Send button
-                        Button(action: submitDraft) {
-                            Group {
-                                if sending {
-                                    ProgressView()
-                                        .controlSize(.mini)
-                                } else if sentNotice {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(Theme.Palette.buttonPrimaryText)
-                                } else {
-                                    Image(systemName: "arrow.up")
-                                        .font(.system(size: 11, weight: .bold))
-                                        .foregroundStyle(canSend ? Theme.Palette.buttonPrimaryText : Theme.Palette.ink3)
-                                }
-                            }
-                            .frame(width: buttonSize, height: buttonSize)
-                            .background {
-                                if canSend || sentNotice {
-                                    TactileButtonFace(primary: true, pressed: false, cornerRadius: buttonRadius)
-                                } else {
-                                    RoundedRectangle(cornerRadius: buttonRadius, style: .continuous)
-                                        .fill(hoverBorderlessWellFill(focused: false, lifted: true))
-                                }
-                            }
-                            .contentShape(RoundedRectangle(cornerRadius: buttonRadius, style: .continuous))
-                        }
-                        .buttonStyle(TactilePressStyle(isIcon: true))
+                        ScreenLookTactileButton(
+                            symbol: sentNotice ? "checkmark" : "arrow.up",
+                            variant: canSend || sentNotice ? .primary : .subtle,
+                            isBusy: sending,
+                            accessibilityLabelText: "Send message to \(shortName)",
+                            action: submitDraft
+                        )
                         .disabled(!canSend)
-                        .accessibilityLabel("Send message to \(shortName)")
                     }
                 }
                 .padding(.horizontal, railInset)

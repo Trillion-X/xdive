@@ -365,7 +365,10 @@ final class VoiceStackStore: ObservableObject {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "Default" }
         if trimmed == "default" { return "Default" }
-        return trimmed
+        // `record:voice:kokoro-af_heart` is a record address: people see only the voice, "Heart".
+        let name = (trimmed.split(separator: ":").last.map(String.init) ?? trimmed)
+            .replacingOccurrences(of: #"^kokoro-[a-z]{2}_"#, with: "", options: .regularExpression)
+        return name
             .replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: "-", with: " ")
             .split(whereSeparator: \.isWhitespace)

@@ -742,7 +742,7 @@ struct OnboardingView: View {
             OBStatusTag(on: false, onText: "Allowed", offText: current ? "Next" : "Not yet")
                 .accessibilityElement(children: .ignore)
                 .obLabel("\(p.name): not allowed yet")
-            Button(button) {
+            ScreenLookTactileButton(title: button, variant: current ? .primary : .subtle) {
                 openedPermissionPane = p.pane
                 if isMic {
                     Task { await mic.resolve { PermissionsModel.open(p.pane) } }
@@ -750,7 +750,6 @@ struct OnboardingView: View {
                     PermissionsModel.open(p.pane)
                 }
             }
-            .buttonStyle(current ? AnyButtonStyle(OBPrimaryButton()) : AnyButtonStyle(OBSecondaryButton()))
             .disabled(isMic && mic.requesting)
             .obControl(button == "Allow" ? "Allow \(p.name)" : "Open System Settings for \(p.name)",
                        hint: button == "Allow" ? "macOS asks you once" : "Opens Privacy & Security > \(p.name). Turn on xdive there.")
@@ -933,47 +932,32 @@ struct OnboardingView: View {
             .accessibilityElement(children: .ignore)
             .obLabel(expressSnapshot.isZeroClickHandoffReady ? "Already locked in by your AI" : "Express setup ready")
 
-            Button {
-                withAnimation(Theme.Motion.snappy) {
-                    presentationMode = .customizeWizard
+            HStack(spacing: ScreenLookControlMetrics.gap) {
+                ScreenLookTactileButton(title: "Full wizard", variant: .subtle) {
+                    withAnimation(Theme.Motion.snappy) {
+                        presentationMode = .customizeWizard
+                    }
                 }
-            } label: {
-                Text("Full wizard")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(P.ink2)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-            }
-            .buttonStyle(.plain)
-            .obControl(
-                "Full wizard",
-                hint: "Returns to the step-by-step setup wizard."
-            )
-
-            Button {
-                withAnimation(Theme.Motion.snappy) {
-                    expressCustomizeOpen.toggle()
-                }
-            } label: {
-                HStack(spacing: 5) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 11, weight: .semibold))
-                    Text(expressCustomizeOpen ? "Hide customize" : "Customize")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .foregroundStyle(P.ink)
-                .padding(.horizontal, 11)
-                .frame(height: 28)
-                .background(
-                    TactileButtonFace(primary: false, pressed: false, cornerRadius: ExpressOnboardingMetrics.buttonRadius)
+                .obControl(
+                    "Full wizard",
+                    hint: "Returns to the step-by-step setup wizard."
                 )
-                .contentShape(RoundedRectangle(cornerRadius: ExpressOnboardingMetrics.buttonRadius, style: .continuous))
+
+                ScreenLookTactileButton(
+                    title: expressCustomizeOpen ? "Hide customize" : "Customize",
+                    symbol: "slider.horizontal.3",
+                    variant: .subtle,
+                    isOpen: expressCustomizeOpen
+                ) {
+                    withAnimation(Theme.Motion.snappy) {
+                        expressCustomizeOpen.toggle()
+                    }
+                }
+                .obControl(
+                    expressCustomizeOpen ? "Hide customize" : "Customize",
+                    hint: "Opens optional permissions, voice, and avatar settings."
+                )
             }
-            .buttonStyle(TactilePressStyle())
-            .obControl(
-                expressCustomizeOpen ? "Hide customize" : "Customize",
-                hint: "Opens optional permissions, voice, and avatar settings."
-            )
         }
     }
 
@@ -1466,13 +1450,6 @@ struct OnboardingView: View {
             }
         }
     }
-}
-
-/// A button style chosen at run time (the current permission is the primary one).
-struct AnyButtonStyle: ButtonStyle {
-    private let make: (Configuration) -> AnyView
-    init<S: ButtonStyle>(_ style: S) { make = { AnyView(style.makeBody(configuration: $0)) } }
-    func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }
 
 // MARK: - Environment

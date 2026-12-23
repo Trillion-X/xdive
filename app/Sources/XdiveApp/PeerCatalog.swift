@@ -1734,19 +1734,12 @@ struct InlineHarnessSetupDrawer: View {
                 )
                 .accessibilityLabel("\(item.name) \(envVar)")
 
-                Button {
+                ScreenLookTactileButton(
+                    title: apiKeyBusy ? "Saving…" : "Save & Verify",
+                    variant: .primary
+                ) {
                     saveAndVerifyAPIKey(method: method, account: envVar, skipVerify: false)
-                } label: {
-                    Text(apiKeyBusy ? "Saving…" : "Save & Verify")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(P.buttonPrimaryText)
-                        .padding(.horizontal, 9)
-                        .frame(height: 26)
-                        .background {
-                            TactileButtonFace(primary: true, pressed: false, cornerRadius: Theme.Radius.chip)
-                        }
                 }
-                .buttonStyle(TactilePressStyle())
                 .disabled(apiKeyBusy || apiKeyDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
@@ -1806,46 +1799,28 @@ struct InlineHarnessSetupDrawer: View {
                 )
 
             HStack(spacing: 6) {
-                Button {
+                ScreenLookTactileButton(
+                    title: copiedInstallCommand ? "Copied" : "Copy command",
+                    variant: .subtle
+                ) {
                     let pb = NSPasteboard.general
                     pb.clearContents()
                     pb.setString(displayCmd, forType: .string)
                     copiedInstallCommand = true
-                } label: {
-                    Text(copiedInstallCommand ? "Copied" : "Copy command")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(copiedInstallCommand ? P.landed : P.ink)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
                 }
-                .buttonStyle(TactilePressStyle())
 
-                Button {
+                ScreenLookTactileButton(title: "Open Terminal", variant: .subtle) {
                     openTerminalApp()
-                } label: {
-                    Text("Open Terminal")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(P.ink)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
                 }
-                .buttonStyle(TactilePressStyle())
 
                 Spacer(minLength: 2)
 
-                Button {
+                ScreenLookTactileButton(
+                    title: cliBusy ? "Checking…" : "Recheck",
+                    variant: .subtle
+                ) {
                     recheckLocalCLI(binary: binary)
-                } label: {
-                    Text(cliBusy ? "Checking…" : "Recheck")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(P.ink)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .glassControlFace(elevated: true, cornerRadius: Theme.Radius.chip)
                 }
-                .buttonStyle(TactilePressStyle())
                 .disabled(cliBusy)
             }
 
@@ -1882,32 +1857,17 @@ struct InlineHarnessSetupDrawer: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(P.landed)
                 } else {
-                    Button {
+                    ScreenLookTactileButton(
+                        title: mcpBusy ? "Connecting…" : "Connect MCP",
+                        variant: .primary
+                    ) {
                         connectMCP(harnessID: harnessID)
-                    } label: {
-                        Text(mcpBusy ? "Connecting…" : "Connect MCP")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(P.buttonPrimaryText)
-                            .padding(.horizontal, 9)
-                            .frame(height: 24)
-                            .background {
-                                TactileButtonFace(primary: true, pressed: false, cornerRadius: Theme.Radius.chip)
-                            }
                     }
-                    .buttonStyle(TactilePressStyle())
                     .disabled(mcpBusy)
                 }
-                Button {
+                ScreenLookTactileButton(title: "Recheck", variant: .subtle) {
                     recheckMCP(harnessID: harnessID)
-                } label: {
-                    Text("Recheck")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(P.ink2)
-                        .padding(.horizontal, 7)
-                        .frame(height: 24)
-                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
                 }
-                .buttonStyle(TactilePressStyle())
                 .disabled(mcpBusy)
             }
 
@@ -1947,34 +1907,19 @@ struct InlineHarnessSetupDrawer: View {
             .accessibilityLabel("\(item.name) endpoint URL")
 
             HStack(spacing: 6) {
-                Button {
+                ScreenLookTactileButton(
+                    title: endpointBusy ? "Testing…" : "Test endpoint",
+                    variant: .subtle
+                ) {
                     testEndpoint()
-                } label: {
-                    Text(endpointBusy ? "Testing…" : "Test endpoint")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(P.ink)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
                 }
-                .buttonStyle(TactilePressStyle())
                 .disabled(endpointBusy || endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
 
                 Spacer(minLength: 2)
 
-                Button {
+                ScreenLookTactileButton(title: "Save", variant: .primary) {
                     saveEndpoint()
-                } label: {
-                    Text("Save")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(P.buttonPrimaryText)
-                        .padding(.horizontal, 10)
-                        .frame(height: 24)
-                        .background {
-                            TactileButtonFace(primary: true, pressed: false, cornerRadius: Theme.Radius.chip)
-                        }
                 }
-                .buttonStyle(TactilePressStyle())
                 .disabled(endpointBusy || endpointDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
 
@@ -2002,20 +1947,15 @@ struct InlineHarnessSetupDrawer: View {
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
-                Button {
+                ScreenLookTactileButton(
+                    title: copiedRepoID ? "Copied" : "Copy ID",
+                    variant: .subtle
+                ) {
                     let pb = NSPasteboard.general
                     pb.clearContents()
                     pb.setString(repo, forType: .string)
                     copiedRepoID = true
-                } label: {
-                    Text(copiedRepoID ? "Copied" : "Copy ID")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(copiedRepoID ? P.landed : P.ink)
-                        .padding(.horizontal, 8)
-                        .frame(height: 24)
-                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
                 }
-                .buttonStyle(TactilePressStyle())
             }
         }
     }
@@ -2359,32 +2299,21 @@ struct AddPeerLauncherView: View {
                     .lineLimit(1)
                 Spacer(minLength: 4)
                 if let onOpenCustomSettings {
-                    Button {
+                    ScreenLookTactileButton(
+                        title: "Custom",
+                        symbol: "slider.horizontal.3",
+                        variant: .subtle,
+                        tooltip: "Configure harnesses and custom adapters in Settings"
+                    ) {
                         onOpenCustomSettings(effectiveTabKind.isEmpty ? nil : effectiveTabKind)
-                    } label: {
-                        HStack(spacing: 3) {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: 9.5, weight: .medium))
-                            Text("Custom")
-                                .font(.system(size: 10, weight: .medium))
-                        }
-                        .foregroundStyle(P.ink2)
-                        .padding(.horizontal, 7)
-                        .frame(height: 22)
-                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
                     }
-                    .buttonStyle(TactilePressStyle())
-                    .xdiveTooltip("Configure harnesses and custom adapters in Settings")
                 }
-                Button(action: onClose) {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(P.ink2)
-                        .frame(width: 22, height: 22)
-                        .glassControlFace(elevated: false, cornerRadius: Theme.Radius.chip)
-                }
-                .buttonStyle(TactilePressStyle(isIcon: true))
-                .accessibilityLabel("Close add peer launcher")
+                ScreenLookTactileButton(
+                    symbol: "xmark",
+                    variant: .subtle,
+                    accessibilityLabelText: "Close add peer launcher",
+                    action: onClose
+                )
             }
 
             // Dynamic open-DATA borderless tactile tab pills
@@ -2550,7 +2479,13 @@ struct AddPeerLauncherView: View {
 
             if let item = activeItem {
                 let ready = isItemReady(item)
-                Button {
+                ScreenLookTactileButton(
+                    title: isSubmitting ? "Adding…" : (ready ? "Add to room" : "Set up \(Self.cleanDisplayName(item.name))"),
+                    symbol: ready ? "plus" : "wrench.and.screwdriver",
+                    variant: .primary,
+                    fillsWidth: true,
+                    accessibilityLabelText: ready ? "Add \(item.name) to room" : "Set up \(item.name)"
+                ) {
                     if !ready && expandedSetupItemID != item.id {
                         withAnimation(Theme.Motion.snappy) {
                             expandedSetupItemID = item.id
@@ -2558,24 +2493,8 @@ struct AddPeerLauncherView: View {
                     } else {
                         submitCatalogItem(item)
                     }
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: ready ? "plus" : "wrench.and.screwdriver")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(isSubmitting ? "Adding…" : (ready ? "Add to room" : "Set up \(Self.cleanDisplayName(item.name))"))
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(P.buttonPrimaryText)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 29)
-                    .background {
-                        TactileButtonFace(primary: true, pressed: false, cornerRadius: PopoverRoomMetrics.decisionButtonRadius)
-                    }
                 }
-                .buttonStyle(TactilePressStyle())
                 .disabled(isSubmitting)
-                .accessibilityLabel(ready ? "Add \(item.name) to room" : "Set up \(item.name)")
             }
         }
     }

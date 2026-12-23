@@ -173,7 +173,7 @@ import XdiveClient
         #expect(gazeSrc.contains("ScreenLookDropdown("))
         #expect(gazeSrc.contains("ScreenLookTactileButton("))
         #expect(gazeSrc.contains("title: \"Calibrate\""))
-        #expect(gazeSrc.contains("+ Add blink"))
+        #expect(gazeSrc.contains("Add blink"))
         #expect(gazeSrc.contains("Pick how the pointer looks on screen"))
 
         // Zero raw developer jargon and ZERO user-facing OBS/Sony/bus hardcoding in MultimodalGazeGesturesSection UI

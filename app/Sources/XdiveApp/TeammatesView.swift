@@ -446,7 +446,7 @@ struct TeammatesScrollStripView: View, Equatable {
             : visible
         let avatarKeys = PopoverView.distinctAvatarKeys(for: ordered)
         let rowHeight = stripHeight
-        return HStack(spacing: 5) {
+        return HStack(spacing: ScreenLookControlMetrics.gap) {
             ForEach(ordered, id: \.id) { actor in
                 let isOnCall = ActiveActors.isOnCall(actor, connectedNames: connectedNames)
                 let avatarKey = avatarKeys[actor.id] ?? PopoverView.avatarIdentityKey(for: actor)

@@ -175,42 +175,6 @@ extension InputMode {
     }
 }
 
-/// Compact glass icon-or-pill button with hover highlight, press scale, tooltip and a11y label.
-struct GlassActionButton: View {
-    let icon: String
-    var label: String? = nil
-    let tooltip: String
-    var shortcut: String? = nil
-    var destructive = false
-    let action: () -> Void
-    @ViewState private var hovered = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: icon)
-                    .font(.system(size: 11.5, weight: .medium))
-                if let label {
-                    Text(label)
-                        .font(.system(size: 11.5, weight: .medium))
-                        .lineLimit(1)
-                }
-            }
-            .foregroundStyle(destructive && hovered ? P.cutaway : (hovered ? P.ink : P.ink2))
-            .padding(.horizontal, label == nil ? 0 : 6)
-            .frame(minWidth: 28, minHeight: 28)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                    .fill(hovered ? (destructive ? P.cutaway.opacity(0.12) : P.glassHover) : Color.clear)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
-        }
-        .buttonStyle(TactilePressStyle())
-        .onHover { hovered = $0 }
-        .xdiveTooltip(tooltip, shortcut: shortcut, visibleTriggerLabel: label)
-        .accessibilityLabel(label ?? tooltip)
-    }
-}
 
 /// 16 pt disciplined monochrome status glyph for a step or task:
 /// done = quiet monochrome check, active = single accent pulse dot,
@@ -263,16 +227,16 @@ struct SectionHeader: View {
 /// structurally impossible for Primary and Secondary buttons to ever diverge in height,
 /// horizontal padding, or tactile anatomy — only color tokens change.
 struct TactileButtonStyle: ButtonStyle {
-    static let height: CGFloat = 28
-    static let horizontalPadding: CGFloat = 12
-    static let fontSize: CGFloat = 12
+    static let height: CGFloat = ScreenLookControlMetrics.height
+    static let horizontalPadding: CGFloat = ScreenLookControlMetrics.horizontalPadding
+    static let fontSize: CGFloat = ScreenLookControlMetrics.fontSize
 
     let primary: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: Self.fontSize, weight: .semibold))
+            .font(.system(size: Self.fontSize, weight: .medium))
             .foregroundStyle(primary ? P.buttonPrimaryText : P.ink)
             .padding(.horizontal, Self.horizontalPadding)
             .frame(height: Self.height)

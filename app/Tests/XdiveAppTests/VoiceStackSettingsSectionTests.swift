@@ -76,6 +76,7 @@ struct VoiceStackSettingsSectionTests {
         #expect(snap.aiInterruptionModes.map(\.id) == ["polite", "coach_strict"])
         #expect(snap.active.aiInterruptionMode == "coach_strict")
         #expect(VoiceStackStore.friendlyVoiceLabel("caramel-2-male") == "Caramel 2 Male")
+        #expect(VoiceStackStore.friendlyVoiceLabel("record:voice:kokoro-af_heart") == "Heart")
         #expect(VoiceStackStore.friendlyLanguageLabel("ja") == "Japanese")
     }
 }

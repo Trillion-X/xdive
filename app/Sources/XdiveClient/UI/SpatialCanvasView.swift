@@ -636,19 +636,16 @@ public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View
                 }
             }
 
-            Button {
-                withAnimation(Theme.Motion.snappy) {
-                    canvasState.setZoomScale(1.0, viewportSize: viewport)
+            ScreenLookTactileButton(
+                title: "\(zoomPct)%",
+                variant: .subtle,
+                tooltip: "Reset zoom to 100%",
+                action: {
+                    withAnimation(Theme.Motion.snappy) {
+                        canvasState.setZoomScale(1.0, viewportSize: viewport)
+                    }
                 }
-            } label: {
-                Text("\(zoomPct)%")
-                    .font(.system(size: 10.5, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(Theme.Palette.ink)
-                    .frame(minWidth: 38, minHeight: 22)
-                    .fixedSize()
-            }
-            .buttonStyle(.plain)
-            .xdiveTooltip("Reset zoom to 100%")
+            )
 
             hudButton(icon: "plus", label: nil, tooltip: "Zoom in") {
                 withAnimation(Theme.Motion.snappy) {
@@ -717,26 +714,13 @@ public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View
         tooltip: String,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                    .font(.system(size: 10.5, weight: .semibold))
-                if let label {
-                    Text(label)
-                        .font(.system(size: 10.5, weight: .medium))
-                        .fixedSize()
-                }
-            }
-            .foregroundStyle(Theme.Palette.ink2)
-            .padding(.horizontal, label == nil ? 5 : 7)
-            .frame(minWidth: 22, minHeight: 22)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                    .fill(Theme.Palette.glassWell)
-            )
-        }
-        .buttonStyle(.plain)
-        .xdiveTooltip(tooltip, visibleTriggerLabel: label)
+        ScreenLookTactileButton(
+            title: label,
+            symbol: icon,
+            variant: .subtle,
+            tooltip: tooltip,
+            action: action
+        )
         .accessibilityLabel(tooltip)
     }
 }
