@@ -24,6 +24,17 @@ private final class FakeMic: MicrophoneStreaming {
 
     func restartAsync(_ completion: @escaping @Sendable (Error?) -> Void) { restarts += 1 }
 
+    /// Set to open slowly, like voice processing on a real Mac: the test calls `finishOpening`.
+    var opensSlowly = false
+    private var finish: ((Error?) -> Void)?
+
+    func startAsync(_ completion: @escaping @Sendable (Error?) -> Void) {
+        do { try start() } catch { return completion(error) }
+        if opensSlowly { finish = completion } else { completion(nil) }
+    }
+
+    func finishOpening() { finish?(nil) }
+
     func emit(_ data: Data = Data([0, 0])) { onChunk?(data) }
 }
 
@@ -189,6 +200,42 @@ private func watchState(_ mic: FakeMic) -> AppState {
     state.checkMicrophoneAudio()
     #expect(mic.restarts == 2, "a new stall reopens it again")
     state.endLive(notify: false)
+}
+
+@MainActor @Test func aMicrophoneThatOpensSlowlyIsNotCutOff() {
+    let mic = FakeMic()
+    mic.opensSlowly = true
+    let state = watchState(mic)
+    var now: TimeInterval = 50
+    state.audioClock = { now }
+    state.setLive(true)
+
+    now += 2.6  // measured: voice processing takes 2.0 to 2.6 s on the built-in microphone
+    state.checkMicrophoneAudio()
+    #expect(mic.restarts == 0 && state.live, "an opening microphone is not a dead one")
+    #expect(state.overlay.model.state == .listening)
+
+    mic.finishOpening()
+    now += 1.9
+    state.checkMicrophoneAudio()
+    #expect(mic.restarts == 0, "the watch counts from when it opened")
+    now += 0.2
+    state.checkMicrophoneAudio()
+    #expect(mic.restarts == 1, "open but silent is a stall")
+    state.endLive(notify: false)
+}
+
+@MainActor @Test func aMicrophoneThatNeverOpensEndsLive() {
+    let mic = FakeMic()
+    mic.opensSlowly = true
+    let state = watchState(mic)
+    var now: TimeInterval = 50
+    state.audioClock = { now }
+    state.setLive(true)
+    now += AppState.micStopAfter
+    state.checkMicrophoneAudio()
+    #expect(!state.live)
+    #expect(state.overlay.model.labelText == AppState.liveMicStopped)
 }
 
 @MainActor @Test func aMutedMicrophoneThatStillDeliversAudioIsNotAStall() {

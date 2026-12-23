@@ -580,6 +580,10 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     private var _opGeneration: UInt64 = 0
     /// The device the running engine was opened on. Touched only on `engineQueue`.
     private var openDeviceID: UInt32?
+    /// Hears the first words while voice processing opens (2 to 3 s on a Mac's own microphone).
+    private let opening = OpeningMicrophone()
+    /// One sound at a time through the converter output, level meter and chunker.
+    private let deliverLock = NSLock()
     public var running: Bool {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -611,7 +615,9 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
         _opGeneration &+= 1
         let gen = _opGeneration
         let targetDeviceID = deviceID
+        let alreadyOpen = _running && !reopen
         stateLock.unlock()
+        if !alreadyOpen { hearWhileOpening(targetDeviceID) }
         if reopen {
             engineQueue.async { [weak self] in
                 if let self, self.isLatest(gen) { self.stopOnEngineQueue() }
@@ -624,9 +630,11 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
                 return
             }
             do {
+                if !self.running { self.hearWhileOpening(targetDeviceID) }  // it closed after this start was asked for
                 try self.startOnEngineQueue(deviceID: targetDeviceID)
                 DispatchQueue.main.async { completion(nil) }
             } catch {
+                self.opening.stop()
                 DispatchQueue.main.async { completion(error) }
             }
         }
@@ -636,13 +644,20 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     /// into Live), the open microphone is handed over instead of closed and reopened. macOS can
     /// refuse that instant reopen, which left Live on with a dead microphone.
     public func stopAsync() {
+        opening.stop()
         stateLock.lock()
         _opGeneration &+= 1
         let gen = _opGeneration
         stateLock.unlock()
-        engineQueue.async { [weak self] in
+        // The short wait lets a start that follows at once find the microphone still open.
+        engineQueue.asyncAfter(deadline: .now() + 0.15) { [weak self] in
             if let self, self.isLatest(gen) { self.stopOnEngineQueue() }
         }
+    }
+
+    private func hearWhileOpening(_ device: UInt32?) {
+        guard voiceProcessingPolicy.echoCancel else { return }
+        opening.start(deviceID: device) { [weak self] samples in self?.deliver(samples) }
     }
 
     /// True while no newer start or stop has been asked for.
@@ -869,6 +884,7 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     }
 
     public func stop() {
+        opening.stop()
         stateLock.lock()
         _opGeneration &+= 1
         stateLock.unlock()
@@ -900,11 +916,111 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
             converter = PCMConverter(from: buf.format)
         }
         guard let samples = converter?.convert(buf), !samples.isEmpty else { return }
+        opening.stop()  // the engine hears now: the quick microphone hands over
+        deliver(samples)
+    }
+
+    private func deliver(_ samples: [Int16]) {
+        deliverLock.lock()
+        defer { deliverLock.unlock() }
         onLevel?(AudioLevel.instantLevel(samples))
         if let onBands {
             onBands(AudioLevel.spectralBands(samples, sampleRate: PCMConverter.outputFormat.sampleRate))
         }
         for c in chunker.push(samples) { onChunk?(c) }
+    }
+}
+
+/// A plain capture that starts in a fraction of a second and, unlike a second `AVAudioEngine`,
+/// keeps running while macOS builds the voice-processing device. `MicStreamer` listens to it only
+/// until its own engine delivers sound.
+final class OpeningMicrophone: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, @unchecked Sendable {
+    private let queue = DispatchQueue(label: "ai.xdive.opening-microphone", qos: .userInteractive)
+    private let lock = NSLock()
+    private var run: UInt64 = 0
+    private var onSamples: (([Int16]) -> Void)?
+    private var session: AVCaptureSession?  // touched only on `queue`
+
+    /// Does nothing while it already listens.
+    func start(deviceID: UInt32?, onSamples: @escaping ([Int16]) -> Void) {
+        guard MicStreamer.permission == .authorized else { return }
+        lock.lock()
+        guard self.onSamples == nil else { return lock.unlock() }
+        run &+= 1
+        let current = run
+        self.onSamples = onSamples
+        lock.unlock()
+        queue.async { [self] in
+            session?.stopRunning()
+            session = nil
+            guard isCurrent(current),
+                  let device = Self.captureDevice(deviceID),
+                  let input = try? AVCaptureDeviceInput(device: device) else { return }
+            let opened = AVCaptureSession()
+            let output = AVCaptureAudioDataOutput()
+            let format = PCMConverter.outputFormat
+            output.audioSettings = [
+                AVFormatIDKey: kAudioFormatLinearPCM,
+                AVSampleRateKey: format.sampleRate,
+                AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 16,
+                AVLinearPCMIsFloatKey: false,
+                AVLinearPCMIsBigEndianKey: false,
+                AVLinearPCMIsNonInterleaved: false,
+            ]
+            guard opened.canAddInput(input), opened.canAddOutput(output) else { return }
+            opened.addInput(input)
+            opened.addOutput(output)
+            output.setSampleBufferDelegate(self, queue: queue)
+            session = opened
+            opened.startRunning()
+        }
+    }
+
+    /// Silent at once; the capture itself closes on its own queue. Cheap when nothing is open.
+    func stop() {
+        lock.lock()
+        let wasOpen = onSamples != nil
+        onSamples = nil
+        if wasOpen { run &+= 1 }
+        lock.unlock()
+        guard wasOpen else { return }
+        queue.async { [self] in
+            session?.stopRunning()
+            session = nil
+        }
+    }
+
+    private func isCurrent(_ value: UInt64) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return run == value
+    }
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput buffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        lock.lock()
+        let deliver = onSamples
+        lock.unlock()
+        guard let deliver, let block = CMSampleBufferGetDataBuffer(buffer) else { return }
+        var samples = [Int16](repeating: 0, count: CMBlockBufferGetDataLength(block) / 2)
+        guard !samples.isEmpty,
+              CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: samples.count * 2, destination: &samples) == noErr
+        else { return }
+        deliver(samples)
+    }
+
+    private static func captureDevice(_ deviceID: UInt32?) -> AVCaptureDevice? {
+        guard let deviceID else { return .default(for: .audio) }
+        var uid: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceUID,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &uid) == noErr,
+              let uid = uid?.takeRetainedValue() else { return .default(for: .audio) }
+        return AVCaptureDevice(uniqueID: uid as String) ?? .default(for: .audio)
     }
 }
 

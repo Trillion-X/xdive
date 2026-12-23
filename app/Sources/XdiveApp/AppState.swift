@@ -3720,7 +3720,28 @@ final class AppState: ObservableObject {
         stopAudioWatch = startAudioWatch { [weak self] in self?.checkMicrophoneAudio() }
     }
 
+    /// Opens the microphone for the capture `beginAudioCapture` just set up. Voice processing can take
+    /// 3 s to open, so the stall watch counts from when it has opened, not from the click.
+    private func openMicrophone(_ completion: @escaping @Sendable (Error?) -> Void) {
+        audioWatchLock.lock()
+        let gen = audioGeneration
+        audioWatchLock.unlock()
+        micOpeningSince = audioClock()
+        mic.startAsync { [weak self] error in
+            if let self {
+                self.audioWatchLock.lock()
+                let current = self.audioGeneration == gen
+                if current, error == nil { self.audioWatch.start(now: self.audioClock()) }
+                self.audioWatchLock.unlock()
+                if current { self.micOpeningSince = nil }
+            }
+            completion(error)
+        }
+    }
+    private var micOpeningSince: TimeInterval?
+
     private func endAudioCapture() {
+        micOpeningSince = nil
         stopAudioWatch?()
         stopAudioWatch = nil
         audioWarningShowing = false
@@ -3814,6 +3835,7 @@ final class AppState: ObservableObject {
     func checkMicrophoneAudio() {
         guard listening || live else { return }
         let now = audioClock()
+        if let since = micOpeningSince, now - since < Self.micStopAfter { return }  // still opening
         audioWatchLock.lock()
         let stalled = audioWatch.check(now: now)
         let stalledFor = audioWatch.stalledFor(now: now)
@@ -3907,7 +3929,7 @@ final class AppState: ObservableObject {
         } else if status != .connecting {
             connect()
         }
-        mic.startAsync { [weak self] error in
+        openMicrophone { [weak self] error in
             guard let self else { return }
             guard self.audioTransitionGeneration == gen, self.live else { return }
             if error != nil {
@@ -3956,7 +3978,7 @@ final class AppState: ObservableObject {
         let gen = audioTransitionGeneration
         listening = true
         overlay.model.set(state: .listening)
-        mic.startAsync { [weak self] error in
+        openMicrophone { [weak self] error in
             guard let self else { return }
             guard self.audioTransitionGeneration == gen, self.voiceCaptureMode == .turnDictate else { return }
             if error != nil {
@@ -4176,7 +4198,7 @@ final class AppState: ObservableObject {
         let gen = audioTransitionGeneration
         listening = true
         overlay.model.set(state: .listening)
-        mic.startAsync { [weak self] error in
+        openMicrophone { [weak self] error in
             guard let self else { return }
             guard self.audioTransitionGeneration == gen, self.listening else { return }
             if error != nil {
