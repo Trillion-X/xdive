@@ -1744,15 +1744,21 @@ impl SurfacesPartyStore {
         let (verdict, from_cache, total_probes) =
             self.resolve_reachability(preferred_route_id, custom_origin, force_probe)?;
 
-        let over: Vec<String> = self
-            .inner
-            .lock()
-            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?
-            .rooms
-            .values()
-            .filter(|r| r.ends_at_ms <= now_epoch_ms())
-            .map(|r| r.room_id.clone())
-            .collect();
+        let (mut over, asked): (Vec<String>, Option<SharedSurfaceRoom>) = {
+            let g = self
+                .inner
+                .lock()
+                .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+            let over = g.rooms.values().filter(|r| r.ends_at_ms <= now_epoch_ms()).map(|r| r.room_id.clone());
+            (over.collect(), resolve_room_id_locked(&g, req).and_then(|id| g.rooms.get(&id).cloned()))
+        };
+        // The relay forgets its rooms when it restarts. A link to one is dead, so it is not handed out.
+        if let Some(room) = asked.filter(|r| r.remote_backed && !over.contains(&r.room_id)) {
+            let url = format!("{}/rooms/{}/snapshot", room.signal_url.trim_end_matches('/'), room.room_id);
+            if let Ok((404 | 410, _)) = http_json_request("GET", &url, Some(&room.host_token), None, 1_500) {
+                over.push(room.room_id);
+            }
+        }
         for room_id in over {
             self.op_surface_stop(json!({ "room_id": room_id }).as_object().expect("an object"))?;
         }
@@ -5008,6 +5014,12 @@ mod tests {
         store.inner.lock().unwrap().rooms.get_mut(room.as_str().unwrap()).unwrap().ends_at_ms = now_epoch_ms() - 1;
         assert_eq!(ask("surface_list", json!({})).unwrap()["active"], false, "a share outlived its end");
         assert_eq!(opens(&sam["token"], &room), 410);
+
+        // The relay restarted, or somebody else closed the room: its link is dead.
+        let dead = ask("surface_share", json!({ "signal_url": origin, "peer_actor": "link" })).unwrap();
+        let closing = format!("{origin}/rooms/{}", dead["room_id"].as_str().unwrap());
+        http_json_request("DELETE", &closing, dead["host_token"].as_str(), None, 2_000).unwrap();
+        assert_eq!(ask("surface_list", json!({})).unwrap()["active"], false, "a dead link is still handed out");
 
         ask("surface_share", json!({ "signal_url": origin, "peer_actor": "link" })).unwrap();
         ask("surface_join", json!({ "actor_id": "actor:maya" })).unwrap();

@@ -1600,9 +1600,6 @@ struct PopoverView: View {
     private func ensureInviteLinkReady() {
         guard !shotStatic else { return }
         let share = state.surfaceShare
-        if share.isSharing, let existing = share.shareLink, !existing.isEmpty {
-            return
-        }
         guard !share.isBusy else { return }
         Task { @MainActor in
             await share.ensureShareLink()

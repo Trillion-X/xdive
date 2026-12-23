@@ -326,6 +326,30 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
         #expect(sharedIDs.contains("custom_self_hosted_relay"))
     }
 
+    /// The sharing server restarted, and the app sent the screen to a room that was gone for as long as it ran.
+    @MainActor
+    @Test func aShareStopsWhenItsRoomIsGone() async throws {
+        final class GoneRoom: LiveShareFrameUploader, @unchecked Sendable {
+            func uploadEncryptedFrame(signalOrigin: URL, roomID: String, surfaceID: String, hostToken: String, payloadJSON: Data) async throws {
+                throw LiveShareRoomClosed()
+            }
+        }
+        let screen = MockCaptureBackend()
+        let share = LiveSurfaceShareController(
+            frameProducer: LiveShareFrameProducer(captureBackend: screen, uploader: GoneRoom(), fallbackCapture: { _ in nil }),
+            transport: { _ in
+                ["ok": true, "room_id": "room-1", "signal_url": "https://join.example", "host_token": "h",
+                 "public_url": "https://join.example/r/room-1#t=p", "reach_scope": "global",
+                 "e2ee_key": LiveShareE2EECrypto.generateRootKey()]
+            }
+        )
+        #expect(await share.startSharing())
+        for _ in 0..<40 where share.isSharing { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(!share.isSharing && !share.isStreamingMedia && share.shareLink == nil)
+        #expect(screen.stoppedCalls == 1, "the screen is still captured")
+        #expect(share.statusNote == "Sharing stopped because the room closed. Start again for a new link.")
+    }
+
     /// The mouse passing over Invite once sent the whole screen for an hour.
     @MainActor
     @Test func aLinkMadeAheadSendsNothingUntilItIsHandedOut() async throws {
@@ -333,17 +357,21 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
         let uploader = RecordingFrameUploader()
         var rooms = 0
         var stopped: [String] = []
+        let key = LiveShareE2EECrypto.generateRootKey()
+        var room: [String: Any] {
+            ["ok": true, "active": true, "room_id": "room-\(rooms)", "signal_url": "https://join.example", "host_token": "h",
+             "public_url": "https://join.example/r/room-\(rooms)#t=p", "reach_scope": "global", "e2ee_key": key]
+        }
         let share = LiveSurfaceShareController(
             frameProducer: LiveShareFrameProducer(captureBackend: screen, uploader: uploader, fallbackCapture: { _ in nil }),
             transport: { payload in
                 switch payload["op"] as? String {
                 case "surface_share":
                     rooms += 1
-                    return ["ok": true, "room_id": "room-\(rooms)", "signal_url": "https://join.example", "host_token": "h",
-                            "public_url": "https://join.example/r/room-\(rooms)#t=p", "reach_scope": "global",
-                            "e2ee_key": LiveShareE2EECrypto.generateRootKey()]
+                    return room
                 case "surface_stop": stopped.append(payload["room_id"] as? String ?? "")
-                case "surface_list": return ["ok": true, "active": false]
+                case "surface_list":
+                    return rooms > stopped.count ? room : ["ok": true, "active": false]
                 default: break
                 }
                 return ["ok": true]

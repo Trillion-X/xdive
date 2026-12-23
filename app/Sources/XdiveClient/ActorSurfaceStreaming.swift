@@ -1661,6 +1661,11 @@ public protocol LiveShareFrameUploader: Sendable {
     ) async throws
 }
 
+/// The sharing server has no such room any more: it was closed, or the server restarted.
+public struct LiveShareRoomClosed: Error {
+    public init() {}
+}
+
 public final class URLSessionLiveShareFrameUploader: LiveShareFrameUploader, @unchecked Sendable {
     private let session: URLSession
 
@@ -1689,6 +1694,7 @@ public final class URLSessionLiveShareFrameUploader: LiveShareFrameUploader, @un
         req.httpBody = payloadJSON
         let (_, response) = try await session.data(for: req)
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            if http.statusCode == 404 || http.statusCode == 410 { throw LiveShareRoomClosed() }
             throw NSError(
                 domain: "xdive.live-share.producer",
                 code: http.statusCode,
@@ -1750,6 +1756,9 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
 
     private let lock = NSLock()
     private var activeRun: UUID?
+    private var onRoomClosed: (@Sendable () -> Void)?
+    /// What `onStopped` hears when the sharing server has no such room.
+    public static let roomClosed = "room closed"
     private var activeTarget: PublishTarget?
     private var streamToken: ActorSurfaceStreamToken?
     private var fallbackTask: Task<Void, Never>?
@@ -1791,7 +1800,7 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
 
     /// Starts live capture and encrypted frame publication for `target`.
     /// Sends only what was chosen: when that app or display is not there it sends nothing and returns false,
-    /// and when the app's window closes it stops and calls `onStopped`.
+    /// and when the app's window or the room closes it stops and calls `onStopped`.
     @discardableResult
     public func start(
         target: PublishTarget,
@@ -1814,6 +1823,11 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         let onFrame: @Sendable (ActorSurfaceFrame) -> Void = { [weak self] frame in
             self?.handleCapturedImage(frame.image, onFramePublished: onFramePublished)
         }
+        lock.lock()
+        onRoomClosed = { [weak self] in
+            if self?.stop(run) == true { onStopped?(Self.roomClosed) }
+        }
+        lock.unlock()
         let chosen = target.scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let token: ActorSurfaceStreamToken?
         var display: CGDirectDisplayID?
@@ -1941,6 +1955,7 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         uploadInFlight = true
         seqCounter += 1
         let seq = seqCounter
+        let closed = onRoomClosed
         lock.unlock()
 
         let uploaderRef = uploader
@@ -1993,6 +2008,8 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
                         onFramePublished?(count)
                     }
                 }
+            } catch is LiveShareRoomClosed {
+                closed?()
             } catch {
                 // Transient upload failure; next captured frame retries cleanly.
             }

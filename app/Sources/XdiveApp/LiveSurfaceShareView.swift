@@ -418,7 +418,6 @@ final class LiveSurfaceShareController: ObservableObject {
     func ensureShareLink() async -> Bool {
         let outOfDate = isLinkOnly && linkChoices != choices
         if !outOfDate {
-            if isSharing, let link = shareLink, !link.isEmpty { return true }
             guard !isBusy else { return isSharing }
             await refresh()
             if isSharing, let link = shareLink, !link.isEmpty { return true }
@@ -602,8 +601,9 @@ final class LiveSurfaceShareController: ObservableObject {
             scopeTarget: selectedScopeTarget.isEmpty ? nil : selectedScopeTarget
         )
         let shared = selectedScopeTarget
-        let started = await frameProducer.start(target: target, onStopped: { [weak self] _ in
-            Task { @MainActor [weak self] in await self?.endSharing("Sharing stopped because \(shared)'s window closed.") }
+        let started = await frameProducer.start(target: target, onStopped: { [weak self] why in
+            let because = why == LiveShareFrameProducer.roomClosed ? "the room closed. Start again for a new link" : "\(shared)'s window closed"
+            Task { @MainActor [weak self] in await self?.endSharing("Sharing stopped because \(because).") }
         }, onFramePublished: { [weak self] count in
             Task { @MainActor [weak self] in
                 self?.publishedFramesCount = count
