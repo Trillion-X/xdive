@@ -175,18 +175,6 @@ enum SettingsHelpCatalog {
         summary: "Pick an on-device model on this computer, or use Cloud transcription when a cloud speech API key is saved."
     )
 
-    static let voiceTransport = SettingHelpContent(
-        id: "settings.voice-transport",
-        title: "Voice transport adapter",
-        summary: "Selects how live audio flows between your mic and agents, loaded directly from transport-adapters.json. Automatic uses local cascaded duplex when voice stays on this computer."
-    )
-
-    static let nuanceScorers = SettingHelpContent(
-        id: "settings.nuance-scorers",
-        title: "Nuance scorers",
-        summary: "Fail-closed checks that keep agents quiet when you talk to a camera, livestream audience, or yourself while still remembering what you said."
-    )
-
     static let longHorizonMemory = SettingHelpContent(
         id: "settings.long-horizon-memory",
         title: "Long-term memory",
@@ -1526,15 +1514,6 @@ struct SettingsView: View {
             return list
         }()
 
-        let transportOptions = capabilities.transportAdapters.map { adapter in
-            ScreenLookDropdownOption(
-                value: adapter.id,
-                label: adapter.label,
-                subtitle: adapter.description,
-                symbol: adapter.isLocal ? "desktopcomputer" : "bolt.horizontal.circle"
-            )
-        }
-
         return SettingsPaneScroll(pane: .voice, onCompactTitleChange: onCompactTitleChange) {
             SettingsSection(title: "Microphone") {
                 SettingsRow(
@@ -1566,47 +1545,14 @@ struct SettingsView: View {
             VoiceSpeechPrivacyAndModelsSection(state: state)
 
             SettingsSection(title: "Voice & Audio") {
-                SettingsRow(
-                    title: "Voice engine",
-                    subtitle: capabilities.transportAdapters.first(where: { $0.id == capabilities.selectedTransportMode })?.description,
-                    help: SettingsHelpCatalog.voiceTransport
-                ) {
-                    ScreenLookDropdown(
-                        selection: Binding(
-                            get: { capabilities.selectedTransportMode },
-                            set: { mode in
-                                capabilities.setTransportMode(mode)
-                            }
-                        ),
-                        options: transportOptions,
-                        placeholder: "Automatic (on-device)",
-                        minWidth: 172,
-                        maxWidth: 236,
-                        popoverMinWidth: 280,
-                        accessibilityLabel: "Voice engine"
-                    )
-                }
-
                 SettingsToggleRow(
                     title: "Livestream & camera quiet mode",
-                    subtitle: "Stay quiet when OBS is live or you are looking at the camera lens while remembering what you said",
-                    help: SettingsHelpCatalog.nuanceScorers,
+                    subtitle: "Stay quiet when you talk to viewers, a camera or yourself",
                     isOn: Binding(
                         get: { capabilities.livestreamCameraQuietMode },
                         set: { capabilities.setLivestreamQuietMode($0) }
                     )
                 )
-
-                ForEach(capabilities.nuanceScorers) { scorer in
-                    SettingsToggleRow(
-                        title: scorer.label,
-                        subtitle: scorer.description,
-                        isOn: Binding(
-                            get: { capabilities.isScorerEnabled(scorer.id) },
-                            set: { capabilities.setScorer(scorer.id, enabled: $0) }
-                        )
-                    )
-                }
             }
 
             SettingsSection(title: "Speech playback") {

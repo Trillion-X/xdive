@@ -121,26 +121,35 @@ import XdiveCore
     }
 
     @MainActor
-    @Test func capabilitiesStoreLoadsDataAdaptersAndNuanceScorersAndSpendCapsSupportMasterToggle() throws {
+    @Test func voiceAndMemorySettingsAreKeptAndSpendCapsSupportMasterToggle() throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-caps-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let capURL = tempDir.appendingPathComponent("capabilities.json")
         let caps = CapabilitiesSettingsStore(fileURL: capURL)
-        #expect(caps.transportAdapters.contains { $0.id == "cascaded_duplex" })
-        #expect(caps.transportAdapters.contains { $0.id == "auto" })
-        #expect(caps.nuanceScorers.contains { $0.id == "rules_fastpath" })
 
         // Changing another setting must not start remembering quiet turns.
         #expect(caps.rememberQuietTurns == false)
-        caps.setTransportMode("cascaded_duplex")
         caps.setLivestreamQuietMode(false)
         caps.setLongHorizonFTS5(false)
         let reloadedCaps = CapabilitiesSettingsStore(fileURL: capURL)
-        #expect(reloadedCaps.selectedTransportMode == "cascaded_duplex")
         #expect(reloadedCaps.livestreamCameraQuietMode == false)
         #expect(reloadedCaps.longHorizonFTS5Enabled == false)
+
+        // The service writes only the settings it was sent.
+        try Data(#"{"remember_quiet_turns": true, "livestream_camera_quiet_mode": false}"#.utf8).write(to: capURL)
+        let partly = CapabilitiesSettingsStore(fileURL: capURL)
+        #expect(partly.rememberQuietTurns == true)
+        #expect(partly.livestreamCameraQuietMode == false)
+        #expect(partly.longHorizonFTS5Enabled == true)
+
+        // What the service keeps in the same file stays.
+        try Data(#"{"coordinator_voice_engine_id": "kokoro"}"#.utf8).write(to: capURL)
+        CapabilitiesSettingsStore(fileURL: capURL).setLivestreamQuietMode(false)
+        let kept = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: capURL)) as? [String: Any])
+        #expect(kept["coordinator_voice_engine_id"] as? String == "kokoro")
+        #expect(kept["livestream_camera_quiet_mode"] as? Bool == false)
 
         let gateURL = tempDir.appendingPathComponent("gate.json")
         let gate = PermissionsAndSpendStore(fileURL: gateURL) { _ in ["ok": true] }

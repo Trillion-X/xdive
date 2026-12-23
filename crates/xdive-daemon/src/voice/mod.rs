@@ -468,6 +468,11 @@ impl VoiceRuntime {
     pub fn turn_profile(&self) -> TurnReleaseProfile {
         let mut prof = load_turn_release_profile(&self.discovery_roots, None);
         prof.ai_interruption_mode = self.active_ai_interruption_mode();
+        prof.stay_quiet_policy.quiet_for_viewers = fs::read_to_string(self.config_path.with_file_name("capabilities-settings.json"))
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .and_then(|saved| saved.get("livestream_camera_quiet_mode").and_then(Value::as_bool))
+            .unwrap_or(true);
         prof
     }
 
@@ -1525,6 +1530,9 @@ mod voice_stack_tests {
         let initial = rt.voice_stack_status();
         assert_eq!(initial["ok"], true);
         assert_eq!(initial["active"]["ai_interruption_mode"], "watchful");
+        assert!(rt.turn_profile().stay_quiet_policy.quiet_for_viewers);
+        fs::write(tmp.join("capabilities-settings.json"), r#"{"livestream_camera_quiet_mode": false}"#).unwrap();
+        assert!(!rt.turn_profile().stay_quiet_policy.quiet_for_viewers);
         assert!(initial["tts_engines"].as_array().unwrap().len() >= 4);
         assert!(initial["stt_engines"].as_array().unwrap().len() >= 1);
 
