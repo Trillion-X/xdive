@@ -1,9 +1,9 @@
 """Tests for Disconnects #2, #3, and #5:
-  - 3-Tier Long-Horizon Memory (Hot Ring + Warm SQLite FTS5 + Cold public.seeds)
-  - Real compact screen-state summaries (never content-free 'display 0 changed')
-  - DATA-driven stack instructions & skills progressive-disclosure loader with mtime cache
-  - DATA voice_transport_mode + decoupling local STT (parakeet:v3) into cascaded_duplex with EarlybirdStream
-  - Full-duplex LiveAgent native orchestration + memory + skill tools
+- 3-Tier Long-Horizon Memory (Hot Ring + Warm SQLite FTS5 + Cold public.seeds)
+- Real compact screen-state summaries (never content-free 'display 0 changed')
+- DATA-driven stack instructions & skills progressive-disclosure loader with mtime cache
+- DATA voice_transport_mode + decoupling local STT (parakeet:v3) into cascaded_duplex with EarlybirdStream
+- Full-duplex LiveAgent native orchestration + memory + skill tools
 """
 
 from __future__ import annotations
@@ -32,7 +32,9 @@ from voice_turn.server.memory_store import MemoryStore, format_screen_summary
 from voice_turn.server.stack_instructions import StackInstructionsLoader
 
 
-def _iso_ago(*, minutes: float = 0, hours: float = 0, days: float = 0, base: datetime | None = None) -> tuple[str, float]:
+def _iso_ago(
+    *, minutes: float = 0, hours: float = 0, days: float = 0, base: datetime | None = None
+) -> tuple[str, float]:
     now = base or datetime.now(timezone.utc)
     dt = now - timedelta(minutes=minutes, hours=hours, days=days)
     return dt.isoformat(timespec="milliseconds"), dt.timestamp()
@@ -460,6 +462,7 @@ def test_config_voice_transport_mode_and_memory_settings(monkeypatch):
 def test_local_stt_parakeet_runs_cascaded_duplex_instead_of_blocking_live(tmp_path, monkeypatch):
     """With local STT (parakeet:v3) and cloud realtime not forced, live_start() runs cascaded_duplex
     wiring EarlybirdStream cleanly into hands-free silence_vad instead of refusing Live mode."""
+
     class FakeEarlybird:
         def __init__(self):
             self.resets = 0
@@ -663,7 +666,9 @@ def test_live_agent_exposes_and_executes_all_7_orchestration_memory_and_skill_to
         import xdive.server.wake as wake_mod
 
         spawned_calls: list[tuple[list[str], str]] = []
-        monkeypatch.setattr(wake_mod, "spawn_command", lambda **kw: ["/usr/bin/env", "fake-worker", kw.get("title", "")])
+        monkeypatch.setattr(
+            wake_mod, "spawn_command", lambda **kw: ["/usr/bin/env", "fake-worker", kw.get("title", "")]
+        )
 
         async def fake_spawn(argv, words):
             spawned_calls.append((argv, words))
@@ -700,8 +705,12 @@ def test_live_agent_exposes_and_executes_all_7_orchestration_memory_and_skill_to
             calls = [
                 LiveEvent("tool_call", call_id="t1", name="list_actors", args={}),
                 LiveEvent("tool_call", call_id="t2", name="actor_status", args={"actor": "Neon"}),
-                LiveEvent("tool_call", call_id="t3", name="steer_actor", args={"actor": "Neon", "text": "Switch to FTS5"}),
-                LiveEvent("tool_call", call_id="t4", name="dispatch_or_spawn", args={"actor": "Neon", "text": "Run tests"}),
+                LiveEvent(
+                    "tool_call", call_id="t3", name="steer_actor", args={"actor": "Neon", "text": "Switch to FTS5"}
+                ),
+                LiveEvent(
+                    "tool_call", call_id="t4", name="dispatch_or_spawn", args={"actor": "Neon", "text": "Run tests"}
+                ),
                 LiveEvent(
                     "tool_call",
                     call_id="t5",
@@ -726,10 +735,14 @@ def test_live_agent_exposes_and_executes_all_7_orchestration_memory_and_skill_to
             assert tool_replies["t6"]["ok"] is True and tool_replies["t6"]["count"] >= 1
             assert any("150ms" in h["text"] for h in tool_replies["t6"]["hits"])
             assert tool_replies["t7"]["ok"] is True and "Run pytest." in tool_replies["t7"]["content"]
-            assert tool_replies["t8"]["ok"] is True and "Always verify before shipping." in tool_replies["t8"]["content"]
+            assert (
+                tool_replies["t8"]["ok"] is True and "Always verify before shipping." in tool_replies["t8"]["content"]
+            )
 
             # Live transcripts also persist into Conversation -> Warm FTS5 automatically!
-            await agent._on_event(LiveEvent("transcript_in", text="Remember the purple pelican passphrase.", final=True))
+            await agent._on_event(
+                LiveEvent("transcript_in", text="Remember the purple pelican passphrase.", final=True)
+            )
             recalled_live = s.recall_memory("purple pelican passphrase")
             assert recalled_live["count"] >= 1
         finally:

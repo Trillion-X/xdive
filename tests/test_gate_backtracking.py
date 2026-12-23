@@ -19,9 +19,7 @@ from pathlib import Path
 from xdive.safety import gate as g
 
 DATA = json.loads(
-    (Path(__file__).resolve().parents[1] / "tests/fixtures/backtracking.json").read_text(
-        encoding="utf-8"
-    )
+    (Path(__file__).resolve().parents[1] / "tests/fixtures/backtracking.json").read_text(encoding="utf-8")
 )
 CHECKS = {
     "deny": lambda t: g.DENY_TEXT.search(g.normalize_for_deny(t)),

@@ -32,18 +32,18 @@ From the repo root (or anywhere on disk using absolute paths):
 
 ```bash
 xcodegen generate \
-  --spec /Users/brianakhtar/dev/xdive/mobile/project.yml \
-  --project /Users/brianakhtar/dev/xdive/mobile
+  --spec <repo>/mobile/project.yml \
+  --project <repo>/mobile
 
 xcodebuild \
-  -project /Users/brianakhtar/dev/xdive/mobile/XdiveMobile.xcodeproj \
+  -project <repo>/mobile/XdiveMobile.xcodeproj \
   -scheme Xdive \
   -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO \
   build
 
 xcodebuild \
-  -project /Users/brianakhtar/dev/xdive/mobile/XdiveMobile.xcodeproj \
+  -project <repo>/mobile/XdiveMobile.xcodeproj \
   -scheme XdiveWatch \
   -destination 'generic/platform=watchOS Simulator' \
   CODE_SIGNING_ALLOWED=NO \

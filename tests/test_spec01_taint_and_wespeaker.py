@@ -1,4 +1,5 @@
 """SPEC 01 tests: WeSpeaker ONNX session cache + taint boundary propagation in LiveDesk."""
+
 from __future__ import annotations
 
 import sys

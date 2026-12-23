@@ -28,8 +28,18 @@ gsf = _load_mod()
 def test_v42_gaze_plus_speech_that_one_and_candidate_benchmark_table() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "youtube", "iphone", "mediapipe",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "youtube",
+        "iphone",
+        "mediapipe",
     ):
         assert banned not in src
 
@@ -114,8 +124,7 @@ def test_v42_gaze_speech_fusion_sub_1ms_benchmark() -> None:
     for i in range(10):
         resolver.push_gaze_sample(t_ms=1000.0 + i * 20.0, x=588.0 + (i % 3), y=120.0, confidence=0.93)
     targets = [
-        {"target_id": f"btn-{i}", "rect": {"x": float(i * 180), "y": 100.0, "w": 120.0, "h": 44.0}}
-        for i in range(8)
+        {"target_id": f"btn-{i}", "rect": {"x": float(i * 180), "y": 100.0, "w": 120.0, "h": 44.0}} for i in range(8)
     ]
     for _ in range(20):
         resolver.resolve_deictic_target(utterance="Click that one", utterance_t_ms=1220.0, targets=targets)
@@ -130,6 +139,8 @@ def test_v42_gaze_speech_fusion_sub_1ms_benchmark() -> None:
     times_ms.sort()
     p50 = times_ms[len(times_ms) // 2]
     p99 = times_ms[int(len(times_ms) * 0.99)]
-    print(f"\n[V42 benchmark] 1000 iters (gaze+speech fusion): p50={p50:.4f}ms p99={p99:.4f}ms max={times_ms[-1]:.4f}ms")
+    print(
+        f"\n[V42 benchmark] 1000 iters (gaze+speech fusion): p50={p50:.4f}ms p99={p99:.4f}ms max={times_ms[-1]:.4f}ms"
+    )
     assert p50 < 1.0
     assert p99 < 1.0

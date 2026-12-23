@@ -10,10 +10,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
-import time
 from pathlib import Path
 
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TOOLS_DIR = REPO_ROOT / "tools"
@@ -59,9 +57,7 @@ def test_naming_styles_data_is_open_and_taint_free():
     assert cfg["default_style"] == "role_first"
     for style in ("role_first", "human_names", "call_signs", "custom_aliases"):
         assert style in cfg["styles"]
-    human_names = [
-        (h["name"] if isinstance(h, dict) else h) for h in cfg["human_names"]
-    ]
+    human_names = [(h["name"] if isinstance(h, dict) else h) for h in cfg["human_names"]]
     for expected in ("Maya", "Leo", "Sam", "Nora", "Kai", "Tess"):
         assert expected in human_names
     for forbidden in ("Ada", "Theo", "Mina"):
@@ -292,14 +288,10 @@ def test_turn_router_open_trigger_bindings_modalities_speaker_gate_and_latency()
     assert plan_undock["matched_triggers"][0]["scope"] == "surface"
 
     # 2. require_speaker_match blocks when speaker_verified=False and fires when True
-    plan_locked_denied = TURN_ROUTER.route_turn(
-        {"text": "party lock", "actors": actors, "speaker_verified": False}
-    )
+    plan_locked_denied = TURN_ROUTER.route_turn({"text": "party lock", "actors": actors, "speaker_verified": False})
     assert plan_locked_denied["matched_triggers"] == []
 
-    plan_locked_ok = TURN_ROUTER.route_turn(
-        {"text": "party lock", "actors": actors, "speaker_verified": True}
-    )
+    plan_locked_ok = TURN_ROUTER.route_turn({"text": "party lock", "actors": actors, "speaker_verified": True})
     assert [t["id"] for t in plan_locked_ok["matched_triggers"]] == ["starter:party-lock"]
 
     # 3. Open modalities + exact / prefix / contains / regex + custom modality ("foot_pedal")

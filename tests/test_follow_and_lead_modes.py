@@ -10,11 +10,8 @@ from __future__ import annotations
 
 import asyncio
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
-from xdive._budag import load_tool_file
 from xdive.server import Hub
 from xdive.server.screen_layer_bridge import ScreenLayerBridge
 
@@ -164,7 +161,9 @@ def test_ledger_item_068_screen_layer_host_follow_actor_centers_camera(tmp_path:
     assert "space:lead_updated" in content
 
     # Verify SpatialCanvasView.swift exposes followActorID & applyActorCursor
-    swift_file = Path(__file__).resolve().parents[1] / "app" / "Sources" / "XdiveClient" / "UI" / "SpatialCanvasView.swift"
+    swift_file = (
+        Path(__file__).resolve().parents[1] / "app" / "Sources" / "XdiveClient" / "UI" / "SpatialCanvasView.swift"
+    )
     swift_src = swift_file.read_text(encoding="utf-8")
     assert "public var followActorID: String? = nil" in swift_src
     assert "public func applyActorCursor(" in swift_src

@@ -28,9 +28,23 @@ vde = _load_mod()
 def test_v76_2_verbatim_dictation_20_clips_and_parity(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "fluidaudio", "parakeet", "whisper", "deepgram", "assemblyai",
-        "openai", "anthropic", "claude", "codex", "gemini", "jibran",
-        "brian", "apple", "freefall", "trillion", "macos", "iphone",
+        "fluidaudio",
+        "parakeet",
+        "whisper",
+        "deepgram",
+        "assemblyai",
+        "openai",
+        "anthropic",
+        "claude",
+        "codex",
+        "gemini",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "macos",
+        "iphone",
     ):
         assert banned not in src
 

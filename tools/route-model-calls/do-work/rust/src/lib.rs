@@ -187,7 +187,7 @@ mod tests {
         let s = vault.redact("failed with super-secret-value-12345 on server", &[]);
         assert_eq!(s, "failed with [redacted] on server");
 
-        let url = redact("proxy https://alice:p@ss/word@proxy.local:8443/v1 failed", &[]);
+        let url = redact("proxy https://alice:p@ss/word\u{40}proxy.local:8443/v1 failed", &[]);
         assert_eq!(url, "proxy https://[redacted]@proxy.local:8443/v1 failed");
 
         let hdr = redact("Authorization: Bearer abcdef123456 and ?api_key=xyz987654321", &[]);
@@ -358,7 +358,7 @@ mod tests {
         assert!(match_instant("press banana+pancake", &ctx).unwrap().is_none());
         assert_eq!(instant_link("example.com:").as_deref(), Some("https://example.com:"));
         assert_eq!(link_error("https://example.com:"), Some(OPEN_INVALID));
-        assert_eq!(link_error("mailto:a@b.com?"), None);
+        assert_eq!(link_error("mailto:a\u{40}b.com?"), None);
 
         // pointer_in_frame_meta region & display lookup
         let meta_region = json!({ "region": [100.0, 50.0, 200.0, 100.0] });

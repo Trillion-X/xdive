@@ -65,8 +65,8 @@ FRAME_MS = 80
 MAX_AUDIO_BUFFER_BYTES = DEFAULT_AUDIO_RATE * 2 * 30  # 30s of mono PCM16 @ 24 kHz
 
 # Frame-stream special symbols (matches aradhye/duplex-qwen3-4b/inference.py)
-PAD, EPAD, START = -1, -2, -3      # rows 0, 1, 2 of agent_special.weight
-T_PAD, T_EPAD, T_WORD = 0, 1, 2    # type_head logit order
+PAD, EPAD, START = -1, -2, -3  # rows 0, 1, 2 of agent_special.weight
+T_PAD, T_EPAD, T_WORD = 0, 1, 2  # type_head logit order
 
 REQUIRED_ADAPTER_FILES = (
     "config.json",
@@ -374,9 +374,7 @@ def inspect_local_environment(
         missing.append(f"adapter:{DEFAULT_ADAPTER_REPO} (not found in local HF cache {hub_cache})")
 
     base_repo = (
-        (peft_cfg or {}).get("base_model_name_or_path")
-        or (adapter_cfg or {}).get("model")
-        or DEFAULT_BASE_MODEL_REPO
+        (peft_cfg or {}).get("base_model_name_or_path") or (adapter_cfg or {}).get("model") or DEFAULT_BASE_MODEL_REPO
     )
     base_path, searched_base = resolve_base_model_dir(base_repo, base_model_dir_override)
     base_present: List[str] = []
@@ -410,9 +408,7 @@ def inspect_local_environment(
     peft_ver = packages.get("peft")
     saved_peft = (peft_cfg or {}).get("peft_version")
     if peft_ver and saved_peft and peft_ver != saved_peft:
-        warnings.append(
-            f"installed peft {peft_ver} differs from adapter_config.json peft_version {saved_peft}"
-        )
+        warnings.append(f"installed peft {peft_ver} differs from adapter_config.json peft_version {saved_peft}")
 
     device_info = _detect_device(requested_device)
     planned_dtype = _select_dtype_name(device_info["selected"], requested_dtype)
@@ -489,11 +485,15 @@ class DuplexEngine:
             local_files_only=True,
             torch_dtype=self.dtype,
         ).to(self.device)
-        lm = PeftModel.from_pretrained(
-            lm,
-            str(adapter_dir / "adapter"),
-            local_files_only=True,
-        ).get_base_model().eval()
+        lm = (
+            PeftModel.from_pretrained(
+                lm,
+                str(adapter_dir / "adapter"),
+                local_files_only=True,
+            )
+            .get_base_model()
+            .eval()
+        )
         self.body = lm.model
         self.lm_head = lm.lm_head
         self.E = lm.get_input_embeddings().weight  # frozen, tied to lm_head
@@ -723,7 +723,9 @@ def _event(event_type: str, **payload: Any) -> Dict[str, Any]:
     return msg
 
 
-def _error_event(code: str, message: str, *, err_type: str = "invalid_request_error", extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def _error_event(
+    code: str, message: str, *, err_type: str = "invalid_request_error", extra: Optional[Dict[str, Any]] = None
+) -> Dict[str, Any]:
     err: Dict[str, Any] = {
         "type": err_type,
         "code": code,
@@ -798,7 +800,9 @@ def build_app(runtime: DuplexRuntime):
                     continue
 
                 if not isinstance(msg, dict) or not isinstance(msg.get("type"), str):
-                    await ws.send_json(_error_event("invalid_event", "JSON event must be an object with string field 'type'"))
+                    await ws.send_json(
+                        _error_event("invalid_event", "JSON event must be an object with string field 'type'")
+                    )
                     continue
 
                 ev_type = msg["type"]
@@ -828,7 +832,9 @@ def build_app(runtime: DuplexRuntime):
                                 if state.speaker is not None:
                                     state.speaker.timing_temperature = temp
                         except (TypeError, ValueError):
-                            await ws.send_json(_error_event("invalid_param", "timing_temperature must be numeric in [0.0, 5.0]"))
+                            await ws.send_json(
+                                _error_event("invalid_param", "timing_temperature must be numeric in [0.0, 5.0]")
+                            )
                             continue
                     if "turn_detection" in sess:
                         td = sess["turn_detection"]
@@ -844,7 +850,11 @@ def build_app(runtime: DuplexRuntime):
                 if ev_type == "input_audio_buffer.append":
                     audio_b64 = msg.get("audio")
                     if not isinstance(audio_b64, str):
-                        await ws.send_json(_error_event("missing_audio", "input_audio_buffer.append requires base64 string field 'audio'"))
+                        await ws.send_json(
+                            _error_event(
+                                "missing_audio", "input_audio_buffer.append requires base64 string field 'audio'"
+                            )
+                        )
                         continue
                     try:
                         raw_pcm = base64.b64decode(audio_b64, validate=True)
@@ -893,14 +903,20 @@ def build_app(runtime: DuplexRuntime):
                 if ev_type == "conversation.item.create":
                     item = msg.get("item")
                     if not isinstance(item, dict):
-                        await ws.send_json(_error_event("invalid_item", "conversation.item.create requires object field 'item'"))
+                        await ws.send_json(
+                            _error_event("invalid_item", "conversation.item.create requires object field 'item'")
+                        )
                         continue
                     item_id = item.get("id") or f"item_{uuid.uuid4().hex[:16]}"
                     stored = dict(item, id=item_id)
                     state.items.append(stored)
                     text_parts: List[str] = []
                     for part in item.get("content") or []:
-                        if isinstance(part, dict) and part.get("type") in ("input_text", "text") and isinstance(part.get("text"), str):
+                        if (
+                            isinstance(part, dict)
+                            and part.get("type") in ("input_text", "text")
+                            and isinstance(part.get("text"), str)
+                        ):
                             text_parts.append(part["text"])
                     if text_parts and runtime.ready and runtime.engine is not None:
                         joined = " ".join(p.strip() for p in text_parts if p.strip())

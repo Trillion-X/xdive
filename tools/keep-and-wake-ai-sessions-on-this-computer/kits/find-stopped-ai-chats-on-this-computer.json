@@ -1,5 +1,5 @@
 {
-  "start_here": "Say to your AI: \"Find the AI chats on my Mac that stopped and nobody started again\". It runs tool:find-stopped-ai-chats-on-this-computer with home \"/Users/example\" and read-a-folder grants for /Users/example/.claude/projects, /Users/example/.claude/sessions and /Users/example/.codex/sessions, and answers each stopped chat (its session, why it stopped, when, its transcript and the open board rows that still name it). To have it run by itself, switch on workflow:notice-stopped-ai-chats-on-this-computer's wake every-five-minutes: it keeps one task row per stopped chat and closes it when the chat works again.",
+  "start_here": "Say to your AI: \"Find the AI chats on my Mac that stopped and nobody started again\". It runs tool:find-stopped-ai-chats-on-this-computer with home \"<your-home>\" and read-a-folder grants for <your-home>/.claude/projects, <your-home>/.claude/sessions and <your-home>/.codex/sessions, and answers each stopped chat (its session, why it stopped, when, its transcript and the open board rows that still name it). To have it run by itself, switch on workflow:notice-stopped-ai-chats-on-this-computer's wake every-five-minutes: it keeps one task row per stopped chat and closes it when the chat works again.",
   "lists": [],
   "no_lists_because": "It names no list of yours: it reads only your AI apps' own transcript and live status files, and the workflow that runs it keeps its rows in the tasks table your database already has.",
   "workflows": [
@@ -11,7 +11,7 @@
     "tool:run-sql-in-my-database"
   ],
   "instructions": [
-    "1. Name the folders the run may read, each by its real path: your Claude Code projects and sessions folders and your Codex sessions folder (for example /Users/example/.claude/projects, /Users/example/.claude/sessions, /Users/example/.codex/sessions). The run reads nothing else and writes nothing.",
+    "1. Name the folders the run may read, each by its real path: your Claude Code projects and sessions folders and your Codex sessions folder (for example <your-home>/.claude/projects, <your-home>/.claude/sessions, <your-home>/.codex/sessions). The run reads nothing else and writes nothing.",
     "2. Run it once: tools:run with tool tool:find-stopped-ai-chats-on-this-computer and input {home, computer: {read-a-folder: [{folder}, ...]}}. Add board_rows (open board rows whose worker names a chat by the first 8 characters of its session id: {id, session}) to also find chats that are gone while work still names them.",
     "3. Read stopped: one entry per chat, kind stopped (an error from the AI service, a usage limit past its reset, a turn cut off, or a background chat stuck on a prompt) or gone, with stopped_at, reason, transcript, its stopped helper AIs (lanes) and the board rows that name it.",
     "4. Give the earlier findings back as open ({source_id, stopped_at, transcript, kind}) on the next run: settled names each one that works again, answered again, or that no open board row names any more.",
@@ -29,13 +29,13 @@
           "input": {
             "tool": "tool:find-stopped-ai-chats-on-this-computer",
             "input": {
-              "home": "/Users/example",
+              "home": "<your-home>",
               "board_rows": [{ "id": "record:calendar-task:new-setup-2026-11-26:4.2", "session": "3a95cb49" }],
               "computer": {
                 "read-a-folder": [
-                  { "folder": "/Users/example/.claude/projects" },
-                  { "folder": "/Users/example/.claude/sessions" },
-                  { "folder": "/Users/example/.codex/sessions" }
+                  { "folder": "<your-home>/.claude/projects" },
+                  { "folder": "<your-home>/.claude/sessions" },
+                  { "folder": "<your-home>/.codex/sessions" }
                 ]
               }
             }

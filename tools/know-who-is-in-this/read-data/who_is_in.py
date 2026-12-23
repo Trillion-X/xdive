@@ -61,8 +61,16 @@ def load_voice_rules(path: Path | None = None) -> dict:
 
 
 VOICE_RULES = load_voice_rules()
-FACE_RULES = {"person_at_least": 0.45, "sure_by": 0.05, "maybe_at_least": 0.30, "same_unknown_at_least": 0.45, "smallest_face_px": 28,
-              "face_height_between": [0.85, 1.6], "nose_between": [0.40, 0.60], "turned_at_most": 0.5}
+FACE_RULES = {
+    "person_at_least": 0.45,
+    "sure_by": 0.05,
+    "maybe_at_least": 0.30,
+    "same_unknown_at_least": 0.45,
+    "smallest_face_px": 28,
+    "face_height_between": [0.85, 1.6],
+    "nose_between": [0.40, 0.60],
+    "turned_at_most": 0.5,
+}
 WORDS = {"unknown": "Someone ({voice})", "unsure": "Unsure ({names}?)", "or": "or"}
 
 _RUST_DIR = _HERE.parent / "do-work" / "rust" / "target" / "release"
@@ -180,8 +188,11 @@ def best_of(vector, prints, rules):
     """Who a vector is: (who, score, unsure). Named only when the best person reaches `person_at_least` and nobody else
     is within `sure_by` of them; otherwise the people it could be (the best, and anyone within `sure_by`, when the best
     reaches `maybe_at_least`) come back as `unsure`, so a guess is never made silently."""
-    ranked = sorted(((max((alike(vector, s) for s in value.get("samples", [])), default=-1.0), value) for value in prints),
-                    key=lambda pair: pair[0], reverse=True)
+    ranked = sorted(
+        ((max((alike(vector, s) for s in value.get("samples", [])), default=-1.0), value) for value in prints),
+        key=lambda pair: pair[0],
+        reverse=True,
+    )
     if not ranked:
         return None, -1.0, []
     score, best = ranked[0]
@@ -236,7 +247,11 @@ def attribute(vector, prints, rules=None) -> dict:
         }
     who, score, unsure = best_of(vector, prints, merged)
     if who is not None:
-        decision = "me" if who["me"] else ("enrolled" if merged.get("room_policy") in ("enrolled_people", "anyone") else "other")
+        decision = (
+            "me"
+            if who["me"]
+            else ("enrolled" if merged.get("room_policy") in ("enrolled_people", "anyone") else "other")
+        )
         return {
             "decision": decision,
             "admitted": decision in ("me", "enrolled"),
@@ -390,10 +405,19 @@ def name_spans(spans, vectors, prints, session=None, rules=None):
     session = {"unknown": [dict(v) for v in (session or {}).get("unknown", [])], "made": (session or {}).get("made")}
     if session["made"] is None:
         session["made"] = len(session["unknown"])
-    answers = [{"start": float(s["start"]), "end": float(s["end"]), "who": None, "score": None, "voice": None, "unsure": []} for s in spans]
-    measured = [at for at, vector in enumerate(vectors)
-                if vector is not None and answers[at]["end"] - answers[at]["start"] >= rules["shortest_seconds"]]
-    seconds_of = lambda at: answers[at]["end"] - answers[at]["start"]
+    answers = [
+        {"start": float(s["start"]), "end": float(s["end"]), "who": None, "score": None, "voice": None, "unsure": []}
+        for s in spans
+    ]
+    measured = [
+        at
+        for at, vector in enumerate(vectors)
+        if vector is not None and answers[at]["end"] - answers[at]["start"] >= rules["shortest_seconds"]
+    ]
+
+    def seconds_of(at):
+        return answers[at]["end"] - answers[at]["start"]
+
     for group in groups_of([vectors[at] for at in measured], rules["same_in_piece_at_least"]):
         members = [measured[at] for at in group["members"]]
         seconds = sum(seconds_of(at) for at in members)
@@ -426,7 +450,9 @@ def name_spans(spans, vectors, prints, session=None, rules=None):
     for index, answer in enumerate(answers):
         if answer["voice"] is None:
             order = list(range(index - 1, -1, -1)) + list(range(index + 1, len(answers)))
-            near = next((answers[at] for at in order if answers[at]["voice"] and answers[at]["score"] is not None), None)
+            near = next(
+                (answers[at] for at in order if answers[at]["voice"] and answers[at]["score"] is not None), None
+            )
             if near:
                 answer.update(who=near["who"], voice=near["voice"], unsure=near["unsure"])
     return answers, session
@@ -452,18 +478,38 @@ def speakers_of(segments, answers, join_within_seconds=2.0, words=None):
     enrolled person's id when one is named, else None, so a caller keeps who it was without reading the label."""
     turns = []
     for segment, answer in zip(segments, answers):
-        entry = {"start": float(segment["start"]), "end": float(segment["end"]), "text": str(segment.get("text", "")).strip(),
-                 "voice": answer["voice"], "who": answer["who"], "score": answer["score"], "unsure": answer["unsure"]}
+        entry = {
+            "start": float(segment["start"]),
+            "end": float(segment["end"]),
+            "text": str(segment.get("text", "")).strip(),
+            "voice": answer["voice"],
+            "who": answer["who"],
+            "score": answer["score"],
+            "unsure": answer["unsure"],
+        }
         last = turns[-1] if turns else None
         if last and last["voice"] == entry["voice"] and entry["start"] - last["end"] <= join_within_seconds:
             last["end"] = entry["end"]
             last["text"] = f"{last['text']} {entry['text']}".strip()
-            last["score"] = min(last["score"], entry["score"]) if last["score"] is not None and entry["score"] is not None else None
+            last["score"] = (
+                min(last["score"], entry["score"]) if last["score"] is not None and entry["score"] is not None else None
+            )
         else:
             turns.append(entry)
-    return [{"start": t["start"], "end": t["end"], "who": speaker_label(t, words), "person": t["who"]["id"] if t["who"] else None, "me": bool(t["who"] and t["who"]["me"]),
-             "voice": t["voice"], "score": t["score"], **({"unsure": [p["name"] for p in t["unsure"]]} if t["unsure"] else {}),
-             "text": t["text"]} for t in turns]
+    return [
+        {
+            "start": t["start"],
+            "end": t["end"],
+            "who": speaker_label(t, words),
+            "person": t["who"]["id"] if t["who"] else None,
+            "me": bool(t["who"] and t["who"]["me"]),
+            "voice": t["voice"],
+            "score": t["score"],
+            **({"unsure": [p["name"] for p in t["unsure"]]} if t["unsure"] else {}),
+            "text": t["text"],
+        }
+        for t in turns
+    ]
 
 
 def appearance_facts(result, made_by_run, at=None, models=None):
@@ -487,16 +533,30 @@ def appearance_facts(result, made_by_run, at=None, models=None):
                 if face.get("score") is not None:
                     best[face["person"]] = max(best.get(face["person"], -1.0), face["score"])
                 basis.setdefault(face["person"], set()).add("face")
-    named = [{"name": row["name"], "person": person, "me": row["me"], "best_score": round(best[person], 3) if person in best else None,
-              "basis": sorted(basis[person])} for person, row in people.items()]
+    named = [
+        {
+            "name": row["name"],
+            "person": person,
+            "me": row["me"],
+            "best_score": round(best[person], 3) if person in best else None,
+            "basis": sorted(basis[person]),
+        }
+        for person, row in people.items()
+    ]
     someone = any(not t.get("person") and t.get("voice") for t in result.get("turns") or []) or any(
-        not f.get("person") for k in result.get("face_keyframes") or [] for f in k.get("faces") or [])
-    facts = {"names": [p["name"] for p in named] + (["Someone"] if someone else []),
-             "owner_present": any(p["me"] for p in named),
-             "scores": {p["name"]: p["best_score"] for p in named},
-             "basis": sorted({b for p in named for b in p["basis"]}),
-             "people": result.get("people") or [], "face_keyframes": result.get("face_keyframes") or [], "turns": result.get("turns") or [],
-             "coverage": result.get("coverage") or {}, "made_by_run": made_by_run}
+        not f.get("person") for k in result.get("face_keyframes") or [] for f in k.get("faces") or []
+    )
+    facts = {
+        "names": [p["name"] for p in named] + (["Someone"] if someone else []),
+        "owner_present": any(p["me"] for p in named),
+        "scores": {p["name"]: p["best_score"] for p in named},
+        "basis": sorted({b for p in named for b in p["basis"]}),
+        "people": result.get("people") or [],
+        "face_keyframes": result.get("face_keyframes") or [],
+        "turns": result.get("turns") or [],
+        "coverage": result.get("coverage") or {},
+        "made_by_run": made_by_run,
+    }
     if models:
         facts["models"] = models
     if at:
@@ -512,7 +572,9 @@ def facing(landmarks, rules=None):
     rules = {**FACE_RULES, **(rules or {})}
     if landmarks is None or len(landmarks) < 10:
         return False
-    (lx, ly), (rx, ry), (nx, ny), (ax, ay), (bx, by) = [(float(landmarks[i]), float(landmarks[i + 1])) for i in range(0, 10, 2)]
+    (lx, ly), (rx, ry), (nx, ny), (ax, ay), (bx, by) = [
+        (float(landmarks[i]), float(landmarks[i + 1])) for i in range(0, 10, 2)
+    ]
     wx, wy = rx - lx, ry - ly
     width = (wx * wx + wy * wy) ** 0.5
     if width <= 0:

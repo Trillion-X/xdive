@@ -28,9 +28,21 @@ mkg = _load_mod()
 def test_v75b_mebius_charts_kit_isolation_and_comparison(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos", "mebius",
-        "evilcharts", "shadcn", "figma",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
+        "mebius",
+        "evilcharts",
+        "shadcn",
+        "figma",
     ):
         assert banned not in src
 

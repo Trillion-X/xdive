@@ -28,8 +28,19 @@ reg = _load_mod()
 def test_v46_tl794_retired_host_egress_blocker_and_audit() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "gettrillion", "cloudflare", "iphone", "macos",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "gettrillion",
+        "cloudflare",
+        "iphone",
+        "macos",
     ):
         assert banned not in src
 
@@ -52,11 +63,13 @@ def test_v46_tl794_retired_host_egress_blocker_and_audit() -> None:
     assert exc_wild.value.code == "retired_host_blocked"
 
     # Config audit flags stale MCP server pointing at retired host while passing active entries
-    report = guard.audit_config_endpoints([
-        {"name": "workspace-web", "endpoint": "https://app.trillionxpursuits.com/", "transport": "https"},
-        {"name": "legacy-mcp", "endpoint": "https://app.gettrillion.ai/mcp", "transport": "mcp"},
-        {"name": "legacy-wild", "endpoint": "x.app.gettrillion.ai", "transport": "dns"},
-    ])
+    report = guard.audit_config_endpoints(
+        [
+            {"name": "workspace-web", "endpoint": "https://app.trillionxpursuits.com/", "transport": "https"},
+            {"name": "legacy-mcp", "endpoint": "https://app.gettrillion.ai/mcp", "transport": "mcp"},
+            {"name": "legacy-wild", "endpoint": "x.app.gettrillion.ai", "transport": "dns"},
+        ]
+    )
     assert report["ok"] is False
     assert report["clean_count"] == 1
     assert len(report["findings"]) == 2

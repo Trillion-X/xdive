@@ -266,12 +266,26 @@ def test_batch9_reasons_spend_files_approvals_privacy_seen_and_adhd_focus(tmp_pa
     data_dir = tmp_path / "sl"
     bridge = ScreenLayerBridge(data_dir=data_dir, port=0, write_url_file=False)
     work_item = bridge.board_store.put(
-        kind="note", title="Refactor Router", x=160, y=140, width=220, height=120,
-        layer_path="/workspace/work", made_by="actor:ai-coder", data={"text": "Secret token 999"},
+        kind="note",
+        title="Refactor Router",
+        x=160,
+        y=140,
+        width=220,
+        height=120,
+        layer_path="/workspace/work",
+        made_by="actor:ai-coder",
+        data={"text": "Secret token 999"},
     )
     public_item = bridge.board_store.put(
-        kind="note", title="Public Release Notes", x=760, y=140, width=220, height=120,
-        layer_path="/workspace/work", made_by="actor:jibran", data={"text": "Public changelog"},
+        kind="note",
+        title="Public Release Notes",
+        x=760,
+        y=140,
+        width=220,
+        height=120,
+        layer_path="/workspace/work",
+        made_by="actor:jibran",
+        data={"text": "Public changelog"},
     )
 
     with _ThreadedBridgeServer(bridge) as srv:
@@ -294,7 +308,13 @@ def test_batch9_reasons_spend_files_approvals_privacy_seen_and_adhd_focus(tmp_pa
         # 085: Live spend counter accumulation + budget cap warning/exceeded
         c_s1, r_s1 = _http_json(
             f"{srv.url}/api/safety/spend",
-            {"made_by": "actor:ai-coder", "cost_usd": 0.45, "input_tokens": 12000, "output_tokens": 3000, "budget_usd": 1.0},
+            {
+                "made_by": "actor:ai-coder",
+                "cost_usd": 0.45,
+                "input_tokens": 12000,
+                "output_tokens": 3000,
+                "budget_usd": 1.0,
+            },
         )
         assert c_s1 == 200 and r_s1["total_usd"] == pytest.approx(0.45) and r_s1["budget_status"] == "ok"
         assert r_s1["item"]["kind"] == "live-counter"
@@ -315,7 +335,12 @@ def test_batch9_reasons_spend_files_approvals_privacy_seen_and_adhd_focus(tmp_pa
                 "layer_path": "/workspace/work",
                 "files": [
                     {"path": "src/router.py", "operation": "write", "bytes_changed": 420, "summary": "Removed lock"},
-                    {"path": "tests/test_router.py", "operation": "create", "bytes_changed": 910, "summary": "Added bench test"},
+                    {
+                        "path": "tests/test_router.py",
+                        "operation": "create",
+                        "bytes_changed": 910,
+                        "summary": "Added bench test",
+                    },
                 ],
             },
         )
@@ -338,7 +363,15 @@ def test_batch9_reasons_spend_files_approvals_privacy_seen_and_adhd_focus(tmp_pa
         # 089: Private screen area mask redacts underlying item on AI layer views, preserves human view
         c_pm, r_pm = _http_json(
             f"{srv.url}/api/safety/privacy-mask",
-            {"x": 120, "y": 100, "width": 320, "height": 220, "label": "Bank Vault", "layer_path": "/workspace/work", "made_by": "actor:jibran"},
+            {
+                "x": 120,
+                "y": 100,
+                "width": 320,
+                "height": 220,
+                "label": "Bank Vault",
+                "layer_path": "/workspace/work",
+                "made_by": "actor:jibran",
+            },
         )
         assert c_pm == 200 and r_pm["item"]["kind"] == "privacy-mask"
         c_chk, r_chk = _http_json(
@@ -375,7 +408,9 @@ def test_batch9_reasons_spend_files_approvals_privacy_seen_and_adhd_focus(tmp_pa
         assert r_sf1["single_focus"]["focused_item_id"] == public_item["id"]
         assert r_sf1["single_focus"]["hidden_count"] >= 1
 
-        c_sf2, r_sf2 = _http_json(f"{srv.url}/api/accessibility/single-focus", {"step": "next", "layer_path": "/workspace/work"})
+        c_sf2, r_sf2 = _http_json(
+            f"{srv.url}/api/accessibility/single-focus", {"step": "next", "layer_path": "/workspace/work"}
+        )
         assert c_sf2 == 200 and r_sf2["single_focus"]["focused_item_id"] != public_item["id"]
 
 
@@ -394,7 +429,9 @@ def test_batch10_accessibility_and_memory(tmp_path: Path) -> None:
         made_by="actor:ai-guide",
         data={"text": "Check release metrics before noon"},
     )
-    bridge._record_layer_activity("/workspace/morning", "Reviewed Morning Brief", made_by="actor:jibran", item_id=doc["id"])
+    bridge._record_layer_activity(
+        "/workspace/morning", "Reviewed Morning Brief", made_by="actor:jibran", item_id=doc["id"]
+    )
 
     with _ThreadedBridgeServer(bridge) as srv:
         # 071: Low vision zoom + spoken item description
@@ -416,7 +453,11 @@ def test_batch10_accessibility_and_memory(tmp_path: Path) -> None:
         )
         c_dc2, r_dc2 = _http_json(
             f"{srv.url}/api/accessibility/deaf-captions",
-            {"text": "Let us check the latency graph next.", "speaker": "actor:ai-guide", "layer_path": "/workspace/morning"},
+            {
+                "text": "Let us check the latency graph next.",
+                "speaker": "actor:ai-guide",
+                "layer_path": "/workspace/morning",
+            },
         )
         assert c_dc1 == 200 and c_dc2 == 200
         assert r_dc1["item"]["kind"] == "voice-line" and r_dc2["item"]["kind"] == "voice-line"
@@ -487,20 +528,32 @@ def test_batch10_race_music_confetti_games_gallery_and_sketch(tmp_path: Path) ->
         assert alpha_item["data"]["expression"] == "celebrating"
 
         # 092: Live music that rises as work completes (and respects per-layer silence!)
-        c_m1, r_m1 = _http_json(f"{srv.url}/api/audio/progress-music", {"completed": 1, "total": 10, "layer_path": "/workspace/sprint"})
-        c_m2, r_m2 = _http_json(f"{srv.url}/api/audio/progress-music", {"completed": 9, "total": 10, "layer_path": "/workspace/sprint"})
+        c_m1, r_m1 = _http_json(
+            f"{srv.url}/api/audio/progress-music", {"completed": 1, "total": 10, "layer_path": "/workspace/sprint"}
+        )
+        c_m2, r_m2 = _http_json(
+            f"{srv.url}/api/audio/progress-music", {"completed": 9, "total": 10, "layer_path": "/workspace/sprint"}
+        )
         assert c_m1 == 200 and c_m2 == 200
         assert r_m2["tier"]["bpm"] > r_m1["tier"]["bpm"]
         assert len(r_m2["tier"]["active_stems"]) > len(r_m1["tier"]["active_stems"])
 
         _http_json(f"{srv.url}/api/layers/silence", {"layer_path": "/workspace/sprint", "silenced": True})
-        c_m3, r_m3 = _http_json(f"{srv.url}/api/audio/progress-music", {"completed": 10, "total": 10, "layer_path": "/workspace/sprint"})
+        c_m3, r_m3 = _http_json(
+            f"{srv.url}/api/audio/progress-music", {"completed": 10, "total": 10, "layer_path": "/workspace/sprint"}
+        )
         assert c_m3 == 200 and r_m3["mood"]["silenced"] is True and r_m3["mood"]["playing"] is False
 
         # 093: Confetti when a PR merges
         c_pr, r_pr = _http_json(
             f"{srv.url}/api/flows/pr-merged-confetti",
-            {"pr_number": 412, "title": "Ship Screen Layer Batches 9 & 10", "repo": "xdive", "merged_by": "actor:jibran", "layer_path": "/workspace/ship"},
+            {
+                "pr_number": 412,
+                "title": "Ship Screen Layer Batches 9 & 10",
+                "repo": "xdive",
+                "merged_by": "actor:jibran",
+                "layer_path": "/workspace/ship",
+            },
         )
         assert c_pr == 200 and r_pr["burst"]["preset"] == "confetti" and r_pr["burst"]["count"] >= 20
         assert r_pr["sfx"]["played"] is True
@@ -508,7 +561,13 @@ def test_batch10_race_music_confetti_games_gallery_and_sketch(tmp_path: Path) ->
         # 097: Playable Tic-Tac-Toe AND Chess against an AI on the layer
         c_ttt_n, r_ttt_n = _http_json(
             f"{srv.url}/api/flows/board-game",
-            {"action": "new", "game_type": "tic-tac-toe", "human_actor": "actor:jibran", "ai_actor": "actor:ai-chess", "layer_path": "/workspace/games"},
+            {
+                "action": "new",
+                "game_type": "tic-tac-toe",
+                "human_actor": "actor:jibran",
+                "ai_actor": "actor:ai-chess",
+                "layer_path": "/workspace/games",
+            },
         )
         assert c_ttt_n == 200 and r_ttt_n["item"]["kind"] == "board-game"
         ttt_id = r_ttt_n["item"]["id"]
@@ -523,7 +582,13 @@ def test_batch10_race_music_confetti_games_gallery_and_sketch(tmp_path: Path) ->
 
         c_ch_n, r_ch_n = _http_json(
             f"{srv.url}/api/flows/board-game",
-            {"action": "new", "game_type": "chess", "human_actor": "actor:jibran", "ai_actor": "actor:ai-chess", "layer_path": "/workspace/games"},
+            {
+                "action": "new",
+                "game_type": "chess",
+                "human_actor": "actor:jibran",
+                "ai_actor": "actor:ai-chess",
+                "layer_path": "/workspace/games",
+            },
         )
         assert c_ch_n == 200 and r_ch_n["game"]["gameType"] == "chess"
         ch_id = r_ch_n["item"]["id"]
@@ -539,12 +604,22 @@ def test_batch10_race_music_confetti_games_gallery_and_sketch(tmp_path: Path) ->
         # 099: "Draw me a...": AI sketches incrementally as you speak
         c_sk1, r_sk1 = _http_json(
             f"{srv.url}/api/flows/sketch-as-you-speak",
-            {"utterance": "Draw me a house", "session_id": "sk1", "made_by": "actor:ai-sketcher", "layer_path": "/workspace/sketch"},
+            {
+                "utterance": "Draw me a house",
+                "session_id": "sk1",
+                "made_by": "actor:ai-sketcher",
+                "layer_path": "/workspace/sketch",
+            },
         )
         assert c_sk1 == 200 and "house" in r_sk1["matched_shapes"] and r_sk1["new_strokes"] >= 2
         c_sk2, r_sk2 = _http_json(
             f"{srv.url}/api/flows/sketch-as-you-speak",
-            {"utterance": "now add a sun and a tree", "session_id": "sk1", "made_by": "actor:ai-sketcher", "layer_path": "/workspace/sketch"},
+            {
+                "utterance": "now add a sun and a tree",
+                "session_id": "sk1",
+                "made_by": "actor:ai-sketcher",
+                "layer_path": "/workspace/sketch",
+            },
         )
         assert c_sk2 == 200 and r_sk2["total_strokes"] > r_sk1["total_strokes"]
         assert {"house", "sun", "tree"}.issubset(set(r_sk2["item"]["data"]["shapes"]))
@@ -570,18 +645,44 @@ def test_live_obscura_dom_batches_9_10_components_and_overlays(tmp_path: Path) -
 
     # Seed Batch 9 & 10 items on default layer
     note = bridge.board_store.put(
-        kind="note", title="Priority Task", x=40, y=40, width=260, height=130,
-        layer_path=lp, made_by="actor:jibran", data={"text": "Focus cleanly on one card at a time"},
+        kind="note",
+        title="Priority Task",
+        x=40,
+        y=40,
+        width=260,
+        height=130,
+        layer_path=lp,
+        made_by="actor:jibran",
+        data={"text": "Focus cleanly on one card at a time"},
     )
     bridge.pin_item_reason(note["id"], "Pinned as top release blocker", made_by="actor:ai-lead")
     bridge.board_store.record_seen(note["id"], "actor:jibran")
     bridge.board_store.record_seen(note["id"], "actor:ai-lead")
 
-    bridge.preview_actor_action(target_x=360, target_y=60, action_verb="click", target_label="Publish", made_by="actor:ai-ops", layer_path=lp)
-    bridge.place_safety_refusal("Refused: external push blocked by policy.", attempted_action="git push --force", rule_id="safety:no-force-push", layer_path=lp, x=720, y=60)
+    bridge.preview_actor_action(
+        target_x=360, target_y=60, action_verb="click", target_label="Publish", made_by="actor:ai-ops", layer_path=lp
+    )
+    bridge.place_safety_refusal(
+        "Refused: external push blocked by policy.",
+        attempted_action="git push --force",
+        rule_id="safety:no-force-push",
+        layer_path=lp,
+        x=720,
+        y=60,
+    )
     bridge.handle_kill_switch("place", made_by="actor:jibran", layer_path=lp, x=40, y=300)
-    bridge.place_privacy_mask(x=380, y=300, width=300, height=180, label="Private Keys", layer_path=lp, made_by="actor:jibran")
-    bridge.handle_board_game(action="new", game_type="tic-tac-toe", human_actor="actor:jibran", ai_actor="actor:ai-player", layer_path=lp, x=720, y=300)
+    bridge.place_privacy_mask(
+        x=380, y=300, width=300, height=180, label="Private Keys", layer_path=lp, made_by="actor:jibran"
+    )
+    bridge.handle_board_game(
+        action="new",
+        game_type="tic-tac-toe",
+        human_actor="actor:jibran",
+        ai_actor="actor:ai-player",
+        layer_path=lp,
+        x=720,
+        y=300,
+    )
 
     # Enable low-vision zoom & dyslexia read-aloud highlighting
     bridge.set_low_vision_mode(zoom=1.5, high_contrast=True, made_by="actor:jibran")

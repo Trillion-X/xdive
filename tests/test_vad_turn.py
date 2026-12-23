@@ -133,7 +133,6 @@ def test_silero_speech_then_silence_ends_after_100_ms():
 
 
 def test_energy_and_silero_must_both_hear_speech():
-    from xdive.audio.vad import SileroGate
 
     class Deaf:
         def update(self, pcm):

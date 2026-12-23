@@ -104,7 +104,9 @@ def run_10_task_background_benchmark() -> dict[str, Any]:
             # Detect a pointer steal if the OS cursor jumped to our injected target (tx, ty)
             # (distinguishes synthetic steal from a live human nudging their physical mouse).
             started_at_target = abs(ptr_before[0] - tx) <= 2.0 and abs(ptr_before[1] - ty) <= 2.0
-            jumped_to_target = (not started_at_target) and abs(ptr_after[0] - tx) <= 2.0 and abs(ptr_after[1] - ty) <= 2.0
+            jumped_to_target = (
+                (not started_at_target) and abs(ptr_after[0] - tx) <= 2.0 and abs(ptr_after[1] - ty) <= 2.0
+            )
             ptr_changed = jumped_to_target
             if front_changed:
                 frontmost_steals += 1

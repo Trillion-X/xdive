@@ -372,7 +372,9 @@ class StopRequest(BaseModel):
 
 
 class CaramelRuntime:
-    def __init__(self, weights_dir: Path, default_steps: int, default_best_of: int, default_sample_rate: int, warmup: bool):
+    def __init__(
+        self, weights_dir: Path, default_steps: int, default_best_of: int, default_sample_rate: int, warmup: bool
+    ):
         self.weights_dir = weights_dir
         self.default_steps = default_steps
         self.default_best_of = default_best_of
@@ -653,14 +655,23 @@ def main() -> None:
     parser.add_argument("--host", default=DEFAULT_HOST)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     parser.add_argument("--weights-dir", default=None)
-    parser.add_argument("--steps", type=int, default=10, help="Default flow steps (10 balances speed and clarity; 16 is reference).")
-    parser.add_argument("--best-of", type=int, default=1, choices=(1, 2, 3, 4), help="Default candidate count (1 for low latency).")
-    parser.add_argument("--sample-rate", type=int, default=DEFAULT_OUTPUT_SAMPLE_RATE, choices=(16000, 22050, 24000, 48000))
+    parser.add_argument(
+        "--steps", type=int, default=10, help="Default flow steps (10 balances speed and clarity; 16 is reference)."
+    )
+    parser.add_argument(
+        "--best-of", type=int, default=1, choices=(1, 2, 3, 4), help="Default candidate count (1 for low latency)."
+    )
+    parser.add_argument(
+        "--sample-rate", type=int, default=DEFAULT_OUTPUT_SAMPLE_RATE, choices=(16000, 22050, 24000, 48000)
+    )
     parser.add_argument("--no-warmup", action="store_true")
     args = parser.parse_args()
 
     weights_dir = resolve_weights_dir(args.weights_dir)
-    print(f"caramel2-server: loading from {weights_dir} (steps={args.steps}, best_of={args.best_of}, out_sr={args.sample_rate})", flush=True)
+    print(
+        f"caramel2-server: loading from {weights_dir} (steps={args.steps}, best_of={args.best_of}, out_sr={args.sample_rate})",
+        flush=True,
+    )
     runtime = CaramelRuntime(
         weights_dir=weights_dir,
         default_steps=args.steps,

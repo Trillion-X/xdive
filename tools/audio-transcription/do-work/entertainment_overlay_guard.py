@@ -37,10 +37,7 @@ def load_overlay_policy(
     if _CACHE is not None and _CACHE[0] == target and _CACHE[1] == mtime:
         return _CACHE[2], _CACHE[3]
     data = json.loads(target.read_text(encoding="utf-8"))
-    compiled = tuple(
-        re.compile(pat, re.IGNORECASE)
-        for pat in data.get("forbidden_text_patterns_in_entertainment", ())
-    )
+    compiled = tuple(re.compile(pat, re.IGNORECASE) for pat in data.get("forbidden_text_patterns_in_entertainment", ()))
     _CACHE = (target, mtime, data, compiled)
     return data, compiled
 

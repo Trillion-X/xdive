@@ -414,7 +414,7 @@ mod tests {
         .unwrap();
         let mut rf = Map::new();
         rf.insert("password".into(), Value::String("hunter2".into()));
-        rf.insert("msg".into(), Value::String("email bob@test.org ssn 123-45-6789".into()));
+        rf.insert("msg".into(), Value::String("email bob@example.org ssn 123-45-6789".into()));
         t2.event("audit", rf).unwrap();
         let p2 = t2.path().unwrap().to_path_buf();
         t2.close();
@@ -422,7 +422,7 @@ mod tests {
         let r2 = read_run(&p2).unwrap();
         assert_eq!(r2[0]["password"], "[REDACTED]");
         let msg = r2[0]["msg"].as_str().unwrap();
-        assert!(!msg.contains("bob@test.org"));
+        assert!(!msg.contains("bob@example.org"));
         assert!(!msg.contains("123-45-6789"));
         assert!(msg.contains("[REDACTED_EMAIL]"));
         assert!(msg.contains("[REDACTED_SSN]"));

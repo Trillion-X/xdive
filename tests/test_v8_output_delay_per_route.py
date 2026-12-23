@@ -8,12 +8,10 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 from xdive.audio import output_device
-from xdive.audio.speak import Speaker
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VOICE_SERVER_DIR = REPO_ROOT / "tools" / "voice-local-server"
@@ -36,10 +34,7 @@ def test_v8_live_coreaudio_output_route_latency_per_device():
         assert r["sample_rate_hz"] > 0
         assert r["output_latency_ms"] >= 0.0
         assert r["total_frames"] == (
-            r["device_latency_frames"]
-            + r["safety_offset_frames"]
-            + r["buffer_frames"]
-            + r["stream_latency_frames"]
+            r["device_latency_frames"] + r["safety_offset_frames"] + r["buffer_frames"] + r["stream_latency_frames"]
         )
 
 

@@ -17,6 +17,7 @@ Non-negotiable invariants
        by name of the fault only, exit 2.
     3. The program after the password runs with standard input closed to the value (/dev/null): psql never reads it as SQL.
 """
+
 import os
 import sys
 import urllib.parse

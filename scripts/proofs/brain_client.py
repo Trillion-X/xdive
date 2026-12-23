@@ -32,8 +32,10 @@ async def run(url: str, wait_s: float, lines: list[str]) -> int:
                 print(json.dumps(event, ensure_ascii=False), flush=True)
                 errors += 1
         for line in lines:
-            spoken = line.startswith("spoken:")  # a spoken transcript, the way the app sends speech it could not transcribe
-            text = line[len("spoken:"):] if spoken else line
+            spoken = line.startswith(
+                "spoken:"
+            )  # a spoken transcript, the way the app sends speech it could not transcribe
+            text = line[len("spoken:") :] if spoken else line
             await ws.send(json.dumps({"type": "input.text.append", "data": {"text": text, "spoken": spoken}}))
         end = time.monotonic() + wait_s
         while (left := end - time.monotonic()) > 0:

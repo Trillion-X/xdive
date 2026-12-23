@@ -34,11 +34,17 @@ BACKTAB, ESCAPE = "\x19", "\x1b"
 @pytest.mark.parametrize("ch", [BACKTAB, ESCAPE, "\x08"])
 def test_a_typed_backtab_or_escape_then_space_asks(monkeypatch, ch):
     ran, asked = run(
-        monkeypatch, [SEARCH, DELETE], [f'type #3 "Jev"\ntype "{ch}"\npress space\ndone "x"\n'], require_known_focus=False
+        monkeypatch,
+        [SEARCH, DELETE],
+        [f'type #3 "Jev"\ntype "{ch}"\npress space\ndone "x"\n'],
+        require_known_focus=False,
     )
     assert asked == [] and "press space" in ran
     ran, asked = run(
-        monkeypatch, [SEARCH, DELETE], [f'type #3 "Jev"\ntype "{ch}"\npress space\ndone "x"\n'], require_known_focus=True
+        monkeypatch,
+        [SEARCH, DELETE],
+        [f'type #3 "Jev"\ntype "{ch}"\npress space\ndone "x"\n'],
+        require_known_focus=True,
     )
     assert asked == [f"press space {UNKNOWN}"], asked
     assert "press space" not in ran

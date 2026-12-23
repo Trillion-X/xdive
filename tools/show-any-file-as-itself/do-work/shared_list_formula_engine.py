@@ -85,7 +85,11 @@ class SharedListFormulaEngine:
             raise SharedListFormulaError(
                 self._reasons["separate_engine_copy_blocked"],
                 code="separate_engine_copy_blocked",
-                details={"view_name": view_name, "supplied_engine_id": engine_id, "canonical_engine_id": self._engine_id},
+                details={
+                    "view_name": view_name,
+                    "supplied_engine_id": engine_id,
+                    "canonical_engine_id": self._engine_id,
+                },
             )
         if uses_custom_narrowing and not self.policy.get("allow_custom_view_narrowing", False):
             raise SharedListFormulaError(
@@ -134,12 +138,10 @@ class SharedListFormulaEngine:
                 postings[f].setdefault(rec[f], []).append(rec)
 
         self._facet_postings = {
-            f: {val: tuple(items) for val, items in buckets.items()}
-            for f, buckets in postings.items()
+            f: {val: tuple(items) for val, items in buckets.items()} for f, buckets in postings.items()
         }
         self._facet_counts = {
-            f: {val: len(items) for val, items in buckets.items()}
-            for f, buckets in self._facet_postings.items()
+            f: {val: len(items) for val, items in buckets.items()} for f, buckets in self._facet_postings.items()
         }
         self._revision += 1
         raw = json.dumps(ordered, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -168,7 +170,9 @@ class SharedListFormulaEngine:
     def facet_counts(self, *, view_name: str, field: str) -> dict[Any, int]:
         """O(1) read of pre-computed facet counts (e.g. file_type counts)."""
         if view_name not in self._supported_views:
-            raise SharedListFormulaError(self._reasons["unknown_view"], code="unknown_view", details={"view_name": view_name})
+            raise SharedListFormulaError(
+                self._reasons["unknown_view"], code="unknown_view", details={"view_name": view_name}
+            )
         if field not in self._facet_counts:
             raise SharedListFormulaError(self._reasons["unknown_field"], code="unknown_field", details={"field": field})
         return dict(self._facet_counts[field])
@@ -197,9 +201,13 @@ class SharedListFormulaEngine:
             field = str(flt.get("field") or "")
             op = str(flt.get("op") or "")
             if field not in self._fields:
-                raise SharedListFormulaError(self._reasons["unknown_field"], code="unknown_field", details={"field": field})
+                raise SharedListFormulaError(
+                    self._reasons["unknown_field"], code="unknown_field", details={"field": field}
+                )
             if op not in self._operators:
-                raise SharedListFormulaError(self._reasons["unknown_operator"], code="unknown_operator", details={"op": op})
+                raise SharedListFormulaError(
+                    self._reasons["unknown_operator"], code="unknown_operator", details={"op": op}
+                )
             if op == "eq" and field in self._facet_postings:
                 indexed_pools.append(self._facet_postings[field].get(flt["value"], ()))
             else:
@@ -222,7 +230,9 @@ class SharedListFormulaEngine:
 
         if sort_by is not None:
             if sort_by not in self._fields:
-                raise SharedListFormulaError(self._reasons["unknown_field"], code="unknown_field", details={"field": sort_by})
+                raise SharedListFormulaError(
+                    self._reasons["unknown_field"], code="unknown_field", details={"field": sort_by}
+                )
             matched.sort(key=lambda r: r[sort_by], reverse=descending)
 
         return {
@@ -261,11 +271,15 @@ class SharedListFormulaEngine:
             value: float | int = len(items)
         elif formula == "sum":
             if field is None:
-                raise SharedListFormulaError(self._reasons["unknown_field"], code="unknown_field", details={"formula": formula})
+                raise SharedListFormulaError(
+                    self._reasons["unknown_field"], code="unknown_field", details={"formula": formula}
+                )
             value = sum(int(r[field]) for r in items)
         elif formula == "distinct_count":
             if field is None:
-                raise SharedListFormulaError(self._reasons["unknown_field"], code="unknown_field", details={"formula": formula})
+                raise SharedListFormulaError(
+                    self._reasons["unknown_field"], code="unknown_field", details={"formula": formula}
+                )
             value = len({r[field] for r in items})
         else:  # ratio
             total_all = len(self._ordered)

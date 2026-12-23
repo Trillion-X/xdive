@@ -111,6 +111,8 @@ def test_v73_3d_model_sub_1ms_benchmark() -> None:
     times_ms.sort()
     p50 = times_ms[len(times_ms) // 2]
     p99 = times_ms[int(len(times_ms) * 0.99)]
-    print(f"\n[V73-1c/2f benchmark] 1000 LOD+projection iters: p50={p50:.4f}ms p99={p99:.4f}ms max={times_ms[-1]:.4f}ms")
+    print(
+        f"\n[V73-1c/2f benchmark] 1000 LOD+projection iters: p50={p50:.4f}ms p99={p99:.4f}ms max={times_ms[-1]:.4f}ms"
+    )
     assert p50 < 1.0
     assert p99 < 1.0

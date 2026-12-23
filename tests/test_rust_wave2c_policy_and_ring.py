@@ -32,7 +32,9 @@ def test_rust_bridge_loaded_and_arm64_release_artifacts_present():
     assert lib_path.is_file()
     assert _RUST_BIN.is_file()
     assert policy_lib_path.is_file()
-    assert policy_lib_path.name.startswith("libaction_gate"), f"expected canonical libaction_gate, got {policy_lib_path}"
+    assert policy_lib_path.name.startswith("libaction_gate"), (
+        f"expected canonical libaction_gate, got {policy_lib_path}"
+    )
     assert "check-an-action-before-an-ai-takes-it" in str(policy_lib_path)
     assert action_gate_bin.is_file()
     out = subprocess.check_output(

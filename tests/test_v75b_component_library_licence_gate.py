@@ -28,9 +28,21 @@ clg = _load_mod()
 def test_v75b_component_library_licence_gate_and_persistence(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos", "mebius",
-        "shadcn", "evilcharts", "figma",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
+        "mebius",
+        "shadcn",
+        "evilcharts",
+        "figma",
     ):
         assert banned not in src
 

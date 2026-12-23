@@ -114,21 +114,25 @@ class RetiredEndpointGuard:
             transport = str(row.get("transport") or "https")
             host = _extract_host(endpoint)
             if not host:
-                findings.append({
-                    "name": name,
-                    "endpoint": endpoint,
-                    "code": "invalid_endpoint_url",
-                    "replacement_host": self._replacement,
-                })
+                findings.append(
+                    {
+                        "name": name,
+                        "endpoint": endpoint,
+                        "code": "invalid_endpoint_url",
+                        "replacement_host": self._replacement,
+                    }
+                )
             elif self._is_retired_host(host):
-                findings.append({
-                    "name": name,
-                    "endpoint": endpoint,
-                    "blocked_host": host,
-                    "transport": transport,
-                    "code": "retired_host_blocked",
-                    "replacement_host": self._replacement,
-                })
+                findings.append(
+                    {
+                        "name": name,
+                        "endpoint": endpoint,
+                        "blocked_host": host,
+                        "transport": transport,
+                        "code": "retired_host_blocked",
+                        "replacement_host": self._replacement,
+                    }
+                )
             else:
                 clean_count += 1
         return {

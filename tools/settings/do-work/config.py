@@ -533,7 +533,9 @@ def load_config(
     if isinstance(cfg.live_desk_quiet_by_default, str):
         ld_q = cfg.live_desk_quiet_by_default.strip().lower()
         if ld_q and ld_q not in ("1", "0", "true", "false", "yes", "no", "on", "off"):
-            raise ConfigError(f"live_desk_quiet_by_default must be true/false/blank, not {cfg.live_desk_quiet_by_default!r}")
+            raise ConfigError(
+                f"live_desk_quiet_by_default must be true/false/blank, not {cfg.live_desk_quiet_by_default!r}"
+            )
         cfg.live_desk_quiet_by_default = ld_q
     early = str(cfg.stt_early or "auto").strip().lower()
     if early not in ("auto", "on", "off"):

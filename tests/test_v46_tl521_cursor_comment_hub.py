@@ -10,13 +10,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-MOD_PATH = (
-    REPO
-    / "tools"
-    / "share-cursors-between-people-and-computers"
-    / "do-work"
-    / "cursor_comment_hub.py"
-)
+MOD_PATH = REPO / "tools" / "share-cursors-between-people-and-computers" / "do-work" / "cursor_comment_hub.py"
 
 
 def _load_mod():
@@ -34,8 +28,17 @@ cch = _load_mod()
 def test_v46_tl521_workspace_comments_and_talk_to_agent_cursor(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "youtube", "iphone",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "youtube",
+        "iphone",
     ):
         assert banned not in src
 
@@ -152,6 +155,8 @@ def test_v46_tl521_sub_1ms_benchmark() -> None:
     times_ms.sort()
     p50 = times_ms[len(times_ms) // 2]
     p99 = times_ms[int(len(times_ms) * 0.99)]
-    print(f"\n[V46-tl521 benchmark] 1000 iters (speak_to_cursor): p50={p50:.4f}ms p99={p99:.4f}ms max={times_ms[-1]:.4f}ms")
+    print(
+        f"\n[V46-tl521 benchmark] 1000 iters (speak_to_cursor): p50={p50:.4f}ms p99={p99:.4f}ms max={times_ms[-1]:.4f}ms"
+    )
     assert p50 < 1.0
     assert p99 < 1.0

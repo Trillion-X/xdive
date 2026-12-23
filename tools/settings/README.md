@@ -37,8 +37,10 @@ A Python tool packs `tools/settings/read-data/settings.py` (`invoke.files.packag
 
 ```python
 import settings
-values = settings.setting(request.get('settings_record'), 'my-tool-folder',
-                          [('film', film_id), ('account', 'main')], default=DEFAULTS)
+
+values = settings.setting(
+    request.get("settings_record"), "my-tool-folder", [("film", film_id), ("account", "main")], default=DEFAULTS
+)
 ```
 
 To make the rows a loader writes, use `make_record(...)` (and `list_record()` once), and `keep(records, stored)` to give each the `expected` row it was made over.

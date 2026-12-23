@@ -1,7 +1,7 @@
 // tools/screens/do-work/generate-ui-catalog.mjs
 //
 // Build-time auto-catalog generator that scans the REAL `tools/ui` component library
-// from `/Users/brianakhtar/dev/tool-registry` (`origin/main`) without touching its
+// from the tool-registry repo (`origin/main`) without touching its
 // working tree:
 //   - `tools/ui/controls.json`
 //   - `tools/ui/declared-props.json`

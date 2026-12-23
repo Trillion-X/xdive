@@ -71,12 +71,8 @@ class MediaGalleryController:
         self._zoom_tier: dict[str, Any] = self._resolve_tier(self._zoom_scale)
         self._items_by_id: dict[str, dict[str, Any]] = {}
         self._ordered_all: tuple[dict[str, Any], ...] = ()
-        self._by_type: dict[str, tuple[dict[str, Any], ...]] = {
-            t: () for t in self.policy["allowed_file_types"]
-        }
-        self._type_counts: dict[str, int] = {
-            t: 0 for t in self.policy["allowed_file_types"]
-        }
+        self._by_type: dict[str, tuple[dict[str, Any], ...]] = {t: () for t in self.policy["allowed_file_types"]}
+        self._type_counts: dict[str, int] = {t: 0 for t in self.policy["allowed_file_types"]}
         self._digest: str = _compute_digest([])
         self._revision: int = 0
 
@@ -133,9 +129,8 @@ class MediaGalleryController:
             )
         thumb_state = str(item.get("thumbnail_state") or "ready").strip()
         thumb_uri = str(item.get("thumbnail_uri") or "").strip()
-        if (
-            self._thumb_cfg.get("forbid_grey_placeholder", True)
-            and (thumb_state in self._bad_thumb_states or not thumb_uri)
+        if self._thumb_cfg.get("forbid_grey_placeholder", True) and (
+            thumb_state in self._bad_thumb_states or not thumb_uri
         ):
             raise MediaGalleryError(
                 self._reasons["grey_box_thumbnail_forbidden"],
@@ -170,9 +165,7 @@ class MediaGalleryController:
             reverse=True,
         )
         self._ordered_all = tuple(ordered)
-        buckets: dict[str, list[dict[str, Any]]] = {
-            t: [] for t in self.policy["allowed_file_types"]
-        }
+        buckets: dict[str, list[dict[str, Any]]] = {t: [] for t in self.policy["allowed_file_types"]}
         for item in ordered:
             buckets[item["file_type"]].append(item)
         self._by_type = {t: tuple(v) for t, v in buckets.items()}

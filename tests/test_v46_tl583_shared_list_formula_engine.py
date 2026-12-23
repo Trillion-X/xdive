@@ -28,8 +28,17 @@ slfe = _load_mod()
 def test_v46_tl583_shared_engine_enforcement_and_formulas() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
     ):
         assert banned not in src
 
@@ -51,12 +60,50 @@ def test_v46_tl583_shared_engine_enforcement_and_formulas() -> None:
     assert exc_narrow.value.code == "custom_narrowing_blocked"
 
     # Load records and verify identical canonical counts, filters, and formulas across Media and Files
-    engine.upsert_records([
-        {"id": "f1", "name": "clip-a.mp4", "file_type": "video", "mime_group": "video", "size_bytes": 5000, "recorded_day": "2026-12-20", "owner_id": "owner-1", "has_thumbnail": True},
-        {"id": "f2", "name": "shot-b.jpg", "file_type": "image", "mime_group": "image", "size_bytes": 1200, "recorded_day": "2026-12-20", "owner_id": "owner-1", "has_thumbnail": True},
-        {"id": "f3", "name": "notes.pdf", "file_type": "document", "mime_group": "doc", "size_bytes": 800, "recorded_day": "2026-12-19", "owner_id": "owner-1", "has_thumbnail": False},
-        {"id": "f4", "name": "clip-c.mp4", "file_type": "video", "mime_group": "video", "size_bytes": 7000, "recorded_day": "2026-12-19", "owner_id": "owner-2", "has_thumbnail": True},
-    ])
+    engine.upsert_records(
+        [
+            {
+                "id": "f1",
+                "name": "clip-a.mp4",
+                "file_type": "video",
+                "mime_group": "video",
+                "size_bytes": 5000,
+                "recorded_day": "2026-12-20",
+                "owner_id": "owner-1",
+                "has_thumbnail": True,
+            },
+            {
+                "id": "f2",
+                "name": "shot-b.jpg",
+                "file_type": "image",
+                "mime_group": "image",
+                "size_bytes": 1200,
+                "recorded_day": "2026-12-20",
+                "owner_id": "owner-1",
+                "has_thumbnail": True,
+            },
+            {
+                "id": "f3",
+                "name": "notes.pdf",
+                "file_type": "document",
+                "mime_group": "doc",
+                "size_bytes": 800,
+                "recorded_day": "2026-12-19",
+                "owner_id": "owner-1",
+                "has_thumbnail": False,
+            },
+            {
+                "id": "f4",
+                "name": "clip-c.mp4",
+                "file_type": "video",
+                "mime_group": "video",
+                "size_bytes": 7000,
+                "recorded_day": "2026-12-19",
+                "owner_id": "owner-2",
+                "has_thumbnail": True,
+            },
+        ]
+    )
 
     assert engine.facet_counts(view_name="media", field="file_type") == {"video": 2, "image": 1, "document": 1}
     assert engine.facet_counts(view_name="files", field="file_type") == {"video": 2, "image": 1, "document": 1}

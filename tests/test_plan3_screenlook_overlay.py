@@ -18,7 +18,6 @@ import subprocess
 import threading
 from pathlib import Path
 
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCREENS_SRC = REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host"

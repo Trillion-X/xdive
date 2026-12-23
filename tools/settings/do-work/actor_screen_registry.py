@@ -94,12 +94,12 @@ class ActorScreenRegistry:
             )
         return rows
 
-    def _compile(self, actor_id: str, actor_kind: str, surface_class: str, rows: list[dict[str, Any]], *, is_custom: bool) -> dict[str, Any]:
+    def _compile(
+        self, actor_id: str, actor_kind: str, surface_class: str, rows: list[dict[str, Any]], *, is_custom: bool
+    ) -> dict[str, Any]:
         ordered = sorted(rows, key=lambda r: (int(r["order_index"]), str(r["screen_id"])))
         visible = [r for r in ordered if bool(r["visible"])]
-        digest = hashlib.sha256(
-            json.dumps(ordered, sort_keys=True, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()
+        digest = hashlib.sha256(json.dumps(ordered, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
         payload = {
             "actor_id": actor_id,
             "actor_kind": actor_kind,

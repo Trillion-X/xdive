@@ -65,7 +65,11 @@ def test_sound_design_catalog_data_rows_and_filtering():
 
     music_engines = chimes.list_sound_design_engines(capability="music")
     music_ids = {e["id"] for e in music_engines}
-    assert {"diffusers-js:ace-step-1.5-xl-turbo", "ace-step-1.5:turbo-local", "recorded-real-sound:local-file"} <= music_ids
+    assert {
+        "diffusers-js:ace-step-1.5-xl-turbo",
+        "ace-step-1.5:turbo-local",
+        "recorded-real-sound:local-file",
+    } <= music_ids
 
     rec = chimes.resolve_sound_design_recipe("sfx:agent-done")
     assert rec is not None

@@ -31,8 +31,14 @@ def test_brain_tools_declares_all_wave2b_rust_binaries_and_dylibs():
     assert "do-work/rust/target/release/libstep_log_engine.dylib" in manifest["keep-a-step-log"]["files"]
     assert "read-data/presence-policy.json" in manifest["keep-a-step-log"]["files"]
 
-    assert "do-work/rust/target/release/space-layer-engine" in manifest["share-cursors-between-people-and-computers"]["files"]
-    assert "do-work/rust/target/release/libspace_layer_engine.dylib" in manifest["share-cursors-between-people-and-computers"]["files"]
+    assert (
+        "do-work/rust/target/release/space-layer-engine"
+        in manifest["share-cursors-between-people-and-computers"]["files"]
+    )
+    assert (
+        "do-work/rust/target/release/libspace_layer_engine.dylib"
+        in manifest["share-cursors-between-people-and-computers"]["files"]
+    )
     assert "read-data/space-layer-policy.json" in manifest["share-cursors-between-people-and-computers"]["files"]
 
 
@@ -45,8 +51,20 @@ def test_zero_home_path_leaks_in_all_wave2b_release_artifacts():
         root / "capture-the-screen" / "do-work" / "rust" / "target" / "release" / "libframe_diff_engine.dylib",
         root / "keep-a-step-log" / "do-work" / "rust" / "target" / "release" / "step-log-engine",
         root / "keep-a-step-log" / "do-work" / "rust" / "target" / "release" / "libstep_log_engine.dylib",
-        root / "share-cursors-between-people-and-computers" / "do-work" / "rust" / "target" / "release" / "space-layer-engine",
-        root / "share-cursors-between-people-and-computers" / "do-work" / "rust" / "target" / "release" / "libspace_layer_engine.dylib",
+        root
+        / "share-cursors-between-people-and-computers"
+        / "do-work"
+        / "rust"
+        / "target"
+        / "release"
+        / "space-layer-engine",
+        root
+        / "share-cursors-between-people-and-computers"
+        / "do-work"
+        / "rust"
+        / "target"
+        / "release"
+        / "libspace_layer_engine.dylib",
     ]
     for path in artifacts:
         assert path.is_file(), f"missing release artifact: {path}"
@@ -74,11 +92,15 @@ def test_frame_diff_engine_live_dylib_diff_dhash_coords_and_bench():
 
     # Coordinate round-trip via Rust
     mapper = capture_policy.make_coordinate_mapper()
-    disp = DisplayGeometry(display_id=2, x=-1920.0, y=100.0, width_pt=1920.0, height_pt=1200.0, scale=2.0, is_main=False)
+    disp = DisplayGeometry(
+        display_id=2, x=-1920.0, y=100.0, width_pt=1920.0, height_pt=1200.0, scale=2.0, is_main=False
+    )
     assert mapper.to_display_points(375.0, 625.0, disp) == (-1200.0, 850.0)
 
     # Real CLI bench < 1 ms p95
-    bin_path = tools_root.root() / "capture-the-screen" / "do-work" / "rust" / "target" / "release" / "frame-diff-engine"
+    bin_path = (
+        tools_root.root() / "capture-the-screen" / "do-work" / "rust" / "target" / "release" / "frame-diff-engine"
+    )
     out = json.loads(subprocess.check_output([str(bin_path), "bench"], text=True))
     assert out["ok"] is True
     assert out["frame_diff_p95_us"] < 1000.0

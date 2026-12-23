@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 import importlib.util
-import json
 import os
 import subprocess
 import sys
@@ -77,7 +76,9 @@ def test_zero_brand_taint_and_zero_home_leak_in_batch_b_artifacts():
         art = rel / fname
         assert art.is_file()
         assert home not in art.read_bytes(), f"HOME path leaked in {art}"
-    install_id = subprocess.check_output(["otool", "-D", str(rel / "libmarks_engine.dylib")], text=True).strip().splitlines()[-1]
+    install_id = (
+        subprocess.check_output(["otool", "-D", str(rel / "libmarks_engine.dylib")], text=True).strip().splitlines()[-1]
+    )
     assert install_id == "@rpath/libmarks_engine.dylib"
 
 
@@ -276,8 +277,22 @@ def test_ledger_attention_003_and_004_and_struggle_from_cursors_and_gaze():
 def test_ledger_attention_009_to_013_multisurface_regions():
     # 009: Multiple monitors -> coordinates per display
     displays = [
-        {"display_id": "display:left", "origin_x": -1920, "origin_y": 0, "width": 1920, "height": 1080, "scale_factor": 2.0},
-        {"display_id": "display:main", "origin_x": 0, "origin_y": 0, "width": 2560, "height": 1440, "scale_factor": 2.0},
+        {
+            "display_id": "display:left",
+            "origin_x": -1920,
+            "origin_y": 0,
+            "width": 1920,
+            "height": 1080,
+            "scale_factor": 2.0,
+        },
+        {
+            "display_id": "display:main",
+            "origin_x": 0,
+            "origin_y": 0,
+            "width": 2560,
+            "height": 1440,
+            "scale_factor": 2.0,
+        },
     ]
     hit = ATTN.resolve_display_for_point(-400, 300, displays)
     assert hit is not None and hit["display_id"] == "display:left"
@@ -431,8 +446,7 @@ def test_spoken_draft_stream_incremental_revise_undo_interrupt_and_circle(tmp_pa
     assert interrupted["preserved_lines"] == 2
     assert stream.pending_partial() is None
     assert stream.committed_text() == (
-        "First line is ready for review.\n"
-        "Second line states the exact metric: 0.4ms p95."
+        "First line is ready for review.\nSecond line states the exact metric: 0.4ms p95."
     )
     mat_after_interrupt = stream.materialize()
     assert [p["text"]["content"] for p in mat_after_interrupt["paths"]] == [
@@ -502,7 +516,9 @@ def test_open_data_gesture_steering_table_modes_profiles_and_custom_gestures():
     assert table.resolve("fist_stop", mode="viewport_3d")["action"] == "viewport_3d.stop"
 
     # Arbitrary caller-defined mode & gesture (zero closed enums, zero hardcoded app names)
-    table.register_mode("microscope_rig", {"snap_fingers": {"action": "stage.capture_z_stack", "params": {"slices": 12}}})
+    table.register_mode(
+        "microscope_rig", {"snap_fingers": {"action": "stage.capture_z_stack", "params": {"slices": 12}}}
+    )
     dispatched: list[dict] = []
     ev = table.dispatch_gesture(
         "snap_fingers",
@@ -527,7 +543,7 @@ def test_ledger_game_003_004_007_009_011_plate_angle_steering_live_tweak_hand_lo
     assert ang_cw > 15.0
 
     # Two-hand landmarks in fingers.py (21 landmarks per hand; wrist=0, middle_mcp=9)
-    left_hand = [_LM(0.75, 0.40) for _ in range(21)]   # mirrored x -> 0.25 (screen-left)
+    left_hand = [_LM(0.75, 0.40) for _ in range(21)]  # mirrored x -> 0.25 (screen-left)
     right_hand = [_LM(0.25, 0.60) for _ in range(21)]  # mirrored x -> 0.75 (screen-right, lower -> CW)
     plate_deg = FINGERS.hand_plate_angle_deg([left_hand, right_hand], aspect=1.0)
     assert plate_deg is not None and plate_deg > 18.0
@@ -540,18 +556,24 @@ def test_ledger_game_003_004_007_009_011_plate_angle_steering_live_tweak_hand_lo
     ctrl.calibrate_zero((0.2, 0.5), (0.8, 0.5525))
 
     # Within dead zone -> 0 steer
-    ev0 = ctrl.step_frame(now_ms=100.0, angle_deg=ctrl.zero_offset_deg + 1.5, frame_latency_ms=12.0, target_sink=sink_events.append)
+    ev0 = ctrl.step_frame(
+        now_ms=100.0, angle_deg=ctrl.zero_offset_deg + 1.5, frame_latency_ms=12.0, target_sink=sink_events.append
+    )
     assert ev0["active"] is True and ev0["send_input"] is True and ev0["steer"] == 0.0
 
     # Turn right 30 deg -> positive steer delivered ONLY to fixture sink
-    ev1 = ctrl.step_frame(now_ms=133.0, angle_deg=ctrl.zero_offset_deg + 30.0, frame_latency_ms=15.0, target_sink=sink_events.append)
+    ev1 = ctrl.step_frame(
+        now_ms=133.0, angle_deg=ctrl.zero_offset_deg + 30.0, frame_latency_ms=15.0, target_sink=sink_events.append
+    )
     assert ev1["send_input"] is True and ev1["steer"] > 0.0
     assert ev1["action"] == "viewport_3d.steer"
     assert ev1["over_steer_guarded"] is False
 
     # 007: Tweak live controls (sensitivity + dead zone) while driving
     ctrl.tweak(sensitivity=1.8, dead_zone_deg=1.0, smoothing=0.8)
-    ev2 = ctrl.step_frame(now_ms=166.0, angle_deg=ctrl.zero_offset_deg + 30.0, frame_latency_ms=15.0, target_sink=sink_events.append)
+    ev2 = ctrl.step_frame(
+        now_ms=166.0, angle_deg=ctrl.zero_offset_deg + 30.0, frame_latency_ms=15.0, target_sink=sink_events.append
+    )
     assert ev2["steer"] > ev1["steer"]
 
     # 011: Latency above control budget -> over-steer guard engages & caps jump

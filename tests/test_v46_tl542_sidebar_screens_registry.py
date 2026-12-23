@@ -28,8 +28,17 @@ ssr = _load_mod()
 def test_v46_tl542_sidebar_screens_restored_and_account_pinned(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
     ):
         assert banned not in src
 
@@ -65,25 +74,29 @@ def test_v46_tl542_sidebar_screens_restored_and_account_pinned(tmp_path: Path) -
 
     # External URL route fails closed
     with pytest.raises(ssr.SidebarScreensError) as exc_route:
-        reg.register_screen({
-            "screen_id": "external_jump",
-            "label": "External",
-            "route": "https://example.invalid/jump",
-            "section": "workspace",
-            "tier": "standard",
-            "order": 85,
-        })
+        reg.register_screen(
+            {
+                "screen_id": "external_jump",
+                "label": "External",
+                "route": "https://example.invalid/jump",
+                "section": "workspace",
+                "tier": "standard",
+                "order": 85,
+            }
+        )
     assert exc_route.value.code == "invalid_route"
 
     # Adding a valid extra screen persists atomically and reloads cleanly
-    reg.register_screen({
-        "screen_id": "shortcuts",
-        "label": "Shortcuts",
-        "route": "/shortcuts",
-        "section": "workspace",
-        "tier": "standard",
-        "order": 85,
-    })
+    reg.register_screen(
+        {
+            "screen_id": "shortcuts",
+            "label": "Shortcuts",
+            "route": "/shortcuts",
+            "section": "workspace",
+            "tier": "standard",
+            "order": 85,
+        }
+    )
     reloaded = ssr.SidebarScreensRegistry(store_file)
     assert reloaded.digest == reg.digest
     assert "shortcuts" in reloaded.get_sidebar("standard")["screen_ids"]

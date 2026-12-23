@@ -1,0 +1,46 @@
+# Reviewed false positives for `make ci-secrets` (gitleaks over the full history).
+# Every entry is a fixture or public value, never a live credential:
+#   - where-each-tool-comes-from.json: SHA-256 digests of tool files, keyed by path (28)
+#   - Sec-WebSocket-Key nonces in daemon tests and http.rs (3)
+#   - test fixtures in redaction, security-audit and gate tests, incl. the public jwt.io sample (5)
+#   - test-only token constant in mcp_token auth test, checked against local app data (1)
+#   - a JavaScript property name, not a literal (1)
+#   - an sk- fixture in the adversarial gate test: body length does not match a real key (1)
+0696730b3e479cfa9b250f9cd056ca435e5c067c:crates/xdive-daemon/src/proactive.rs:generic-api-key:767
+0696730b3e479cfa9b250f9cd056ca435e5c067c:crates/xdive-daemon/tests/integration.rs:generic-api-key:1612
+0dc57939062de21638dcb5da5d5010378d85a0b5:tools/where-each-tool-comes-from.json:generic-api-key:358
+2a0bdd7f74fc6b7baeb501b837fa1807fc861e3f:tools/where-each-tool-comes-from.json:generic-api-key:433
+3e8d1e9ad79ca3941aced31a613228750c9c49fc:tools/where-each-tool-comes-from.json:generic-api-key:433
+5f8b23d54319fb42fe9078447a69261a6c3a30bf:tools/where-each-tool-comes-from.json:generic-api-key:2791
+7aac28a828a2febfed4f494bcca74ee62ee8d8ff:tools/where-each-tool-comes-from.json:generic-api-key:556
+999fb4f0e27a09b2874909108f6d049ab0354a01:crates/xdive-daemon/src/http.rs:generic-api-key:2657
+a923f5fca2f4219ccbabf29f68131e3964aee53a:tests/test_v75c_security_audit_phase_comparator.py:stripe-access-token:53
+e4032f348623fab71c7f55fb791c9d9313b2e99a:crates/xdive-daemon/tests/wave_b2_cutover.rs:generic-api-key:141
+e4032f348623fab71c7f55fb791c9d9313b2e99a:crates/xdive-daemon/tests/wave_b_voice.rs:generic-api-key:55
+e4032f348623fab71c7f55fb791c9d9313b2e99a:tools/check-an-action-before-an-ai-takes-it/do-work/rust/src/security_audit.rs:stripe-access-token:580
+e4032f348623fab71c7f55fb791c9d9313b2e99a:tools/mount-system-context-by-pointer/test/adversarial_gate_tests.rs:generic-api-key:447
+e4032f348623fab71c7f55fb791c9d9313b2e99a:tools/route-model-calls/do-work/rust/src/lib.rs:generic-api-key:193
+e4032f348623fab71c7f55fb791c9d9313b2e99a:tools/where-each-tool-comes-from.json:generic-api-key:1386
+e4032f348623fab71c7f55fb791c9d9313b2e99a:tools/where-each-tool-comes-from.json:generic-api-key:2069
+e4032f348623fab71c7f55fb791c9d9313b2e99a:tools/where-each-tool-comes-from.json:generic-api-key:2220
+e4032f348623fab71c7f55fb791c9d9313b2e99a:tools/where-each-tool-comes-from.json:generic-api-key:2394
+e4032f348623fab71c7f55fb791c9d9313b2e99a:tools/where-each-tool-comes-from.json:generic-api-key:2438
+e4032f348623fab71c7f55fb791c9d9313b2e99a:tools/where-each-tool-comes-from.json:generic-api-key:2597
+e82a2a064574b908b8eebe0372ae070826f8424e:tools/where-each-tool-comes-from.json:generic-api-key:300
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/share-anything/do-work/share-anything.mjs:generic-api-key:263
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:1163
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:1268
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:1377
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:1394
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:1395
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:1727
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:1728
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:1729
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:1730
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:649
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:650
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:653
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:676
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:789
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:790
+ec894cf4d04f9c7f1503809e0ee74c4275c46b89:tools/where-each-tool-comes-from.json:generic-api-key:888

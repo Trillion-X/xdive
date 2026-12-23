@@ -11,7 +11,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 MOD_PATH = REPO / "tools" / "keep-a-step-log" / "do-work" / "disk_growth_budget_guard.py"
-GIB = 1024 ** 3
+GIB = 1024**3
 
 
 def _load_mod():
@@ -29,8 +29,18 @@ dgb = _load_mod()
 def test_v46_tl832_disk_growth_budget_guard_and_remediation(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos", "elestio",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
+        "elestio",
     ):
         assert banned not in src
 

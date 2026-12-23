@@ -188,7 +188,9 @@ def test_batches_17_18_open_data_and_token_hygiene() -> None:
     css_text = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "screen-layer-host.css").read_text(
         encoding="utf-8"
     )
-    assert not raw_color_re.findall(css_text), f"Raw colors found in screen-layer-host.css: {raw_color_re.findall(css_text)}"
+    assert not raw_color_re.findall(css_text), (
+        f"Raw colors found in screen-layer-host.css: {raw_color_re.findall(css_text)}"
+    )
     for fname in ("multidevice-surfaces.json", "talk-editor-studio.json"):
         txt = (data_dir / fname).read_text(encoding="utf-8")
         assert not raw_color_re.findall(txt), f"Raw colors found in {fname}"
@@ -220,7 +222,13 @@ def test_batch17_part_a_phone_mac_watch_remote_camera(tmp_path: Path) -> None:
         relay_id = r0["relay"]["relay_id"]
         code, r1 = _http_json(
             f"{srv.url}/api/flows/phone-to-mac/{relay_id}/point",
-            {"x_pct": 50.0, "y_pct": 25.0, "action": "place-note", "label": "Fix hero CTA", "note_text": "Tighten CTA copy"},
+            {
+                "x_pct": 50.0,
+                "y_pct": 25.0,
+                "action": "place-note",
+                "label": "Fix hero CTA",
+                "note_text": "Tighten CTA copy",
+            },
         )
         assert code == 200 and r1["event"]["mac_x"] == 800.0 and r1["event"]["mac_y"] == 250.0
         assert r1["placed_item"] is not None and len(r1["mark_ops"]) >= 1
@@ -242,8 +250,20 @@ def test_batch17_part_a_phone_mac_watch_remote_camera(tmp_path: Path) -> None:
             {
                 "watch_name": "Apple Watch Ultra",
                 "actors": [
-                    {"actor": "actor:lisa", "name": "Lisa", "task": "Building Screen Layer", "status": "working", "progress_pct": 80},
-                    {"actor": "actor:qa", "name": "QA Bot", "task": "Waiting on deploy tap", "status": "needs-approval", "progress_pct": 95},
+                    {
+                        "actor": "actor:lisa",
+                        "name": "Lisa",
+                        "task": "Building Screen Layer",
+                        "status": "working",
+                        "progress_pct": 80,
+                    },
+                    {
+                        "actor": "actor:qa",
+                        "name": "QA Bot",
+                        "task": "Waiting on deploy tap",
+                        "status": "needs-approval",
+                        "progress_pct": 95,
+                    },
                 ],
             },
         )
@@ -325,7 +345,11 @@ def test_batch17_part_b_walking_ipad_projector_car_headphones(tmp_path: Path) ->
         handoff_id = ip0["handoff"]["handoff_id"]
         code, ip1 = _http_json(
             f"{srv.url}/api/flows/ipad-handoff/{handoff_id}/stroke",
-            {"points": [{"x": 15, "y": 90}, {"x": 140, "y": 25}, {"x": 280, "y": 85}], "tool": "pen", "label": "Flow curve"},
+            {
+                "points": [{"x": 15, "y": 90}, {"x": 140, "y": 25}, {"x": 280, "y": 85}],
+                "tool": "pen",
+                "label": "Flow curve",
+            },
         )
         assert code == 200 and len(ip1["handoff"]["strokes"]) == 1
         code, ip2 = _http_json(f"{srv.url}/api/flows/ipad-handoff/{handoff_id}/sync-back", {})
@@ -523,7 +547,11 @@ def test_batch18_part_b_unified_missing_demo_cloned_opensource(tmp_path: Path) -
                     "Mars colony internet latency is 12 milliseconds",
                 ],
                 "available_sources": [
-                    {"title": "Local-First Software Essay", "url": "https://inkandswitch.com/local-first/", "snippet": "Portable user data on local devices"}
+                    {
+                        "title": "Local-First Software Essay",
+                        "url": "https://inkandswitch.com/local-first/",
+                        "snippet": "Portable user data on local devices",
+                    }
                 ],
             },
         )
@@ -596,7 +624,9 @@ def test_batches_17_18_live_obscura_dom_proof(tmp_path: Path) -> None:
     # Server A: Batch 17 (all 10 Multi-Device & Ambient A2UI cards)
     bridge_a = ScreenLayerBridge(data_dir=tmp_path / "batch17", port=0, write_url_file=False)
     pm = bridge_a.create_phone_to_mac_relay(phone_name="Jibran iPhone", mac_name="MacBook Pro", layer_path=lp)
-    bridge_a.dispatch_phone_point_to_mac(pm["relay"]["relay_id"], x_pct=50.0, y_pct=30.0, action="click", label="Open Repo")
+    bridge_a.dispatch_phone_point_to_mac(
+        pm["relay"]["relay_id"], x_pct=50.0, y_pct=30.0, action="click", label="Open Repo"
+    )
 
     mp = bridge_a.create_mac_to_phone_mirror(phone_name="Jibran iPhone", layer_path=lp)
     bridge_a.relay_mac_point_to_phone(mp["mirror"]["mirror_id"], x_pct=40.0, y_pct=65.0, label="Tap Send")
@@ -624,10 +654,14 @@ def test_batches_17_18_live_obscura_dom_proof(tmp_path: Path) -> None:
     bridge_a.build_walking_layer_on_sitdown(wk["session"]["session_id"])
 
     ip = bridge_a.handoff_layer_to_ipad(source_layer_path=lp, ipad_name="iPad Pro", card_layer_path=lp)
-    bridge_a.add_ipad_pencil_stroke(ip["handoff"]["handoff_id"], points=[{"x": 20, "y": 80}, {"x": 160, "y": 30}, {"x": 290, "y": 80}])
+    bridge_a.add_ipad_pencil_stroke(
+        ip["handoff"]["handoff_id"], points=[{"x": 20, "y": 80}, {"x": 160, "y": 30}, {"x": 290, "y": 80}]
+    )
     bridge_a.sync_ipad_layer_back_to_mac(ip["handoff"]["handoff_id"])
 
-    pw = bridge_a.create_projector_wall_canvas(projector_name="Wall 4K", pinned_items=[{"zone": "Left", "title": "Metrics"}], layer_path=lp)
+    pw = bridge_a.create_projector_wall_canvas(
+        projector_name="Wall 4K", pinned_items=[{"zone": "Left", "title": "Metrics"}], layer_path=lp
+    )
     bridge_a.pin_item_to_projector_wall(pw["wall"]["wall_id"], title="Demo Flow", zone="Right")
 
     bridge_a.create_car_audio_brief(
@@ -681,7 +715,9 @@ def test_batches_17_18_live_obscura_dom_proof(tmp_path: Path) -> None:
     bridge_b = ScreenLayerBridge(data_dir=tmp_path / "batch18", port=0, write_url_file=False)
     sf = bridge_b.start_talk_source_finder(
         topic="Screen Layer",
-        candidate_pool=[{"id": "s1", "kind": "tweet", "title": "Zero context switching", "snippet": "One layer for draft"}],
+        candidate_pool=[
+            {"id": "s1", "kind": "tweet", "title": "Zero context switching", "snippet": "One layer for draft"}
+        ],
         layer_path=lp,
     )
     bridge_b.ingest_talk_speech_chunk(sf["finder"]["finder_id"], transcript_chunk="One layer for draft")
@@ -692,7 +728,9 @@ def test_batches_17_18_live_obscura_dom_proof(tmp_path: Path) -> None:
         sources=[{"kind": "tweet", "title": "Proof Tweet", "snippet": "Live on screen"}],
         layer_path=lp,
     )
-    bridge_b.run_talk_voice_critique(draft_text="Point, speak, and watch your screen fill.", draft_id=dr["draft"]["draft_id"], layer_path=lp)
+    bridge_b.run_talk_voice_critique(
+        draft_text="Point, speak, and watch your screen fill.", draft_id=dr["draft"]["draft_id"], layer_path=lp
+    )
     bridge_b.bind_draft_to_content_workflow(
         run_id="run:demo-99",
         audience="Founders",
@@ -714,7 +752,9 @@ def test_batches_17_18_live_obscura_dom_proof(tmp_path: Path) -> None:
         layer_path=lp,
     )
     osd = bridge_b.start_open_source_demo(title="Open-Source Demo", layer_path=lp)
-    bridge_b.trigger_open_source_point_speak(osd["demo"]["demo_id"], point_x=640.0, point_y=200.0, phrase="put a live counter here")
+    bridge_b.trigger_open_source_point_speak(
+        osd["demo"]["demo_id"], point_x=640.0, point_y=200.0, phrase="put a live counter here"
+    )
 
     with _ThreadedBridgeServer(bridge_b) as srv_b:
         probe_b = _obscura_eval(

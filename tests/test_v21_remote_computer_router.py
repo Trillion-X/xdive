@@ -10,13 +10,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-MOD_PATH = (
-    REPO
-    / "tools"
-    / "say-which-device-has-attention"
-    / "do-work"
-    / "remote_computer_router.py"
-)
+MOD_PATH = REPO / "tools" / "say-which-device-has-attention" / "do-work" / "remote_computer_router.py"
 
 
 def _load_mod():
@@ -34,8 +28,18 @@ rcr = _load_mod()
 def test_v21_closed_app_delivery_wol_wake_and_wrong_computer_refusal() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "youtube", "iphone", "macbook",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "youtube",
+        "iphone",
+        "macbook",
     ):
         assert banned not in src
 

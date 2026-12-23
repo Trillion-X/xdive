@@ -15,16 +15,44 @@ from typing import Any
 MAX_STEPS = 40
 MAX_ROUTINES = 32
 
-_DEFAULT_ACTIONABLE = frozenset({
-    "AXButton", "AXCheckBox", "AXRadioButton", "AXMenuItem", "AXMenuButton",
-    "AXPopUpButton", "AXLink", "AXDisclosureTriangle", "AXTab", "AXTextField",
-    "AXTextArea", "AXSearchField", "AXComboBox", "AXCell", "AXRow", "AXSlider",
-    "AXIncrementor", "AXColorWell",
-})
-_DEFAULT_MUTATING = frozenset({
-    "click", "double", "drag", "scroll", "type", "press", "hold", "release",
-    "open", "el_press", "el_type", "el_focus",
-})
+_DEFAULT_ACTIONABLE = frozenset(
+    {
+        "AXButton",
+        "AXCheckBox",
+        "AXRadioButton",
+        "AXMenuItem",
+        "AXMenuButton",
+        "AXPopUpButton",
+        "AXLink",
+        "AXDisclosureTriangle",
+        "AXTab",
+        "AXTextField",
+        "AXTextArea",
+        "AXSearchField",
+        "AXComboBox",
+        "AXCell",
+        "AXRow",
+        "AXSlider",
+        "AXIncrementor",
+        "AXColorWell",
+    }
+)
+_DEFAULT_MUTATING = frozenset(
+    {
+        "click",
+        "double",
+        "drag",
+        "scroll",
+        "type",
+        "press",
+        "hold",
+        "release",
+        "open",
+        "el_press",
+        "el_type",
+        "el_focus",
+    }
+)
 _DEFAULT_SENSITIVE = re.compile(
     r"\b(?:password|passcode|passphrase|pin|secret|token|api[\s_-]?key|cvv|ssn|credit\s*card|otp|2fa|seed\s*phrase)\b",
     re.I,
@@ -236,9 +264,7 @@ class Step:
             return None
         el_name = _HOOKS["element_name"]
         el_dialog = _HOOKS["element_dialog"]
-        matches = [
-            (n, el) for n, el in table.elements.items() if el["role"] == self.role and el_name(el) == self.label
-        ]
+        matches = [(n, el) for n, el in table.elements.items() if el["role"] == self.role and el_name(el) == self.label]
         if len(matches) != 1:
             return None
         n, el = matches[0]

@@ -24,11 +24,15 @@ import seed_citations  # noqa: E402
 
 DEFAULT_DATABASE = "trillion_x_pursuits_for_who_runs_it"
 DEFAULT_PIN = "f596fa0076f6c620"
+
+
 def seeds_sql(term_count: int) -> str:
     """Seeds whose words or his_words hold any of the terms ($1..$n, each as %term%), newest first, LIMIT $n+1."""
     tests = " OR ".join(f"words ILIKE ${i} OR his_words ILIKE ${i}" for i in range(1, term_count + 1))
-    return (f"SELECT id, words, his_words, at, came_from FROM public.seeds WHERE {tests} "
-            f"ORDER BY at DESC LIMIT ${term_count + 1}")
+    return (
+        f"SELECT id, words, his_words, at, came_from FROM public.seeds WHERE {tests} "
+        f"ORDER BY at DESC LIMIT ${term_count + 1}"
+    )
 
 
 def run_sql(database: str, sql: str, params: list, pin: str) -> list[dict]:
@@ -50,7 +54,7 @@ def run_sql(database: str, sql: str, params: list, pin: str) -> list[dict]:
         raise RuntimeError(f"no JSON from tools:run: {text[:300]!r} {proc.stderr[:300]!r}")
     reply = json.loads(text[start:])
     if "result" not in reply:
-        raise RuntimeError(f"tools:run refused: {text[start:start + 600]!r}")
+        raise RuntimeError(f"tools:run refused: {text[start : start + 600]!r}")
     columns = reply["result"]["columns"]
     return [{column: row.get(column) for column in columns} for row in reply["result"]["rows"]]
 
@@ -71,7 +75,9 @@ def cmd_read(args: argparse.Namespace) -> int:
     out = {
         "subject": args.subject,
         "read_seed_ids": [row["id"] for row in rows],
-        "rows": [{"id": row["id"], "at_cst": seed_citations.cst_text(row["at"]), "words": row["words"]} for row in rows],
+        "rows": [
+            {"id": row["id"], "at_cst": seed_citations.cst_text(row["at"]), "words": row["words"]} for row in rows
+        ],
     }
     print(json.dumps(out, ensure_ascii=False, indent=2))
     return 0
@@ -100,7 +106,12 @@ def cmd_brief(args: argparse.Namespace) -> int:
     terms = seed_citations.terms_of(args.words)
     subject = "|".join(terms)
     rows = subject_rows_from_db(subject, args.limit, args.database, args.pin) if terms else []
-    print(json.dumps({"subject": subject, "read_seed_ids": [row["id"] for row in rows], "block": brief_block(args.words, rows)}, ensure_ascii=False))
+    print(
+        json.dumps(
+            {"subject": subject, "read_seed_ids": [row["id"] for row in rows], "block": brief_block(args.words, rows)},
+            ensure_ascii=False,
+        )
+    )
     return 0
 
 

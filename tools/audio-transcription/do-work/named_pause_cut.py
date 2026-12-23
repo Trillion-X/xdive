@@ -73,8 +73,12 @@ def validate_named_pauses(
         )
 
     require_citation = bool(cfg.get("require_person_citation", True))
-    allowed_sources = {str(s).strip().lower() for s in (cfg.get("allowed_citation_sources") or ("person_prompt", "seed_row"))}
-    forbidden_sources = {str(s).strip().lower() for s in (cfg.get("forbidden_citation_sources") or ("builder_brief", "lead_message"))}
+    allowed_sources = {
+        str(s).strip().lower() for s in (cfg.get("allowed_citation_sources") or ("person_prompt", "seed_row"))
+    }
+    forbidden_sources = {
+        str(s).strip().lower() for s in (cfg.get("forbidden_citation_sources") or ("builder_brief", "lead_message"))
+    }
     min_span_ms = float(cfg.get("min_pause_span_ms", 10.0))
 
     normalized: list[NamedPauseSpan] = []
@@ -103,11 +107,7 @@ def validate_named_pauses(
                 str(refusals.get("missing_citation") or "Every pause cut must cite a person-authored row."),
                 code="missing_citation",
             )
-        if (
-            span.start_ms < 0.0
-            or span.end_ms > duration_ms + 1e-6
-            or (span.end_ms - span.start_ms) < min_span_ms
-        ):
+        if span.start_ms < 0.0 or span.end_ms > duration_ms + 1e-6 or (span.end_ms - span.start_ms) < min_span_ms:
             raise UnnamedPauseCutRefusedError(
                 str(refusals.get("invalid_span") or "Named pause span out of bounds or too short."),
                 code="invalid_span",

@@ -7,7 +7,6 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import json
-import math
 import os
 import subprocess
 import sys
@@ -244,9 +243,30 @@ def test_3state_rules_priority_specificity_and_open_actors():
     tie_pol = {
         "default_policy": "ask",
         "rules": [
-            {"id": "broad", "actor_pattern": "*", "tool_pattern": "*", "verb_pattern": "op*", "mode": "auto", "priority": 50},
-            {"id": "specific", "actor_pattern": "guest:*", "tool_pattern": "*", "verb_pattern": "op*", "mode": "off", "priority": 50},
-            {"id": "malformed-mode", "actor_pattern": "weird:*", "tool_pattern": "*", "verb_pattern": "*", "mode": "yolo", "priority": 900},
+            {
+                "id": "broad",
+                "actor_pattern": "*",
+                "tool_pattern": "*",
+                "verb_pattern": "op*",
+                "mode": "auto",
+                "priority": 50,
+            },
+            {
+                "id": "specific",
+                "actor_pattern": "guest:*",
+                "tool_pattern": "*",
+                "verb_pattern": "op*",
+                "mode": "off",
+                "priority": 50,
+            },
+            {
+                "id": "malformed-mode",
+                "actor_pattern": "weird:*",
+                "tool_pattern": "*",
+                "verb_pattern": "*",
+                "mode": "yolo",
+                "priority": 900,
+            },
         ],
         "budgets": [],
     }
@@ -279,7 +299,9 @@ def test_dnd_and_lock_availability_gating():
 
     # Custom open availability state glob in DATA (zero closed enum)
     custom_pol = dict(pol, dnd_states=["streaming*", "deep_focus"])
-    stream_res = evaluate_tool_policy("human:a", "notify_chime", "ping_room", availability_state="streaming_live", policy=custom_pol)
+    stream_res = evaluate_tool_policy(
+        "human:a", "notify_chime", "ping_room", availability_state="streaming_live", policy=custom_pol
+    )
     assert stream_res.decision == "off"
 
 
@@ -355,17 +377,41 @@ def test_monotonic_spend_ledger_jsonl_persistence_and_enforcement(tmp_path: Path
 
     # Guest has hourly=0.25 cap (on_exceed="off") and per-call=0.10 cap.
     # Call 1 ($0.09) -> auto (hourly spent becomes 0.09, rem 0.16)
-    d1 = gate.evaluate("guest:u1", "docs", "read_1", cost_usd=0.09, ts=ts, custom_windows={"hourly": "2025-12-19T21"}, record_on_auto=True)
+    d1 = gate.evaluate(
+        "guest:u1",
+        "docs",
+        "read_1",
+        cost_usd=0.09,
+        ts=ts,
+        custom_windows={"hourly": "2025-12-19T21"},
+        record_on_auto=True,
+    )
     assert d1.decision == "auto"
     assert d1.budget_remaining["hourly"] == pytest.approx(0.16)
 
     # Call 2 ($0.09) -> auto (hourly spent becomes 0.18, rem 0.07)
-    d2 = gate.evaluate("guest:u1", "docs", "read_2", cost_usd=0.09, ts=ts, custom_windows={"hourly": "2025-12-19T21"}, record_on_auto=True)
+    d2 = gate.evaluate(
+        "guest:u1",
+        "docs",
+        "read_2",
+        cost_usd=0.09,
+        ts=ts,
+        custom_windows={"hourly": "2025-12-19T21"},
+        record_on_auto=True,
+    )
     assert d2.decision == "auto"
     assert d2.budget_remaining["hourly"] == pytest.approx(0.07)
 
     # Call 3 ($0.09) -> 0.18 + 0.09 = 0.27 > 0.25 -> OFF! (not recorded!)
-    d3 = gate.evaluate("guest:u1", "docs", "read_3", cost_usd=0.09, ts=ts, custom_windows={"hourly": "2025-12-19T21"}, record_on_auto=True)
+    d3 = gate.evaluate(
+        "guest:u1",
+        "docs",
+        "read_3",
+        cost_usd=0.09,
+        ts=ts,
+        custom_windows={"hourly": "2025-12-19T21"},
+        record_on_auto=True,
+    )
     assert d3.decision == "off"
     assert d3.budget_remaining["hourly"] == pytest.approx(0.07)
 
@@ -444,11 +490,52 @@ def test_integration_with_existing_safety_gate_and_backwards_compatibility(monke
 def test_rust_ffi_and_python_fallback_parity():
     pol = _sample_policy()
     cases = [
-        {"actor": "actor:alice", "tool": "docs", "verb": "read_item", "cost_usd": 0.02, "availability_state": "open", "spent": {"daily": 1.0, "weekly": 2.0, "monthly": 3.0}, "policy": pol},
-        {"actor": "actor:alice", "tool": "notify_chime", "verb": "ping_user", "cost_usd": 0.0, "availability_state": "dnd", "spent": {}, "policy": pol},
-        {"actor": "vip:boss", "tool": "notify_chime", "verb": "ping_user", "cost_usd": 0.0, "availability_state": "lock", "spent": {}, "policy": pol},
-        {"actor": "guest:bob", "tool": "repo", "verb": "write_file", "cost_usd": 0.0, "availability_state": "open", "spent": {}, "policy": pol},
-        {"actor": "guest:bob", "tool": "docs", "verb": "read_file", "cost_usd": 0.08, "availability_state": "open", "spent": {"daily": 0.2, "weekly": 0.2, "monthly": 0.2, "windows": {"hourly": 0.2}}, "global_spent": {"daily": 1.0, "weekly": 2.0, "monthly": 3.0}, "policy": pol},
+        {
+            "actor": "actor:alice",
+            "tool": "docs",
+            "verb": "read_item",
+            "cost_usd": 0.02,
+            "availability_state": "open",
+            "spent": {"daily": 1.0, "weekly": 2.0, "monthly": 3.0},
+            "policy": pol,
+        },
+        {
+            "actor": "actor:alice",
+            "tool": "notify_chime",
+            "verb": "ping_user",
+            "cost_usd": 0.0,
+            "availability_state": "dnd",
+            "spent": {},
+            "policy": pol,
+        },
+        {
+            "actor": "vip:boss",
+            "tool": "notify_chime",
+            "verb": "ping_user",
+            "cost_usd": 0.0,
+            "availability_state": "lock",
+            "spent": {},
+            "policy": pol,
+        },
+        {
+            "actor": "guest:bob",
+            "tool": "repo",
+            "verb": "write_file",
+            "cost_usd": 0.0,
+            "availability_state": "open",
+            "spent": {},
+            "policy": pol,
+        },
+        {
+            "actor": "guest:bob",
+            "tool": "docs",
+            "verb": "read_file",
+            "cost_usd": 0.08,
+            "availability_state": "open",
+            "spent": {"daily": 0.2, "weekly": 0.2, "monthly": 0.2, "windows": {"hourly": 0.2}},
+            "global_spent": {"daily": 1.0, "weekly": 2.0, "monthly": 3.0},
+            "policy": pol,
+        },
     ]
     for case in cases:
         rust_res = _rust_call_json("evaluate_tool_policy_json", case)

@@ -81,7 +81,7 @@ def test_cursor_collection_data_has_rich_presets():
     # Verify fill varieties: solid hex, linear, angular (animated chromatic prism), radial, glass
     fill_types = set()
     has_animated_prism = False
-    for name, spec in presets.items():
+    for _name, spec in presets.items():
         fill = spec.get("fill")
         if isinstance(fill, str):
             assert fill.startswith("#") or fill == "glass"
@@ -244,7 +244,13 @@ def test_live_swift_helper_bezier_skins_and_nxn_visibility():
             {"op": "point", "x": 280, "y": 220, "text": "xdive start", "persist": True},
             {"op": "point", "x": 620, "y": 360, "text": "xdive Bézier arc", "duration": 0.12},
             # Chromatic prism + builders group
-            {"op": "style", "agent": "Neon", "preset": "chromatic-prism", "groups": ["builders"], "skin": {"scale": 1.3}},
+            {
+                "op": "style",
+                "agent": "Neon",
+                "preset": "chromatic-prism",
+                "groups": ["builders"],
+                "skin": {"scale": 1.3},
+            },
             {"op": "point", "agent": "Neon", "x": 420, "y": 280, "text": "neon hop 1", "duration": 0.10},
             {"op": "point", "agent": "Neon", "x": 760, "y": 440, "text": "neon hop 2", "duration": 0.10},
             # Custom normalized cubic-bezier path + Liquid Glass + scale clamping boundary test (out-of-range clamped safely)

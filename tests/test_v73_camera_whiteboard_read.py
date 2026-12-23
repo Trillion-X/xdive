@@ -11,14 +11,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-MOD_PATH = (
-    REPO
-    / "tools"
-    / "capture-the-screen"
-    / "do-work"
-    / "capture_the_screen"
-    / "camera_read_source.py"
-)
+MOD_PATH = REPO / "tools" / "capture-the-screen" / "do-work" / "capture_the_screen" / "camera_read_source.py"
 
 
 def _load_mod():
@@ -112,7 +105,7 @@ def test_v73_camera_whiteboard_sub_1ms_benchmark() -> None:
 
     # Prime once so decide-once steady-state check is benchmarked, plus measure fresh-extract separately
     fresh_ms: list[float] = []
-    for i in range(100):
+    for _i in range(100):
         wb_fresh = crs.CameraReadSource(
             source_id="cam-src:bench",
             source_kind="whiteboard_frame",

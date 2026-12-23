@@ -180,8 +180,12 @@ def test_hearing_rust_stateful_roster_touch_whoami_and_sweep():
 
 def test_hearing_dedupe_shared_thread_and_anonymous_mcp_fallback_policy():
     shared = {"T3CODE_THREAD_ID": "thread-shared-99"}
-    anon_shared = hearing.Listener(client="mcp_a132cb78fcb742afb47ae942f047d706", active=100.0, listens=True, present=1, where=shared)
-    named_shared = hearing.Listener(client="t3-alpha", chosen="Alpha", active=95.0, listens=True, present=1, where=shared)
+    anon_shared = hearing.Listener(
+        client="mcp_a132cb78fcb742afb47ae942f047d706", active=100.0, listens=True, present=1, where=shared
+    )
+    named_shared = hearing.Listener(
+        client="t3-alpha", chosen="Alpha", active=95.0, listens=True, present=1, where=shared
+    )
     anon_other = hearing.Listener(
         client="mcp_21f46cfc5ea44722bbd3f397921c444e",
         active=101.0,

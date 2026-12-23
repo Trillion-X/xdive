@@ -28,8 +28,18 @@ opm = _load_mod()
 def test_v72_littlebird_owner_parity_matrix_and_invariants(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos", "littlebird",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
+        "littlebird",
     ):
         assert banned not in src
 

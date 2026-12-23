@@ -7,6 +7,7 @@ transparent canvas so the Dock sizes xdive identically to native macOS apps.
 Usage:
   python3 app/scripts/make_icon.py [output.icns]
 """
+
 import base64
 import glob
 import math
@@ -20,7 +21,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT_ICNS = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "app/Resources/AppIcon.icns"
-HERO_TSX = Path("/Users/brianakhtar/dev/goxdive-com/src/components/HeroMetallicX.tsx")
+HERO_TSX = Path.home() / ("dev/goxdive-com/src/components/HeroMetallicX.tsx")
 
 CANVAS, TILE, RADIUS = 1024, 824, 185
 OFF = (CANVAS - TILE) // 2
@@ -104,9 +105,7 @@ window.__png = canvas.toDataURL('image/png');
 
 def compose_macos_icon(raw_png: Path) -> Image.Image:
     mask_hi = Image.new("L", (TILE * 4, TILE * 4), 0)
-    ImageDraw.Draw(mask_hi).rounded_rectangle(
-        (0, 0, TILE * 4 - 1, TILE * 4 - 1), RADIUS * 4, fill=255
-    )
+    ImageDraw.Draw(mask_hi).rounded_rectangle((0, 0, TILE * 4 - 1, TILE * 4 - 1), RADIUS * 4, fill=255)
     mask = mask_hi.resize((TILE, TILE), Image.LANCZOS)
 
     tile = Image.new("RGBA", (TILE, TILE), (12, 14, 20, 255))
@@ -168,9 +167,7 @@ def main() -> None:
         iconset.mkdir()
         for size in (16, 32, 128, 256, 512):
             icon.resize((size, size), Image.LANCZOS).save(iconset / f"icon_{size}x{size}.png")
-            icon.resize((size * 2, size * 2), Image.LANCZOS).save(
-                iconset / f"icon_{size}x{size}@2x.png"
-            )
+            icon.resize((size * 2, size * 2), Image.LANCZOS).save(iconset / f"icon_{size}x{size}@2x.png")
         OUT_ICNS.parent.mkdir(parents=True, exist_ok=True)
         subprocess.run(["iconutil", "-c", "icns", str(iconset), "-o", str(OUT_ICNS)], check=True)
         print(f"wrote {OUT_ICNS}")

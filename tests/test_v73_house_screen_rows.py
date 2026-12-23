@@ -10,14 +10,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-MOD_PATH = (
-    REPO
-    / "tools"
-    / "capture-the-screen"
-    / "do-work"
-    / "capture_the_screen"
-    / "display_surfaces.py"
-)
+MOD_PATH = REPO / "tools" / "capture-the-screen" / "do-work" / "capture_the_screen" / "display_surfaces.py"
 
 
 def _load_mod():
@@ -101,6 +94,8 @@ def test_v73_house_screen_rows_sub_1ms_benchmark() -> None:
     times_ms.sort()
     p50 = times_ms[len(times_ms) // 2]
     p99 = times_ms[int(len(times_ms) * 0.99)]
-    print(f"\n[V73-3a/3b/3c benchmark] 1000 surface selections: p50={p50:.4f}ms p99={p99:.4f}ms max={times_ms[-1]:.4f}ms")
+    print(
+        f"\n[V73-3a/3b/3c benchmark] 1000 surface selections: p50={p50:.4f}ms p99={p99:.4f}ms max={times_ms[-1]:.4f}ms"
+    )
     assert p50 < 1.0
     assert p99 < 1.0

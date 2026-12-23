@@ -70,18 +70,12 @@ class PublicationsReferenceIndex:
 
         self._entries_by_id: dict[str, dict[str, Any]] = {}
         self._ordered: tuple[dict[str, Any], ...] = ()
-        self._by_kind: dict[str, tuple[dict[str, Any], ...]] = {
-            k: () for k in self.policy["allowed_corpus_kinds"]
-        }
-        self._by_kind_ids: dict[str, frozenset[str]] = {
-            k: frozenset() for k in self.policy["allowed_corpus_kinds"]
-        }
+        self._by_kind: dict[str, tuple[dict[str, Any], ...]] = {k: () for k in self.policy["allowed_corpus_kinds"]}
+        self._by_kind_ids: dict[str, frozenset[str]] = {k: frozenset() for k in self.policy["allowed_corpus_kinds"]}
         self._confirmed_ids: frozenset[str] = frozenset()
         self._by_token: dict[str, frozenset[str]] = {}
         self._by_tag: dict[str, frozenset[str]] = {}
-        self._kind_counts: dict[str, int] = {
-            k: 0 for k in self.policy["allowed_corpus_kinds"]
-        }
+        self._kind_counts: dict[str, int] = {k: 0 for k in self.policy["allowed_corpus_kinds"]}
         self._digest: str = ""
         self._revision: int = 0
 
@@ -146,12 +140,8 @@ class PublicationsReferenceIndex:
     def _rebuild_index(self) -> None:
         ordered = sorted(self._entries_by_id.values(), key=lambda x: x["entry_id"])
         self._ordered = tuple(ordered)
-        by_kind: dict[str, list[dict[str, Any]]] = {
-            k: [] for k in self.policy["allowed_corpus_kinds"]
-        }
-        by_kind_ids: dict[str, list[str]] = {
-            k: [] for k in self.policy["allowed_corpus_kinds"]
-        }
+        by_kind: dict[str, list[dict[str, Any]]] = {k: [] for k in self.policy["allowed_corpus_kinds"]}
+        by_kind_ids: dict[str, list[str]] = {k: [] for k in self.policy["allowed_corpus_kinds"]}
         confirmed_ids: list[str] = []
         by_token: dict[str, list[str]] = {}
         by_tag: dict[str, list[str]] = {}
@@ -214,7 +204,11 @@ class PublicationsReferenceIndex:
                 code="unknown_entry_id",
                 details={"entry_id": entry_id},
             )
-        if not licence_status.strip() or licence_status.strip().casefold() == "unverified" or not verification_ref.strip():
+        if (
+            not licence_status.strip()
+            or licence_status.strip().casefold() == "unverified"
+            or not verification_ref.strip()
+        ):
             raise PublicationsIndexError(
                 self._reasons["unconfirmed_source_cannot_promote"],
                 code="unconfirmed_source_cannot_promote",

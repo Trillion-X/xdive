@@ -28,9 +28,25 @@ fqg = _load_mod()
 def test_v75c_files_search_pagination_and_bytestore_preflight(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "backblaze", "b2", "tennis", "ethos", "namespace", "elestio",
-        "hetzner", "openai", "anthropic", "claude", "codex", "gemini",
-        "jibran", "brian", "apple", "freefall", "trillion", "macos", "iphone",
+        "backblaze",
+        "b2",
+        "tennis",
+        "ethos",
+        "namespace",
+        "elestio",
+        "hetzner",
+        "openai",
+        "anthropic",
+        "claude",
+        "codex",
+        "gemini",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "macos",
+        "iphone",
     ):
         assert banned not in src
 

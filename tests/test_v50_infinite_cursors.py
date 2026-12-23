@@ -128,16 +128,20 @@ def test_multi_computer_blake3_sync_and_tamper_refusal(tmp_path: Path):
     conn_c = rows.open_store(tmp_path / "mac-c.sqlite")
     try:
         # Computer A: 10 fingertips + 5 AIs + 5 raccoons = 20 cursors
-        rows_a = [
-            rows.actor_row("jibran", "person", 10.0 * i, 20.0 * i, cursor_id=f"finger:{i}", computer="mac-a")
-            for i in range(10)
-        ] + [
-            rows.actor_row(f"ai-{i}", "ai", 300.0 + i, 400.0, cursor_id=f"ai:{i}", computer="mac-a")
-            for i in range(5)
-        ] + [
-            rows.actor_row(f"raccoon-{i}", "raccoon", 500.0 + i, 600.0, cursor_id=f"raccoon:{i}", computer="mac-a")
-            for i in range(5)
-        ]
+        rows_a = (
+            [
+                rows.actor_row("jibran", "person", 10.0 * i, 20.0 * i, cursor_id=f"finger:{i}", computer="mac-a")
+                for i in range(10)
+            ]
+            + [
+                rows.actor_row(f"ai-{i}", "ai", 300.0 + i, 400.0, cursor_id=f"ai:{i}", computer="mac-a")
+                for i in range(5)
+            ]
+            + [
+                rows.actor_row(f"raccoon-{i}", "raccoon", 500.0 + i, 600.0, cursor_id=f"raccoon:{i}", computer="mac-a")
+                for i in range(5)
+            ]
+        )
         rows.put_many(conn_a, rows_a)
 
         # Computer B: 10 cursors
@@ -178,10 +182,19 @@ def test_overlay_ops_and_compiled_agent_cursor_multi_cursor_batch(tmp_path: Path
     try:
         # 10 fingertips for one actor + 30 AI/raccoon cursors = 40 concurrent cursors
         sample = [
-            rows.actor_row("jibran", "person", 120.0 + i * 25.0, 220.0 + i * 15.0, cursor_id=f"jibran:f{i}", computer="mac-a")
+            rows.actor_row(
+                "jibran", "person", 120.0 + i * 25.0, 220.0 + i * 15.0, cursor_id=f"jibran:f{i}", computer="mac-a"
+            )
             for i in range(10)
         ] + [
-            rows.actor_row(f"agent-{i}", "ai" if i % 2 == 0 else "raccoon", 400.0 + i * 12.0, 300.0 + i * 8.0, cursor_id=f"c:{i}", computer="mac-b")
+            rows.actor_row(
+                f"agent-{i}",
+                "ai" if i % 2 == 0 else "raccoon",
+                400.0 + i * 12.0,
+                300.0 + i * 8.0,
+                cursor_id=f"c:{i}",
+                computer="mac-b",
+            )
             for i in range(30)
         ]
         rows.put_many(conn, sample)

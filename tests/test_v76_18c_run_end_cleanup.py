@@ -24,7 +24,17 @@ def _cmd(verb: str, **args: Any) -> SimpleNamespace:
 
 
 def _fake_frame():
-    return SimpleNamespace(width=1440, height=900, origin_x=0.0, origin_y=0.0, scale=1.0, frame_w=1440, frame_h=900, screen_w=1440, screen_h=900)
+    return SimpleNamespace(
+        width=1440,
+        height=900,
+        origin_x=0.0,
+        origin_y=0.0,
+        scale=1.0,
+        frame_w=1440,
+        frame_h=900,
+        screen_w=1440,
+        screen_h=900,
+    )
 
 
 def run_10_task_cleanup_benchmark() -> dict[str, Any]:
@@ -41,7 +51,7 @@ def run_10_task_cleanup_benchmark() -> dict[str, Any]:
         ex.begin_run(snapshot_running_apps)
 
         # Simulate realistic run leaving held modifiers/mouse and an owned background worker process
-        async def _do_work():
+        async def _do_work(i=i, ex=ex):
             await ex.execute(_cmd("hold", key="shift"), None)
             if i % 2 == 0:
                 await ex.execute(_cmd("hold", key="cmd"), None)

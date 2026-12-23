@@ -21,7 +21,7 @@ import math
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence
 
 STARTING_MARKS_PATH = Path(__file__).resolve().parent.parent / "starting-marks.json"
 
@@ -509,7 +509,9 @@ class AddressedMarksStore:
                     "made_by": op.get("made_by"),
                     "layer_path": op_layer,
                     "created_at": op.get("created_at"),
-                    "order": cset.get("order") if isinstance(cset.get("order"), (int, float)) else op.get("sequence", idx),
+                    "order": cset.get("order")
+                    if isinstance(cset.get("order"), (int, float))
+                    else op.get("sequence", idx),
                     "closed": bool(cset.get("closed", False)),
                     "points": pts,
                     "style": resolved_style,
@@ -517,8 +519,12 @@ class AddressedMarksStore:
                     "locked_by": None,
                     "rotation_deg": 0.0,
                     "crop": None,
-                    "window_anchor": copy.deepcopy(op.get("window_anchor")) if isinstance(op.get("window_anchor"), dict) else None,
-                    "media_anchor": copy.deepcopy(op.get("media_anchor")) if isinstance(op.get("media_anchor"), dict) else None,
+                    "window_anchor": copy.deepcopy(op.get("window_anchor"))
+                    if isinstance(op.get("window_anchor"), dict)
+                    else None,
+                    "media_anchor": copy.deepcopy(op.get("media_anchor"))
+                    if isinstance(op.get("media_anchor"), dict)
+                    else None,
                 }
                 head = cset.get("head") or body.get("head")
                 if isinstance(head, dict):
@@ -542,7 +548,9 @@ class AddressedMarksStore:
                     if ref in paths_by_ref and isinstance(spec, dict):
                         is_locked = bool(spec.get("locked", False))
                         paths_by_ref[ref]["locked"] = is_locked
-                        paths_by_ref[ref]["locked_by"] = str(spec.get("owner") or paths_by_ref[ref].get("made_by") or "") if is_locked else None
+                        paths_by_ref[ref]["locked_by"] = (
+                            str(spec.get("owner") or paths_by_ref[ref].get("made_by") or "") if is_locked else None
+                        )
             style_by_ref = effects.get("style_ref_by_ref") or effects.get("styleRefByRef") or {}
             if isinstance(style_by_ref, dict):
                 for ref, sref in style_by_ref.items():
@@ -609,7 +617,9 @@ class AddressedMarksStore:
                         ry = lx * sin_a + ly * cos_a
                         pt["values"][0] = round(ox + rx, 4)
                         pt["values"][1] = round(oy + ry, 4)
-                    paths_by_ref[ref]["rotation_deg"] = (float(paths_by_ref[ref].get("rotation_deg", 0.0)) + rot_deg) % 360.0
+                    paths_by_ref[ref]["rotation_deg"] = (
+                        float(paths_by_ref[ref].get("rotation_deg", 0.0)) + rot_deg
+                    ) % 360.0
                     if op.get("made_by"):
                         paths_by_ref[ref]["last_acted_by"] = op.get("made_by")
             crop_by_ref = effects.get("crop_by_ref") or effects.get("cropByRef") or {}
@@ -927,7 +937,11 @@ class AddressedMarksStore:
                 if act == "move":
                     ops.append(self.move_mark(ref, dx, dy, made_by=acting_actor, modality="api"))
                 elif act == "transform":
-                    ops.append(self.transform_mark(ref, scale_x=scale_x, scale_y=scale_y, rotation_deg=rotation_deg, made_by=acting_actor))
+                    ops.append(
+                        self.transform_mark(
+                            ref, scale_x=scale_x, scale_y=scale_y, rotation_deg=rotation_deg, made_by=acting_actor
+                        )
+                    )
                 elif act == "restyle" and style_ref:
                     entry = self._assert_mark_mutable(ref, acting_actor)
                     ops.append(
@@ -1063,9 +1077,7 @@ class AddressedMarksStore:
         # First: if target_actor's newest un-undone op is a handwriting-to-text conversion
         # (`tool:handwriting-to-text`), undo it cleanly via append-only `show_refs`.
         undone_op_ids = {
-            str(op.get("undo_of_op_id"))
-            for op in self._operations
-            if op.get("is_undo") and op.get("undo_of_op_id")
+            str(op.get("undo_of_op_id")) for op in self._operations if op.get("is_undo") and op.get("undo_of_op_id")
         }
         ops: List[Dict[str, Any]] = []
         remaining = int(count)
@@ -1151,9 +1163,7 @@ class AddressedMarksStore:
             return []
 
         redone_undo_ids: set[str] = {
-            str(op.get("redo_of_undo_id"))
-            for op in self._operations
-            if op.get("is_redo") and op.get("redo_of_undo_id")
+            str(op.get("redo_of_undo_id")) for op in self._operations if op.get("is_redo") and op.get("redo_of_undo_id")
         }
 
         # Find the newest non-undo, non-redo mark creation op by target_actor;
@@ -1320,7 +1330,9 @@ class AddressedMarksStore:
                     "ref": ref,
                     "points": pts,
                     "label": entry.get("label") or "",
-                    "stroke_text": (entry.get("body") or {}).get("stroke_text") if isinstance(entry.get("body"), dict) else None,
+                    "stroke_text": (entry.get("body") or {}).get("stroke_text")
+                    if isinstance(entry.get("body"), dict)
+                    else None,
                     "made_by": entry.get("made_by"),
                 }
             )
@@ -1371,8 +1383,7 @@ class AddressedMarksStore:
                     dy = max(ys) - min(ys)
                     start_end = math.hypot(pts[-1][0] - pts[0][0], pts[-1][1] - pts[0][1])
                     path_len = sum(
-                        math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1])
-                        for i in range(1, len(pts))
+                        math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]) for i in range(1, len(pts))
                     )
                     if path_len > 20 and start_end < max(dx, dy, 1.0) * 0.35:
                         tokens.append("O")

@@ -16,7 +16,6 @@ from ws_test_server import socket_dir
 
 from xdive.server import NOT_RUNNING, Hub
 from xdive.server.hearing import Hearing, name_pattern
-from xdive.server.session import HEADER
 
 
 async def _no_stop():
@@ -428,7 +427,7 @@ def test_speech_for_an_agent_not_listening_wakes_its_chat_and_nothing_is_spoken_
                     await asyncio.sleep(0.01)
                 thread, words = got.read_text().split("|", 1)
                 assert thread == "import:claudeAgent:abc"
-                assert '"are you there"' in words and 'Do not call xdive_listen' in words
+                assert '"are you there"' in words and "Do not call xdive_listen" in words
                 assert not h.hearing.listeners["mcp_1#clive"].heard  # in its chat, not queued as well
                 if answers:
                     await control(h, op="tasks", client="mcp_1")  # the woken chat calls back in time
@@ -461,7 +460,12 @@ def test_fast_first_words_play_beside_the_agent_the_line_is_for_and_every_line_i
             {
                 "answer-a-persons-message": {
                     "answerer": {"model": "answerer-y", "url": "http://127.0.0.1:1/a", "system": "You are {name}."},
-                    "router": {"url": "http://127.0.0.1:1/r", "question": "Is it an answer?", "options": ["answer now", "real work"], "answers_now_when": "answer now"},
+                    "router": {
+                        "url": "http://127.0.0.1:1/r",
+                        "question": "Is it an answer?",
+                        "options": ["answer now", "real work"],
+                        "answers_now_when": "answer now",
+                    },
                 }
             }
         )
@@ -613,7 +617,7 @@ def test_a_held_present_connection_wakes_the_chat_after_the_ttl(monkeypatch, tmp
                         break
                     await asyncio.sleep(0.01)
                 thread, words = got.read_text().split("|", 1)
-                assert thread == "import:claudeAgent:xyz" and 'Do not call xdive_listen' in words
+                assert thread == "import:claudeAgent:xyz" and "Do not call xdive_listen" in words
                 reader.feed_eof()  # the MCP server exited
                 await held
                 assert h.hearing.listeners["mcp_9"].present == 0

@@ -27,8 +27,15 @@ srh = _load_mod()
 
 def _healthy_routes() -> list[dict]:
     names = (
-        "do_this_now", "media", "files", "review",
-        "teleprompter", "progress", "history", "settings", "account",
+        "do_this_now",
+        "media",
+        "files",
+        "review",
+        "teleprompter",
+        "progress",
+        "history",
+        "settings",
+        "account",
     )
     return [
         {
@@ -46,8 +53,17 @@ def _healthy_routes() -> list[dict]:
 def test_v46_tl594_sidebar_route_health_and_error_elimination() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
     ):
         assert banned not in src
 

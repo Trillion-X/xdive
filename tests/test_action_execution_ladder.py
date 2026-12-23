@@ -168,9 +168,24 @@ def test_data_extensibility_zero_closed_enums(tmp_path: Path):
         "policy": {"structured_first": True, "screen_rung_id": "screen_pixel"},
         "default_ladder": ["osc_udp", "midi_sysex", "screen_pixel"],
         "rungs": {
-            "osc_udp": {"label": "OSC over UDP", "structured": True, "is_screen_fallback": False, "typical_latency_ms": 1},
-            "midi_sysex": {"label": "MIDI SysEx", "structured": True, "is_screen_fallback": False, "typical_latency_ms": 2},
-            "screen_pixel": {"label": "Screen Pixels", "structured": False, "is_screen_fallback": True, "typical_latency_ms": 500},
+            "osc_udp": {
+                "label": "OSC over UDP",
+                "structured": True,
+                "is_screen_fallback": False,
+                "typical_latency_ms": 1,
+            },
+            "midi_sysex": {
+                "label": "MIDI SysEx",
+                "structured": True,
+                "is_screen_fallback": False,
+                "typical_latency_ms": 2,
+            },
+            "screen_pixel": {
+                "label": "Screen Pixels",
+                "structured": False,
+                "is_screen_fallback": True,
+                "typical_latency_ms": 500,
+            },
         },
         "domains": {
             "daw_audio": {
@@ -300,11 +315,7 @@ def test_planner_dispatcher_and_server_rpc_integration(monkeypatch):
     assert disp_res.selected_rung_id == "cli"
 
     srv = Hub.__new__(Hub)
-    rpc_res = asyncio.run(
-        srv.handle_action_ladder_resolve(
-            {"task": "Rename 1000 files in Downloads", "app": "Finder"}
-        )
-    )
+    rpc_res = asyncio.run(srv.handle_action_ladder_resolve({"task": "Rename 1000 files in Downloads", "app": "Finder"}))
     assert rpc_res["ok"] is True
     assert rpc_res["selected_rung_id"] == "cli"
     assert rpc_res["structured_first"] is True

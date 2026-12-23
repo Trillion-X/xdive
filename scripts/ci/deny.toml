@@ -1,0 +1,39 @@
+# cargo-deny policy for the Rust daemon (make ci-deps, CI job "audit").
+# Advisories: any RustSec advisory, unmaintained or yanked crate fails.
+# Licenses: permissive only. Sources: crates.io only, no git dependencies.
+# Each advisory ignore must name one advisory and why; none are set.
+
+[graph]
+all-features = false
+
+[advisories]
+version = 2
+yanked = "deny"
+unmaintained = "all"
+ignore = []
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+allow = [
+  "MIT",
+  "ISC",
+  "BSD-3-Clause",
+  "Apache-2.0",
+  "Unicode-3.0",
+  "Unlicense",
+  # Independent JPEG Group License, permissive (FSF free); jpeg-encoder, Linux client.
+  "IJG",
+]
+# r-efi is offered as MIT OR Apache-2.0 OR LGPL-2.1-or-later; we take MIT or Apache-2.0.
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

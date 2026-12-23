@@ -28,8 +28,18 @@ asr = _load_mod()
 def test_v46_tl616_per_actor_per_surface_rows_without_hardcoded_lists(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "watchos", "macos",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "watchos",
+        "macos",
     ):
         assert banned not in src
 
@@ -42,8 +52,20 @@ def test_v46_tl616_per_actor_per_surface_rows_without_hardcoded_lists(tmp_path: 
         surface_class="phone",
         screens=[
             {"screen_id": "screen:today", "title": "Today", "route": "/thing/today", "visible": True, "order_index": 0},
-            {"screen_id": "screen:camera", "title": "Camera", "route": "/thing/camera", "visible": True, "order_index": 1},
-            {"screen_id": "screen:archive", "title": "Archive", "route": "/thing/archive", "visible": False, "order_index": 2},
+            {
+                "screen_id": "screen:camera",
+                "title": "Camera",
+                "route": "/thing/camera",
+                "visible": True,
+                "order_index": 1,
+            },
+            {
+                "screen_id": "screen:archive",
+                "title": "Archive",
+                "route": "/thing/archive",
+                "visible": False,
+                "order_index": 2,
+            },
         ],
     )
     reg.set_actor_screens(
@@ -51,7 +73,13 @@ def test_v46_tl616_per_actor_per_surface_rows_without_hardcoded_lists(tmp_path: 
         actor_kind="ai",
         surface_class="watch",
         screens=[
-            {"screen_id": "screen:alerts", "title": "Alerts", "route": "/thing/alerts", "visible": True, "order_index": 0},
+            {
+                "screen_id": "screen:alerts",
+                "title": "Alerts",
+                "route": "/thing/alerts",
+                "visible": True,
+                "order_index": 0,
+            },
         ],
     )
 
@@ -71,7 +99,13 @@ def test_v46_tl616_per_actor_per_surface_rows_without_hardcoded_lists(tmp_path: 
             actor_kind="person",
             surface_class="watch",
             screens=[
-                {"screen_id": f"screen:w{i}", "title": f"W{i}", "route": f"/thing/w{i}", "visible": True, "order_index": i}
+                {
+                    "screen_id": f"screen:w{i}",
+                    "title": f"W{i}",
+                    "route": f"/thing/w{i}",
+                    "visible": True,
+                    "order_index": i,
+                }
                 for i in range(5)
             ],
         )
@@ -98,7 +132,13 @@ def test_v46_tl616_actor_screen_registry_sub_1ms_benchmark() -> None:
             actor_kind="person" if i % 2 == 0 else "ai",
             surface_class="desktop",
             screens=[
-                {"screen_id": f"screen:s{j}", "title": f"S{j}", "route": f"/thing/s{j}", "visible": True, "order_index": j}
+                {
+                    "screen_id": f"screen:s{j}",
+                    "title": f"S{j}",
+                    "route": f"/thing/s{j}",
+                    "visible": True,
+                    "order_index": j,
+                }
                 for j in range(6)
             ],
         )

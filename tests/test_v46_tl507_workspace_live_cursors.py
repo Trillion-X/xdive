@@ -10,13 +10,7 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-MOD_PATH = (
-    REPO
-    / "tools"
-    / "share-cursors-between-people-and-computers"
-    / "do-work"
-    / "workspace_cursors.py"
-)
+MOD_PATH = REPO / "tools" / "share-cursors-between-people-and-computers" / "do-work" / "workspace_cursors.py"
 
 
 def _load_mod():

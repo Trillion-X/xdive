@@ -135,7 +135,9 @@ def test_turn_from_config_offline_fallback_is_deterministic_and_zero_breakage(tm
     assert all(p >= turn_mod.ASK_FLOOR_MS for p in turn.ask_after_ms)
 
     # Complete utterance: body speech -> soft ending -> 300 ms trailing silence.
-    complete_pcm = _sine_pcm16(0.5, RATE_24K, amp=0.35) + _sine_pcm16(0.2, RATE_24K, amp=0.06) + _silence_pcm16(0.35, RATE_24K)
+    complete_pcm = (
+        _sine_pcm16(0.5, RATE_24K, amp=0.35) + _sine_pcm16(0.2, RATE_24K, amp=0.06) + _silence_pcm16(0.35, RATE_24K)
+    )
     # Mid-speech cut: sustained loud voice with zero trailing quiet.
     mid_speech_pcm = _sine_pcm16(0.7, RATE_24K, amp=0.35)
 

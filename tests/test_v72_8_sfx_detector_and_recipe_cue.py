@@ -34,9 +34,9 @@ def _write_labelled_sfx_wav(path: Path, *, sr: int = 16000, duration_s: float = 
     buf = [0.002 * math.sin(2.0 * math.pi * 60.0 * i / sr) for i in range(n_total)]
 
     hand_marks = [
-        {"at_ms": 500.0, "sfx_kind": "bonk", "freq_hz": 750.0},   # ZCR ~ 0.094 -> bonk
-        {"at_ms": 1400.0, "sfx_kind": "clap", "freq_hz": 2600.0}, # ZCR ~ 0.325 -> clap
-        {"at_ms": 2300.0, "sfx_kind": "chime", "freq_hz": 5200.0},# ZCR ~ 0.650 -> chime
+        {"at_ms": 500.0, "sfx_kind": "bonk", "freq_hz": 750.0},  # ZCR ~ 0.094 -> bonk
+        {"at_ms": 1400.0, "sfx_kind": "clap", "freq_hz": 2600.0},  # ZCR ~ 0.325 -> clap
+        {"at_ms": 2300.0, "sfx_kind": "chime", "freq_hz": 5200.0},  # ZCR ~ 0.650 -> chime
     ]
     burst_len = int(0.08 * sr)
     for mark in hand_marks:

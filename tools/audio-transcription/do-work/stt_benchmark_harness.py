@@ -40,15 +40,20 @@ except ImportError:  # pragma: no cover
     from .verbatim_dictation_evaluator import VerbatimDictationEvaluator, _tokenize, _word_edit_distance
 
 _TOOL_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_VOICE_ENGINES_PATH = (
-    _TOOL_ROOT.parent / "talk-to-my-ais-by-voice" / "read-data" / "voice-engines.json"
-)
+DEFAULT_VOICE_ENGINES_PATH = _TOOL_ROOT.parent / "talk-to-my-ais-by-voice" / "read-data" / "voice-engines.json"
 DEFAULT_VERBATIM_CORPUS = _TOOL_ROOT / "read-data" / "verbatim-dictation-benchmark-20.json"
 DEFAULT_TECH_CORPUS = _TOOL_ROOT / "read-data" / "technical-jargon-benchmark-12.json"
 
 DEFAULT_NEURAL_ENGINE_BIN_CANDIDATES = (
-    Path("/Users/brianakhtar/dev/xdive/.git/scratch/v36-v37/neural-engine/.build/arm64-apple-macosx/release/hear-on-the-neural-engine"),
-    _TOOL_ROOT / "do-work" / "hear-on-the-neural-engine" / ".build" / "arm64-apple-macosx" / "release" / "hear-on-the-neural-engine",
+    Path.home()
+    / "dev/xdive/.git/scratch/v36-v37/neural-engine/.build/arm64-apple-macosx/release/hear-on-the-neural-engine",
+    _TOOL_ROOT
+    / "do-work"
+    / "hear-on-the-neural-engine"
+    / ".build"
+    / "arm64-apple-macosx"
+    / "release"
+    / "hear-on-the-neural-engine",
 )
 
 
@@ -150,9 +155,7 @@ def audit_parakeet_vocab_fragmentation(vocab_path: Path, rare_terms: list[str]) 
         "rare_terms_audited": len(rare_terms),
         "exact_vocab_hits": sum(1 for r in per_term if r["exact_in_vocab"]),
         "high_fragmentation_count": single_char_shattered,
-        "mean_pieces_per_rare_term": round(
-            sum(r["piece_count"] for r in per_term) / max(1, len(per_term)), 2
-        ),
+        "mean_pieces_per_rare_term": round(sum(r["piece_count"] for r in per_term) / max(1, len(per_term)), 2),
         "details": per_term,
     }
 
@@ -199,10 +202,14 @@ def _post_multipart_wav(url: str, wav_path: Path, *, timeout_s: float = 20.0) ->
     boundary = f"----xdiveBench{uuid.uuid4().hex}"
     wav_bytes = wav_path.read_bytes()
     body = (
-        f"--{boundary}\r\n"
-        f'Content-Disposition: form-data; name="file"; filename="{wav_path.name}"\r\n'
-        f"Content-Type: audio/wav\r\n\r\n"
-    ).encode("utf-8") + wav_bytes + f"\r\n--{boundary}--\r\n".encode("utf-8")
+        (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; filename="{wav_path.name}"\r\n'
+            f"Content-Type: audio/wav\r\n\r\n"
+        ).encode("utf-8")
+        + wav_bytes
+        + f"\r\n--{boundary}--\r\n".encode("utf-8")
+    )
 
     req = urllib.request.Request(
         url,
@@ -406,9 +413,7 @@ def _evaluate_runner(
         raw_edits += edits
         raw_words += nwords
         hyps_for_eval[cid] = hyp if hyp.strip() else "empty"
-        verbatim_samples.append(
-            {"clip_id": cid, "latency_ms": round(dt_ms, 2), "raw_wer": wer, "hyp": hyp}
-        )
+        verbatim_samples.append({"clip_id": cid, "latency_ms": round(dt_ms, 2), "raw_wer": wer, "hyp": hyp})
 
     eval_summary = verbatim_eval.evaluate_run(
         engine_id=engine_id,
@@ -524,14 +529,14 @@ def run_benchmark_suite(
     tech_data = json.loads(tech_corpus_path.read_text(encoding="utf-8"))
     verbatim_eval = VerbatimDictationEvaluator(policy_path=verbatim_corpus_path)
 
-    all_rare_tokens = [
-        tok for clip in tech_data["clips"] for tok in clip.get("rare_tokens", [])
-    ]
+    all_rare_tokens = [tok for clip in tech_data["clips"] for tok in clip.get("rare_tokens", [])]
 
     # Audit Parakeet vocab.txt fragmentation if locally cached
     parakeet_vocab_candidates = (
         Path("~/Library/Application Support/xdive/models/parakeet-tdt-0.6b-v3-int8/vocab.txt").expanduser(),
-        Path("~/.cache/huggingface/hub/models--istupakov--parakeet-tdt-0.6b-v3-onnx/snapshots/12905fe4f1766394867ef901b8ef4673a1f4fe2b/vocab.txt").expanduser(),
+        Path(
+            "~/.cache/huggingface/hub/models--istupakov--parakeet-tdt-0.6b-v3-onnx/snapshots/12905fe4f1766394867ef901b8ef4673a1f4fe2b/vocab.txt"
+        ).expanduser(),
     )
     vocab_audit: dict[str, Any] = {"status": "vocab_not_found"}
     for vp in parakeet_vocab_candidates:

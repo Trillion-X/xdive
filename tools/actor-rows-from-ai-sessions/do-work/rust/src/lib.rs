@@ -1654,7 +1654,7 @@ mod tests {
             "status": "DONE",
             "content": format!("Created the following subagent:\n{}", serde_json::json!({
                 "conversationId": child_a,
-                "workspaceUris": ["file:///Users/test/dev/xdive"]
+                "workspaceUris": ["file:///srv/test-home/dev/xdive"]
             }))
         }));
         parent_lines.push(serde_json::json!({
@@ -1663,7 +1663,7 @@ mod tests {
             "status": "DONE",
             "content": format!("Created the following subagent:\n{}", serde_json::json!({
                 "conversationId": child_b,
-                "workspaceUris": ["file:///Users/test/dev/xdive"]
+                "workspaceUris": ["file:///srv/test-home/dev/xdive"]
             }))
         }));
         write_conv(dir.path(), parent_id, &parent_lines, None);
@@ -1727,7 +1727,7 @@ mod tests {
         assert!(sub_a.ephemeral);
         assert_eq!(sub_a.status, "working");
         assert_eq!(sub_a.subagent_role.as_deref(), Some("Voice Gate & Multi-Target Fixer"));
-        assert_eq!(sub_a.cwd.as_deref(), Some("/Users/test/dev/xdive"));
+        assert_eq!(sub_a.cwd.as_deref(), Some("/srv/test-home/dev/xdive"));
 
         let sub_b = by_id[format!("agy:{child_b}").as_str()];
         assert!(sub_b.ephemeral);
@@ -1777,7 +1777,7 @@ mod tests {
                 pid: 1001,
                 ppid: 1,
                 stat: "Ss".into(),
-                command: "/Users/test/.local/bin/agy acp --app-data-dir antigravity-acp".into(),
+                command: "/srv/test-home/.local/bin/agy acp --app-data-dir antigravity-acp".into(),
                 ..ProcessInput::default()
             },
             ProcessInput {

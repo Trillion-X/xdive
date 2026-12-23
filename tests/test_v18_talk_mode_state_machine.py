@@ -28,8 +28,18 @@ tm = _load_mod()
 def test_v18_three_talk_modes_menu_bar_picker_and_quoted_default(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "macos", "freefall", "trillion", "iphone", "airpods",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "macos",
+        "freefall",
+        "trillion",
+        "iphone",
+        "airpods",
     ):
         assert banned not in src
 

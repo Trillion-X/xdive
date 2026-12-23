@@ -27,7 +27,9 @@ def _load_mod():
 cqg = _load_mod()
 
 
-def _write_sine_wav(path: Path, *, amplitude: float, freq_hz: float = 440.0, sr: int = 16000, duration_s: float = 0.25) -> None:
+def _write_sine_wav(
+    path: Path, *, amplitude: float, freq_hz: float = 440.0, sr: int = 16000, duration_s: float = 0.25
+) -> None:
     n = int(sr * duration_s)
     pcm = bytearray()
     for i in range(n):
@@ -141,7 +143,9 @@ def test_v75a_sub_1ms_benchmark() -> None:
         tp = cqg.evaluate_true_peak_samples(frame_samples)
         sa = cqg.evaluate_safe_area(overlays)
         cs = cqg.evaluate_contact_sheet(frames, source_id="bench")
-        cqg.run_content_critic_gate(true_peak_result=tp, safe_area_result=sa, contact_sheet_result=cs, rubric_scores=rubric)
+        cqg.run_content_critic_gate(
+            true_peak_result=tp, safe_area_result=sa, contact_sheet_result=cs, rubric_scores=rubric
+        )
 
     times_ms: list[float] = []
     for _ in range(500):

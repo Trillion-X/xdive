@@ -140,7 +140,7 @@ def test_input_router_translates_click_scroll_drag_key_text_with_zero_focus_stea
     assert click_out["post_target"]["kind"] == "virtual_display"
     assert click_out["post_target"]["display_id"] == 9001
     assert click_out["mapped"]["screen_x"] == 2560.0  # 1920 + 0.5 * 1280
-    assert click_out["mapped"]["screen_y"] == 320.0   # 120 + 0.25 * 800
+    assert click_out["mapped"]["screen_y"] == 320.0  # 120 + 0.25 * 800
     assert click_out["mapped"]["pixel_x"] == 1280.0
     assert click_out["mapped"]["pixel_y"] == 400.0
     assert [e["kind"] for e in click_out["events"]] == ["mouseDown", "mouseUp"]
@@ -336,8 +336,12 @@ def test_input_router_fail_closed_acl_grants_expiry_revocation_and_actor_symmetr
     assert exc_approval.value.code == "ACL_CONTROL_APPROVAL_REQUIRED"
 
     # 5. Approve both human and AI identically -> both succeed before expiry
-    router.approvals.approve("actor:maya", approved_by="actor:host", surface_id="surf:shared-1", ttl_seconds=60, now_ms=1000.0)
-    router.approvals.approve("actor:claude-99", approved_by="actor:host", surface_id="surf:shared-1", ttl_seconds=60, now_ms=1000.0)
+    router.approvals.approve(
+        "actor:maya", approved_by="actor:host", surface_id="surf:shared-1", ttl_seconds=60, now_ms=1000.0
+    )
+    router.approvals.approve(
+        "actor:claude-99", approved_by="actor:host", surface_id="surf:shared-1", ttl_seconds=60, now_ms=1000.0
+    )
 
     for actor in ("actor:maya", "actor:claude-99"):
         ok = router.route({**base_event, "actor_id": actor}, peer_acl_mode="control", now_ms=30_000.0)
@@ -357,7 +361,9 @@ def test_input_router_fail_closed_acl_grants_expiry_revocation_and_actor_symmetr
     assert exc_rev.value.code == "ACL_CONTROL_APPROVAL_REQUIRED"
 
     # 8. Revoking canonical share-anything grant -> refused even if a new approval exists
-    router.approvals.approve("actor:maya", approved_by="actor:host", surface_id="surf:shared-1", ttl_seconds=60, now_ms=1000.0)
+    router.approvals.approve(
+        "actor:maya", approved_by="actor:host", surface_id="surf:shared-1", ttl_seconds=60, now_ms=1000.0
+    )
     grants.revoke(grant=granted["grant"], actor_id="actor:maya", op="end")
     with pytest.raises(ir.InputRoutingAccessError) as exc_grant_rev:
         router.route({**base_event, "actor_id": "actor:maya"}, peer_acl_mode="control", now_ms=30_000.0)
@@ -512,11 +518,15 @@ def test_webrtc_peer_live_signal_server_signaling_frames_and_acl_input_routing(t
         assert unified_registry.to_snapshot_payload()["remote_count"] == 1
 
         # WebRTC SDP offer / answer / ICE candidate exchange over live signaling endpoints
-        offer_res = host_peer.send_offer(sdp="v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n", surface_id="surf-main", to_actor="actor:remote-maya")
+        offer_res = host_peer.send_offer(
+            sdp="v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\n", surface_id="surf-main", to_actor="actor:remote-maya"
+        )
         assert offer_res["ok"] is True
         assert offer_res["signal"] == "offer"
 
-        answer_res = remote_peer.send_answer(sdp="v=0\r\no=- 2 1 IN IP4 127.0.0.1\r\n", surface_id="surf-main", to_actor="actor:host-jibran")
+        answer_res = remote_peer.send_answer(
+            sdp="v=0\r\no=- 2 1 IN IP4 127.0.0.1\r\n", surface_id="surf-main", to_actor="actor:host-jibran"
+        )
         assert answer_res["ok"] is True
         assert answer_res["signal"] == "answer"
 

@@ -17,7 +17,6 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import pytest
 from starlette.testclient import TestClient
 
 from xdive._budag import load_tool_file, tool_dir
@@ -25,7 +24,9 @@ from xdive.server import space_layers
 from xdive.server.screen_layer_bridge import ScreenLayerBridge
 
 _board_mod = load_tool_file("keep-a-space-board", "do-work/board_store.py", module_name="test_b1_board_store")
-_room_ask = load_tool_file("serve-a-page-on-this-computer-with-a-token", "do-work/room_ask.py", module_name="test_b1_room_ask")
+_room_ask = load_tool_file(
+    "serve-a-page-on-this-computer-with-a-token", "do-work/room_ask.py", module_name="test_b1_room_ask"
+)
 SpaceBoardStore = _board_mod.SpaceBoardStore
 
 
@@ -68,7 +69,7 @@ def test_ledger_item_049_057_058_065_066_board_store_lifecycle_and_replay(tmp_pa
 
     # 057: Per-item comment threads
     c1 = store.add_comment(b["id"], "Ship this after CI turns green", made_by="person:brian")
-    c2 = store.add_comment(b["id"], "Confirmed, monitoring CI", made_by="ai:neon", parent_comment_id=c1["id"])
+    store.add_comment(b["id"], "Confirmed, monitoring CI", made_by="ai:neon", parent_comment_id=c1["id"])
     comments = store.list_comments(b["id"])
     assert [c["text"] for c in comments] == ["Ship this after CI turns green", "Confirmed, monitoring CI"]
     assert comments[1]["parent_comment_id"] == c1["id"]
@@ -142,9 +143,33 @@ def test_ledger_item_058_room_ask_item_scoped_and_fallback() -> None:
 def test_ledger_item_062_filter_layers_time_window() -> None:
     mod = space_layers.space_layer_module()
     items = [
-        {"item_id": "old", "space_id": "s1", "layer_id": "l1", "actor_id": "ai:a", "made_by": "ai:a", "kind": "note", "created_at": 1000.0},
-        {"item_id": "mid", "space_id": "s1", "layer_id": "l1", "actor_id": "ai:a", "made_by": "ai:a", "kind": "note", "updated_at": 2000.0},
-        {"item_id": "new", "space_id": "s1", "layer_id": "l2", "actor_id": "ai:b", "made_by": "ai:b", "kind": "card", "created_at": 3000.0},
+        {
+            "item_id": "old",
+            "space_id": "s1",
+            "layer_id": "l1",
+            "actor_id": "ai:a",
+            "made_by": "ai:a",
+            "kind": "note",
+            "created_at": 1000.0,
+        },
+        {
+            "item_id": "mid",
+            "space_id": "s1",
+            "layer_id": "l1",
+            "actor_id": "ai:a",
+            "made_by": "ai:a",
+            "kind": "note",
+            "updated_at": 2000.0,
+        },
+        {
+            "item_id": "new",
+            "space_id": "s1",
+            "layer_id": "l2",
+            "actor_id": "ai:b",
+            "made_by": "ai:b",
+            "kind": "card",
+            "created_at": 3000.0,
+        },
     ]
     kept = mod.filter_layers(items, created_after=1500.0, created_before=2500.0, now=4000.0)
     assert [it["item_id"] for it in kept] == ["mid"]

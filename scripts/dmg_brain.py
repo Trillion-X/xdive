@@ -161,7 +161,9 @@ def _for_platform(dep: str, platform: str, py_minor: str, machine: str = "arm64"
         return True
     ok = True
     for clause in re.split(r"\s+and\s+", dep.split(";", 1)[1].strip()):
-        m = re.fullmatch(r"(sys_platform|platform_machine|python_version)\s*(==|!=|>=|<=|>|<)\s*['\"]([A-Za-z0-9.]+)['\"]", clause)
+        m = re.fullmatch(
+            r"(sys_platform|platform_machine|python_version)\s*(==|!=|>=|<=|>|<)\s*['\"]([A-Za-z0-9.]+)['\"]", clause
+        )
         if not m or (m.group(1) in ("sys_platform", "platform_machine") and m.group(2) not in ("==", "!=")):
             raise SystemExit(f"error: unsupported marker in dependency {dep!r}")
         key, op, value = m.groups()
@@ -405,7 +407,9 @@ def stage_tools(brain: Path, root: Path = ROOT) -> list[str]:
         # Prefer the repo's synced tools/<name>/ copy; fall back to XDIVE_TOOL_REGISTRY when a registry-only tool is not copied locally.
         local_source = root / "tools" / name
         if row.get("from") == "registry" and not local_source.is_dir():
-            source = Path(os.environ.get("XDIVE_TOOL_REGISTRY") or Path.home() / "dev" / "tool-registry") / "tools" / name
+            source = (
+                Path(os.environ.get("XDIVE_TOOL_REGISTRY") or Path.home() / "dev" / "tool-registry") / "tools" / name
+            )
         else:
             source = local_source
         for pattern in row["files"]:
@@ -852,12 +856,16 @@ def sign(app: Path, identity: str | None, work: Path, local: bool = False) -> No
     if daemon_bin.is_file() and is_macho(daemon_bin):
         all_exes.append(daemon_bin)
     if all_exes:
-        subprocess.run(codesign_args(identity, ents, local) + [str(p) for p in all_exes], check=True, stderr=subprocess.DEVNULL)
+        subprocess.run(
+            codesign_args(identity, ents, local) + [str(p) for p in all_exes], check=True, stderr=subprocess.DEVNULL
+        )
     app_ents = ROOT / "app/Resources/xdive.entitlements"
     subprocess.run(codesign_args(identity, app_ents, local) + [str(app)], check=True, stderr=subprocess.DEVNULL)
     subprocess.run(["codesign", "--verify", "--strict", "--deep", str(app)], check=True)
     kind = "local identity" if local else "Developer ID" if identity else "ad-hoc"
-    log(f"signed {len(all_libs)} libraries ({len(fw_libs)} in Frameworks), {len(all_exes)} executables and the app ({kind}, hardened runtime)")
+    log(
+        f"signed {len(all_libs)} libraries ({len(fw_libs)} in Frameworks), {len(all_exes)} executables and the app ({kind}, hardened runtime)"
+    )
 
 
 # ---------------------------------------------------------------- plan

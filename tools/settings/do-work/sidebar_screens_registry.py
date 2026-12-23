@@ -124,9 +124,7 @@ class SidebarScreensRegistry:
         for profile_name, cfg in self._profiles.items():
             tiers = set(cfg["included_tiers"])
             must_include = list(cfg["must_include"])
-            items = tuple(
-                s for s in ordered if s["tier"] in tiers or s["screen_id"] in must_include
-            )
+            items = tuple(s for s in ordered if s["tier"] in tiers or s["screen_id"] in must_include)
             present_ids = {s["screen_id"] for s in items}
             missing_pinned = [p for p in self._pinned if p not in present_ids]
             if missing_pinned:

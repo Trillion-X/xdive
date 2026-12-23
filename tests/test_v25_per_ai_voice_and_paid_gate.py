@@ -48,7 +48,9 @@ def test_v25_auto_assignment_never_picks_paid_voice_across_50_seats(tmp_path: Pa
         if seats_mod.is_paid_voice(v):
             paid_selected += 1
 
-    print(f"\n[V25 BENCH 50-seat auto-assignment] paid_selected={paid_selected}/50 distinct_local_voices={len(set(assigned_voices))}")
+    print(
+        f"\n[V25 BENCH 50-seat auto-assignment] paid_selected={paid_selected}/50 distinct_local_voices={len(set(assigned_voices))}"
+    )
     assert paid_selected == 0
     assert len(set(assigned_voices)) == 4
 
@@ -124,9 +126,19 @@ def test_v25_voice_on_every_actor_row_path_and_two_ai_two_voice_speak_readback(
         assert await speaker._say("Build passed.", s_alec["voice"], actor="Alec") is True
         assert await speaker._say("PR looks clean.", s_lisa["voice"], actor="Lisa") is True
         # 2. Unpicked paid voice is refused and downgraded to local voice
-        assert await speaker._say("Paid attempt.", "record:voice:elevenlabs-rachel", voice_picked_by_user=False, actor="Alec") is True
+        assert (
+            await speaker._say(
+                "Paid attempt.", "record:voice:elevenlabs-rachel", voice_picked_by_user=False, actor="Alec"
+            )
+            is True
+        )
         # 3. Explicitly user-picked paid voice is permitted
-        assert await speaker._say("User picked paid.", "record:voice:elevenlabs-rachel", voice_picked_by_user=True, actor="Alec") is True
+        assert (
+            await speaker._say(
+                "User picked paid.", "record:voice:elevenlabs-rachel", voice_picked_by_user=True, actor="Alec"
+            )
+            is True
+        )
 
     asyncio.run(_run())
 

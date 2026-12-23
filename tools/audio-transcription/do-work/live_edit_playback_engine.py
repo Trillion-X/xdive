@@ -147,9 +147,8 @@ class LiveEditPlaybackEngine:
                 )
             byte_range = clip.get("byte_range")
             if self.policy.get("require_byte_range_source", True):
-                if (
-                    not isinstance(byte_range, dict)
-                    or int(byte_range.get("end_byte", -1)) <= int(byte_range.get("start_byte", 0))
+                if not isinstance(byte_range, dict) or int(byte_range.get("end_byte", -1)) <= int(
+                    byte_range.get("start_byte", 0)
                 ):
                     raise LivePlaybackViolationError(
                         self._reasons["missing_byte_range"],

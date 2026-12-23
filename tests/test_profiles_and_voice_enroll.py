@@ -87,7 +87,9 @@ def _seed_voice_prints(tmp_path: Path) -> Path:
                     "name": "Alex Mercer",
                     "me": True,
                     "samples": [_unit_vec(0), _unit_vec(0)],
-                    "consent": [{"kind": "voice", "said": "Alex enrolled their own voice", "at": "2026-12-03T07:55:56Z"}],
+                    "consent": [
+                        {"kind": "voice", "said": "Alex enrolled their own voice", "at": "2026-12-03T07:55:56Z"}
+                    ],
                 },
                 "guest-speaker": {
                     "person": "guest-speaker",
@@ -379,7 +381,12 @@ def test_tour_items_are_ephemeral_and_stale_tour_items_pruned_on_board_load(tmp_
     assert placed_items.is_ephemeral_or_tour_item({"item_id": "tour:active", "persistence": "persistent"}) is True
     assert placed_items.is_ephemeral_or_tour_item({"item_id": "tour:demo", "persistence": "persistent"}) is True
     assert placed_items.is_ephemeral_or_tour_item({"item_id": "tour:demo-card", "persistence": "persistent"}) is True
-    assert placed_items.is_ephemeral_or_tour_item({"item_id": "proactive:tour-demo-suggestion", "persistence": "persistent"}) is True
+    assert (
+        placed_items.is_ephemeral_or_tour_item(
+            {"item_id": "proactive:tour-demo-suggestion", "persistence": "persistent"}
+        )
+        is True
+    )
     assert placed_items.is_ephemeral_or_tour_item({"item_id": "custom:temp", "persistence": "ephemeral"}) is True
     assert placed_items.is_ephemeral_or_tour_item({"item_id": "custom:temp", "persistence": "session"}) is True
     assert placed_items.is_ephemeral_or_tour_item({"item_id": "note:keep-me", "persistence": "persistent"}) is False
@@ -416,8 +423,18 @@ def test_tour_items_are_ephemeral_and_stale_tour_items_pruned_on_board_load(tmp_
                 "items": [
                     {"item_id": "tour:active", "kind": "card", "persistence": "persistent", "made_by": "xdive-guide"},
                     {"item_id": "tour:demo", "kind": "text", "persistence": "persistent", "made_by": "xdive-guide"},
-                    {"item_id": "tour:demo-card", "kind": "text", "persistence": "persistent", "made_by": "xdive-guide"},
-                    {"item_id": "proactive:tour-demo-suggestion", "kind": "card", "persistence": "persistent", "made_by": "proactive-next-step"},
+                    {
+                        "item_id": "tour:demo-card",
+                        "kind": "text",
+                        "persistence": "persistent",
+                        "made_by": "xdive-guide",
+                    },
+                    {
+                        "item_id": "proactive:tour-demo-suggestion",
+                        "kind": "card",
+                        "persistence": "persistent",
+                        "made_by": "proactive-next-step",
+                    },
                     {"item_id": "user:pinned-note", "kind": "text", "persistence": "persistent", "made_by": "person"},
                 ],
             }
@@ -444,7 +461,9 @@ def test_tour_items_are_ephemeral_and_stale_tour_items_pruned_on_board_load(tmp_
         assert placed_active is not None and placed_active["persistence"] == "ephemeral"
         demo_out = await hub._run_tour_demo(step)
         assert demo_out is not None and demo_out["placed"]["persistence"] == "ephemeral"
-        proactive_out = await hub._run_tour_demo({"demonstrate": {"kind": "proactive_demo_card", "suggestion_text": "Demo"}})
+        proactive_out = await hub._run_tour_demo(
+            {"demonstrate": {"kind": "proactive_demo_card", "suggestion_text": "Demo"}}
+        )
         assert proactive_out is not None and proactive_out["placed"]["persistence"] == "ephemeral"
 
         # Live session sees all 4 items, but screen-board.json ONLY persists user:pinned-note!

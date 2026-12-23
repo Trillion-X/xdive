@@ -226,20 +226,20 @@ import XdiveCore
     // MARK: - Helium #293: XDIVE_WORKSPACE_DIR & memory wipe guard
 
     @Test func childEnvironmentAlwaysSetsNonRootWorkspaceDir() {
-        let env = BrainLaunch.childEnvironment(base: ["HOME": "/Users/tester"], keys: [:])
-        #expect(env["XDIVE_WORKSPACE_DIR"] == "/Users/tester/.xdive/workspace")
+        let env = BrainLaunch.childEnvironment(base: ["HOME": "/srv/test-home"], keys: [:])
+        #expect(env["XDIVE_WORKSPACE_DIR"] == "/srv/test-home/.xdive/workspace")
 
         let preserved = BrainLaunch.childEnvironment(
-            base: ["HOME": "/Users/tester", "XDIVE_WORKSPACE_DIR": "/Users/tester/projects/demo"],
+            base: ["HOME": "/srv/test-home", "XDIVE_WORKSPACE_DIR": "/srv/test-home/projects/demo"],
             keys: [:]
         )
-        #expect(preserved["XDIVE_WORKSPACE_DIR"] == "/Users/tester/projects/demo")
+        #expect(preserved["XDIVE_WORKSPACE_DIR"] == "/srv/test-home/projects/demo")
 
         let fromRoot = BrainLaunch.childEnvironment(
-            base: ["HOME": "/Users/tester", "XDIVE_WORKSPACE_DIR": "/"],
+            base: ["HOME": "/srv/test-home", "XDIVE_WORKSPACE_DIR": "/"],
             keys: [:]
         )
-        #expect(fromRoot["XDIVE_WORKSPACE_DIR"] == "/Users/tester/.xdive/workspace")
+        #expect(fromRoot["XDIVE_WORKSPACE_DIR"] == "/srv/test-home/.xdive/workspace")
     }
 
     @Test func sendMemorySkipsEmptyPayloadUnlessExplicitlyAllowed() throws {

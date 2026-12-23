@@ -174,7 +174,12 @@ class RoomDiarizationStore:
         return {
             "turns": turns,
             "unknown_clusters": [
-                {"id": u["id"], "count": u.get("count", 1), "seconds": round(float(u.get("seconds", 0.0)), 2), "also": u.get("also", [])}
+                {
+                    "id": u["id"],
+                    "count": u.get("count", 1),
+                    "seconds": round(float(u.get("seconds", 0.0)), 2),
+                    "also": u.get("also", []),
+                }
                 for u in self.session["unknown"]
             ],
             "ignored_clusters": list(self.ignored_clusters.keys()),
@@ -192,9 +197,7 @@ class RoomDiarizationStore:
         rec = self.enrol_person(person_name, [mean_vec], consent=consent)
         person_slug = rec["value"]["person"]
         # Remove merged cluster from active unknown session
-        self.session["unknown"] = [
-            u for u in self.session["unknown"] if u["id"] not in set(aliases)
-        ]
+        self.session["unknown"] = [u for u in self.session["unknown"] if u["id"] not in set(aliases)]
         merge_row = {
             "voice_id": voice_id,
             "aliases": aliases,

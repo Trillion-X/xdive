@@ -53,8 +53,18 @@ def _build_190_hooks() -> list[dict]:
 def test_v46_tl646_hook_library_enforces_180_plus_and_scores_recorded_opening() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "kallaway", "youtube", "iphone",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "kallaway",
+        "youtube",
+        "iphone",
     ):
         assert banned not in src
 
@@ -134,6 +144,8 @@ def test_v46_tl646_sub_1ms_benchmark() -> None:
     times_ms.sort()
     p50 = times_ms[len(times_ms) // 2]
     p99 = times_ms[int(len(times_ms) * 0.99)]
-    print(f"\n[V46-tl646 benchmark] 1000 iters (190-hook lib): p50={p50:.4f}ms p99={p99:.4f}ms max={times_ms[-1]:.4f}ms")
+    print(
+        f"\n[V46-tl646 benchmark] 1000 iters (190-hook lib): p50={p50:.4f}ms p99={p99:.4f}ms max={times_ms[-1]:.4f}ms"
+    )
     assert p50 < 1.0
     assert p99 < 1.0

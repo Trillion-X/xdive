@@ -34,7 +34,12 @@ def test_v46_tl673_entertainment_blocks_website_and_booking_cards_and_strips_cle
 
     # 1. Pure entertainment caption + chapter card passes
     clean_overlays = [
-        {"overlay_id": "cap-1", "kind": "caption", "text": "Watch how the ball jumps off the string.", "removable": True},
+        {
+            "overlay_id": "cap-1",
+            "kind": "caption",
+            "text": "Watch how the ball jumps off the string.",
+            "removable": True,
+        },
         {"overlay_id": "ch-1", "kind": "chapter_label", "text": "Match Point", "removable": True},
     ]
     ok = guard.enforce_overlays(content_format="entertainment", overlays=clean_overlays)
@@ -42,8 +47,18 @@ def test_v46_tl673_entertainment_blocks_website_and_booking_cards_and_strips_cle
 
     # 2. Website banner + "Book a call" card in entertainment video fails closed
     dirty_overlays = clean_overlays + [
-        {"overlay_id": "end-sales", "kind": "booking_card", "text": "Book a call at example.com today", "removable": True},
-        {"overlay_id": "web-lower", "kind": "caption", "text": "Visit https://example.org for pricing", "removable": True},
+        {
+            "overlay_id": "end-sales",
+            "kind": "booking_card",
+            "text": "Book a call at example.com today",
+            "removable": True,
+        },
+        {
+            "overlay_id": "web-lower",
+            "kind": "caption",
+            "text": "Visit https://example.org for pricing",
+            "removable": True,
+        },
     ]
     with pytest.raises(eog.ForbiddenOverlayError) as exc1:
         guard.enforce_overlays(content_format="entertainment", overlays=dirty_overlays)

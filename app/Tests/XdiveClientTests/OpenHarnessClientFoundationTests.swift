@@ -138,7 +138,7 @@ import Testing
             speaking: false,
             provider: nil,
             on_call: true,
-            cwd: "/Users/brianakhtar/dev/quantum-engine",
+            cwd: "/srv/test-home/dev/quantum-engine",
             harnessId: "quantum-ide-v9",
             windowTitle: "quantum-engine — Main.swift"
         )

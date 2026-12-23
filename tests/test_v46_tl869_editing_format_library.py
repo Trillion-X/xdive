@@ -72,8 +72,18 @@ def _build_3500_rows() -> list[dict]:
 def test_v46_tl869_indexes_thousands_of_sourced_rows_and_blocks_unsourced(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "youtube", "kallaway", "sonduck",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "youtube",
+        "kallaway",
+        "sonduck",
     ):
         assert banned not in src
 

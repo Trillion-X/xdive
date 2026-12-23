@@ -19,10 +19,8 @@ import re
 from pathlib import Path
 
 import httpx
-import pytest
 from starlette.testclient import TestClient
 
-from xdive.audio.voice_gate import VoiceGate
 from xdive.config import Config
 from xdive.server.screen_layer_bridge import ScreenLayerBridge
 from xdive.server.seats import Seats
@@ -99,7 +97,7 @@ def test_screen_layer_bridge_serves_built_assets_and_marks_roundtrip(tmp_path: P
             "/api/marks",
             json={
                 "made_by": "actor:claude-99",
-                "lines": ['circle 300 400 60', 'text 120 180 "Look here"'],
+                "lines": ["circle 300 400 60", 'text 120 180 "Look here"'],
             },
         )
         assert r_act.status_code == 200

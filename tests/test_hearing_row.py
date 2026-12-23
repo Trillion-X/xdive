@@ -1,13 +1,11 @@
 """The hearing model comes from the answer route row (audio/hearing_row.py). Nothing here downloads a model."""
 
-import asyncio
 import json
 from pathlib import Path
 
 import pytest
 
-from xdive.audio import hearing_row
-from xdive.audio.hearing_row import HearingError, HearingTranscription, _to_16k, entries
+from xdive.audio.hearing_row import HearingError, _to_16k, entries
 
 
 def _routes(path: Path, hearing=None) -> str:

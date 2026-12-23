@@ -71,13 +71,9 @@ class SpeechPreservationGuard:
         self._protected_fillers = frozenset(
             t.strip().casefold() for t in self.policy.get("protected_filler_tokens", ())
         )
-        self._protected_tags = frozenset(
-            t.strip().casefold() for t in self.policy.get("protected_segment_tags", ())
-        )
+        self._protected_tags = frozenset(t.strip().casefold() for t in self.policy.get("protected_segment_tags", ()))
         self._max_pause_trim = float(self.policy.get("max_unapproved_pause_trim_ms", 0.0))
-        self._allowed_sources = frozenset(
-            s.strip().casefold() for s in self.policy.get("allowed_citation_sources", ())
-        )
+        self._allowed_sources = frozenset(s.strip().casefold() for s in self.policy.get("allowed_citation_sources", ()))
         self._forbidden_sources = frozenset(
             s.strip().casefold() for s in self.policy.get("forbidden_citation_sources", ())
         )
@@ -165,10 +161,7 @@ class SpeechPreservationGuard:
         preserved_segments = [
             s.segment_id
             for s in timeline
-            if not any(
-                min(c.end_ms, s.end_ms) - max(c.start_ms, s.start_ms) > 0.0
-                for c in cuts
-            )
+            if not any(min(c.end_ms, s.end_ms) - max(c.start_ms, s.start_ms) > 0.0 for c in cuts)
         ]
 
         return {

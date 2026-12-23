@@ -373,7 +373,9 @@ async def spawn_async(
         started_at_ms=started_at,
     )
     _spawn_handles[spawn_id] = handle
-    rust_daemon_op("wake_spawn_register", spawn_id=spawn_id, actor=handle.actor, harness=harness, started_at_ms=started_at)
+    rust_daemon_op(
+        "wake_spawn_register", spawn_id=spawn_id, actor=handle.actor, harness=harness, started_at_ms=started_at
+    )
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv,
@@ -383,7 +385,13 @@ async def spawn_async(
         )
     except OSError as exc:
         handle.status, handle.error, handle.finished_at_ms = "failed", type(exc).__name__, int(_clock_ms())
-        rust_daemon_op("wake_spawn_update", spawn_id=spawn_id, status="failed", error=handle.error, finished_at_ms=handle.finished_at_ms)
+        rust_daemon_op(
+            "wake_spawn_update",
+            spawn_id=spawn_id,
+            status="failed",
+            error=handle.error,
+            finished_at_ms=handle.finished_at_ms,
+        )
         return handle
 
     handle.pid, handle.status = proc.pid, "running"
@@ -410,7 +418,14 @@ async def spawn_async(
                 out, err = await proc.communicate()
             if proc.returncode:
                 handle.status = "failed"
-                handle.error = str(rust_daemon_op("wake_format_proc_error", kind="exit", returncode=proc.returncode, stderr=err.decode(errors="replace"))["message"])
+                handle.error = str(
+                    rust_daemon_op(
+                        "wake_format_proc_error",
+                        kind="exit",
+                        returncode=proc.returncode,
+                        stderr=err.decode(errors="replace"),
+                    )["message"]
+                )
             else:
                 handle.thread_id = _parse_spawn_output(out.decode(errors="replace"))
                 handle.status = "completed"
@@ -510,7 +525,11 @@ async def spawn(
         await proc.wait()
         return None, str(rust_daemon_op("wake_format_proc_error", kind="spawn_sync")["message"])
     if proc.returncode:
-        return None, str(rust_daemon_op("wake_format_proc_error", kind="exit", returncode=proc.returncode, stderr=err.decode(errors="replace"))["message"])
+        return None, str(
+            rust_daemon_op(
+                "wake_format_proc_error", kind="exit", returncode=proc.returncode, stderr=err.decode(errors="replace")
+            )["message"]
+        )
     return _parse_spawn_output(out.decode(errors="replace")), None
 
 
@@ -541,11 +560,26 @@ def _read_seeds_direct(
 
 
 def seeds_enabled(profile: dict | None = None, *, include_seeds: bool | None = None) -> bool:
-    return bool(rust_daemon_op("wake_seeds_enabled", include_seeds=include_seeds, env_wake_seeds=os.environ.get("XDIVE_WAKE_SEEDS"), profile=profile, rules=RULES)["enabled"])
+    return bool(
+        rust_daemon_op(
+            "wake_seeds_enabled",
+            include_seeds=include_seeds,
+            env_wake_seeds=os.environ.get("XDIVE_WAKE_SEEDS"),
+            profile=profile,
+            rules=RULES,
+        )["enabled"]
+    )
 
 
 def include_metadata(profile: dict | None = None) -> bool:
-    return bool(rust_daemon_op("wake_include_metadata", env_include_metadata=os.environ.get("XDIVE_WAKE_INCLUDE_METADATA"), profile=profile, rules=RULES)["enabled"])
+    return bool(
+        rust_daemon_op(
+            "wake_include_metadata",
+            env_include_metadata=os.environ.get("XDIVE_WAKE_INCLUDE_METADATA"),
+            profile=profile,
+            rules=RULES,
+        )["enabled"]
+    )
 
 
 def _short_heard_at(heard_at: str) -> str:
@@ -553,7 +587,15 @@ def _short_heard_at(heard_at: str) -> str:
 
 
 def _compact_block(block: str, *, limit: int, text_limit: int, include_read_instruction: bool) -> str:
-    return str(rust_daemon_op("wake_compact_block", block=block, limit=int(limit), text_limit=int(text_limit), include_read_instruction=bool(include_read_instruction))["block"])
+    return str(
+        rust_daemon_op(
+            "wake_compact_block",
+            block=block,
+            limit=int(limit),
+            text_limit=int(text_limit),
+            include_read_instruction=bool(include_read_instruction),
+        )["block"]
+    )
 
 
 def seeds_block(
@@ -668,7 +710,11 @@ async def _once(argv: list[str], words: str, *, ok_exit_codes: tuple[int, ...] =
         await proc.wait()
         return str(rust_daemon_op("wake_format_proc_error", kind="run", limit_s=RUN_LIMIT_S)["message"])
     if proc.returncode not in ok_exit_codes:
-        return str(rust_daemon_op("wake_format_proc_error", kind="exit", returncode=proc.returncode, stderr=err.decode(errors="replace"))["message"])
+        return str(
+            rust_daemon_op(
+                "wake_format_proc_error", kind="exit", returncode=proc.returncode, stderr=err.decode(errors="replace")
+            )["message"]
+        )
     return None
 
 

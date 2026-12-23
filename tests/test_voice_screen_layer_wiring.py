@@ -16,12 +16,10 @@ import json
 import subprocess
 import sys
 import threading
-import time
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT / "src") not in sys.path:
@@ -184,7 +182,9 @@ def test_actor_scoped_voice_undo_isolates_lisa_from_sam(tmp_path: Path) -> None:
     assert m2 is not None and m2["actor_id"] == "actor:lisa" and m2["count"] == 2
 
     # Lisa and Sam both place board items AND draw marks (interleaved so Sam is newest!)
-    lisa_item = bridge.board_store.put(kind="note", title="Lisa note", data={"text": "Lisa draft"}, made_by="actor:lisa")
+    lisa_item = bridge.board_store.put(
+        kind="note", title="Lisa note", data={"text": "Lisa draft"}, made_by="actor:lisa"
+    )
     sam_item = bridge.board_store.put(kind="note", title="Sam note", data={"text": "Sam work"}, made_by="actor:sam")
 
     bridge.apply_mark_payload(

@@ -68,11 +68,7 @@ class ContentWorkflowStageGate:
             candidates = receipt.get("hook_library_candidate_ids") or []
             score = float(receipt.get("score", 0.0))
             defaulted_to_aroll = bool(receipt.get("defaulted_to_aroll_opening", False))
-            if (
-                defaulted_to_aroll
-                or len(candidates) < self._min_hook_candidates
-                or score < self._min_hook_score
-            ):
+            if defaulted_to_aroll or len(candidates) < self._min_hook_candidates or score < self._min_hook_score:
                 violations.append(
                     {
                         "code": "hook_not_scored_against_library",
@@ -183,9 +179,9 @@ class ContentWorkflowStageGate:
         return {
             "passed": len(violations) == 0,
             "deliverable_kind": deliverable_kind,
-            "verified_stages": list(self.ordered_stages) if not violations else [
-                s for s in self.ordered_stages if s in completed_stages
-            ],
+            "verified_stages": list(self.ordered_stages)
+            if not violations
+            else [s for s in self.ordered_stages if s in completed_stages],
             "violations": violations,
         }
 

@@ -127,7 +127,7 @@ LEAK_SCAN = $(GATE_PY) scripts/ci/gate.py leaks
 ci: ci-lint ci-schema ci-python ci-swift ci-security
 	@echo "make ci: PASS"
 
-CI_TOOLS := tools-python tools-gitleaks tools-actionlint
+CI_TOOLS := tools-python tools-gitleaks tools-actionlint tools-cargo-deny
 .PHONY: $(CI_TOOLS)
 tools: $(CI_TOOLS)
 
@@ -181,13 +181,16 @@ ci-secrets: tools-gitleaks
 	$(TOOLS_BIN)/gitleaks detect --source . --no-banner --redact --exit-code 1
 
 # Known vulnerabilities: every exact Python pin (pyproject.toml, all platforms
-# and extras), the DMG's hashed brain lock, and the CI tools' lock.
-ci-deps: tools-python
+# and extras), the DMG's hashed brain lock, and the CI tools' lock; then the
+# Rust daemon's RustSec advisories, licenses and sources with cargo-deny
+# (scripts/ci/deny.toml; the crate is crates/xdive-daemon).
+ci-deps: tools-python tools-cargo-deny
 	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt
 	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip -r .scratch/ci/pins.txt
 	@if [ -f scripts/brain-lock.txt ]; then \
 		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock.txt; fi
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/ci/requirements-tools.txt
+	$(TOOLS_BIN)/cargo-deny --manifest-path crates/xdive-daemon/Cargo.toml --config scripts/ci/deny.toml --locked check
 
 # Workflows: actionlint, zizmor, and our policy (no pull_request_target,
 # actions pinned by commit, read-only token by default, a timeout on every

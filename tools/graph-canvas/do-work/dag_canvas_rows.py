@@ -287,7 +287,12 @@ class DagCanvasRowStore:
         }
 
     def topological_order(self, room_id: str) -> list[str]:
-        nodes = [r["id"] for r in self._conn.execute("SELECT id FROM canvas_nodes WHERE room_id = ? ORDER BY id", (room_id,)).fetchall()]
+        nodes = [
+            r["id"]
+            for r in self._conn.execute(
+                "SELECT id FROM canvas_nodes WHERE room_id = ? ORDER BY id", (room_id,)
+            ).fetchall()
+        ]
         indeg: dict[str, int] = {n: 0 for n in nodes}
         adj: dict[str, list[str]] = {n: [] for n in nodes}
         for r in self._conn.execute("SELECT src_id, dst_id FROM canvas_edges WHERE room_id = ?", (room_id,)).fetchall():
@@ -306,8 +311,18 @@ class DagCanvasRowStore:
         return order
 
     def room_snapshot(self, room_id: str) -> dict[str, Any]:
-        nodes = [self.get_node(r["id"]) for r in self._conn.execute("SELECT id FROM canvas_nodes WHERE room_id = ? ORDER BY id", (room_id,)).fetchall()]
-        edges = [dict(r) for r in self._conn.execute("SELECT * FROM canvas_edges WHERE room_id = ? ORDER BY created_at, id", (room_id,)).fetchall()]
+        nodes = [
+            self.get_node(r["id"])
+            for r in self._conn.execute(
+                "SELECT id FROM canvas_nodes WHERE room_id = ? ORDER BY id", (room_id,)
+            ).fetchall()
+        ]
+        edges = [
+            dict(r)
+            for r in self._conn.execute(
+                "SELECT * FROM canvas_edges WHERE room_id = ? ORDER BY created_at, id", (room_id,)
+            ).fetchall()
+        ]
         node_ids = {n["id"] for n in nodes if n is not None}
         locks = [lk for lk in self.active_locks() if lk["entity_id"] in node_ids]
         return {
@@ -322,32 +337,41 @@ class DagCanvasRowStore:
         """Generic MCP canvas op dispatcher backed directly by rows (no hidden canvas state)."""
         kind = str(op.get("op", ""))
         if kind == "upsert_node":
-            return {"ok": True, "node": self.upsert_node(
-                node_id=op["node_id"],
-                room_id=op["room_id"],
-                kind=op["kind"],
-                title=op["title"],
-                made_by=op["made_by"],
-                x=float(op.get("x", 0.0)),
-                y=float(op.get("y", 0.0)),
-                payload=op.get("payload"),
-            )}
+            return {
+                "ok": True,
+                "node": self.upsert_node(
+                    node_id=op["node_id"],
+                    room_id=op["room_id"],
+                    kind=op["kind"],
+                    title=op["title"],
+                    made_by=op["made_by"],
+                    x=float(op.get("x", 0.0)),
+                    y=float(op.get("y", 0.0)),
+                    payload=op.get("payload"),
+                ),
+            }
         if kind == "add_edge":
-            return {"ok": True, "edge": self.add_edge(
-                edge_id=op["edge_id"],
-                room_id=op["room_id"],
-                src_id=op["src_id"],
-                dst_id=op["dst_id"],
-                kind=op["kind"],
-                made_by=op["made_by"],
-            )}
+            return {
+                "ok": True,
+                "edge": self.add_edge(
+                    edge_id=op["edge_id"],
+                    room_id=op["room_id"],
+                    src_id=op["src_id"],
+                    dst_id=op["dst_id"],
+                    kind=op["kind"],
+                    made_by=op["made_by"],
+                ),
+            }
         if kind == "acquire_lock":
-            return {"ok": True, "lock": self.acquire_lock(
-                entity_id=op["entity_id"],
-                actor=op["actor"],
-                mode=str(op.get("mode", "exclusive")),
-                ttl_s=op.get("ttl_s"),
-            )}
+            return {
+                "ok": True,
+                "lock": self.acquire_lock(
+                    entity_id=op["entity_id"],
+                    actor=op["actor"],
+                    mode=str(op.get("mode", "exclusive")),
+                    ttl_s=op.get("ttl_s"),
+                ),
+            }
         if kind == "release_lock":
             return {"ok": True, "released": self.release_lock(op["entity_id"], op["actor"])}
         if kind == "snapshot":

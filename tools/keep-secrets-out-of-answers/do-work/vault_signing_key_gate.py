@@ -141,12 +141,14 @@ class VaultSigningKeyGate:
                 )
                 approved.append(res)
             except VaultSigningKeyError as exc:
-                violations.append({
-                    "target": entry.get("target"),
-                    "code": exc.code,
-                    "message": str(exc),
-                    "details": exc.details,
-                })
+                violations.append(
+                    {
+                        "target": entry.get("target"),
+                        "code": exc.code,
+                        "message": str(exc),
+                        "details": exc.details,
+                    }
+                )
         return {
             "all_vault_only": len(violations) == 0 and len(approved) > 0,
             "approved_count": len(approved),

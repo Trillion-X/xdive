@@ -81,16 +81,18 @@ def test_v22_mid_reply_device_handoff_and_offline_outbox_and_node_parity(tmp_pat
     # Verify real Node CLI parity for both reply-follow.mjs and keyed-playback.mjs
     node_attn = subprocess.run(
         ["node", str(ATTN_DIR / "do-work" / "reply-follow.mjs")],
-        input=json.dumps({
-            "ops": [
-                {"op": "touch", "device": "surface-a"},
-                {"op": "touch", "device": "surface-b"},
-                {"op": "holder"},
-                {"op": "keep", "text": "offline line 1"},
-                {"op": "deliverOnWake"},
-                {"op": "deliverOnWake"},
-            ]
-        }),
+        input=json.dumps(
+            {
+                "ops": [
+                    {"op": "touch", "device": "surface-a"},
+                    {"op": "touch", "device": "surface-b"},
+                    {"op": "holder"},
+                    {"op": "keep", "text": "offline line 1"},
+                    {"op": "deliverOnWake"},
+                    {"op": "deliverOnWake"},
+                ]
+            }
+        ),
         capture_output=True,
         text=True,
         check=True,
@@ -102,16 +104,18 @@ def test_v22_mid_reply_device_handoff_and_offline_outbox_and_node_parity(tmp_pat
 
     node_play = subprocess.run(
         ["node", str(PLAY_DIR / "do-work" / "keyed-playback.mjs")],
-        input=json.dumps({
-            "ops": [
-                {"op": "addPart", "reply": "r1", "text": "part 0", "voice": "v1"},
-                {"op": "addPart", "reply": "r1", "text": "part 1", "voice": "v1"},
-                {"op": "ack", "reply": "r1", "key": 0, "surface": "surface-a"},
-                {"op": "nextPart", "reply": "r1"},
-                {"op": "ack", "reply": "r1", "key": 0, "surface": "surface-b"},
-                {"op": "ack", "reply": "r1", "key": 1, "surface": "surface-b"},
-            ]
-        }),
+        input=json.dumps(
+            {
+                "ops": [
+                    {"op": "addPart", "reply": "r1", "text": "part 0", "voice": "v1"},
+                    {"op": "addPart", "reply": "r1", "text": "part 1", "voice": "v1"},
+                    {"op": "ack", "reply": "r1", "key": 0, "surface": "surface-a"},
+                    {"op": "nextPart", "reply": "r1"},
+                    {"op": "ack", "reply": "r1", "key": 0, "surface": "surface-b"},
+                    {"op": "ack", "reply": "r1", "key": 1, "surface": "surface-b"},
+                ]
+            }
+        ),
         capture_output=True,
         text=True,
         check=True,

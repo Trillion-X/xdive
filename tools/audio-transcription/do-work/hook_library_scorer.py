@@ -66,16 +66,12 @@ class HookLibraryScorer:
         self.policy = load_hook_policy(policy_path)
         self._min_library_size = int(self.policy["min_library_size"])
         self._min_candidates = int(self.policy["min_candidates_evaluated"])
-        self._weights: dict[str, float] = {
-            k: float(v) for k, v in self.policy["scoring_weights"].items()
-        }
+        self._weights: dict[str, float] = {k: float(v) for k, v in self.policy["scoring_weights"].items()}
         self._max_words_opt = int(self.policy["max_opening_words_optimal"])
         self._max_words_hard = int(self.policy["max_opening_words_hard_limit"])
         self._max_sec_opt = float(self.policy["max_opening_seconds_optimal"])
         self._min_winning = float(self.policy["min_winning_score"])
-        self._weak_openers = tuple(
-            s.strip().casefold() for s in self.policy.get("weak_filler_openers", ())
-        )
+        self._weak_openers = tuple(s.strip().casefold() for s in self.policy.get("weak_filler_openers", ()))
         self._weak_penalty = float(self.policy.get("weak_opener_penalty", 0.25))
         self._allowed_actors = frozenset(self.policy["allowed_actor_kinds"])
         self._archetype_terms: dict[str, tuple[str, ...]] = {
@@ -120,9 +116,7 @@ class HookLibraryScorer:
                     details={"hook_id": hid},
                 )
             arch = str(raw.get("archetype") or "curiosity_loop").strip().casefold()
-            tags = tuple(
-                sorted({str(t).strip().casefold() for t in raw.get("tags", ()) if str(t).strip()})
-            )
+            tags = tuple(sorted({str(t).strip().casefold() for t in raw.get("tags", ()) if str(t).strip()}))
             teaching = str(raw.get("teaching_source") or "").strip()
             row = HookRow(
                 hook_id=hid,
@@ -358,9 +352,7 @@ class HookLibraryScorer:
                 details={"best_score": winner["score"], "required": self._min_winning},
             )
 
-        opening_rank = next(
-            i + 1 for i, c in enumerate(scored) if c["candidate_id"] == "recorded-opening"
-        )
+        opening_rank = next(i + 1 for i, c in enumerate(scored) if c["candidate_id"] == "recorded-opening")
         receipt_body = json.dumps(
             {
                 "piece_id": piece_id,

@@ -18,10 +18,13 @@ from pathlib import Path
 
 import numpy as np
 from PIL import Image
-sys.path.insert(1, str(__import__('pathlib').Path(__file__).resolve().parents[2] / 'content-identity' / 'read-data'))
+
+sys.path.insert(1, str(__import__("pathlib").Path(__file__).resolve().parents[2] / "content-identity" / "read-data"))
 from made_from import FFMPEG  # noqa: E402  the one way to run ffmpeg: it records what each file it writes was made from
 
-WORK = os.environ.get("MEDIA_COMPOSITION_WORK", os.path.join(os.path.dirname(__file__), "..", "..", "media-composition", "do-work"))
+WORK = os.environ.get(
+    "MEDIA_COMPOSITION_WORK", os.path.join(os.path.dirname(__file__), "..", "..", "media-composition", "do-work")
+)
 RATE = 16000
 
 
@@ -33,17 +36,39 @@ def module(file: str, name: str, folder: str = WORK):
     return loaded
 
 
-
 def audio_from(path: str, seconds: float, start: float = 0.0) -> np.ndarray:
     """Mono 16 kHz audio of a recording as int16 numbers, `seconds` long from `start`, decoded by ffmpeg."""
-    ran = subprocess.run([FFMPEG, "-v", "error", "-ss", str(start), "-t", str(seconds), "-i", path, "-ac", "1", "-ar", str(RATE), "-f", "s16le", "-"],
-                         capture_output=True, check=True)
+    ran = subprocess.run(
+        [
+            FFMPEG,
+            "-v",
+            "error",
+            "-ss",
+            str(start),
+            "-t",
+            str(seconds),
+            "-i",
+            path,
+            "-ac",
+            "1",
+            "-ar",
+            str(RATE),
+            "-f",
+            "s16le",
+            "-",
+        ],
+        capture_output=True,
+        check=True,
+    )
     return np.frombuffer(ran.stdout, dtype="<i2")
 
 
 def transcript_segments(path: str, seconds: int) -> list[dict]:
     """Hear the bounded recording through audio-transcription's existing Whisper chooser (see the README)."""
-    folder = os.environ.get("AUDIO_TRANSCRIPTION_WORK", os.path.join(os.path.dirname(__file__), "..", "..", "audio-transcription", "do-work"))
+    folder = os.environ.get(
+        "AUDIO_TRANSCRIPTION_WORK",
+        os.path.join(os.path.dirname(__file__), "..", "..", "audio-transcription", "do-work"),
+    )
     transcriber = module("whisper_here.py", "speaker_audio_transcription", folder)
     audio = audio_from(path, seconds)
     with tempfile.TemporaryDirectory(prefix="speaker-transcript-") as temporary:
@@ -73,11 +98,13 @@ def voice_model(path: str | None = None):
         row = json.loads(MODEL_ROW.read_text(encoding="utf-8"))
         if row["runner"] == "onnx":
             import onnxruntime as ort
+
             if not path:
                 raise ValueError("The onnx voice model needs the path of its installed file.")
             _voice_model = ("onnx", ort.InferenceSession(path, providers=["CPUExecutionProvider"]))
         elif row["runner"] == "torch":
             from pyannote.audio import Inference, Model
+
             _voice_model = ("torch", Inference(Model.from_pretrained(row["rows"]["torch"]["repo"]), window="whole"))
         else:
             raise ValueError(f"Unknown voice model runner: {row['runner']}")
@@ -93,16 +120,22 @@ def embed(samples: np.ndarray, path: str | None = None):
         vector = np.asarray(model.run(None, {"feats": fbank(samples).astype(np.float32)[None]})[0][0], dtype=np.float64)
     else:
         import torch
-        vector = np.asarray(model({"waveform": torch.from_numpy(samples.astype(np.float32))[None], "sample_rate": RATE}), dtype=np.float64)
+
+        vector = np.asarray(
+            model({"waveform": torch.from_numpy(samples.astype(np.float32))[None], "sample_rate": RATE}),
+            dtype=np.float64,
+        )
     return vector / np.linalg.norm(vector)
 
 
-def voice_vectors(path: str, spans: list[dict], seconds: int, model_path: str | None = None) -> list[list[float] | None]:
+def voice_vectors(
+    path: str, spans: list[dict], seconds: int, model_path: str | None = None
+) -> list[list[float] | None]:
     """One 256-number vector per span (None when the span is under a second), from the recording at `path`."""
     audio = audio_from(path, seconds)
     out = []
     for span in spans:
-        piece = audio[int(float(span["start"]) * RATE):int(float(span["end"]) * RATE)]
+        piece = audio[int(float(span["start"]) * RATE) : int(float(span["end"]) * RATE)]
         vector = embed(piece.astype(np.float32) / 32768.0, model_path) if len(piece) else None
         out.append(None if vector is None else vector.tolist())
     return out
@@ -111,14 +144,19 @@ def voice_vectors(path: str, spans: list[dict], seconds: int, model_path: str | 
 def speech_windows(audio: np.ndarray, window: float = 4.0, loud: float = 0.01) -> list[tuple[int, int]]:
     """Windows of `window` seconds that hold speech, found by their loudness (a recording of one person talking)."""
     size = int(window * RATE)
-    return [(i, i + size) for i in range(0, len(audio) - size + 1, size)
-            if float(np.sqrt(np.mean((audio[i:i + size].astype(np.float32) / 32768.0) ** 2))) >= loud]
+    return [
+        (i, i + size)
+        for i in range(0, len(audio) - size + 1, size)
+        if float(np.sqrt(np.mean((audio[i : i + size].astype(np.float32) / 32768.0) ** 2))) >= loud
+    ]
 
 
 def speech_vectors(path: str, seconds: int, model_path: str | None = None) -> list[list[float]]:
     """One vector per window of speech in a recording that holds one person talking, for enrolling that voice."""
     audio = audio_from(path, seconds)
-    vectors = (embed(audio[first:last].astype(np.float32) / 32768.0, model_path) for first, last in speech_windows(audio))
+    vectors = (
+        embed(audio[first:last].astype(np.float32) / 32768.0, model_path) for first, last in speech_windows(audio)
+    )
     return [vector.tolist() for vector in vectors if vector is not None]
 
 
@@ -133,12 +171,46 @@ def picture(path: str) -> np.ndarray:
 
 def video_pictures(path: str, every_seconds: float):
     """(second, RGB picture) every `every_seconds` of a video, read with ffmpeg."""
-    shown = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", path],
-                           capture_output=True, text=True, check=True).stdout.strip().split(",")
+    shown = (
+        subprocess.run(
+            [
+                "ffprobe",
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height",
+                "-of",
+                "csv=p=0",
+                path,
+            ],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        .stdout.strip()
+        .split(",")
+    )
     width, height = int(shown[0]), int(shown[1])
     size = width * height * 3
-    reader = subprocess.Popen([FFMPEG, "-v", "error", "-i", path, "-vf", f"fps=1/{every_seconds}", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
-                              stdout=subprocess.PIPE)
+    reader = subprocess.Popen(
+        [
+            FFMPEG,
+            "-v",
+            "error",
+            "-i",
+            path,
+            "-vf",
+            f"fps=1/{every_seconds}",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-",
+        ],
+        stdout=subprocess.PIPE,
+    )
     at = 0
     while True:
         raw = reader.stdout.read(size)
@@ -150,4 +222,14 @@ def video_pictures(path: str, every_seconds: float):
 
 
 def is_picture(path: str) -> bool:
-    return os.path.splitext(path)[1].lower() in {".jpg", ".jpeg", ".png", ".heic", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
+    return os.path.splitext(path)[1].lower() in {
+        ".jpg",
+        ".jpeg",
+        ".png",
+        ".heic",
+        ".webp",
+        ".gif",
+        ".bmp",
+        ".tif",
+        ".tiff",
+    }

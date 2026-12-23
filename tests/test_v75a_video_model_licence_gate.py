@@ -28,8 +28,20 @@ vmg = _load_mod()
 def test_v75a_video_model_catalogue_durable_and_enforces_licence_and_no_download() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "macos", "nvidia", "hunyuan", "lightricks", "stability", "sora", "wan",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "macos",
+        "nvidia",
+        "hunyuan",
+        "lightricks",
+        "stability",
+        "sora",
+        "wan",
     ):
         assert banned not in src
 
@@ -99,7 +111,9 @@ def test_v75a_video_model_catalogue_durable_and_enforces_licence_and_no_download
 def test_v75a_video_model_licence_gate_sub_1ms_benchmark() -> None:
     gate = vmg.VideoModelLicenceGate()
     for _ in range(100):
-        gate.evaluate_candidate(model_id="ltx-video-2x", target_backend="mps", jurisdiction="US", annual_revenue_usd=100_000)
+        gate.evaluate_candidate(
+            model_id="ltx-video-2x", target_backend="mps", jurisdiction="US", annual_revenue_usd=100_000
+        )
 
     samples_ms: list[float] = []
     for i in range(1000):

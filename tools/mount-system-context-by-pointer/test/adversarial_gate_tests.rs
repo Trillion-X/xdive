@@ -106,12 +106,12 @@ fn gate_g1_symlink_and_include_cycles_terminate_fast_with_excluded_cycle() {
     // 3. @include cycle: CLAUDE.md -> @inc_b.md -> @CLAUDE.md
     fs::write(
         sb.workspace.join("CLAUDE.md"),
-        "# Root Include\n@inc_b.md\n",
+        "# Root Include\n\u{40}inc_b.md\n",
     )
     .unwrap();
     fs::write(
         sb.workspace.join("inc_b.md"),
-        "# Nested Include\n@CLAUDE.md\n",
+        "# Nested Include\n\u{40}CLAUDE.md\n",
     )
     .unwrap();
 

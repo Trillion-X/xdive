@@ -113,7 +113,9 @@ def test_fast_tier_ack_never_swallows_real_command_and_delivers_to_all_targeted_
         h.cfg.answer_routes = str(routes)
         h.cfg.fast_ack_on_agent_delivery = True
         deliveries: list[tuple[str, str]] = []
-        h.hearing.on_unanswered = lambda listener, heard: deliveries.append((listener.name or listener.client, heard["text"])) or True
+        h.hearing.on_unanswered = lambda listener, heard: (
+            deliveries.append((listener.name or listener.client, heard["text"])) or True
+        )
         with socket_dir() as tmp:
             async with app_session(h, tmp, "app") as (ws, s):
                 s.conversation.folder = tmp_path / "conversation"
@@ -162,6 +164,7 @@ def test_voice_gate_has_zero_wall_clock_time_time_calls():
 
 def test_bug1_same_t3_thread_neon_and_anonymous_mcp_never_double_wakes(monkeypatch, tmp_path):
     """Live bug 1: Neon and anonymous `mcp_<hex>` sharing one T3CODE_THREAD_ID must wake ONCE (Neon only)."""
+
     async def transcribe(pcm, rate):
         return "Okay, let's continue all the work."
 
@@ -238,9 +241,7 @@ def test_bug2_live_vad_merges_queued_and_incomplete_fragments_into_one_wake(monk
                     await asyncio.wait_for(s._release, timeout=2.0)
                 if s.transcription is not None:
                     await asyncio.wait_for(s.transcription, timeout=2.0)
-                assert deliveries == [
-                    "Okay, let's continue all the work. I want you to actually Fully everything."
-                ]
+                assert deliveries == ["Okay, let's continue all the work. I want you to actually Fully everything."]
 
     asyncio.run(run())
 
@@ -314,6 +315,7 @@ def test_turn_release_coalesces_dec19_clipboard_hesitation_and_trailing_to_into_
 def test_session_create_applies_surface_turn_release_profile_to_vad_and_snappy_releases_immediately(monkeypatch):
     """Surface policy differentiation: `live_call` (`snappy`) keeps snappy VAD floor (200 ms) and 0 ms grace on
     clean complete sentences, while `agent_chat` (`thoughtful`) uses 450 ms SmartTurn ask floor & 1350 ms hangover."""
+
     async def transcribe(pcm, rate):
         return "Check the weather in Austin today."
 
@@ -458,8 +460,8 @@ def test_default_silent_on_agent_delivery_prevents_clueless_fast_tier_replies_wh
         h.cfg.answer_routes = str(routes)
         assert h.cfg.fast_ack_on_agent_delivery is False
         deliveries: list[tuple[str, str]] = []
-        h.hearing.on_unanswered = (
-            lambda listener, heard: deliveries.append((listener.name or listener.client, heard["text"])) or True
+        h.hearing.on_unanswered = lambda listener, heard: (
+            deliveries.append((listener.name or listener.client, heard["text"])) or True
         )
         with socket_dir() as tmp:
             async with app_session(h, tmp, "app") as (ws, s):

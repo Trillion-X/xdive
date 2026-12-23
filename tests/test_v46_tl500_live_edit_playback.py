@@ -28,8 +28,18 @@ lep = _load_mod()
 def test_v46_tl500_live_playback_streams_from_recipe_and_blocks_preview_exports() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "youtube", "iphone", "premiere",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "youtube",
+        "iphone",
+        "premiere",
     ):
         assert banned not in src
 

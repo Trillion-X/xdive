@@ -282,7 +282,12 @@ def extract_edit_substitutions(
                 if s_tok != d_tok:
                     sim, ortho, phon = compute_substitution_similarity(s_tok, d_tok)
                     # Ignore trivial sentence-initial capitalization edits on plain lowercase words
-                    if s_tok.lower() == d_tok.lower() and not any(ch.isupper() for ch in d_tok[1:]) and s_tok.islower() and d_tok.istitle():
+                    if (
+                        s_tok.lower() == d_tok.lower()
+                        and not any(ch.isupper() for ch in d_tok[1:])
+                        and s_tok.islower()
+                        and d_tok.istitle()
+                    ):
                         continue
                     key = (s_tok.casefold(), d_tok)
                     if key not in seen_pairs:
@@ -477,9 +482,7 @@ class PersonalLexicon:
         min_occ = int(self.settings["min_occurrences_to_activate"])
         imm_sim = float(self.settings["immediate_activate_similarity"])
         active = bool(
-            effective_source == "manual"
-            or occurrences >= min_occ
-            or (merged_sim >= imm_sim and rejections == 0)
+            effective_source == "manual" or occurrences >= min_occ or (merged_sim >= imm_sim and rejections == 0)
         )
 
         entry = {
@@ -575,9 +578,7 @@ class PersonalLexicon:
         rules = [
             e
             for e in self._entries.values()
-            if (
-                e.get("active") and float(e["confidence"]) >= min_confidence
-            )
+            if (e.get("active") and float(e["confidence"]) >= min_confidence)
             or (
                 e["canonical"].casefold() in context_fold
                 and float(e["confidence"]) >= max(0.50, min_confidence - 0.15)
@@ -602,7 +603,7 @@ class PersonalLexicon:
                 flags=re.IGNORECASE,
             )
 
-            def _repl(match: re.Match[str]) -> str:
+            def _repl(match: re.Match[str], canonical=canonical, policy=policy, rule=rule) -> str:
                 surface = match.group(0)
                 replacement = _apply_surface_case(surface, canonical, policy)
                 if replacement != surface:
@@ -709,9 +710,7 @@ class PersonalLexicon:
         for s in self._verified_samples:
             if not s.get("consent_granted"):
                 continue
-            salted_ref = hashlib.sha256(
-                f"{anonymization_salt}:{s['audio_ref_sha256']}".encode("utf-8")
-            ).hexdigest()
+            salted_ref = hashlib.sha256(f"{anonymization_salt}:{s['audio_ref_sha256']}".encode("utf-8")).hexdigest()
             records.append(
                 {
                     "sample_id": s["sample_id"],

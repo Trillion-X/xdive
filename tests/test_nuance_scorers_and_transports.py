@@ -44,7 +44,6 @@ from xdive.server.session import (
     unregister_transport_adapter,
 )
 
-from voice_turn.server import live_desk
 from voice_turn.server.live_desk import (
     LiveDesk,
     ScorerInput,
@@ -302,7 +301,9 @@ def test_http_or_local_classifier_valen_saa_sdk_lucy_bert_and_abstain_band(tmp_p
             "check that out",
             features={"classifier_response": {"model_ref": "saa-sdk:v2", "device_directed_prob": 0.52}},
         )
-        assert d_saa_abstain.effect == "stay_quiet" and d_saa_abstain.metadata["provenance"] == "fail_closed:abstain_band"
+        assert (
+            d_saa_abstain.effect == "stay_quiet" and d_saa_abstain.metadata["provenance"] == "fail_closed:abstain_band"
+        )
 
         d_saa_wake = desk.evaluate(
             "deploy the canary build now",
@@ -343,7 +344,10 @@ def test_http_classifier_endpoint_receives_obs_live_and_camera_gaze_features():
             body = json.loads(self.rfile.read(length).decode("utf-8"))
             received_payloads.append(body)
             resp = json.dumps(
-                {"model_ref": "http:valen-local", "probs": {"addressed": 0.86, "monologue_or_camera": 0.10, "background": 0.04}}
+                {
+                    "model_ref": "http:valen-local",
+                    "probs": {"addressed": 0.86, "monologue_or_camera": 0.10, "background": 0.04},
+                }
             ).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -416,9 +420,7 @@ def test_timeout_and_crash_fail_closed_preserving_hot_ring_and_warm_fts5(tmp_pat
             slow_async_scorer,
             spec={"model_ref": "test:slow-async", "timeout_ms": 25, "enforce_timeout": True},
         )
-        d_to_async = asyncio.run(
-            desk.evaluate_async("Neon remember the cobalt otter token", known_actors=["Neon"])
-        )
+        d_to_async = asyncio.run(desk.evaluate_async("Neon remember the cobalt otter token", known_actors=["Neon"]))
         assert d_to_async.effect == "stay_quiet" and d_to_async.should_wake is False
         assert d_to_async.metadata["scorer_id"] == "slow_async"
         assert d_to_async.metadata["model_ref"] == "test:slow-async"
@@ -448,9 +450,7 @@ def test_timeout_and_crash_fail_closed_preserving_hot_ring_and_warm_fts5(tmp_pat
             crashing_scorer,
             spec={"model_ref": "test:crasher", "timeout_ms": 50},
         )
-        d_crash = asyncio.run(
-            desk.evaluate_async("Neon remember the crimson alpaca token", known_actors=["Neon"])
-        )
+        d_crash = asyncio.run(desk.evaluate_async("Neon remember the crimson alpaca token", known_actors=["Neon"]))
         assert d_crash.effect == "stay_quiet" and d_crash.should_wake is False
         assert d_crash.metadata["scorer_id"] == "crash_test"
         assert d_crash.metadata["provenance"] == "fail_closed:error"
@@ -605,6 +605,7 @@ def test_proactive_triggers_worker_events_and_screen_delta_voice_cooccurrence(tm
 def test_session_accepts_open_data_transport_adapters_and_rejects_unknown(tmp_path):
     """`session.create`, `resolved_voice_transport_mode`, and `live_start` use open DATA
     `transport-adapters.json` instead of closed 4-string checks."""
+
     async def run():
         cfg = Config(data_dir=str(tmp_path), stt="parakeet:v3", live_silence_ms=200)
         s = Session(cfg)
@@ -741,6 +742,7 @@ def test_data_only_transport_adapters_file_override_without_code_changes(tmp_pat
 def test_session_livestream_state_persists_quiet_monologue_to_warm_fts5(tmp_path):
     """End-to-end Session wires `client.state` (`obs_live`, `camera_gaze`) and `memory_store`
     into `self.live_desk` so quiet monologues are recallable via `s.recall_memory()`."""
+
     async def run():
         s = Session(Config(data_dir=str(tmp_path)))
         s.emit = AsyncMock()

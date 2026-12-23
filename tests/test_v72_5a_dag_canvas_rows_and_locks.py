@@ -33,49 +33,110 @@ def test_v72_5a_dag_canvas_rows_cycle_refusal_and_entity_locks(tmp_path) -> None
     store = dag.DagCanvasRowStore(db_file, clock=lambda: now[0])
     try:
         # Both human and AI actors use the exact same MCP row ops
-        store.apply_mcp_op({
-            "op": "upsert_node", "node_id": "n-clip", "room_id": "room-1",
-            "kind": "clip", "title": "Opening A-roll", "made_by": "person:jibran", "x": 10, "y": 20,
-        })
-        store.apply_mcp_op({
-            "op": "upsert_node", "node_id": "n-step", "room_id": "room-1",
-            "kind": "step", "title": "Caption placement", "made_by": "ai:alec", "x": 220, "y": 20,
-        })
-        store.apply_mcp_op({
-            "op": "upsert_node", "node_id": "n-out", "room_id": "room-1",
-            "kind": "output", "title": "Accepted cut", "made_by": "ai:lisa", "x": 440, "y": 20,
-        })
-        store.apply_mcp_op({
-            "op": "add_edge", "edge_id": "e1", "room_id": "room-1",
-            "src_id": "n-clip", "dst_id": "n-step", "kind": "feeds", "made_by": "ai:alec",
-        })
-        store.apply_mcp_op({
-            "op": "add_edge", "edge_id": "e2", "room_id": "room-1",
-            "src_id": "n-step", "dst_id": "n-out", "kind": "feeds", "made_by": "ai:lisa",
-        })
+        store.apply_mcp_op(
+            {
+                "op": "upsert_node",
+                "node_id": "n-clip",
+                "room_id": "room-1",
+                "kind": "clip",
+                "title": "Opening A-roll",
+                "made_by": "person:jibran",
+                "x": 10,
+                "y": 20,
+            }
+        )
+        store.apply_mcp_op(
+            {
+                "op": "upsert_node",
+                "node_id": "n-step",
+                "room_id": "room-1",
+                "kind": "step",
+                "title": "Caption placement",
+                "made_by": "ai:alec",
+                "x": 220,
+                "y": 20,
+            }
+        )
+        store.apply_mcp_op(
+            {
+                "op": "upsert_node",
+                "node_id": "n-out",
+                "room_id": "room-1",
+                "kind": "output",
+                "title": "Accepted cut",
+                "made_by": "ai:lisa",
+                "x": 440,
+                "y": 20,
+            }
+        )
+        store.apply_mcp_op(
+            {
+                "op": "add_edge",
+                "edge_id": "e1",
+                "room_id": "room-1",
+                "src_id": "n-clip",
+                "dst_id": "n-step",
+                "kind": "feeds",
+                "made_by": "ai:alec",
+            }
+        )
+        store.apply_mcp_op(
+            {
+                "op": "add_edge",
+                "edge_id": "e2",
+                "room_id": "room-1",
+                "src_id": "n-step",
+                "dst_id": "n-out",
+                "kind": "feeds",
+                "made_by": "ai:lisa",
+            }
+        )
 
         # Cycle refused cleanly
         with pytest.raises(dag.DagCycleError):
-            store.apply_mcp_op({
-                "op": "add_edge", "edge_id": "e-cycle", "room_id": "room-1",
-                "src_id": "n-out", "dst_id": "n-clip", "kind": "feeds", "made_by": "ai:alec",
-            })
+            store.apply_mcp_op(
+                {
+                    "op": "add_edge",
+                    "edge_id": "e-cycle",
+                    "room_id": "room-1",
+                    "src_id": "n-out",
+                    "dst_id": "n-clip",
+                    "kind": "feeds",
+                    "made_by": "ai:alec",
+                }
+            )
 
         # Entity exclusive lock blocks competing actor (whether human or AI) until released or expired
-        store.apply_mcp_op({"op": "acquire_lock", "entity_id": "n-step", "actor": "ai:alec", "mode": "exclusive", "ttl_s": 10.0})
+        store.apply_mcp_op(
+            {"op": "acquire_lock", "entity_id": "n-step", "actor": "ai:alec", "mode": "exclusive", "ttl_s": 10.0}
+        )
         with pytest.raises(dag.EntityLockConflictError):
-            store.apply_mcp_op({"op": "acquire_lock", "entity_id": "n-step", "actor": "person:jibran", "mode": "exclusive"})
+            store.apply_mcp_op(
+                {"op": "acquire_lock", "entity_id": "n-step", "actor": "person:jibran", "mode": "exclusive"}
+            )
         with pytest.raises(dag.EntityLockConflictError):
-            store.apply_mcp_op({
-                "op": "upsert_node", "node_id": "n-step", "room_id": "room-1",
-                "kind": "step", "title": "Hijacked", "made_by": "person:jibran",
-            })
+            store.apply_mcp_op(
+                {
+                    "op": "upsert_node",
+                    "node_id": "n-step",
+                    "room_id": "room-1",
+                    "kind": "step",
+                    "title": "Hijacked",
+                    "made_by": "person:jibran",
+                }
+            )
 
         # Holder can mutate while holding exclusive lock
-        updated = store.apply_mcp_op({
-            "op": "upsert_node", "node_id": "n-step", "room_id": "room-1",
-            "kind": "step", "title": "Caption placement v2", "made_by": "ai:alec",
-        })
+        updated = store.apply_mcp_op(
+            {
+                "op": "upsert_node",
+                "node_id": "n-step",
+                "room_id": "room-1",
+                "kind": "step",
+                "title": "Caption placement v2",
+                "made_by": "ai:alec",
+            }
+        )
         assert updated["node"]["revision"] == 2
 
         # Lease expiry frees the entity lock automatically

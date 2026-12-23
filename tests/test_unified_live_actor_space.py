@@ -967,7 +967,7 @@ def test_antigravity_parent_merges_with_socket_neon_while_all_subagents_get_role
                         + json.dumps(
                             {
                                 "conversationId": child_a,
-                                "workspaceUris": ["file:///Users/test/dev/xdive"],
+                                "workspaceUris": ["file:///srv/test-home/dev/xdive"],
                             }
                         )
                     ),
@@ -982,7 +982,7 @@ def test_antigravity_parent_merges_with_socket_neon_while_all_subagents_get_role
                         + json.dumps(
                             {
                                 "conversationId": child_b,
-                                "workspaceUris": ["file:///Users/test/dev/xdive"],
+                                "workspaceUris": ["file:///srv/test-home/dev/xdive"],
                             }
                         )
                     ),
@@ -1050,7 +1050,7 @@ def test_antigravity_parent_merges_with_socket_neon_while_all_subagents_get_role
                 pid=87115,
                 ppid=49959,
                 stat="Ss",
-                command="/Users/test/.local/bin/agy acp --gemini-dir /tmp/g --app-data-dir antigravity-acp",
+                command="/srv/test-home/.local/bin/agy acp --gemini-dir /tmp/g --app-data-dir antigravity-acp",
             ),
             ProcessInfo(
                 pid=41227,
@@ -1117,7 +1117,7 @@ def test_antigravity_parent_merges_with_socket_neon_while_all_subagents_get_role
             assert "Voice Gate" in sub_a["name"]
             assert "Subagent Auto-Discovery" in sub_b["name"]
             assert sub_a["name"].split(" · ")[0] != sub_b["name"].split(" · ")[0]
-            assert sub_a["cwd"] == "/Users/test/dev/xdive"
+            assert sub_a["cwd"] == "/srv/test-home/dev/xdive"
             assert sub_b["working_on"] == "Run unit tests"
         finally:
             reader.feed_eof()
@@ -1342,6 +1342,3 @@ def test_t3_code_harness_never_overrides_actual_model_provider_for_socket_and_th
                 await t
 
     asyncio.run(run())
-
-
-

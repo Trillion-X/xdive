@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import re as _re
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
 
@@ -35,8 +36,6 @@ egress = _action_pkg.egress
 gate.resolve_platform = _platforms.resolve_platform  # type: ignore[assignment]
 
 # Re-export helpers/constants from judge-a-shell-command-before-it-runs on gate for parity tests.
-import re as _re
-
 for _sym in dir(gate._shell):
     if not _sym.startswith("__") and not hasattr(gate, _sym):
         setattr(gate, _sym, getattr(gate._shell, _sym))

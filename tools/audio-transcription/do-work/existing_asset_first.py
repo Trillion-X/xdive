@@ -82,9 +82,7 @@ class ExistingAssetFirstResolver:
         aid = str(raw.get("asset_id") or "").strip()
         sha = str(raw.get("content_sha256") or "").strip().casefold()
         prov = str(raw.get("source_provenance") or "").strip()
-        tags = tuple(
-            sorted({str(t).strip().casefold() for t in raw.get("tags", ()) if str(t).strip()})
-        )
+        tags = tuple(sorted({str(t).strip().casefold() for t in raw.get("tags", ()) if str(t).strip()}))
         if not aid or not sha or not prov or not tags:
             raise AssetReuseViolationError(
                 self._reasons["unfiled_new_asset"],
@@ -214,9 +212,10 @@ class ExistingAssetFirstResolver:
                         code="existing_asset_must_be_reused",
                         details={"best_match": qualifying[0], "match_count": len(qualifying)},
                     )
-                if override.get("source") not in self._allowed_overrides or not str(
-                    override.get("citation_id") or ""
-                ).strip():
+                if (
+                    override.get("source") not in self._allowed_overrides
+                    or not str(override.get("citation_id") or "").strip()
+                ):
                     raise AssetReuseViolationError(
                         self._reasons["invalid_override_source"],
                         code="invalid_override_source",
@@ -245,9 +244,7 @@ class ExistingAssetFirstResolver:
     def register_new_asset(self, asset: dict[str, Any]) -> dict[str, Any]:
         """File a net-new or archive-extracted asset into the library with SHA-256 receipt."""
         filed = self._index_asset(asset, allow_duplicate_hash=False)
-        receipt = hashlib.sha256(
-            json.dumps(filed, sort_keys=True).encode("utf-8")
-        ).hexdigest()
+        receipt = hashlib.sha256(json.dumps(filed, sort_keys=True).encode("utf-8")).hexdigest()
         return {
             "filed": True,
             "asset": filed,

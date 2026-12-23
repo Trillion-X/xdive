@@ -250,7 +250,9 @@ def test_the_new_floor_never_loosens_anything(monkeypatch):
     # (require_known_focus=False) and asks in strict mode (require_known_focus=True).
     assert "Send" in verdict(monkeypatch, "press return", el(1, "AXButton", "Send", 0, 0)).reason
     assert verdict(monkeypatch, "press return", None).action == "allow"
-    assert verdict(monkeypatch, "press return", None, require_known_focus=True).reason == "the focused element is unknown"
+    assert (
+        verdict(monkeypatch, "press return", None, require_known_focus=True).reason == "the focused element is unknown"
+    )
     # Space in a text field types a space, it does not send.
     assert verdict(monkeypatch, "press space", el(1, "AXTextArea", "Message", 0, 0)).action == "allow"
     # Not text inputs, and not dicts at all.

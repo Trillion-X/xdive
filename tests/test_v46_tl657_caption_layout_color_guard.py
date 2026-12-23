@@ -28,8 +28,17 @@ clg = _load_mod()
 def test_v46_tl657_centered_captions_black_bars_and_neutral_color_guard() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "youtube", "iphone",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "youtube",
+        "iphone",
     ):
         assert banned not in src
 

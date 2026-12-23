@@ -31,7 +31,19 @@ csr = _load_mod()
 
 def test_v73_3g_cross_screen_and_camera_placement_with_reload(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
-    for banned in ("claude", "codex", "openai", "anthropic", "jibran", "brian", "apple", "sony", "lg", "samsung", "freefall"):
+    for banned in (
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "sony",
+        "lg",
+        "samsung",
+        "freefall",
+    ):
         assert banned not in src
 
     state_file = tmp_path / "cross-screen.json"

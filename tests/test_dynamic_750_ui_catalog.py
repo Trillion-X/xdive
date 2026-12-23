@@ -3,7 +3,7 @@ auto-catalog generator (`generate-ui-catalog.mjs`) wired into canonical
 `createCatalog(...)` / `A2uiSurface` (`mountA2UIScreen`).
 
 Proves:
-1. Exact real indexed count from `/Users/brianakhtar/dev/tool-registry` `origin/main:tools/ui`
+1. Exact real indexed count from the tool-registry repo `origin/main:tools/ui`
    (`controls.json`, `declared-props.json`, `index.ts`, and all `show/**/*.tsx` exports) —
    far beyond the old 26-component ceiling (> 1,100 real `tools/ui` components!).
 2. Automatic Zod prop validation compiled directly from `tools/ui/declared-props.json`
@@ -167,7 +167,15 @@ def test_generated_catalog_matches_origin_main_tools_ui_and_token_discipline() -
 
     # Verify built bundle contains dynamic tools/ui catalog entries & matches WKWebView resources byte-for-byte
     built_js = (SCREENS_BUILT / "screen-layer-host.js").read_text(encoding="utf-8")
-    for marker in ("ScoreRing", "ChoiceTiles", "CompletionRing", "UsageMeter", "FileTree", "HoverPreview", "cards.hover.panels"):
+    for marker in (
+        "ScoreRing",
+        "ChoiceTiles",
+        "CompletionRing",
+        "UsageMeter",
+        "FileTree",
+        "HoverPreview",
+        "cards.hover.panels",
+    ):
         assert marker in built_js, f"Missing tools/ui marker in built bundle: {marker}"
 
     for filename in ("screen-layer-host.html", "screen-layer-host.js", "screen-layer-host.css"):
@@ -232,7 +240,11 @@ def test_dynamic_tools_ui_components_and_declared_props_validation_in_obscura(tm
                                     "kind": "radio",
                                     "chosen": "a2ui",
                                     "tiles": [
-                                        {"id": "a2ui", "label": "A2UI Surface", "description": "Canonical React catalog"},
+                                        {
+                                            "id": "a2ui",
+                                            "label": "A2UI Surface",
+                                            "description": "Canonical React catalog",
+                                        },
                                         {"id": "level1", "label": "Level 1 ES", "description": "Tool-owned module"},
                                     ],
                                 },

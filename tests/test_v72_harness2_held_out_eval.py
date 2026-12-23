@@ -28,9 +28,20 @@ heh = _load_mod()
 def test_v72_held_out_eval_harness_leakage_guard_and_scoring(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos", "harness2",
-        "pathfinder", "gemini",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
+        "harness2",
+        "pathfinder",
+        "gemini",
     ):
         assert banned not in src
 

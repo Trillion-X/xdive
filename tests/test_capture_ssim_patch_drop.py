@@ -1,4 +1,5 @@
 """SPEC 05 tests: 32x32 SSIM>0.95 adjacent-frame patch dropping + Capturer patch_diff metadata."""
+
 from __future__ import annotations
 
 import numpy as np

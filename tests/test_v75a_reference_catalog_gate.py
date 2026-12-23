@@ -28,8 +28,19 @@ rcg = _load_mod()
 def test_v75a_reference_catalog_rows_and_inspiration_only_gate() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "motionsites", "pdoom", "astra", "bakery",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "motionsites",
+        "pdoom",
+        "astra",
+        "bakery",
     ):
         assert banned not in src
 
@@ -61,25 +72,29 @@ def test_v75a_reference_catalog_rows_and_inspiration_only_gate() -> None:
 
     # Registering code_reusable without permissive licence fails closed
     with pytest.raises(rcg.ReferenceCatalogError) as exc_unlic:
-        gate.register_source({
-            "entry_id": "bad-reusable",
-            "source_url": "https://example.org/demo",
-            "categories": ["3d"],
-            "licence_status": "all_rights_reserved",
-            "usage_mode": "code_reusable",
-            "allow_code_copy": True,
-        })
+        gate.register_source(
+            {
+                "entry_id": "bad-reusable",
+                "source_url": "https://example.org/demo",
+                "categories": ["3d"],
+                "licence_status": "all_rights_reserved",
+                "usage_mode": "code_reusable",
+                "allow_code_copy": True,
+            }
+        )
     assert exc_unlic.value.code == "unlicensed_code_reusable_blocked"
 
     # Registering a verified MIT row allows both view_reference and copy_code
-    gate.register_source({
-        "entry_id": "open-mit-helper",
-        "source_url": "https://example.org/open-mit",
-        "categories": ["3d", "motion"],
-        "licence_status": "MIT",
-        "usage_mode": "code_reusable",
-        "allow_code_copy": True,
-    })
+    gate.register_source(
+        {
+            "entry_id": "open-mit-helper",
+            "source_url": "https://example.org/open-mit",
+            "categories": ["3d", "motion"],
+            "licence_status": "MIT",
+            "usage_mode": "code_reusable",
+            "allow_code_copy": True,
+        }
+    )
     assert gate.evaluate_usage(entry_id="open-mit-helper", action="copy_code")["allowed"] is True
     assert len(gate.list_by_category("3d")) >= 4
 

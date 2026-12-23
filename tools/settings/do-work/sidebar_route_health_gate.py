@@ -46,9 +46,7 @@ class SidebarRouteHealthGate:
         self.policy = load_route_health_policy(policy_path)
         self._reasons: dict[str, str] = self.policy["reason_codes"]
         self._required_routes: tuple[str, ...] = tuple(self.policy["required_sidebar_routes"])
-        self._banned_tokens: tuple[str, ...] = tuple(
-            t.casefold() for t in self.policy["banned_user_error_tokens"]
-        )
+        self._banned_tokens: tuple[str, ...] = tuple(t.casefold() for t in self.policy["banned_user_error_tokens"])
         self._allow_per_tab_oauth = bool(self.policy["allow_per_tab_oauth_flow"])
         self._compiled_routes: dict[str, dict[str, Any]] = {}
         self._digest: str = ""

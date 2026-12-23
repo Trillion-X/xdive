@@ -188,7 +188,9 @@ def test_batches_15_16_open_data_and_token_hygiene() -> None:
     css_text = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "screen-layer-host.css").read_text(
         encoding="utf-8"
     )
-    assert not raw_color_re.findall(css_text), f"Raw colors found in screen-layer-host.css: {raw_color_re.findall(css_text)}"
+    assert not raw_color_re.findall(css_text), (
+        f"Raw colors found in screen-layer-host.css: {raw_color_re.findall(css_text)}"
+    )
     for fname in ("collaboration-studio.json", "access-demo-studio.json"):
         txt = (data_dir / fname).read_text(encoding="utf-8")
         assert not raw_color_re.findall(txt), f"Raw colors found in {fname}"
@@ -280,8 +282,18 @@ def test_batch15_part_a_meeting_coaching_classroom_support_phone(tmp_path: Path)
                 "customer_name": "Sam",
                 "agent_name": "Maya Support",
                 "steps": [
-                    {"button_label": "Billing Settings", "instruction": "Tap Billing Settings on the left", "target_x": 180, "target_y": 210},
-                    {"button_label": "Download Invoice", "instruction": "Tap Download Invoice PDF", "target_x": 540, "target_y": 320},
+                    {
+                        "button_label": "Billing Settings",
+                        "instruction": "Tap Billing Settings on the left",
+                        "target_x": 180,
+                        "target_y": 210,
+                    },
+                    {
+                        "button_label": "Download Invoice",
+                        "instruction": "Tap Download Invoice PDF",
+                        "target_x": 540,
+                        "target_y": 320,
+                    },
                 ],
             },
         )
@@ -342,8 +354,14 @@ def test_batch15_part_b_brainstorm_sales_interview_coedit_share(tmp_path: Path) 
         assert code == 200
         ai_idea_id = ai_idea["idea"]["id"]
         # People vote — duplicate vote by same voter overwrites cleanly rather than double-counting
-        _http_json(f"{srv.url}/api/flows/team-brainstorm/{board_id}/vote", {"idea_id": ai_idea_id, "voter": "actor:jibran", "delta": 1})
-        _http_json(f"{srv.url}/api/flows/team-brainstorm/{board_id}/vote", {"idea_id": ai_idea_id, "voter": "actor:jibran", "delta": 1})
+        _http_json(
+            f"{srv.url}/api/flows/team-brainstorm/{board_id}/vote",
+            {"idea_id": ai_idea_id, "voter": "actor:jibran", "delta": 1},
+        )
+        _http_json(
+            f"{srv.url}/api/flows/team-brainstorm/{board_id}/vote",
+            {"idea_id": ai_idea_id, "voter": "actor:jibran", "delta": 1},
+        )
         code, v_res = _http_json(
             f"{srv.url}/api/flows/team-brainstorm/{board_id}/vote",
             {"idea_id": ai_idea_id, "voter": "actor:brian", "delta": 1},
@@ -382,14 +400,27 @@ def test_batch15_part_b_brainstorm_sales_interview_coedit_share(tmp_path: Path) 
             {
                 "candidate_name": "Nadia",
                 "role": "Systems Engineer",
-                "entries": [{"timestamp_s": 180, "question": "Walk through a tough bug", "answer_summary": "Fixed WAL lock contention", "signal": "strong-yes"}],
+                "entries": [
+                    {
+                        "timestamp_s": 180,
+                        "question": "Walk through a tough bug",
+                        "answer_summary": "Fixed WAL lock contention",
+                        "signal": "strong-yes",
+                    }
+                ],
             },
         )
         assert code == 200
         iv_id = iv_res["interview"]["interview_id"]
         code, iv_add = _http_json(
             f"{srv.url}/api/flows/interview-timeline/{iv_id}/answer",
-            {"timestamp_s": 60, "question": "Why Trillion?", "answer_summary": "Open local-first tool portability", "note": "Crisp clarity", "signal": "insight"},
+            {
+                "timestamp_s": 60,
+                "question": "Why Trillion?",
+                "answer_summary": "Open local-first tool portability",
+                "note": "Crisp clarity",
+                "signal": "insight",
+            },
         )
         assert code == 200 and [e["timestamp_s"] for e in iv_add["interview"]["entries"]] == [60, 180]
 
@@ -406,7 +437,13 @@ def test_batch15_part_b_brainstorm_sales_interview_coedit_share(tmp_path: Path) 
         doc_id = co_res["document"]["doc_id"]
         code, co_ed = _http_json(
             f"{srv.url}/api/flows/coedit-doc/{doc_id}/edit",
-            {"actor": "actor:lisa-ai", "label": "Lisa AI", "line": 2, "col": 14, "new_text": "Every actor uses the same cursor model."},
+            {
+                "actor": "actor:lisa-ai",
+                "label": "Lisa AI",
+                "line": 2,
+                "col": 14,
+                "new_text": "Every actor uses the same cursor model.",
+            },
         )
         assert code == 200 and co_ed["document"]["revision"] == 2
         assert len(co_ed["document"]["cursors"]) == 2
@@ -419,7 +456,11 @@ def test_batch15_part_b_brainstorm_sales_interview_coedit_share(tmp_path: Path) 
         )
         assert code == 200
         token = sh_res["share"]["token"]
-        assert sh_res["share"]["item_count"] if "item_count" in sh_res["share"] else len(sh_res["share"]["snapshot_items"]) >= 3
+        assert (
+            sh_res["share"]["item_count"]
+            if "item_count" in sh_res["share"]
+            else len(sh_res["share"]["snapshot_items"]) >= 3
+        )
         code, sh_get = _http_json(f"{srv.url}/api/flows/share-layer/{token}")
         assert code == 200 and sh_get["share"]["views"] == 1
 
@@ -445,7 +486,12 @@ def test_batch16_part_a_apidocs_figma_pair_voicepointer_guidedtap(tmp_path: Path
                 "endpoint": "/v1/layers/items",
                 "summary": "Places an item onto a spatial layer",
                 "params": [
-                    {"name": "kind", "type": "string", "required": True, "explanation": "Descriptor kind from screen-layer-kinds.json"},
+                    {
+                        "name": "kind",
+                        "type": "string",
+                        "required": True,
+                        "explanation": "Descriptor kind from screen-layer-kinds.json",
+                    },
                     {"name": "layer_path", "type": "string", "required": False, "explanation": "Target layer path"},
                 ],
                 "sample_request": {"kind": "sticky-note"},
@@ -455,8 +501,14 @@ def test_batch16_part_a_apidocs_figma_pair_voicepointer_guidedtap(tmp_path: Path
         )
         assert code == 200 and api_res["snippet_item"]["kind"] == "markdown"
         api_id = api_res["explainer"]["doc_id"]
-        code, try_ok = _http_json(f"{srv.url}/api/flows/api-docs-explain/{api_id}/try", {"overrides": {"layer_path": "/demo"}})
-        assert code == 200 and try_ok["run"]["status"] == 200 and try_ok["run"]["response"]["echo"]["layer_path"] == "/demo"
+        code, try_ok = _http_json(
+            f"{srv.url}/api/flows/api-docs-explain/{api_id}/try", {"overrides": {"layer_path": "/demo"}}
+        )
+        assert (
+            code == 200
+            and try_ok["run"]["status"] == 200
+            and try_ok["run"]["response"]["echo"]["layer_path"] == "/demo"
+        )
 
         # 019: Design review with comments pinned to Figma items
         code, fig_res = _http_json(
@@ -464,7 +516,9 @@ def test_batch16_part_a_apidocs_figma_pair_voicepointer_guidedtap(tmp_path: Path
             {
                 "frame_name": "Checkout Modal v3",
                 "figma_url": "https://figma.com/file/abc/checkout",
-                "comments": [{"x_pct": 30, "y_pct": 42, "author": "actor:jibran", "text": "Increase CTA padding to 16px"}],
+                "comments": [
+                    {"x_pct": 30, "y_pct": 42, "author": "actor:jibran", "text": "Increase CTA padding to 16px"}
+                ],
             },
         )
         assert code == 200 and len(fig_res["mark_ops"]) == 1
@@ -498,7 +552,13 @@ def test_batch16_part_a_apidocs_figma_pair_voicepointer_guidedtap(tmp_path: Path
         pair_id = pair_res["session"]["session_id"]
         code, pair_upd = _http_json(
             f"{srv.url}/api/flows/pair-programming/{pair_id}/update",
-            {"actor": "actor:dev-b", "label": "Lisa AI", "line": 2, "col": 24, "replace_line": "  return path.trim() || '/';"},
+            {
+                "actor": "actor:dev-b",
+                "label": "Lisa AI",
+                "line": 2,
+                "col": 24,
+                "replace_line": "  return path.trim() || '/';",
+            },
         )
         assert code == 200 and pair_upd["session"]["revision"] == 2 and 2 in pair_upd["session"]["edited_lines"]
 
@@ -522,8 +582,18 @@ def test_batch16_part_a_apidocs_figma_pair_voicepointer_guidedtap(tmp_path: Path
             {
                 "goal": "Join Video Call",
                 "steps": [
-                    {"button_name": "Green Join Button", "plain_instruction": "Tap the big green button.", "target_x": 320, "target_y": 260},
-                    {"button_name": "Camera On", "plain_instruction": "Tap the camera picture so family can see you.", "target_x": 410, "target_y": 460},
+                    {
+                        "button_name": "Green Join Button",
+                        "plain_instruction": "Tap the big green button.",
+                        "target_x": 320,
+                        "target_y": 260,
+                    },
+                    {
+                        "button_name": "Camera On",
+                        "plain_instruction": "Tap the camera picture so family can see you.",
+                        "target_x": 410,
+                        "target_y": 460,
+                    },
                 ],
             },
         )
@@ -680,7 +750,9 @@ def test_live_obscura_dom_batches_15_16_components(tmp_path: Path) -> None:
         steps=[{"label": "Tap Photos", "hint": "Rainbow flower icon", "x_pct": 30, "y_pct": 70}],
         layer_path=lp,
     )
-    bs = bridge_a.create_brainstorm_board(prompt="Growth Ideas", ideas=[{"id": "i1", "text": "Open Demo", "made_by": "actor:jibran"}], layer_path=lp)
+    bs = bridge_a.create_brainstorm_board(
+        prompt="Growth Ideas", ideas=[{"id": "i1", "text": "Open Demo", "made_by": "actor:jibran"}], layer_path=lp
+    )
     bridge_a.add_brainstorm_idea(bs["board"]["board_id"], text="Live Tweet Rebuild", actor="actor:lisa-ai")
     bridge_a.place_sales_demo_with_live_data(
         title="Live Pitch",
@@ -690,7 +762,14 @@ def test_live_obscura_dom_batches_15_16_components(tmp_path: Path) -> None:
     )
     bridge_a.start_interview_notes(
         candidate_name="Nadia",
-        entries=[{"timestamp_s": 45, "question": "Design approach?", "answer_summary": "Data-first open registries", "signal": "strong-yes"}],
+        entries=[
+            {
+                "timestamp_s": 45,
+                "question": "Design approach?",
+                "answer_summary": "Data-first open registries",
+                "signal": "strong-yes",
+            }
+        ],
         layer_path=lp,
     )
     co = bridge_a.open_coedit_document(
@@ -699,7 +778,9 @@ def test_live_obscura_dom_batches_15_16_components(tmp_path: Path) -> None:
         initial_cursors=[{"actor": "actor:jibran", "label": "Jibran", "line": 1, "col": 4}],
         layer_path=lp,
     )
-    bridge_a.apply_coedit_operation(co["document"]["doc_id"], actor="actor:lisa-ai", label="Lisa AI", line=2, col=8, new_text="Co-edited live")
+    bridge_a.apply_coedit_operation(
+        co["document"]["doc_id"], actor="actor:lisa-ai", label="Lisa AI", line=2, col=8, new_text="Co-edited live"
+    )
     bridge_a.create_shared_layer_link(source_layer_path=lp, title="Live Showcase", scope="view", card_layer_path=lp)
 
     with _ThreadedBridgeServer(bridge_a) as srv_a:
@@ -728,7 +809,9 @@ def test_live_obscura_dom_batches_15_16_components(tmp_path: Path) -> None:
         )
         assert probe_a["meetingCard"] is True and probe_a["meetingRows"] == 2
         assert probe_a["coachingCard"] is True
-        assert probe_a["classroomCard"] is True and probe_a["classroomSvg"] is True and probe_a["classroomStudents"] == 20
+        assert (
+            probe_a["classroomCard"] is True and probe_a["classroomSvg"] is True and probe_a["classroomStudents"] == 20
+        )
         assert probe_a["supportCard"] is True and probe_a["supportRemoteClick"] == "false"
         assert probe_a["phoneCard"] is True
         assert probe_a["brainstormCard"] is True and probe_a["brainstormIdeas"] == 2
@@ -761,10 +844,14 @@ def test_live_obscura_dom_batches_15_16_components(tmp_path: Path) -> None:
         layer_path=lp,
     )
     vp = bridge_b.configure_voice_pointer_assist(pointer_x=200, pointer_y=150, layer_path=lp)
-    bridge_b.execute_voice_pointer_command(vp["session"]["session_id"], utterance="tap here", pointer_x=240, pointer_y=180)
+    bridge_b.execute_voice_pointer_command(
+        vp["session"]["session_id"], utterance="tap here", pointer_x=240, pointer_y=180
+    )
     bridge_b.place_guided_tap_beacon(
         goal="Open Photos",
-        steps=[{"button_name": "Photos App", "plain_instruction": "Tap the flower icon", "target_x": 180, "target_y": 240}],
+        steps=[
+            {"button_name": "Photos App", "plain_instruction": "Tap the flower icon", "target_x": 180, "target_y": 240}
+        ],
         layer_path=lp,
     )
     bridge_b.start_kids_character_guide(

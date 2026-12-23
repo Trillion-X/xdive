@@ -28,8 +28,17 @@ ewr = _load_mod()
 def test_v46_tl608_review_teleprompter_progress_inside_workspace() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
     ):
         assert banned not in src
 
@@ -42,37 +51,43 @@ def test_v46_tl608_review_teleprompter_progress_inside_workspace() -> None:
 
     # Separate-site URL for teleprompter fails closed
     with pytest.raises(ewr.EmbeddedScreenError) as exc_ext:
-        router.compile_mounts([
-            {"screen_id": "review", "target_url": "/review", "uses_shared_session": True},
-            {
-                "screen_id": "teleprompter",
-                "target_url": "https://teleprompter.other-site.invalid/run",
-                "uses_shared_session": True,
-            },
-            {"screen_id": "progress", "target_url": "/progress", "uses_shared_session": True},
-        ])
+        router.compile_mounts(
+            [
+                {"screen_id": "review", "target_url": "/review", "uses_shared_session": True},
+                {
+                    "screen_id": "teleprompter",
+                    "target_url": "https://teleprompter.other-site.invalid/run",
+                    "uses_shared_session": True,
+                },
+                {"screen_id": "progress", "target_url": "/progress", "uses_shared_session": True},
+            ]
+        )
     assert exc_ext.value.code == "external_site_forbidden"
 
     # Cross-origin iframe for review fails closed
     with pytest.raises(ewr.EmbeddedScreenError) as exc_iframe:
-        router.compile_mounts([
-            {
-                "screen_id": "review",
-                "target_url": "https://review.other-site.invalid/embed",
-                "mount_mode": "iframe",
-                "uses_shared_session": True,
-            },
-            {"screen_id": "teleprompter", "target_url": "/teleprompter", "uses_shared_session": True},
-            {"screen_id": "progress", "target_url": "/progress", "uses_shared_session": True},
-        ])
+        router.compile_mounts(
+            [
+                {
+                    "screen_id": "review",
+                    "target_url": "https://review.other-site.invalid/embed",
+                    "mount_mode": "iframe",
+                    "uses_shared_session": True,
+                },
+                {"screen_id": "teleprompter", "target_url": "/teleprompter", "uses_shared_session": True},
+                {"screen_id": "progress", "target_url": "/progress", "uses_shared_session": True},
+            ]
+        )
     assert exc_iframe.value.code == "cross_origin_iframe_forbidden"
 
     # Missing progress screen fails closed
     with pytest.raises(ewr.EmbeddedScreenError) as exc_miss:
-        router.compile_mounts([
-            {"screen_id": "review", "target_url": "/review", "uses_shared_session": True},
-            {"screen_id": "teleprompter", "target_url": "/teleprompter", "uses_shared_session": True},
-        ])
+        router.compile_mounts(
+            [
+                {"screen_id": "review", "target_url": "/review", "uses_shared_session": True},
+                {"screen_id": "teleprompter", "target_url": "/teleprompter", "uses_shared_session": True},
+            ]
+        )
     assert exc_miss.value.code == "missing_embedded_screen"
     assert "progress" in exc_miss.value.details["missing_screens"]
 

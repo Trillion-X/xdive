@@ -2,7 +2,6 @@
 and the voice gate is off, with the command in its log line, until the file is installed."""
 
 import json
-import shutil
 import subprocess
 import sys
 from importlib.resources import files
@@ -29,15 +28,25 @@ def test_the_pin_is_pinned_and_licensed():
     ((name, (remote, size, sha)),) = m.files.items()
     assert len(m.revision) == 40 and len(sha) == 64 and size == 26530309
     assert (name, remote) == ("voxceleb_resnet34_LM.onnx", "voxceleb_resnet34_LM.onnx")
-    assert json.loads(files("xdive").joinpath("voice-model.json").read_text(encoding="utf-8"))["rows"]["onnx"]["licence"] == "cc-by-4.0"
+    assert (
+        json.loads(files("xdive").joinpath("voice-model.json").read_text(encoding="utf-8"))["rows"]["onnx"]["licence"]
+        == "cc-by-4.0"
+    )
 
 
 def test_importing_the_gate_with_no_tools_folder_starts_the_brain(tmp_path):
     """Importing the gate and its model row works cleanly without know-who-is-in-this."""
     repo_src = Path(__file__).resolve().parents[1] / "src"
     out = subprocess.run(
-        [sys.executable, "-B", "-c", "import xdive.audio.voice_gate, xdive.audio.voice_model as v; print(v.model().revision)"],
-        capture_output=True, text=True, cwd=tmp_path,
+        [
+            sys.executable,
+            "-B",
+            "-c",
+            "import xdive.audio.voice_gate, xdive.audio.voice_model as v; print(v.model().revision)",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
         env={"PYTHONPATH": str(repo_src), "XDIVE_MODELS_DIR": str(tmp_path / "models"), "PATH": "/usr/bin:/bin"},
     )
     assert out.returncode == 0, out.stderr[-800:]

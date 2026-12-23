@@ -76,9 +76,7 @@ def test_v75a_refuses_automatic_and_uncited_dead_air_cuts(tmp_path):
         cut_named_pauses_wav(
             src,
             out,
-            named_pauses=[
-                NamedPauseSpan(300.0, 800.0, citation_row_id="brief:99", citation_source="builder_brief")
-            ],
+            named_pauses=[NamedPauseSpan(300.0, 800.0, citation_row_id="brief:99", citation_source="builder_brief")],
         )
     assert e4.value.code == "forbidden_citation_source"
 

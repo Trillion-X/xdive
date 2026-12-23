@@ -28,9 +28,21 @@ icv = _load_mod()
 def test_finding_registry_import_closure_validator_and_live_scan(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "kngf222", "workshop", "github", "trillion", "freefall", "jibran",
-        "brian", "openai", "anthropic", "claude", "codex", "gemini",
-        "apple", "macos", "iphone",
+        "kngf222",
+        "workshop",
+        "github",
+        "trillion",
+        "freefall",
+        "jibran",
+        "brian",
+        "openai",
+        "anthropic",
+        "claude",
+        "codex",
+        "gemini",
+        "apple",
+        "macos",
+        "iphone",
     ):
         assert banned not in src
 
@@ -118,8 +130,7 @@ def test_finding_registry_import_closure_sub_1ms_benchmark() -> None:
     val.register_graph(
         copied_tools={f"tool-{i:03d}": ["tool.json", "show/index.css"] for i in range(120)},
         imports={
-            f"tool-{i:03d}": [{"target_tool": f"tool-{i - 1:03d}", "target_path": "tool.json"}]
-            for i in range(1, 120)
+            f"tool-{i:03d}": [{"target_tool": f"tool-{i - 1:03d}", "target_path": "tool.json"}] for i in range(1, 120)
         },
         persist=False,
     )

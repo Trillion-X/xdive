@@ -27,7 +27,7 @@ from unittest.mock import patch
 
 import pytest
 
-from xdive.live import LiveActor, LiveActorRegistry
+from xdive.live import LiveActor
 from xdive.server import Hub, flow_dispatch, wake
 
 
@@ -123,7 +123,9 @@ def test_busy_t3_session_triggers_dispatch_or_spawn_instead_of_spraying_35_messa
             return f"thread-parallel-{len(spawned_intents)}", None
 
         monkeypatch.setattr(wake, "command", lambda where, wait=True: list(blocking_wake_argv))
-        monkeypatch.setattr(wake, "spawn_command", lambda project=None, title="Parallel task", harness=None: ["fake-spawn"])
+        monkeypatch.setattr(
+            wake, "spawn_command", lambda project=None, title="Parallel task", harness=None: ["fake-spawn"]
+        )
         monkeypatch.setattr(wake, "spawn", fake_spawn)
         monkeypatch.setattr(wake, "busy_probe_command", lambda where: None)
 
@@ -397,7 +399,9 @@ def test_spawn_async_and_trigger_launch_25_slow_workers_concurrently_without_blo
                 "print(json.dumps({'threadId': 'th-' + str(len(words))}))"
             ),
         ]
-        monkeypatch.setattr(wake, "spawn_command", lambda project=None, title="Parallel task", harness=None: list(slow_worker))
+        monkeypatch.setattr(
+            wake, "spawn_command", lambda project=None, title="Parallel task", harness=None: list(slow_worker)
+        )
 
         hub = Hub(cfg=None)
         intents = [f"Worker task {i}" for i in range(1, 26)]

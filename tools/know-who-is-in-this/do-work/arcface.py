@@ -9,7 +9,9 @@ import numpy as np
 import onnxruntime as ort
 
 FOLDER = os.environ.get("BUFFALO_L", os.path.expanduser("~/.insightface/models/buffalo_l"))
-TEMPLATE = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]], np.float32)
+TEMPLATE = np.array(
+    [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]], np.float32
+)
 
 
 def nms(rows, threshold=0.4):
@@ -30,27 +32,48 @@ class Faces:
         models = models or {}
         options = ort.SessionOptions()
         options.intra_op_num_threads = 2
-        self.detector = ort.InferenceSession(models.get("detector") or os.path.join(FOLDER, "det_10g.onnx"), options, providers=["CPUExecutionProvider"])
-        self.recognizer = ort.InferenceSession(models.get("recognizer") or os.path.join(FOLDER, "w600k_r50.onnx"), options, providers=["CPUExecutionProvider"])
+        self.detector = ort.InferenceSession(
+            models.get("detector") or os.path.join(FOLDER, "det_10g.onnx"), options, providers=["CPUExecutionProvider"]
+        )
+        self.recognizer = ort.InferenceSession(
+            models.get("recognizer") or os.path.join(FOLDER, "w600k_r50.onnx"),
+            options,
+            providers=["CPUExecutionProvider"],
+        )
 
     def find(self, rgb, threshold=0.5, side=640):
         """Faces in an RGB picture (H, W, 3 uint8), the whole picture searched once at 640 px."""
         height, width = rgb.shape[:2]
         scale = min(side / height, side / width)
         board = np.zeros((side, side, 3), np.uint8)
-        board[:int(height * scale), :int(width * scale)] = cv2.resize(rgb, (int(width * scale), int(height * scale)))
+        board[: int(height * scale), : int(width * scale)] = cv2.resize(rgb, (int(width * scale), int(height * scale)))
         blob = cv2.dnn.blobFromImage(board, 1 / 128, (side, side), (127.5, 127.5, 127.5), swapRB=False)
         out = self.detector.run(None, {self.detector.get_inputs()[0].name: blob})
         rows = []
         for i, stride in enumerate((8, 16, 32)):
-            score, box, mark = out[i].reshape(-1), out[i + 3].reshape(-1, 4) * stride, out[i + 6].reshape(-1, 10) * stride
+            score, box, mark = (
+                out[i].reshape(-1),
+                out[i + 3].reshape(-1, 4) * stride,
+                out[i + 6].reshape(-1, 10) * stride,
+            )
             cells = side // stride
-            grid = np.repeat(np.stack(np.mgrid[:cells, :cells][::-1], -1).reshape(-1, 2).astype(np.float32) * stride, 2, axis=0)
+            grid = np.repeat(
+                np.stack(np.mgrid[:cells, :cells][::-1], -1).reshape(-1, 2).astype(np.float32) * stride, 2, axis=0
+            )
             hit = score >= threshold
             if not hit.any():
                 continue
             at = grid[hit]
-            rows.append(np.hstack([at - box[hit][:, :2], at + box[hit][:, 2:], score[hit][:, None], np.concatenate([at + mark[hit][:, j:j + 2] for j in range(0, 10, 2)], 1)]))
+            rows.append(
+                np.hstack(
+                    [
+                        at - box[hit][:, :2],
+                        at + box[hit][:, 2:],
+                        score[hit][:, None],
+                        np.concatenate([at + mark[hit][:, j : j + 2] for j in range(0, 10, 2)], 1),
+                    ]
+                )
+            )
         if not rows:
             return np.zeros((0, 15), np.float32)
         rows = np.vstack(rows)

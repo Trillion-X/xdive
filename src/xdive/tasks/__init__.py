@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import sys
-
 from .._budag import load_tool_file
 
 _mod = load_tool_file(

@@ -64,7 +64,9 @@ def _build_audio_library() -> list[dict]:
                 "lufs": -19.0 if is_opener else -17.5,
                 "bpm": 108.0 + (i % 6) * 2.0,
                 "musical_key": "DM" if i % 4 == 0 else "AM",
-                "tags": ["opener", "instrumental", "driving", "kinetic"] if is_opener else ["outro", "resolve", "warm", "crisp"],
+                "tags": ["opener", "instrumental", "driving", "kinetic"]
+                if is_opener
+                else ["outro", "resolve", "warm", "crisp"],
             }
         )
     return rows
@@ -73,8 +75,18 @@ def _build_audio_library() -> list[dict]:
 def test_v46_tl719_composes_verified_sonic_identity_from_kept_libraries() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "ethos", "epidemic", "artlist",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "ethos",
+        "epidemic",
+        "artlist",
     ):
         assert banned not in src
 

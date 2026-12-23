@@ -28,8 +28,18 @@ pri = _load_mod()
 def test_v71_publications_design_reference_and_pdf_archive_index(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos", "discovery",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
+        "discovery",
     ):
         assert banned not in src
 
@@ -48,38 +58,40 @@ def test_v71_publications_design_reference_and_pdf_archive_index(tmp_path: Path)
     assert exc_promo.value.code == "unconfirmed_source_cannot_promote"
 
     # Ingest all three corpora: publication, design_reference, pdf_archive
-    idx.bulk_add([
-        {
-            "entry_id": "pub-001",
-            "title": "Swiss Grid Typography Handbook",
-            "corpus_kind": "publication",
-            "source_url": "https://archive.example/swiss-grid",
-            "source_status": "confirmed",
-            "licence_status": "CC-BY-4.0",
-            "verification_ref": "receipt-001",
-            "tags": ["typography", "grid"],
-        },
-        {
-            "entry_id": "ref-001",
-            "title": "Editorial Motion Timing Atlas",
-            "corpus_kind": "design_reference",
-            "source_url": "https://archive.example/motion-atlas",
-            "source_status": "confirmed",
-            "licence_status": "MIT",
-            "verification_ref": "receipt-002",
-            "tags": ["motion", "editorial"],
-        },
-        {
-            "entry_id": "pdf-001",
-            "title": "Industrial Print Specimen Archive 1974",
-            "corpus_kind": "pdf_archive",
-            "source_url": "blob://archives/print-1974.pdf",
-            "source_status": "confirmed",
-            "licence_status": "Public-Domain",
-            "verification_ref": "receipt-003",
-            "tags": ["print", "typography", "specimen"],
-        },
-    ])
+    idx.bulk_add(
+        [
+            {
+                "entry_id": "pub-001",
+                "title": "Swiss Grid Typography Handbook",
+                "corpus_kind": "publication",
+                "source_url": "https://archive.example/swiss-grid",
+                "source_status": "confirmed",
+                "licence_status": "CC-BY-4.0",
+                "verification_ref": "receipt-001",
+                "tags": ["typography", "grid"],
+            },
+            {
+                "entry_id": "ref-001",
+                "title": "Editorial Motion Timing Atlas",
+                "corpus_kind": "design_reference",
+                "source_url": "https://archive.example/motion-atlas",
+                "source_status": "confirmed",
+                "licence_status": "MIT",
+                "verification_ref": "receipt-002",
+                "tags": ["motion", "editorial"],
+            },
+            {
+                "entry_id": "pdf-001",
+                "title": "Industrial Print Specimen Archive 1974",
+                "corpus_kind": "pdf_archive",
+                "source_url": "blob://archives/print-1974.pdf",
+                "source_status": "confirmed",
+                "licence_status": "Public-Domain",
+                "verification_ref": "receipt-003",
+                "tags": ["print", "typography", "specimen"],
+            },
+        ]
+    )
 
     # Unified search across publications & PDF archives
     typo = idx.search(query="typography", confirmed_only=True)

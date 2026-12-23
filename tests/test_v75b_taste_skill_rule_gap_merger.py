@@ -28,10 +28,25 @@ srm = _load_mod()
 def test_v75b_taste_skill_rule_gap_merger_dedup_and_guards(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "leonxlnx", "jakubkrehel", "elayadesign", "atharvsinh", "mobbin",
-        "21st", "construct", "openai", "anthropic", "claude", "codex",
-        "gemini", "jibran", "brian", "apple", "freefall", "trillion",
-        "macos", "iphone",
+        "leonxlnx",
+        "jakubkrehel",
+        "elayadesign",
+        "atharvsinh",
+        "mobbin",
+        "21st",
+        "construct",
+        "openai",
+        "anthropic",
+        "claude",
+        "codex",
+        "gemini",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "macos",
+        "iphone",
     ):
         assert banned not in src
 

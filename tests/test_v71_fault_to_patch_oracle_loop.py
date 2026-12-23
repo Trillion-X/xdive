@@ -28,9 +28,22 @@ fpl = _load_mod()
 def test_v71_fault_to_patch_loop_gates_and_oracle_rewards(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "llm.asm", "alesha", "minicpm", "grpo", "openai", "anthropic",
-        "claude", "codex", "gemini", "jibran", "brian", "apple",
-        "freefall", "trillion", "macos", "iphone",
+        "llm.asm",
+        "alesha",
+        "minicpm",
+        "grpo",
+        "openai",
+        "anthropic",
+        "claude",
+        "codex",
+        "gemini",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "macos",
+        "iphone",
     ):
         assert banned not in src
 

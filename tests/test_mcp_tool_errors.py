@@ -26,10 +26,12 @@ def _daemon_bin() -> Path:
     cands = []
     if env_p := os.environ.get("XDIVE_DAEMON_BIN"):
         cands.append(Path(env_p))
-    cands.extend([
-        REPO_ROOT / "crates" / "xdive-daemon" / "target" / "debug" / exe,
-        REPO_ROOT / "crates" / "xdive-daemon" / "target" / "release" / exe,
-    ])
+    cands.extend(
+        [
+            REPO_ROOT / "crates" / "xdive-daemon" / "target" / "debug" / exe,
+            REPO_ROOT / "crates" / "xdive-daemon" / "target" / "release" / exe,
+        ]
+    )
     for p in cands:
         if p.is_file() and os.access(p, os.X_OK):
             return p
@@ -46,10 +48,20 @@ def test_python_mcp_package_is_retired():
 def test_rust_mcp_stdio_lists_34_tools_and_reports_clean_errors():
     bin_path = _daemon_bin()
     requests = [
-        {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-03-26", "clientInfo": {"name": "pytest"}}},
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-03-26", "clientInfo": {"name": "pytest"}},
+        },
         {"jsonrpc": "2.0", "method": "notifications/initialized"},
         {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
-        {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "xdive_point", "arguments": {"instruction": ""}}},
+        {
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "xdive_point", "arguments": {"instruction": ""}},
+        },
         {"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "xdive_nonexistent", "arguments": {}}},
     ]
     payload = "\n".join(json.dumps(r) for r in requests) + "\n{bad-json\n"
@@ -135,7 +147,14 @@ def test_rust_http_post_mcp_end_to_end():
 
             # tools/call -> live control socket round-trip
             code, body = post_mcp(
-                json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "xdive_actors", "arguments": {}}}).encode()
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 2,
+                        "method": "tools/call",
+                        "params": {"name": "xdive_actors", "arguments": {}},
+                    }
+                ).encode()
             )
             assert code == 200
             res = json.loads(body)["result"]

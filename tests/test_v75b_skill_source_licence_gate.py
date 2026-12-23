@@ -28,9 +28,22 @@ slg = _load_mod()
 def test_v75b_stageshow_source_licence_gate_and_blockers(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "stageshow", "benji", "taylor", "github", "openai", "anthropic",
-        "claude", "codex", "gemini", "jibran", "brian", "apple",
-        "freefall", "trillion", "macos", "iphone",
+        "stageshow",
+        "benji",
+        "taylor",
+        "github",
+        "openai",
+        "anthropic",
+        "claude",
+        "codex",
+        "gemini",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "macos",
+        "iphone",
     ):
         assert banned not in src
 

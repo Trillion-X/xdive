@@ -153,7 +153,9 @@ def test_v72_2c_verified_identity_grant_persistence_readback_and_revocation(tmp_
     reloaded = IdentityTeamGrantStore(ledger)
     assert len(reloaded.list_team_grants("team:ethos")) == 2
 
-    chk_lisa = reloaded.check_access(agent_id="ai:alec", team_id="team:ethos", identity=lisa, required_scope="use_agent")
+    chk_lisa = reloaded.check_access(
+        agent_id="ai:alec", team_id="team:ethos", identity=lisa, required_scope="use_agent"
+    )
     assert chk_lisa["allowed"] is True
     assert chk_lisa["grant_id"] == g1.grant_id
 

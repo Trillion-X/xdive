@@ -28,8 +28,18 @@ ngi = _load_mod()
 def test_v72_no_global_input_gate_and_anydive_rejection(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos", "anydive",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
+        "anydive",
         "jd-opensource",
     ):
         assert banned not in src

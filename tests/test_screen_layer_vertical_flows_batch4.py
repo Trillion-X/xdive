@@ -122,14 +122,21 @@ def test_ledger_item_089_window_anchored_notes_track_live_move_and_scroll(tmp_pa
     bridge = ScreenLayerBridge(data_dir=tmp_path / "sl", port=0, write_url_file=False)
 
     # Verify Swift bridge encoder exists and emits syncWindowBounds
-    swift_src = (REPO_ROOT / "app" / "Sources" / "XdiveClient" / "UI" / "ScreenLayerHostController.swift").read_text(encoding="utf-8")
+    swift_src = (REPO_ROOT / "app" / "Sources" / "XdiveClient" / "UI" / "ScreenLayerHostController.swift").read_text(
+        encoding="utf-8"
+    )
     assert "scriptForWindowAnchorMove" in swift_src
     assert "syncWindowBounds" in swift_src
 
     anchor_res = bridge.anchor_note_to_window_element(
         window_id="browser:dia:win-42",
         window_frame={"x": 100, "y": 80, "width": 1000, "height": 800},
-        element={"id": "cta-pricing", "role": "AXButton", "title": "Start Trial", "rect": {"x": 300, "y": 240, "width": 240, "height": 130}},
+        element={
+            "id": "cta-pricing",
+            "role": "AXButton",
+            "title": "Start Trial",
+            "rect": {"x": 300, "y": 240, "width": 240, "height": 130},
+        },
         note_text="This button opens the annual checkout modal with zero trial card gate.",
         actor="actor:ai-explainer",
     )
@@ -360,8 +367,16 @@ def test_ledger_use_002_hook_options_as_cards_picked_by_voice_obscura(tmp_path: 
                 "video_title": "Screen Layer Launch",
                 "hooks": [
                     {"id": "hook-1", "label": "Speed Shock", "text": "Watch 3 AIs debug a live page in 4 seconds."},
-                    {"id": "hook-2", "label": "Federer Split", "text": "I put Federer's forehand on top of mine at exact contact."},
-                    {"id": "hook-3", "label": "Zero Clutter", "text": "Why your AI workspace hides everything you aren't talking about."},
+                    {
+                        "id": "hook-2",
+                        "label": "Federer Split",
+                        "text": "I put Federer's forehand on top of mine at exact contact.",
+                    },
+                    {
+                        "id": "hook-3",
+                        "label": "Zero Clutter",
+                        "text": "Why your AI workspace hides everything you aren't talking about.",
+                    },
                 ],
             },
         )
@@ -403,10 +418,14 @@ def test_ledger_use_002_hook_options_as_cards_picked_by_voice_obscura(tmp_path: 
 def test_ledger_use_001_video_compare_contact_sync_and_dual_ink_obscura(tmp_path: Path) -> None:
     """ledger:use:001 — VideoCompare kind wraps compare-two-movements-side-by-side contact offset + dual ink overlay."""
     # Verify zero raw hex/rgba token compliance after adding VideoCompare
-    src_css = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "screen-layer-host.css").read_text(encoding="utf-8")
+    src_css = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "screen-layer-host.css").read_text(
+        encoding="utf-8"
+    )
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b", src_css), "Raw hex found in screen-layer-host.css"
     assert not re.search(r"\brgba?\(", src_css), "Raw rgb/rgba found in screen-layer-host.css"
-    src_tsx = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "a2ui-catalog.tsx").read_text(encoding="utf-8")
+    src_tsx = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "a2ui-catalog.tsx").read_text(
+        encoding="utf-8"
+    )
     assert not re.search(r"#[0-9a-fA-F]{6}\b", src_tsx), "Raw hex found in a2ui-catalog.tsx"
     assert not re.search(r"\brgba?\(", src_tsx), "Raw rgb/rgba found in a2ui-catalog.tsx"
 
@@ -417,8 +436,18 @@ def test_ledger_use_001_video_compare_contact_sync_and_dual_ink_obscura(tmp_path
             {
                 "title": "Federer vs Jibran Forehand Contact",
                 "fps": 60,
-                "left": {"label": "Federer", "contactSeconds": 1.45, "mediaId": "clip:federer", "annotationLabel": "Racquet face"},
-                "right": {"label": "Jibran", "contactSeconds": 2.10, "mediaId": "clip:jibran", "annotationLabel": "Wrist lag"},
+                "left": {
+                    "label": "Federer",
+                    "contactSeconds": 1.45,
+                    "mediaId": "clip:federer",
+                    "annotationLabel": "Racquet face",
+                },
+                "right": {
+                    "label": "Jibran",
+                    "contactSeconds": 2.10,
+                    "mediaId": "clip:jibran",
+                    "annotationLabel": "Wrist lag",
+                },
             },
         )
         assert res["ok"] is True

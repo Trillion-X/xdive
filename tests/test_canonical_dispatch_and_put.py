@@ -7,12 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 
-import pytest
 
-from xdive.server import Hub, flow_dispatch, placed_items, wake
+from xdive.server import Hub, flow_dispatch, wake
 
 
 class FakeSession:
@@ -52,17 +50,20 @@ async def _test_put_list_clear():
     session = FakeSession()
     hub.sessions.add(session)
 
-    res = await _send_control(hub, {
-        "op": "put",
-        "client": "t3-neon",
-        "space": "screen",
-        "item_kind": "text",
-        "item_id": "persistent-note-1",
-        "text": "Ethos V77-17 is live 100%",
-        "persistence": "persistent",
-        "made_by": "ai:neon",
-        "at": {"x": 120, "y": 90},
-    })
+    res = await _send_control(
+        hub,
+        {
+            "op": "put",
+            "client": "t3-neon",
+            "space": "screen",
+            "item_kind": "text",
+            "item_id": "persistent-note-1",
+            "text": "Ethos V77-17 is live 100%",
+            "persistence": "persistent",
+            "made_by": "ai:neon",
+            "at": {"x": 120, "y": 90},
+        },
+    )
     assert "error" not in res, res
     placed = res["value"]["placed"]
     assert placed["item_id"] == "persistent-note-1"
@@ -79,14 +80,17 @@ async def _test_put_list_clear():
     assert len(listed["value"]["items"]) == 1
 
     # Invalid persistence fails closed via canonical put-item.mjs
-    bad = await _send_control(hub, {
-        "op": "put",
-        "space": "screen",
-        "item_kind": "text",
-        "text": "bad",
-        "persistence": "magic_never",
-        "made_by": "ai:neon",
-    })
+    bad = await _send_control(
+        hub,
+        {
+            "op": "put",
+            "space": "screen",
+            "item_kind": "text",
+            "text": "bad",
+            "persistence": "magic_never",
+            "made_by": "ai:neon",
+        },
+    )
     assert "error" in bad
 
     cleared = await _send_control(hub, {"op": "clear_placed", "item_id": "persistent-note-1"})
@@ -105,12 +109,15 @@ async def _test_modality_agnostic_trigger():
     hub._active_wakes.add("t3-neon")  # Neon is busy on another turn
 
     # Dry-run gesture trigger while Neon is busy -> auto-spawns worker-1 with zero keywords
-    res = await _send_control(hub, {
-        "op": "trigger",
-        "modality": "gesture",
-        "payload": {"gesture": "two-finger-tap"},
-        "dry_run": True,
-    })
+    res = await _send_control(
+        hub,
+        {
+            "op": "trigger",
+            "modality": "gesture",
+            "payload": {"gesture": "two-finger-tap"},
+            "dry_run": True,
+        },
+    )
     assert "error" not in res, res
     val = res["value"]
     assert val["ok"] is True
@@ -139,11 +146,14 @@ async def _test_modality_agnostic_trigger():
         patch.object(wake, "run", side_effect=fake_run),
         patch.object(wake, "message", side_effect=lambda heard, name: f"{name}: {heard['text']}"),
     ):
-        live = await _send_control(hub, {
-            "op": "trigger",
-            "modality": "voice",
-            "intents": ["Check PR 45", "Build DMG", "Update bars"],
-        })
+        live = await _send_control(
+            hub,
+            {
+                "op": "trigger",
+                "modality": "voice",
+                "intents": ["Check PR 45", "Build DMG", "Update bars"],
+            },
+        )
         await asyncio.sleep(0.05)
 
     assert "error" not in live, live
@@ -178,7 +188,16 @@ def test_spawn_command_is_harness_agnostic_across_t3_claude_codex_agy(monkeypatc
 
     # Explicit harness="agy" selects Antigravity CLI (headless --print mode from wake.json)
     cmd_agy = wake.spawn_command(project="/tmp/proj", harness="agy")
-    assert cmd_agy == ["/bin/agy", "--add-dir", "/tmp/proj", "--print", "--input-format", "text", "--output-format", "json"]
+    assert cmd_agy == [
+        "/bin/agy",
+        "--add-dir",
+        "/tmp/proj",
+        "--print",
+        "--input-format",
+        "text",
+        "--output-format",
+        "json",
+    ]
 
     # Unknown harness fails closed (None)
     assert wake.spawn_command(harness="nonexistent") is None
@@ -191,15 +210,18 @@ def test_board_persistence_save_and_restore(tmp_path):
 async def _test_board_persistence(tmp_path):
     board_file = tmp_path / "screen-board.json"
     hub1 = Hub(cfg=None, board_path=board_file)
-    res = await _send_control(hub1, {
-        "op": "put",
-        "space": "screen",
-        "item_kind": "text",
-        "item_id": "saved-note-1",
-        "text": "Survives restart cleanly",
-        "persistence": "persistent",
-        "made_by": "ai:neon",
-    })
+    res = await _send_control(
+        hub1,
+        {
+            "op": "put",
+            "space": "screen",
+            "item_kind": "text",
+            "item_id": "saved-note-1",
+            "text": "Survives restart cleanly",
+            "persistence": "persistent",
+            "made_by": "ai:neon",
+        },
+    )
     assert "error" not in res, res
     assert board_file.exists()
 
@@ -218,14 +240,30 @@ async def _test_actor_surface_filter():
     hub = Hub(cfg=None)
     session = FakeSession()
     hub.sessions.add(session)
-    await _send_control(hub, {
-        "op": "put", "space": "screen", "item_kind": "text", "item_id": "n1",
-        "text": "From Neon", "persistence": "persistent", "made_by": "ai:neon",
-    })
-    await _send_control(hub, {
-        "op": "put", "space": "screen", "item_kind": "text", "item_id": "w1",
-        "text": "From Worker 1", "persistence": "persistent", "made_by": "ai:worker-1",
-    })
+    await _send_control(
+        hub,
+        {
+            "op": "put",
+            "space": "screen",
+            "item_kind": "text",
+            "item_id": "n1",
+            "text": "From Neon",
+            "persistence": "persistent",
+            "made_by": "ai:neon",
+        },
+    )
+    await _send_control(
+        hub,
+        {
+            "op": "put",
+            "space": "screen",
+            "item_kind": "text",
+            "item_id": "w1",
+            "text": "From Worker 1",
+            "persistence": "persistent",
+            "made_by": "ai:worker-1",
+        },
+    )
     res = await _send_control(hub, {"op": "set_actor_filter", "actor_ids": ["ai:worker-1"]})
     assert "error" not in res, res
     assert res["value"]["visible_count"] == 1
@@ -257,7 +295,9 @@ async def _test_guided_tours_and_proactive():
     assert listed["value"]["tours"][0]["steps"] == 6
 
     # 2. Start tour with live self-demonstration -> pins guide card + demo card
-    started = await _send_control(hub, {"op": "tour", "action": "start", "tour_id": "xdive-quickstart", "demonstrate": True})
+    started = await _send_control(
+        hub, {"op": "tour", "action": "start", "tour_id": "xdive-quickstart", "demonstrate": True}
+    )
     assert "error" not in started, started
     assert started["value"]["step"]["id"] == "talk-and-hear"
     assert started["value"]["placed"]["item_id"] == "tour:active"
@@ -268,25 +308,38 @@ async def _test_guided_tours_and_proactive():
     assert advanced["step"]["id"] == "put-persistent-card"
 
     # 4. Real op:put -> fires xdive:put -> auto-advances to step 3 (parallel-flow)
-    put_res = await _send_control(hub, {
-        "op": "put", "space": "screen", "item_kind": "text", "item_id": "user-try-1",
-        "text": "I tried putting a card!", "persistence": "persistent", "made_by": "person",
-    })
+    put_res = await _send_control(
+        hub,
+        {
+            "op": "put",
+            "space": "screen",
+            "item_kind": "text",
+            "item_id": "user-try-1",
+            "text": "I tried putting a card!",
+            "persistence": "persistent",
+            "made_by": "person",
+        },
+    )
     assert "error" not in put_res, put_res
     st3 = await _send_control(hub, {"op": "tour", "action": "status"})
     assert st3["value"]["step"]["id"] == "parallel-flow"
 
     # 5. Jump to proactive-approval step with live demo suggestion card + approve/dismiss gate
-    jumped = await _send_control(hub, {"op": "tour", "action": "jump", "step_id": "proactive-approval", "demonstrate": True})
+    jumped = await _send_control(
+        hub, {"op": "tour", "action": "jump", "step_id": "proactive-approval", "demonstrate": True}
+    )
     assert "error" not in jumped, jumped
     assert "tour-demo-suggestion" in hub.pending_suggestions
 
-    decided = await _send_control(hub, {
-        "op": "proactive_decide",
-        "suggestion_id": "tour-demo-suggestion",
-        "decision": "dismiss",
-        "actor": "person",
-    })
+    decided = await _send_control(
+        hub,
+        {
+            "op": "proactive_decide",
+            "suggestion_id": "tour-demo-suggestion",
+            "decision": "dismiss",
+            "actor": "person",
+        },
+    )
     assert "error" not in decided, decided
     assert decided["value"]["decision"] == "dismiss"
     assert decided["value"]["dispatched"] is None

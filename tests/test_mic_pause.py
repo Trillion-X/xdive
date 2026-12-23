@@ -9,12 +9,12 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from xdive.audio.speak import Speaker
-
-# tests/conftest.py replaces Speaker.stop with a recorder; the stop that drops held lines is this real one.
-REAL_STOP = Speaker.stop
 from xdive.config import Config
 from xdive.server.mic import Mic, phrase, PAUSE_PHRASES
 from xdive.server.session import HEADER, Session
+
+# tests/conftest.py replaces Speaker.stop with a recorder; the stop that drops held lines is this real one.
+REAL_STOP = Speaker.stop
 
 
 def test_pause_phrases_are_data_and_judged_on_the_whole_utterance():
@@ -147,7 +147,9 @@ def test_speaker_hold_and_release_wire_speak_client_hold_and_resume(monkeypatch)
         async def stop(self, base_url: str):
             calls.append(f"stop:{base_url}")
 
-    monkeypatch.setattr(voice_tool, "load", lambda name: FakeClient() if name == "speak_client" else voice_tool.load(name))
+    monkeypatch.setattr(
+        voice_tool, "load", lambda name: FakeClient() if name == "speak_client" else voice_tool.load(name)
+    )
 
     async def run():
         speaker = Speaker("http://127.0.0.1:8179")
@@ -178,7 +180,9 @@ def test_speaker_hold_and_release_wire_speak_client_hold_and_resume(monkeypatch)
                 resp = httpx.Response(404, request=req)
                 raise httpx.HTTPStatusError("not found", request=req, response=resp)
 
-        monkeypatch.setattr(voice_tool, "load", lambda name: LegacyClient() if name == "speak_client" else voice_tool.load(name))
+        monkeypatch.setattr(
+            voice_tool, "load", lambda name: LegacyClient() if name == "speak_client" else voice_tool.load(name)
+        )
         await speaker.hold()
         assert speaker._server_held is False
         assert calls == ["stop:http://127.0.0.1:8179"]

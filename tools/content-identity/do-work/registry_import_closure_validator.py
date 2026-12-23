@@ -213,11 +213,7 @@ class RegistryImportClosureValidator:
         copied: dict[str, list[str]] = {}
         for child in sorted(root.iterdir()):
             if child.is_dir() and not child.name.startswith("."):
-                rel_files = sorted(
-                    str(p.relative_to(child))
-                    for p in child.glob("*")
-                    if p.is_file()
-                )
+                rel_files = sorted(str(p.relative_to(child)) for p in child.glob("*") if p.is_file())
                 copied[child.name] = rel_files
         return self.register_graph(copied_tools=copied, imports={}, persist=False)
 
@@ -229,8 +225,7 @@ class RegistryImportClosureValidator:
             "schema_version": 1,
             "copied_tools": {k: sorted(v) for k, v in sorted(self._copied_tools.items())},
             "imports": {
-                k: [{"target_tool": t, "target_path": p} for t, p in v]
-                for k, v in sorted(self._imports.items())
+                k: [{"target_tool": t, "target_path": p} for t, p in v] for k, v in sorted(self._imports.items())
             },
             "digest": self._digest,
         }

@@ -182,11 +182,15 @@ def test_batches_13_14_open_data_and_token_hygiene() -> None:
     assert personal["calendar_slot_defaults"]["slot_minutes"] == 30
 
     # Token hygiene: ZERO raw hex or rgb/rgba in Batches 13 & 14 CSS AND TSX additions
-    css = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "screen-layer-host.css").read_text(encoding="utf-8")
+    css = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "screen-layer-host.css").read_text(
+        encoding="utf-8"
+    )
     added_css = css[css.index("/* Batches 13 & 14:") :]
     assert re.findall(r"(?:#[0-9a-fA-F]{3,8}\b|rgba?\s*\()", added_css) == []
 
-    tsx = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "a2ui-catalog.tsx").read_text(encoding="utf-8")
+    tsx = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "a2ui-catalog.tsx").read_text(
+        encoding="utf-8"
+    )
     added_tsx = tsx[tsx.index("  ArticleAnnotatorCard: ({ props") :]
     assert re.findall(r"(?:#[0-9a-fA-F]{3,8}\b|rgba?\s*\()", added_tsx) == []
 
@@ -215,7 +219,12 @@ def test_batch13_part_a_reading_language_math_lecture_book(tmp_path: Path) -> No
         art_id = r_art["article"]["article_id"]
         c_hi, r_hi = _http_json(
             f"{srv.url}/api/flows/article-annotate/{art_id}/highlight",
-            {"paragraph_index": 1, "quote": "Network sync becomes a background enhancement", "note": "Matches Trillion local core!", "tag": "insight"},
+            {
+                "paragraph_index": 1,
+                "quote": "Network sync becomes a background enhancement",
+                "note": "Matches Trillion local core!",
+                "tag": "insight",
+            },
         )
         assert c_hi == 200 and len(r_hi["article"]["annotations"]) == 1
         assert r_hi["link"]["label"] == "annotation:p2"
@@ -228,10 +237,20 @@ def test_batch13_part_a_reading_language_math_lecture_book(tmp_path: Path) -> No
                 "target_language": "Japanese",
                 "native_language": "English",
                 "captions": [
-                    {"time_s": 1.2, "target_text": "コーヒーを一つお願いします", "phonetic": "Kōhī o hitotsu onegaishimasu", "native_text": "One coffee, please."}
+                    {
+                        "time_s": 1.2,
+                        "target_text": "コーヒーを一つお願いします",
+                        "phonetic": "Kōhī o hitotsu onegaishimasu",
+                        "native_text": "One coffee, please.",
+                    }
                 ],
                 "words": [
-                    {"word": "お願いします", "reading": "onegaishimasu", "meaning": "please (polite request)", "pos": "phrase"}
+                    {
+                        "word": "お願いします",
+                        "reading": "onegaishimasu",
+                        "meaning": "please (polite request)",
+                        "pos": "phrase",
+                    }
                 ],
             },
         )
@@ -268,8 +287,18 @@ def test_batch13_part_a_reading_language_math_lecture_book(tmp_path: Path) -> No
                 "title": "Distributed Consensus 101",
                 "paused_at_s": 425.0,
                 "key_points": [
-                    {"time_s": 120.0, "heading": "Quorum Intersection", "summary": "Any two majorities share at least one node.", "concept": "quorum"},
-                    {"time_s": 425.0, "heading": "Leader Leases", "summary": "Bounded clock skew avoids split-brain reads.", "concept": "leases"},
+                    {
+                        "time_s": 120.0,
+                        "heading": "Quorum Intersection",
+                        "summary": "Any two majorities share at least one node.",
+                        "concept": "quorum",
+                    },
+                    {
+                        "time_s": 425.0,
+                        "heading": "Leader Leases",
+                        "summary": "Bounded clock skew avoids split-brain reads.",
+                        "concept": "leases",
+                    },
                 ],
             },
         )
@@ -284,8 +313,18 @@ def test_batch13_part_a_reading_language_math_lecture_book(tmp_path: Path) -> No
                 "page_number": 78,
                 "excerpt": "I must not fear. Fear is the mind-killer.",
                 "characters": [
-                    {"name": "Paul Atreides", "role": "Protagonist", "trait": "Bene Gesserit trained heir", "first_page": 3},
-                    {"name": "Gaius Helen Mohiam", "role": "Reverend Mother", "trait": "Tests Paul with the gom jabbar", "first_page": 6},
+                    {
+                        "name": "Paul Atreides",
+                        "role": "Protagonist",
+                        "trait": "Bene Gesserit trained heir",
+                        "first_page": 3,
+                    },
+                    {
+                        "name": "Gaius Helen Mohiam",
+                        "role": "Reverend Mother",
+                        "trait": "Tests Paul with the gom jabbar",
+                        "first_page": 6,
+                    },
                 ],
             },
         )
@@ -355,8 +394,22 @@ def test_batch13_part_b_code_tennis_history_flashcards_homework(tmp_path: Path) 
             {
                 "title": "Age of Exploration",
                 "events": [
-                    {"year": 1519, "title": "Magellan Expedition Sails", "place": "Seville", "lat": 37.39, "lon": -5.98, "image_url": "https://example.org/magellan.jpg"},
-                    {"year": 1492, "title": "Atlantic Crossing", "place": "Palos", "lat": 37.23, "lon": -6.89, "image_url": "https://example.org/1492.jpg"},
+                    {
+                        "year": 1519,
+                        "title": "Magellan Expedition Sails",
+                        "place": "Seville",
+                        "lat": 37.39,
+                        "lon": -5.98,
+                        "image_url": "https://example.org/magellan.jpg",
+                    },
+                    {
+                        "year": 1492,
+                        "title": "Atlantic Crossing",
+                        "place": "Palos",
+                        "lat": 37.23,
+                        "lon": -6.89,
+                        "image_url": "https://example.org/1492.jpg",
+                    },
                 ],
             },
         )
@@ -392,7 +445,11 @@ def test_batch13_part_b_code_tennis_history_flashcards_homework(tmp_path: Path) 
                 "subject": "algebra",
                 "hidden_answer": "5",
                 "custom_hints": [
-                    {"level": 1, "diagram": "balance-scale", "prompt": "Subtract the constant from both sides—do not jump straight to 5 yet!"},
+                    {
+                        "level": 1,
+                        "diagram": "balance-scale",
+                        "prompt": "Subtract the constant from both sides—do not jump straight to 5 yet!",
+                    },
                     {"level": 2, "diagram": "arrow-steps", "prompt": "Now divide both sides by 3 to isolate x."},
                 ],
             },
@@ -405,11 +462,15 @@ def test_batch13_part_b_code_tennis_history_flashcards_homework(tmp_path: Path) 
         assert "[try solving this step]" in hw["hints"][0]["prompt"]
         assert hw["hints"][0]["revealed"] is True and hw["hints"][1]["revealed"] is False
         c_hn, r_hn = _http_json(f"{srv.url}/api/flows/homework-hints/{hw['session_id']}/next-hint", {})
-        assert c_hn == 200 and r_hn["session"]["revealed_level"] == 2 and r_hn["session"]["hints"][1]["revealed"] is True
+        assert (
+            c_hn == 200 and r_hn["session"]["revealed_level"] == 2 and r_hn["session"]["hints"][1]["revealed"] is True
+        )
 
     bridge2 = ScreenLayerBridge(data_dir=data_dir, port=0, write_url_file=False)
     assert deck_id in bridge2._flashcard_decks and bridge2._flashcard_decks[deck_id]["cards"][0]["interval_days"] == 7
-    assert hw["session_id"] in bridge2._homework_hints and bridge2._homework_hints[hw["session_id"]]["revealed_level"] == 2
+    assert (
+        hw["session_id"] in bridge2._homework_hints and bridge2._homework_hints[hw["session_id"]]["revealed_level"] == 2
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -426,13 +487,37 @@ def test_batch14_part_a_trip_shopping_recipes_budgets_calendar(tmp_path: Path) -
             {
                 "destination": "Kyoto",
                 "dates": "Apr 10–14",
-                "stops": [{"label": "KIX Airport", "lat": 34.43, "lon": 135.23}, {"label": "Gion", "lat": 35.00, "lon": 135.77}],
-                "flights": [{"carrier": "ANA", "route": "SFO → KIX", "depart": "12:10", "arrive": "15:40", "duration": "11h 30m", "price_usd": 920.0, "selected": True}],
-                "hotels": [{"name": "Ace Hotel Kyoto", "neighborhood": "Nakagyo", "nights": 4, "nightly_usd": 240.0, "rating": 4.8, "selected": True}],
+                "stops": [
+                    {"label": "KIX Airport", "lat": 34.43, "lon": 135.23},
+                    {"label": "Gion", "lat": 35.00, "lon": 135.77},
+                ],
+                "flights": [
+                    {
+                        "carrier": "ANA",
+                        "route": "SFO → KIX",
+                        "depart": "12:10",
+                        "arrive": "15:40",
+                        "duration": "11h 30m",
+                        "price_usd": 920.0,
+                        "selected": True,
+                    }
+                ],
+                "hotels": [
+                    {
+                        "name": "Ace Hotel Kyoto",
+                        "neighborhood": "Nakagyo",
+                        "nights": 4,
+                        "nightly_usd": 240.0,
+                        "rating": 4.8,
+                        "selected": True,
+                    }
+                ],
             },
         )
         assert c_tr == 200 and r_tr["trip"]["estimated_total_usd"] == 1880.0
-        assert r_tr["map_item"]["kind"] == "pin-map" and len(r_tr["flight_items"]) == 1 and len(r_tr["hotel_items"]) == 1
+        assert (
+            r_tr["map_item"]["kind"] == "pin-map" and len(r_tr["flight_items"]) == 1 and len(r_tr["hotel_items"]) == 1
+        )
 
         # 032: Shopping: three products side by side
         c_sh, r_sh = _http_json(
@@ -440,9 +525,27 @@ def test_batch14_part_a_trip_shopping_recipes_budgets_calendar(tmp_path: Path) -
             {
                 "title": "Espresso Grinders",
                 "products": [
-                    {"id": "p1", "name": "Niche Zero", "price_usd": 650.0, "rating": 4.8, "specs": {"Burr": "63mm Conical", "Noise": "Low"}},
-                    {"id": "p2", "name": "DF64 Gen 2", "price_usd": 399.0, "rating": 4.6, "specs": {"Burr": "64mm Flat", "Noise": "Medium"}},
-                    {"id": "p3", "name": "Lagom P64", "price_usd": 1585.0, "rating": 4.9, "specs": {"Burr": "64mm Flat", "Noise": "Ultra-Low"}},
+                    {
+                        "id": "p1",
+                        "name": "Niche Zero",
+                        "price_usd": 650.0,
+                        "rating": 4.8,
+                        "specs": {"Burr": "63mm Conical", "Noise": "Low"},
+                    },
+                    {
+                        "id": "p2",
+                        "name": "DF64 Gen 2",
+                        "price_usd": 399.0,
+                        "rating": 4.6,
+                        "specs": {"Burr": "64mm Flat", "Noise": "Medium"},
+                    },
+                    {
+                        "id": "p3",
+                        "name": "Lagom P64",
+                        "price_usd": 1585.0,
+                        "rating": 4.9,
+                        "specs": {"Burr": "64mm Flat", "Noise": "Ultra-Low"},
+                    },
                 ],
             },
         )
@@ -457,7 +560,11 @@ def test_batch14_part_a_trip_shopping_recipes_budgets_calendar(tmp_path: Path) -
                 "servings": 6,
                 "steps": [
                     {"instruction": "Mix flour, water, salt and olive oil.", "duration_s": 0},
-                    {"instruction": "Bulk ferment covered on counter.", "duration_s": 3600, "timer_label": "Bulk Ferment"},
+                    {
+                        "instruction": "Bulk ferment covered on counter.",
+                        "duration_s": 3600,
+                        "timer_label": "Bulk Ferment",
+                    },
                     {"instruction": "Bake at 450F until golden.", "duration_s": 1320, "timer_label": "Oven Bake"},
                 ],
             },
@@ -492,8 +599,20 @@ def test_batch14_part_a_trip_shopping_recipes_budgets_calendar(tmp_path: Path) -
             {
                 "date": "2026-12-21",
                 "meetings": [
-                    {"id": "m1", "title": "Design Crit", "start_time": "09:00", "duration_min": 60, "attendees": ["Jibran", "Brian"]},
-                    {"id": "m2", "title": "Infra Sync", "start_time": "11:00", "duration_min": 30, "attendees": ["Brian"]},
+                    {
+                        "id": "m1",
+                        "title": "Design Crit",
+                        "start_time": "09:00",
+                        "duration_min": 60,
+                        "attendees": ["Jibran", "Brian"],
+                    },
+                    {
+                        "id": "m2",
+                        "title": "Infra Sync",
+                        "start_time": "11:00",
+                        "duration_min": 30,
+                        "attendees": ["Brian"],
+                    },
                 ],
             },
         )
@@ -509,7 +628,10 @@ def test_batch14_part_a_trip_shopping_recipes_budgets_calendar(tmp_path: Path) -
 
     bridge2 = ScreenLayerBridge(data_dir=data_dir, port=0, write_url_file=False)
     assert bridge2._budget_accounts["net_worth_usd"] == 50280.0
-    assert sched_id in bridge2._meeting_schedules and bridge2._meeting_schedules[sched_id]["meetings"][0]["start_time"] == "11:00"
+    assert (
+        sched_id in bridge2._meeting_schedules
+        and bridge2._meeting_schedules[sched_id]["meetings"][0]["start_time"] == "11:00"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -526,8 +648,21 @@ def test_batch14_part_b_photos_room_health_messages_reminders(tmp_path: Path) ->
             {
                 "query": "golden hour tennis court Austin",
                 "library": [
-                    {"id": "img1", "title": "Office Whiteboard", "location": "SF", "tags": ["work", "whiteboard"], "date": "2026-11-02"},
-                    {"id": "img2", "title": "Austin Sunset Rally", "location": "Austin", "caption": "Golden hour forehand on hard court", "tags": ["tennis", "golden", "hour", "court"], "date": "2026-12-05"},
+                    {
+                        "id": "img1",
+                        "title": "Office Whiteboard",
+                        "location": "SF",
+                        "tags": ["work", "whiteboard"],
+                        "date": "2026-11-02",
+                    },
+                    {
+                        "id": "img2",
+                        "title": "Austin Sunset Rally",
+                        "location": "Austin",
+                        "caption": "Golden hour forehand on hard court",
+                        "tags": ["tennis", "golden", "hour", "court"],
+                        "date": "2026-12-05",
+                    },
                 ],
             },
         )
@@ -673,7 +808,9 @@ def test_live_obscura_dom_batches_13_14_components(tmp_path: Path) -> None:
         events=[{"year": 1440, "title": "Gutenberg Press", "place": "Mainz", "lat": 50.0, "lon": 8.27}],
         layer_path=lp,
     )
-    bridge_a.generate_flashcards_from_notes(notes=["CAP Theorem: Choose consistency or availability under partition."], layer_path=lp)
+    bridge_a.generate_flashcards_from_notes(
+        notes=["CAP Theorem: Choose consistency or availability under partition."], layer_path=lp
+    )
     bridge_a.coach_homework_with_hints(problem="2x + 4 = 10", subject="algebra", hidden_answer="3", layer_path=lp)
 
     with _ThreadedBridgeServer(bridge_a) as srv_a:
@@ -724,7 +861,9 @@ def test_live_obscura_dom_batches_13_14_components(tmp_path: Path) -> None:
         ],
         layer_path=lp,
     )
-    bridge_b.place_recipe_with_timers(title="Pasta", steps=[{"instruction": "Boil pasta", "duration_s": 540}], layer_path=lp)
+    bridge_b.place_recipe_with_timers(
+        title="Pasta", steps=[{"instruction": "Boil pasta", "duration_s": 540}], layer_path=lp
+    )
     bridge_b.place_budget_counters(
         accounts=[{"id": "c1", "name": "Main", "balance_usd": 5200.0}],
         budgets=[{"category": "food", "limit_usd": 500.0, "spent_usd": 220.0}],

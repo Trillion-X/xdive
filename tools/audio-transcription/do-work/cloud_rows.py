@@ -71,7 +71,9 @@ def _check(resp: httpx.Response) -> dict:
     return resp.json()
 
 
-def transcribe(row: dict, pcm: bytes, rate: int, *, key: str | None = None, language: str = "", prompt: str = "") -> str:
+def transcribe(
+    row: dict, pcm: bytes, rate: int, *, key: str | None = None, language: str = "", prompt: str = ""
+) -> str:
     """The words of one utterance (16-bit mono PCM at `rate`) from the row's provider, stripped. Raises
     CloudRowError with the reason when the row cannot answer (see `timed` for the wall time)."""
     row = validate(row)

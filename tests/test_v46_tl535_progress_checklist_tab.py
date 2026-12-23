@@ -28,8 +28,17 @@ pct = _load_mod()
 def test_v46_tl535_progress_tab_isolation_and_circle_counts(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
     ):
         assert banned not in src
 
@@ -43,17 +52,21 @@ def test_v46_tl535_progress_tab_isolation_and_circle_counts(tmp_path: Path) -> N
 
     # Workspace validation rejects circle in History
     with pytest.raises(pct.ProgressChecklistTabError) as exc_ws:
-        router.validate_workspace_tabs({
-            "history": ["event_stream", "progress_checklist_circle"],
-            "progress": [],
-        })
+        router.validate_workspace_tabs(
+            {
+                "history": ["event_stream", "progress_checklist_circle"],
+                "progress": [],
+            }
+        )
     assert exc_ws.value.code == "forbidden_tab_mount"
 
     # Workspace validation passes when circle is strictly in its own Progress tab
-    ok_ws = router.validate_workspace_tabs({
-        "history": ["event_stream"],
-        "progress": ["progress_checklist_circle"],
-    })
+    ok_ws = router.validate_workspace_tabs(
+        {
+            "history": ["event_stream"],
+            "progress": ["progress_checklist_circle"],
+        }
+    )
     assert ok_ws["ok"] is True
     assert ok_ws["dedicated_tab_id"] == "progress"
 

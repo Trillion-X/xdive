@@ -112,7 +112,9 @@ def judged_short(text, phrase_test):
     return judged(None, 2.0)[0], phrase_test(text)
 
 
-def _pcm_tone(seconds: float, *, rate: int = 24000, freq_hz: float = 240.0, amp: float = 0.25, dc: float = 0.0) -> bytes:
+def _pcm_tone(
+    seconds: float, *, rate: int = 24000, freq_hz: float = 240.0, amp: float = 0.25, dc: float = 0.0
+) -> bytes:
     import math
     import numpy as np
 
@@ -143,8 +145,8 @@ class MicAgnosticPreconditioningAndAdaptation(unittest.TestCase):
         self.assertLess(abs(float(np.mean(c_loud))), 1e-3)
 
         # Both normalized near -20 dBFS (target RMS = 0.1)
-        rms_quiet = float(np.sqrt(np.mean(c_quiet ** 2)))
-        rms_loud = float(np.sqrt(np.mean(c_loud ** 2)))
+        rms_quiet = float(np.sqrt(np.mean(c_quiet**2)))
+        rms_loud = float(np.sqrt(np.mean(c_loud**2)))
         self.assertAlmostEqual(rms_quiet, 0.1, delta=0.015)
         self.assertAlmostEqual(rms_loud, 0.1, delta=0.015)
 
@@ -153,12 +155,14 @@ class MicAgnosticPreconditioningAndAdaptation(unittest.TestCase):
         voice = 0.1 * np.sin(2.0 * math.pi * 440.0 * t)
         hpf_rumble = voice_gate._dc_remove_and_highpass(rumble, sample_rate=sr)
         hpf_voice = voice_gate._dc_remove_and_highpass(voice, sample_rate=sr)
-        self.assertLess(float(np.sqrt(np.mean(hpf_rumble ** 2))), float(np.sqrt(np.mean(hpf_voice ** 2))) * 0.35)
+        self.assertLess(float(np.sqrt(np.mean(hpf_rumble**2))), float(np.sqrt(np.mean(hpf_voice**2))) * 0.35)
 
         # Silence is NEVER amplified (clamped below min_active_rms)
-        silence = np.full(sr, 1e-4, dtype=np.float32) * np.sin(2.0 * math.pi * 300.0 * np.arange(sr, dtype=np.float32) / sr)
+        silence = np.full(sr, 1e-4, dtype=np.float32) * np.sin(
+            2.0 * math.pi * 300.0 * np.arange(sr, dtype=np.float32) / sr
+        )
         c_silence = voice_gate.precondition_audio(silence, sample_rate=sr)
-        self.assertLess(float(np.sqrt(np.mean(c_silence ** 2))), 1e-3)
+        self.assertLess(float(np.sqrt(np.mean(c_silence**2))), 1e-3)
 
     def test_adapt_owner_mic_learns_new_mic_reloads_gate_and_caps_rolling_vectors(self):
         import math
@@ -256,7 +260,9 @@ class MicAgnosticPreconditioningAndAdaptation(unittest.TestCase):
 
             # Boot-time scrub purges any pre-existing poisoned vectors (< 0.50) while preserving enrolled + valid adapted
             saved["samples"].append(poison_vec)
-            path.write_text(json.dumps({"owner": saved, "guest": voice_gate.read_voice_prints(path)["guest"]}), encoding="utf-8")
+            path.write_text(
+                json.dumps({"owner": saved, "guest": voice_gate.read_voice_prints(path)["guest"]}), encoding="utf-8"
+            )
             scrub = voice_gate.scrub_voice_prints(path)
             self.assertTrue(scrub["changed"])
             self.assertEqual(len(voice_gate.read_voice_prints(path)["owner"]["samples"]), 5)
@@ -320,7 +326,9 @@ class MicAgnosticPreconditioningAndAdaptation(unittest.TestCase):
 
             # 3. Pure broadband white noise (poor SNR) -> refused
             rng = np.random.default_rng(42)
-            noise_pcm = (np.clip(rng.normal(0.0, 0.25, size=int(1.4 * 24000)), -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+            noise_pcm = (
+                (np.clip(rng.normal(0.0, 0.25, size=int(1.4 * 24000)), -1.0, 1.0) * 32767.0).astype("<i2").tobytes()
+            )
             refused_noise = voice_gate.adapt_owner_mic(
                 noise_pcm,
                 prints_path=path,
@@ -353,7 +361,7 @@ class MicAgnosticPreconditioningAndAdaptation(unittest.TestCase):
                 s.transcribe = fake_transcribe
                 s.start = fake_start
                 s.voice_gate.start = lambda _pcm: None
-                s.voice_gate.adapt_owner_mic = lambda pcm: (adapted_calls.append(pcm) or {"adapted": True})
+                s.voice_gate.adapt_owner_mic = lambda pcm: adapted_calls.append(pcm) or {"adapted": True}
 
                 pcm = _pcm_tone(1.4, amp=0.25)
 

@@ -190,9 +190,7 @@ class DurableSettingsGuard:
     ) -> dict[str, Any]:
         """Block full-object replacements that silently drop previously customized keys."""
         dropped = [k for k in self._customized_keys if k not in candidate]
-        if (dropped or not candidate) and not (
-            explicit_reset_token and len(explicit_reset_token.strip()) >= 8
-        ):
+        if (dropped or not candidate) and not (explicit_reset_token and len(explicit_reset_token.strip()) >= 8):
             raise SettingsDurabilityError(
                 self._reasons["silent_wipe_blocked"],
                 code="silent_wipe_blocked",

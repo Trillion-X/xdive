@@ -30,11 +30,9 @@ import hashlib
 import json
 import subprocess
 import threading
-import time
 from pathlib import Path
 
 import pytest
-import uvicorn
 from starlette.testclient import TestClient
 
 from xdive.server import Hub
@@ -344,7 +342,7 @@ def test_level2_a2ui_v09_decision_card_catalog_and_patch_revert_in_obscura(tmp_p
     dec_item_id = created["item"]["id"]
 
     # Also put a legacy `parts-spec` recipe to verify ONE renderer handles BOTH formats!
-    legacy_item = bridge._put_board_item(
+    bridge._put_board_item(
         {
             "id": "item:legacy-parts",
             "kind": "screen",
@@ -360,7 +358,10 @@ def test_level2_a2ui_v09_decision_card_catalog_and_patch_revert_in_obscura(tmp_p
                     "elements": {
                         "panel": {"type": "Card", "props": {"title": "Legacy Converted"}, "children": ["m1", "al1"]},
                         "m1": {"type": "Metric", "props": {"label": "Score", "value": {"$state": "/score"}}},
-                        "al1": {"type": "Alert", "props": {"title": "Unified", "message": "Rendered via A2uiSurface", "severity": "success"}},
+                        "al1": {
+                            "type": "Alert",
+                            "props": {"title": "Unified", "message": "Rendered via A2uiSurface", "severity": "success"},
+                        },
                     },
                     "state": {"score": 99},
                 }
@@ -607,7 +608,9 @@ def test_level3_sha256_approval_isolated_origin_stylesheet_and_tamper_refusal(tm
 # ------------------------------------------------------------------ 4. Unified decisions + put + proactive + modality-agnostic decision_respond
 
 
-def test_unified_put_proactive_and_modality_agnostic_decision_respond(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_unified_put_proactive_and_modality_agnostic_decision_respond(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     hub = Hub(None, board_path=tmp_path / "screen-board.json")
     bridge = hub.screen_layer_bridge()
 

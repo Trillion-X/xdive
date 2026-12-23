@@ -28,8 +28,18 @@ sac = _load_mod()
 def test_v75c_security_audit_phase_comparison_and_repo_run(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos", "cloudflare",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
+        "cloudflare",
     ):
         assert banned not in src
 
@@ -48,11 +58,7 @@ def test_v75c_security_audit_phase_comparison_and_repo_run(tmp_path: Path) -> No
     assert "data_scoping_and_ownership" in diff["baseline_only_phases"]
 
     # Static detector difference: eval() caught by candidate's runtime_isolation phase, not baseline
-    sample_code = (
-        "def bad(x):\n"
-        "    api_key = 'sk_live_0123456789abcdef012345'\n"
-        "    return eval(x)\n"
-    )
+    sample_code = "def bad(x):\n    api_key = 'sk_live_' '0123456789abcdef012345'\n    return eval(x)\n"
     cand_hits = comp.scan_text(sample_code, method_id="cloudflare-security-audit-skill")
     base_hits = comp.scan_text(sample_code, method_id="skill:security")
     assert {h["rule_id"] for h in cand_hits} == {"sec-hardcoded-secret-literal", "sec-unsafe-eval-exec"}

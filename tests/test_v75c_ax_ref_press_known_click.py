@@ -42,7 +42,7 @@ def test_v75c_ax_ref_press_excludes_global_coordinate_clicks() -> None:
     pressed_refs: list[object] = []
 
     # 1. Unique enabled button -> pressed directly via AX ref, zero global coords
-    r1 = known_click.known_ref_press("click Deploy", table, ax_press_fn=lambda ref: (pressed_refs.append(ref) or True))
+    r1 = known_click.known_ref_press("click Deploy", table, ax_press_fn=lambda ref: pressed_refs.append(ref) or True)
     assert r1.pressed is True
     assert r1.element_id == 1
     assert r1.reason == "ok"
@@ -51,7 +51,7 @@ def test_v75c_ax_ref_press_excludes_global_coordinate_clicks() -> None:
     assert pressed_refs == ["axref:deploy"]
 
     # 2. Direct ref syntax (#7 / ref:7)
-    r_ref = known_click.known_ref_press("press #7", table, ax_press_fn=lambda ref: (pressed_refs.append(ref) or True))
+    r_ref = known_click.known_ref_press("press #7", table, ax_press_fn=lambda ref: pressed_refs.append(ref) or True)
     assert r_ref.pressed is True
     assert r_ref.element_id == 7
     assert pressed_refs[-1] == "axref:archive"

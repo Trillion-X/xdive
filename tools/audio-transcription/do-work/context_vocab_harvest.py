@@ -25,17 +25,13 @@ from typing import Any, Callable, Iterable
 
 _TOOL_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_POLICY_PATH = _TOOL_ROOT / "read-data" / "gpu-terminal-context-policy.json"
-DEFAULT_SCREEN_RULES_CANDIDATES = (
-    _TOOL_ROOT.parent / "read-what-is-on-screen" / "read-data" / "rules.json",
-)
+DEFAULT_SCREEN_RULES_CANDIDATES = (_TOOL_ROOT.parent / "read-what-is-on-screen" / "read-data" / "rules.json",)
 
 # Technical identifier patterns
 _FILENAME_RE = re.compile(
     r"\b[A-Za-z0-9_.-]+?\.(?:py|rs|swift|ts|tsx|js|jsx|mjs|cjs|json|toml|yaml|yml|md|sh|sql|onnx|gguf|mlmodelc|go|c|cc|cpp|h|hpp|css|html|env|lock|txt|csv)\b"
 )
-_REPO_OR_NAMESPACE_RE = re.compile(
-    r"\b[A-Za-z][A-Za-z0-9_-]{1,35}(?:/|::)[A-Za-z0-9_.-]{2,50}\b"
-)
+_REPO_OR_NAMESPACE_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9_-]{1,35}(?:/|::)[A-Za-z0-9_.-]{2,50}\b")
 _CLI_FLAG_RE = re.compile(r"(?<!\w)(--[a-zA-Z][a-zA-Z0-9-]{1,40}|-[A-Za-z])(?![A-Za-z0-9_-])")
 _CAMEL_OR_PASCAL_RE = re.compile(
     r"\b(?:[a-z]+[A-Z][A-Za-z0-9]*|[A-Z]{2,}[a-z][A-Za-z0-9]*|[A-Z][a-z]+[A-Z][A-Za-z0-9]*)\b"

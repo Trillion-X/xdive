@@ -123,7 +123,7 @@ def test_v72_4a_1000_event_benchmark():
     router = HardwareButtonRouter()
     samples_ms: list[float] = []
     ts = 10_000.0
-    for i in range(1000):
+    for _i in range(1000):
         ts += 100.0
         t0 = time.perf_counter()
         res = router.handle_event(ButtonEvent("press", ts_ms=ts, signal_code="stem_click"))

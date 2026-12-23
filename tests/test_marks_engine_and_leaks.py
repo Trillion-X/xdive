@@ -11,7 +11,6 @@ import subprocess
 import time
 from dataclasses import dataclass
 from importlib.resources import files
-from pathlib import Path
 
 from xdive import marks_adapter, tools_root
 
@@ -91,25 +90,50 @@ def test_marks_engine_live_dylib_parse_to_frame_format_and_op():
     bridge = marks_adapter._grammar_mod._RUST_BRIDGE
     assert bridge is not None and bridge.is_loaded() is True
 
-    bounds = lambda x, y: 0 <= x < 1000 and 0 <= y < 1000
+    def bounds(x, y):
+        return 0 <= x < 1000 and 0 <= y < 1000
 
     # Circle with label, @id, keep
-    c = marks_adapter.parse("circle", "circle", '500 500 100 "Target" @m1 keep', 'circle 500 500 100 "Target" @m1 keep', 0, bounds, (1000, 1000), None, _Cmd)
+    c = marks_adapter.parse(
+        "circle",
+        "circle",
+        '500 500 100 "Target" @m1 keep',
+        'circle 500 500 100 "Target" @m1 keep',
+        0,
+        bounds,
+        (1000, 1000),
+        None,
+        _Cmd,
+    )
     assert c.verb == "circle"
-    assert (c.args["x"], c.args["y"], c.args["r"], c.args["label"], c.args["id"], c.args["keep"]) == (500, 500, 100, "Target", "m1", True)
+    assert (c.args["x"], c.args["y"], c.args["r"], c.args["label"], c.args["id"], c.args["keep"]) == (
+        500,
+        500,
+        100,
+        "Target",
+        "m1",
+        True,
+    )
 
     framed = marks_adapter.to_frame(c, 1280, 800)
     assert (framed.args["x"], framed.args["y"], framed.args["r"]) == (640, 400, 104)
     assert framed.raw == 'circle 640 400 104 "Target" @m1 keep'
 
     # Alias rect -> box + clamping at edge
-    b = marks_adapter.parse("rect", "rect", "900 900 300 300", "rect 900 900 300 300", 1, bounds, (1000, 1000), None, _Cmd)
+    b = marks_adapter.parse(
+        "rect", "rect", "900 900 300 300", "rect 900 900 300 300", 1, bounds, (1000, 1000), None, _Cmd
+    )
     assert b.verb == "box"
     bf = marks_adapter.to_frame(b, 1000, 1000)
     assert (bf.args["x"], bf.args["y"], bf.args["w"], bf.args["h"]) == (900, 900, 100, 100)
 
     # Prose vs clear @id
-    assert marks_adapter.parse("clear", "Clear", "the search box", "Clear the search box", 0, bounds, (1000, 1000), None, _Cmd) is None
+    assert (
+        marks_adapter.parse(
+            "clear", "Clear", "the search box", "Clear the search box", 0, bounds, (1000, 1000), None, _Cmd
+        )
+        is None
+    )
     cl = marks_adapter.parse("clear", "clear", "@m1 @m2", "clear @m1 @m2", 0, bounds, (1000, 1000), None, _Cmd)
     assert cl.verb == "clear" and cl.args == {"ids": ["m1", "m2"]}
 
@@ -118,11 +142,15 @@ def test_marks_engine_live_dylib_parse_to_frame_format_and_op():
     assert el.verb == "el_box" and el.args["el"] == 7 and el.args["table"] == "tbl-1"
 
     # Out of bounds rejected via custom bounds callable
-    oob = marks_adapter.parse("circle", "circle", "1500 500 20", "circle 1500 500 20", 0, bounds, (1000, 1000), None, _Cmd)
+    oob = marks_adapter.parse(
+        "circle", "circle", "1500 500 20", "circle 1500 500 20", 0, bounds, (1000, 1000), None, _Cmd
+    )
     assert type(oob).__name__ == "Rejected" and "outside screenshot" in oob.reason
 
     # Arrow collapse rejected on to_frame
-    arr = marks_adapter.parse("arrow", "arrow", "500 500 501 500", "arrow 500 500 501 500", 0, bounds, (1000, 1000), None, _Cmd)
+    arr = marks_adapter.parse(
+        "arrow", "arrow", "500 500 501 500", "arrow 500 500 501 500", 0, bounds, (1000, 1000), None, _Cmd
+    )
     collapsed = marks_adapter.to_frame(arr, 100, 100)
     assert type(collapsed).__name__ == "Rejected" and "two different points" in collapsed.reason
 
@@ -148,7 +176,9 @@ def test_marks_engine_cli_and_ffi_benchmarks_sub_millisecond():
     samples = []
     for _ in range(500):
         t0 = time.perf_counter_ns()
-        c = marks_adapter.parse("circle", "circle", '500 400 80 "Go" @g1', 'circle 500 400 80 "Go" @g1', 0, None, (1000, 1000), None, _Cmd)
+        c = marks_adapter.parse(
+            "circle", "circle", '500 400 80 "Go" @g1', 'circle 500 400 80 "Go" @g1', 0, None, (1000, 1000), None, _Cmd
+        )
         _ = marks_adapter.to_frame(c, 1280, 800)
         samples.append((time.perf_counter_ns() - t0) / 1000.0)
     samples.sort()

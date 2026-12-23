@@ -175,7 +175,12 @@ def test_ledger_item_042_grab_and_move_finger_mouse_voice(tmp_path: Path) -> Non
     bridge = ScreenLayerBridge(data_dir=tmp_path / "sl", port=0, write_url_file=False)
     item = bridge.board_store.put(kind="sticky-note", title="Roadmap Card", x=100, y=100, made_by="actor:jibran")
     op = bridge.marks_store.append_legacy_mark(
-        {"shape": "arrow", "points": [[10, 20], [110, 20]], "made_by": "actor:jibran", "layer_path": "/workspace/default"}
+        {
+            "shape": "arrow",
+            "points": [[10, 20], [110, 20]],
+            "made_by": "actor:jibran",
+            "layer_path": "/workspace/default",
+        }
     )
     ref = f"{op['id']}:set:0"
 
@@ -213,7 +218,9 @@ def test_ledger_item_042_grab_and_move_finger_mouse_voice(tmp_path: Path) -> Non
 # ---------------------------------------------------------------------------
 def test_ledger_item_043_resize_rotate_crop(tmp_path: Path) -> None:
     bridge = ScreenLayerBridge(data_dir=tmp_path / "sl", port=0, write_url_file=False)
-    item = bridge.board_store.put(kind="image", title="Hero Shot", x=120, y=90, width=400, height=300, made_by="actor:jibran")
+    item = bridge.board_store.put(
+        kind="image", title="Hero Shot", x=120, y=90, width=400, height=300, made_by="actor:jibran"
+    )
 
     with _ThreadedBridgeServer(bridge) as srv:
         code, res = _http_json(
@@ -308,8 +315,12 @@ def test_ledger_item_045_and_046_cross_actor_select_act_and_maker_lock(tmp_path:
         assert code_maker == 200 and maker_res["item"]["x"] == 350.0
 
     # Marks lock + cross-actor select & act
-    op1 = bridge.marks_store.append_legacy_mark({"shape": "line", "points": [[10, 10], [40, 10]], "made_by": "actor:ai-beta"})
-    op2 = bridge.marks_store.append_legacy_mark({"shape": "line", "points": [[10, 30], [40, 30]], "made_by": "actor:ai-beta"})
+    op1 = bridge.marks_store.append_legacy_mark(
+        {"shape": "line", "points": [[10, 10], [40, 10]], "made_by": "actor:ai-beta"}
+    )
+    op2 = bridge.marks_store.append_legacy_mark(
+        {"shape": "line", "points": [[10, 30], [40, 30]], "made_by": "actor:ai-beta"}
+    )
     r1, r2 = f"{op1['id']}:set:0", f"{op2['id']}:set:0"
     bridge.marks_store.lock_mark(r2, made_by="actor:ai-beta")
     refs = bridge.marks_store.select_marks_by_actor("actor:ai-beta")
@@ -324,8 +335,12 @@ def test_ledger_item_045_and_046_cross_actor_select_act_and_maker_lock(tmp_path:
 # ---------------------------------------------------------------------------
 def test_ledger_item_047_pin_item_and_mark_to_window(tmp_path: Path) -> None:
     bridge = ScreenLayerBridge(data_dir=tmp_path / "sl", port=0, write_url_file=False)
-    chart = bridge.board_store.put(kind="chart", title="Revenue Chart", x=250, y=180, width=320, height=220, made_by="actor:jibran")
-    op = bridge.marks_store.append_legacy_mark({"shape": "arrow", "points": [[200, 150], [260, 190]], "made_by": "actor:jibran"})
+    chart = bridge.board_store.put(
+        kind="chart", title="Revenue Chart", x=250, y=180, width=320, height=220, made_by="actor:jibran"
+    )
+    op = bridge.marks_store.append_legacy_mark(
+        {"shape": "arrow", "points": [[200, 150], [260, 190]], "made_by": "actor:jibran"}
+    )
     mref = f"{op['id']}:set:0"
     win_frame = {"x": 100, "y": 80, "width": 1000, "height": 800}
 
@@ -366,11 +381,17 @@ def test_ledger_item_047_pin_item_and_mark_to_window(tmp_path: Path) -> None:
 def test_ledger_item_048_pin_to_media_moment(tmp_path: Path) -> None:
     bridge = ScreenLayerBridge(data_dir=tmp_path / "sl", port=0, write_url_file=False)
     cue_item = bridge.board_store.put(kind="sticky-note", title="Contact Point", x=100, y=100, made_by="actor:coach")
-    bridge.board_store.pin_to_media_moment(cue_item["id"], "video:serve-01", time_ms=4200, duration_ms=1500, made_by="actor:coach")
+    bridge.board_store.pin_to_media_moment(
+        cue_item["id"], "video:serve-01", time_ms=4200, duration_ms=1500, made_by="actor:coach"
+    )
 
-    op = bridge.marks_store.append_legacy_mark({"shape": "circle", "x": 200, "y": 200, "radius": 35, "made_by": "actor:coach"})
+    op = bridge.marks_store.append_legacy_mark(
+        {"shape": "circle", "x": 200, "y": 200, "radius": 35, "made_by": "actor:coach"}
+    )
     mref = f"{op['id']}:set:0"
-    bridge.marks_store.pin_mark_to_media_moment(mref, "video:serve-01", time_ms=4200, duration_ms=1500, made_by="actor:coach")
+    bridge.marks_store.pin_mark_to_media_moment(
+        mref, "video:serve-01", time_ms=4200, duration_ms=1500, made_by="actor:coach"
+    )
 
     # Outside window (1000ms and 6000ms) -> hidden
     assert bridge.board_store.list(media_ref="video:serve-01", media_time_ms=1000) == []
@@ -378,8 +399,12 @@ def test_ledger_item_048_pin_to_media_moment(tmp_path: Path) -> None:
     assert bridge.marks_store.materialize(media_ref="video:serve-01", media_time_ms=1000)["paths"] == []
 
     # Inside window (4800ms) -> visible
-    assert [it["id"] for it in bridge.board_store.list(media_ref="video:serve-01", media_time_ms=4800)] == [cue_item["id"]]
-    assert [p["ref"] for p in bridge.marks_store.materialize(media_ref="video:serve-01", media_time_ms=4800)["paths"]] == [mref]
+    assert [it["id"] for it in bridge.board_store.list(media_ref="video:serve-01", media_time_ms=4800)] == [
+        cue_item["id"]
+    ]
+    assert [
+        p["ref"] for p in bridge.marks_store.materialize(media_ref="video:serve-01", media_time_ms=4800)["paths"]
+    ] == [mref]
 
 
 # ---------------------------------------------------------------------------
@@ -391,8 +416,12 @@ def test_ledger_item_052_undo_redo_per_actor_isolated(tmp_path: Path) -> None:
     b_item = bridge.board_store.put(kind="note", title="Beta Note", x=300, y=100, made_by="actor:beta")
     bridge.board_store.move(a_item["id"], 220, 180, made_by="actor:alpha")
 
-    op_a = bridge.marks_store.append_legacy_mark({"shape": "line", "points": [[0, 0], [50, 50]], "made_by": "actor:alpha"})
-    op_b = bridge.marks_store.append_legacy_mark({"shape": "line", "points": [[10, 10], [60, 60]], "made_by": "actor:beta"})
+    op_a = bridge.marks_store.append_legacy_mark(
+        {"shape": "line", "points": [[0, 0], [50, 50]], "made_by": "actor:alpha"}
+    )
+    op_b = bridge.marks_store.append_legacy_mark(
+        {"shape": "line", "points": [[10, 10], [60, 60]], "made_by": "actor:beta"}
+    )
 
     with _ThreadedBridgeServer(bridge) as srv:
         # Undo alpha -> reverts alpha's move & alpha's mark, NEVER touches beta!
@@ -453,10 +482,30 @@ def test_ledger_item_056_vote_and_react_people_and_ais_alike(tmp_path: Path) -> 
 def test_ledger_item_051_turn_layer_into_slide_frame(tmp_path: Path) -> None:
     bridge = ScreenLayerBridge(data_dir=tmp_path / "sl", port=0, write_url_file=False)
     bridge._ensure_layer("/deck/intro", made_by="actor:jibran")
-    i1 = bridge.board_store.put(kind="note", title="Headline", x=100, y=100, width=300, height=140, layer_path="/deck/intro", made_by="actor:jibran")
-    i2 = bridge.board_store.put(kind="chart", title="Growth", x=450, y=120, width=320, height=240, layer_path="/deck/intro", made_by="actor:jibran")
+    i1 = bridge.board_store.put(
+        kind="note",
+        title="Headline",
+        x=100,
+        y=100,
+        width=300,
+        height=140,
+        layer_path="/deck/intro",
+        made_by="actor:jibran",
+    )
+    i2 = bridge.board_store.put(
+        kind="chart",
+        title="Growth",
+        x=450,
+        y=120,
+        width=320,
+        height=240,
+        layer_path="/deck/intro",
+        made_by="actor:jibran",
+    )
     bridge.board_store.link_items(i1["id"], i2["id"], label="proves", made_by="actor:jibran")
-    bridge.marks_store.append_legacy_mark({"shape": "arrow", "points": [[400, 170], [450, 200]], "layer_path": "/deck/intro", "made_by": "actor:jibran"})
+    bridge.marks_store.append_legacy_mark(
+        {"shape": "arrow", "points": [[400, 170], [450, 200]], "layer_path": "/deck/intro", "made_by": "actor:jibran"}
+    )
 
     with _ThreadedBridgeServer(bridge) as srv:
         code, res = _http_json(
@@ -500,7 +549,15 @@ def test_ledger_item_061_search_across_all_layers_words_look_sound(tmp_path: Pat
         data={"transcript": "watch the wrist snap at contact", "audio_cue": "applause-burst"},
     )
     bridge.marks_store.append_legacy_mark(
-        {"shape": "text", "text": "retention callout", "x": 50, "y": 50, "color": "#ff6600", "layer_path": "/layer/strategy", "made_by": "actor:jibran"}
+        {
+            "shape": "text",
+            "text": "retention callout",
+            "x": 50,
+            "y": 50,
+            "color": "#ff6600",
+            "layer_path": "/layer/strategy",
+            "made_by": "actor:jibran",
+        }
     )
 
     with _ThreadedBridgeServer(bridge) as srv:
@@ -558,14 +615,42 @@ def test_ledger_item_070_auto_arrange_grid_flow_timeline(tmp_path: Path) -> None
 # ---------------------------------------------------------------------------
 def test_ledger_item_079_export_layer_recipe_png_pdf_video(tmp_path: Path) -> None:
     bridge = ScreenLayerBridge(data_dir=tmp_path / "sl", port=0, write_url_file=False)
-    i1 = bridge.board_store.put(kind="note", title="Hook", x=80, y=80, width=260, height=140, layer_path="/workspace/default", made_by="actor:jibran")
-    i2 = bridge.board_store.put(kind="chart", title="CTR", x=400, y=100, width=280, height=160, layer_path="/workspace/default", made_by="actor:jibran")
+    i1 = bridge.board_store.put(
+        kind="note",
+        title="Hook",
+        x=80,
+        y=80,
+        width=260,
+        height=140,
+        layer_path="/workspace/default",
+        made_by="actor:jibran",
+    )
+    i2 = bridge.board_store.put(
+        kind="chart",
+        title="CTR",
+        x=400,
+        y=100,
+        width=280,
+        height=160,
+        layer_path="/workspace/default",
+        made_by="actor:jibran",
+    )
     bridge.board_store.link_items(i1["id"], i2["id"], label="lifts", made_by="actor:jibran")
-    bridge.marks_store.append_legacy_mark({"shape": "arrow", "points": [[340, 150], [400, 170]], "color": "#f59e0b", "layer_path": "/workspace/default", "made_by": "actor:jibran"})
+    bridge.marks_store.append_legacy_mark(
+        {
+            "shape": "arrow",
+            "points": [[340, 150], [400, 170]],
+            "color": "#f59e0b",
+            "layer_path": "/workspace/default",
+            "made_by": "actor:jibran",
+        }
+    )
 
     with _ThreadedBridgeServer(bridge) as srv:
         # Recipe
-        c_rec, rec = _http_json(f"{srv.url}/api/layers/export", {"layer_path": "/workspace/default", "format": "recipe"})
+        c_rec, rec = _http_json(
+            f"{srv.url}/api/layers/export", {"layer_path": "/workspace/default", "format": "recipe"}
+        )
         assert c_rec == 200 and rec["ok"] is True
         assert rec["recipe"]["schema"] == "trillion.screen-layer.recipe.v1"
         assert len(rec["recipe"]["items"]) == 2
@@ -573,7 +658,10 @@ def test_ledger_item_079_export_layer_recipe_png_pdf_video(tmp_path: Path) -> No
         assert len(rec["recipe"]["links"]) == 1
 
         # PNG (valid PNG magic + IHDR dimensions)
-        c_png, png_res = _http_json(f"{srv.url}/api/layers/export", {"layer_path": "/workspace/default", "format": "png", "width": 320, "height": 180})
+        c_png, png_res = _http_json(
+            f"{srv.url}/api/layers/export",
+            {"layer_path": "/workspace/default", "format": "png", "width": 320, "height": 180},
+        )
         assert c_png == 200
         png_bytes = base64.b64decode(png_res["base64"])
         assert png_bytes.startswith(b"\x89PNG\r\n\x1a\n")
@@ -582,7 +670,9 @@ def test_ledger_item_079_export_layer_recipe_png_pdf_video(tmp_path: Path) -> No
         assert b"IEND" in png_bytes[-16:]
 
         # PDF (valid %PDF-1.4 header + xref + EOF)
-        c_pdf, pdf_res = _http_json(f"{srv.url}/api/layers/export", {"layer_path": "/workspace/default", "format": "pdf"})
+        c_pdf, pdf_res = _http_json(
+            f"{srv.url}/api/layers/export", {"layer_path": "/workspace/default", "format": "pdf"}
+        )
         assert c_pdf == 200
         pdf_bytes = base64.b64decode(pdf_res["base64"])
         assert pdf_bytes.startswith(b"%PDF-1.4")
@@ -592,7 +682,14 @@ def test_ledger_item_079_export_layer_recipe_png_pdf_video(tmp_path: Path) -> No
         # Video (real playable MP4 via ffmpeg with ftyp box)
         c_vid, vid_res = _http_json(
             f"{srv.url}/api/layers/export",
-            {"layer_path": "/workspace/default", "format": "video", "width": 320, "height": 180, "fps": 4, "duration_s": 0.75},
+            {
+                "layer_path": "/workspace/default",
+                "format": "video",
+                "width": 320,
+                "height": 180,
+                "fps": 4,
+                "duration_s": 0.75,
+            },
         )
         assert c_vid == 200
         mp4_bytes = base64.b64decode(vid_res["base64"])
@@ -656,14 +753,34 @@ def test_ledger_item_080_import_excalidraw_figma_miro(tmp_path: Path) -> None:
 
     miro_doc = {
         "data": [
-            {"id": "m-1", "type": "sticky_note", "position": {"x": 50, "y": 50}, "geometry": {"width": 220, "height": 180}, "data": {"content": "Idea A"}},
-            {"id": "m-2", "type": "card", "position": {"x": 360, "y": 50}, "geometry": {"width": 240, "height": 160}, "data": {"title": "Spec B"}},
-            {"id": "m-c", "type": "connector", "startItem": {"id": "m-1"}, "endItem": {"id": "m-2"}, "captions": [{"content": "feeds"}]},
+            {
+                "id": "m-1",
+                "type": "sticky_note",
+                "position": {"x": 50, "y": 50},
+                "geometry": {"width": 220, "height": 180},
+                "data": {"content": "Idea A"},
+            },
+            {
+                "id": "m-2",
+                "type": "card",
+                "position": {"x": 360, "y": 50},
+                "geometry": {"width": 240, "height": 160},
+                "data": {"title": "Spec B"},
+            },
+            {
+                "id": "m-c",
+                "type": "connector",
+                "startItem": {"id": "m-1"},
+                "endItem": {"id": "m-2"},
+                "captions": [{"content": "feeds"}],
+            },
         ]
     }
 
     with _ThreadedBridgeServer(bridge) as srv:
-        c1, r1 = _http_json(f"{srv.url}/api/layers/import", {"payload": excalidraw_doc, "layer_path": "/import/excalidraw"})
+        c1, r1 = _http_json(
+            f"{srv.url}/api/layers/import", {"payload": excalidraw_doc, "layer_path": "/import/excalidraw"}
+        )
         assert c1 == 200 and r1["format"] == "excalidraw"
         assert r1["counts"] == {"items": 2, "marks": 1, "links": 1}
 
@@ -703,18 +820,29 @@ def test_batches_5_6_live_obscura_dom_proof(tmp_path: Path) -> None:
         data={"text": "Other context"},
     )
     bridge.board_store.rotate(focus_item["id"], 12.0, made_by="actor:jibran")
-    bridge.board_store.crop(focus_item["id"], x=0.05, y=0.05, width=0.9, height=0.9, unit="ratio", made_by="actor:jibran")
+    bridge.board_store.crop(
+        focus_item["id"], x=0.05, y=0.05, width=0.9, height=0.9, unit="ratio", made_by="actor:jibran"
+    )
     bridge.board_store.lock(focus_item["id"], made_by="actor:jibran")
     bridge.board_store.react(focus_item["id"], "thumbs-up", made_by="actor:jibran", vote=1, toggle=False)
     bridge.board_store.react(focus_item["id"], "thumbs-up", made_by="actor:ai-alpha", vote=1, toggle=False)
-    bridge.board_store.pin_to_media_moment(other_item["id"], "vid:demo", time_ms=5000, duration_ms=2000, made_by="actor:ai-alpha")
+    bridge.board_store.pin_to_media_moment(
+        other_item["id"], "vid:demo", time_ms=5000, duration_ms=2000, made_by="actor:ai-alpha"
+    )
     slide_item = bridge.board_store.create_slide_from_layer(
         "/workspace/default",
         title="Captured Slide",
         target_layer_path="/workspace/default",
         made_by="actor:jibran",
     )
-    bridge.marks_store.append_legacy_mark({"shape": "line", "points": [[40, 40], [160, 40]], "made_by": "actor:jibran", "layer_path": "/workspace/default"})
+    bridge.marks_store.append_legacy_mark(
+        {
+            "shape": "line",
+            "points": [[40, 40], [160, 40]],
+            "made_by": "actor:jibran",
+            "layer_path": "/workspace/default",
+        }
+    )
     bridge.set_spotlight(focus_item["id"], dim_opacity=0.2)
 
     with _ThreadedBridgeServer(bridge) as srv:

@@ -12,7 +12,7 @@
     {
       "id": "home-path-in-a-doc-comment-made-generic",
       "find": "[/]Users[/][b]rian/dev/bitfield-studio",
-      "replace": "/Users/example/dev/studio",
+      "replace": "<repo>",
       "means": "A path in one person's home folder in a documentation example; a made-up one stands in."
     }
   ],
@@ -22,7 +22,7 @@
       "commit": "cf505a116fc14449e6d359278a60ca8827cdb97b",
       "to": "tools/show-any-file-as-itself/show/FileHeader.tsx",
       "source_identity": "1f:22c93159b1e899b1ad9eef42a93659cf579cab61e1ad9ef37006dab60d344e85",
-      "identity": "1f:3973409494040d6b69679868dc4e9d209085544ed512de6558953fc50ff94e6b",
+      "identity": "1f:bd1607af35a665d10a109ccbe60e0ff63805a9169e7396d5094c064622f2cd5a",
       "calls": [
         "home-path-in-a-doc-comment-made-generic"
       ],

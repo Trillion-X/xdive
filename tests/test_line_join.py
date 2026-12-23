@@ -13,7 +13,10 @@ from importlib.resources import files
 from xdive.audio.turn_tools import LineJoin
 from xdive.audio.vad import EnergyVAD
 
-WINDOW_S = json.loads(files("xdive").joinpath("hearing.json").read_text(encoding="utf-8"))["line_join"]["join_window_ms"] / 1000
+WINDOW_S = (
+    json.loads(files("xdive").joinpath("hearing.json").read_text(encoding="utf-8"))["line_join"]["join_window_ms"]
+    / 1000
+)
 
 
 def _run(fragments, window_s: float = WINDOW_S):
@@ -55,7 +58,11 @@ def test_longer_pause_requires_configured_window_so_default_never_freezes_10s():
         (0.0, "And what I'm basically thinking here", False),
         (1.0, "Is", False),
         (2.0, "That", False),
-        (10.0, "You could please uh okay, what the fuck dude? I'm talking and it's just sending the messages way too early.", True),
+        (
+            10.0,
+            "You could please uh okay, what the fuck dude? I'm talking and it's just sending the messages way too early.",
+            True,
+        ),
     ]
     # Default 2.5s window releases after the 2.5s quiet gap rather than freezing for 10s.
     default_sent = _run(long_pause_fragments)
@@ -63,8 +70,11 @@ def test_longer_pause_requires_configured_window_so_default_never_freezes_10s():
     assert default_sent[0][1] == "And what I'm basically thinking here Is That"
     # Users who prefer a 10s window can configure it explicitly and join across an 8s gap.
     assert _run(long_pause_fragments, window_s=10.0) == [
-        (10.0, "And what I'm basically thinking here Is That You could please uh okay, what the fuck dude? "
-               "I'm talking and it's just sending the messages way too early."),
+        (
+            10.0,
+            "And what I'm basically thinking here Is That You could please uh okay, what the fuck dude? "
+            "I'm talking and it's just sending the messages way too early.",
+        ),
     ]
 
 

@@ -91,9 +91,7 @@ def test_v46_tl777_splinter_workflow_detection_and_merge_plan() -> None:
         intent="audience idea hook script packaging edit publish",
         steps=("audience", "idea", "hook", "script", "packaging", "edit"),
     )
-    plan = fresh_guard.plan_splinter_sweep(
-        [canonical_keep, alias_splinter, step_splinter, novel_content]
-    )
+    plan = fresh_guard.plan_splinter_sweep([canonical_keep, alias_splinter, step_splinter, novel_content])
     assert plan["canonical_count"] == 2
     assert plan["splinter_count"] == 2
     assert len(plan["sweep_receipt_sha256"]) == 64

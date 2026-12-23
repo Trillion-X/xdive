@@ -71,7 +71,7 @@ export interface FileHeaderProps {
  * @example
  * ```tsx
  * <FileHeader
- *   filePath="/Users/example/dev/studio/src/index.ts"
+ *   filePath="<repo>/src/index.ts"
  *   language="typescript"
  *   label="TypeScript"
  *   icon={Code2}

@@ -38,7 +38,7 @@ def test_seeds_block_augments_path_with_search_path_for_gui_launches(monkeypatch
 
     out = wake.seeds_block("check deployment status")
     assert out.startswith("PATH=")
-    path_entries = out[len("PATH="):].split(os.pathsep)
+    path_entries = out[len("PATH=") :].split(os.pathsep)
     assert str(bin_dir) in path_entries
     assert "/usr/bin" in path_entries
 
@@ -54,7 +54,13 @@ def test_seeds_block_falls_back_to_direct_vault_psql_when_primary_fails(monkeypa
     )
 
     # Copy real seed_citations.py into tmp tools_root so fallback exercises real citation/filtering rules
-    real_citations = Path(__file__).resolve().parents[1] / "tools" / "read-the-newest-seeds-about-a-subject" / "read-data" / "seed_citations.py"
+    real_citations = (
+        Path(__file__).resolve().parents[1]
+        / "tools"
+        / "read-the-newest-seeds-about-a-subject"
+        / "read-data"
+        / "seed_citations.py"
+    )
     dst_citations = tmp_path / "read-the-newest-seeds-about-a-subject" / "read-data" / "seed_citations.py"
     dst_citations.parent.mkdir(parents=True, exist_ok=True)
     dst_citations.write_text(real_citations.read_text(encoding="utf-8"), encoding="utf-8")
@@ -117,12 +123,20 @@ def test_seeds_block_reports_concise_stderr_when_all_paths_fail(monkeypatch, tmp
     monkeypatch.setenv("XDIVE_SEEDS_READER", str(failing))
 
     out = wake.seeds_block("hello world")
-    assert out.startswith("The shared seeds could not be read just now (CalledProcessError: RuntimeError: trillion sign-in missing).")
+    assert out.startswith(
+        "The shared seeds could not be read just now (CalledProcessError: RuntimeError: trillion sign-in missing)."
+    )
     assert out.endswith("Say that in your reply before you act.")
 
 
 def test_direct_fallback_handles_stopword_only_utterance_without_spawning_psql(monkeypatch, tmp_path):
-    real_citations = Path(__file__).resolve().parents[1] / "tools" / "read-the-newest-seeds-about-a-subject" / "read-data" / "seed_citations.py"
+    real_citations = (
+        Path(__file__).resolve().parents[1]
+        / "tools"
+        / "read-the-newest-seeds-about-a-subject"
+        / "read-data"
+        / "seed_citations.py"
+    )
     dst_citations = tmp_path / "read-the-newest-seeds-about-a-subject" / "read-data" / "seed_citations.py"
     dst_citations.parent.mkdir(parents=True, exist_ok=True)
     dst_citations.write_text(real_citations.read_text(encoding="utf-8"), encoding="utf-8")

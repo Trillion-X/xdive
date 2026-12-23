@@ -127,7 +127,7 @@ class SonicIdentityComposer:
         chosen_slots: dict[str, dict[str, Any]] = {}
         bed_bpms: list[float] = []
 
-        for slot_name, spec in self._slots.items():
+        for slot_name, _spec in self._slots.items():
             candidates = self._slot_candidates.get(slot_name, ())
             if not candidates:
                 raise SonicIdentityError(
@@ -139,11 +139,7 @@ class SonicIdentityComposer:
             best_row: dict[str, Any] | None = None
             for base_tag_score, idx in candidates:
                 row = self._rows[idx]
-                mood_bonus = (
-                    len(row["_tag_set"].intersection(mood_set)) / max(len(mood_set), 1)
-                    if mood_set
-                    else 0.0
-                )
+                mood_bonus = len(row["_tag_set"].intersection(mood_set)) / max(len(mood_set), 1) if mood_set else 0.0
                 bpm_bonus = 0.0
                 if row["bpm"] is not None:
                     diff = abs(row["bpm"] - target_bpm)
@@ -176,7 +172,9 @@ class SonicIdentityComposer:
             )
 
         receipt = hashlib.sha256(
-            json.dumps({"identity_id": identity_id, "slots": chosen_slots}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            json.dumps(
+                {"identity_id": identity_id, "slots": chosen_slots}, sort_keys=True, separators=(",", ":")
+            ).encode("utf-8")
         ).hexdigest()
         return {
             "identity_id": str(identity_id).strip(),

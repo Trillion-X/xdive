@@ -164,9 +164,7 @@ class SkillRuleGapMerger:
                 self._merged_gaps[gap["signature"]] = gap
                 newly_merged += 1
             for dup_sig in diff["duplicates"]:
-                self._skipped_duplicates.append(
-                    {"source_id": diff["source_id"], "signature": dup_sig}
-                )
+                self._skipped_duplicates.append({"source_id": diff["source_id"], "signature": dup_sig})
                 duplicates_skipped += 1
 
         self._recompute_digest()
@@ -213,11 +211,7 @@ class SkillRuleGapMerger:
         if self.store_path is None or not self.store_path.exists():
             return
         raw = json.loads(self.store_path.read_text(encoding="utf-8"))
-        self._baseline_by_sig = {
-            _norm_sig(str(r["signature"])): dict(r) for r in raw["baseline_rules"]
-        }
-        self._merged_gaps = {
-            _norm_sig(str(r["signature"])): dict(r) for r in raw["merged_gaps"]
-        }
+        self._baseline_by_sig = {_norm_sig(str(r["signature"])): dict(r) for r in raw["baseline_rules"]}
+        self._merged_gaps = {_norm_sig(str(r["signature"])): dict(r) for r in raw["merged_gaps"]}
         self._skipped_duplicates = list(raw.get("skipped_duplicates", []))
         self._rebuild_baseline_index()

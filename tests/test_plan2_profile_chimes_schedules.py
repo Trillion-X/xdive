@@ -121,7 +121,13 @@ def test_profile_inheritance_overlays_keyed_merges_and_cycle_detection():
             ],
             "chimes_and_audio": {
                 "matrix": [
-                    {"id": "team:ci", "actor": "group:ci", "event": "build_green", "sound": "chime:rising-third", "volume": 0.7}
+                    {
+                        "id": "team:ci",
+                        "actor": "group:ci",
+                        "event": "build_green",
+                        "sound": "chime:rising-third",
+                        "volume": 0.7,
+                    }
                 ]
             },
         },
@@ -204,7 +210,9 @@ def test_infinite_open_triggers_scale_and_resolution_speed():
     # Warm mtime cache, then verify single resolve stays fast
     resolve_profile("base:default", context={"in_meeting": False}, now_dt="2026-12-21T15:00:00Z")
     t0 = time.perf_counter()
-    res = resolve_profile("base:default", overlays=["overlay:work"], context={"in_meeting": False}, now_dt="2026-12-21T15:00:00Z")
+    res = resolve_profile(
+        "base:default", overlays=["overlay:work"], context={"in_meeting": False}, now_dt="2026-12-21T15:00:00Z"
+    )
     elapsed_ms = (time.perf_counter() - t0) * 1000.0
     assert res["_resolved"]["availability"]["state"] == "open"
     assert elapsed_ms < 5.0, f"resolve_profile took {elapsed_ms:.3f}ms"
@@ -403,14 +411,24 @@ def test_nxn_chime_resolution_specificity_and_nested_matrix():
         "matrix": [
             {"actor": "*", "event": "task_completed", "sound": "chime:soft-marimba", "volume": 0.5},
             {"actor": "group:builders", "event": "task_completed", "sound": "chime:rising-third", "volume": 0.75},
-            {"actor": "ai:deploy-bot", "event": "task_completed", "sound": "chime:gentle-bell", "volume": 1.0, "pan": 0.6},
+            {
+                "actor": "ai:deploy-bot",
+                "event": "task_completed",
+                "sound": "chime:gentle-bell",
+                "volume": 1.0,
+                "pan": 0.6,
+            },
             {"actor": "ai:noisy-bot", "event": "*", "sound": "silent"},
         ],
     }
 
     # Exact (actor, event) beats group & wildcard
     r_exact = chimes.resolve_chime(
-        "ai:deploy-bot", "task_completed", profile_chimes, {"state": "open", "allow_chimes": True}, actor_groups=["group:builders"]
+        "ai:deploy-bot",
+        "task_completed",
+        profile_chimes,
+        {"state": "open", "allow_chimes": True},
+        actor_groups=["group:builders"],
     )
     assert r_exact["should_play"] is True
     assert r_exact["sound_ref"] == "chime:gentle-bell"
@@ -419,16 +437,24 @@ def test_nxn_chime_resolution_specificity_and_nested_matrix():
 
     # Group beats wildcard
     r_group = chimes.resolve_chime(
-        "ai:other-builder", "task_completed", profile_chimes, {"state": "open", "allow_chimes": True}, actor_groups=["group:builders"]
+        "ai:other-builder",
+        "task_completed",
+        profile_chimes,
+        {"state": "open", "allow_chimes": True},
+        actor_groups=["group:builders"],
     )
     assert r_group["sound_ref"] == "chime:rising-third"
 
     # Wildcard (actor="*", event="task_completed")
-    r_wild = chimes.resolve_chime("human:friend", "task_completed", profile_chimes, {"state": "open", "allow_chimes": True})
+    r_wild = chimes.resolve_chime(
+        "human:friend", "task_completed", profile_chimes, {"state": "open", "allow_chimes": True}
+    )
     assert r_wild["sound_ref"] == "chime:soft-marimba"
 
     # Explicit silent rule on (actor, "*")
-    r_silent = chimes.resolve_chime("ai:noisy-bot", "custom_ping", profile_chimes, {"state": "open", "allow_chimes": True})
+    r_silent = chimes.resolve_chime(
+        "ai:noisy-bot", "custom_ping", profile_chimes, {"state": "open", "allow_chimes": True}
+    )
     assert r_silent["should_play"] is False
     assert r_silent["reason"] == "silent"
 

@@ -37,10 +37,7 @@ def _catmull_rom(y0: float, y1: float, y2: float, y3: float, t: float) -> float:
     t2 = t * t
     t3 = t2 * t
     return 0.5 * (
-        (2.0 * y1)
-        + (-y0 + y2) * t
-        + (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3) * t2
-        + (-y0 + 3.0 * y1 - 3.0 * y2 + y3) * t3
+        (2.0 * y1) + (-y0 + y2) * t + (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3) * t2 + (-y0 + 3.0 * y1 - 3.0 * y2 + y3) * t3
     )
 
 
@@ -84,7 +81,10 @@ def evaluate_true_peak_samples(
                     max_true = interp
 
     rms = math.sqrt(sq_sum / float(n))
-    to_db = lambda v: floor_db if v <= 1e-9 else max(floor_db, 20.0 * math.log10(v))
+
+    def to_db(v):
+        return floor_db if v <= 1e-9 else max(floor_db, 20.0 * math.log10(v))
+
     true_peak_dbtp = round(to_db(max_true), 3)
     sample_peak_dbfs = round(to_db(max_sample), 3)
     rms_dbfs = round(to_db(rms), 3)
@@ -286,11 +286,7 @@ def run_content_critic_gate(
         if a in scores and float(scores[a]) < min_score:
             blocking.append(f"rubric_below_bar:{a}={float(scores[a]):.2f}<{min_score:.2f}")
 
-    mean_score = (
-        round(sum(float(scores[a]) for a in axes) / float(len(axes)), 4)
-        if not missing_axes and axes
-        else 0.0
-    )
+    mean_score = round(sum(float(scores[a]) for a in axes) / float(len(axes)), 4) if not missing_axes and axes else 0.0
     return {
         "gate": "critic",
         "passed": len(blocking) == 0,

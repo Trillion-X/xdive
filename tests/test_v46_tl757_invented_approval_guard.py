@@ -42,10 +42,7 @@ def test_v46_tl757_detect_refuse_and_delete_invented_approvals(tmp_path: Path) -
     assert guard.is_registered_grant_id("fake-approval-token-99") is False
 
     # 1. Grounded grant row passes cleanly
-    clean_text = (
-        "Action authorized by record:use-grant:media-001.\n"
-        "Payment backed by record:payment-approval:ord-42.\n"
-    )
+    clean_text = "Action authorized by record:use-grant:media-001.\nPayment backed by record:payment-approval:ord-42.\n"
     assert guard.verify_no_invented_approvals(clean_text)["passed"] is True
 
     # 2. Invented approvals fail closed

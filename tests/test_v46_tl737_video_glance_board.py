@@ -28,8 +28,17 @@ vgb = _load_mod()
 def test_v46_tl737_minimal_glance_board_and_no_extra_text(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
     ):
         assert banned not in src
 
@@ -38,31 +47,58 @@ def test_v46_tl737_minimal_glance_board_and_no_extra_text(tmp_path: Path) -> Non
 
     # Extra text / prose fields fail closed
     with pytest.raises(vgb.VideoGlanceBoardError) as exc_extra:
-        board.upsert_video({
-            "video_id": "v-bad",
-            "title": "Clip 1",
-            "stage": "editing",
-            "duration_sec": 35,
-            "description": "Long paragraph of extra text that clutters the glance page",
-        })
+        board.upsert_video(
+            {
+                "video_id": "v-bad",
+                "title": "Clip 1",
+                "stage": "editing",
+                "duration_sec": 35,
+                "description": "Long paragraph of extra text that clutters the glance page",
+            }
+        )
     assert exc_extra.value.code == "extra_text_field_blocked"
 
     # Oversized title (> 72 chars) fails closed
     with pytest.raises(vgb.VideoGlanceBoardError) as exc_len:
-        board.upsert_video({
-            "video_id": "v-long",
-            "title": "A" * 80,
-            "stage": "idea",
-            "duration_sec": 20,
-        })
+        board.upsert_video(
+            {
+                "video_id": "v-long",
+                "title": "A" * 80,
+                "stage": "idea",
+                "duration_sec": 20,
+            }
+        )
     assert exc_len.value.code == "title_too_long"
 
     # Valid videos grouped cleanly into in_progress and done
-    board.bulk_upsert([
-        {"video_id": "v1", "title": "Forehand rhythm cut", "stage": "editing", "duration_sec": 42, "thumbnail_ref": "b3:111", "updated_at": "2026-12-20T09:00:00Z"},
-        {"video_id": "v2", "title": "Serve toss breakdown", "stage": "review", "duration_sec": 55, "thumbnail_ref": "b3:222", "updated_at": "2026-12-20T08:00:00Z"},
-        {"video_id": "v3", "title": "Footwork opener", "stage": "done", "duration_sec": 38, "thumbnail_ref": "b3:333", "updated_at": "2026-12-19T17:00:00Z"},
-    ])
+    board.bulk_upsert(
+        [
+            {
+                "video_id": "v1",
+                "title": "Forehand rhythm cut",
+                "stage": "editing",
+                "duration_sec": 42,
+                "thumbnail_ref": "b3:111",
+                "updated_at": "2026-12-20T09:00:00Z",
+            },
+            {
+                "video_id": "v2",
+                "title": "Serve toss breakdown",
+                "stage": "review",
+                "duration_sec": 55,
+                "thumbnail_ref": "b3:222",
+                "updated_at": "2026-12-20T08:00:00Z",
+            },
+            {
+                "video_id": "v3",
+                "title": "Footwork opener",
+                "stage": "done",
+                "duration_sec": 38,
+                "thumbnail_ref": "b3:333",
+                "updated_at": "2026-12-19T17:00:00Z",
+            },
+        ]
+    )
 
     snap = board.get_board()
     assert snap["total_videos"] == 3

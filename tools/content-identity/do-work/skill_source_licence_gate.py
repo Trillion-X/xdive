@@ -83,9 +83,7 @@ class SkillSourceLicenceGate:
         )
 
     def _rebuild_indexes(self) -> None:
-        self._eligible_ids = frozenset(
-            sid for sid, rec in self._skills.items() if self._is_eligible(rec)
-        )
+        self._eligible_ids = frozenset(sid for sid, rec in self._skills.items() if self._is_eligible(rec))
         raw = json.dumps(
             [self._skills[k] for k in sorted(self._skills)],
             sort_keys=True,

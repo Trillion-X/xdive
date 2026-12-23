@@ -171,7 +171,9 @@ def test_final_batch_open_data_and_token_hygiene() -> None:
     css_text = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "screen-layer-host.css").read_text(
         encoding="utf-8"
     )
-    assert not raw_color_re.findall(css_text), f"Raw colors found in screen-layer-host.css: {raw_color_re.findall(css_text)}"
+    assert not raw_color_re.findall(css_text), (
+        f"Raw colors found in screen-layer-host.css: {raw_color_re.findall(css_text)}"
+    )
 
     new_data_files = (
         "attention-game-improve.json",
@@ -189,7 +191,9 @@ def test_final_batch_open_data_and_token_hygiene() -> None:
         encoding="utf-8"
     )
     final_slice = tsx_text[tsx_text.index("AttentionRegionCaptureCard: ({ props }") :]
-    assert not raw_color_re.findall(final_slice), f"Raw colors found in final batch TSX renderers: {raw_color_re.findall(final_slice)}"
+    assert not raw_color_re.findall(final_slice), (
+        f"Raw colors found in final batch TSX renderers: {raw_color_re.findall(final_slice)}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -304,7 +308,9 @@ def test_cluster2_camera_game_control_and_persistence(tmp_path: Path) -> None:
         )
         assert s == 200 and cal_ok["calibration"]["calibrated"] is True
 
-        s, disp_res = _http_json(f"{srv.url}/api/flows/game/steer/{steer_id}/input", {"angle_deg": 22.5, "throttle": 0.8})
+        s, disp_res = _http_json(
+            f"{srv.url}/api/flows/game/steer/{steer_id}/input", {"angle_deg": 22.5, "throttle": 0.8}
+        )
         assert s == 200 and disp_res["dispatch"]["global_input"] is False
         assert disp_res["dispatch"]["steer"] == 0.5
 
@@ -320,7 +326,11 @@ def test_cluster2_camera_game_control_and_persistence(tmp_path: Path) -> None:
         # Window moves -> input stays inside moved window with 0 leak
         s, guard_res = _http_json(
             f"{srv.url}/api/flows/game/window-guard",
-            {"steer_id": steer_id, "target_window_id": "win:racer-fixture", "bounds": {"x": 100, "y": 100, "width": 800, "height": 500}},
+            {
+                "steer_id": steer_id,
+                "target_window_id": "win:racer-fixture",
+                "bounds": {"x": 100, "y": 100, "width": 800, "height": 500},
+            },
         )
         assert s == 200
         guard_id = guard_res["guard"]["guard_id"]
@@ -420,21 +430,37 @@ def test_cluster4_mirrors_sync_and_watch_haptics(tmp_path: Path) -> None:
         )
 
         # item:006 Mac window mirror
-        s, mw = _http_json(f"{srv.url}/api/flows/mirrors/mac-window", {"window_id": "win:dia-42", "app_name": "Dia", "scale": 0.65})
+        s, mw = _http_json(
+            f"{srv.url}/api/flows/mirrors/mac-window", {"window_id": "win:dia-42", "app_name": "Dia", "scale": 0.65}
+        )
         assert s == 200 and mw["mirror"]["free_placement"] is True
-        s, mw2 = _http_json(f"{srv.url}/api/flows/mirrors/mac-window/{mw['mirror']['mirror_id']}", {"scale": 0.85, "x": 320}, method="PATCH")
+        s, mw2 = _http_json(
+            f"{srv.url}/api/flows/mirrors/mac-window/{mw['mirror']['mirror_id']}",
+            {"scale": 0.85, "x": 320},
+            method="PATCH",
+        )
         assert s == 200 and mw2["mirror"]["frame_seq"] == 2 and mw2["mirror"]["scale"] == 0.85
 
         # item:007 iPhone Mirroring item
-        s, ip = _http_json(f"{srv.url}/api/flows/mirrors/iphone", {"device_name": "Jibran's iPhone", "orientation": "portrait"})
+        s, ip = _http_json(
+            f"{srv.url}/api/flows/mirrors/iphone", {"device_name": "Jibran's iPhone", "orientation": "portrait"}
+        )
         assert s == 200 and ip["mirror"]["transport"] == "iphone-mirroring"
-        s, ip2 = _http_json(f"{srv.url}/api/flows/mirrors/iphone/{ip['mirror']['mirror_id']}", {"orientation": "landscape"}, method="PATCH")
+        s, ip2 = _http_json(
+            f"{srv.url}/api/flows/mirrors/iphone/{ip['mirror']['mirror_id']}",
+            {"orientation": "landscape"},
+            method="PATCH",
+        )
         assert s == 200 and ip2["mirror"]["orientation"] == "landscape" and ip2["mirror"]["frame_seq"] == 2
 
         # item:008 Other Mac Screen Sharing item
-        s, om = _http_json(f"{srv.url}/api/flows/mirrors/other-mac", {"host_name": "studio-mac.local", "display_index": 1})
+        s, om = _http_json(
+            f"{srv.url}/api/flows/mirrors/other-mac", {"host_name": "studio-mac.local", "display_index": 1}
+        )
         assert s == 200 and om["mirror"]["protocol"] == "screen-sharing-vnc"
-        s, om2 = _http_json(f"{srv.url}/api/flows/mirrors/other-mac/{om['mirror']['mirror_id']}", {"scale": 0.9}, method="PATCH")
+        s, om2 = _http_json(
+            f"{srv.url}/api/flows/mirrors/other-mac/{om['mirror']['mirror_id']}", {"scale": 0.9}, method="PATCH"
+        )
         assert s == 200 and om2["mirror"]["frame_seq"] == 2
 
         # item:076 Place layer on other Mac from this one
@@ -443,7 +469,10 @@ def test_cluster4_mirrors_sync_and_watch_haptics(tmp_path: Path) -> None:
             {"source_layer_path": "/workspace/shared-src", "target_host": "studio-mac.local"},
         )
         assert s == 200 and rp["placement"]["item_count"] >= 1
-        s, rp2 = _http_json(f"{srv.url}/api/flows/layers/place-on-remote-mac/{rp['placement']['placement_id']}/sync", {"ack_state": "synced"})
+        s, rp2 = _http_json(
+            f"{srv.url}/api/flows/layers/place-on-remote-mac/{rp['placement']['placement_id']}/sync",
+            {"ack_state": "synced"},
+        )
         assert s == 200 and rp2["placement"]["revision"] == 2 and rp2["placement"]["ack_state"] == "synced"
 
         # item:077 Wall projector layer (enforces min_font_scale >= 1.4)
@@ -452,11 +481,16 @@ def test_cluster4_mirrors_sync_and_watch_haptics(tmp_path: Path) -> None:
             {"source_layer_path": "/workspace/shared-src", "font_scale": 1.1, "keystone_deg": 4.5},
         )
         assert s == 200 and wp["projection"]["font_scale"] >= 1.4
-        s, wp2 = _http_json(f"{srv.url}/api/flows/layers/project-to-wall/{wp['projection']['projection_id']}/calibrate", {"keystone_deg": -2.5, "font_scale": 1.8})
+        s, wp2 = _http_json(
+            f"{srv.url}/api/flows/layers/project-to-wall/{wp['projection']['projection_id']}/calibrate",
+            {"keystone_deg": -2.5, "font_scale": 1.8},
+        )
         assert s == 200 and wp2["projection"]["keystone_deg"] == -2.5 and wp2["projection"]["font_scale"] == 1.8
 
         # item:072 Same layer as canonical ROWS across Mac, Phone & Watch
-        s, md = _http_json(f"{srv.url}/api/flows/layers/multi-device-sync", {"source_layer_path": "/workspace/shared-src"})
+        s, md = _http_json(
+            f"{srv.url}/api/flows/layers/multi-device-sync", {"source_layer_path": "/workspace/shared-src"}
+        )
         assert s == 200 and md["sync"]["transport_mode"] == "canonical-layer-rows"
         assert md["sync"]["pixel_stream_fallback"] is False
         assert [sf["surface"] for sf in md["sync"]["surfaces"]] == ["mac", "phone", "watch"]
@@ -550,7 +584,9 @@ def test_final_batch_live_obscura_dom_proof(tmp_path: Path) -> None:
     bridge = ScreenLayerBridge(data_dir=tmp_path / "state", port=0, write_url_file=False)
     with _ThreadedBridgeServer(bridge) as srv:
         # Place all 26 cards onto the root layer "/" so Obscura renders every single one live!
-        cap = bridge.capture_region_under_mark(mark_id="mark:obs", bounds={"x": 20, "y": 20, "width": 120, "height": 80}, layer_path="/")
+        cap = bridge.capture_region_under_mark(
+            mark_id="mark:obs", bounds={"x": 20, "y": 20, "width": 120, "height": 80}, layer_path="/"
+        )
         ans = bridge.answer_captured_region(capture_id=cap["capture"]["capture_id"], question="Explain?")
         bridge.place_answer_card_beside_mark(answer_id=ans["answer"]["answer_id"])
         bridge.run_circle_to_explain_demo(auto_run_all=True, layer_path="/")
@@ -576,7 +612,9 @@ def test_final_batch_live_obscura_dom_proof(tmp_path: Path) -> None:
             bounds={"x": 100, "y": 100, "width": 600, "height": 400},
             layer_path="/",
         )
-        bridge.move_game_window_guard(g["guard"]["guard_id"], new_bounds={"x": 300, "y": 200, "width": 600, "height": 400}, angle_deg=-10.0)
+        bridge.move_game_window_guard(
+            g["guard"]["guard_id"], new_bounds={"x": 300, "y": 200, "width": 600, "height": 400}, angle_deg=-10.0
+        )
         bridge.run_camera_game_demo(auto_run_all=True, layer_path="/")
 
         bridge.run_improve_box_demo(auto_run_all=True, layer_path="/")
@@ -586,7 +624,9 @@ def test_final_batch_live_obscura_dom_proof(tmp_path: Path) -> None:
         bridge.place_layer_on_other_mac(source_layer_path="/", target_host="studio-mac.local", layer_path="/")
         bridge.project_layer_to_wall(source_layer_path="/", font_scale=1.6, layer_path="/")
         bridge.sync_layer_across_devices(source_layer_path="/", layer_path="/")
-        bridge.trigger_watch_haptic_alert(ai_actor="actor:ai:builder", urgency="approval", now_ms=200000, layer_path="/")
+        bridge.trigger_watch_haptic_alert(
+            ai_actor="actor:ai:builder", urgency="approval", now_ms=200000, layer_path="/"
+        )
         sw = bridge.create_swing_coaching_overlay(clip_title="Serve Slow-Mo", layer_path="/")
         bridge.seek_swing_coaching_playback(sw["session"]["session_id"], current_time_ms=1600)
         bridge.audit_item_kind_registry(place_card=True, layer_path="/")
@@ -628,7 +668,7 @@ def test_final_batch_live_obscura_dom_proof(tmp_path: Path) -> None:
             "JSON.stringify((() => {"
             f"const ids = {json.dumps(expected_testids)};"
             "const present = {};"
-            "for (const id of ids) { present[id] = document.querySelectorAll(`[data-testid=\"${id}\"]`).length; }"
+            'for (const id of ids) { present[id] = document.querySelectorAll(`[data-testid="${id}"]`).length; }'
             "return { present, catalogSize: globalThis.__xdiveA2uiCatalog ? globalThis.__xdiveA2uiCatalog.size() : 0 };"
             "})())"
         )

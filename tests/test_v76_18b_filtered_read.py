@@ -22,7 +22,9 @@ def _approx_tokens(text: str) -> int:
     return max(1, math.ceil(len(text) / 4))
 
 
-def _make_app_tree(app_name: str, total: int, target_n: int, target_title: str, target_role: str = "AXButton") -> dict[str, Any]:
+def _make_app_tree(
+    app_name: str, total: int, target_n: int, target_title: str, target_role: str = "AXButton"
+) -> dict[str, Any]:
     els: list[dict[str, Any]] = []
     for n in range(1, total + 1):
         row = (n - 1) // 10

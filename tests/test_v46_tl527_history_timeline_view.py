@@ -28,8 +28,17 @@ htv = _load_mod()
 def test_v46_tl527_locate_index_and_widget_isolation(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
     ):
         assert banned not in src
 
@@ -37,15 +46,17 @@ def test_v46_tl527_locate_index_and_widget_isolation(tmp_path: Path) -> None:
     view = htv.HistoryTimelineView(store_file)
 
     # Locating built history timeline view succeeds when bound to history tab without forbidden widgets
-    found = view.locate_view_binding([
-        {"view_id": "media_grid", "tab_id": "media", "widgets": ["thumb_grid"]},
-        {
-            "view_id": "history_timeline",
-            "tab_id": "history",
-            "entry_point": "timeline-view",
-            "widgets": ["day_scrubber", "event_stream"],
-        },
-    ])
+    found = view.locate_view_binding(
+        [
+            {"view_id": "media_grid", "tab_id": "media", "widgets": ["thumb_grid"]},
+            {
+                "view_id": "history_timeline",
+                "tab_id": "history",
+                "entry_point": "timeline-view",
+                "widgets": ["day_scrubber", "event_stream"],
+            },
+        ]
+    )
     assert found["found"] is True
     assert found["tab_id"] == "history"
 
@@ -56,42 +67,46 @@ def test_v46_tl527_locate_index_and_widget_isolation(tmp_path: Path) -> None:
 
     # Embedding progress checklist inside History fails closed
     with pytest.raises(htv.HistoryTimelineError) as exc_widget:
-        view.locate_view_binding([
-            {
-                "view_id": "history_timeline",
-                "tab_id": "history",
-                "widgets": ["event_stream", "progress_checklist_circle"],
-            }
-        ])
+        view.locate_view_binding(
+            [
+                {
+                    "view_id": "history_timeline",
+                    "tab_id": "history",
+                    "widgets": ["event_stream", "progress_checklist_circle"],
+                }
+            ]
+        )
     assert exc_widget.value.code == "widget_forbidden_in_history"
 
     # Record chronological entries across actors & days, verify newest-first + reload
-    view.bulk_record([
-        {
-            "entry_id": "e-001",
-            "occurred_at": "2026-12-19T10:00:00Z",
-            "actor_id": "actor-a",
-            "actor_kind": "human",
-            "kind": "edit",
-            "summary": "Trimmed opener cut",
-        },
-        {
-            "entry_id": "e-002",
-            "occurred_at": "2026-12-20T09:15:00Z",
-            "actor_id": "actor-b",
-            "actor_kind": "agent",
-            "kind": "voice_turn",
-            "summary": "Answered route status query",
-        },
-        {
-            "entry_id": "e-003",
-            "occurred_at": "2026-12-20T09:20:00Z",
-            "actor_id": "actor-a",
-            "actor_kind": "human",
-            "kind": "publish",
-            "summary": "Accepted final timeline head",
-        },
-    ])
+    view.bulk_record(
+        [
+            {
+                "entry_id": "e-001",
+                "occurred_at": "2026-12-19T10:00:00Z",
+                "actor_id": "actor-a",
+                "actor_kind": "human",
+                "kind": "edit",
+                "summary": "Trimmed opener cut",
+            },
+            {
+                "entry_id": "e-002",
+                "occurred_at": "2026-12-20T09:15:00Z",
+                "actor_id": "actor-b",
+                "actor_kind": "agent",
+                "kind": "voice_turn",
+                "summary": "Answered route status query",
+            },
+            {
+                "entry_id": "e-003",
+                "occurred_at": "2026-12-20T09:20:00Z",
+                "actor_id": "actor-a",
+                "actor_kind": "human",
+                "kind": "publish",
+                "summary": "Accepted final timeline head",
+            },
+        ]
+    )
 
     page = view.render_timeline(day="2026-12-20")
     assert page["total"] == 2

@@ -23,7 +23,6 @@ import asyncio
 import importlib.util
 import json
 import os
-import re
 import shutil
 import socket
 import struct
@@ -132,12 +131,7 @@ def test_canonical_xdive_protocol_is_valid_clean_and_in_parity_with_compat_alias
     # Every example in canonical validates against its def and top-level envelope
     validator = Draft202012Validator(canonical)
     defs = canonical["$defs"]
-    b2c = {
-        ev
-        for d in defs.values()
-        if d.get("x-direction") == "brain-to-client"
-        for ev in d.get("x-events", [])
-    }
+    b2c = {ev for d in defs.values() if d.get("x-direction") == "brain-to-client" for ev in d.get("x-events", [])}
     checked = 0
     for name, d in defs.items():
         part = Draft202012Validator({"$defs": defs, "$ref": f"#/$defs/{name}"})
@@ -307,7 +301,9 @@ export async function sayHere({{ text, voice, out }}) {{
     (legacy_cfg / "speech-speed.json").write_text(json.dumps({"rows": {"speech": {"speed": 1.5}}}), encoding="utf-8")
 
     port = _free_port()
-    rows_json = json.dumps([{"id": "v_default", "label": "Default Voice", "engine": "kokoro", "agents": "default", "sex": "female"}])
+    rows_json = json.dumps(
+        [{"id": "v_default", "label": "Default Voice", "engine": "kokoro", "agents": "default", "sex": "female"}]
+    )
     env = {**os.environ, "HOME": str(fake_home)}
     proc = subprocess.Popen(
         [
@@ -342,7 +338,9 @@ export async function sayHere({{ text, voice, out }}) {{
                     break
             except httpx.HTTPError:
                 time.sleep(0.05)
-        assert ready, f"voice-local-server did not start: {proc.stderr.read() if proc.poll() is not None else 'timeout'}"
+        assert ready, (
+            f"voice-local-server did not start: {proc.stderr.read() if proc.poll() is not None else 'timeout'}"
+        )
 
         async def scenario():
             # 1. Playback telemetry & voices
@@ -362,7 +360,9 @@ export async function sayHere({{ text, voice, out }}) {{
             assert updated["speed"] == pytest.approx(1.25)
             canonical_rows = fake_home / ".config" / "xdive" / "speech-speed.json"
             assert canonical_rows.is_file()
-            assert json.loads(canonical_rows.read_text(encoding="utf-8"))["rows"]["speech"]["speed"] == pytest.approx(1.25)
+            assert json.loads(canonical_rows.read_text(encoding="utf-8"))["rows"]["speech"]["speed"] == pytest.approx(
+                1.25
+            )
 
             # 3. Non-blocking PCM stream endpoint (/v1/audio/speech/stream)
             # First prove 1.25x speed row from canonical ~/.config/xdive/speech-speed.json stretches the PCM stream
@@ -381,7 +381,9 @@ export async function sayHere({{ text, voice, out }}) {{
             # Reset speed to 1.0x and verify exact unstretched raw PCM byte count (WAV minus 44-byte header)
             speak_client.speed_set(base_url, {"path": "speech", "op": "set", "value": 1.0})
             chunks_1x: list[bytes] = []
-            async for chunk in speak_client.speech_stream(base_url, "Stream this line at natural speed.", response_format="pcm"):
+            async for chunk in speak_client.speech_stream(
+                base_url, "Stream this line at natural speed.", response_format="pcm"
+            ):
                 chunks_1x.append(chunk)
             assert len(b"".join(chunks_1x)) == expected_pcm_len
 
@@ -390,7 +392,9 @@ export async function sayHere({{ text, voice, out }}) {{
                 say_task = asyncio.create_task(
                     client.post(
                         f"{base_url}/audio/say",
-                        json={"input": "This first sentence is long enough to stand alone. Second sentence follows cleanly."},
+                        json={
+                            "input": "This first sentence is long enough to stand alone. Second sentence follows cleanly."
+                        },
                     )
                 )
                 await asyncio.sleep(0.08)
@@ -442,7 +446,9 @@ def test_native_coreaudio_player_compiles_and_reports_latency_and_hold_resume(tm
     swift_src = VOICE_SERVER_DIR / "do-work" / "coreaudio_player.swift"
     assert swift_src.is_file()
     binary = tmp_path / "coreaudio-player"
-    build = subprocess.run(["/usr/bin/swiftc", "-O", str(swift_src), "-o", str(binary)], capture_output=True, text=True, timeout=60)
+    build = subprocess.run(
+        ["/usr/bin/swiftc", "-O", str(swift_src), "-o", str(binary)], capture_output=True, text=True, timeout=60
+    )
     assert build.returncode == 0, build.stderr
 
     commands = '{"op":"latency"}\n{"op":"hold"}\n{"op":"resume"}\n{"op":"stop"}\n{"op":"quit"}\n'

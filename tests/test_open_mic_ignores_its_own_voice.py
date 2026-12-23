@@ -130,7 +130,9 @@ def test_a_line_is_forgotten_once_its_tail_has_passed(monkeypatch):
         assert await speaker.own_voice("this line is spoken through freefall")  # the room still carries it
         later = time.monotonic() + ECHO_TAIL_S + 1
         monkeypatch.setattr("xdive.audio.speak.time.monotonic", lambda: later)
-        assert not await speaker.own_voice("this line is spoken through freefall")  # the person may say the same words later
+        assert not await speaker.own_voice(
+            "this line is spoken through freefall"
+        )  # the person may say the same words later
         assert not await speaker.own_voice("")
 
     asyncio.run(run())

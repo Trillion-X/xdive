@@ -12,7 +12,7 @@ import json
 import os
 import sqlite3
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -110,7 +110,14 @@ class SharedSeedsStore:
             (seed_id, words, his_words or words, at, source, json.dumps(cf, ensure_ascii=False)),
         )
         self._conn.commit()
-        return {"id": seed_id, "words": words, "his_words": his_words or words, "at": at, "source": source, "came_from": cf}
+        return {
+            "id": seed_id,
+            "words": words,
+            "his_words": his_words or words,
+            "at": at,
+            "source": source,
+            "came_from": cf,
+        }
 
     def all_rows(self) -> list[dict[str, Any]]:
         rows = self._conn.execute("SELECT id, words, his_words, at, source, came_from_json FROM seeds").fetchall()

@@ -25,7 +25,7 @@ import math
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any, Mapping, Sequence
 
 _HERE = Path(__file__).resolve().parent
 DEFAULT_ATTENTION_DATA_PATH = _HERE.parent / "read-data" / "attention-kinds.json"
@@ -80,14 +80,10 @@ class AttentionKindRegistry:
         self.schema: str = str(raw.get("schema") or "trillion.attention-kinds.v1")
         self.defaults: dict[str, Any] = dict(raw.get("defaults") or {})
         self.kinds: dict[str, dict[str, Any]] = {
-            str(k): copy.deepcopy(dict(v))
-            for k, v in (raw.get("kinds") or {}).items()
-            if isinstance(v, Mapping)
+            str(k): copy.deepcopy(dict(v)) for k, v in (raw.get("kinds") or {}).items() if isinstance(v, Mapping)
         }
         self.bindings: dict[str, dict[str, Any]] = {
-            str(k): copy.deepcopy(dict(v))
-            for k, v in (raw.get("bindings") or {}).items()
-            if isinstance(v, Mapping)
+            str(k): copy.deepcopy(dict(v)) for k, v in (raw.get("bindings") or {}).items() if isinstance(v, Mapping)
         }
         self.surface_spaces: dict[str, dict[str, Any]] = {
             str(k): copy.deepcopy(dict(v))
@@ -296,13 +292,31 @@ def _place_side_card_py(
         fits_x = (cx >= margin and cx + card_width <= sw - margin) if sw is not None else (cx >= 0.0)
         fits_y = (cy >= margin and cy + card_height <= sh - margin) if sh is not None else (cy >= 0.0)
         if fits_x and fits_y:
-            return {"side": side, "x": _round2(cx), "y": _round2(cy), "width": _round2(card_width), "height": _round2(card_height)}
+            return {
+                "side": side,
+                "x": _round2(cx),
+                "y": _round2(cy),
+                "width": _round2(card_width),
+                "height": _round2(card_height),
+            }
         if fits_x and sh is not None:
             cy = _clamp(cy, margin, max(margin, sh - margin - card_height))
-            return {"side": side, "x": _round2(cx), "y": _round2(cy), "width": _round2(card_width), "height": _round2(card_height)}
+            return {
+                "side": side,
+                "x": _round2(cx),
+                "y": _round2(cy),
+                "width": _round2(card_width),
+                "height": _round2(card_height),
+            }
         if fits_y and sw is not None:
             cx = _clamp(cx, margin, max(margin, sw - margin - card_width))
-            return {"side": side, "x": _round2(cx), "y": _round2(cy), "width": _round2(card_width), "height": _round2(card_height)}
+            return {
+                "side": side,
+                "x": _round2(cx),
+                "y": _round2(cy),
+                "width": _round2(card_width),
+                "height": _round2(card_height),
+            }
 
     first = order[0]
     cx, cy = _cand(first)
@@ -310,7 +324,13 @@ def _place_side_card_py(
         cx = _clamp(cx, margin, max(margin, sw - margin - card_width))
     if sh is not None:
         cy = _clamp(cy, margin, max(margin, sh - margin - card_height))
-    return {"side": first, "x": _round2(cx), "y": _round2(cy), "width": _round2(card_width), "height": _round2(card_height)}
+    return {
+        "side": first,
+        "x": _round2(cx),
+        "y": _round2(cy),
+        "width": _round2(card_width),
+        "height": _round2(card_height),
+    }
 
 
 def infer_mark_kind(mark: Mapping[str, Any]) -> str:
@@ -969,7 +989,9 @@ def attention_from_mark(
         )
     elif space == "phone_surface" and surface and "mirror_rect" in surface and "phone_size" in surface:
         ps = surface["phone_size"]
-        phone_dims = (float(ps["width"]), float(ps["height"])) if isinstance(ps, Mapping) else (float(ps[0]), float(ps[1]))
+        phone_dims = (
+            (float(ps["width"]), float(ps["height"])) if isinstance(ps, Mapping) else (float(ps[0]), float(ps[1]))
+        )
         region = make_phone_surface_region(
             bbox,
             device_id=str(surface.get("device_id") or "device:phone"),

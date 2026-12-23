@@ -42,12 +42,7 @@ _canonical_providers.configure(
     cache_key_prefix="xdive",
     openrouter_title="xdive",
     codex_tool_name="xdive_commands",
-    demo_script=(
-        "wait 200\n"
-        "click 200 200\n"
-        'type "hello from xdive"\n'
-        'done "finished the scripted demo"\n'
-    ),
+    demo_script=('wait 200\nclick 200 200\ntype "hello from xdive"\ndone "finished the scripted demo"\n'),
     codex_bin_envs=("XDIVE_CODEX_BIN", "MODEL_CODEX_BIN"),
     fake_script_envs=("XDIVE_FAKE_SCRIPT_FILE", "MODEL_FAKE_SCRIPT_FILE"),
     fake_ttft_envs=("XDIVE_FAKE_TTFT_MS", "MODEL_FAKE_TTFT_MS"),

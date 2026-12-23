@@ -62,6 +62,4 @@ def command_to_operation(
     target: dict[str, Any] | None = None,
     tools: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    return _grammar_mod.command_to_operation(
-        cmd, made_by=made_by, layer_path=layer_path, target=target, tools=tools
-    )
+    return _grammar_mod.command_to_operation(cmd, made_by=made_by, layer_path=layer_path, target=target, tools=tools)

@@ -28,7 +28,6 @@ import shutil
 import signal
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 from dataclasses import asdict, dataclass
@@ -206,9 +205,7 @@ def find_target_window(
         if exact:
             return exact[0]
         substr = [
-            w
-            for w in candidates
-            if needle in w.title.casefold() or needle in f"{w.owner_name}: {w.title}".casefold()
+            w for w in candidates if needle in w.title.casefold() or needle in f"{w.owner_name}: {w.title}".casefold()
         ]
         if substr:
             # Prefer largest area match when multiple windows share a substring
@@ -440,10 +437,7 @@ def build_video_filter(
     if resolution is not None:
         tw, th = resolution
         if fit == "crop":
-            filters.append(
-                f"scale={tw}:{th}:force_original_aspect_ratio=increase:flags=lanczos,"
-                f"crop={tw}:{th}"
-            )
+            filters.append(f"scale={tw}:{th}:force_original_aspect_ratio=increase:flags=lanczos,crop={tw}:{th}")
         else:
             filters.append(
                 f"scale={tw}:{th}:force_original_aspect_ratio=decrease:flags=lanczos,"
@@ -602,7 +596,9 @@ def _run_steps(
                 time.sleep(wait)
         payload = {k: v for k, v in step.items() if k not in ("at_s", "wait_s", "note")}
         reply = send_control(sock_path, payload)
-        results.append({"step": idx, "op": payload.get("op"), "t_s": round(time.monotonic() - start_monotonic, 3), "reply": reply})
+        results.append(
+            {"step": idx, "op": payload.get("op"), "t_s": round(time.monotonic() - start_monotonic, 3), "reply": reply}
+        )
 
     if post_roll_s > 0:
         time.sleep(post_roll_s)
@@ -645,7 +641,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--window-id", type=int, help="Exact CGWindowNumber of the isolated target window.")
     parser.add_argument("--out", help="Output path for the web-ready H.264 .mp4 clip.")
     parser.add_argument("--actions-json", help="Path to JSON action script driven via ~/.xdive/control-8765.sock.")
-    parser.add_argument("--fps", type=int, default=DEFAULT_FPS, help=f"Output video framerate (default: {DEFAULT_FPS}).")
+    parser.add_argument(
+        "--fps", type=int, default=DEFAULT_FPS, help=f"Output video framerate (default: {DEFAULT_FPS})."
+    )
     parser.add_argument(
         "--resolution",
         default=DEFAULT_RESOLUTION,
@@ -657,7 +655,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default="pad",
         help="How to fit non-16:9 windows into 16:9: 'pad' keeps full window chrome; 'crop' fills edge-to-edge (default: pad).",
     )
-    parser.add_argument("--inset", type=int, default=0, help="Logical pixels to trim from each window edge (default: 0).")
+    parser.add_argument(
+        "--inset", type=int, default=0, help="Logical pixels to trim from each window edge (default: 0)."
+    )
     parser.add_argument(
         "--backend",
         choices=("screencapture", "avfoundation"),
@@ -665,9 +665,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Capture backend (default: screencapture -x -v -R; alternative: ffmpeg avfoundation).",
     )
     parser.add_argument("--show-cursor", action="store_true", help="Include OS cursor in recording (default: hidden).")
-    parser.add_argument("--socket", default=DEFAULT_SOCKET, help=f"xdive control socket path (default: {DEFAULT_SOCKET}).")
+    parser.add_argument(
+        "--socket", default=DEFAULT_SOCKET, help=f"xdive control socket path (default: {DEFAULT_SOCKET})."
+    )
     parser.add_argument("--pre-roll", type=float, default=0.4, help="Seconds to record before step 0 (default: 0.4).")
-    parser.add_argument("--post-roll", type=float, default=0.8, help="Seconds to record after the last step (default: 0.8).")
+    parser.add_argument(
+        "--post-roll", type=float, default=0.8, help="Seconds to record after the last step (default: 0.8)."
+    )
     parser.add_argument("--duration", type=float, default=2.0, help="Minimum clip duration in seconds (default: 2.0).")
     parser.add_argument(
         "--allow-focus-steal",

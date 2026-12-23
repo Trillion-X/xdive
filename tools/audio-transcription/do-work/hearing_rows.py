@@ -106,7 +106,9 @@ class EngineServer:
             else:
                 up_since = None
             time.sleep(0.2)
-        raise RowError(f"the neural-engine server did not listen on {self.host}:{self.port} within {START_WAIT_S:.0f} s")
+        raise RowError(
+            f"the neural-engine server did not listen on {self.host}:{self.port} within {START_WAIT_S:.0f} s"
+        )
 
 
 def post_neural_engine(url: str, samples: np.ndarray, wait_ms: int) -> str:
@@ -130,7 +132,10 @@ def post_neural_engine(url: str, samples: np.ndarray, wait_ms: int) -> str:
 
 
 def cache_dir(model: str) -> Path:
-    hub = Path(os.environ.get("HF_HUB_CACHE") or Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface") / "hub")
+    hub = Path(
+        os.environ.get("HF_HUB_CACHE")
+        or Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface") / "hub"
+    )
     return hub / f"models--{model.replace('/', '--')}"
 
 
@@ -188,7 +193,9 @@ class Rows:
     def _server(self, index: int) -> EngineServer:
         if index not in self.servers:
             h = self.rows[index]
-            self.servers[index] = EngineServer(h["url"], self.binary_root / h["serve"]["binary"], h["serve"].get("args", []))
+            self.servers[index] = EngineServer(
+                h["url"], self.binary_root / h["serve"]["binary"], h["serve"].get("args", [])
+            )
         return self.servers[index]
 
     def hear(self, samples: np.ndarray) -> str:

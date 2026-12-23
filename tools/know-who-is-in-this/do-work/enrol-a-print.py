@@ -44,17 +44,25 @@ def main():
     heard_as = []
     if kind == "voice" and request.get("heard_voice"):
         sessions = {value_of(row).get("listening"): value_of(row) for row in request.get("voice_sessions") or []}
-        vector, heard_as = who_is_in.heard_voice_as_sample(sessions.get(str(request.get("listening") or "listening")), request["heard_voice"])
+        vector, heard_as = who_is_in.heard_voice_as_sample(
+            sessions.get(str(request.get("listening") or "listening")), request["heard_voice"]
+        )
         vectors = [vector]
     elif kind == "voice":
         import measure
+
         vectors = measure.speech_vectors(request["file"], 3600)
         if not vectors:
             raise who_is_in.Refused("That recording holds too little speech to measure a voice.")
     else:
         import measure
+
         finder = measure.face_finder(request.get("models"))
-        pictures = [measure.picture(request["file"])] if measure.is_picture(request["file"]) else [p for _, p in measure.video_pictures(request["file"], 2)]
+        pictures = (
+            [measure.picture(request["file"])]
+            if measure.is_picture(request["file"])
+            else [p for _, p in measure.video_pictures(request["file"], 2)]
+        )
         found = [(rgb, face) for rgb in pictures for face in finder.find(rgb)]
         if not found:
             raise who_is_in.Refused("No face was found in that picture.")
@@ -63,8 +71,15 @@ def main():
         vectors = [finder.print_of(rgb, face).tolist()]
     spec = who_is_in.kind_of(kind)
     earlier = {value_of(row).get("person"): value_of(row) for row in request.get(f"{kind}_prints") or []}
-    record = who_is_in.print_record(kind, name, vectors, request.get("consent"), earlier.get(who_is_in.slug(name)), bool(request.get("me")))
-    out = {"person": record["value"]["person"], "kind": kind, "samples": len(record["value"]["samples"]), "records": [{"kind": spec["record"], "id": record["id"], **record["value"]}]}
+    record = who_is_in.print_record(
+        kind, name, vectors, request.get("consent"), earlier.get(who_is_in.slug(name)), bool(request.get("me"))
+    )
+    out = {
+        "person": record["value"]["person"],
+        "kind": kind,
+        "samples": len(record["value"]["samples"]),
+        "records": [{"kind": spec["record"], "id": record["id"], **record["value"]}],
+    }
     if heard_as:
         out["heard_as"] = heard_as
     print(json.dumps(out, separators=(",", ":")))

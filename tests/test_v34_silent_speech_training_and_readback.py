@@ -5,7 +5,6 @@ Node motion-words.mjs parity check, and sub-1 ms classification benchmark (Swarm
 from __future__ import annotations
 
 import importlib.util
-import json
 import math
 import subprocess
 import sys
@@ -82,11 +81,7 @@ def test_v34_four_words_by_ten_samples_readback_and_mixed_session(tmp_path) -> N
         ss.train_four_word_session(incomplete)
 
     # Train 4 words x 10 samples each (40 takes total, mixing left and right buds)
-    train_takes = [
-        _synthetic_take(w, i, loc="right" if i % 3 == 0 else "left")
-        for w in words
-        for i in range(10)
-    ]
+    train_takes = [_synthetic_take(w, i, loc="right" if i % 3 == 0 else "left") for w in words for i in range(10)]
     model = ss.train_four_word_session(train_takes)
     assert model.sample_counts == {w: 10 for w in words}
 
@@ -112,7 +107,12 @@ def test_v34_four_words_by_ten_samples_readback_and_mixed_session(tmp_path) -> N
         "sess-v34-001",
         [
             {"mode": "aloud", "words": "open my timeline", "confidence": 0.98},
-            {"mode": "silent", "words": silent_dec.words, "label": silent_dec.label, "confidence": silent_dec.confidence},
+            {
+                "mode": "silent",
+                "words": silent_dec.words,
+                "label": silent_dec.label,
+                "confidence": silent_dec.confidence,
+            },
         ],
         store_dir=tmp_path,
     )

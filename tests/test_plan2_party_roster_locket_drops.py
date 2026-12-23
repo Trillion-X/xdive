@@ -19,7 +19,6 @@ from xdive.server import Hub, shared_surfaces
 from xdive.server.screen_layer_bridge import ScreenLayerBridge
 
 _budag.ensure_tool_path("share-anything", "do-work/python")
-import share_anything  # noqa: E402
 from share_anything import drops as drops_mod  # noqa: E402
 from share_anything import party as party_mod  # noqa: E402
 
@@ -613,7 +612,10 @@ def test_local_owner_drop_send_with_note_and_surface_strokes_delivers_to_live_ac
         logs_dir = conv_dir / ".system_generated" / "logs"
         logs_dir.mkdir(parents=True, exist_ok=True)
         (logs_dir / "transcript.jsonl").write_text(
-            json.dumps({"step_index": 0, "source": "USER", "type": "USER_MESSAGE", "status": "DONE", "content": "Ship UI"}) + "\n",
+            json.dumps(
+                {"step_index": 0, "source": "USER", "type": "USER_MESSAGE", "status": "DONE", "content": "Ship UI"}
+            )
+            + "\n",
             encoding="utf-8",
         )
         (conv_dir / "metadata.json").write_text(json.dumps({"name": "Alec", "status": "working"}), encoding="utf-8")
@@ -629,11 +631,18 @@ def test_local_owner_drop_send_with_note_and_surface_strokes_delivers_to_live_ac
             probe_v80_7=False,
         )
         cfg = SimpleNamespace(data_dir=tmp_path, base_urls={}, voice_gate_enabled=False)
-        hub = Hub(cfg, board_path=tmp_path / "board.json", profiles_path=tmp_path / "profiles.json", live_actor_registry=registry)
+        hub = Hub(
+            cfg,
+            board_path=tmp_path / "board.json",
+            profiles_path=tmp_path / "profiles.json",
+            live_actor_registry=registry,
+        )
         await hub.sync_live_actors(publish=False)
 
         actor_id = "agy:alec-surface-conv"
-        strokes = [{"id": "s1", "color": "#FF3B30", "width": 3.0, "normalized": True, "points": [[0.1, 0.2], [0.8, 0.7]]}]
+        strokes = [
+            {"id": "s1", "color": "#FF3B30", "width": 3.0, "normalized": True, "points": [[0.1, 0.2], [0.8, 0.7]]}
+        ]
 
         # 1. Local owner drops typed note + drawn strokes -> succeeds & routes to Alec's inbox!
         sent = await _send_control(
@@ -675,4 +684,3 @@ def test_local_owner_drop_send_with_note_and_surface_strokes_delivers_to_live_ac
         assert "no valid grant" in stranger["error"]
 
     asyncio.run(run())
-

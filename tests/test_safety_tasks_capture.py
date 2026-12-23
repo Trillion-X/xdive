@@ -1078,9 +1078,7 @@ def test_a_command_spelled_in_escape_codes_asks(text, spells):
     assert ansi_c_spells_command(text) == spells
 
 
-DECOYS = json.loads(
-    (Path(__file__).resolve().parents[1] / "tests/fixtures/decoys.json").read_text("utf-8")
-)
+DECOYS = json.loads((Path(__file__).resolve().parents[1] / "tests/fixtures/decoys.json").read_text("utf-8"))
 
 
 @pytest.mark.parametrize(("text", "family"), DECOYS)

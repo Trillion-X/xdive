@@ -104,8 +104,7 @@ def test_v46_tl763_action_audit_ledger_and_chain_integrity(tmp_path: Path) -> No
     # 4. Legacy JSONL migration emits canonical relational rows
     legacy_file = tmp_path / "legacy-steps.jsonl"
     legacy_file.write_text(
-        json.dumps({"actor_id": "script:nightly", "actor_kind": "script", "step": "sync", "target": "db:main"})
-        + "\n",
+        json.dumps({"actor_id": "script:nightly", "actor_kind": "script", "step": "sync", "target": "db:main"}) + "\n",
         encoding="utf-8",
     )
     migrated = ledger.migrate_legacy_jsonl(legacy_file)

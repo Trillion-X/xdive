@@ -28,18 +28,30 @@ vsk = _load_mod()
 def test_v46_tl855_vault_only_signing_and_keychain_blocker() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos", "sparkle",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
+        "sparkle",
     ):
         assert banned not in src
 
     gate = vsk.VaultSigningKeyGate()
-    held = frozenset({
-        "app-bundle-signing-identity",
-        "mac-app-sparkle-update-key",
-        "engine-binary-signing-identity",
-        "mobile-runner-signing-identity",
-    })
+    held = frozenset(
+        {
+            "app-bundle-signing-identity",
+            "mac-app-sparkle-update-key",
+            "engine-binary-signing-identity",
+            "mobile-runner-signing-identity",
+        }
+    )
 
     # Vault resolution succeeds with zero keychain usage
     ok = gate.resolve_signing_request(
@@ -88,7 +100,11 @@ def test_v46_tl855_vault_only_signing_and_keychain_blocker() -> None:
     audit = gate.audit_build_manifest(
         [
             {"target": "app_update_feed", "key_source": "vault", "vault_key_name": "mac-app-sparkle-update-key"},
-            {"target": "local_engine_binary", "key_source": "keychain", "vault_key_name": "engine-binary-signing-identity"},
+            {
+                "target": "local_engine_binary",
+                "key_source": "keychain",
+                "vault_key_name": "engine-binary-signing-identity",
+            },
         ],
         held_vault_names=held,
     )
@@ -101,7 +117,11 @@ def test_v46_tl855_vault_only_signing_and_keychain_blocker() -> None:
     clean_audit = gate.audit_build_manifest(
         [
             {"target": "app_update_feed", "key_source": "vault", "vault_key_name": "mac-app-sparkle-update-key"},
-            {"target": "local_engine_binary", "key_source": "vault", "vault_key_name": "engine-binary-signing-identity"},
+            {
+                "target": "local_engine_binary",
+                "key_source": "vault",
+                "vault_key_name": "engine-binary-signing-identity",
+            },
             {"target": "desktop_app_bundle", "key_source": "vault", "vault_key_name": "app-bundle-signing-identity"},
         ],
         held_vault_names=held,
@@ -112,11 +132,13 @@ def test_v46_tl855_vault_only_signing_and_keychain_blocker() -> None:
 
 def test_v46_tl855_vault_signing_sub_1ms_benchmark() -> None:
     gate = vsk.VaultSigningKeyGate()
-    held = frozenset({
-        "app-bundle-signing-identity",
-        "mac-app-sparkle-update-key",
-        "engine-binary-signing-identity",
-    })
+    held = frozenset(
+        {
+            "app-bundle-signing-identity",
+            "mac-app-sparkle-update-key",
+            "engine-binary-signing-identity",
+        }
+    )
 
     for _ in range(100):
         gate.resolve_signing_request(

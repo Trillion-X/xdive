@@ -175,9 +175,7 @@ def test_low_ram_8gb_cleanly_falls_back_to_vrm_3d_and_procedural_svg():
     skipped_ids = {item["driver_id"] for item in photo_res["fallback_trace"]}
     assert "musetalk-1.5-mlx" in skipped_ids
 
-    pref_res = mod.select_driver(
-        "photo", "macos-arm64", 8, preferred_driver_id="musetalk-1.5-mlx", local_only=True
-    )
+    pref_res = mod.select_driver("photo", "macos-arm64", 8, preferred_driver_id="musetalk-1.5-mlx", local_only=True)
     assert pref_res["driver_id"] == "procedural-svg"
     assert pref_res["selected_via"] == "fallback_chain"
     assert pref_res["fallback_trace"][0]["driver_id"] == "musetalk-1.5-mlx"
@@ -241,9 +239,7 @@ def test_missing_weights_headless_0gb_and_fallback_cycles_never_crash():
             },
         ]
     }
-    cycle_res = mod.select_driver(
-        "photo", "linux-cuda", 8, preferred_driver_id="loop-a", catalog=cyclic_catalog
-    )
+    cycle_res = mod.select_driver("photo", "linux-cuda", 8, preferred_driver_id="loop-a", catalog=cyclic_catalog)
     assert cycle_res["driver_id"] is None
     assert cycle_res["selected_via"] == "none"
     assert any(item["skipped_reason"] == "fallback_cycle" for item in cycle_res["fallback_trace"])
@@ -309,13 +305,16 @@ def test_presets_byo_import_and_sha256_identity(tmp_path):
 
     presets = mod.list_presets()
     preset_ids = {row["preset_id"] for row in presets}
-    assert {"seed-san", "vrm1-constraint-twist", "agent-shape", "globs", "illustrated-character", "clean-portrait-slot"}.issubset(
-        preset_ids
-    )
+    assert {
+        "seed-san",
+        "vrm1-constraint-twist",
+        "agent-shape",
+        "globs",
+        "illustrated-character",
+        "clean-portrait-slot",
+    }.issubset(preset_ids)
 
-    chosen = mod.choose_preset_avatar(
-        "actor:you", "globs", actor_kind="human", platform="macos-arm64", ram_gb=16
-    )
+    chosen = mod.choose_preset_avatar("actor:you", "globs", actor_kind="human", platform="macos-arm64", ram_gb=16)
     assert chosen["origin"] == "preset"
     assert chosen["preset_id"] == "globs"
     assert chosen["resolved_driver"]["driver_id"] == "procedural-svg"
@@ -367,9 +366,7 @@ def test_presets_byo_import_and_sha256_identity(tmp_path):
     )
     assert remote["source"]["source_kind"] == "remote_url"
     assert remote["content_identity"]["verified_bytes"] is False
-    assert remote["content_identity"]["sha256"] == hashlib.sha256(
-        b"https://example.com/avatars/maya.webp"
-    ).hexdigest()
+    assert remote["content_identity"]["sha256"] == hashlib.sha256(b"https://example.com/avatars/maya.webp").hexdigest()
 
     # Safety refusals: missing file, empty file, dangerous URI scheme, forbidden keys.
     with pytest.raises(FileNotFoundError):

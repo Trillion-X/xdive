@@ -316,8 +316,12 @@ def test_session_replay_append_snapshot_list_and_deterministic_scrubbing(tmp_pat
     store = sr.SessionReplayStore(tmp_path / "sessions")
 
     sid = "session:design-review-1"
-    store.append_event(sid, "layer_create", "human:jibran", {"layer_id": "l:ink", "space_id": "s1", "title": "Ink"}, ts_ms=100)
-    store.append_event(sid, "layer_create", "ai:nova", {"layer_id": "l:ai", "space_id": "s1", "title": "AI Notes"}, ts_ms=150)
+    store.append_event(
+        sid, "layer_create", "human:jibran", {"layer_id": "l:ink", "space_id": "s1", "title": "Ink"}, ts_ms=100
+    )
+    store.append_event(
+        sid, "layer_create", "ai:nova", {"layer_id": "l:ai", "space_id": "s1", "title": "AI Notes"}, ts_ms=150
+    )
     store.append_event(
         sid,
         "stroke_add",
@@ -329,7 +333,16 @@ def test_session_replay_append_snapshot_list_and_deterministic_scrubbing(tmp_pat
         sid,
         "item_place",
         "ai:nova",
-        {"item_id": "card-1", "layer_id": "l:ai", "space_id": "s1", "kind": "card", "x": 100, "y": 120, "width": 200, "height": 80},
+        {
+            "item_id": "card-1",
+            "layer_id": "l:ai",
+            "space_id": "s1",
+            "kind": "card",
+            "x": 100,
+            "y": 120,
+            "width": 200,
+            "height": 80,
+        },
         ts_ms=300,
     )
     store.append_event(
@@ -490,14 +503,26 @@ def test_hub_control_dispatches_all_12_layer_algebra_and_session_replay_ops():
         # 2. layer_select
         r_sel = await _send_control(
             hub,
-            {"op": "layer_select", "layer_ids": ["layer:alice", "layer:ai"], "mode": "replace", "session_id": sid, "ts_ms": 200},
+            {
+                "op": "layer_select",
+                "layer_ids": ["layer:alice", "layer:ai"],
+                "mode": "replace",
+                "session_id": sid,
+                "ts_ms": 200,
+            },
         )
         assert set(r_sel["value"]["selected_layer_ids"]) == {"layer:alice", "layer:ai"}
 
         # 3. layer_set_look
         r_look = await _send_control(
             hub,
-            {"op": "layer_set_look", "layer_id": "layer:ai", "look_ref": "look:studio-light", "session_id": sid, "ts_ms": 250},
+            {
+                "op": "layer_set_look",
+                "layer_id": "layer:ai",
+                "look_ref": "look:studio-light",
+                "session_id": sid,
+                "ts_ms": 250,
+            },
         )
         assert r_look["value"]["ok"] is True
 
@@ -557,8 +582,18 @@ def test_hub_control_dispatches_all_12_layer_algebra_and_session_replay_ops():
                 "title": "Socket Replay Test",
                 "space_id": "space:hud",
                 "events": [
-                    {"event_type": "stroke_add", "actor_id": "alice", "ts_ms": 10, "payload": {"item_id": "st1", "layer_id": "l1", "points": [[1, 2], [3, 4]]}},
-                    {"event_type": "layer_set_opacity", "actor_id": "alice", "ts_ms": 20, "payload": {"layer_id": "l1", "opacity": 0.3}},
+                    {
+                        "event_type": "stroke_add",
+                        "actor_id": "alice",
+                        "ts_ms": 10,
+                        "payload": {"item_id": "st1", "layer_id": "l1", "points": [[1, 2], [3, 4]]},
+                    },
+                    {
+                        "event_type": "layer_set_opacity",
+                        "actor_id": "alice",
+                        "ts_ms": 20,
+                        "payload": {"layer_id": "l1", "opacity": 0.3},
+                    },
                 ],
             },
         )
@@ -600,8 +635,24 @@ def test_rust_and_python_fallback_parity_and_module_level_session_api(tmp_path: 
         {"id": "l2", "space_id": "s1", "title": "Ink", "order": 1, "opacity": 0.4, "visible": False, "solo": False},
     ]
     items = [
-        {"item_id": "i1", "space_id": "s1", "layer_id": "l1", "actor_id": "a1", "made_by": "a1", "kind": "stroke", "version": 1},
-        {"item_id": "i2", "space_id": "s1", "layer_id": "l2", "actor_id": "a2", "made_by": "a2", "kind": "card", "version": 1},
+        {
+            "item_id": "i1",
+            "space_id": "s1",
+            "layer_id": "l1",
+            "actor_id": "a1",
+            "made_by": "a1",
+            "kind": "stroke",
+            "version": 1,
+        },
+        {
+            "item_id": "i2",
+            "space_id": "s1",
+            "layer_id": "l2",
+            "actor_id": "a2",
+            "made_by": "a2",
+            "kind": "card",
+            "version": 1,
+        },
     ]
 
     ops = [
@@ -610,10 +661,31 @@ def test_rust_and_python_fallback_parity_and_module_level_session_api(tmp_path: 
         {"op": "view_all", "layers": layers, "items": items, "space_id": "s1"},
         {"op": "set_layer_look", "layers": layers, "items": items, "layer_id": "l2", "look_ref": "look:ink"},
         {"op": "group_layers", "layers": layers, "items": items, "layer_ids": ["l1", "l2"], "group_title": "Pair"},
-        {"op": "duplicate_layer", "layers": layers, "items": items, "layer_id": "l1", "new_title": "Base Copy", "now": 500.0},
+        {
+            "op": "duplicate_layer",
+            "layers": layers,
+            "items": items,
+            "layer_id": "l1",
+            "new_title": "Base Copy",
+            "now": 500.0,
+        },
         {"op": "reorder_layers", "layers": layers, "items": items, "ordered_layer_ids": ["l2", "l1"]},
-        {"op": "merge_layers", "layers": layers, "items": items, "source_layer_ids": ["l1", "l2"], "target_layer_id": "l1", "now": 500.0},
-        {"op": "flatten_layers", "layers": layers, "items": items, "space_id": "s1", "target_layer_id": "l:flat", "now": 500.0},
+        {
+            "op": "merge_layers",
+            "layers": layers,
+            "items": items,
+            "source_layer_ids": ["l1", "l2"],
+            "target_layer_id": "l1",
+            "now": 500.0,
+        },
+        {
+            "op": "flatten_layers",
+            "layers": layers,
+            "items": items,
+            "space_id": "s1",
+            "target_layer_id": "l:flat",
+            "now": 500.0,
+        },
     ]
     for req in ops:
         rust_res = la.run_layer_algebra(req)
@@ -627,7 +699,14 @@ def test_rust_and_python_fallback_parity_and_module_level_session_api(tmp_path: 
 
     # Module-level session_replay functions with explicit base_dir
     sdir = tmp_path / "mod-level-sessions"
-    sr.append_event("sess-mod", "stroke_add", "human:1", {"item_id": "st-1", "layer_id": "l:0", "points": [[0, 0]]}, ts_ms=10, base_dir=sdir)
+    sr.append_event(
+        "sess-mod",
+        "stroke_add",
+        "human:1",
+        {"item_id": "st-1", "layer_id": "l:0", "points": [[0, 0]]},
+        ts_ms=10,
+        base_dir=sdir,
+    )
     sr.save_session_snapshot("sess-mod", "Module API", {"layers": [], "items": []}, saved_at_ms=20, base_dir=sdir)
     listed = sr.list_saved_sessions(limit=5, base_dir=sdir)
     assert len(listed) == 1 and listed[0]["session_id"] == "sess-mod"

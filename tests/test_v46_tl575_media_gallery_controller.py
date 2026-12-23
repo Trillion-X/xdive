@@ -28,8 +28,18 @@ mgc = _load_mod()
 def test_v46_tl575_zoom_real_thumbnails_and_file_type_filter(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "iphone", "macos", "photos",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "iphone",
+        "macos",
+        "photos",
     ):
         assert banned not in src
 
@@ -38,49 +48,53 @@ def test_v46_tl575_zoom_real_thumbnails_and_file_type_filter(tmp_path: Path) -> 
 
     # Grey-box placeholder tile fails closed
     with pytest.raises(mgc.MediaGalleryError) as exc_grey:
-        ctrl.bulk_ingest([
-            {
-                "media_id": "m-bad",
-                "file_type": "image",
-                "captured_at": "2026-12-20T10:00:00Z",
-                "thumbnail_state": "grey_box",
-                "thumbnail_uri": "",
-                "thumbnail_width": 0,
-                "thumbnail_height": 0,
-            }
-        ])
+        ctrl.bulk_ingest(
+            [
+                {
+                    "media_id": "m-bad",
+                    "file_type": "image",
+                    "captured_at": "2026-12-20T10:00:00Z",
+                    "thumbnail_state": "grey_box",
+                    "thumbnail_uri": "",
+                    "thumbnail_width": 0,
+                    "thumbnail_height": 0,
+                }
+            ]
+        )
     assert exc_grey.value.code == "grey_box_thumbnail_forbidden"
 
     # Real thumbnails across file types succeed
-    ctrl.bulk_ingest([
-        {
-            "media_id": "m-001",
-            "file_type": "image",
-            "captured_at": "2026-12-20T10:00:00Z",
-            "thumbnail_state": "ready",
-            "thumbnail_uri": "blob://thumbs/m-001.webp",
-            "thumbnail_width": 320,
-            "thumbnail_height": 180,
-        },
-        {
-            "media_id": "m-002",
-            "file_type": "video",
-            "captured_at": "2026-12-20T11:00:00Z",
-            "thumbnail_state": "ready",
-            "thumbnail_uri": "blob://thumbs/m-002.webp",
-            "thumbnail_width": 480,
-            "thumbnail_height": 270,
-        },
-        {
-            "media_id": "m-003",
-            "file_type": "audio",
-            "captured_at": "2026-12-20T12:00:00Z",
-            "thumbnail_state": "ready",
-            "thumbnail_uri": "blob://thumbs/m-003-wave.png",
-            "thumbnail_width": 256,
-            "thumbnail_height": 128,
-        },
-    ])
+    ctrl.bulk_ingest(
+        [
+            {
+                "media_id": "m-001",
+                "file_type": "image",
+                "captured_at": "2026-12-20T10:00:00Z",
+                "thumbnail_state": "ready",
+                "thumbnail_uri": "blob://thumbs/m-001.webp",
+                "thumbnail_width": 320,
+                "thumbnail_height": 180,
+            },
+            {
+                "media_id": "m-002",
+                "file_type": "video",
+                "captured_at": "2026-12-20T11:00:00Z",
+                "thumbnail_state": "ready",
+                "thumbnail_uri": "blob://thumbs/m-002.webp",
+                "thumbnail_width": 480,
+                "thumbnail_height": 270,
+            },
+            {
+                "media_id": "m-003",
+                "file_type": "audio",
+                "captured_at": "2026-12-20T12:00:00Z",
+                "thumbnail_state": "ready",
+                "thumbnail_uri": "blob://thumbs/m-003-wave.png",
+                "thumbnail_width": 256,
+                "thumbnail_height": 128,
+            },
+        ]
+    )
 
     # Continuous pinch zoom maps across grid column tiers
     z_out = ctrl.set_zoom(0.6)

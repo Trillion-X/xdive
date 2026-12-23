@@ -692,9 +692,7 @@ def test_attach_all_harnesses_is_100_percent_data_driven(tmp_path: Path):
     assert written["mcpServers"]["xdive"] == {"command": str(fake_py), "args": list(MCP_ARGS)}
 
     # Explicit opt-in for t3-code writes canonical t3_transport shape matching Swift HarnessMCPInstaller.
-    res_t3 = attach_all_harnesses(
-        home=home, bundled_python=fake_py, harnesses=["t3-code"], catalog_path=custom_catalog
-    )
+    res_t3 = attach_all_harnesses(home=home, bundled_python=fake_py, harnesses=["t3-code"], catalog_path=custom_catalog)
     assert res_t3["attached"] == ["t3-code"]
     t3_data = json.loads((home / ".t3/userdata/settings.json").read_text(encoding="utf-8"))
     assert t3_data["mcpServers"]["xdive"]["transport"]["command"] == str(fake_py)

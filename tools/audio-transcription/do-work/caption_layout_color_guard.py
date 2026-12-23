@@ -39,10 +39,7 @@ def load_caption_color_policy(path: str | os.PathLike[str] | None = None) -> dic
 
 def _rects_overlap(a: dict[str, float], b: dict[str, float]) -> bool:
     return not (
-        a["x"] + a["w"] <= b["x"]
-        or b["x"] + b["w"] <= a["x"]
-        or a["y"] + a["h"] <= b["y"]
-        or b["y"] + b["h"] <= a["y"]
+        a["x"] + a["w"] <= b["x"] or b["x"] + b["w"] <= a["x"] or a["y"] + a["h"] <= b["y"] or b["y"] + b["h"] <= a["y"]
     )
 
 
@@ -67,16 +64,8 @@ class CaptionLayoutColorGuard:
         bottom_h = max(0.0, float(frame_height) - bottom_y)
         min_bar = float(self._geom["min_black_bar_height_px"])
 
-        top_bar = (
-            {"x": 0.0, "y": 0.0, "w": float(frame_width), "h": top_h}
-            if top_h >= min_bar
-            else None
-        )
-        bottom_bar = (
-            {"x": 0.0, "y": bottom_y, "w": float(frame_width), "h": bottom_h}
-            if bottom_h >= min_bar
-            else None
-        )
+        top_bar = {"x": 0.0, "y": 0.0, "w": float(frame_width), "h": top_h} if top_h >= min_bar else None
+        bottom_bar = {"x": 0.0, "y": bottom_y, "w": float(frame_width), "h": bottom_h} if bottom_h >= min_bar else None
         return {
             "has_top_bar": top_bar is not None,
             "has_bottom_bar": bottom_bar is not None,

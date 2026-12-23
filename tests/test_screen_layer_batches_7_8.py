@@ -178,7 +178,9 @@ def test_batches_7_8_open_data_item_kinds_and_token_hygiene() -> None:
 # ---------------------------------------------------------------------------
 def test_ledger_item_022_actor_character_walk_point_react(tmp_path: Path) -> None:
     bridge = ScreenLayerBridge(data_dir=tmp_path / "sl", port=0, write_url_file=False)
-    target = bridge.board_store.put(kind="sticky-note", title="Deploy Button", x=600, y=300, width=200, height=100, made_by="actor:jibran")
+    target = bridge.board_store.put(
+        kind="sticky-note", title="Deploy Button", x=600, y=300, width=200, height=100, made_by="actor:jibran"
+    )
     char = bridge.board_store.put(
         kind="actor-character",
         title="Lisa",
@@ -200,7 +202,12 @@ def test_ledger_item_022_actor_character_walk_point_react(tmp_path: Path) -> Non
 
         c2, r2 = _http_json(
             f"{srv.url}/api/items/{char['id']}/character-action",
-            {"action": "point", "target_item_id": target["id"], "speech": "Look at Deploy Button", "made_by": "actor:ai-lisa"},
+            {
+                "action": "point",
+                "target_item_id": target["id"],
+                "speech": "Look at Deploy Button",
+                "made_by": "actor:ai-lisa",
+            },
         )
         assert c2 == 200 and r2["item"]["data"]["state"] == "point"
         assert r2["item"]["data"]["pointTarget"]["itemId"] == target["id"]
@@ -220,14 +227,41 @@ def test_ledger_item_022_actor_character_walk_point_react(tmp_path: Path) -> Non
 def test_ledger_audio_suite_034_082_083_085_086_087(tmp_path: Path) -> None:
     data_dir = tmp_path / "sl"
     bridge = ScreenLayerBridge(data_dir=data_dir, port=0, write_url_file=False)
-    left_item = bridge.board_store.put(kind="note", title="Left Card", x=60, y=200, width=120, height=100, layer_path="/workspace/audio", made_by="actor:jibran")
-    right_item = bridge.board_store.put(kind="note", title="Right Card", x=1220, y=200, width=120, height=100, layer_path="/workspace/audio", made_by="actor:ai-1")
+    left_item = bridge.board_store.put(
+        kind="note",
+        title="Left Card",
+        x=60,
+        y=200,
+        width=120,
+        height=100,
+        layer_path="/workspace/audio",
+        made_by="actor:jibran",
+    )
+    right_item = bridge.board_store.put(
+        kind="note",
+        title="Right Card",
+        x=1220,
+        y=200,
+        width=120,
+        height=100,
+        layer_path="/workspace/audio",
+        made_by="actor:ai-1",
+    )
 
     with _ThreadedBridgeServer(bridge) as srv:
         # 034: Attach custom SFX and trigger it
         c_att, r_att = _http_json(
             f"{srv.url}/api/sound-effects",
-            {"event_type": "build:shipped", "spec": {"waveform": "triangle", "frequencies_hz": [523.25, 1046.5], "duration_ms": 180, "volume": 0.22}, "made_by": "actor:jibran"},
+            {
+                "event_type": "build:shipped",
+                "spec": {
+                    "waveform": "triangle",
+                    "frequencies_hz": [523.25, 1046.5],
+                    "duration_ms": 180,
+                    "volume": 0.22,
+                },
+                "made_by": "actor:jibran",
+            },
         )
         assert c_att == 200 and r_att["binding"]["event_type"] == "build:shipped"
 
@@ -238,21 +272,34 @@ def test_ledger_audio_suite_034_082_083_085_086_087(tmp_path: Path) -> None:
         assert c_trig == 200 and r_trig["played"] is True and r_trig["spatial"]["pan"] < -0.5
 
         # 082: Spatial audio left vs right screen position
-        c_sp_l, sp_l = _http_json(f"{srv.url}/api/audio/spatial-preview", {"item_id": left_item["id"], "viewport_width": 1440, "viewport_height": 900})
-        c_sp_r, sp_r = _http_json(f"{srv.url}/api/audio/spatial-preview", {"item_id": right_item["id"], "viewport_width": 1440, "viewport_height": 900})
+        c_sp_l, sp_l = _http_json(
+            f"{srv.url}/api/audio/spatial-preview",
+            {"item_id": left_item["id"], "viewport_width": 1440, "viewport_height": 900},
+        )
+        c_sp_r, sp_r = _http_json(
+            f"{srv.url}/api/audio/spatial-preview",
+            {"item_id": right_item["id"], "viewport_width": 1440, "viewport_height": 900},
+        )
         assert c_sp_l == 200 and c_sp_r == 200
         assert sp_l["pan"] < -0.7 and sp_r["pan"] > 0.7
         assert sp_l["effective_gain"] > 0
 
         # 083: Ambient music following work mood
-        c_mood, r_mood = _http_json(f"{srv.url}/api/audio/mood", {"mood": "deep-focus", "layer_path": "/workspace/audio", "made_by": "actor:jibran"})
+        c_mood, r_mood = _http_json(
+            f"{srv.url}/api/audio/mood",
+            {"mood": "deep-focus", "layer_path": "/workspace/audio", "made_by": "actor:jibran"},
+        )
         assert c_mood == 200 and r_mood["mood"] == "deep-focus" and r_mood["playing"] is True
         assert r_mood["profile"]["bpm"] == 68
 
         # 085: Spoken-line pickup sound automatically fires on draft partial & speech focus
         c_draft, r_draft = _http_json(
             f"{srv.url}/api/drafts/d-pickup/partial",
-            {"transcript": "First point on launch readiness", "actor": "actor:jibran", "layer_path": "/workspace/audio"},
+            {
+                "transcript": "First point on launch readiness",
+                "actor": "actor:jibran",
+                "layer_path": "/workspace/audio",
+            },
         )
         assert c_draft == 200
         assert r_draft["audio_cue"]["cue"] == "spoken-line-pickup"
@@ -267,7 +314,12 @@ def test_ledger_audio_suite_034_082_083_085_086_087(tmp_path: Path) -> None:
         # 086: Sound when two AIs hand work to each other
         c_ho, r_ho = _http_json(
             f"{srv.url}/api/actors/handoff",
-            {"from_actor": "actor:ai-researcher", "to_actor": "actor:ai-builder", "item_id": right_item["id"], "note": "Spec ready for build"},
+            {
+                "from_actor": "actor:ai-researcher",
+                "to_actor": "actor:ai-builder",
+                "item_id": right_item["id"],
+                "note": "Spec ready for build",
+            },
         )
         assert c_ho == 200 and r_ho["audio_cue"]["cue"] == "actor-handoff" and r_ho["audio_cue"]["played"] is True
         assert r_ho["audio_cue"]["spatial"]["pan"] == pytest.approx(-0.5)
@@ -275,23 +327,35 @@ def test_ledger_audio_suite_034_082_083_085_086_087(tmp_path: Path) -> None:
         assert r_ho["comment"] is not None
 
         # 087: Silence as a per-layer setting suppresses ALL audio on /workspace/audio while leaving /workspace/default audible
-        c_sil, r_sil = _http_json(f"{srv.url}/api/layers/silence", {"layer_path": "/workspace/audio", "silenced": True, "made_by": "actor:jibran"})
+        c_sil, r_sil = _http_json(
+            f"{srv.url}/api/layers/silence",
+            {"layer_path": "/workspace/audio", "silenced": True, "made_by": "actor:jibran"},
+        )
         assert c_sil == 200 and r_sil["silenced"] is True
 
-        _, sfx_muted = _http_json(f"{srv.url}/api/sound-effects", {"event_type": "build:shipped", "trigger": True, "item_id": left_item["id"]})
+        _, sfx_muted = _http_json(
+            f"{srv.url}/api/sound-effects", {"event_type": "build:shipped", "trigger": True, "item_id": left_item["id"]}
+        )
         assert sfx_muted["played"] is False and sfx_muted["suppressed_reason"] == "layer_silenced"
 
         _, mood_muted = _http_json(f"{srv.url}/api/audio/mood", {"mood": "sprint", "layer_path": "/workspace/audio"})
         assert mood_muted["playing"] is False and mood_muted["silenced"] is True
 
-        _, ho_muted = _http_json(f"{srv.url}/api/actors/handoff", {"from_actor": "actor:ai-1", "to_actor": "actor:ai-2", "layer_path": "/workspace/audio"})
-        assert ho_muted["audio_cue"]["played"] is False and ho_muted["audio_cue"]["suppressed_reason"] == "layer_silenced"
+        _, ho_muted = _http_json(
+            f"{srv.url}/api/actors/handoff",
+            {"from_actor": "actor:ai-1", "to_actor": "actor:ai-2", "layer_path": "/workspace/audio"},
+        )
+        assert (
+            ho_muted["audio_cue"]["played"] is False and ho_muted["audio_cue"]["suppressed_reason"] == "layer_silenced"
+        )
 
         _, sp_muted = _http_json(f"{srv.url}/api/audio/spatial-preview", {"item_id": left_item["id"]})
         assert sp_muted["silenced"] is True and sp_muted["effective_gain"] == 0.0
 
         # Another layer remains unsilenced!
-        _, cue_other = _http_json(f"{srv.url}/api/audio/cue", {"cue": "spoken-line-pickup", "layer_path": "/workspace/default"})
+        _, cue_other = _http_json(
+            f"{srv.url}/api/audio/cue", {"cue": "spoken-line-pickup", "layer_path": "/workspace/default"}
+        )
         assert cue_other["played"] is True
 
     # Silence persists across bridge restart!
@@ -305,7 +369,9 @@ def test_ledger_audio_suite_034_082_083_085_086_087(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 def test_ledger_item_037_reaction_burst_endpoint(tmp_path: Path) -> None:
     bridge = ScreenLayerBridge(data_dir=tmp_path / "sl", port=0, write_url_file=False)
-    card = bridge.board_store.put(kind="sticky-note", title="Launch Milestone", x=300, y=220, width=240, height=160, made_by="actor:jibran")
+    card = bridge.board_store.put(
+        kind="sticky-note", title="Launch Milestone", x=300, y=220, width=240, height=160, made_by="actor:jibran"
+    )
 
     with _ThreadedBridgeServer(bridge) as srv:
         code, res = _http_json(
@@ -408,10 +474,18 @@ def test_ledger_item_059_turn_item_into_task(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 def test_ledger_item_074_single_layer_share_link_isolation_and_revocation(tmp_path: Path) -> None:
     bridge = ScreenLayerBridge(data_dir=tmp_path / "sl", port=0, write_url_file=False)
-    pub_item = bridge.board_store.put(kind="note", title="Public Deck Slide", x=100, y=100, layer_path="/share/deck", made_by="actor:jibran")
-    priv_item = bridge.board_store.put(kind="note", title="Private Vault Secret", x=100, y=100, layer_path="/private/vault", made_by="actor:jibran")
-    bridge.marks_store.append_legacy_mark({"shape": "line", "points": [[10, 10], [80, 10]], "made_by": "actor:jibran", "layer_path": "/share/deck"})
-    bridge.marks_store.append_legacy_mark({"shape": "line", "points": [[10, 10], [80, 10]], "made_by": "actor:jibran", "layer_path": "/private/vault"})
+    pub_item = bridge.board_store.put(
+        kind="note", title="Public Deck Slide", x=100, y=100, layer_path="/share/deck", made_by="actor:jibran"
+    )
+    priv_item = bridge.board_store.put(
+        kind="note", title="Private Vault Secret", x=100, y=100, layer_path="/private/vault", made_by="actor:jibran"
+    )
+    bridge.marks_store.append_legacy_mark(
+        {"shape": "line", "points": [[10, 10], [80, 10]], "made_by": "actor:jibran", "layer_path": "/share/deck"}
+    )
+    bridge.marks_store.append_legacy_mark(
+        {"shape": "line", "points": [[10, 10], [80, 10]], "made_by": "actor:jibran", "layer_path": "/private/vault"}
+    )
 
     with _ThreadedBridgeServer(bridge) as srv:
         c_mk, r_mk = _http_json(
@@ -522,7 +596,9 @@ def test_ledger_item_092_video_timestamp_notes(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 def test_ledger_item_093_matching_files_moment_placed_beside(tmp_path: Path) -> None:
     bridge = ScreenLayerBridge(data_dir=tmp_path / "sl", port=0, write_url_file=False)
-    draft = bridge.board_store.put(kind="markdown", title="Launch Script", x=120, y=140, width=380, height=260, made_by="actor:jibran")
+    draft = bridge.board_store.put(
+        kind="markdown", title="Launch Script", x=120, y=140, width=380, height=260, made_by="actor:jibran"
+    )
     bridge.register_files_moments(
         [
             {
@@ -572,8 +648,24 @@ def test_batches_7_8_live_obscura_dom_proof(tmp_path: Path) -> None:
     bridge._clutter_budget["max_visible_items"] = 20
     bridge._clutter_budget["auto_collapse_unrelated"] = False
     lp = "/workspace/default"
-    m3d = bridge.board_store.put(kind="model-3d", title="Chassis.glb", x=60, y=60, layer_path=lp, made_by="actor:jibran", data={"format": "glTF", "yawDeg": 30})
-    iso = bridge.board_store.put(kind="isometric-scene", title="Cluster Map", x=540, y=60, layer_path=lp, made_by="actor:jibran", data={"gridSize": 4})
+    m3d = bridge.board_store.put(
+        kind="model-3d",
+        title="Chassis.glb",
+        x=60,
+        y=60,
+        layer_path=lp,
+        made_by="actor:jibran",
+        data={"format": "glTF", "yawDeg": 30},
+    )
+    bridge.board_store.put(
+        kind="isometric-scene",
+        title="Cluster Map",
+        x=540,
+        y=60,
+        layer_path=lp,
+        made_by="actor:jibran",
+        data={"gridSize": 4},
+    )
     anim = bridge.board_store.put(
         kind="animated-media",
         title="Pulse.lottie",
@@ -581,9 +673,12 @@ def test_batches_7_8_live_obscura_dom_proof(tmp_path: Path) -> None:
         y=60,
         layer_path=lp,
         made_by="actor:jibran",
-        data={"mediaType": "lottie", "lottie": {"fr": 30, "ip": 0, "op": 60, "w": 240, "h": 160, "layers": [{"nm": "dot"}]}},
+        data={
+            "mediaType": "lottie",
+            "lottie": {"fr": 30, "ip": 0, "op": 60, "w": 240, "h": 160, "layers": [{"nm": "dot"}]},
+        },
     )
-    char = bridge.board_store.put(
+    bridge.board_store.put(
         kind="actor-character",
         title="Lisa",
         x=60,
@@ -592,7 +687,7 @@ def test_batches_7_8_live_obscura_dom_proof(tmp_path: Path) -> None:
         made_by="actor:ai-lisa",
         data={"name": "Lisa", "state": "point", "expression": "focused", "speech": "Ready!"},
     )
-    pose = bridge.board_store.put(
+    bridge.board_store.put(
         kind="pose-video",
         title="Serve Pose",
         x=360,
@@ -611,7 +706,7 @@ def test_batches_7_8_live_obscura_dom_proof(tmp_path: Path) -> None:
             ],
         },
     )
-    music = bridge.board_store.put(
+    bridge.board_store.put(
         kind="music-bed",
         title="ACE-Step Focus Bed",
         x=940,
@@ -620,11 +715,29 @@ def test_batches_7_8_live_obscura_dom_proof(tmp_path: Path) -> None:
         made_by="actor:ai-music",
         data={"prompt": "warm minimal synth", "bpm": 96, "musicalKey": "D minor", "stems": ["drums", "pad"]},
     )
-    burst_card = bridge.board_store.put(kind="reaction-burst", title="Hype Pad", x=60, y=880, layer_path=lp, made_by="actor:jibran", data={"emoji": "🎉"})
-    cam = bridge.board_store.put(kind="live-camera", title="Face Cam", x=420, y=880, layer_path=lp, made_by="actor:jibran", data={"source": "face", "mirrored": True})
+    burst_card = bridge.board_store.put(
+        kind="reaction-burst",
+        title="Hype Pad",
+        x=60,
+        y=880,
+        layer_path=lp,
+        made_by="actor:jibran",
+        data={"emoji": "🎉"},
+    )
+    bridge.board_store.put(
+        kind="live-camera",
+        title="Face Cam",
+        x=420,
+        y=880,
+        layer_path=lp,
+        made_by="actor:jibran",
+        data={"source": "face", "mirrored": True},
+    )
 
     # Private layer item for shared-link isolation proof
-    bridge.board_store.put(kind="note", title="Secret Other Layer", x=80, y=80, layer_path="/private/only", made_by="actor:jibran")
+    bridge.board_store.put(
+        kind="note", title="Secret Other Layer", x=80, y=80, layer_path="/private/only", made_by="actor:jibran"
+    )
     share = bridge.board_store.create_layer_share_link("/workspace/default", made_by="actor:jibran")
 
     with _ThreadedBridgeServer(bridge) as srv:

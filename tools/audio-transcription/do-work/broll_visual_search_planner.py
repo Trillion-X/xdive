@@ -85,9 +85,8 @@ class BrollVisualSearchPlanner:
             )
         byte_range = raw.get("byte_range")
         if self.policy.get("require_byte_range_streaming", True):
-            if (
-                not isinstance(byte_range, dict)
-                or int(byte_range.get("end_byte", -1)) <= int(byte_range.get("start_byte", 0))
+            if not isinstance(byte_range, dict) or int(byte_range.get("end_byte", -1)) <= int(
+                byte_range.get("start_byte", 0)
             ):
                 raise BrollVisualSearchError(
                     self._reasons["missing_byte_range"],
@@ -160,7 +159,11 @@ class BrollVisualSearchPlanner:
             else:
                 candidates.update(pl)
 
-        blocked_ids = used_moment_ids if (used_moment_ids and self.policy.get("prevent_same_moment_reuse_in_piece", True)) else set()
+        blocked_ids = (
+            used_moment_ids
+            if (used_moment_ids and self.policy.get("prevent_same_moment_reuse_in_piece", True))
+            else set()
+        )
         w_tag = self._weights["tag_overlap"]
         w_conf = self._weights["visual_confidence"]
         w_dur = self._weights["duration_fit"]
@@ -196,9 +199,7 @@ class BrollVisualSearchPlanner:
             "match_score": best_score,
             "stream_mode": "byte_range_only",
             "local_copy_made": False,
-            "alternatives": [
-                {"moment_id": self._moments[i]["moment_id"], "score": sc} for sc, i in top[1:]
-            ],
+            "alternatives": [{"moment_id": self._moments[i]["moment_id"], "score": sc} for sc, i in top[1:]],
             "receipt_sha256": receipt,
         }
 

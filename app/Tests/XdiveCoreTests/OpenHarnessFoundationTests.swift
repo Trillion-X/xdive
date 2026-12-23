@@ -19,7 +19,7 @@ import Testing
             "lifecycle": "idle_ready",
             "idle_s": 360.5,
             "session_id": "7540c7ed-33d6-49d5-afe5-806169cb5839",
-            "cwd": "/Users/brianakhtar/dev/xdive",
+            "cwd": "/srv/test-home/dev/xdive",
             "harness_id": "t3-code",
             "window_title": "xdive — T3 Code",
             "capabilities": ["mcp_attach", "turn_prompt"],
@@ -32,7 +32,7 @@ import Testing
         #expect(decoded.lifecycle == "idle_ready")
         #expect(decoded.idleSeconds == 360.5)
         #expect(decoded.sessionId == "7540c7ed-33d6-49d5-afe5-806169cb5839")
-        #expect(decoded.cwd == "/Users/brianakhtar/dev/xdive")
+        #expect(decoded.cwd == "/srv/test-home/dev/xdive")
         #expect(decoded.harnessId == "t3-code")
         #expect(decoded.windowTitle == "xdive — T3 Code")
         #expect(decoded.capabilities == ["mcp_attach", "turn_prompt"])

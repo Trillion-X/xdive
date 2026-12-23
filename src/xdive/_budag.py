@@ -166,7 +166,9 @@ def ensure_voice_turn() -> ModuleType:
         _audio_rt.configure(
             tools_root=tools_root.root,
             hearing_data=lambda: json.loads(files("xdive").joinpath("hearing.json").read_text(encoding="utf-8")),
-            voice_model_data=lambda: json.loads(files("xdive").joinpath("voice-model.json").read_text(encoding="utf-8")),
+            voice_model_data=lambda: json.loads(
+                files("xdive").joinpath("voice-model.json").read_text(encoding="utf-8")
+            ),
             registry_env_vars=("XDIVE_TOOL_REGISTRY", "TOOL_REGISTRY_DIR"),
             models_dir_envs=("XDIVE_MODELS_DIR", "LIVE_AUDIO_MODELS_DIR"),
             models_dir_app_name="xdive",
@@ -337,7 +339,12 @@ def ensure_voice_turn() -> ModuleType:
             if callable(_fn):
                 _r_hooks[_hk] = _fn
         _routines.configure(**_r_hooks)
-        _FILE_CACHE[("run-work-later-or-on-a-repeat", str((tool_dir("run-work-later-or-on-a-repeat") / "do-work/python/routines.py").resolve()))] = _routines
+        _FILE_CACHE[
+            (
+                "run-work-later-or-on-a-repeat",
+                str((tool_dir("run-work-later-or-on-a-repeat") / "do-work/python/routines.py").resolve()),
+            )
+        ] = _routines
         return vt_pkg
     return importlib.import_module("voice_turn")
 

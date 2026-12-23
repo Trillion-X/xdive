@@ -65,9 +65,7 @@ class FilesQueryPaginatorGuard:
             k.casefold(): frozenset(v.casefold() for v in vals)
             for k, vals in self.policy["media_query_synonyms"].items()
         }
-        self._media_exts: frozenset[str] = frozenset(
-            str(ext).casefold() for ext in self.policy["media_extensions"]
-        )
+        self._media_exts: frozenset[str] = frozenset(str(ext).casefold() for ext in self.policy["media_extensions"])
         self._error_sigs: dict[str, str] = dict(self.policy["byte_store_error_signatures"])
         self._req_cred_fields: tuple[str, ...] = tuple(self.policy["required_credential_fields"])
         self.store_path = Path(store_path) if store_path is not None else None

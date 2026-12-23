@@ -28,8 +28,17 @@ cfp = _load_mod()
 def test_v46_tl653_audience_funnel_cta_slots_and_product_placement() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "youtube", "iphone",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "youtube",
+        "iphone",
     ):
         assert banned not in src
 
@@ -49,7 +58,12 @@ def test_v46_tl653_audience_funnel_cta_slots_and_product_placement() -> None:
         content_format="direct_response",
         cta_placements=[
             {"slot": "start", "at_sec": 12.0, "text": "Grab the drill checklist below", "hard_sales": False},
-            {"slot": "woven", "at_sec": 35.0, "text": "Notice how the tracker marks contact height", "hard_sales": False},
+            {
+                "slot": "woven",
+                "at_sec": 35.0,
+                "text": "Notice how the tracker marks contact height",
+                "hard_sales": False,
+            },
             {"slot": "middle", "at_sec": 62.0, "text": "Try the 7-day forehand sprint", "hard_sales": True},
             {"slot": "end", "at_sec": 108.0, "text": "Start your trial from the link", "hard_sales": True},
         ],

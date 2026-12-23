@@ -32,7 +32,20 @@ def _run_sql(database: str):
     def run(sql: str) -> str:
         held = subprocess.run(_reader_words() + ["read", f"{database}-connection"], capture_output=True, check=True)
         done = subprocess.run(
-            [sys.executable, "-I", "-B", str(helper), "psql", f"service={database}", "-X", "-v", "ON_ERROR_STOP=1", "-At", "-c", sql],
+            [
+                sys.executable,
+                "-I",
+                "-B",
+                str(helper),
+                "psql",
+                f"service={database}",
+                "-X",
+                "-v",
+                "ON_ERROR_STOP=1",
+                "-At",
+                "-c",
+                sql,
+            ],
             input=held.stdout.decode("utf-8"),
             capture_output=True,
             text=True,

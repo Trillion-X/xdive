@@ -34,7 +34,13 @@ def model(tmp_path):
 
 
 def test_accepted_words_come_back_and_the_take_is_asked_for_with_the_model(model):
-    run, seen = answering({"take": {"samples": []}, "status": {}, "reading": {"words": "open my calendar", "label": "calendar", "confidence": 0.93, "accepted": True}})
+    run, seen = answering(
+        {
+            "take": {"samples": []},
+            "status": {},
+            "reading": {"words": "open my calendar", "label": "calendar", "confidence": 0.93, "accepted": True},
+        }
+    )
     assert read_silent_words(model, 2.5, node="node", run=run) == "open my calendar"
     assert seen["argv"][:3] == ["node", "--input-type=module", "-e"]
     assert seen["argv"][-1] == str(silent_words.RECORDER)

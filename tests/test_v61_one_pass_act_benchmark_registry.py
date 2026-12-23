@@ -28,9 +28,22 @@ reg_mod = _load_mod()
 def test_v61_one_pass_act_registry_appended_numbers_and_gates(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "skysurf", "astra", "nvidia", "a100", "openai", "anthropic", "claude",
-        "codex", "gemini", "jibran", "brian", "apple", "freefall", "trillion",
-        "macos", "iphone",
+        "skysurf",
+        "astra",
+        "nvidia",
+        "a100",
+        "openai",
+        "anthropic",
+        "claude",
+        "codex",
+        "gemini",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "macos",
+        "iphone",
     ):
         assert banned not in src
 

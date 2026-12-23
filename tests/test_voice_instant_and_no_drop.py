@@ -2,7 +2,6 @@
 mid-sentence voice-gate continuity, and bundled read-seeds.py resolution."""
 
 import asyncio
-from pathlib import Path
 from types import SimpleNamespace
 
 from xdive.config import Config

@@ -55,8 +55,18 @@ def _build_indexed_moments(count: int = 1200) -> list[dict]:
 def test_v46_tl688_broll_comes_from_files_visual_index_with_byte_ranges() -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "claude", "codex", "openai", "anthropic", "jibran", "brian",
-        "apple", "freefall", "trillion", "backblaze", "youtube", "ethos",
+        "claude",
+        "codex",
+        "openai",
+        "anthropic",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "backblaze",
+        "youtube",
+        "ethos",
     ):
         assert banned not in src
 

@@ -11,12 +11,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 MOD_PATH = (
-    REPO
-    / "tools"
-    / "check-an-action-before-an-ai-takes-it"
-    / "do-work"
-    / "check_an_action"
-    / "existing_owner_gate.py"
+    REPO / "tools" / "check-an-action-before-an-ai-takes-it" / "do-work" / "check_an_action" / "existing_owner_gate.py"
 )
 
 

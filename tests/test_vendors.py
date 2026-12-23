@@ -6,12 +6,26 @@ from xdive.providers import VENDORS
 
 def test_the_planner_table_is_the_old_registry():
     assert VENDORS == {
-        "openai": "openai_responses", "openai-responses": "openai_responses", "openai-realtime": "openai_realtime",
-        "realtime": "openai_realtime", "anthropic": "anthropic", "claude": "anthropic", "gemini": "gemini",
-        "google": "gemini", "gemini-live": "gemini_live", "gemini-computer-use": "gemini_computer_use",
-        "openrouter": "openrouter", "deepseek": "deepseek", "vercel": "vercel",
-        "openai-compatible": "openai_compatible", "ollama": "openai_compatible", "lmstudio": "openai_compatible",
-        "vllm": "openai_compatible", "chatgpt": "chatgpt", "codex": "chatgpt", "fake": "fake",
+        "openai": "openai_responses",
+        "openai-responses": "openai_responses",
+        "openai-realtime": "openai_realtime",
+        "realtime": "openai_realtime",
+        "anthropic": "anthropic",
+        "claude": "anthropic",
+        "gemini": "gemini",
+        "google": "gemini",
+        "gemini-live": "gemini_live",
+        "gemini-computer-use": "gemini_computer_use",
+        "openrouter": "openrouter",
+        "deepseek": "deepseek",
+        "vercel": "vercel",
+        "openai-compatible": "openai_compatible",
+        "ollama": "openai_compatible",
+        "lmstudio": "openai_compatible",
+        "vllm": "openai_compatible",
+        "chatgpt": "chatgpt",
+        "codex": "chatgpt",
+        "fake": "fake",
     }
 
 

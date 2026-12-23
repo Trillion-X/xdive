@@ -28,9 +28,23 @@ aeg = _load_mod()
 def test_v75a_avatar_export_format_gate_and_vrm_manifest(tmp_path: Path) -> None:
     src = MOD_PATH.read_text(encoding="utf-8").casefold()
     for banned in (
-        "humanoit", "azakhary", "unity", "blender", "vroid", "openai",
-        "anthropic", "claude", "codex", "gemini", "jibran", "brian",
-        "apple", "freefall", "trillion", "macos", "iphone",
+        "humanoit",
+        "azakhary",
+        "unity",
+        "blender",
+        "vroid",
+        "openai",
+        "anthropic",
+        "claude",
+        "codex",
+        "gemini",
+        "jibran",
+        "brian",
+        "apple",
+        "freefall",
+        "trillion",
+        "macos",
+        "iphone",
     ):
         assert banned not in src
 

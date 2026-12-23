@@ -60,7 +60,10 @@ def subject_rows(rows: list[dict], subject: str) -> list[dict]:
     hits = [
         row
         for row in rows
-        if any(needle in (row.get("words") or "").casefold() or needle in (row.get("his_words") or "").casefold() for needle in needles)
+        if any(
+            needle in (row.get("words") or "").casefold() or needle in (row.get("his_words") or "").casefold()
+            for needle in needles
+        )
     ]
     return sorted(hits, key=lambda row: parse_at(row["at"]), reverse=True)
 

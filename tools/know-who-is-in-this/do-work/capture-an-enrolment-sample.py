@@ -48,7 +48,7 @@ def bounded_seconds(value):
     try:
         seconds = int(SECONDS_DEFAULT if value is None else value)
     except (TypeError, ValueError):
-        raise who_is_in.Refused("seconds must be a whole number of seconds.")
+        raise who_is_in.Refused("seconds must be a whole number of seconds.") from None
     if not SECONDS_MIN <= seconds <= SECONDS_MAX:
         raise who_is_in.Refused(f"seconds must be from {SECONDS_MIN} to {SECONDS_MAX}.")
     return seconds
@@ -58,12 +58,31 @@ def enrol(request, enrol_script, sample_path):
     """Hands the sample to tool:enrol-a-voice-or-face (enrol-a-print.py) and returns its answer. The person's earlier
     prints come from the people-prints folder unless the request brings them."""
     kind = request["kind"]
-    body = {key: request[key] for key in ("kind", "name", "consent", "me", "voice_prints", "face_prints",
-                                          "voice_sessions", "models", "listening", "heard_voice") if key in request}
+    body = {
+        key: request[key]
+        for key in (
+            "kind",
+            "name",
+            "consent",
+            "me",
+            "voice_prints",
+            "face_prints",
+            "voice_sessions",
+            "models",
+            "listening",
+            "heard_voice",
+        )
+        if key in request
+    }
     body["file"] = sample_path
     body.setdefault(f"{kind}_prints", print_files.load(kind, request.get("prints_dir")))
-    done = subprocess.run([sys.executable, "-I", enrol_script], input=json.dumps(body), capture_output=True, text=True,
-                          timeout=TIMEOUT_SECONDS)
+    done = subprocess.run(
+        [sys.executable, "-I", enrol_script],
+        input=json.dumps(body),
+        capture_output=True,
+        text=True,
+        timeout=TIMEOUT_SECONDS,
+    )
     lines = [line for line in done.stdout.splitlines() if line.strip()]
     answer = json.loads(lines[-1]) if lines and lines[-1].startswith("{") else {}
     if done.returncode != 0 or "error" in answer:
@@ -71,7 +90,9 @@ def enrol(request, enrol_script, sample_path):
     return answer
 
 
-def capture_and_enrol(request, runner=run_ffmpeg, enrol_script=os.path.join(HERE, "enrol-a-print.py")):
+def capture_and_enrol(request, runner=run_ffmpeg, enrol_script=None):
+    if enrol_script is None:
+        enrol_script = os.path.join(HERE, "enrol-a-print.py")
     kind = request.get("kind")
     who_is_in.kind_of(kind)
     who_is_in.consented(request.get("consent"))
@@ -91,13 +112,18 @@ def capture_and_enrol(request, runner=run_ffmpeg, enrol_script=os.path.join(HERE
     fd, sample_path = tempfile.mkstemp(prefix="enrolment-", suffix=suffix, dir=out_dir)
     os.close(fd)
     try:
-        captured = runner(capture_argv(kind, sample_path, seconds=seconds or SECONDS_DEFAULT, device=request.get("device")))
+        captured = runner(
+            capture_argv(kind, sample_path, seconds=seconds or SECONDS_DEFAULT, device=request.get("device"))
+        )
         if captured.returncode != 0:
             raise who_is_in.Refused(captured.stderr.strip() or "The capture did not finish.")
         answer = enrol(request, enrol_script, sample_path)
         for record in answer.get("records", []):
-            print_files.keep(kind, {key: value for key, value in record.items() if key not in ("kind", "id")},
-                             request.get("prints_dir"))
+            print_files.keep(
+                kind,
+                {key: value for key, value in record.items() if key not in ("kind", "id")},
+                request.get("prints_dir"),
+            )
         return answer
     finally:
         if os.path.exists(sample_path):

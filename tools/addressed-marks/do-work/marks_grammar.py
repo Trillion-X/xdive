@@ -322,7 +322,9 @@ def _parse_python(
         nums.append(v)
 
     if non_num and norm_verb not in ("text", "label", "card", "answer", "erase"):
-        return None if (prose_ok or not nums) else rejected_factory(raw, f"{norm_verb} needs integer coordinates", index)
+        return (
+            None if (prose_ok or not nums) else rejected_factory(raw, f"{norm_verb} needs integer coordinates", index)
+        )
 
     if norm_verb == "circle":
         if len(nums) == 0 and prose_ok:
@@ -374,7 +376,11 @@ def _parse_python(
 
     if norm_verb in ("pen", "marker"):
         if len(nums) < 4 or len(nums) % 2 != 0:
-            return None if (len(nums) == 0 and prose_ok) else rejected_factory(raw, f"{norm_verb} needs X Y DX DY ...", index)
+            return (
+                None
+                if (len(nums) == 0 and prose_ok)
+                else rejected_factory(raw, f"{norm_verb} needs X Y DX DY ...", index)
+            )
         x, y = nums[0], nums[1]
         if not _check_bounds(x, y, in_bounds):
             return rejected_factory(raw, f"{norm_verb} {x},{y} outside screenshot", index)
@@ -395,7 +401,9 @@ def _parse_python(
 
     if norm_verb == "stroke":
         if len(nums) < 4 or len(nums) % 2 != 0:
-            return None if (len(nums) == 0 and prose_ok) else rejected_factory(raw, "stroke needs X1 Y1 X2 Y2 ...", index)
+            return (
+                None if (len(nums) == 0 and prose_ok) else rejected_factory(raw, "stroke needs X1 Y1 X2 Y2 ...", index)
+            )
         pts: list[list[int]] = []
         for i in range(0, len(nums), 2):
             px, py = nums[i], nums[i + 1]
@@ -499,7 +507,13 @@ def to_frame(
     if _RUST_BRIDGE is not None and _RUST_BRIDGE.is_loaded():
         resp = _RUST_BRIDGE.call_json(
             "marks_to_frame_json",
-            {"verb": v, "args": a, "raw": str(getattr(cmd, "raw", "") or ""), "width": int(width), "height": int(height)},
+            {
+                "verb": v,
+                "args": a,
+                "raw": str(getattr(cmd, "raw", "") or ""),
+                "width": int(width),
+                "height": int(height),
+            },
         )
         if resp and resp.get("ok"):
             status = resp.get("status")
@@ -586,7 +600,9 @@ def command_to_operation(
             }
         resp = _RUST_BRIDGE.call_json("marks_normalize_op_json", req)
         if resp and resp.get("ok") and isinstance(resp.get("payload"), dict):
-            return legacy_mark_to_operation(resp["payload"], target=target or {"address": "screen:primary"}, tools=tools)
+            return legacy_mark_to_operation(
+                resp["payload"], target=target or {"address": "screen:primary"}, tools=tools
+            )
 
     if isinstance(cmd, str):
         raw = cmd.strip()

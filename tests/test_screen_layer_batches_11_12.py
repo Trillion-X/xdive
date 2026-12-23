@@ -184,11 +184,15 @@ def test_batches_11_12_open_data_and_token_hygiene() -> None:
     assert len(rubrics["contract_risk_patterns"]) >= 6
 
     # Token hygiene: ZERO raw hex or rgb/rgba in Batches 11 & 12 CSS AND TSX additions
-    css = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "screen-layer-host.css").read_text(encoding="utf-8")
+    css = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "screen-layer-host.css").read_text(
+        encoding="utf-8"
+    )
     added_css = css[css.index("/* Batches 11 & 12:") :]
     assert re.findall(r"(?:#[0-9a-fA-F]{3,8}\b|rgba?\s*\()", added_css) == []
 
-    tsx = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "a2ui-catalog.tsx").read_text(encoding="utf-8")
+    tsx = (REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host" / "a2ui-catalog.tsx").read_text(
+        encoding="utf-8"
+    )
     added_tsx = tsx[tsx.index("  BrollOrderCard: ({ props") :]
     assert re.findall(r"(?:#[0-9a-fA-F]{3,8}\b|rgba?\s*\()", added_tsx) == []
 
@@ -619,7 +623,11 @@ def test_batch12_crm_legal_hiring_and_bookkeeping(tmp_path: Path) -> None:
                         "stage": "demo-booked",
                         "deal_value_usd": 24000,
                         "channel": "linkedin",
-                        "latest_message": {"sender": "Maya Chen", "direction": "inbound", "text": "Can we try it with 8 engineers Tuesday?"},
+                        "latest_message": {
+                            "sender": "Maya Chen",
+                            "direction": "inbound",
+                            "text": "Can we try it with 8 engineers Tuesday?",
+                        },
                     }
                 ]
             },
@@ -641,9 +649,21 @@ def test_batch12_crm_legal_hiring_and_bookkeeping(tmp_path: Path) -> None:
                 "title": "Enterprise MSA Draft",
                 "clauses": [
                     {"id": "c1", "heading": "Payment Terms", "text": "Invoices are due Net 30 in USD."},
-                    {"id": "c2", "heading": "Liability", "text": "Vendor accepts unlimited liability for all consequential damages."},
-                    {"id": "c3", "heading": "Renewal", "text": "This agreement shall automatically renew unless 90 days prior written notice is delivered."},
-                    {"id": "c4", "heading": "Intellectual Property", "text": "Contractor assigns all right, title, and interest including pre-existing intellectual property."},
+                    {
+                        "id": "c2",
+                        "heading": "Liability",
+                        "text": "Vendor accepts unlimited liability for all consequential damages.",
+                    },
+                    {
+                        "id": "c3",
+                        "heading": "Renewal",
+                        "text": "This agreement shall automatically renew unless 90 days prior written notice is delivered.",
+                    },
+                    {
+                        "id": "c4",
+                        "heading": "Intellectual Property",
+                        "text": "Contractor assigns all right, title, and interest including pre-existing intellectual property.",
+                    },
                 ],
             },
         )
@@ -667,7 +687,13 @@ def test_batch12_crm_legal_hiring_and_bookkeeping(tmp_path: Path) -> None:
                         "score": 4.7,
                         "summary": "Built deterministic CRDT sync engines in Rust & Swift.",
                         "clips": [
-                            {"id": "clip1", "title": "CRDT Architecture Deep Dive", "timestamp": "04:12", "quote": "We eliminated lock contention with append-only logs.", "url": "files://interviews/eli-clip1.mp4"}
+                            {
+                                "id": "clip1",
+                                "title": "CRDT Architecture Deep Dive",
+                                "timestamp": "04:12",
+                                "quote": "We eliminated lock contention with append-only logs.",
+                                "url": "files://interviews/eli-clip1.mp4",
+                            }
                         ],
                     }
                 ],
@@ -675,7 +701,10 @@ def test_batch12_crm_legal_hiring_and_bookkeeping(tmp_path: Path) -> None:
         )
         assert c_hr == 200 and len(r_hr["candidate_items"]) == 1 and len(r_hr["clip_items"]) == 1
         cand_id = r_hr["candidate_items"][0]["id"]
-        c_st, r_st = _http_json(f"{srv.url}/api/flows/hiring-candidates/{cand_id}/stage", {"stage": "offer", "note": "Unanimous strong hire"})
+        c_st, r_st = _http_json(
+            f"{srv.url}/api/flows/hiring-candidates/{cand_id}/stage",
+            {"stage": "offer", "note": "Unanimous strong hire"},
+        )
         assert c_st == 200 and r_st["item"]["data"]["stage"] == "offer"
 
         # 070: Bookkeeping — receipts placed and matched to bank rows
@@ -683,12 +712,35 @@ def test_batch12_crm_legal_hiring_and_bookkeeping(tmp_path: Path) -> None:
             f"{srv.url}/api/flows/bookkeeping/reconcile",
             {
                 "receipts": [
-                    {"id": "r1", "merchant": "Figma Inc", "amount": 45.00, "date": "2026-12-10", "category": "Software"},
-                    {"id": "r2", "merchant": "Backblaze B2", "amount": 18.75, "date": "2026-12-12", "category": "Cloud"},
-                    {"id": "r3", "merchant": "Local Coffee Roasters", "amount": 9.50, "date": "2026-12-15", "category": "Meals"},
+                    {
+                        "id": "r1",
+                        "merchant": "Figma Inc",
+                        "amount": 45.00,
+                        "date": "2026-12-10",
+                        "category": "Software",
+                    },
+                    {
+                        "id": "r2",
+                        "merchant": "Backblaze B2",
+                        "amount": 18.75,
+                        "date": "2026-12-12",
+                        "category": "Cloud",
+                    },
+                    {
+                        "id": "r3",
+                        "merchant": "Local Coffee Roasters",
+                        "amount": 9.50,
+                        "date": "2026-12-15",
+                        "category": "Meals",
+                    },
                 ],
                 "bank_rows": [
-                    {"id": "b1", "date": "2026-12-11", "description": "POS DEBIT FIGMA.COM SAN FRANCISCO", "amount": -45.00},
+                    {
+                        "id": "b1",
+                        "date": "2026-12-11",
+                        "description": "POS DEBIT FIGMA.COM SAN FRANCISCO",
+                        "amount": -45.00,
+                    },
                     {"id": "b2", "date": "2026-12-13", "description": "BACKBLAZE CLOUD STORAGE", "amount": -18.75},
                 ],
             },
@@ -723,11 +775,16 @@ def test_live_obscura_dom_batches_11_12_components(tmp_path: Path) -> None:
     )
     bridge_a.review_cut_circle_frame(time_s=5.5, instruction="Crop tighter on presenter", layer_path=lp)
     bridge_a.pin_instagram_formats(format_ids=["ig-carousel-5-slide-hook"], layer_path=lp)
-    bridge_a.place_thumbnail_variants([{"id": "t1", "headline": "LIVE LAYER", "badge": "NEW", "ctr_score": 9.1}], layer_path=lp)
+    bridge_a.place_thumbnail_variants(
+        [{"id": "t1", "headline": "LIVE LAYER", "badge": "NEW", "ctr_score": 9.1}], layer_path=lp
+    )
     bridge_a.place_timed_captions_clip(
         title="Caption Sync Demo",
         duration_s=10.0,
-        cues=[{"start_s": 0.0, "end_s": 5.0, "text": "First timed caption"}, {"start_s": 5.1, "end_s": 10.0, "text": "Second timed caption"}],
+        cues=[
+            {"start_s": 0.0, "end_s": 5.0, "text": "First timed caption"},
+            {"start_s": 5.1, "end_s": 10.0, "text": "Second timed caption"},
+        ],
         current_time_s=2.0,
         layer_path=lp,
     )
@@ -764,16 +821,36 @@ def test_live_obscura_dom_batches_11_12_components(tmp_path: Path) -> None:
     bridge_b._clutter_budget["max_visible_items"] = 20
 
     bridge_b.place_and_judge_marketplace_listings(
-        [{"id": "m1", "title": "Screen Layer Kit", "price_label": "$29", "summary": "Measured across 100 workflows.", "cta_label": "Install"}],
+        [
+            {
+                "id": "m1",
+                "title": "Screen Layer Kit",
+                "price_label": "$29",
+                "summary": "Measured across 100 workflows.",
+                "cta_label": "Install",
+            }
+        ],
         layer_path=lp,
     )
     bridge_b.place_pricing_ab_compare(
         {"title": "A", "conversion_rate_pct": 3.0, "arpu_usd": 30, "tiers": [{"name": "Starter", "price": "$30"}]},
-        {"title": "B", "conversion_rate_pct": 4.2, "arpu_usd": 45, "tiers": [{"name": "Pro", "price": "$45", "highlighted": True}]},
+        {
+            "title": "B",
+            "conversion_rate_pct": 4.2,
+            "arpu_usd": 45,
+            "tiers": [{"name": "Pro", "price": "$45", "highlighted": True}],
+        },
         layer_path=lp,
     )
     bridge_b.place_scored_ad_drafts(
-        [{"id": "a1", "headline": "Cut review time by 70%", "primary_text": "Tested with 40 teams on live canvas.", "cta": "Start Free"}],
+        [
+            {
+                "id": "a1",
+                "headline": "Cut review time by 70%",
+                "primary_text": "Tested with 40 teams on live canvas.",
+                "cta": "Start Free",
+            }
+        ],
         layer_path=lp,
     )
     bridge_b.place_content_calendar(
@@ -786,16 +863,42 @@ def test_live_obscura_dom_batches_11_12_components(tmp_path: Path) -> None:
         layer_path=lp,
     )
     bridge_b.place_leads_with_messages(
-        [{"id": "l1", "name": "Alex Park", "company": "Acme", "stage": "negotiation", "deal_value_usd": 18000, "latest_message": {"sender": "Alex", "text": "Send the order form."}}],
+        [
+            {
+                "id": "l1",
+                "name": "Alex Park",
+                "company": "Acme",
+                "stage": "negotiation",
+                "deal_value_usd": 18000,
+                "latest_message": {"sender": "Alex", "text": "Send the order form."},
+            }
+        ],
         layer_path=lp,
     )
     bridge_b.review_contract_clauses(
         title="MSA Check",
-        clauses=[{"id": "cl1", "heading": "Liability", "text": "Party assumes unlimited liability for consequential damages."}],
+        clauses=[
+            {
+                "id": "cl1",
+                "heading": "Liability",
+                "text": "Party assumes unlimited liability for consequential damages.",
+            }
+        ],
         layer_path=lp,
     )
     bridge_b.place_hiring_candidates(
-        [{"id": "c1", "name": "Samira Patel", "role": "Staff Engineer", "stage": "onsite", "score": 4.8, "clips": [{"id": "ic1", "title": "System Design", "timestamp": "11:04", "quote": "Keep state deterministic."}]}],
+        [
+            {
+                "id": "c1",
+                "name": "Samira Patel",
+                "role": "Staff Engineer",
+                "stage": "onsite",
+                "score": 4.8,
+                "clips": [
+                    {"id": "ic1", "title": "System Design", "timestamp": "11:04", "quote": "Keep state deterministic."}
+                ],
+            }
+        ],
         layer_path=lp,
     )
     bridge_b.reconcile_receipts_and_bank_rows(
