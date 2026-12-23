@@ -10,10 +10,31 @@ import XdiveCore
     // MARK: - 1. Space Layers (V80-2) Control-Socket RPC Wiring
 
     @MainActor
+    @Test func aLayerHiddenBeforeARestartIsHiddenAgain() async throws {
+        var drawn: [String: Bool] = ["/workspace/default": true]  // a service that has just started
+        let controller = SpaceLayersController { payload in
+            switch payload["op"] as? String {
+            case "space_layer_filter":
+                return ["items": [[
+                    "item_id": "layer-meta:layer:ada", "layer_id": "layer:ada", "actor_id": "actor:ada", "kind": "layer_meta",
+                    "hidden": true, "deleted": false, "payload": ["title": "Ada", "order": 0],
+                ]]]
+            case "layers":
+                if let path = payload["path"] as? String { drawn[path] = payload["visible"] as? Bool }
+                return ["layers": drawn.map { ["path": $0.key, "visible": $0.value] }]
+            default: return ["ok": true]
+            }
+        }
+        await controller.refresh()
+        #expect(drawn == ["/workspace/default": true, "layer:ada": false])
+        StickerDirectOverlayController.shared.hiddenLayers = []
+    }
+
+    @MainActor
     @Test func spaceLayersControllerWiresCanonicalControlSocketOps() async throws {
         var recordedOps: [String] = []
         var publishedItems: [[String: Any]] = []
-        var actorFilters: [[String: Any]] = []
+        var onScreen: [String: Bool] = ["overlay": true]
 
         let suite = "ai.xdive.tests.space-layers.\(UUID().uuidString)"
         let store = try #require(UserDefaults(suiteName: suite))
@@ -69,16 +90,14 @@ import XdiveCore
                     ],
                     "count": 3,
                 ]
-            case "get_actor_filter":
-                return ["filter": NSNull(), "visible_count": 3]
+            case "layers":
+                if let path = payload["path"] as? String { onScreen[path] = payload["visible"] as? Bool }
+                return ["layers": onScreen.map { ["path": $0.key, "visible": $0.value] }]
             case "space_layer_publish":
                 if let item = payload["item"] as? [String: Any] {
                     publishedItems.append(item)
                 }
                 return ["item": payload["item"] ?? [:]]
-            case "set_actor_filter":
-                actorFilters.append(payload)
-                return ["filter": payload["actor_ids"] ?? NSNull(), "visible_count": 1]
             default:
                 return ["ok": true]
             }
@@ -87,7 +106,6 @@ import XdiveCore
         await controller.refresh()
         #expect(recordedOps.contains("space_layer_grant"))
         #expect(recordedOps.contains("space_layer_filter"))
-        #expect(recordedOps.contains("get_actor_filter"))
         #expect(controller.layers.count == 2)
         #expect(controller.layers[0].id == "layer:me")
         #expect(controller.layers[0].depth == 0)
@@ -108,16 +126,18 @@ import XdiveCore
         await controller.toggleVisibility(for: "layer:ada")
         #expect(controller.layers.first(where: { $0.id == "layer:ada" })?.visible == false)
         #expect(publishedItems.last?["hidden"] as? Bool == true)
-        #expect(actorFilters.last?["op"] as? String == "set_actor_filter")
+        #expect(onScreen["layer:ada"] == false)
+        #expect(onScreen["layer:me"] == nil, "only the hidden layer changes")
 
         // Toggle solo on & off
         await controller.toggleSolo(for: "layer:me")
         #expect(controller.soloLayerID == "layer:me")
-        #expect((actorFilters.last?["actor_ids"] as? [String]) == ["actor:alex"])
+        #expect(onScreen["layer:me"] ?? true)
+        #expect(onScreen["overlay"] == false, "the layer things land on by default is hidden too")
 
         await controller.toggleSolo(for: "layer:me")
         #expect(controller.soloLayerID == nil)
-        #expect(actorFilters.last?["actor_ids"] == nil)
+        #expect(onScreen["overlay"] == true)
 
         // Remove layer
         if let createdLayer = controller.layers.first(where: { $0.title == "Review callouts" }) {

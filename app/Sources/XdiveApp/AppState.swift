@@ -2197,6 +2197,7 @@ final class AppState: ObservableObject {
                 await self?.refreshPendingDecisions()
                 await self?.refreshActors()
                 await self?.partyPresence.refresh()
+                await self?.spaceLayers.refresh()  // the service forgets hidden layers when it restarts
                 _ = await self?.refreshDropsInbox()
             }
             self.startDaemonActivityWebSocketIfNeeded()
@@ -4862,6 +4863,10 @@ final class AppState: ObservableObject {
             "op": "trigger_fire", "modality": modality, "key": key, "action": action ?? "",
         ], 4.0)
         return (reply?["fired"] as? Bool) ?? false
+    }
+
+    func fireHotkeyTrigger(_ key: String) {
+        Task { _ = await fireTrigger(modality: "hotkey", key: key, action: nil) }
     }
 
     @MainActor

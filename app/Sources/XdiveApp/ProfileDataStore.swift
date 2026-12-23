@@ -1,6 +1,7 @@
 import Foundation
 import SwiftUI
 import XdiveClient
+import XdiveCore
 
 // MARK: - Thin Open-DATA JSON Models (ZERO closed enums, ZERO business logic)
 
@@ -401,6 +402,19 @@ final class ProfileTriggersStore: ObservableObject {
         self.bindings = Self.load(from: fileURL) ?? ProfileTriggerBinding.starterBindings
     }
 
+    /// Told after every change, so a new hotkey works at once.
+    var onChange: (() -> Void)?
+
+    /// The shortcuts to listen for. A trigger can't take over one of xdive's own.
+    func hotkeys(taken: [Shortcut]) -> [(shortcut: Shortcut, key: String)] {
+        var used = Set(taken)
+        return bindings.compactMap { item in
+            guard item.enabled, item.modality.lowercased() == "hotkey", let shortcut = Shortcut(item.match_key.lowercased()),
+                  used.insert(shortcut).inserted else { return nil }
+            return (shortcut, item.match_key)
+        }
+    }
+
     func add(label: String, modality: String, matchKey: String, operation: String) {
         let cleanKey = matchKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanOp = operation.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -446,6 +460,7 @@ final class ProfileTriggersStore: ObservableObject {
         if let data = try? enc.encode(bindings) {
             try? data.write(to: fileURL, options: .atomic)
         }
+        onChange?()
     }
 
     private static func load(from url: URL) -> [ProfileTriggerBinding]? {

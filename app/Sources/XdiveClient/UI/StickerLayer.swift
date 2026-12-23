@@ -1344,6 +1344,9 @@ public final class StickerDirectOverlayController: ObservableObject {
     public static let shared = StickerDirectOverlayController()
 
     @Published public var stickers: [StickerPlacement] = []
+    /// Stickers on these layers aren't drawn, so they can't be clicked either.
+    @Published public var hiddenLayers: Set<String> = []
+    public var visibleStickers: [StickerPlacement] { stickers.filter { !hiddenLayers.contains($0.layer) } }
     @Published public var selectedStickerID: String?
     @Published public var hoveredStickerID: String?
     @Published public var isInteracting: Bool = false
@@ -1634,7 +1637,7 @@ public final class StickerDirectOverlayController: ObservableObject {
             )
             let capture = StickerOverlayHitTest.shouldCaptureMouseEvents(
                 pointer: localPt,
-                stickers: stickers,
+                stickers: visibleStickers,
                 isDraggingOrResizing: isInteracting,
                 isDrawModeActive: drawActive
             )
@@ -1655,7 +1658,7 @@ private struct StickerDirectOverlaySurfaceView: View {
             Color.clear
                 .allowsHitTesting(false)
 
-            ForEach(controller.stickers) { sticker in
+            ForEach(controller.visibleStickers) { sticker in
                 let localOrigin = CGPoint(
                     x: sticker.origin.x - display.x,
                     y: sticker.origin.y - display.y

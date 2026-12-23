@@ -39,6 +39,7 @@ final class SpaceLayersController: ObservableObject {
     private weak var appState: AppState?
     private let customTransport: Transport?
     private var grantEnsured = false
+    private var hiddenForSolo: Set<String> = []
 
     init(appState: AppState? = nil, transport: Transport? = nil) {
         self.appState = appState
@@ -279,7 +280,6 @@ final class SpaceLayersController: ObservableObject {
                 "requester_actor_id": localActorID,
                 "include_hidden": true,
             ])
-            let actorFilterReply = try? await send(["op": "get_actor_filter"])
             let items = filterReply["items"] as? [[String: Any]] ?? []
             var built = Self.buildLayers(
                 from: items,
@@ -297,14 +297,8 @@ final class SpaceLayersController: ObservableObject {
             layers = built
             isOffline = false
             statusNote = nil
-            if let filterObj = actorFilterReply?["filter"] as? [String: Any],
-               let soloActors = filterObj["actor_ids"] as? [String],
-               soloActors.count == 1,
-               let match = built.first(where: { $0.actorID == soloActors[0] }) {
-                soloLayerID = match.id
-            } else {
-                soloLayerID = nil
-            }
+            if !built.contains(where: { $0.id == soloLayerID }) { soloLayerID = nil }
+            try await showOnScreen()
             if activeLayerID == nil || !built.contains(where: { $0.id == activeLayerID }) {
                 activeLayerID = built.first?.id
                 appState?.activeSpaceLayerID = activeLayerID
@@ -424,7 +418,7 @@ final class SpaceLayersController: ObservableObject {
                 "requester_actor_id": localActorID,
                 "item": item,
             ])
-            try await syncOverlayActorFilter()
+            try await showOnScreen()
         } catch {
             layers[idx].visible = layer.visible
             statusNote = "Could not update layer visibility."
@@ -440,19 +434,9 @@ final class SpaceLayersController: ObservableObject {
             layers[idx].visible = true
         }
         do {
-            if let nextSolo, let target = layers.first(where: { $0.id == nextSolo }) {
-                _ = try await send([
-                    "op": "set_actor_filter",
-                    "actor_ids": [target.actorID],
-                    "include_unassigned": false,
-                ])
-                statusNote = "Showing only \(target.title)"
-            } else {
-                _ = try await send([
-                    "op": "set_actor_filter",
-                ])
-                statusNote = "Showing all visible layers"
-            }
+            try await showOnScreen()
+            let only = layers.first(where: { $0.id == nextSolo })
+            statusNote = only.map { "Showing only \($0.title)" } ?? "Showing all visible layers"
         } catch {
             soloLayerID = previousSolo
             statusNote = "Could not change solo layer."
@@ -493,7 +477,7 @@ final class SpaceLayersController: ObservableObject {
             }
             if soloLayerID == layerID {
                 soloLayerID = nil
-                _ = try? await send(["op": "set_actor_filter"])
+                try await showOnScreen()
             }
         } catch {
             statusNote = "Could not remove layer."
@@ -508,26 +492,44 @@ final class SpaceLayersController: ObservableObject {
         }
     }
 
-    private func syncOverlayActorFilter() async throws {
-        if let soloID = soloLayerID, let soloLayer = layers.first(where: { $0.id == soloID }) {
-            _ = try await send([
-                "op": "set_actor_filter",
-                "actor_ids": [soloLayer.actorID],
-                "include_unassigned": false,
-            ])
-            return
+    /// Whether each layer shows: a hidden layer hides the layers inside it, and "only this one" hides the rest.
+    static func shown(_ layers: [SpaceLayerRow], only solo: String?) -> [String: Bool] {
+        let byID = Dictionary(layers.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return byID.mapValues { layer in
+            if let solo { return layer.id == solo }
+            var seen: Set<String> = []
+            var next: SpaceLayerRow? = layer
+            while let at = next, seen.insert(at.id).inserted {
+                if !at.visible { return false }
+                next = at.parentLayerID.flatMap { byID[$0] }
+            }
+            return true
         }
-        let allVisible = layers.allSatisfy(\.visible)
-        if allVisible {
-            _ = try await send(["op": "set_actor_filter"])
-        } else {
-            let visibleActors = Array(Set(layers.filter(\.visible).map(\.actorID)))
+    }
+
+    /// The drawing layer on every screen follows the service's layer list, so that is where a layer is hidden.
+    private func showOnScreen() async throws {
+        var want = Self.shown(layers, only: soloLayerID)
+        for path in hiddenForSolo { want[path] = true }
+        hiddenForSolo = []
+        let listed = try await send(["op": "layers"])["layers"] as? [[String: Any]] ?? []
+        var shownNow: [String: Bool] = [:]
+        for row in listed {
+            guard let path = row["path"] as? String else { continue }
+            shownNow[path] = (row["visible"] as? Bool) ?? true
+            // Layers this pane doesn't list, such as the one things land on when no layer is picked.
+            if soloLayerID != nil, !layers.contains(where: { $0.id == path }), shownNow[path] == true {
+                want[path] = false
+                hiddenForSolo.insert(path)
+            }
+        }
+        for (path, visible) in want where (shownNow[path] ?? true) != visible {
             _ = try await send([
-                "op": "set_actor_filter",
-                "actor_ids": visibleActors,
-                "include_unassigned": true,
+                "op": "layers", "action": "update", "path": path, "visible": visible,
+                "name": layers.first(where: { $0.id == path })?.title ?? path,
             ])
         }
+        StickerDirectOverlayController.shared.hiddenLayers = Set(want.filter { !$0.value }.keys)
     }
 
     // MARK: - Pure Hierarchy & Item Grouping

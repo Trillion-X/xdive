@@ -10,7 +10,7 @@ import XdiveCore
 /// ignores the first 0.5 s, ignores input Freefall posted (tagged, or while
 /// the executor acts), and every approval is logged with its source. No
 /// event is posted: CGEvents are built only to read their fields.
-@Suite struct ConfirmPillTests {
+@Suite @MainActor struct ConfirmPillTests {  // BuddyModel belongs to the main thread; in parallel it crashed the run
     final class Box: @unchecked Sendable {
         var t = 100.0
         var injected: String?
