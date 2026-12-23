@@ -343,6 +343,10 @@ export function createSignalServer({
   }
 
   function createRoomRecord(spec = {}, origin = 'https://join.goxdive.com') {
+    // Everyone with a link knows the room's id, so a live room is never replaced.
+    if (spec.room_id && rooms.has(spec.room_id)) {
+      throw new SurfaceValidationError('a room with this id is already open', 'ROOM_EXISTS');
+    }
     const room = new SurfaceRoom({
       room_id: spec.room_id || `room-${crypto.randomBytes(6).toString('hex')}`,
       host_actor: spec.host_actor || 'host',
@@ -911,7 +915,14 @@ export function createSignalServer({
         const body = await readJson(req);
         const token = extractToken(req, body);
         const updated = room.updatePeerAcl(token, body);
-        emitRoomEvent(roomId, 'acl.updated', updated);
+        if (updated.revoked) {
+          const ended = { room_id: roomId, revoked: true, reason: 'removed_by_host' };
+          emitRoomEvent(roomId, 'room.revoked', ended, { targetActorId: updated.actor_id });
+          for (const client of [...(sseClients.get(roomId) ?? [])]) {
+            if (client.actor_id === updated.actor_id) client.res.end();
+          }
+        }
+        emitRoomEvent(roomId, 'acl.updated', updated, { excludeActorId: updated.revoked ? updated.actor_id : null });
         sendJson(res, 200, { ok: true, ...updated });
         logFinish(200);
         return;

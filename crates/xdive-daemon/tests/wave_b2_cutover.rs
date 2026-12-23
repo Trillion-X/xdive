@@ -290,6 +290,49 @@ fn wave_b2_wespeaker_resnet34_onnx_embedding_and_profile_voice_enroll() {
     let score = enroll2["value"]["match_score"].as_f64().unwrap_or(0.0);
     assert!(score > 0.95, "same voice must match >0.95, got {score}");
 
+    // The app's Add voice sends a WAV file at the microphone's 24 kHz.
+    let pcm24: Vec<i16> = (0..pcm.len() * 3 / 2)
+        .map(|i| {
+            let at = i as f64 / 1.5;
+            let (a, b) = (pcm[at as usize] as f64, pcm[(at as usize + 1).min(pcm.len() - 1)] as f64);
+            (a + (b - a) * at.fract()) as i16
+        })
+        .collect();
+    let sound = pcm16_to_le_bytes(&pcm24);
+    let mut wav = b"RIFF".to_vec();
+    wav.extend((36 + sound.len() as u32).to_le_bytes());
+    wav.extend(b"WAVEfmt ");
+    wav.extend(16u32.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(1u16.to_le_bytes());
+    wav.extend(24_000u32.to_le_bytes());
+    wav.extend(48_000u32.to_le_bytes());
+    wav.extend(2u16.to_le_bytes());
+    wav.extend(16u16.to_le_bytes());
+    wav.extend(b"data");
+    wav.extend((sound.len() as u32).to_le_bytes());
+    wav.extend(sound);
+    let from_app = |file: &[u8]| {
+        send_socket(
+            &sock,
+            &json!({
+                "op": "profile_voice_enroll",
+                "name": "Brian",
+                "me": true,
+                "consent": true,
+                "wav_b64": base64_encode(file),
+                "prints_path": prints_file.with_file_name("from-app.json").display().to_string(),
+            }),
+        )
+    };
+    fs::copy(&prints_file, prints_file.with_file_name("from-app.json")).unwrap();
+    let added = from_app(&wav);
+    assert_eq!(added["value"]["samples_count"], 3, "the app's recording is kept: {added}");
+    let score = added["value"]["match_score"].as_f64().unwrap_or(0.0);
+    assert!(score > 0.9, "read at its own speed, it is the same voice, got {score}");
+    let broken = from_app(&wav[..30]);
+    assert!(broken.get("error").is_some(), "a cut-off file is refused: {broken}");
+
     // 6. Verify persisted JSON schema matches voice-print.json contract
     let persisted: Value =
         serde_json::from_str(&fs::read_to_string(&prints_file).unwrap()).unwrap();
@@ -298,6 +341,58 @@ fn wave_b2_wespeaker_resnet34_onnx_embedding_and_profile_voice_enroll() {
         persisted["brian"]["samples"][0].as_array().unwrap().len(),
         256
     );
+
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The Layers pane sends no items: it asks for what this Mac has saved for one space.
+#[test]
+fn the_layers_pane_gets_the_saved_layers_of_its_space() {
+    let dir = temp_dir("layers");
+    let mut handle = start_daemon(&dir);
+    let sock = handle.socket_path().to_path_buf();
+    let publish = |id: &str, space: &str, hidden: bool, deleted: bool| {
+        send_socket(&sock, &json!({ "op": "space_layer_publish", "requester_actor_id": "actor:me", "item": {
+            "item_id": id, "space_id": space, "layer_id": id, "actor_id": "actor:me", "kind": "layer_meta",
+            "hidden": hidden, "deleted": deleted, "payload": { "title": id },
+        }}))
+    };
+    publish("shown", "space:workspace", false, false);
+    publish("hidden", "space:workspace", true, false);
+    publish("removed", "space:workspace", true, true);
+    publish("elsewhere", "space:other", false, false);
+    assert!(dir.join("space-layers.json").is_file(), "this test must not write to the real home");
+
+    let reply = send_socket(&sock, &json!({
+        "op": "space_layer_filter", "space_id": "space:workspace",
+        "requester_actor_id": "actor:me", "include_hidden": true,
+    }));
+    let mut ids: Vec<&str> = reply["value"]["items"].as_array()
+        .unwrap_or_else(|| panic!("no items: {reply}"))
+        .iter().filter_map(|i| i["item_id"].as_str()).collect();
+    ids.sort();
+    assert_eq!(ids, ["hidden", "shown"]);
+
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Settings names the person and the gesture; it never sends a whole profile.
+#[test]
+fn a_gesture_saved_in_settings_is_there_when_read_back() {
+    let dir = temp_dir("gesture");
+    let mut handle = start_daemon(&dir);
+    let sock = handle.socket_path().to_path_buf();
+    let made = send_socket(&sock, &json!({ "op": "profile_create", "display_name": "Sam" }));
+    let id = made["value"]["profile"]["actor_id"].as_str().unwrap_or_else(|| panic!("{made}")).to_string();
+    let saved = send_socket(&sock, &json!({
+        "op": "profile_set_gesture", "actor_id": id, "gesture_id": "snap",
+        "action_spec": { "label": "Snap", "action": "pause_mic", "trigger_modality": "hand_gesture", "enabled": true },
+    }));
+    assert!(saved.get("error").is_none(), "{saved}");
+    let listed = send_socket(&sock, &json!({ "op": "profiles_list" })).to_string();
+    assert!(listed.contains("\"Snap\""), "{listed}");
 
     handle.stop();
     let _ = fs::remove_dir_all(&dir);
@@ -899,7 +994,11 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
         "method": "tools/call",
         "params": {
             "name": "xdive_surface_share",
-            "arguments": { "host_actor": "actor:brian", "peer_actor": "actor:jibran" }
+            "arguments": {
+                "host_actor": "actor:brian", "peer_actor": "actor:jibran",
+                // Nothing listens here, so this test never opens a room on the live relay.
+                "signal_url": "http://127.0.0.1:9",
+            }
         }
     }));
     assert_eq!(surf_call["result"]["isError"], false);

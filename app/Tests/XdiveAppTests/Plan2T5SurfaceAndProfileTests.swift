@@ -606,6 +606,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         )
         #expect(denied == nil)
         #expect(dispatcher.recorded.isEmpty)
+        #expect(viewer.lastInputStatus == "Click not sent: you can only watch this screen")
 
         // With explicit session approval -> routes deterministically with zero focus steal
         let approval = SurfaceInputControlApproval(

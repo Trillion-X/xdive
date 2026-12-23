@@ -119,15 +119,17 @@ import Testing
     @Test func sharingPolicyRegistryLoadsCanonicalSurfacePoliciesAndGranularSchemaFromBundle() throws {
         let registry = SharingPolicyRegistry.shared
         #expect(registry.loadedFromBundle, "SharingPolicyRegistry must decode surface-policies.json and sharing-grants-schema.json from Bundle.module")
-        #expect(registry.capabilities.count >= 6)
-        #expect(registry.capabilities.contains(where: { $0.id == "can_view_stream" }))
-        #expect(registry.capabilities.contains(where: { $0.id == "can_draw_own_layer" }))
-        #expect(registry.capabilities.contains(where: { $0.id == "can_place_items" }))
-        #expect(registry.capabilities.contains(where: { $0.id == "can_send_cursor" }))
-        #expect(registry.capabilities.contains(where: { $0.id == "can_control_host_input" }))
-        #expect(registry.capabilities.contains(where: { $0.id == "can_use_voice" }))
-        #expect(registry.scopes.map(\.id) == ["entire_screen", "display", "window", "layer"])
+        // Only what the relay enforces and the capture can limit itself to.
+        let compiled = SharingPolicyRegistry.compiledFallbackSchema
+        for offered in [registry.capabilities, compiled.capabilities] {
+            #expect(offered.map(\.id) == ["can_view_stream", "can_draw_own_layer", "can_control_host_input"])
+            for level in ["view", "draw", "control"] {
+                #expect(registry.wireACLMode(for: registry.capabilityIDs(forACLMode: level)) == level)
+            }
+        }
+        #expect(registry.scopes.map(\.id) == ["entire_screen", "display", "window"])
         #expect(registry.endRules.first?.id == "never")
+        #expect(registry.endRules.dropFirst().allSatisfy { ($0.ttlSeconds ?? 0) > 0 })
         #expect(registry.surfacePolicies?.aclModes?["draw"]?.canDrawOwnLayer == true)
         #expect(registry.surfacePolicies?.aclModes?["control"]?.requiresExplicitSessionApproval == true)
 

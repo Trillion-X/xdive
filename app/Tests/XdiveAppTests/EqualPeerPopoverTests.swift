@@ -349,6 +349,41 @@ struct EqualPeerPopoverTests {
         #expect(state.activeRoomDisplayName == "Design Review")
     }
 
+    /// The service looks for the agents at the top of what it is sent, and an addition it refuses is not kept.
+    @Test func anImportedCatalogPackIsSentTheWayTheServiceReadsIt() async throws {
+        let (state, store, suite) = try makeIsolatedState(suiteSuffix: "catalog-pack")
+        defer { store.removePersistentDomain(forName: suite) }
+        var sent: [[String: Any]] = []
+        var status = 200
+        state.peerTransport = { req in
+            if req.httpMethod == "POST", let body = req.httpBody {
+                sent.append(try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any]))
+                let reply = status == 200 ? #"{"ok":true}"# : #"{"ok":false,"error":"no thanks"}"#
+                return (Data(reply.utf8), HTTPURLResponse(url: req.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
+            }
+            return (Data("{}".utf8), self.makeHTTPResponse(url: req.url!))
+        }
+        let pack = #"{"pack_id":"team","adapters":[{"id":"a","name":"A"}]}"#
+        #expect(await state.importCatalogPack(jsonText: pack, url: nil).ok)
+        #expect(sent.last?["pack_id"] as? String == "team")
+        #expect((sent.last?["adapters"] as? [[String: Any]])?.count == 1)
+
+        // From an address, the pack itself is sent, not the address.
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("pack-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        try Data(#"[{"id":"b","name":"B"}]"#.utf8).write(to: file)
+        #expect(await state.importCatalogPack(jsonText: nil, url: file.absoluteString).ok)
+        #expect((sent.last?["adapters"] as? [[String: Any]])?.first?["id"] as? String == "b")
+
+        let before = sent.count
+        #expect(await state.importCatalogPack(jsonText: #"{"name":"empty"}"#, url: nil).ok == false)
+        #expect(sent.count == before)
+        status = 400
+        let refused = await state.importCatalogPack(jsonText: pack, url: nil)
+        #expect(!refused.ok)
+        #expect(refused.message == "no thanks")
+    }
+
     @Test func peerCatalogAndRoomWireContracts() async throws {
         let (state, store, suite) = try makeIsolatedState(suiteSuffix: "wire-contract")
         defer { store.removePersistentDomain(forName: suite) }

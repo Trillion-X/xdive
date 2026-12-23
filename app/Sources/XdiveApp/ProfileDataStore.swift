@@ -737,7 +737,7 @@ struct CapabilitiesSettingsDocument: Codable, Equatable, Sendable {
         livestream_camera_quiet_mode: Bool = true,
         enabled_nuance_scorers: [String: Bool] = [:],
         long_horizon_fts5_enabled: Bool = true,
-        remember_quiet_turns: Bool = true
+        remember_quiet_turns: Bool = false // what the service does until someone turns it on
     ) {
         self.voice_transport_mode = voice_transport_mode
         self.livestream_camera_quiet_mode = livestream_camera_quiet_mode

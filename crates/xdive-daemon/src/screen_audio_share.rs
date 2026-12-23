@@ -487,7 +487,7 @@ pub fn dispatch_audio_share_route(
                 store.share_links.insert(token.clone(), grant.clone());
                 store.share_links.values().cloned().collect::<Vec<_>>()
             };
-            persist_json(state, "share-grants.json", &json!({ "grants": all }));
+            persist_json(state, "layer-share-links.json", &json!({ "grants": all }));
             let url = format!("{}/shared/{token}", state.http_url());
             let api_url = format!("{}/api/shared/{token}", state.http_url());
             state.broadcast_ws(&json!({ "type": "share:created", "grant": grant, "url": url }));
@@ -523,7 +523,7 @@ pub fn dispatch_audio_share_route(
             if !found {
                 return Some((404, json!({ "ok": false, "error": format!("unknown share token: {token}") })));
             }
-            persist_json(state, "share-grants.json", &json!({ "grants": all }));
+            persist_json(state, "layer-share-links.json", &json!({ "grants": all }));
             state.broadcast_ws(&json!({ "type": "share:revoked", "token": token }));
             Some((200, json!({ "ok": true, "revoked": true, "token": token })))
         }

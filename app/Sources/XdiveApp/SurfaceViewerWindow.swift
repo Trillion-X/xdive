@@ -523,7 +523,7 @@ final class SurfaceViewerController: ObservableObject {
         )
         guard mapped.insideVideo else {
             let err = SurfaceInputAccessError.outsideVideoBounds
-            lastInputStatus = err.description
+            lastInputStatus = nil
             onInputRefused?(err)
             return nil
         }
@@ -546,7 +546,10 @@ final class SurfaceViewerController: ObservableObject {
             onInputRouted?(routed)
             return routed
         } catch {
-            lastInputStatus = String(describing: error)
+            switch error as? SurfaceInputAccessError {
+            case .aclRefused, .controlApprovalRequired: lastInputStatus = "Click not sent: you can only watch this screen"
+            default: lastInputStatus = "Click not sent: this screen can't take clicks"
+            }
             onInputRefused?(error)
             return nil
         }
@@ -897,7 +900,7 @@ struct SurfaceViewerView: View {
                 .foregroundStyle(P.ink)
                 .lineLimit(1)
 
-            Text(surfaceCountSummary)
+            Text(controller.lastInputStatus ?? surfaceCountSummary)
                 .font(.system(size: 10.5, weight: .medium).monospacedDigit())
                 .foregroundStyle(P.ink3)
                 .fixedSize()

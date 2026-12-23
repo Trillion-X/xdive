@@ -8445,8 +8445,37 @@ impl DaemonState {
                 "libspace_layer_engine.dylib is not loaded".to_string(),
             ));
         };
-        sl.filter_layers(req)
-            .map_err(|e| DaemonError::Internal(format!("space_layer_engine ffi error: {e}")))
+        // Without items of its own, a caller is asking about the layers saved on this Mac.
+        let mut full = req.as_object().cloned().unwrap_or_default();
+        full.entry("now").or_insert_with(|| json!(now_epoch_ms() as f64 / 1000.0));
+        let from_disk = !full.contains_key("items");
+        if from_disk {
+            let saved: Map<String, Value> = fs::read_to_string(self.data_dir_resolved().join("space-layers.json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            full.insert("items".to_string(), saved.into_iter().map(|(_, item)| item).collect());
+            if let Some(space) = full.get("space_id").cloned() {
+                full.entry("space_ids").or_insert_with(|| json!([space]));
+            }
+        }
+        let full = Value::Object(full);
+        let mut reply = sl
+            .filter_layers(&full)
+            .map_err(|e| DaemonError::Internal(format!("space_layer_engine ffi error: {e}")))?;
+        if let Some(e) = reply.get("error").and_then(|v| v.as_str()) {
+            return Err(DaemonError::BadRequest(e.to_string()));
+        }
+        if from_disk {
+            let kept: Vec<Value> = reply["kept_indices"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|i| full["items"].get(i.as_u64()? as usize).cloned())
+                .collect();
+            reply["items"] = json!(kept);
+        }
+        Ok(reply)
     }
 
     pub fn space_layer_algebra(&self, req: &Value) -> Result<Value, DaemonError> {

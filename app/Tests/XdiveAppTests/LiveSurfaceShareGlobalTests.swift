@@ -28,7 +28,10 @@ private final class MockCaptureBackend: ActorSurfaceCaptureBackend, @unchecked S
         return _stoppedCalls
     }
 
-    func listWindowCandidates() async -> [ActorSurfaceWindowCandidate] { [] }
+    var openWindows: [ActorSurfaceWindowCandidate] = []
+    private(set) var windowEnded: (@Sendable (String) -> Void)?
+
+    func listWindowCandidates() async -> [ActorSurfaceWindowCandidate] { openWindows }
 
     func startWindowStream(
         actorID: String,
@@ -38,7 +41,8 @@ private final class MockCaptureBackend: ActorSurfaceCaptureBackend, @unchecked S
         onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
-        nil
+        windowEnded = onEnded
+        return openWindows.isEmpty ? nil : ActorSurfaceStreamToken {}
     }
 
     func startDisplayStream(
@@ -451,5 +455,47 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
         #expect(!uploader.uploads.isEmpty)
         producer.stop()
         #expect(!producer.isRunning)
+    }
+
+    /// Choosing one app never sends anything else: not when it is closed, and not when its window closes.
+    @Test func sharingOneAppNeverSendsTheWholeScreen() async throws {
+        let screen = MockCaptureBackend()
+        let uploader = RecordingFrameUploader()
+        let producer = LiveShareFrameProducer(
+            captureBackend: screen,
+            uploader: uploader,
+            fallbackCapture: { _ in MockCaptureBackend.makeSolidCGImage(width: 48, height: 32) }
+        )
+        func target(_ scope: String, _ name: String?) throws -> LiveShareFrameProducer.PublishTarget {
+            LiveShareFrameProducer.PublishTarget(
+                signalOrigin: try #require(URL(string: "https://join.example")),
+                roomID: "room", surfaceID: "s", actorID: "host", hostToken: "h",
+                e2eeRootKey: LiveShareE2EECrypto.generateRootKey(),
+                scopeID: scope, scopeTarget: name
+            )
+        }
+        func nothingSent() async throws -> Bool {
+            try await Task.sleep(for: .milliseconds(400))
+            return screen.startedDisplayCalls == 0 && uploader.uploads.isEmpty && !producer.isRunning
+        }
+        screen.openWindows = [.init(windowID: 7, appName: "Mail", title: "Notes from the meeting", bounds: CGRect(x: 0, y: 0, width: 800, height: 600))]
+        #expect(try await !producer.start(target: target("window", "Notes")), "Mail is not Notes")
+        #expect(try await nothingSent())
+        #expect(try await !producer.start(target: target("window", nil)), "no app was picked")
+        #expect(try await nothingSent())
+        for scope in ["layer", "custom"] {
+            #expect(try await !producer.start(target: target(scope, "Notes")))
+            #expect(try await nothingSent())
+        }
+        #expect(try await !producer.start(target: target("display", "A display that was unplugged")))
+        #expect(try await nothingSent())
+
+        final class Why: @unchecked Sendable { var text: String? }
+        let ended = Why()
+        #expect(try await producer.start(target: target("window", "mail"), onStopped: { ended.text = $0 }))
+        #expect(producer.isRunning)
+        screen.windowEnded?("window closed")
+        #expect(try await nothingSent(), "the screen was sent after the window closed")
+        #expect(ended.text != nil)
     }
 }

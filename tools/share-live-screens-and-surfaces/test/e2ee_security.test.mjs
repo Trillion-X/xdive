@@ -595,3 +595,42 @@ test('RFC 8489 ephemeral TURN credential expiry & tamper checks', () => {
     false,
   );
 });
+
+test('removing one person closes their stream, and their old link stays dead after a new invite', async () => {
+  const signal = createSignalServer();
+  const { url } = await signal.listen({ host: '127.0.0.1' });
+  assert.match(url, /127\.0\.0\.1/, 'this test stays on this computer');
+  const call = async (path, token, body) => {
+    const res = await fetch(`${url}${path}`, {
+      method: body ? 'POST' : 'GET',
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: body && JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  try {
+    const made = await call('/rooms', 'none', {
+      room_id: 'r-remove',
+      host_actor: 'host',
+      invites: [{ actor_id: 'maya' }, { actor_id: 'sam' }],
+    });
+    const { host_token: host, invites } = made.body;
+    const taken = await call('/rooms', 'none', { room_id: 'r-remove', host_actor: 'someone-else' });
+    assert.equal(taken.status, 400, 'a live room was replaced');
+    const maya = await openBearerSse(`${url}/rooms/r-remove/events`, invites.maya.token);
+    const sam = await openBearerSse(`${url}/rooms/r-remove/events`, invites.sam.token);
+    assert.equal((await call('/rooms/r-remove/acl', host, { actor_id: 'maya', revoke: true })).status, 200);
+    await maya.waitFor((e) => e.event === 'room.revoked');
+    await maya.closedPromise;
+    await sam.waitFor((e) => e.event === 'acl.updated');
+    assert.equal(sam.isClosed(), false);
+    assert.equal((await call('/rooms/r-remove/snapshot', invites.maya.token)).status, 403);
+
+    const again = await call('/rooms/r-remove/invite', host, { actor_id: 'maya' });
+    assert.equal((await call('/rooms/r-remove/snapshot', again.body.token)).status, 200);
+    assert.equal((await call('/rooms/r-remove/snapshot', invites.maya.token)).status, 403, 'the old link works again');
+    sam.abort();
+  } finally {
+    await signal.close();
+  }
+});
