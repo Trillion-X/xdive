@@ -135,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var stopHotkey: Hotkey?
     var openHotkey: Hotkey?
     var screenLayerHotkey: Hotkey?
+    private var triggerHotkeys: [Hotkey] = []
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
@@ -307,6 +308,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.state.startCoordinatorDecisionPolling()
         }
         registerShortcuts()
+        MainActor.assumeIsolated { state.profileTriggers.onChange = { [weak self] in self?.registerShortcuts() } }
         // Hands-free opens the microphone again when the Mac wakes or its default microphone changes (AirPods in or out).
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) {
             [weak self] _ in self?.state.microphoneMayWorkAgain()
@@ -1137,6 +1139,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopHotkey = nil
         openHotkey = nil
         screenLayerHotkey = nil
+        triggerHotkeys = []
         var taken: [String] = []
         let talk = state.companion.talk
         refreshIndicator()  // the tooltip names the chosen talk shortcut
@@ -1170,6 +1173,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let d = Hotkey(id: 4, shortcut: drawShortcut,
                            down: { [weak self] in self?.toggleScreenLayerInteractive() }, up: {})
             if d.registered { screenLayerHotkey = d }
+        }
+        let own = [c.talk, c.stop, c.open, Shortcut("cmd+shift+d")].compactMap { $0 }
+        let bound = MainActor.assumeIsolated { state.profileTriggers.hotkeys(taken: own) }
+        triggerHotkeys = bound.enumerated().compactMap { n, trigger in
+            let key = Hotkey(id: 100 + UInt32(n), shortcut: trigger.shortcut,
+                             down: { [weak self] in self?.state.fireHotkeyTrigger(trigger.key) }, up: {})
+            return key.registered ? key : nil
         }
         state.openShortcutNote = openProblem
         let held = systemHolds(talk)

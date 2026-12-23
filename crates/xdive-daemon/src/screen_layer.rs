@@ -520,10 +520,9 @@ pub fn ensure_layer_in<'a>(
     let trimmed = raw_path.trim();
     let norm = if trimmed.is_empty() {
         DEFAULT_ACTIVE_LAYER.to_string()
-    } else if trimmed.starts_with('/') {
-        trimmed.to_string()
     } else {
-        format!("/{trimmed}")
+        // Kept as given: an item finds its layer by this exact text.
+        trimmed.to_string()
     };
 
     if let Some(pos) = layers

@@ -225,6 +225,26 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
     }
 
     @MainActor
+    @Test func aHotkeyTriggerIsListenedForUnlessXdiveUsesTheKeys() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("triggers-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = ProfileTriggersStore(fileURL: file)
+        var changes = 0
+        store.onChange = { changes += 1 }
+        store.add(label: "Lock", modality: "hotkey", matchKey: "Cmd+Option+L", operation: "party_lock")
+        store.add(label: "Same keys", modality: "hotkey", matchKey: "cmd+option+l", operation: "dock")
+        store.add(label: "xdive's own", modality: "hotkey", matchKey: "cmd+shift+d", operation: "dock")
+        store.add(label: "Not keys", modality: "hotkey", matchKey: "banana", operation: "dock")
+        store.add(label: "Snap", modality: "sound", matchKey: "cmd+option+k", operation: "dock")
+
+        let own = try #require(Shortcut("cmd+shift+d"))
+        let heard = store.hotkeys(taken: [own])
+        #expect(heard.map(\.key) == ["Cmd+Option+L"])
+        #expect(heard.first?.shortcut == Shortcut("cmd+option+l"))
+        #expect(changes == 5)
+    }
+
+    @MainActor
     @Test func aScheduleIsQuietOnlyInsideItsWindow() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("quiet-\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: file) }

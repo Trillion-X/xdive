@@ -9299,7 +9299,12 @@ impl DaemonState {
         snap.insert("marks".to_string(), json!(marks));
         snap.insert("styles".to_string(), json!(styles));
         snap.insert("tools".to_string(), json!(tools));
-        snap.insert("items".to_string(), json!(placed_items));
+        // The page reads `layer_path`, `x` and `y`; without them everything lands on one layer in one corner.
+        let board: Vec<Value> = placed_items
+            .iter()
+            .map(|it| if it.get("layer_path").is_some() { it.clone() } else { Self::placed_item_to_board_event(it) })
+            .collect();
+        snap.insert("items".to_string(), json!(board));
         snap.insert("placed_items".to_string(), json!(placed_items));
         snap.insert("links".to_string(), json!(links));
         snap.insert("comments_by_item".to_string(), json!(comments_by_item));
@@ -9789,6 +9794,24 @@ mod unit_tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn a_page_that_just_opened_gets_each_item_on_its_own_layer_and_place() {
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        let state = DaemonState::new(cfg);
+        let item = json!({ "item_id": "n1", "space": "screen", "kind": "note", "layer": "layer:mine", "made_by": "actor:me",
+            "at": { "x": 410.0, "y": 95.0 }, "payload": { "text": "hi" } });
+        state.put_placed_item(item.as_object().unwrap(), "actor:me").unwrap();
+        let hide = json!({ "path": "layer:mine", "visible": false });
+        state.mutate_layers(hide.as_object().unwrap(), "update");
+
+        let page = state.http_state_snapshot();
+        let shown = &page["items"][0];
+        assert_eq!((shown["layer_path"].as_str(), shown["x"].as_f64(), shown["y"].as_f64()), (Some("layer:mine"), Some(410.0), Some(95.0)));
+        let layer = page["layers"].as_array().unwrap().iter().find(|l| l["path"] == "layer:mine").expect("the layer keeps its name");
+        assert_eq!(layer["visible"], false);
     }
 
     #[test]

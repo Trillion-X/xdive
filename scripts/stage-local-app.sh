@@ -91,7 +91,8 @@ fi
 
 echo "==> Stopping running xdive & xdive-daemon, then swapping in the new app..."
 pkill -TERM -x xdive 2>/dev/null || true
-pkill -TERM -x xdive-daemon 2>/dev/null || true
+# Only the service: the `xdive-daemon mcp` a chat holds open reconnects by itself, and stopping it cuts the chat off.
+pkill -TERM -f "^$INSTALLED/Contents/MacOS/xdive-daemon serve" 2>/dev/null || true
 sleep 1.2
 OLD="$(mktemp -d)/xdive.app"
 mv "$INSTALLED" "$OLD"
