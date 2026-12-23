@@ -1,3 +1,4 @@
+import ScreenLookMacChrome
 import AVFoundation
 import Foundation
 import Testing
@@ -56,4 +57,33 @@ func realMicrophoneHearsAtOnceAndKeepsHearing() async throws {
     let after = live.now
     try await Task.sleep(for: .seconds(1))
     #expect(live.since(after).isEmpty, "off means off")
+}
+
+/// Dictating in an agent's card hears the app's own microphone: as loud as the app does, opened for the card alone when
+/// the app has not, and still open for the one that remains when the other stops.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["XDIVE_REAL_MIC"] == "1"), .serialized)
+func realMicrophoneIsSharedByLiveAndAnAgentsCard() async throws {
+    try #require(AVCaptureDevice.authorizationStatus(for: .audio) == .authorized)
+    let card = Meter(), live = Meter(), mic = MicStreamer()
+    mic.onLevel = { live.add($0) }
+    let close = mic.dictationInput.open({ if let heard = DictationLevel.measure($0) { card.add(heard.level) } }, { _ in })
+    try await Task.sleep(for: .seconds(4))
+    card.line("card alone", 0)
+    #expect((card.since(0).first?.0 ?? 99) < 1.0 && live.since(0).isEmpty, "the app is not sent the card's words")
+
+    let both = card.now
+    mic.startAsync { _ in }
+    try await Task.sleep(for: .seconds(4))
+    card.line("card with live", both)
+    live.line("live with card", both)
+    #expect((card.since(both).last?.0 ?? 0) > 3.7 && (live.since(both).last?.0 ?? 0) > 3.7)
+    #expect((card.since(both).map(\.1).max() ?? 0) > (live.since(both).map(\.1).max() ?? 0) * 0.5, "as loud as Live")
+
+    let after = card.now
+    mic.stopAsync()
+    try await Task.sleep(for: .seconds(1.5))
+    #expect((card.since(after).last?.0 ?? 0) > 1.3 && (live.since(after + 0.3).isEmpty), "Live off: the card still hears")
+    close()
+    try await Task.sleep(for: .seconds(1.5))
+    #expect(!mic.running, "nobody needs it: closed")
 }

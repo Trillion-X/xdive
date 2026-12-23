@@ -155,6 +155,17 @@ public enum DictationLevel {
     }
 }
 
+/// The microphone dictation hears. An app that already has one open lends it: a second engine beside a
+/// voice-processed microphone hears only its raw, very quiet channels.
+public struct DictationInput {
+    /// Starts hearing and returns what stops it.
+    public var open: (_ hear: @escaping (AVAudioPCMBuffer) -> Void, _ failed: @escaping @Sendable (Error) -> Void) -> () -> Void
+
+    public init(open: @escaping (@escaping (AVAudioPCMBuffer) -> Void, @escaping @Sendable (Error) -> Void) -> () -> Void) {
+        self.open = open
+    }
+}
+
 /// ONE canonical lossless on-device voice dictation controller shared across macOS apps.
 /// Features: continuous `AVAudioEngine` tap + 12-band real-time voice spectrum + lossless
 /// `VoiceTranscriptAccumulator` + proactive 45-second segment rotation + `onAutoCommit` rescue.
@@ -168,7 +179,10 @@ public final class LosslessVoiceDictationController: ObservableObject {
 
     public var onAutoCommit: ((String) -> Void)? = nil
 
-    private let audioEngine = AVAudioEngine()
+    /// Set once by an app that lends its own microphone; otherwise dictation opens one.
+    public static var lentInput: DictationInput?
+    private var closeLentInput: (() -> Void)?
+    private lazy var audioEngine = AVAudioEngine()
     private let requestBox = ActiveSpeechRequestBox()
     private var recognitionTask: SFSpeechRecognitionTask?
     private let recognizer = SFSpeechRecognizer(locale: Locale.current)
@@ -214,11 +228,8 @@ public final class LosslessVoiceDictationController: ObservableObject {
             return
         }
 
-        let inputNode = audioEngine.inputNode
-        let format = inputNode.outputFormat(forBus: 0)
         let box = self.requestBox
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
+        let hear: (AVAudioPCMBuffer) -> Void = { [weak self] buffer in
             box.append(buffer)
             guard let heard = DictationLevel.measure(buffer) else { return }
             Task { @MainActor [weak self] in
@@ -232,17 +243,30 @@ public final class LosslessVoiceDictationController: ObservableObject {
             }
         }
 
-        audioEngine.prepare()
-        do {
-            try audioEngine.start()
+        if let lent = Self.lentInput {
             isListening = true
-        } catch {
-            errorText = "Could not start microphone."
-            stopInternal(clearPartial: true)
-            return
+            closeLentInput = lent.open(hear) { [weak self] _ in
+                Task { @MainActor [weak self] in self?.microphoneFailed() }
+            }
+        } else {
+            let inputNode = audioEngine.inputNode
+            inputNode.removeTap(onBus: 0)
+            inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputNode.outputFormat(forBus: 0)) { buffer, _ in hear(buffer) }
+            audioEngine.prepare()
+            do {
+                try audioEngine.start()
+                isListening = true
+            } catch {
+                return microphoneFailed()
+            }
         }
 
         startRecognitionSegment()
+    }
+
+    private func microphoneFailed() {
+        errorText = "Could not start microphone."
+        stopInternal(clearPartial: true)
     }
 
     private func startRecognitionSegment() {
@@ -325,10 +349,12 @@ public final class LosslessVoiceDictationController: ObservableObject {
         taskGeneration += 1
         rotateTimerTask?.cancel()
         rotateTimerTask = nil
-        if audioEngine.isRunning {
-            audioEngine.stop()
+        closeLentInput?()
+        closeLentInput = nil
+        if Self.lentInput == nil {
+            if audioEngine.isRunning { audioEngine.stop() }
+            audioEngine.inputNode.removeTap(onBus: 0)
         }
-        audioEngine.inputNode.removeTap(onBus: 0)
         requestBox.endAndClear()
         recognitionTask?.cancel()
         recognitionTask = nil

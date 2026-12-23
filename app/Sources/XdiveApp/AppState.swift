@@ -1247,6 +1247,9 @@ final class AppState: ObservableObject {
         self.launchAtLoginNote = loginItem.note
         self.microphones = microphones
         self.mic = mic
+        if reachesDaemon, let shared = mic as? MicStreamer {  // the running app, always made on the main thread
+            MainActor.assumeIsolated { LosslessVoiceDictationController.lentInput = shared.dictationInput }
+        }
         let d = store
         // Migrate untouched legacy ⌃Space defaults smoothly to ⌃⌥ on launch
         // (leaving custom user shortcuts alone). Sample and self-test settings

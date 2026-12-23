@@ -3,6 +3,7 @@ import AVFoundation
 import Combine
 import CoreAudio
 import Foundation
+import ScreenLookMacChrome
 
 /// Converts any PCM buffer to 24 kHz mono 16-bit little-endian samples.
 public final class PCMConverter {
@@ -21,6 +22,16 @@ public final class PCMConverter {
         }
         inputFormat = input
         converter = c
+    }
+
+    /// Converted samples as a buffer speech recognition and level meters take.
+    static func floatBuffer(_ samples: [Int16]) -> AVAudioPCMBuffer? {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: outputFormat.sampleRate, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(samples.count)),
+              let out = buffer.floatChannelData?[0] else { return nil }
+        for (i, sample) in samples.enumerated() { out[i] = Float(sample) / 32_768 }
+        buffer.frameLength = AVAudioFrameCount(samples.count)
+        return buffer
     }
 
     public func convert(_ buffer: AVAudioPCMBuffer) -> [Int16] {
@@ -578,10 +589,15 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     private var _running = false
     private var _vqeBackend: String = VoiceProcessingPolicy.softwareDuckingBackend
     private var _opGeneration: UInt64 = 0
+    /// Others who hear this one microphone (dictation in an agent's card). A second engine beside it hears only the
+    /// Mac's raw, very quiet channels. The microphone stays open while the app or any listener needs it.
+    private var listeners: [UUID: ([Int16]) -> Void] = [:]
     /// The device the running engine was opened on. Touched only on `engineQueue`.
     private var openDeviceID: UInt32?
     /// Hears the first words while voice processing opens (2 to 3 s on a Mac's own microphone).
     private let opening = OpeningMicrophone()
+    /// The app asked for the microphone and has not closed it.
+    private var appWants = false
     /// One sound at a time through the converter output, level meter and chunker.
     private let deliverLock = NSLock()
     public var running: Bool {
@@ -603,11 +619,46 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
 
     public func startAsync(_ completion: @escaping @Sendable (Error?) -> Void) {
+        stateLock.withLock { appWants = true }
         openAsync(reopen: false, completion)
     }
 
     public func restartAsync(_ completion: @escaping @Sendable (Error?) -> Void) {
         openAsync(reopen: true, completion)
+    }
+
+    /// Hears this microphone too, opening it when the app has not. Call the returned closure when done.
+    public func listen(
+        _ onSamples: @escaping ([Int16]) -> Void, failed: @escaping @Sendable (Error) -> Void
+    ) -> () -> Void {
+        let id = UUID()
+        let appOpensIt = stateLock.withLock {
+            listeners[id] = onSamples
+            return appWants
+        }
+        if !appOpensIt { openAsync(reopen: false) { if let error = $0 { failed(error) } } }
+        return { [weak self] in
+            guard let self else { return }
+            let unused = self.stateLock.withLock {
+                self.listeners[id] = nil
+                return !self.appWants && self.listeners.isEmpty
+            }
+            if unused { self.closeAsync() }
+        }
+    }
+
+    /// The app no longer needs the microphone. True when a listener still does: it stays open for them.
+    private func keepOpenForListeners() -> Bool {
+        let needed = stateLock.withLock {
+            appWants = false
+            return !listeners.isEmpty
+        }
+        if needed { engineQueue.async { [weak self] in self?.flushTail() } }
+        return needed
+    }
+
+    private func flushTail() {
+        if let tail = chunker.flush() { onChunk?(tail) }
     }
 
     private func openAsync(reopen: Bool, _ completion: @escaping @Sendable (Error?) -> Void) {
@@ -635,6 +686,7 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
                 DispatchQueue.main.async { completion(nil) }
             } catch {
                 self.opening.stop()
+                self.stateLock.withLock { self.appWants = false }
                 DispatchQueue.main.async { completion(error) }
             }
         }
@@ -644,6 +696,10 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     /// into Live), the open microphone is handed over instead of closed and reopened. macOS can
     /// refuse that instant reopen, which left Live on with a dead microphone.
     public func stopAsync() {
+        if !keepOpenForListeners() { closeAsync() }
+    }
+
+    private func closeAsync() {
         opening.stop()
         stateLock.lock()
         _opGeneration &+= 1
@@ -669,6 +725,7 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
 
     public func start() throws {
         stateLock.lock()
+        appWants = true
         _opGeneration &+= 1
         let targetDeviceID = deviceID
         stateLock.unlock()
@@ -884,6 +941,7 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     }
 
     public func stop() {
+        if keepOpenForListeners() { return }
         opening.stop()
         stateLock.lock()
         _opGeneration &+= 1
@@ -907,7 +965,7 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
         stateLock.lock()
         _running = false
         stateLock.unlock()
-        if let tail = chunker.flush() { onChunk?(tail) }
+        flushTail()
     }
 
     /// Public so tests can feed generated buffers without a microphone.
@@ -923,11 +981,26 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     private func deliver(_ samples: [Int16]) {
         deliverLock.lock()
         defer { deliverLock.unlock() }
+        let (others, appHears) = stateLock.withLock { (Array(listeners.values), appWants || listeners.isEmpty) }
+        others.forEach { $0(samples) }
+        guard appHears else { return }
         onLevel?(AudioLevel.instantLevel(samples))
         if let onBands {
             onBands(AudioLevel.spectralBands(samples, sampleRate: PCMConverter.outputFormat.sampleRate))
         }
         for c in chunker.push(samples) { onChunk?(c) }
+    }
+}
+
+public extension MicStreamer {
+    /// Dictation in an agent's card hears this microphone instead of opening its own.
+    var dictationInput: DictationInput {
+        DictationInput { [self] hear, failed in
+            listen({ samples in
+                guard let buffer = PCMConverter.floatBuffer(samples) else { return }
+                hear(buffer)
+            }, failed: failed)
+        }
     }
 }
 
