@@ -107,3 +107,42 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     #expect(s.checkReadiness(for: .typed) == nil)
     #expect(recorded().count == 1)
 }
+
+/// The card leaves by itself once the permission is on, and doctor's status follows.
+@MainActor @Test func thePermissionCardClearsItselfWhenThePermissionIsTurnedOn() {
+    let (s, recorded) = readinessState(.init(screenRecording: true, accessibility: false, microphone: .allowed))
+    var next: DispatchWorkItem?
+    s.schedulePermissionCheck = { next = $0 }
+    s.ask("scroll down")
+    let card = s.answer
+    #expect(s.answerIsProblem && card != nil)
+    next?.perform()
+    #expect(s.answer == card, "still off: the card stays")
+    s.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
+    next?.perform()
+    #expect(s.answer == nil && !s.answerIsProblem)
+    #expect(recorded().last?.accessibility == true)
+}
+
+@MainActor @Test func thePermissionCardMovesOnToTheNextMissingPermission() {
+    let (s, _) = readinessState(.init(screenRecording: false, accessibility: false, microphone: .allowed))
+    var next: DispatchWorkItem?
+    s.schedulePermissionCheck = { next = $0 }
+    s.ask("scroll down")
+    #expect(s.answer?.contains("Screen Recording is off for xdive") == true)
+    s.readPermissions = { .init(screenRecording: true, accessibility: false, microphone: .allowed) }
+    next?.perform()
+    #expect(s.answer?.contains("so no screen is sent") == true)
+}
+
+/// Turning the permission on never removes an answer or another problem.
+@MainActor @Test func aPermissionCheckLeavesOtherCardsAlone() {
+    let (s, _) = readinessState(.init(screenRecording: true, accessibility: false, microphone: .allowed))
+    var next: DispatchWorkItem?
+    s.schedulePermissionCheck = { next = $0 }
+    s.ask("scroll down")
+    s.showProblem("The connection dropped.")
+    s.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
+    next?.perform()
+    #expect(s.answer == "The connection dropped." && s.answerIsProblem)
+}

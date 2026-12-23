@@ -1188,6 +1188,13 @@ final class AppState: ObservableObject {
             DispatchQueue.main.async { self.connect() }  // connect() still waits for the disclosure
         }
     }
+    /// The missing permission the card shows, and its next check.
+    private var permissionShown: InputReadiness.Problem?
+    private var permissionWatch: DispatchWorkItem?
+    /// Runs the next permission check in a second; replaced in tests so it runs on demand.
+    var schedulePermissionCheck: (DispatchWorkItem) -> Void = { work in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1, execute: work)
+    }
     /// Writes what the app found for `xdive-client doctor`; replaced in tests so no file is written.
     var recordReadiness: (InputReadiness.Status) -> Void = { status in
         DispatchQueue.global(qos: .utility).async {
@@ -1773,6 +1780,49 @@ final class AppState: ObservableObject {
         return InputReadiness.blocking(permissions, for: input)
     }
 
+    /// True when a missing permission stops this request; the card then names it
+    /// and keeps up with macOS until the permission is on.
+    func stoppedByPermission(_ input: InputReadiness.Input) -> Bool {
+        let problem = checkReadiness(for: input)
+        showPermission(problem, for: input)
+        return problem != nil
+    }
+
+    /// Shows `problem` in the card and starts checking it. Nil takes down a
+    /// permission card that no longer holds, and nothing else.
+    private func showPermission(_ problem: InputReadiness.Problem?, for input: InputReadiness.Input) {
+        permissionWatch?.cancel()
+        if let problem {
+            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
+            permissionShown = problem
+            watchPermission(for: input)
+        } else {
+            if permissionCardIsUp {
+                answer = nil
+                answerIsProblem = false
+            }
+            permissionShown = nil
+        }
+    }
+
+    /// False once the card is dismissed, or replaced by an answer or another problem.
+    private var permissionCardIsUp: Bool {
+        permissionShown != nil && answerIsProblem && answer == permissionShown?.full
+    }
+
+    private func watchPermission(for input: InputReadiness.Input) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.permissionCardIsUp else { return }
+            let permissions = self.currentPermissions()
+            let next = InputReadiness.blocking(permissions, for: input)
+            guard next != self.permissionShown else { return self.watchPermission(for: input) }
+            self.recordStatus(permissions)
+            self.showPermission(next, for: input)
+        }
+        permissionWatch = work
+        schedulePermissionCheck(work)
+    }
+
     /// The grants macOS reports, plus whether this session's capture just
     /// delivered a real frame: the Screen Recording preflight can say no
     /// while capture works, and a frame is the better evidence.
@@ -2353,10 +2403,7 @@ final class AppState: ObservableObject {
     func ask(_ text: String, replay: Bool = false) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        if let problem = checkReadiness(for: .typed) {
-            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
-            return
-        }
+        if stoppedByPermission(.typed) { return }
         if replay {
             if let session, status == .connected, disclosureAccepted {
                 session.sendText(t, replay: true)
@@ -3830,10 +3877,7 @@ final class AppState: ObservableObject {
                 return
             }
         }
-        if let problem = checkReadiness(for: .spoken) {
-            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
-            return
-        }
+        if stoppedByPermission(.spoken) { return }
         if listening { stopListening() }
         if session?.micPaused == true {
             session?.setMicPaused(false)
@@ -3889,10 +3933,7 @@ final class AppState: ObservableObject {
         if listening && voiceCaptureMode != .turnDictate {
             cancelListening()
         }
-        if let problem = checkReadiness(for: .spoken) {
-            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
-            return
-        }
+        if stoppedByPermission(.spoken) { return }
         if session?.micPaused == true {
             session?.setMicPaused(false)
         }
@@ -4118,10 +4159,7 @@ final class AppState: ObservableObject {
         guard !listening, !live else { return }
         guard disclosureAccepted else { needsDisclosure = true; showDisclosure(); return }
         // A denied microphone records silence: say so instead of showing Listening.
-        if let problem = checkReadiness(for: .spoken) {
-            notify(CompanionNotice(short: problem.short, full: problem.full), state: .error)
-            return
-        }
+        if stoppedByPermission(.spoken) { return }
         if session == nil || status != .connected { connect() }
         if session?.micPaused == true {
             session?.setMicPaused(false)
