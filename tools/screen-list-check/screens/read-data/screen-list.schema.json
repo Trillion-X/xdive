@@ -1,0 +1,149 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "trillion.screen-list.v1",
+  "title": "The screens in one project",
+  "description": "must be one object that states every screen in the project",
+  "type": "object",
+  "required": ["schema", "project", "look_in", "screens"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "schema": { "const": "trillion.screen-list.v1" },
+    "project": { "$ref": "#/$defs/name" },
+    "look_in": {
+      "description": "must hold at least one rule, or the check would read nothing",
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["files", "finds"],
+        "additionalProperties": false,
+        "properties": {
+          "files": { "$ref": "#/$defs/text" },
+          "finds": {
+            "description": "must be a pattern whose first group is the screen's name in the source",
+            "type": "string",
+            "minLength": 1
+          },
+          "except": { "type": "array", "items": { "$ref": "#/$defs/text" } }
+        }
+      },
+      "default": [
+        {
+          "files": "**/*.swift",
+          "finds": "\\b(?:struct|enum|extension)\\s+(?:[\\w\\u0080-\\uffff]+\\.)*([\\w\\u0080-\\uffff]+)(?:\\s*<[^{]*>)?\\s*:[^{]*\\b(?:View|\\w+(?:View|Controller|Object)Representable)\\b",
+          "except": ["**/build/**", "**/Tests/**"]
+        },
+        {
+          "files": "**/*.{tsx,jsx}",
+          "finds": "\\bexport\\s+(?:default\\s+)?(?:async\\s+)?(?:function|const)\\s+([A-Z\\u0080-\\uffff][\\w$\\u0080-\\uffff]*)",
+          "except": ["**/node_modules/**", "**/build/**", "**/dist/**", "**/*.test.*"]
+        },
+        {
+          "files": "**/*.a2ui.json",
+          "finds": "\"createSurface\"\\s*:\\s*\\{[^{}]*?\"surfaceId\"\\s*:\\s*\"([^\"]+)\"",
+          "except": ["**/node_modules/**", "**/build/**", "**/dist/**"]
+        }
+      ]
+    },
+    "parts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["symbol", "part_of"],
+        "additionalProperties": false,
+        "properties": {
+          "symbol": { "$ref": "#/$defs/symbol" },
+          "file": { "$ref": "#/$defs/text" },
+          "part_of": { "$ref": "#/$defs/address" }
+        }
+      }
+    },
+    "screens": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["address", "title", "level", "made_from", "opens_on"],
+        "additionalProperties": false,
+        "properties": {
+          "address": { "$ref": "#/$defs/address" },
+          "title": { "$ref": "#/$defs/text" },
+          "level": { "description": "must be 1 (finished), 2 (recipe) or 3 (custom page)", "enum": [1, 2, 3] },
+          "made_from": { "description": "must say what the screen is made from", "type": "object" },
+          "opens_on": {
+            "description": "must name at least one place the screen opens",
+            "type": "array",
+            "minItems": 1,
+            "items": { "$ref": "#/$defs/text" }
+          },
+          "opened_by": { "$ref": "#/$defs/text" },
+          "path": { "description": "must be a web route that starts with /", "type": "string", "pattern": "^/" }
+        },
+        "allOf": [
+          {
+            "if": { "required": ["level"], "properties": { "level": { "const": 1 } } },
+            "then": {
+              "properties": {
+                "made_from": {
+                  "required": ["file", "symbol"],
+                  "additionalProperties": false,
+                  "properties": { "file": { "$ref": "#/$defs/text" }, "symbol": { "$ref": "#/$defs/symbol" } }
+                }
+              }
+            }
+          },
+          {
+            "if": { "required": ["level"], "properties": { "level": { "const": 2 } } },
+            "then": {
+              "properties": {
+                "made_from": {
+                  "required": ["recipe"],
+                  "additionalProperties": false,
+                  "properties": { "recipe": { "$ref": "#/$defs/text" } }
+                }
+              }
+            }
+          },
+          {
+            "if": { "required": ["level"], "properties": { "level": { "const": 3 } } },
+            "then": {
+              "properties": {
+                "made_from": {
+                  "required": ["page", "made_by", "blake3"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "page": { "$ref": "#/$defs/text" },
+                    "made_by": { "$ref": "#/$defs/text" },
+                    "blake3": {
+                      "description": "must be the page's BLAKE3 digest, written as 1f: and 64 lowercase hex characters",
+                      "type": "string",
+                      "pattern": "^1f:[0-9a-f]{64}$"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ]
+      }
+    }
+  },
+  "$defs": {
+    "text": { "description": "must be text with something in it", "type": "string", "pattern": "\\S" },
+    "name": {
+      "description": "must use lowercase letters, numbers and dashes",
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]*$"
+    },
+    "symbol": {
+      "description": "must be one name as the source spells it",
+      "type": "string",
+      "pattern": "^[\\p{L}_$][\\p{L}\\p{N}_$]*$"
+    },
+    "address": {
+      "description": "must look like screen:project/name, in lowercase letters, numbers and dashes",
+      "type": "string",
+      "pattern": "^screen:[a-z0-9][a-z0-9-]*(/[a-z0-9][a-z0-9-]*)+$"
+    }
+  }
+}

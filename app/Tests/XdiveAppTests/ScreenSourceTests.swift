@@ -68,6 +68,24 @@ import XdiveClient
         }
     }
 
+    /// A screen added without a row fails here, with the check's own file and line.
+    @Test func everyScreenInTheSourceIsInTheList() throws {
+        let root = ScreenListTests.listFile.deletingLastPathComponent()
+        let script = root.appendingPathComponent("tools/screen-list-check/screens/do-work/check-screen-list.mjs")
+        let check = Process()
+        let output = Pipe()
+        check.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        check.arguments = ["node", script.path, root.path]
+        check.standardOutput = output
+        check.standardError = output
+        try check.run()
+        var said = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        check.waitUntilExit()
+        // env exits 127 when it finds no such program.
+        if check.terminationStatus == 127 { said = "The screen list check needs Node.js, and no `node` is on PATH." }
+        #expect(check.terminationStatus == 0, "\(said)")
+    }
+
     /// Every file of the app and its client, without comment lines. The file that holds the addresses is left out.
     private static func sources() throws -> [String: NSString] {
         let root = ScreenListTests.listFile.deletingLastPathComponent().appendingPathComponent("app/Sources")
