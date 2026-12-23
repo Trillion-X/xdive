@@ -1,6 +1,7 @@
 import AppKit
 import AVFoundation
 import SwiftUI
+import TrillionScreens
 import UniformTypeIdentifiers
 import XdiveClient
 import XdiveCore
@@ -39,8 +40,10 @@ struct PartyPresencePill: View {
             pickerPresented.toggle()
         }
         .popover(isPresented: $pickerPresented, arrowEdge: .bottom) {
-            PartyPresenceHoverContent(controller: controller) {
-                pickerPresented = false
+            ScreenOpener.open("screen:xdive/screen-access-popover") {
+                PartyPresenceHoverContent(controller: controller) {
+                    pickerPresented = false
+                }
             }
         }
     }
@@ -1032,7 +1035,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                                     ),
                                     arrowEdge: .bottom
                                 ) {
-                                    soundLibraryPopover(for: rule)
+                                    ScreenOpener.open("screen:xdive/chime-sound-popover") { soundLibraryPopover(for: rule) }
                                 }
                             }
 

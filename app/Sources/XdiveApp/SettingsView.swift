@@ -2,6 +2,7 @@ import AVFoundation
 import XdiveClient
 import XdiveCore
 import SwiftUI
+import TrillionScreens
 import UniformTypeIdentifiers
 
 /// Centralized Grade-5 plain-English help popovers shared across all Settings panes.
@@ -357,6 +358,8 @@ struct SettingsView: View {
         case about = "About"
 
         var id: String { rawValue }
+
+        var address: String { "screen:xdive/pane-\(rawValue.lowercased())" }
 
         var iconSymbol: String {
             switch self {
@@ -788,30 +791,30 @@ struct SettingsView: View {
         .settingHelpPopoverOverlay()
     }
 
-    @ViewBuilder
     func detailContent(
         for selectedPane: Pane,
         onCompactTitleChange: ((Bool) -> Void)? = nil
     ) -> some View {
-        switch selectedPane {
-        case .general: general(onCompactTitleChange: onCompactTitleChange)
-        case .layers: SpaceLayersView(state: state, onCompactTitleChange: onCompactTitleChange)
-        case .sharing: LiveSurfaceShareView(state: state, onCompactTitleChange: onCompactTitleChange)
-        case .history: SettingsHistoryPane(state: state, onCompactTitleChange: onCompactTitleChange)
-        case .profiles: ProfileSetupView(state: state, onCompactTitleChange: onCompactTitleChange)
-        case .voice: voice(onCompactTitleChange: onCompactTitleChange)
-        case .harnesses:
+        let screens = ScreenOpener()
+        screens.finished("screen:xdive/pane-general") { general(onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-layers") { SpaceLayersView(state: state, onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-sharing") { LiveSurfaceShareView(state: state, onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-history") { SettingsHistoryPane(state: state, onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-profiles") { ProfileSetupView(state: state, onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-voice") { voice(onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-harnesses") {
             SettingsHarnessesPane(
                 state: state,
                 navigation: navigationState,
                 onCompactTitleChange: onCompactTitleChange
             )
-        case .models: models(onCompactTitleChange: onCompactTitleChange)
-        case .safety: safety(onCompactTitleChange: onCompactTitleChange)
-        case .shortcuts: shortcuts(onCompactTitleChange: onCompactTitleChange)
-        case .privacy: privacy(onCompactTitleChange: onCompactTitleChange)
-        case .about: about(onCompactTitleChange: onCompactTitleChange)
         }
+        screens.finished("screen:xdive/pane-models") { models(onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-safety") { safety(onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-shortcuts") { shortcuts(onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-privacy") { privacy(onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-about") { about(onCompactTitleChange: onCompactTitleChange) }
+        return screens.view(selectedPane.address)
     }
 
     // MARK: - General
@@ -1886,7 +1889,9 @@ struct SettingsView: View {
                 .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
                 .padding(.vertical, 12)
             }
-            .sheet(isPresented: $showingMembershipCard) { MembershipCardSheet(state: state) }
+            .sheet(isPresented: $showingMembershipCard) {
+                ScreenOpener.open("screen:xdive/membership-card") { MembershipCardSheet(state: state) }
+            }
 
             SettingsSection(title: "Diagnostics") {
                 SettingsRow(

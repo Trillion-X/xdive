@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import QuartzCore
 import SwiftUI
+import TrillionScreens
 import UniformTypeIdentifiers
 import XdiveCore
 
@@ -1483,7 +1484,7 @@ public final class StickerDirectOverlayController: ObservableObject {
                 }
             }
             let root = StickerDirectOverlaySurfaceView(controller: self, display: display)
-            let hosting = NSHostingView(rootView: root)
+            let hosting = NSHostingView(rootView: ScreenOpener.open("screen:xdive/sticker-overlay") { root })
             hosting.autoresizingMask = [.width, .height]
             hosting.frame = CGRect(origin: .zero, size: win.frame.size)
             win.contentView = hosting

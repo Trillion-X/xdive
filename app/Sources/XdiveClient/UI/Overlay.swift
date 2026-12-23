@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TrillionScreens
 import XdiveCore
 
 /// Transparent panel covering one screen at screen-saver level. Click-through
@@ -1681,7 +1682,7 @@ public final class OverlayController {
             let b = CGDisplayBounds(id)
             let localVisible = Self.localVisibleFrame(for: screen, displayBounds: b, mainDisplayHeight: mainH)
             let hoverState = MainActor.assumeIsolated { actorHoverGlance.state }
-            let host = NSHostingView(rootView: OverlayRootView(
+            let root = OverlayRootView(
                 model: model,
                 actionState: floatingActorActions.state,
                 hoverGlanceState: hoverState,
@@ -1689,7 +1690,10 @@ public final class OverlayController {
                 origin: b.origin,
                 size: b.size,
                 visibleFrame: localVisible
-            ))
+            )
+            let host = MainActor.assumeIsolated {
+                NSHostingView(rootView: ScreenOpener.open("screen:xdive/screen-overlay") { root })
+            }
             p.contentView = host
             p.orderFrontRegardless()
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)

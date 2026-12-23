@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TrillionScreens
 
 /// Single scannable choice/detail line inside a `SettingHelpPopoverCard`.
 public struct SettingHelpItem: Sendable, Equatable, Identifiable {
@@ -311,7 +312,7 @@ private struct SettingHelpAnimatedPanelRoot: View {
 @MainActor
 private final class SettingHelpWindowPresenter {
     private var panel: NSPanel?
-    private var hosting: NSHostingView<SettingHelpAnimatedPanelRoot>?
+    private var hosting: NSHostingView<AnyView>?
     private var model: SettingHelpPanelHostModel?
     private var dismissWork: DispatchWorkItem?
     private var localClickMonitor: Any?
@@ -367,11 +368,13 @@ private final class SettingHelpWindowPresenter {
             self.model = hostModel
         }
 
-        let hostingView: NSHostingView<SettingHelpAnimatedPanelRoot>
+        let hostingView: NSHostingView<AnyView>
         if let existingHosting = hosting {
             hostingView = existingHosting
         } else {
-            hostingView = NSHostingView(rootView: SettingHelpAnimatedPanelRoot(model: hostModel))
+            hostingView = NSHostingView(rootView: ScreenOpener.open("screen:xdive/setting-help") {
+                SettingHelpAnimatedPanelRoot(model: hostModel)
+            })
             hostingView.wantsLayer = true
             hostingView.layer?.backgroundColor = NSColor.clear.cgColor
             self.hosting = hostingView
@@ -558,7 +561,7 @@ public extension View {
 
                     ZStack(alignment: .topLeading) {
                         Color.clear
-                        SettingHelpPopoverCard(content: active.content)
+                        ScreenOpener.open("screen:xdive/setting-help") { SettingHelpPopoverCard(content: active.content) }
                             .offset(x: clampedX, y: belowY)
                     }
                     .allowsHitTesting(false)

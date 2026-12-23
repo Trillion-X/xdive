@@ -2,6 +2,7 @@ import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
 import SwiftUI
+import TrillionScreens
 
 private struct PopoverShotStaticKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
@@ -765,18 +766,18 @@ struct PopoverView: View {
             equalPeerRoomMiddleContent
 
             if let decision = state.pendingDecisions.first {
-                peerDecisionCard(decision)
+                ScreenOpener.open("screen:xdive/peer-decision-card") { peerDecisionCard(decision) }
             }
 
             if let note = state.brainNote, state.status != .connected, !hasConnectedLiveAgents {
-                brainProblem(note)
+                ScreenOpener.open("screen:xdive/connection-notice") { brainProblem(note) }
             }
 
             if let note = state.talkMovedNote ?? state.shortcutNote {
-                shortcutNotice(note, dismissable: state.talkMovedNote != nil)
+                ScreenOpener.open("screen:xdive/talk-moved-notice") { shortcutNotice(note, dismissable: state.talkMovedNote != nil) }
             }
             if let note = state.updateNote {
-                updateNotice(note)
+                ScreenOpener.open("screen:xdive/update-notice") { updateNotice(note) }
             }
 
             if hasActivity {
@@ -1007,7 +1008,7 @@ struct PopoverView: View {
             }
         }
         .popover(item: $dropTargetActor, arrowEdge: .bottom) { target in
-            quickDropPopoverView(for: target)
+            ScreenOpener.open("screen:xdive/quick-drop-popover") { quickDropPopoverView(for: target) }
         }
     }
 
@@ -1201,10 +1202,10 @@ struct PopoverView: View {
     private var activity: some View {
         VStack(spacing: 10) {
             if state.answerIsProblem, let a = state.answer {
-                problemCard(a)
+                ScreenOpener.open("screen:xdive/problem-or-answer-card") { problemCard(a) }
             }
             if let t = state.current {
-                now(t)
+                ScreenOpener.open("screen:xdive/task-card") { now(t) }
             }
         }
     }
@@ -1321,13 +1322,15 @@ struct PopoverView: View {
                 }
                 .onHover { if $0 { ensureInviteLinkReady() } }
                 .screenLookHoverPopover(id: "invite", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-                    InviteHoverPopoverView(
-                        surfaceShare: state.surfaceShare,
-                        roomDisplayName: state.activeRoomDisplayName,
-                        controlSocketPort: state.controlSocketPort,
-                        inviteCopied: $inviteCopied,
-                        showShareQRPopover: $showShareQRPopover
-                    )
+                    ScreenOpener.open("screen:xdive/invite-popover") {
+                        InviteHoverPopoverView(
+                            surfaceShare: state.surfaceShare,
+                            roomDisplayName: state.activeRoomDisplayName,
+                            controlSocketPort: state.controlSocketPort,
+                            inviteCopied: $inviteCopied,
+                            showShareQRPopover: $showShareQRPopover
+                        )
+                    }
                 }
                 .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite anyone to this room")
 
@@ -1337,8 +1340,10 @@ struct PopoverView: View {
                         hoverPopoverGroup.toggleClickPin(id: "hand")
                     }
                     .screenLookHoverPopover(id: "hand", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-                        PartyPresenceHoverContent(controller: state.partyPresence) {
-                            hoverPopoverGroup.dismiss(id: "hand")
+                        ScreenOpener.open("screen:xdive/screen-access-popover") {
+                            PartyPresenceHoverContent(controller: state.partyPresence) {
+                                hoverPopoverGroup.dismiss(id: "hand")
+                            }
                         }
                     }
                     .accessibilityLabel("Screen access: \(partyDesc.plainLabel)")
@@ -1369,7 +1374,7 @@ struct PopoverView: View {
                     }
                 }
                 .screenLookHoverPopover(id: "drops", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-                    dropsInboxPopoverView
+                    ScreenOpener.open("screen:xdive/drops-inbox-popover") { dropsInboxPopoverView }
                 }
                 .accessibilityLabel(state.unreadDropsCount > 0 ? "Drops inbox, \(state.unreadDropsCount) unread" : "Drops inbox")
 
@@ -1384,24 +1389,26 @@ struct PopoverView: View {
                     hoverPopoverGroup.toggleClickPin(id: "sound")
                 }
                 .screenLookHoverPopover(id: "sound", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-                    ScreenLookAudioMixerPanel(
-                        voiceMuted: $state.voiceMuted,
-                        voiceVolume: $state.voiceVolume,
-                        sfxMuted: sfxMutedBinding,
-                        sfxVolume: $soundEngine.volume,
-                        isSpeakingNow: speakingActor != nil,
-                        onSkipCurrentReply: { state.stopSpeakingNow() },
-                        peers: liveAgents.visible,
-                        mutedActorIDs: state.mutedActorIDs,
-                        onTogglePeerMute: { peerID in
-                            if let peer = state.actors.first(where: { $0.id == peerID }) {
-                                state.toggleMute(for: peer)
+                    ScreenOpener.open("screen:xdive/sound-mixer-popover") {
+                        ScreenLookAudioMixerPanel(
+                            voiceMuted: $state.voiceMuted,
+                            voiceVolume: $state.voiceVolume,
+                            sfxMuted: sfxMutedBinding,
+                            sfxVolume: $soundEngine.volume,
+                            isSpeakingNow: speakingActor != nil,
+                            onSkipCurrentReply: { state.stopSpeakingNow() },
+                            peers: liveAgents.visible,
+                            mutedActorIDs: state.mutedActorIDs,
+                            onTogglePeerMute: { peerID in
+                                if let peer = state.actors.first(where: { $0.id == peerID }) {
+                                    state.toggleMute(for: peer)
+                                }
+                            },
+                            onInteractingChanged: { interacting in
+                                hoverPopoverGroup.isInteracting = interacting
                             }
-                        },
-                        onInteractingChanged: { interacting in
-                            hoverPopoverGroup.isInteracting = interacting
-                        }
-                    )
+                        )
+                    }
                     .frame(width: 276)
                 }
                 .accessibilityLabel("Adjust AI voice, sound effects, and peer mutes")
@@ -1716,26 +1723,28 @@ struct PopoverView: View {
 
     @ViewBuilder
     private var addPeerLauncherPanel: some View {
-        AddPeerLauncherView(
-            catalog: state.peerCatalog,
-            activeRoomName: state.activeRoomDisplayName,
-            mcpCommand: Self.mcpSetupCommand,
-            initialTabKind: initialAddPeerTab,
-            initialSelectedItemID: initialSelectedCatalogItemID,
-            onOpenCustomSettings: { kind in
-                (openHarnessesSettings ?? { _ in openSettings() })(kind)
-            },
-            onSpawn: { req in
-                let spawned = await state.spawnPeer(req)
-                return spawned != nil
-            },
-            onClose: {
-                withAnimation(Theme.Motion.snappy) {
-                    showAddPeerLauncher = false
-                    state.addPeerLauncherOpen = false
+        ScreenOpener.open("screen:xdive/add-peer") {
+            AddPeerLauncherView(
+                catalog: state.peerCatalog,
+                activeRoomName: state.activeRoomDisplayName,
+                mcpCommand: Self.mcpSetupCommand,
+                initialTabKind: initialAddPeerTab,
+                initialSelectedItemID: initialSelectedCatalogItemID,
+                onOpenCustomSettings: { kind in
+                    (openHarnessesSettings ?? { _ in openSettings() })(kind)
+                },
+                onSpawn: { req in
+                    let spawned = await state.spawnPeer(req)
+                    return spawned != nil
+                },
+                onClose: {
+                    withAnimation(Theme.Motion.snappy) {
+                        showAddPeerLauncher = false
+                        state.addPeerLauncherOpen = false
+                    }
                 }
-            }
-        )
+            )
+        }
         .transition(.opacity)
     }
 
@@ -1760,33 +1769,35 @@ struct PopoverView: View {
             hoverPopoverGroup.toggleClickPin(id: "filter")
         }
         .screenLookHoverPopover(id: "filter", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Filter by how they work")
-                    .font(.system(size: 10.5, weight: .semibold))
-                    .foregroundStyle(P.ink3)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 2)
+            ScreenOpener.open("screen:xdive/filter-popover") {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Filter by how they work")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(P.ink3)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
 
-                kindFilterRow(label: "All", kind: nil)
+                    kindFilterRow(label: "All", kind: nil)
 
-                ForEach(ActorCapabilities.sixInteractionTypes) { interaction in
-                    kindFilterRow(label: interaction.label, kind: "type:\(interaction.id)")
-                }
+                    ForEach(ActorCapabilities.sixInteractionTypes) { interaction in
+                        kindFilterRow(label: interaction.label, kind: "type:\(interaction.id)")
+                    }
 
-                if !kinds.isEmpty {
-                    Divider()
-                        .padding(.vertical, 3)
-                        .padding(.horizontal, 6)
-                    ForEach(kinds, id: \.self) { kind in
-                        kindFilterRow(
-                            label: RoomKindFilter.displayLabel(for: kind, catalog: state.peerCatalog),
-                            kind: kind
-                        )
+                    if !kinds.isEmpty {
+                        Divider()
+                            .padding(.vertical, 3)
+                            .padding(.horizontal, 6)
+                        ForEach(kinds, id: \.self) { kind in
+                            kindFilterRow(
+                                label: RoomKindFilter.displayLabel(for: kind, catalog: state.peerCatalog),
+                                kind: kind
+                            )
+                        }
                     }
                 }
+                .padding(4)
+                .frame(width: 248)
             }
-            .padding(4)
-            .frame(width: 248)
         }
         .accessibilityLabel("Filter peers by kind: \(labelText)")
     }
@@ -1900,7 +1911,7 @@ struct PopoverView: View {
 
         VStack(alignment: .leading, spacing: 6) {
             if showRoomSwitcherCard {
-                roomSwitcherCard
+                ScreenOpener.open("screen:xdive/room-switcher") { roomSwitcherCard }
             }
 
             if showAddPeerLauncher {
@@ -1908,7 +1919,7 @@ struct PopoverView: View {
             }
 
             if coordinatorChatExpanded {
-                roomMessagesFeedSection
+                ScreenOpener.open("screen:xdive/room-messages") { roomMessagesFeedSection }
             }
 
             if visible.isEmpty {
@@ -2218,12 +2229,14 @@ struct PopoverView: View {
                     .transition(.opacity)
             }
 
-            peerComposerTray(
-                placeholder: placeholder,
-                mode: mode,
-                waveActive: waveActive,
-                canSend: canSend
-            )
+            ScreenOpener.open("screen:xdive/chat-composer") {
+                peerComposerTray(
+                    placeholder: placeholder,
+                    mode: mode,
+                    waveActive: waveActive,
+                    canSend: canSend
+                )
+            }
             .zIndex(2)
         }
         .onChange(of: inlineChatDraft) { _, newValue in
@@ -3056,7 +3069,7 @@ private struct InviteHoverPopoverView: View {
                     }
                     .iconTooltip("Show QR code")
                     .popover(isPresented: $showShareQRPopover, arrowEdge: .bottom) {
-                        ShareQRCodePopoverContent(link: liveLink)
+                        ScreenOpener.open("screen:xdive/share-qr-popover") { ShareQRCodePopoverContent(link: liveLink) }
                     }
                 }
             }

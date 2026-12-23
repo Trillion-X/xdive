@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TrillionScreens
 import XdiveClient
 import XdiveCore
 
@@ -1039,7 +1040,9 @@ struct LiveSurfaceShareView: View {
                                 showQRPopover.toggle()
                             }
                             .popover(isPresented: $showQRPopover, arrowEdge: .bottom) {
-                                ShareQRCodePopoverContent(link: controller.shareLink ?? "")
+                                ScreenOpener.open("screen:xdive/share-qr-popover") {
+                                    ShareQRCodePopoverContent(link: controller.shareLink ?? "")
+                                }
                             }
                         }
 
@@ -1162,7 +1165,7 @@ struct LiveSurfaceShareView: View {
             }
 
             if controller.isAddingActor {
-                addActorFormRow
+                ScreenOpener.open("screen:xdive/add-access-editor") { addActorFormRow }
             }
 
             if controller.actorGrants.isEmpty {

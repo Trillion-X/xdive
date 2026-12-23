@@ -5,23 +5,27 @@ import TrillionScreens
 @testable import XdiveApp
 import XdiveClient
 
-/// xdive opens its windows by address, from screens-in-this-project.json at the project root.
+/// xdive opens its screens by address, from screens-in-this-project.json at the project root.
 @Suite(.serialized) struct ScreenListTests {
-    static let windows = AppWindows.frames.keys.sorted() + ["screen:xdive/floating-command-panel", "screen:xdive/menu-bar-popover"]
+    /// Menus and alerts belong to the system, and nothing shows the model offer.
+    static let opensAnotherWay = ["app-menu-bar", "dock-menu", "model-offer-notice", "rename-seat-alert", "status-menu", "talk-submenu", "voices-submenu"]
+        .map { "screen:xdive/\($0)" }
     static let listFile = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         .appendingPathComponent("screens-in-this-project.json")
 
-    @MainActor @Test func theAppShipsTheProjectsListAndItHoldsEveryWindow() throws {
+    @MainActor @Test func theAppShipsTheProjectsListAndItNamesEveryScreen() throws {
         let list = try ScreenList.load(from: Self.listFile)
         #expect(list.refused.isEmpty)
-        #expect(ScreenOpener.xdiveList(from: Self.listFile) == list, "a window has no usable row, so the built-in list was used")
+        #expect(ScreenOpener.xdiveList(from: Self.listFile) == list, "a screen has no usable row, so the built-in list was used")
+        #expect(list.screens.map(\.address).sorted() == (ScreenOpener.xdiveAddresses + Self.opensAnotherWay).sorted())
+        #expect(Set(AppWindows.frames.keys).isSubset(of: ScreenOpener.xdiveAddresses))
         for row in list.screens {
             #expect(ScreenOpener().row(row.address) == row, "the app does not ship this row")
         }
     }
 
-    @MainActor @Test func everyWindowOpensWhenTheListIsMissingOrDamaged() throws {
+    @MainActor @Test func everyScreenOpensWhenTheListIsMissingOrDamaged() throws {
         let whole = try String(contentsOf: Self.listFile, encoding: .utf8)
         let settings = #""address": "screen:xdive/settings""#
         try #require(whole.contains(settings))
@@ -32,6 +36,7 @@ import XdiveClient
             "another schema": whole.replacingOccurrences(of: "trillion.screen-list.v1", with: "trillion.screen-list.v9"),
             "no screens": #"{"schema":"trillion.screen-list.v1","screens":[]}"#,
             "settings row lost": whole.replacingOccurrences(of: settings, with: #""address": "screen:xdive/other""#),
+            "pane row lost": whole.replacingOccurrences(of: "xdive/pane-voice\"", with: "xdive/pane-other\""),
             "settings row damaged": whole.replacingOccurrences(of: settings, with: settings + #", "level": 1, "level": 1"#),
             "opens nowhere": whole.replacingOccurrences(of: #""mac""#, with: #""web""#),
         ]
@@ -52,15 +57,28 @@ import XdiveClient
                 let _ = Issue.record("\(name): \(notice.address) shows \"\(notice.sentence)\"")
                 Text(notice.sentence)
             }
-            for address in Self.windows {
+            for address in ScreenOpener.xdiveAddresses {
                 screens.finished(address) {
                     let _ = drawn.append(address)
                     Color.red
                 }
                 #expect(ImageRenderer(content: screens.view(address).frame(width: 40, height: 40)).cgImage != nil)
             }
-            #expect(Set(drawn) == Set(Self.windows), "\(name)")
+            #expect(Set(drawn) == Set(ScreenOpener.xdiveAddresses), "\(name)")
         }
+    }
+
+    /// The command-line client ships alone, so a missing list says nothing there. A damaged one always does.
+    @MainActor @Test func onlyTheAppComplainsThatItsListIsMissing() {
+        func says(_ file: URL?, inApp: Bool) -> Int {
+            var said: [String] = []
+            let list = ScreenOpener.xdiveList(from: file, inApp: inApp) { said.append($0) }
+            #expect(list.screens.count == ScreenOpener.xdiveAddresses.count)
+            return said.count
+        }
+        #expect(says(nil, inApp: true) == 1)
+        #expect(says(nil, inApp: false) == 0)
+        #expect(says(URL(fileURLWithPath: #filePath), inApp: false) == 1)
     }
 
     @MainActor @Test func everyWindowKeepsItsFrameAndAnUnknownNameGetsTheDefaultWindow() throws {

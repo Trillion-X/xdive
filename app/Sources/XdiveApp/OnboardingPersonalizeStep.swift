@@ -1,4 +1,5 @@
 import SwiftUI
+import TrillionScreens
 import XdiveClient
 import XdiveCore
 
@@ -114,16 +115,7 @@ extension OnboardingView {
             schedulePersonalizeNameSave()
         }
         .sheet(item: $activePersonalizeSheet) { kind in
-            switch kind {
-            case .voiceSignature:
-                VoiceSignatureEnrollmentSheet(controller: profileSetup)
-            case .faceRecognition:
-                FaceRecognitionSetupSheet(controller: profileSetup)
-            case .silentSpeech:
-                SilentSpeechSetupSheet(controller: profileSetup)
-            case .customGestures:
-                CustomGesturesSetupSheet(controller: profileSetup)
-            }
+            kind.setupSheet(controller: profileSetup)
         }
     }
 
@@ -451,5 +443,17 @@ private struct PersonalizePillarCard: View {
         .onHover { hovered = $0 }
         .animation(.easeOut(duration: 0.16), value: hovered)
         .animation(Theme.Motion.soft, value: completed)
+    }
+}
+
+extension ProfileSetupKind {
+    /// The sheet that sets this up, in Settings and in onboarding.
+    @MainActor func setupSheet(controller: ProfileSetupController) -> some View {
+        let screens = ScreenOpener()
+        screens.finished("screen:xdive/voice-signature-sheet") { VoiceSignatureEnrollmentSheet(controller: controller) }
+        screens.finished("screen:xdive/face-recognition-sheet") { FaceRecognitionSetupSheet(controller: controller) }
+        screens.finished("screen:xdive/silent-speech-sheet") { SilentSpeechSetupSheet(controller: controller) }
+        screens.finished("screen:xdive/custom-gestures-sheet") { CustomGesturesSetupSheet(controller: controller) }
+        return screens.view("screen:xdive/\(rawValue.replacingOccurrences(of: "_", with: "-"))-sheet")
     }
 }

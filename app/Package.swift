@@ -74,6 +74,7 @@ let package = Package(
                 .product(name: "CaptureTheScreen", package: "CaptureTheScreen"),
                 .product(name: "SharedCameraBus", package: "SharedCameraBus"),
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
+                .product(name: "TrillionScreens", package: "ScreenLookMacChrome"),
             ],
             resources: [.process("Resources"), .copy("AvatarPacks")],
             swiftSettings: v5,

@@ -2,6 +2,7 @@ import AppKit
 import XdiveClient
 import XdiveCore
 import SwiftUI
+import TrillionScreens
 
 /// Exact concentric Screen Look corner geometry for the 1-screen `<12s` Express Onboarding surface.
 /// Every nested container obeys `R_outer - inset == R_inner` with equal corner inset (`px == py`).
@@ -19,6 +20,14 @@ enum ExpressCustomizeSection: String, CaseIterable, Hashable {
     case permissions
     case voice
     case personalize
+
+    var step: OnboardingStep {
+        switch self {
+        case .permissions: return .permissions
+        case .voice: return .voice
+        case .personalize: return .personalize
+        }
+    }
 
     var title: String {
         switch self {
@@ -143,7 +152,7 @@ struct OnboardingView: View {
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             if presentationMode == .express {
-                expressSetupPage
+                ScreenOpener.open("screen:xdive/onboarding-express") { expressSetupPage }
             } else {
                 stepPage
                     .id(flow.step)
@@ -311,11 +320,8 @@ struct OnboardingView: View {
         let isCompactHeader = flow.step == .voice || flow.step == .personalize
         return VStack(spacing: 0) {
             topBar.padding(.horizontal, 36).padding(.top, 24).padding(.bottom, 12)
-            if flow.step == .welcome {
-                welcomeStep
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
-            } else if flow.step == .practice {
-                practiceStep
+            if flow.step == .welcome || flow.step == .practice {
+                stepBody(flow.step)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
             } else {
                 if heroHeight > 0 {
@@ -324,7 +330,7 @@ struct OnboardingView: View {
                 scrolling {
                     VStack(alignment: .leading, spacing: 0) {
                         header
-                        stepBody.padding(.top, isCompactHeader ? 16 : (flow.step == .agent ? 20 : 18))
+                        stepBody(flow.step).padding(.top, isCompactHeader ? 16 : (flow.step == .agent ? 20 : 18))
                     }
                     .padding(.horizontal, flow.step == .personalize ? 36 : 38)
                     .padding(.top, isCompactHeader ? 8 : 12)
@@ -491,16 +497,16 @@ struct OnboardingView: View {
         }
     }
 
-    @ViewBuilder var stepBody: some View {
-        switch flow.step {
-        case .welcome: welcomeStep
-        case .agent: agentStep
-        case .share: shareStep
-        case .permissions: permissionsStep
-        case .voice: voiceStep
-        case .personalize: personalizeStep
-        case .practice: practiceStep
-        }
+    func stepBody(_ step: OnboardingStep) -> some View {
+        let screens = ScreenOpener()
+        screens.finished("screen:xdive/onboarding-welcome") { welcomeStep }
+        screens.finished("screen:xdive/onboarding-agent") { agentStep }
+        screens.finished("screen:xdive/onboarding-what-is-sent") { shareStep }
+        screens.finished("screen:xdive/onboarding-permissions") { permissionsStep }
+        screens.finished("screen:xdive/onboarding-voice") { voiceStep }
+        screens.finished("screen:xdive/onboarding-personalize") { personalizeStep }
+        screens.finished("screen:xdive/onboarding-practice") { practiceStep }
+        return screens.view("screen:xdive/onboarding-\(step == .share ? "what-is-sent" : step.key)")
     }
 
     // MARK: - 1. Welcome (Layered Spaces + Lightspeed)
@@ -879,7 +885,7 @@ struct OnboardingView: View {
                     expressInlineDisclosureBox
 
                     if expressCustomizeOpen {
-                        expressCustomizeDrawer
+                        ScreenOpener.open("screen:xdive/onboarding-express-customize") { expressCustomizeDrawer }
                             .transition(.opacity.combined(with: .move(edge: .top)))
                     }
                 }
@@ -1245,14 +1251,7 @@ struct OnboardingView: View {
                 )
             }
 
-            switch expressCustomizeSection {
-            case .permissions:
-                permissionsStep
-            case .voice:
-                voiceStep
-            case .personalize:
-                personalizeStep
-            }
+            stepBody(expressCustomizeSection.step)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

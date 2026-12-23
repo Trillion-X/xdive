@@ -5,6 +5,7 @@ import Foundation
 import ScreenCaptureKit
 import ScreenLookMacChrome
 import SwiftUI
+import TrillionScreens
 import XdiveCore
 
 // MARK: - Canonical Open DATA Contract (`tools/capture-the-screen/read-data/surface-providers.json`)
@@ -2017,14 +2018,16 @@ public struct ActorHoverGlanceCard: View {
                         }
                     )
                     .popover(isPresented: openInBinding, arrowEdge: .bottom) {
-                        AgentOpenInPopover(
-                            actorName: actor.name,
-                            harnesses: installedHarnesses,
-                            loading: loadingHarnesses,
-                            showArrow: false
-                        ) { chosen in
-                            openInBinding.wrappedValue = false
-                            onOpenIn?(actor, chosen)
+                        ScreenOpener.open("screen:xdive/actor-open-in-popover") {
+                            AgentOpenInPopover(
+                                actorName: actor.name,
+                                harnesses: installedHarnesses,
+                                loading: loadingHarnesses,
+                                showArrow: false
+                            ) { chosen in
+                                openInBinding.wrappedValue = false
+                                onOpenIn?(actor, chosen)
+                            }
                         }
                     }
                 }
@@ -2828,7 +2831,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     public var onViewSurface: ((ActorSeen) -> Void)?
 
     private var panel: ActorHoverGlancePanel?
-    private weak var hostingViewRef: NSHostingView<ActorHoverGlanceHostView>?
+    private weak var hostingViewRef: NSHostingView<AnyView>?
     private var anchorRect: CGRect?
     private var lastCardSize = CGSize(width: ActorHoverGlanceCard.minWidth, height: 100)
     private var lastFlippedAbove: Bool = false
@@ -3262,7 +3265,7 @@ public final class ActorHoverGlanceController: ObservableObject {
                 self?.dismissImmediately()
             }
         )
-        let hosting = NSHostingView(rootView: hostView)
+        let hosting = NSHostingView(rootView: ScreenOpener.open("screen:xdive/actor-hover-card") { hostView })
         // Measured before it is placed, so the card opens centred on its agent at its own size.
         let fitted = hosting.fittingSize
         if fitted.width > 10, fitted.height > 10 {

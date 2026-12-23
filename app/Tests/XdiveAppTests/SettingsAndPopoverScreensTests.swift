@@ -1,0 +1,101 @@
+import AppKit
+import SwiftUI
+import Testing
+import TrillionScreens
+@testable import XdiveApp
+import XdiveClient
+import XdiveCore
+
+/// In the same suite as the other window tests, because two windows that take the focus at once disturb each other.
+extension OpenedScreensTests {
+    /// Reads the heading each pane draws, not the name of the pane that was asked for.
+    @Test func everyPaneOpensAsItself() async throws {
+        // SwiftUI describes its views only while something like a screen reader asks.
+        let reading = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+        _ = NSApplication.shared
+        NSApp.accessibilitySetValue(true, forAttribute: reading)
+        defer { NSApp.accessibilitySetValue(false, forAttribute: reading) }
+        let navigation = SettingsNavigationState()
+        let window = hidden(SettingsView(state: try sampleState(), navigation: navigation), size: CGSize(width: 820, height: 600))
+        for pane in SettingsView.Pane.allCases {
+            navigation.navigate(to: pane)
+            try await settle(window, 12)
+            let words = labels(in: window.contentView)
+            let drawn = SettingsView.Pane.allCases.filter { heading in words.contains { $0.contains(heading.subtitle) } }
+            #expect(drawn == [pane])
+            #expect(ScreenOpener().row(pane.address)?.title == pane.rawValue)
+        }
+    }
+
+    @Test func aPaneKeepsItsTextFocusAndScrollWhileSettingsRedraws() async throws {
+        let state = try sampleState()
+        let navigation = SettingsNavigationState(selectedPane: .privacy)
+        let window = hidden(SettingsView(state: state, navigation: navigation), size: CGSize(width: 820, height: 600))
+        try await settle(window, 12)
+        func note() -> NSTextField? { views(NSTextField.self, in: window.contentView).first { $0.placeholderString?.hasPrefix("One line") == true } }
+        let field = try #require(note())
+        window.makeFirstResponder(field)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("remember this", replacementRange: NSRange(location: NSNotFound, length: 0))
+        let scroll = try #require(field.enclosingScrollView)
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: 200))
+        try await settle(window)
+        for _ in 0..<3 {
+            state.objectWillChange.send()
+            try await settle(window)
+        }
+        #expect(note() === field && field.stringValue == "remember this")
+        #expect(window.firstResponder === editor)
+        #expect(scroll.contentView.bounds.origin.y == 200)
+
+        // Another pane and back: what was typed belongs to Settings and stays.
+        navigation.navigate(to: .about)
+        try await settle(window, 12)
+        #expect(note() == nil)
+        navigation.navigate(to: .privacy)
+        try await settle(window, 12)
+        #expect(note()?.stringValue == "remember this")
+    }
+
+    @Test func cardsComeAndGoWhileTheMessageBoxKeepsItsTextAndFocus() async throws {
+        let state = try sampleState()
+        state.status = .connected
+        state.actors = [ActorSeen(id: "live:1", name: "Ada", voice: nil, working_on: nil, speaking: false, provider: "claude", on_call: true)]
+        let window = hidden(PopoverView(state: state, maximumHeight: 900), size: CGSize(width: 548, height: 500))
+        try await settle(window)
+        let view = try #require(window.contentView)
+        let field = try #require(views(NSTextField.self, in: view).first)
+        window.makeFirstResponder(field)
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("hello there", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await settle(window)
+        let quiet = view.fittingSize.height
+
+        let cards: [(name: String, show: () -> Void, hide: () -> Void)] = [
+            ("update", { state.updateNote = "Version 9 is ready" }, { state.updateNote = nil }),
+            ("talk moved", { state.talkMovedNote = "Talk moved" }, { state.talkMovedNote = nil }),
+            ("problem", { (state.answer, state.answerIsProblem) = ("It broke", true) }, { (state.answer, state.answerIsProblem) = (nil, false) }),
+        ]
+        for card in cards {
+            card.show()
+            try await settle(window)
+            #expect(view.fittingSize.height > quiet + 10, "\(card.name) did not show")
+            card.hide()
+            try await settle(window, 12)
+            #expect(view.fittingSize.height == quiet, "\(card.name) stayed")
+            #expect(views(NSTextField.self, in: view).first === field && field.stringValue == "hello there", "\(card.name)")
+            #expect(window.firstResponder === editor, "\(card.name) took the focus")
+        }
+    }
+}
+
+/// What a screen reader would say for each thing in the view.
+@MainActor private func labels(in element: Any?, depth: Int = 0) -> [String] {
+    guard let element = element as? NSObject, depth < 60 else { return [] }
+    func ask(_ name: String) -> Any? {
+        let question = NSSelectorFromString(name)
+        return element.responds(to: question) ? element.perform(question)?.takeUnretainedValue() : nil
+    }
+    let own = ["accessibilityLabel", "accessibilityValue"].compactMap { ask($0) as? String }
+    return own + ((ask("accessibilityChildren") as? [Any]) ?? []).flatMap { labels(in: $0, depth: depth + 1) }
+}

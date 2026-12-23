@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TrillionScreens
 import XdiveClient
 import XdiveCore
 
@@ -959,7 +960,7 @@ struct SpaceLayersView: View {
                 }
             }
 
-            StickerGifMemePickerView(
+            ScreenOpener.open("screen:xdive/gifs-and-stickers") { StickerGifMemePickerView(
                 daemonBaseURL: state.daemonHTTPOrigin,
                 onSelectSticker: { entry in
                     _ = controller.placeMediaPickerSticker(entry)
@@ -967,7 +968,7 @@ struct SpaceLayersView: View {
                 onSelectRemoteMedia: { media in
                     controller.placeMediaPickerRemoteMedia(media)
                 }
-            )
+            ) }
             .onAppear {
                 controller.silenceUnexpectedMediaPickerSound()
                 controller.ensureDirectStickerOverlayActive()

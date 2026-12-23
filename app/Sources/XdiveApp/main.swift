@@ -1513,43 +1513,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-extension ScreenOpener {
-    /// An opener for one window, which then keeps the values it was opened with.
-    convenience init() {
-        self.init(list: Self.shippedList, host: "mac")
-    }
-
-    private static let shippedList: ScreenList = {
-        // The second folder holds the resource bundle when `swift test` runs this code.
-        let folders = [Bundle.main.resourceURL, Bundle(for: AppDelegate.self).bundleURL.deletingLastPathComponent()]
-        let files = folders.compactMap { folder in
-            folder.flatMap { Bundle(url: $0.appendingPathComponent("xdive_XdiveApp.bundle")) }?
-                .url(forResource: "screens-in-this-project", withExtension: "json")
-        }
-        return xdiveList(from: files.first)
-    }()
-
-    /// The list in this file. When it is missing or damaged, a list of just this app's windows: they are built into
-    /// the app, so they open all the same.
-    static func xdiveList(from file: URL?) -> ScreenList {
-        let windows = ["screen:xdive/menu-bar-popover", "screen:xdive/floating-command-panel"] + AppWindows.frames.keys
-        do {
-            guard let file else { throw CocoaError(.fileNoSuchFile) }
-            let list = try ScreenList.load(from: file)
-            let opening = Set(list.screens.filter { $0.level == 1 && $0.opensOn.contains("mac") }.map(\.address))
-            let lost = windows.filter { !opening.contains($0) }
-            if lost.isEmpty { return list }
-            NSLog("xdive: the screen list cannot open %@, so xdive uses its built-in list", lost.joined(separator: ", "))
-        } catch {
-            NSLog("xdive: the screen list could not be read, so xdive uses its built-in list: %@", error.localizedDescription)
-        }
-        let rows = windows.map {
-            #"{"address":"\#($0)","title":"xdive","level":1,"made_from":{"file":"xdive","symbol":"xdive"},"opens_on":["mac"]}"#
-        }
-        return try! ScreenList(json: Data(#"{"schema":"\#(ScreenList.schema)","screens":[\#(rows.joined(separator: ","))]}"#.utf8))
-    }
-}
-
 enum AppWindows {
     /// The window around a screen.
     struct Frame {

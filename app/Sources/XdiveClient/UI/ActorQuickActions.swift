@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import ScreenLookMacChrome
 import SwiftUI
+import TrillionScreens
 import XdiveCore
 
 // MARK: - Unified Tactile Surface Primitives (shared by Menu Bar & Floating Cursors)
@@ -1144,7 +1145,9 @@ private struct OpenInBubblePopoverAnchor: NSViewRepresentable {
                     self?.reposition(bubbleSize: newSize)
                 }
             )
-            let host = NSHostingController(rootView: hostView)
+            let host = MainActor.assumeIsolated {
+                NSHostingController(rootView: ScreenOpener.open("screen:xdive/actor-open-in-popover") { hostView })
+            }
             host.sizingOptions = [.preferredContentSize]
             host.view.wantsLayer = true
             host.view.layer?.backgroundColor = NSColor.clear.cgColor
@@ -2584,7 +2587,9 @@ public final class FloatingActorActionController {
                 self?.reposition(cardSize: newSize)
             }
         )
-        let host = NSHostingController(rootView: hostView)
+        let host = MainActor.assumeIsolated {
+            NSHostingController(rootView: ScreenOpener.open("screen:xdive/actor-quick-action-card") { hostView })
+        }
         host.sizingOptions = [.preferredContentSize]
         host.view.wantsLayer = true
         host.view.layer?.backgroundColor = NSColor.clear.cgColor

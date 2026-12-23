@@ -1314,19 +1314,10 @@ struct ProfileSetupView: View {
             }
         }
         .sheet(isPresented: $showingVoiceSheet) {
-            VoiceSignatureEnrollmentSheet(controller: controller)
+            ProfileSetupKind.voiceSignature.setupSheet(controller: controller)
         }
         .sheet(item: $activeModalSetup) { kind in
-            switch kind {
-            case .voiceSignature:
-                VoiceSignatureEnrollmentSheet(controller: controller)
-            case .faceRecognition:
-                FaceRecognitionSetupSheet(controller: controller)
-            case .silentSpeech:
-                SilentSpeechSetupSheet(controller: controller)
-            case .customGestures:
-                CustomGesturesSetupSheet(controller: controller)
-            }
+            kind.setupSheet(controller: controller)
         }
     }
 

@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import CoreGraphics
 import SwiftUI
+import TrillionScreens
 import XdiveClient
 import XdiveCore
 
@@ -682,7 +683,7 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
             controller: controller,
             onClose: { [weak self] in self?.close() }
         )
-        let host = NSHostingController(rootView: root)
+        let host = NSHostingController(rootView: ScreenOpener.open("screen:xdive/surface-viewer") { root })
         // Collapse macOS's default top titlebar safe-area inset so the single 36pt unified
         // toolbar sits flush with the traffic lights (zero double top bar).
         host.safeAreaRegions = []
@@ -755,8 +756,10 @@ struct SurfaceViewerView: View {
             if tiles.isEmpty {
                 emptyState
             } else if controller.viewMode == "spatial_canvas" {
-                SpatialCanvasView(items: tiles, canvasState: controller.spatialCanvasState) { tile, _, isSelected in
-                    tileView(for: tile, fillsAvailableHeight: true, isSelectedInCanvas: isSelected)
+                ScreenOpener.open("screen:xdive/spatial-canvas") {
+                    SpatialCanvasView(items: tiles, canvasState: controller.spatialCanvasState) { tile, _, isSelected in
+                        tileView(for: tile, fillsAvailableHeight: true, isSelectedInCanvas: isSelected)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if spec.isSinglePiP, let only = tiles.first {

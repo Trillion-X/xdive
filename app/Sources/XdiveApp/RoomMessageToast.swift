@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import TrillionScreens
 import XdiveClient
 import XdiveCore
 
@@ -164,7 +165,7 @@ final class RoomMessageToastController {
                     }
                 }
             )
-            let host = NSHostingController(rootView: root)
+            let host = NSHostingController(rootView: ScreenOpener.open("screen:xdive/room-message-toast") { root })
             p.contentViewController = host
             panel = p
         }
