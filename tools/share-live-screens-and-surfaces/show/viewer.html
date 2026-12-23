@@ -326,6 +326,12 @@
       color: var(--color-error);
     }
 
+    .bar-btn.is-active {
+      background: var(--accent-soft);
+      border-color: var(--accent-border);
+      color: var(--accent-primary);
+    }
+
     .bar-btn:active { transform: scale(0.96); }
 
     .bar-btn:focus-visible,
@@ -899,7 +905,8 @@
       }
 
       .room-bar .bar-btn.ai-trigger,
-      .room-bar .bar-btn.pull-cursor-desktop {
+      .room-bar .bar-btn.pull-cursor-desktop,
+      .room-bar .bar-btn.voice-desktop {
         display: none;
       }
 
@@ -1029,6 +1036,13 @@
           <path d="m13 6 6 6-6 6" />
         </svg>
         <span>Pull cursor</span>
+      </button>
+      <button id="btnVoiceDesktop" class="bar-btn voice-desktop" type="button" aria-pressed="false" style="display:none">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="3" width="6" height="11" rx="3" />
+          <path d="M5 10a7 7 0 0 0 14 0M12 17v4M8 21h8" />
+        </svg>
+        <span>Voice</span>
       </button>
       <button id="btnShareSurface" class="bar-btn primary" type="button" style="display:none">Share</button>
       <button id="btnCopyDrawLink" class="bar-btn" type="button" style="display:none">Invite</button>

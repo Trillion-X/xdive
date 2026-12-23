@@ -150,6 +150,9 @@ function initViewer() {
   const btnCopyViewLink = document.getElementById('btnCopyViewLink');
   const btnStopShare = document.getElementById('btnStopShare');
   const btnDockVoice = document.getElementById('btnDockVoice');
+  const btnVoiceDesktop = document.getElementById('btnVoiceDesktop');
+  // Both Voice buttons (phone dock and computer bar) show the same state.
+  const voiceButtons = [btnDockVoice, btnVoiceDesktop].filter(Boolean);
   const btnDockDraw = document.getElementById('btnDockDraw');
   const btnDockPullCursor = document.getElementById('btnDockPullCursor');
   const btnDockMore = document.getElementById('btnDockMore');
@@ -893,10 +896,7 @@ function initViewer() {
     localStreams.clear();
     for (const track of [...remoteVoice.keys()]) dropRemoteVoice(track);
     voiceOn = false;
-    if (btnDockVoice) {
-      btnDockVoice.classList.remove('is-active');
-      btnDockVoice.setAttribute('aria-pressed', 'false');
-    }
+    paintVoiceButtons();
     if (sframeWorker) {
       try { sframeWorker.postMessage({ type: 'revoke' }); sframeWorker.terminate(); } catch {}
       sframeWorker = null;
@@ -1708,15 +1708,19 @@ function initViewer() {
     const mic = micTrack();
     if (mic) mic.enabled = on;
     voiceOn = Boolean(mic) && on;
-    if (btnDockVoice) {
-      btnDockVoice.classList.toggle('is-active', voiceOn);
-      btnDockVoice.setAttribute('aria-pressed', voiceOn ? 'true' : 'false');
-    }
+    paintVoiceButtons();
     if (!ended) {
       api(`/rooms/${encodeURIComponent(roomId)}/signal`, {
         type: 'voice_state',
         payload: { presence: voiceOn ? 'speaking' : 'silent' },
       }).catch(() => {});
+    }
+  }
+
+  function paintVoiceButtons() {
+    for (const b of voiceButtons) {
+      b.classList.toggle('is-active', voiceOn);
+      b.setAttribute('aria-pressed', voiceOn ? 'true' : 'false');
     }
   }
 
@@ -1935,7 +1939,7 @@ function initViewer() {
   if (btnCloseAi) btnCloseAi.onclick = () => closeAiPanel();
   if (btnPullCursorDesktop) btnPullCursorDesktop.onclick = () => triggerPullCursor().catch(() => {});
   if (btnDockPullCursor) btnDockPullCursor.onclick = () => triggerPullCursor().catch(() => {});
-  if (btnDockVoice) btnDockVoice.onclick = () => toggleVoice();
+  for (const b of voiceButtons) b.onclick = () => toggleVoice();
   // Any press in the room lets the browser start playing others' voices (iOS and Android need a press).
   for (const type of ['pointerdown', 'touchend', 'click', 'keydown']) {
     document.addEventListener(type, () => resumeRemoteVoice(), true);
@@ -2268,6 +2272,7 @@ function initViewer() {
     aclBadge.textContent = `${selfPeer.display_name || selfPeer.actor_id} · ${selfPeer.acl_mode}`;
     const isHost = Boolean(selfPeer.is_host || mode === 'host');
     btnShareSurface.style.display = selfPeer.acl_mode !== 'view' ? '' : 'none';
+    if (btnVoiceDesktop) btnVoiceDesktop.style.display = '';
     if (isHost) {
       btnCopyDrawLink.style.display = '';
       btnCopyViewLink.style.display = '';

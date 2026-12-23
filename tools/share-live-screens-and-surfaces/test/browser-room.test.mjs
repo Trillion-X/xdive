@@ -39,6 +39,7 @@ const DESKTOP = { width: 1280, height: 800 };
 const PHONE = { width: 390, height: 844 };
 const TABLET = { width: 820, height: 1180 };
 const LATE = { width: 1024, height: 768 };
+const COMPUTER = { width: 1440, height: 900 };
 const SHOTS = process.env.XDIVE_TEST_SHOTS || null;
 const TOLERANCE = 0.03;
 
@@ -800,9 +801,9 @@ function fakeMicFile(hz) {
   return file;
 }
 
-async function waitVoice(page, on, msg) {
+async function waitVoice(page, on, msg, id = 'btnDockVoice') {
   const ok = await until(async () => {
-    const b = await voiceButton(page);
+    const b = await voiceButton(page, id);
     return b.on === on && b.pressed === String(on);
   }, { timeout: 8000, every: 100 });
   assert.ok(ok, msg);
@@ -812,11 +813,11 @@ async function pressVoice(page) {
   await page.tap('#btnDockVoice');
 }
 
-async function voiceButton(page) {
-  return page.evaluate(() => {
-    const b = document.getElementById('btnDockVoice');
+async function voiceButton(page, id = 'btnDockVoice') {
+  return page.evaluate((sel) => {
+    const b = document.getElementById(sel);
     return { on: b.classList.contains('is-active'), pressed: b.getAttribute('aria-pressed') };
-  });
+  }, id);
 }
 
 async function audioCounters(page) {
@@ -1125,6 +1126,55 @@ test('voice 6. voice still works after 5 minutes', { timeout: 600000, skip: SKIP
       assert.ok(r.anaFromBen > LOUD, `at ${r.t} s Ana hears Ben (RMS ${r.anaFromBen.toFixed(3)})`);
     }
     assert.ok(await voiceButton(ana.page).then((b) => b.on), 'Ana\'s Voice is still on after 5 minutes');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// voice 7. A computer can talk too: its Voice button in the bar, the same state as the phone's.
+// ---------------------------------------------------------------------------------------------
+
+test('voice 7. a computer and a phone hear each other, and the computer Voice button shows the state', { timeout: 240000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const computer = await newPerson(await env.micBrowser(3), env.relay, 'computer', COMPUTER);
+    people.push(computer);
+    await computer.page.goto(room.hostUrl);
+    await computer.page.waitForSelector('#btnVoiceDesktop', { state: 'visible', timeout: 10000 });
+    assert.equal(await computer.page.evaluate(() => getComputedStyle(document.getElementById('mobileDock')).display), 'none',
+      'the phone dock is hidden on a computer');
+
+    const phone = await newPerson(await env.micBrowser(0), env.relay, 'phone', PHONE, { mobile: true });
+    people.push(phone);
+    await phone.page.goto(await inviteByHost(computer, 'Ana Phone'));
+    assert.ok(await waitPeers(computer.page, 2), 'computer sees the phone join');
+    assert.equal(await phone.page.evaluate(() => getComputedStyle(document.getElementById('btnVoiceDesktop')).display), 'none',
+      'the computer Voice button is hidden on a phone');
+
+    if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true });
+    if (SHOTS) await computer.page.locator('.room-bar').screenshot({ path: path.join(SHOTS, 'bar-voice-off.png') });
+    assert.deepEqual(await voiceButton(computer.page, 'btnVoiceDesktop'), { on: false, pressed: 'false' }, 'bar Voice starts off');
+
+    await computer.page.click('#btnVoiceDesktop');
+    await waitVoice(computer.page, true, 'computer Voice button shows on (aria-pressed true)', 'btnVoiceDesktop');
+    await waitVoice(computer.page, true, 'the phone dock button shows the same state', 'btnDockVoice');
+    await pressVoice(phone.page);
+    await waitVoice(phone.page, true, 'phone sees Voice on');
+
+    assert.ok(await until(async () => (await loudCount(phone.page, 500)) >= 1, { timeout: 12000 }), 'phone hears the computer');
+    assert.ok(await until(async () => (await loudCount(computer.page, 500)) >= 1, { timeout: 12000 }), 'computer hears the phone');
+    const lv = await receivedLevels(phone.page, 1000);
+    const lc = await receivedLevels(computer.page, 1000);
+    console.log(`voice 7: RMS phone ${lv.map((x) => x.toFixed(3)).join(', ')}; computer ${lc.map((x) => x.toFixed(3)).join(', ')}`);
+    if (SHOTS) await computer.page.locator('.room-bar').screenshot({ path: path.join(SHOTS, 'bar-voice-on.png') });
+
+    await computer.page.click('#btnVoiceDesktop');
+    await waitVoice(computer.page, false, 'computer Voice button shows muted', 'btnVoiceDesktop');
     assertNoPageErrors(people);
   } finally {
     for (const p of people) await p.context.close().catch(() => {});
