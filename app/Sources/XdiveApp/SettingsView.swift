@@ -1801,7 +1801,6 @@ struct SettingsView: View {
         SettingsSection(title: "Notes for one app") {
             SettingsRow(
                 title: "App",
-                subtitle: appNotes.answer.enabled ? nil : "Disabled in brain config (app_notes = false)",
                 help: SettingsHelpCatalog.appNotes
             ) {
                 ScreenLookDropdown(
@@ -1830,12 +1829,11 @@ struct SettingsView: View {
                 HStack(spacing: 8) {
                     ScreenLookTextField(placeholder: "One line, up to 200 chars", text: $noteText)
                         .frame(minWidth: 96, maxWidth: 210)
-                        .disabled(!appNotes.isAvailable)
                         .accessibilityLabel("New note")
                     ScreenLookTactileButton(title: "Add note", variant: .secondary) {
                         appNotes.add(app: noteApp, note: noteText) { ok in if ok { noteText = "" } }
                     }
-                    .disabled(!appNotes.isAvailable || appNotes.working || noteApp.isEmpty || noteText.trimmingCharacters(in: .whitespaces).isEmpty)
+                    .disabled(appNotes.working || noteApp.isEmpty || noteText.trimmingCharacters(in: .whitespaces).isEmpty)
                 }
             }
             if let err = appNotes.error, !err.isEmpty {
@@ -1950,12 +1948,13 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
             }
             .onAppear { models.refresh() }
 
-            SettingsSection(title: "Models on this computer") {
-                if models.available {
+            // The engines above are the models on this Mac; this list needs a downloader to offer.
+            if models.available {
+                SettingsSection(title: "Models on this computer") {
                     if models.needsRuntime {
                         ScreenLookSettingsRow(
                             title: "On-device speech runtime",
-                            subtitle: "Included in xdive.dmg; for source builds run: make app"
+                            subtitle: "Reinstall xdive to add it"
                         ) {
                             Text("Unavailable")
                                 .font(T.caption)
@@ -1964,15 +1963,6 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
                     }
                     ForEach(LocalSpeechModel.all) { m in
                         modelRow(m)
-                    }
-                } else {
-                    ScreenLookSettingsRow(
-                        title: "On-device speech runtime",
-                        subtitle: "Built natively in Rust + Swift — run: make app"
-                    ) {
-                        Text("Unavailable")
-                            .font(T.caption)
-                            .foregroundStyle(P.ink3)
                     }
                 }
             }

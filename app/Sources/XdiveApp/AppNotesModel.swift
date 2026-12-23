@@ -2,32 +2,20 @@ import AppKit
 import XdiveClient
 import XdiveCore
 
-/// Settings > Privacy's per-app notes.
-/// Embedded Python was removed when xdive moved to pure-Rust `xdive-daemon`.
-/// This checks the live `xdive-daemon` binary honestly instead of reporting a stale
-/// `"xdive-daemon" not found` error when the native daemon is actually installed.
+/// Settings > Privacy's notes for one app, kept by xdive-daemon (`/api/app-notes`).
+@MainActor
 final class AppNotesModel: ObservableObject {
-    static let unsupportedInNativeDaemonMessage =
-        "Per-app notes aren't supported in xdive-daemon yet."
-    static let daemonMissingMessage =
-        "Could not find xdive-daemon. Reinstall xdive or build crates/xdive-daemon."
+    static let unreachable = "xdive isn't running in the background. Quit and reopen it, then try again."
 
     @Published private(set) var answer = AppNotes.Answer(ok: true, error: nil, app: nil, apps: [:], enabled: true)
     @Published private(set) var error: String?
     @Published private(set) var working = false
-    @Published private(set) var isAvailable = false
     /// The running apps' names, as macOS reports them (localized).
     @Published private(set) var choices: [String] = []
-    private let work = DispatchQueue(label: "ai.xdive.app-notes")
-    private let appPath: String
-    private let fileExists: (String) -> Bool
+    private let send: (URLRequest) async throws -> Data
 
-    init(
-        appPath: String = Bundle.main.bundleURL.path,
-        fileExists: @escaping (String) -> Bool = { FileManager.default.fileExists(atPath: $0) }
-    ) {
-        self.appPath = appPath
-        self.fileExists = fileExists
+    init(send: @escaping (URLRequest) async throws -> Data = { try await URLSession.shared.data(for: $0).0 }) {
+        self.send = send
     }
 
     func refreshChoices() {
@@ -37,30 +25,29 @@ final class AppNotesModel: ObservableObject {
         choices = AppNotes.choices(running: running, own: NSRunningApplication.current.localizedName)
     }
 
-    func refresh() { run(AppNotes.listArguments) }
+    func refresh() { Task { await run("GET") } }
     func add(app: String, note: String, done: @escaping (Bool) -> Void = { _ in }) {
-        run(AppNotes.addArguments(app: app, note: note), done: done)
+        Task { done(await run("POST", ["app": app, "note": note])) }
     }
-    func remove(app: String) { run(AppNotes.removeArguments(app: app)) }
+    func remove(app: String) { Task { await run("DELETE", ["app": app]) } }
 
-    static func resolveAvailabilityMessage(
-        bundlePath: String,
-        install: BrainLaunch.Install? = BrainProcess.readInstall(),
-        exists: (String) -> Bool
-    ) -> (available: Bool, message: String) {
-        let candidates = BrainLaunch.rustDaemonCandidates(install: install, bundlePath: bundlePath)
-        if candidates.contains(where: exists) {
-            return (false, unsupportedInNativeDaemonMessage)
+    @discardableResult
+    func run(_ method: String, _ body: [String: String]? = nil) async -> Bool {
+        guard !working else { return false }
+        working = true
+        defer { working = false }
+        var request = URLRequest(url: ScreenLayerHostController.daemonURL().appendingPathComponent("api/app-notes"))
+        request.httpMethod = method
+        request.timeoutInterval = 3
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? body.map(JSONEncoder().encode)
+        guard let data = try? await send(request),
+              let next = try? JSONDecoder().decode(AppNotes.Answer.self, from: data) else {
+            error = Self.unreachable
+            return false
         }
-        return (false, daemonMissingMessage)
-    }
-
-    private func run(_ arguments: [String], done: @escaping (Bool) -> Void = { _ in }) {
-        _ = arguments
-        guard !working else { return }
-        let check = Self.resolveAvailabilityMessage(bundlePath: appPath, exists: fileExists)
-        isAvailable = check.available
-        error = check.message
-        done(false)
+        error = next.error
+        if next.ok { answer = next }
+        return next.ok
     }
 }

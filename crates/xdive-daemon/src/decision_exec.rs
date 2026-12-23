@@ -565,7 +565,7 @@ fn execute_http_callback(
 }
 
 fn forward_actor_steer(state: &DaemonState, targets: &[String], text: &str) -> bool {
-    state.voice_runtime().enqueue_heard_line(text, targets);
+    state.enqueue_heard_line(text, targets);
     if !targets.is_empty() {
         let _ = state.dispatch_wake_or_steer(targets, text, "decision");
     }

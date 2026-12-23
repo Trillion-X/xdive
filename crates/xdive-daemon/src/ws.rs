@@ -415,7 +415,7 @@ fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                                             .unwrap_or("")
                                             .trim();
                                         if !text.is_empty() {
-                                            state.voice_runtime().enqueue_heard_line(text, &targets);
+                                            state.enqueue_heard_line(text, &targets);
                                             if !targets.is_empty() {
                                                 let _ = state.dispatch_wake_or_steer(&targets, text, "text");
                                             }

@@ -18,6 +18,18 @@ struct RoomToastMessage: Equatable, Identifiable {
     let timestamp: Date
 }
 
+/// The peer a toast's Reply is for. The popover takes it when it is on screen, then clears it.
+@MainActor
+final class PeerReplyRequest: ObservableObject {
+    static let shared = PeerReplyRequest()
+    @Published var message: RoomToastMessage?
+
+    /// The peer who spoke: by connection first, then by name, since a chat can reconnect.
+    static func peer(for message: RoomToastMessage, in peers: [ActorSeen]) -> ActorSeen? {
+        peers.first { $0.id == message.speakerID } ?? peers.first { $0.name == message.speakerName }
+    }
+}
+
 @MainActor
 final class RoomMessageToastModel: ObservableObject {
     @Published var current: RoomToastMessage?

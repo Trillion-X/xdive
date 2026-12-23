@@ -950,6 +950,7 @@ fn generate_local_cascade_reply(
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("You are xdive, a live real-time voice assistant running on the user's Mac. Every word you output is automatically spoken aloud to the user right now through their local voice synthesizer, so you CAN speak out loud — never say you are a text-only model or cannot speak out loud. Reply in 1 to 2 short natural spoken sentences with no markdown.");
+    let system_prompt = &format!("{system_prompt}{}", state.app_notes_block());
 
     let voice_cfg = read_coordinator_config_at(state.voice_runtime().coordinator_config_path());
 
@@ -1148,7 +1149,7 @@ pub fn dispatch_to_actors_parallel_with_context(
             let _ = state_bg.update_speech_focus(&focus);
 
             if !targets_bg.is_empty() {
-                state_bg.voice_runtime().enqueue_heard_line(&text, &targets_bg);
+                state_bg.enqueue_heard_line(&text, &targets_bg);
             }
             let dispatched = if !targets_bg.is_empty() {
                 state_bg.dispatch_wake_or_steer(&targets_bg, &text, "voice")

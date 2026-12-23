@@ -1217,14 +1217,16 @@ extension AppState {
         }
     }
 
-    /// Switches the active room view locally and keeps room selection consistent.
+    /// Switches rooms here and in the daemon, so "Message everyone" goes to the room on screen
+    /// and the next refresh does not switch back.
     @MainActor
     func selectRoom(id: String) {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if activeRoomID != trimmed {
-            activeRoomID = trimmed
-        }
+        guard activeRoomID != trimmed else { return }
+        activeRoomID = trimmed
+        guard let room = rooms.first(where: { $0.id == trimmed }) else { return }
+        Task { await createRoom(name: room.name, id: room.id) }
     }
 
     /// Opens a lightweight native prompt to set or clear a peer's optional ephemeral role tag.

@@ -361,6 +361,7 @@ struct PopoverView: View {
     @ObservedObject var state: AppState
     @ObservedObject private var soundEngine: SoundFeedbackEngine = .shared
     @ObservedObject private var cursorVisibility: AgentCursorVisibilityStore = .shared
+    @ObservedObject private var peerReply: PeerReplyRequest = .shared
     @StateObject private var hoverPopoverGroup = ScreenLookHoverPopoverGroup()
     var openSettings: () -> Void = {}
     var openHarnessesSettings: ((String?) -> Void)? = nil
@@ -667,6 +668,15 @@ struct PopoverView: View {
         }
     }
 
+    /// A toast's Reply: aim the message box at the peer who spoke.
+    private func answerRequestedPeer(_ message: RoomToastMessage?) {
+        guard let message, !shotStatic else { return }
+        peerReply.message = nil
+        if let peer = PeerReplyRequest.peer(for: message, in: state.actors) {
+            focusChatHere(for: peer)
+        }
+    }
+
     private func focusChatHere(for actor: ActorSeen) {
         hoverPopoverGroup.dismissAll(recordWarmTimestamp: false)
         withAnimation(Theme.Motion.snappy) {
@@ -947,6 +957,10 @@ struct PopoverView: View {
             }
             onMentionPickerOpenChanged?(isMentionPickerVisible)
             state.setRoomChatExpanded(coordinatorChatExpanded)
+            answerRequestedPeer(peerReply.message)
+        }
+        .onChange(of: peerReply.message) { _, message in
+            answerRequestedPeer(message)
         }
         .onDisappear {
             hoverPopoverGroup.dismissAll(recordWarmTimestamp: false)

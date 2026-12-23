@@ -241,7 +241,7 @@ fn write_json_response(stream: &mut TcpStream, status: u16, payload: &Value) {
     let body = serde_json::to_vec(payload)
         .unwrap_or_else(|_| br#"{"ok":false,"error":"serialization failed"}"#.to_vec());
     let header = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         status,
         reason_phrase(status),
         body.len()
@@ -253,7 +253,7 @@ fn write_json_response(stream: &mut TcpStream, status: u16, payload: &Value) {
 
 fn write_raw_response(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
     let header = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         status,
         reason_phrase(status),
         content_type,
@@ -264,10 +264,27 @@ fn write_raw_response(stream: &mut TcpStream, status: u16, content_type: &str, b
     let _ = stream.flush();
 }
 
-fn write_cors_preflight(stream: &mut TcpStream) {
-    let resp = "HTTP/1.1 204 No Content\r\nAccess-Control-Allow-Origin: *\r\nAccess-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS\r\nAccess-Control-Allow-Headers: Content-Type, Authorization\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-    let _ = stream.write_all(resp.as_bytes());
-    let _ = stream.flush();
+/// Who may talk to this service from a browser: only the pages it serves itself. Native apps and
+/// command-line clients send no `Origin`. Any other website is refused, for plain requests, `/mcp`
+/// and WebSockets alike, and so is a website that points its own name at this computer.
+/// Opaque pages send `Origin: null`, which any website can also produce, so that is refused too.
+fn is_allowed_caller(headers: &HashMap<String, String>, bound_host: &str) -> bool {
+    let Some(authority) = headers.get("host").map(|h| h.to_ascii_lowercase()) else {
+        return !headers.contains_key("origin");
+    };
+    let without_port = match authority.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
+        _ => authority.as_str(),
+    };
+    let name = without_port.trim_start_matches('[').trim_end_matches(']');
+    let known_host = name == "localhost"
+        || name.eq_ignore_ascii_case(bound_host)
+        || name.parse::<std::net::IpAddr>().is_ok();
+    known_host
+        && headers.get("origin").is_none_or(|origin| {
+            let origin = origin.to_ascii_lowercase();
+            origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://")) == Some(authority.as_str())
+        })
 }
 
 fn write_custom_raw_response(
@@ -276,7 +293,7 @@ fn write_custom_raw_response(
     is_head: bool,
 ) {
     let mut header = format!(
-        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nAccess-Control-Allow-Origin: *\r\n",
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n",
         resp.status,
         reason_phrase(resp.status),
         resp.content_type,
@@ -303,7 +320,7 @@ fn handle_desk_sse(
     after_seq: Option<u64>,
 ) {
     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-    let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nAccess-Control-Allow-Origin: *\r\nConnection: keep-alive\r\n\r\n";
+    let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nX-Accel-Buffering: no\r\nConnection: keep-alive\r\n\r\n";
     if stream.write_all(header.as_bytes()).is_err() || stream.flush().is_err() {
         return;
     }
@@ -417,8 +434,17 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
         }
     };
 
+    if !is_allowed_caller(&req.headers, &state.config().http_host) {
+        write_json_response(
+            &mut stream,
+            403,
+            &json!({ "ok": false, "error": "this service only answers its own pages and apps on this computer" }),
+        );
+        return;
+    }
+
     if req.method == "OPTIONS" {
-        write_cors_preflight(&mut stream);
+        write_raw_response(&mut stream, 204, "application/json; charset=utf-8", b"");
         return;
     }
 
@@ -455,7 +481,7 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
         if let Some((bytes, ctype)) = state.load_screen_layer_asset(asset) {
             if req.method == "HEAD" {
                 let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
                     ctype,
                     bytes.len()
                 );
@@ -515,7 +541,7 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
         {
             if req.method == "HEAD" {
                 let header = format!(
-                    "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: public, max-age=86400\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+                    "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: public, max-age=86400\r\nConnection: close\r\n\r\n",
                     status,
                     if status == 200 { "OK" } else { "Not Found" },
                     ctype,
@@ -526,7 +552,7 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
                 return;
             }
             let header = format!(
-                "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: public, max-age=86400\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n",
+                "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: public, max-age=86400\r\nConnection: close\r\n\r\n",
                 status,
                 if status == 200 { "OK" } else { "Not Found" },
                 ctype,
@@ -643,6 +669,20 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             match state.memory_store().clear() {
                 Ok(cleared) => (200, json!({ "ok": true, "cleared": cleared })),
                 Err(e) => (500, json!({ "ok": false, "error": e })),
+            }
+        }
+        ("GET" | "POST" | "DELETE", "/api/app-notes") => {
+            let notes = state.app_notes();
+            let body: Value = serde_json::from_slice(&req.body).unwrap_or(Value::Null);
+            let field = |name: &str| body.get(name).and_then(|v| v.as_str()).unwrap_or("");
+            let result = match req.method.as_str() {
+                "POST" => notes.add(field("app"), field("note")),
+                "DELETE" => notes.remove(field("app")),
+                _ => notes.list(),
+            };
+            match result {
+                Ok(answer) => (200, answer),
+                Err(e) => (400, json!({ "ok": false, "error": e, "app": null, "apps": {}, "enabled": true })),
             }
         }
         ("POST", "/api/memory/dream") | ("POST", "/v1/memory/dream") => {
@@ -1028,7 +1068,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                         })
                         .unwrap_or_default();
                     if !text.is_empty() {
-                        state.voice_runtime().enqueue_heard_line(text, &targets);
+                        state.enqueue_heard_line(text, &targets);
                         if !targets.is_empty() {
                             let _ = state.dispatch_wake_or_steer(&targets, text, "text");
                         }
@@ -1865,6 +1905,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/v1/voice/settings")
         | (_, "/api/voice/lexicon")
         | (_, "/v1/voice/lexicon")
+        | (_, "/api/app-notes")
         | (_, "/api/memory/facts")
         | (_, "/v1/memory/facts")
         | (_, "/api/memory/dream")
@@ -2160,7 +2201,15 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 .surfaces_party()
                 .dispatch_surface_op(state, "surface_list", &m, None)
             {
-                Ok(v) => (200, v),
+                Ok(mut v) => {
+                    // The keys that open a shared room travel only over the private control socket.
+                    if let Some(room) = v.as_object_mut() {
+                        for key in ["host_token", "e2ee_key", "host_url", "invites"] {
+                            room.remove(key);
+                        }
+                    }
+                    (200, v)
+                }
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }
@@ -2473,10 +2522,10 @@ mod context_http_tests {
         let mut handle = crate::DaemonHandle::start(cfg).expect("start daemon");
         let addr = handle.http_addr();
 
-        // 1. OPTIONS /mcp returns 204 CORS preflight
+        // 1. OPTIONS /mcp answers without inviting other websites in
         let (opt_code, opt_head, _) = raw_http_call(addr, "OPTIONS", "/mcp", &[], "");
         assert_eq!(opt_code, 204);
-        assert!(opt_head.to_ascii_lowercase().contains("access-control-allow-methods:"));
+        assert!(!opt_head.to_ascii_lowercase().contains("access-control-"));
 
         // 2. GET /mcp returns 405 Method Not Allowed
         let (get_code, _, _) = raw_http_call(addr, "GET", "/mcp", &[], "");
@@ -2585,6 +2634,54 @@ mod context_http_tests {
         let err_msg = bt_val["result"]["content"][0]["text"].as_str().unwrap_or("");
         assert!(err_msg.contains("instruction"), "unexpected error: {err_msg}");
 
+        handle.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn other_websites_are_refused_and_the_apps_own_pages_are_served() {
+        let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("xor-{}-{seq}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut cfg = crate::state::DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.http_port = 0;
+        cfg.socket_path = dir.join("c.sock");
+        cfg.auto_approve_rules_path = dir.join("rules.json");
+        let mut handle = crate::DaemonHandle::start(cfg).expect("start daemon");
+        let addr = handle.http_addr();
+        let own = format!("http://{addr}");
+        let ws: [(&str, &str); 3] = [
+            ("Upgrade", "websocket"),
+            ("Connection", "Upgrade"),
+            ("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="),
+        ];
+
+        for origin in ["https://example.com", "null", "http://127.0.0.1:1", "http://localhost.example.com"] {
+            for (method, path) in [("GET", "/v1/surfaces/list"), ("POST", "/mcp"), ("DELETE", "/api/app-notes"), ("OPTIONS", "/mcp")] {
+                let (code, head, _) = raw_http_call(addr, method, path, &[("Origin", origin)], "");
+                assert_eq!(code, 403, "{method} {path} from {origin}");
+                assert!(!head.to_ascii_lowercase().contains("access-control-"));
+            }
+            for path in ["/ws", "/v1/session"] {
+                let mut headers = ws.to_vec();
+                headers.push(("Origin", origin));
+                assert_eq!(raw_http_call(addr, "GET", path, &headers, "").0, 403, "{path} from {origin}");
+            }
+        }
+        // A website whose name was pointed at this computer: Host and Origin agree, but the name is not ours.
+        // The later Host line replaces the test client's own.
+        let rebound = [("Host", "example.com:8765"), ("Origin", "http://example.com:8765")];
+        assert_eq!(raw_http_call(addr, "GET", "/api/state", &rebound, "").0, 403);
+        assert_eq!(raw_http_call(addr, "GET", "/api/state", &rebound[..1], "").0, 403);
+
+        for headers in [&[][..], &[("Origin", own.as_str())][..]] {
+            let (code, _, body) = raw_http_call(addr, "GET", "/v1/surfaces/list", headers, "");
+            assert_eq!(code, 200);
+            for key in ["host_token", "e2ee_key", "host_url", "invites"] {
+                assert!(!body.contains(&format!("\"{key}\"")), "{key} left the control socket");
+            }
+        }
         handle.stop();
         let _ = std::fs::remove_dir_all(&dir);
     }

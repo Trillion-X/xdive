@@ -100,28 +100,37 @@ import XdiveCore
         #expect(size.width > 0 && size.height > 0)
     }
 
-    // MARK: - Item 4: Privacy > Notes for one app truthful daemon message
+    // MARK: - Item 4: Privacy > Notes for one app are kept by the daemon
 
-    @Test func appNotesReportsHonestMessageWhenNativeDaemonExistsOrIsMissing() {
-        let bundle = "/Applications/xdive.app"
-        let daemonPath = "\(bundle)/Contents/MacOS/xdive-daemon"
+    @MainActor
+    @Test func appNotesGoToTheDaemonAndARefusalKeepsWhatWasThere() async {
+        var asked: [URLRequest] = []
+        var reply = Data(#"{"ok": true, "app": "Mail", "apps": {"Mail": ["Sign Sam"]}, "enabled": true}"#.utf8)
+        let model = AppNotesModel(send: { asked.append($0); return reply })
+        #expect(await model.run("POST", ["app": "Mail", "note": "Sign Sam"]))
+        #expect(asked.last?.httpMethod == "POST" && asked.last?.url?.path == "/api/app-notes")
+        #expect(model.answer.apps == ["Mail": ["Sign Sam"]] && model.error == nil)
 
-        let whenPresent = AppNotesModel.resolveAvailabilityMessage(
-            bundlePath: bundle,
-            install: nil,
-            exists: { $0 == daemonPath }
-        )
-        #expect(whenPresent.available == false)
-        #expect(whenPresent.message == AppNotesModel.unsupportedInNativeDaemonMessage)
-        #expect(!whenPresent.message.localizedCaseInsensitiveContains("not found"))
+        reply = Data(#"{"ok": false, "error": "too long", "app": null, "apps": {}, "enabled": true}"#.utf8)
+        #expect(await model.run("POST", ["app": "Mail", "note": "x"]) == false)
+        #expect(model.error == "too long" && model.answer.apps == ["Mail": ["Sign Sam"]])
 
-        let whenMissing = AppNotesModel.resolveAvailabilityMessage(
-            bundlePath: bundle,
-            install: nil,
-            exists: { _ in false }
-        )
-        #expect(whenMissing.available == false)
-        #expect(whenMissing.message == AppNotesModel.daemonMissingMessage)
+        let offline = AppNotesModel(send: { _ in throw URLError(.cannotConnectToHost) })
+        #expect(await offline.run("GET") == false)
+        #expect(offline.error == AppNotesModel.unreachable)
+    }
+
+    @MainActor
+    @Test func aToastReplyFindsThePeerWhoSpokeEvenAfterItReconnected() {
+        func message(_ id: String, _ name: String) -> RoomToastMessage {
+            RoomToastMessage(id: "m", speakerID: id, speakerName: name, provider: nil, harness: nil, model: nil, sessionTitle: nil, text: "hi", timestamp: Date())
+        }
+        let peers = [("a1", "Ada"), ("b2", "Bo")].map {
+            ActorSeen(id: $0.0, name: $0.1, voice: nil, working_on: nil, speaking: false)
+        }
+        #expect(PeerReplyRequest.peer(for: message("b2", "Bo"), in: peers)?.id == "b2")
+        #expect(PeerReplyRequest.peer(for: message("old", "Ada"), in: peers)?.id == "a1")
+        #expect(PeerReplyRequest.peer(for: message("old", "Cy"), in: peers) == nil)
     }
 
     // MARK: - Item 5: Sharing > Join invalid link error clears on edit/clear/disappear

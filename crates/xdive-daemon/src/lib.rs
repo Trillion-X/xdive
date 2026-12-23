@@ -2,6 +2,7 @@
 
 pub mod action_ladder;
 pub mod actors;
+pub mod app_notes;
 pub mod app_status;
 pub mod check_verifier;
 pub mod cli_ops;

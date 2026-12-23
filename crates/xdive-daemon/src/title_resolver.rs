@@ -19,6 +19,7 @@ const SQLITE_OK: c_int = 0;
 const SQLITE_ROW: c_int = 100;
 const SQLITE_DONE: c_int = 101;
 const SQLITE_OPEN_READONLY: c_int = 0x0000_0001;
+const SQLITE_OPEN_URI: c_int = 0x0000_0040;
 const SQLITE_OPEN_NOMUTEX: c_int = 0x0000_8000;
 
 #[repr(C)]
@@ -73,17 +74,36 @@ impl Drop for RoSqlite {
 }
 
 impl RoSqlite {
+    /// A write-ahead database whose app closed cleanly has no `-wal` file, and a read-only open
+    /// cannot create one, so every query failed. Nothing is writing it then: read it as it stands.
+    fn read_only_uri(path: &Path) -> String {
+        let mut uri = String::from("file:");
+        for byte in path.to_string_lossy().bytes() {
+            match byte {
+                b'/' | b'-' | b'_' | b'.' | b'~' => uri.push(byte as char),
+                b if b.is_ascii_alphanumeric() => uri.push(b as char),
+                b => uri.push_str(&format!("%{b:02X}")),
+            }
+        }
+        let mut wal = path.as_os_str().to_owned();
+        wal.push("-wal");
+        if !Path::new(&wal).exists() {
+            uri.push_str("?immutable=1");
+        }
+        uri
+    }
+
     fn open_ro(path: &Path) -> Option<Self> {
         if !path.is_file() {
             return None;
         }
-        let c_path = CString::new(path.to_string_lossy().as_bytes()).ok()?;
+        let c_path = CString::new(Self::read_only_uri(path)).ok()?;
         let mut raw: *mut Sqlite3 = ptr::null_mut();
         let rc = unsafe {
             sqlite3_open_v2(
                 c_path.as_ptr(),
                 &mut raw,
-                SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX,
+                SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI,
                 ptr::null(),
             )
         };
@@ -661,6 +681,21 @@ mod tests {
         let rc2 = unsafe { sqlite3_exec(db, c_sql.as_ptr(), None, ptr::null_mut(), ptr::null_mut()) };
         assert_eq!(rc2, SQLITE_OK);
         unsafe { sqlite3_close(db) };
+    }
+
+    #[test]
+    fn reads_a_write_ahead_database_whose_app_has_quit() {
+        let dir = std::env::temp_dir().join(format!("xdive wal {}", std::process::id()));
+        let db = dir.join("closed 100%.db");
+        create_test_db(&db, "PRAGMA journal_mode=WAL; CREATE TABLE t (title TEXT); INSERT INTO t VALUES ('Kept');");
+        // Apple's SQLite can keep these beside a closed database; the case here is an app that removed them.
+        for side in ["-wal", "-shm"] {
+            let _ = fs::remove_file(dir.join(format!("closed 100%.db{side}")));
+        }
+        let rows = RoSqlite::open_ro(&db).unwrap().query_rows("SELECT title FROM t");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["title"], "Kept");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

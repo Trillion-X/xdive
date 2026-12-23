@@ -298,8 +298,12 @@ public final class HarnessSessionMetadataResolver: @unchecked Sendable {
 
     private static func querySQLiteReadOnly(path: String, sql: String) -> [[String: String]] {
         var db: OpaquePointer?
-        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
-        guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK, let db else {
+        // A write-ahead database whose app closed cleanly has no `-wal` file, and a read-only open cannot
+        // create one, so every query failed. Nothing is writing it then: read it as it stands.
+        let settled = !FileManager.default.fileExists(atPath: path + "-wal")
+        let uri = URL(fileURLWithPath: path).absoluteString + (settled ? "?immutable=1" : "")
+        let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX | SQLITE_OPEN_URI
+        guard sqlite3_open_v2(uri, &db, flags, nil) == SQLITE_OK, let db else {
             if let db { sqlite3_close(db) }
             return []
         }

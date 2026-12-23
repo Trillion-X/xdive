@@ -21,20 +21,6 @@ import Testing
         #expect(AppNotes.choices(running: [], own: nil).isEmpty)
     }
 
-    @Test func runsTheBrainsNotesCommandWithTheChosenName() {
-        #expect(AppNotes.listArguments == ["-m", "xdive.cli", "notes", "--json", "list"])
-        #expect(AppNotes.addArguments(app: "Courrier", note: "Signe « Sam »")
-            == ["-m", "xdive.cli", "notes", "--json", "add", "--", "Courrier", "Signe « Sam »"])
-        #expect(AppNotes.removeArguments(app: "Courrier") == ["-m", "xdive.cli", "notes", "--json", "remove", "--", "Courrier"])
-    }
-
-    @Test func aNameOrNoteThatStartsWithADashIsNeverAnOption() {
-        // "--" ends the options, so "-h" or "--config=x" stay the app and the note.
-        let add = AppNotes.addArguments(app: "--config=/tmp/x", note: "-h")
-        #expect(add.suffix(4) == ["add", "--", "--config=/tmp/x", "-h"])
-        #expect(AppNotes.removeArguments(app: "-v").suffix(3) == ["remove", "--", "-v"])
-    }
-
     @Test func notesNameWhoGetsThemLikeTheDisclosure() {
         #expect(Disclosure.notesRecipient(provider: "OpenAI", model: nil, localBaseURL: nil) == "OpenAI")
         #expect(Disclosure.notesRecipient(provider: "OpenRouter", model: "google/gemini-3.1-flash-lite", localBaseURL: nil)
@@ -47,18 +33,11 @@ import Testing
         #expect(Disclosure.appNotesLine(recipient: nil).contains("stay on this Mac"))
     }
 
-    @Test func readsTheBrainsAnswer() throws {
-        let out = Data("""
-        warning: ignoring something
-        {"ok": true, "error": null, "app": "Courrier", "apps": {"Safari": ["Use private windows"], "Courrier": ["Signe Sam"]}, "enabled": true}
-        """.utf8)
-        let got = try #require(AppNotes.parse(out))
+    @Test func readsTheDaemonsAnswer() throws {
+        let got = try JSONDecoder().decode(AppNotes.Answer.self, from: Data(
+            #"{"ok": true, "app": "Courrier", "apps": {"Safari": ["Use private windows"], "Courrier": ["Signe Sam"]}, "enabled": true}"#.utf8))
         #expect(got.ok && got.app == "Courrier" && got.enabled && got.error == nil)
         #expect(got.appNames == ["Courrier", "Safari"])
         #expect(got.apps["Courrier"] == ["Signe Sam"])
-        let refused = try #require(AppNotes.parse(Data(#"{"ok": false, "error": "a note is at most 200 characters", "app": null, "apps": {}, "enabled": false}"#.utf8)))
-        #expect(!refused.ok && refused.error == "a note is at most 200 characters" && !refused.enabled)
-        #expect(AppNotes.parse(Data("Traceback (most recent call last):\n".utf8)) == nil)
-        #expect(AppNotes.parse(Data()) == nil)
     }
 }

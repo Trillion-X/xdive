@@ -1,10 +1,10 @@
 import Foundation
 
 /// Per-app notes (public issue #143): instructions the model follows in one
-/// app only. The brain keeps them (its `notes` command, src/xdive/app_notes.py);
-/// Settings > Privacy lists, adds and removes them through that command with `--json`.
+/// app only. xdive-daemon keeps them; Settings > Privacy lists, adds and removes
+/// them through `/api/app-notes`.
 public enum AppNotes {
-    /// What `notes --json` prints: the outcome, the app name the notes are
+    /// What `/api/app-notes` answers: the outcome, the app name the notes are
     /// stored under, every app's notes, and whether notes are sent at all.
     public struct Answer: Decodable, Equatable, Sendable {
         public var ok: Bool
@@ -26,21 +26,6 @@ public enum AppNotes {
             apps.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
         }
     }
-
-    /// The last JSON line of the tool's output (anything printed before it,
-    /// such as a warning, is skipped), or nil.
-    public static func parse(_ output: Data) -> Answer? {
-        let lines = String(decoding: output, as: UTF8.self).split(separator: "\n")
-        guard let last = lines.last(where: { $0.hasPrefix("{") }) else { return nil }
-        return try? JSONDecoder().decode(Answer.self, from: Data(last.utf8))
-    }
-
-    public static let module = ["-m", "xdive.cli", "notes", "--json"]
-    public static var listArguments: [String] { module + ["list"] }
-    // "--" ends the options: an app name or note that starts with "-" is
-    // still read as the app or the note, never as an option.
-    public static func addArguments(app: String, note: String) -> [String] { module + ["add", "--", app, note] }
-    public static func removeArguments(app: String) -> [String] { module + ["remove", "--", app] }
 
     /// The apps Settings offers: the names of the running apps exactly as
     /// macOS reports them, which is also the name the client reports as the

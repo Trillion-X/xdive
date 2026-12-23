@@ -1336,7 +1336,7 @@ fn wave6_moment_tours_profiles_proactive_and_ops_native_socket_http_and_ffi() {
     // 1. Canonical profiles: create, calibrate, gesture, setups, validate, tts-config over socket & HTTP
     let (tc, tbody) = http_request(port, "GET", "/v1/profiles/tts-config?engine_id=caramel-2", None);
     assert_eq!(tc, 200);
-    assert_eq!(tbody["engine"]["license"], "Apache-2.0");
+    assert_eq!(tbody["engine"]["spdx_license"], "Apache-2.0");
 
     let created = send_socket(
         &sock,
@@ -1347,7 +1347,7 @@ fn wave6_moment_tours_profiles_proactive_and_ops_native_socket_http_and_ffi() {
     );
     let profile = created["value"]["profile"].clone();
     assert_eq!(profile["actor_id"], "human:nadia-patel");
-    assert_eq!(profile["voice_signature"]["preferred_tts_engine"], "caramel-2");
+    assert_eq!(profile["voice_signature"]["preferred_tts_engine"], "kokoro-82m");
 
     let (vc, vbody) = http_request(
         port,

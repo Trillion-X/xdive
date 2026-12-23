@@ -629,6 +629,12 @@ impl ComputerRpcHub {
         }
     }
 
+    /// The app xdive works in and the app in front, as the Mac app reports them.
+    pub fn apps_in_use(&self) -> Vec<String> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.target_app.iter().chain(g.frontmost_app.iter()).cloned().collect()
+    }
+
     pub fn sync_client_state(&self, frontmost_app: Option<&str>, held: Option<Vec<String>>) {
         if let Ok(mut g) = self.inner.lock() {
             if let Some(app) = frontmost_app {

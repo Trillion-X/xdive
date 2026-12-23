@@ -1171,7 +1171,6 @@ pub fn dispatch_op(
                 .unwrap_or(true);
             if !allowed_targets.is_empty() {
                 state
-                    .voice_runtime()
                     .enqueue_heard_line(text, &allowed_targets);
             }
             let mut ev = Map::new();
@@ -1659,6 +1658,25 @@ mod tests {
             .register_present("bot-bad", json!({ "name": "BadBot" }).as_object().unwrap())
             .is_ok());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_chat_connected_twice_is_one_peer_and_hears_a_room_message_once() {
+        let (state, dir) = temp_state("twice-connected");
+        for id in ["mcp_rust_1a_1", "mcp_rust_1a_2"] {
+            state
+                .register_present(
+                    id,
+                    json!({ "kind": "claude", "provider": "claude", "session_id": "chat-1", "where": { "CLAUDE_CODE_SESSION_ID": "chat-1" } }).as_object().unwrap(),
+                )
+                .unwrap();
+        }
+        state
+            .register_present("bot-other", json!({ "name": "Other" }).as_object().unwrap())
+            .unwrap();
+        assert_eq!(state.collect_broadcast_actor_targets(None), ["bot-other", "mcp_rust_1a_2"]);
+        assert_eq!(state.list_rooms_payload()["rooms"][0]["peer_count"], 2);
         let _ = fs::remove_dir_all(&dir);
     }
 

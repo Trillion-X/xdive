@@ -3187,7 +3187,6 @@ fn spawn_early_pause_worker(
                                         .collect();
                                     if !stream_targets.is_empty() {
                                         state_exec
-                                            .voice_runtime()
                                             .enqueue_heard_line(&text, &stream_targets);
                                     }
                                     Ok(String::new())

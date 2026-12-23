@@ -275,7 +275,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         state.onPeerMessageToast = { [weak self] speakerID, speakerName, provider, harness, model, sessionTitle, text in
             Task { @MainActor in
-                RoomMessageToastController.shared.onReply = { [weak self] _ in
+                RoomMessageToastController.shared.onReply = { [weak self] message in
+                    PeerReplyRequest.shared.message = message
                     self?.openCommandBoxAction()
                 }
                 RoomMessageToastController.shared.show(

@@ -3376,6 +3376,15 @@ impl DaemonState {
         })
     }
 
+    /// One chat can hold several connections, because some hosts start this server twice. They are
+    /// one peer, so they are counted once and hear a room message once.
+    fn peer_key(row: &Value, id: &str) -> String {
+        match row.get("session_id").and_then(|v| v.as_str()).map(str::trim) {
+            Some(session) if !session.is_empty() && id.starts_with("mcp_rust_") => format!("session:{session}"),
+            _ => id.split('#').next().unwrap_or(id).to_string(),
+        }
+    }
+
     /// Resolve broadcast target actor IDs for the active (or specified) room,
     /// prioritizing `on_call == true` peers and falling back to all connected peers.
     /// Deduplicates `base#alias` listener rows so each logical peer receives once.
@@ -3403,16 +3412,18 @@ impl DaemonState {
         fn push_unique_base(
             out: &mut Vec<String>,
             base_to_idx: &mut std::collections::HashMap<String, usize>,
+            key: &str,
             id: &str,
         ) {
-            let base = id.split('#').next().unwrap_or(id);
-            if let Some(&idx) = base_to_idx.get(base) {
-                // Prefer the canonical base ID (without `#alias`) if both are present.
-                if out[idx].contains('#') && !id.contains('#') {
+            if let Some(&idx) = base_to_idx.get(key) {
+                // Prefer a connection's own ID over its `#alias`, and a chat's newest connection over
+                // an older one: that is the one its host keeps using.
+                let same_connection = out[idx].split('#').next() == id.split('#').next();
+                if (same_connection && !id.contains('#')) || (!same_connection && key.starts_with("session:")) {
                     out[idx] = id.to_string();
                 }
             } else {
-                base_to_idx.insert(base.to_string(), out.len());
+                base_to_idx.insert(key.to_string(), out.len());
                 out.push(id.to_string());
             }
         }
@@ -3434,9 +3445,10 @@ impl DaemonState {
             else {
                 continue;
             };
-            push_unique_base(&mut all_ids, &mut all_bases, id);
+            let key = Self::peer_key(row, id);
+            push_unique_base(&mut all_ids, &mut all_bases, &key, id);
             if row.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false) {
-                push_unique_base(&mut on_call_ids, &mut on_call_bases, id);
+                push_unique_base(&mut on_call_ids, &mut on_call_bases, &key, id);
             }
         }
         if !on_call_ids.is_empty() {
@@ -4803,7 +4815,7 @@ impl DaemonState {
     pub fn list_rooms_payload(&self) -> Value {
         let (active_room_id, mut rooms) = self.surfaces_party().list_rooms();
         let actors_val = self.list_actors(None);
-        let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+        let mut peers: BTreeMap<String, HashSet<String>> = BTreeMap::new();
         if let Some(arr) = actors_val.get("actors").and_then(|v| v.as_array()) {
             for a in arr {
                 let lifecycle = a.get("lifecycle").and_then(|v| v.as_str()).unwrap_or("");
@@ -4819,7 +4831,8 @@ impl DaemonState {
                     .and_then(|v| v.as_str())
                     .unwrap_or("main")
                     .to_string();
-                *counts.entry(rid).or_insert(0) += 1;
+                let id = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                peers.entry(rid).or_default().insert(Self::peer_key(a, id));
             }
         }
         for room in &mut rooms {
@@ -4829,7 +4842,7 @@ impl DaemonState {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let count = counts.get(&rid).copied().unwrap_or(0);
+                let count = peers.get(&rid).map_or(0, HashSet::len);
                 obj.insert("peer_count".to_string(), Value::Number(count.into()));
             }
         }
@@ -5941,12 +5954,28 @@ impl DaemonState {
     /// B-39: Wake or steer one or more target actors by spawning their DATA-resolved CLI command
     /// (`claude --resume`, `codex exec resume`, `agy --conversation`, `t3 thread send`, etc.)
     /// asynchronously on background threads backed by `WorkerMailbox` coalescing.
+    pub fn app_notes(&self) -> crate::app_notes::AppNotes {
+        crate::app_notes::AppNotes::new(&self.data_dir_resolved())
+    }
+
+    /// The person's notes for the app in use, to go with a request; empty when there are none.
+    pub fn app_notes_block(&self) -> String {
+        self.app_notes().block_for(&self.computer_rpc().apps_in_use())
+    }
+
+    /// Queues what the person said for the peers listening on it.
+    pub fn enqueue_heard_line(&self, text: &str, targets: &[String]) {
+        let text = format!("{text}{}", self.app_notes_block());
+        self.voice_runtime().enqueue_heard_line(&text, targets);
+    }
+
     pub fn dispatch_wake_or_steer(
         &self,
         targets: &[String],
         text: &str,
         modality: &str,
     ) -> Vec<Value> {
+        let text = &format!("{text}{}", self.app_notes_block());
         let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
         let run_limit_s = rules
             .get("run_limit_s")
@@ -8374,8 +8403,7 @@ impl DaemonState {
             .unwrap_or(true);
         let all_targets_kicked = had_explicit_targets && target_actor_ids.is_empty();
         if should_forward && !all_targets_kicked {
-            self.voice_runtime
-                .enqueue_heard_line(&text, &target_actor_ids);
+            self.enqueue_heard_line(&text, &target_actor_ids);
         }
 
         let mut resp = json!({
