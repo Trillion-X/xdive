@@ -20,10 +20,13 @@ echo "==> Building release CoreML ANE Parakeet dylib..."
 ANE_PKG="$ROOT/tools/talk-to-my-ais-by-voice/do-work/coreml-ane"
 swift build -c release --package-path "$ANE_PKG" --product xdive_parakeet_ane
 
-echo "==> Stopping running xdive & xdive-daemon..."
-pkill -TERM -x xdive 2>/dev/null || true
-pkill -TERM -x xdive-daemon 2>/dev/null || true
-sleep 1.2
+# Work on a copy and swap it in at the end. Changing a library that a running service has open gets
+# the tool doing it killed by macOS, and a step that fails must leave the installed app working.
+INSTALLED="$APP"
+APP="$(dirname "$INSTALLED")/.xdive-next.app"
+rm -rf "$APP"
+trap 'chmod -R u+w "$APP" 2>/dev/null || true; rm -rf "$APP"' EXIT
+ditto "$INSTALLED" "$APP"
 
 echo "==> Staging Swift binary, resources, Rust daemon & 9 native dylibs into $APP..."
 chmod -R u+w "$APP/Contents/Resources/brain/tools" "$APP/Contents/Resources/brain/python" "$APP/Contents/Resources/brain/src" 2>/dev/null || true
@@ -85,6 +88,18 @@ if [ -z "$AUTH" ]; then
   echo "FATAL: signature has no Authority (ad-hoc!) — refusing to launch." >&2
   exit 1
 fi
+
+echo "==> Stopping running xdive & xdive-daemon, then swapping in the new app..."
+pkill -TERM -x xdive 2>/dev/null || true
+pkill -TERM -x xdive-daemon 2>/dev/null || true
+sleep 1.2
+OLD="$(mktemp -d)/xdive.app"
+mv "$INSTALLED" "$OLD"
+mv "$APP" "$INSTALLED"
+APP="$INSTALLED"
+trap - EXIT
+chmod -R u+w "$OLD"
+rm -rf "$(dirname "$OLD")"
 
 chmod -R a-w "$APP/Contents/Resources/brain/tools" 2>/dev/null || true
 touch "$APP"

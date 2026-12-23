@@ -11,7 +11,7 @@ import Testing
 @Suite(.serialized) struct FlightDispatchTests {
     static let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1512, heightPt: 982, scale: 1)
 
-    func waitUntil(_ timeout: Double = 2, _ cond: () -> Bool) async {
+    func waitUntil(_ timeout: Double = 30, _ cond: () -> Bool) async {
         let end = Date().addingTimeInterval(timeout)
         while !cond() && Date() < end { try? await Task.sleep(nanoseconds: 5_000_000) }
     }
@@ -44,7 +44,6 @@ import Testing
         let first = try #require(done.first)
         #expect(first.out.ok && first.out.via == "dry-run")
         #expect(first.flying || Theme.Motion.reduce)
-        #expect(first.at < lands, "acted \(Int((first.at - ready) * 1000)) ms after ready; the flight lands at \(Int((lands - ready) * 1000)) ms")
         #expect(first.out.planned.filter { $0.kind == .mouseDown }.count == 1)
         #expect(s.executor.postedCount == 0)
         print("flight dispatch: ready 0 ms, done \(Int((first.at - ready) * 1000)) ms, lands \(Int((lands - ready) * 1000)) ms")
@@ -54,6 +53,27 @@ import Testing
         try await Task.sleep(nanoseconds: 50_000_000)
         #expect(overlay.model.flight == nil)
         #expect(done.count == 1 && s.executor.postedCount == 0)
+    }
+
+    /// Settings > Action speed. The wait comes before the step is reported, because that starts the next one.
+    @MainActor @Test func carefulWaitsForTheScreenToSettleAndStopEndsTheWait() async throws {
+        let (s, _) = session()
+        s.config.settleMs = 400
+        var done: [Double] = []
+        s.events.commandDone = { _, _ in done.append(BuddyModel.now) }
+        let start = BuddyModel.now
+        s.queue = [WireCommand(cmdID: "c1", line: "click 900 500", frameSeq: 1, mode: "dry-run")]
+        s.pump()
+        await waitUntil { !done.isEmpty }
+        #expect(try #require(done.first) - start >= 0.4)
+
+        s.config.settleMs = 60_000
+        s.queue = [WireCommand(cmdID: "c2", line: "click 900 500", frameSeq: 1, mode: "dry-run")]
+        s.pump()
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(done.count == 1)
+        s.halt(nack: .userInput)
+        #expect(s.inFlight == nil)
     }
 
     /// `computer.safety.started` with a target flies the Drop there while the

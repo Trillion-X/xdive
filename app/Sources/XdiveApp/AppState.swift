@@ -651,7 +651,14 @@ final class AppState: ObservableObject {
         set { showFloatingVoiceOrb = newValue }
     }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
-    @Published var speed: Double { didSet { defaults.set(speed, forKey: "speed") } }
+    @Published var speed: Double {
+        didSet {
+            defaults.set(speed, forKey: "speed")
+            session?.config.settleMs = settleMs
+        }
+    }
+    /// Careful lets a window or page open before the next step; Fast doesn't wait.
+    var settleMs: Int { speed < 0.25 ? 800 : speed > 0.75 ? 0 : 150 }
     @Published var letModelSeeXdive: Bool { didSet { defaults.set(letModelSeeXdive, forKey: "seeXdive") } }
     /// Screen Layer (Settings > General): the model may draw marks on screen, sees
     /// the Screen Layer in full-screen frames (on by default), and the companion glides at this speed.
@@ -2038,6 +2045,7 @@ final class AppState: ObservableObject {
         cfg.captureMode = captureMode
         cfg.targetApp = captureMode == .app ? sharedApp : nil  // Private mode: input and capture stay in that app
         cfg.confirmations = confirmRisky
+        cfg.settleMs = settleMs
         cfg.confirmCountdown = Double(countdown)
         cfg.captureEnabled = disclosureAccepted
         cfg.pointerTolerance = pointerTolerance
@@ -2377,16 +2385,7 @@ final class AppState: ObservableObject {
             }
         }
         s.events.triggerOperation = { [weak self] event in
-            DispatchQueue.main.async {
-                guard let self else { return }
-                let op = event.resolvedOperation
-                if op.hasPrefix("party_set_mode:") {
-                    let mode = String(op.dropFirst("party_set_mode:".count))
-                    Task { @MainActor in await self.partyPresence.setMode(mode) }
-                    return
-                }
-                self.onChromeTrigger?(op, event.args ?? [:])
-            }
+            Task { @MainActor in self?.runTrigger(event.resolvedOperation, args: event.args ?? [:]) }
         }
         s.events.log = { NSLog("xdive: %@", $0) }
     }
@@ -2661,6 +2660,10 @@ final class AppState: ObservableObject {
             Task { @MainActor in await refreshPendingDecisions() }
             let text = note.isEmpty ? "Wants to join your room" : "Wants to join your room: \(note)"
             onPeerMessageToast?(from, actor?.name ?? from, actor?.provider, nil, nil, nil, text)
+
+        case "trigger.operation":
+            let op = (payload["operation"] as? String) ?? (payload["op"] as? String) ?? ""
+            Task { @MainActor in runTrigger(op) }
 
         case "drop:arrived":
             triggerSoundCue(.dropArrived, forActorID: payload["from_actor_id"] as? String)
@@ -4841,28 +4844,29 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Does the part of a trigger that happens in the app. The service has already done its own part.
+    @MainActor
+    func runTrigger(_ operation: String, args: [String: JSONValue] = [:]) {
+        switch operation {
+        case let op where op.hasPrefix("party_set_mode:"): Task { await partyPresence.refresh() }
+        case "toggle_live": setLive(!live)
+        case "pause_mic": setMicMuted(true)
+        case "gaze_cursor.toggle_visibility": GazeCursorState.shared.showGazeCursor.toggle()
+        default: onChromeTrigger?(operation, args)
+        }
+    }
+
+    /// Asks the service to do what a gesture or word is bound to. True when something was bound.
+    private func fireTrigger(modality: String, key: String, action: String?) async -> Bool {
+        let reply = try? await controlSocketSend(controlSocketPath, [
+            "op": "trigger_fire", "modality": modality, "key": key, "action": action ?? "",
+        ], 4.0)
+        return (reply?["fired"] as? Bool) ?? false
+    }
+
     @MainActor
     func handleMultimodalGesture(_ event: MultimodalGestureEvent) {
-        let socketPath = controlSocketPath
-        let send = controlSocketSend
-        let text = event.action?.isEmpty == false ? event.action! : event.id
-        var payload: [String: Any] = [
-            "op": "actor_steer",
-            "text": text,
-            "modality": event.modality,
-            "gesture": [
-                "id": event.id,
-                "modality": event.modality,
-                "confidence": event.confidence,
-                "timestamp_ms": event.timestampMs,
-            ],
-        ]
-        if let count = event.blinkCount {
-            payload["blink_count"] = count
-        }
-        Task {
-            _ = try? await send(socketPath, payload, 4.0)
-        }
+        Task { _ = await fireTrigger(modality: event.modality, key: event.id, action: event.action) }
     }
 
     @MainActor
@@ -4876,6 +4880,8 @@ final class AppState: ObservableObject {
             "confidence": match.confidence,
         ]
         Task {
+            // A word nothing is bound to is said to the room.
+            if await fireTrigger(modality: "silent_speech", key: match.word, action: nil) { return }
             _ = try? await send(socketPath, payload, 4.0)
         }
     }

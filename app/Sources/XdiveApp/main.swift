@@ -849,8 +849,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case "show_everyone", "view_surfaces", "open_surface_viewer":
             let strip = ActiveActors.strip(from: state.actors, connectedNames: state.connectedActorNames)
             openSurfaceViewer(actors: strip.visible)
+        case "popover.focus", "coordinator.focus":
+            openCommandBox()
         default:
-            break
+            NSLog("xdive: nothing in the app does the trigger action %@", op)
         }
     }
 

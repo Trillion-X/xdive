@@ -315,15 +315,8 @@ pub struct SoundGestureManager {
     inner: Mutex<Inner>,
 }
 
-impl Default for SoundGestureManager {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl SoundGestureManager {
-    pub fn new() -> Self {
-        let xdive_dir = default_xdive_state_dir();
+    pub fn in_dir(xdive_dir: &Path) -> Self {
         let default_gestures = resolve_default_gestures_path();
         let custom_path = xdive_dir.join("sound-gestures.json");
         let triggers_path = xdive_dir.join("profile-triggers.json");
@@ -753,6 +746,19 @@ impl SoundGestureManager {
         })
     }
 
+    /// What someone set to happen for this whole phrase, gesture or word. A longer sentence that
+    /// only contains the phrase does not count.
+    pub fn bound_operation(&self, modality: &str, key: &str) -> Option<String> {
+        let plain = crate::voice::turn_pipeline::normalize_command_phrase;
+        let key = plain(key);
+        let path = self.inner.lock().ok()?.profile_triggers_path.clone();
+        read_profile_triggers(&path)
+            .into_iter()
+            .find(|b| b.enabled && !key.is_empty() && b.modality.trim().eq_ignore_ascii_case(modality) && plain(&b.match_key) == key)
+            .map(|b| b.operation.trim().to_string())
+            .filter(|op| !op.is_empty())
+    }
+
     /// Resolve a matched sound template ID against active `ProfileTriggers` + `default-gestures.json`.
     pub fn resolve_operation(
         &self,
@@ -1057,7 +1063,7 @@ fn resolve_pending_decision(
 /// `popover.focus` actions) and forwards any custom open-DATA operation as a `trigger.operation`
 /// WS event so no sound-gesture binding is ever silently dropped.
 pub fn dispatch_sound_gesture_operation(
-    state: &Arc<DaemonState>,
+    state: &DaemonState,
     op: &str,
     params: &serde_json::Value,
 ) -> bool {
@@ -1099,6 +1105,7 @@ pub fn dispatch_sound_gesture_operation(
         }
         let mut req = Map::new();
         req.insert("mode".to_string(), Value::String(mode.to_string()));
+        req.insert("actor_id".to_string(), Value::String("actor:local".to_string()));
         let _ = crate::socket::dispatch_op(
             state,
             "party_set_mode",
@@ -1125,7 +1132,7 @@ pub fn dispatch_sound_gesture_operation(
 
     match lower.as_str() {
         // 3. Approve / confirm pending confirmations & Coordinator decisions
-        "approve_pending" | "decision.approve" | "decision.confirm" | "confirm_pending" => {
+        "approve_pending" | "decision.approve" | "decision.confirm" | "confirm_pending" | "approve_active_suggestion" => {
             let target_id = params
                 .get("decision_id")
                 .or_else(|| params.get("confirm_id"))
@@ -1152,7 +1159,7 @@ pub fn dispatch_sound_gesture_operation(
         }
 
         // 4. Reject / dismiss pending confirmations & Coordinator decisions
-        "reject_pending" | "decision.reject" | "decision.dismiss" | "dismiss_pending" => {
+        "reject_pending" | "decision.reject" | "decision.dismiss" | "dismiss_pending" | "dismiss_active_suggestion" => {
             let target_id = params
                 .get("decision_id")
                 .or_else(|| params.get("confirm_id"))
@@ -1378,15 +1385,20 @@ fn write_custom_templates_file(path: &Path, data: &CustomTemplatesFile) -> Resul
     fs::rename(&tmp, path).map_err(|e| format!("rename sound-gestures.json: {e}"))
 }
 
+/// The triggers Settings starts with; the app shows this same file.
+const STARTER_TRIGGERS: &str = include_str!("../../../app/Sources/XdiveClient/Resources/Tokens/starter-triggers.json");
+
 fn read_profile_triggers(path: &Path) -> Vec<ProfileTriggerBinding> {
-    let Ok(raw) = fs::read_to_string(path) else {
-        return Vec::new();
+    let raw = match fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => STARTER_TRIGGERS.to_string(),
+        Err(_) => return Vec::new(),
     };
     if let Ok(arr) = serde_json::from_str::<Vec<ProfileTriggerBinding>>(&raw) {
         return arr;
     }
     if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-        if let Some(b) = v.get("bindings") {
+        if let Some(b) = v.get("bindings").or_else(|| v.get("trigger_bindings")) {
             if let Ok(arr) = serde_json::from_value::<Vec<ProfileTriggerBinding>>(b.clone()) {
                 return arr;
             }
@@ -1395,17 +1407,6 @@ fn read_profile_triggers(path: &Path) -> Vec<ProfileTriggerBinding> {
     Vec::new()
 }
 
-fn default_xdive_state_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("XDIVE_STATE_DIR") {
-        if !dir.trim().is_empty() {
-            return PathBuf::from(dir);
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home).join(".xdive");
-    }
-    PathBuf::from(".xdive")
-}
 
 fn resolve_default_gestures_path() -> PathBuf {
     let rel = CANONICAL_SOUND_GESTURES_REL_PATH;
@@ -1747,6 +1748,26 @@ mod tests {
             from_embedded.iter().find(|t| t.id == "shhh").unwrap().min_duration_ms,
             160
         );
+    }
+
+    #[test]
+    fn a_trigger_runs_the_operation_bound_to_its_phrase_or_gesture() {
+        let tmp = std::env::temp_dir().join(format!("xdive-bound-op-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let file = tmp.join("profile-triggers.json");
+        let mgr = SoundGestureManager::with_paths(resolve_default_gestures_path(), tmp.join("s.json"), file.clone());
+        // Settings shows these before anyone has changed a trigger, so they work before that too.
+        assert_eq!(mgr.bound_operation("voice_phrase", "Quiet mode.").as_deref(), Some("party_set_mode:lock"));
+        assert_eq!(mgr.bound_operation("voice_phrase", "turn on quiet mode for me"), None);
+        fs::write(&file, json!([
+            { "id": "a", "modality": "voice_phrase", "match_key": "Show everyone", "operation": "show_everyone", "enabled": false },
+            { "id": "b", "modality": "hand_gesture", "match_key": "wrist flick", "operation": "decision.dismiss" },
+        ]).to_string()).unwrap();
+        assert_eq!(mgr.bound_operation("voice_phrase", "show everyone"), None, "switched off");
+        assert_eq!(mgr.bound_operation("hand_gesture", "wrist_flick").as_deref(), Some("decision.dismiss"));
+        assert_eq!(mgr.bound_operation("voice_phrase", "quiet mode"), None, "removed by the user");
+        let _ = fs::remove_dir_all(&tmp);
     }
 
     #[test]

@@ -34,6 +34,8 @@ public struct SessionConfig {
     /// The companion flies to each pointer or element action. It flies
     /// alongside the action: the action never waits for it to land.
     public var flyToTargets = true
+    /// How long the screen gets to settle after an action before the next step (Settings > Action speed).
+    public var settleMs = 0
     /// Stop a running command when the user touches the mouse or keyboard.
     /// nil = by mode: on for drive and dry-run, off for background (the user
     /// keeps working while xdive acts inside another app; Esc twice still
@@ -1870,10 +1872,7 @@ public final class ClientSession {
                 bound: boundTarget,
                 customVerifier: verifierHook
             )
-            DispatchQueue.main.async {
-                guard self.generation == ticket else { return }
-                self.finish(cmd, out, verification: verification)
-            }
+            DispatchQueue.main.async { self.finishWhenSettled(cmd, out, verification: verification, ticket: ticket) }
         }
     }
 
@@ -1914,7 +1913,7 @@ public final class ClientSession {
                     return
                 }
                 if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
-                self.finish(cmd, out, verification: verification)
+                self.finishWhenSettled(cmd, out, verification: verification, ticket: ticket)
             }
         }
     }
@@ -1989,6 +1988,15 @@ public final class ClientSession {
             ])
         }
         return CommandResult(cmdID: cmd.cmd_id, ok: out.ok, at: out.postedAt ?? clock.now(), error: out.error, observed: obs)
+    }
+
+    /// The next step starts when this one is reported, so the wait goes here. Stop ends it at once.
+    private func finishWhenSettled(_ cmd: WireCommand, _ out: ExecOutcome, verification: AXVerificationResult?, ticket: UUID) {
+        let wait = out.ok ? config.settleMs : 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(wait)) { [weak self] in
+            guard let self, self.generation == ticket else { return }
+            self.finish(cmd, out, verification: verification)
+        }
     }
 
     func finish(_ cmd: WireCommand, _ out: ExecOutcome, verification: AXVerificationResult? = nil) {

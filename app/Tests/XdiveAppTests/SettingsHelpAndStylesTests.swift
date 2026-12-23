@@ -279,7 +279,7 @@ import XdiveCore
         let expectedSubtitles: [SettingsView.Pane: String] = [
             .general: "Appearance, avatars, and how xdive behaves on this computer.",
             .layers: "Switch, solo, and organize live layers on screen.",
-            .sharing: "Share your screen, displays, apps, or layers with granular access.",
+            .sharing: "Share your screen, a display, or one app, and choose who can join.",
             .history: "Recent tasks, steps, and timings from this computer.",
             .profiles: "Voiceprint, face, silent speech, and custom gestures.",
             .voice: "Microphone, on-device speech, and spoken replies.",
