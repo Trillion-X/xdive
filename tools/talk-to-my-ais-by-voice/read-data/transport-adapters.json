@@ -12,6 +12,7 @@
   "adapters": {
     "cascaded_duplex": {
       "id": "cascaded_duplex",
+      "rank": 10,
       "kind": "cascaded_duplex",
       "wire_dialect": "local_cascade_inproc",
       "description": "Local offline full-duplex voice pipeline (AudioRingBuffer + Sonora AEC3 + Silero VAD + Smart Turn v3.2 + Voice-Engines STT + Potion + Splash + Kokoro).",
@@ -57,6 +58,7 @@
     },
     "duplex_cascade": {
       "id": "duplex_cascade",
+      "rank": 20,
       "kind": "cascaded_duplex",
       "wire_dialect": "local_cascade_inproc",
       "description": "Pluggable cascaded full-duplex alias descriptor (decoupled local VAD/STT/TTS cascade).",
@@ -71,6 +73,7 @@
     },
     "turn_based": {
       "id": "turn_based",
+      "rank": 40,
       "kind": "turn_based",
       "description": "Push-to-talk / discrete turn-based voice mode (refuses live_start).",
       "allows_live_start": false,
@@ -81,6 +84,7 @@
     },
     "realtime_native": {
       "id": "realtime_native",
+      "rank": 30,
       "kind": "realtime_native",
       "wire_dialect": "gemini_interactions_ws",
       "fallback_adapter": "cascaded_duplex",
@@ -94,6 +98,7 @@
     },
     "gemini_live_duplex": {
       "id": "gemini_live_duplex",
+      "rank": 80,
       "kind": "realtime_native",
       "wire_dialect": "gemini_interactions_ws",
       "fallback_adapter": "cascaded_duplex",

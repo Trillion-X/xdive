@@ -235,27 +235,45 @@ public final class BuddyModel: ObservableObject {
     /// The seat names of the AIs connected now, shown by the cursor (a seat's own name, never a state word).
     @Published public var seatLabel: String = ""
     /// Live actors reported by the brain (`actors.updated`), surfaced as interactive on-screen cursor/avatar badges.
-    @Published public var activeActors: [ActorSeen] = []
+    @Published public var activeActors: [ActorSeen] = [] {
+        didSet { recomputeCachedFloatingActors() }
+    }
     /// Names of agents currently connected to the brain session (used for live `on_call` status resolution).
-    @Published public var connectedActorNames: Set<String> = []
+    @Published public var connectedActorNames: Set<String> = [] {
+        didSet { recomputeCachedFloatingActors() }
+    }
     /// Optional explicit global Quartz screen coordinates for floating per-actor cursors, keyed by `actor.id`.
     @Published public var actorCursorAnchors: [String: CGPoint] = [:] {
-        didSet { syncExplicitActorCursorTargets() }
+        didSet {
+            actorCursorsDirty = true
+            syncExplicitActorCursorTargets()
+        }
     }
     /// Persistent parked global Quartz coordinates where each active agent cursor last landed/worked.
     /// Keeps cursors visibly parked on screen after clicking rather than disappearing.
-    @Published public private(set) var parkedActorCursorAnchors: [String: CGPoint] = [:]
+    @Published public private(set) var parkedActorCursorAnchors: [String: CGPoint] = [:] {
+        didSet { actorCursorsDirty = true }
+    }
     /// Live smoothly interpolated on-screen render state per visible actor cursor, keyed by `actor.id`.
     @Published public private(set) var renderedActorCursors: [String: RenderedActorCursor] = [:]
     /// Data-persisted global (`Show All / Hide All`) and per-agent cursor visibility preferences.
     public let cursorVisibility: AgentCursorVisibilityStore
+    private var cachedFloatingActors: [ActorSeen] = []
+    private var actorCursorsDirty: Bool = true
+    private var hasActiveActorCursorGlides: Bool = false
+
+    private func recomputeCachedFloatingActors() {
+        cachedFloatingActors = ActiveActors.strip(from: activeActors, connectedNames: connectedActorNames).visible
+        actorCursorsDirty = true
+    }
+
     /// Live active actors eligible for floating on-screen cursor/avatar badges (never historical disk transcripts).
     public var floatingActors: [ActorSeen] {
-        ActiveActors.strip(from: activeActors, connectedNames: connectedActorNames).visible
+        cachedFloatingActors
     }
     /// Live active actors whose on-screen multiplayer cursors are currently visible (honoring global + per-agent toggles).
     public var visibleCursorActors: [ActorSeen] {
-        cursorVisibility.visibleActors(from: floatingActors)
+        cursorVisibility.visibleActors(from: cachedFloatingActors)
     }
 
     /// Deterministic resting park coordinate inside `bounds` for a connected agent before its first explicit target.
@@ -337,6 +355,8 @@ public final class BuddyModel: ObservableObject {
         )
         glide.glide(to: target, at: time, triggerPressOnArrival: triggerPressOnArrival)
         actorCursorGlides[actorID] = glide
+        hasActiveActorCursorGlides = true
+        actorCursorsDirty = true
         renderedActorCursors[actorID] = RenderedActorCursor(
             actorID: actorID,
             point: glide.current,
@@ -354,6 +374,8 @@ public final class BuddyModel: ObservableObject {
         )
         glide.triggerPress(at: time)
         actorCursorGlides[actorID] = glide
+        hasActiveActorCursorGlides = true
+        actorCursorsDirty = true
     }
 
     private func syncExplicitActorCursorTargets() {
@@ -364,12 +386,14 @@ public final class BuddyModel: ObservableObject {
                 if hypot(glide.target.x - target.x, glide.target.y - target.y) > 0.5 {
                     glide.glide(to: target, at: t, triggerPressOnArrival: false)
                     actorCursorGlides[actorID] = glide
+                    hasActiveActorCursorGlides = true
                 }
             } else {
                 actorCursorGlides[actorID] = CursorGlideState(initialPoint: target)
                 renderedActorCursors[actorID] = RenderedActorCursor(actorID: actorID, point: target, pressScale: 1.0)
             }
         }
+        actorCursorsDirty = true
     }
     @Published public private(set) var pose = Pose()
     @Published public var bubble: Bubble?
@@ -386,9 +410,13 @@ public final class BuddyModel: ObservableObject {
     @Published public var micBands: [Double] = Array(repeating: 0, count: AudioSignalMeter.bandCount)
     @Published public var ink: [Ink] = []
     /// Canonical screen-layer placed items (put-item.mjs) rendered independently of the orange cursor.
-    @Published public var placedItems: [PlacedItem] = []
+    @Published public var placedItems: [PlacedItem] = [] {
+        didSet { actorCursorsDirty = true }
+    }
     /// Optional per-actor visibility filter (empty = show every actor's placed items).
-    @Published public var actorFilter: Set<String> = []
+    @Published public var actorFilter: Set<String> = [] {
+        didSet { actorCursorsDirty = true }
+    }
     @Published public var visible = true
     /// When true, screen-capture-excluded overlay chrome hides itself so captures stay unobstructed.
     @Published public var hideForCapture = false
@@ -502,6 +530,7 @@ public final class BuddyModel: ObservableObject {
         let p = Displays.pointer
         pose.tip = CGPoint(x: p.x + Theme.Buddy.restOffset.width, y: p.y + Theme.Buddy.restOffset.height)
         self.cursorVisibilityCancellable = self.cursorVisibility.objectWillChange.sink { [weak self] _ in
+            self?.actorCursorsDirty = true
             self?.objectWillChange.send()
         }
     }
@@ -988,41 +1017,54 @@ public final class BuddyModel: ObservableObject {
         }
         if let b = burstStart, t - b > 0.7 { burstStart = nil }
 
-        // Step persistent smoothly-gliding multiplayer cursors (strictly 0 Hz when parked and still).
+        // Step persistent smoothly-gliding multiplayer cursors (strictly 0 Hz work when parked and unchanged).
         var cursorsAnimating = false
-        let mainBounds = CGDisplayBounds(CGMainDisplayID())
-        let viewport = (mainBounds.width > 120 && mainBounds.height > 120)
-            ? mainBounds
-            : CGRect(x: 0, y: 0, width: 1440, height: 900)
-        let currentVisibleActors = visibleCursorActors
-        var nextRenderedCursors: [String: RenderedActorCursor] = [:]
-        var visibleIDs: Set<String> = []
-        for (idx, actor) in currentVisibleActors.enumerated() {
-            guard let desired = cursorAnchor(for: actor, index: idx, defaultBounds: viewport) else { continue }
-            visibleIDs.insert(actor.id)
-            var glide = actorCursorGlides[actor.id] ?? CursorGlideState(initialPoint: desired)
-            if glide.flight == nil, hypot(glide.target.x - desired.x, glide.target.y - desired.y) > 0.5 {
-                glide.glide(to: desired, at: t, triggerPressOnArrival: false)
+        var cachedViewport: CGRect?
+        func resolveViewport() -> CGRect {
+            if let cachedViewport { return cachedViewport }
+            let mainBounds = CGDisplayBounds(CGMainDisplayID())
+            let vp = (mainBounds.width > 120 && mainBounds.height > 120)
+                ? mainBounds
+                : CGRect(x: 0, y: 0, width: 1440, height: 900)
+            cachedViewport = vp
+            return vp
+        }
+        if actorCursorsDirty || hasActiveActorCursorGlides {
+            let viewport = resolveViewport()
+            let currentVisibleActors = visibleCursorActors
+            var nextRenderedCursors: [String: RenderedActorCursor] = [:]
+            var visibleIDs: Set<String> = []
+            for (idx, actor) in currentVisibleActors.enumerated() {
+                guard let desired = cursorAnchor(for: actor, index: idx, defaultBounds: viewport) else { continue }
+                visibleIDs.insert(actor.id)
+                var glide = actorCursorGlides[actor.id] ?? CursorGlideState(initialPoint: desired)
+                if glide.flight == nil, hypot(glide.target.x - desired.x, glide.target.y - desired.y) > 0.5 {
+                    glide.glide(to: desired, at: t, triggerPressOnArrival: false)
+                }
+                let stepped = glide.advance(dt: dt, now: t)
+                actorCursorGlides[actor.id] = glide
+                if stepped.animating { cursorsAnimating = true }
+                nextRenderedCursors[actor.id] = RenderedActorCursor(
+                    actorID: actor.id,
+                    point: stepped.point,
+                    pressScale: stepped.pressScale
+                )
             }
-            let stepped = glide.advance(dt: dt, now: t)
-            actorCursorGlides[actor.id] = glide
-            if stepped.animating { cursorsAnimating = true }
-            nextRenderedCursors[actor.id] = RenderedActorCursor(
-                actorID: actor.id,
-                point: stepped.point,
-                pressScale: stepped.pressScale
-            )
-        }
-        if actorCursorGlides.count > visibleIDs.count {
-            actorCursorGlides = actorCursorGlides.filter { visibleIDs.contains($0.key) }
-        }
-        if renderedActorCursors != nextRenderedCursors {
-            renderedActorCursors = nextRenderedCursors
+            if actorCursorGlides.count > visibleIDs.count {
+                actorCursorGlides = actorCursorGlides.filter { visibleIDs.contains($0.key) }
+            }
+            if renderedActorCursors != nextRenderedCursors {
+                renderedActorCursors = nextRenderedCursors
+            }
+            hasActiveActorCursorGlides = cursorsAnimating
+            actorCursorsDirty = false
         }
 
         // Step 3-part Stretchy Pointing Arm springs when stretchy_arm mode is active (identical for humans & AI actors).
         var stretchyActive = false
         if pointerStyle == .stretchyArm && visible {
+            let viewport = resolveViewport()
+            let currentVisibleActors = visibleCursorActors
             let companionTarget = followPointer || flight != nil || tracePath != nil || holdUntil != nil
                 ? p.tip
                 : pointer

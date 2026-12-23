@@ -387,6 +387,90 @@ fn main() {
         return;
     }
 
+    // Subcommand: `xdive-daemon voice-stack <list|set|register> [flags]`
+    if raw_args.first().map(|s| s.as_str()) == Some("voice-stack") {
+        let mut iter = raw_args.into_iter().skip(1);
+        let action = iter.next().unwrap_or_else(|| "list".to_string());
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let mut socket_path = home.join(".xdive").join("control-8765.sock");
+        let mut payload = serde_json::Map::new();
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "-h" | "--help" => {
+                    eprintln!(
+                        "{DAEMON_NAME} voice-stack {DAEMON_VERSION}\n\
+                         Inspect, switch, or register Open-DATA voice/STT/TTS engines via the live daemon.\n\n\
+                         USAGE:\n\
+                           {DAEMON_NAME} voice-stack list [--port 8765]\n\
+                           {DAEMON_NAME} voice-stack set [--voice-engine ID] [--stt ID] [--tts ID] [--voice ID] [--base-url URL] [--model ID]\n\
+                           {DAEMON_NAME} voice-stack register --kind voice_engine|tts|stt --id ID [--label NAME] [--base-url URL] [--model ID] [--select]"
+                    );
+                    return;
+                }
+                "--socket" => {
+                    if let Some(val) = iter.next() {
+                        socket_path = PathBuf::from(val);
+                    }
+                }
+                "--port" => {
+                    if let Some(val) = iter.next() {
+                        if let Ok(port) = val.parse::<u16>() {
+                            socket_path = home.join(".xdive").join(format!("control-{port}.sock"));
+                        }
+                    }
+                }
+                "--kind" => { if let Some(v) = iter.next() { payload.insert("kind".into(), serde_json::Value::String(v)); } }
+                "--id" => { if let Some(v) = iter.next() { payload.insert("id".into(), serde_json::Value::String(v)); } }
+                "--label" => { if let Some(v) = iter.next() { payload.insert("label".into(), serde_json::Value::String(v)); } }
+                "--voice-engine" => { if let Some(v) = iter.next() { payload.insert("voice_engine_id".into(), serde_json::Value::String(v)); } }
+                "--stt" => { if let Some(v) = iter.next() { payload.insert("stt_engine_id".into(), serde_json::Value::String(v)); } }
+                "--tts" => { if let Some(v) = iter.next() { payload.insert("tts_engine_id".into(), serde_json::Value::String(v)); } }
+                "--voice" => { if let Some(v) = iter.next() { payload.insert("tts_voice".into(), serde_json::Value::String(v)); } }
+                "--base-url" => { if let Some(v) = iter.next() { payload.insert("base_url".into(), serde_json::Value::String(v)); } }
+                "--model" => { if let Some(v) = iter.next() { payload.insert("model".into(), serde_json::Value::String(v)); } }
+                "--wire-dialect" => { if let Some(v) = iter.next() { payload.insert("wire_dialect".into(), serde_json::Value::String(v)); } }
+                "--spdx" => { if let Some(v) = iter.next() { payload.insert("spdx_license".into(), serde_json::Value::String(v)); } }
+                "--select" => { payload.insert("select".into(), serde_json::Value::Bool(true)); }
+                _ => {}
+            }
+        }
+        let op = match action.as_str() {
+            "list" => "voice_list_stack",
+            "set" | "configure" => "voice_configure_stack",
+            "register" | "add" => "voice_register_engine",
+            other => {
+                eprintln!("error: unknown voice-stack action '{other}' (expected list, set, or register)");
+                std::process::exit(2);
+            }
+        };
+        payload.insert("op".into(), serde_json::Value::String(op.into()));
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixStream;
+        match UnixStream::connect(&socket_path) {
+            Ok(mut stream) => {
+                let line = format!("{}\n", serde_json::Value::Object(payload));
+                if let Err(e) = stream.write_all(line.as_bytes()) {
+                    eprintln!("error: write to {}: {e}", socket_path.display());
+                    std::process::exit(1);
+                }
+                let mut reader = BufReader::new(stream);
+                let mut resp = String::new();
+                if let Err(e) = reader.read_line(&mut resp) {
+                    eprintln!("error: read from {}: {e}", socket_path.display());
+                    std::process::exit(1);
+                }
+                println!("{}", resp.trim());
+            }
+            Err(e) => {
+                eprintln!("error: could not connect to {}: {e}", socket_path.display());
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+
     let config = match parse_args() {
         Ok(Some(c)) => c,
         Ok(None) => return,

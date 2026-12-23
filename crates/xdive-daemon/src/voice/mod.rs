@@ -164,6 +164,87 @@ pub struct HeardUtterance {
 pub const EMBEDDED_FALLBACK_TTS_ENGINES_JSON: &str =
     include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/tts-engines.json");
 
+/// Embedded `voice-engines.json` loaded directly from Open-DATA source of truth (zero inline copy).
+pub const EMBEDDED_FALLBACK_VOICE_ENGINES_JSON: &str =
+    include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/voice-engines.json");
+
+pub fn custom_voice_engines_path_for(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("custom-voice-engines.json")
+}
+
+fn read_custom_voice_engines_overlay(path: &Path) -> Value {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(|v| v.is_object())
+        .unwrap_or_else(|| json!({ "stt_engines": [], "tts_engines": [], "voice_engines": [] }))
+}
+
+fn merge_engine_array_by_id(base: &mut Vec<Value>, extras: &[Value]) {
+    for extra in extras {
+        let Some(id) = extra.get("id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        if let Some(pos) = base
+            .iter()
+            .position(|row| row.get("id").and_then(|v| v.as_str()) == Some(id))
+        {
+            base[pos] = extra.clone();
+        } else {
+            base.push(extra.clone());
+        }
+    }
+}
+
+pub fn find_voice_engines_json(roots: &[PathBuf]) -> Option<PathBuf> {
+    if let Ok(env_p) = std::env::var("XDIVE_VOICE_ENGINES_JSON") {
+        let p = PathBuf::from(env_p.trim());
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    for root in roots {
+        for rel in [
+            "tools/talk-to-my-ais-by-voice/read-data/voice-engines.json",
+            "Contents/Resources/brain/tools/talk-to-my-ais-by-voice/read-data/voice-engines.json",
+        ] {
+            let p = root.join(rel);
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+pub fn load_voice_engines_manifest(roots: &[PathBuf], custom_path: &Path) -> Value {
+    let mut base = find_voice_engines_json(roots)
+        .and_then(|p| fs::read_to_string(&p).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(|v| v.get("engines").and_then(|e| e.as_array()).is_some())
+        .unwrap_or_else(|| {
+            serde_json::from_str(EMBEDDED_FALLBACK_VOICE_ENGINES_JSON)
+                .unwrap_or_else(|_| json!({ "engines": [], "stt_engines": [] }))
+        });
+    let overlay = read_custom_voice_engines_overlay(custom_path);
+    if let (Some(arr), Some(extras)) = (
+        base.get_mut("engines").and_then(|v| v.as_array_mut()),
+        overlay.get("voice_engines").and_then(|v| v.as_array()),
+    ) {
+        merge_engine_array_by_id(arr, extras);
+    }
+    if let (Some(arr), Some(extras)) = (
+        base.get_mut("stt_engines").and_then(|v| v.as_array_mut()),
+        overlay.get("stt_engines").and_then(|v| v.as_array()),
+    ) {
+        merge_engine_array_by_id(arr, extras);
+    }
+    base
+}
+
 pub fn find_tts_engines_json(roots: &[PathBuf]) -> Option<PathBuf> {
     if let Ok(env_p) = std::env::var("XDIVE_TTS_ENGINES_JSON") {
         let p = PathBuf::from(env_p.trim());
@@ -186,16 +267,26 @@ pub fn find_tts_engines_json(roots: &[PathBuf]) -> Option<PathBuf> {
 }
 
 fn load_tts_engines_manifest(roots: &[PathBuf]) -> Value {
-    if let Some(path) = find_tts_engines_json(roots) {
-        if let Ok(raw) = fs::read_to_string(&path) {
-            if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                if val.get("engines").and_then(|v| v.as_array()).is_some() {
-                    return val;
-                }
-            }
-        }
+    load_tts_engines_manifest_with_custom(roots, &custom_voice_engines_path_for(&default_coordinator_config_path()))
+}
+
+fn load_tts_engines_manifest_with_custom(roots: &[PathBuf], custom_path: &Path) -> Value {
+    let mut base = find_tts_engines_json(roots)
+        .and_then(|p| fs::read_to_string(&p).ok())
+        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+        .filter(|v| v.get("engines").and_then(|e| e.as_array()).is_some())
+        .unwrap_or_else(|| {
+            serde_json::from_str(EMBEDDED_FALLBACK_TTS_ENGINES_JSON)
+                .unwrap_or_else(|_| json!({ "engines": [] }))
+        });
+    let overlay = read_custom_voice_engines_overlay(custom_path);
+    if let (Some(arr), Some(extras)) = (
+        base.get_mut("engines").and_then(|v| v.as_array_mut()),
+        overlay.get("tts_engines").and_then(|v| v.as_array()),
+    ) {
+        merge_engine_array_by_id(arr, extras);
     }
-    serde_json::from_str(EMBEDDED_FALLBACK_TTS_ENGINES_JSON).unwrap_or_else(|_| json!({ "engines": [] }))
+    base
 }
 
 fn tts_backend_for_protocol(protocol: &str) -> &'static str {
@@ -382,11 +473,70 @@ impl VoiceRuntime {
 
     /// Return the full Open-DATA Voice & Ears Stack snapshot (`GET /api/voice-stack`).
     pub fn voice_stack_status(&self) -> Value {
+        let custom_path = custom_voice_engines_path_for(&self.config_path);
         let reg = self.stt_registry();
         let _ = reg.reload_if_changed();
-        let stt_engines = reg.catalog_entries_json();
+        let mut stt_engines = reg.catalog_entries_json();
+        let overlay = read_custom_voice_engines_overlay(&custom_path);
+        if let Some(custom_stts) = overlay.get("stt_engines").and_then(|v| v.as_array()) {
+            for entry in custom_stts {
+                let Some(id) = entry.get("id").and_then(|v| v.as_str()) else { continue };
+                if !stt_engines.iter().any(|r| r.get("id").and_then(|v| v.as_str()) == Some(id)) {
+                    stt_engines.push(json!({
+                        "id": id,
+                        "label": entry.get("label").or_else(|| entry.get("display_name")).and_then(|v| v.as_str()).unwrap_or(id),
+                        "display_name": entry.get("display_name").or_else(|| entry.get("label")).and_then(|v| v.as_str()).unwrap_or(id),
+                        "backend": entry.get("backend").and_then(|v| v.as_str()).unwrap_or("openai_stt_http"),
+                        "installed": true,
+                        "ready": true,
+                        "authoritative_for_commit": true,
+                        "languages": entry.get("languages").cloned().unwrap_or_else(|| json!(["en"])),
+                        "custom": true,
+                    }));
+                }
+            }
+        }
 
-        let tts_manifest = load_tts_engines_manifest(&self.discovery_roots);
+        let voice_manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
+        let default_voice_engine_id = voice_manifest
+            .get("default_selection_policy")
+            .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
+            .and_then(|v| v.as_str())
+            .unwrap_or("cascaded_local_splash_kokoro")
+            .to_string();
+        let voice_engines: Vec<Value> = voice_manifest
+            .get("engines")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter(|e| e.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true))
+                    .map(|e| {
+                        let id = e.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let display = e
+                            .get("display_name")
+                            .or_else(|| e.get("label"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or(&id)
+                            .to_string();
+                        json!({
+                            "id": id,
+                            "label": e.get("label").and_then(|v| v.as_str()).unwrap_or(&display),
+                            "display_name": display,
+                            "provider": e.get("provider").cloned().unwrap_or_else(|| json!("local")),
+                            "wire_dialect": e.get("wire_dialect").cloned().unwrap_or_else(|| json!("local_cascade_inproc")),
+                            "transport_adapter_id": e.get("transport_adapter_id").cloned().unwrap_or(Value::Null),
+                            "billing_tier": e.get("billing_tier").cloned().unwrap_or_else(|| json!("free_local")),
+                            "base_url": e.get("base_url").cloned().unwrap_or(Value::Null),
+                            "model": e.get("model").or_else(|| e.get("default_model")).cloned().unwrap_or(Value::Null),
+                            "reply_provider_order": e.get("reply_provider_order").cloned().unwrap_or(Value::Null),
+                            "status": e.get("status").cloned().unwrap_or_else(|| json!("available")),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let tts_manifest = load_tts_engines_manifest_with_custom(&self.discovery_roots, &custom_path);
         let default_tts_id = tts_manifest
             .get("default_selection_policy")
             .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
@@ -430,7 +580,35 @@ impl VoiceRuntime {
                         } else {
                             false
                         };
-                        let voices = e.get("voices").cloned().unwrap_or_else(|| json!([]));
+                        let live_voices = if reachable && protocol != "native_macos_say" {
+                            default_base_url
+                                .as_deref()
+                                .map(fast_reply::fetch_voices_from_base_url)
+                                .unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        };
+                        let voices = if !live_voices.is_empty() {
+                            Value::Array(
+                                live_voices
+                                    .iter()
+                                    .filter_map(|row| row.get("id").cloned())
+                                    .collect(),
+                            )
+                        } else {
+                            e.get("voices").cloned().unwrap_or_else(|| json!([]))
+                        };
+                        let default_voice = if !live_voices.is_empty() {
+                            let configured_def = e
+                                .get("default_voice")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            fast_reply::resolve_offered_voice(configured_def, &live_voices)
+                                .map(Value::String)
+                                .unwrap_or_else(|| e.get("default_voice").cloned().unwrap_or(Value::Null))
+                        } else {
+                            e.get("default_voice").cloned().unwrap_or(Value::Null)
+                        };
                         let tones = e.get("tones").cloned().unwrap_or_else(|| json!(["normal"]));
                         let languages = e.get("languages").cloned().unwrap_or_else(|| json!(["en"]));
                         json!({
@@ -440,7 +618,7 @@ impl VoiceRuntime {
                             "protocol": protocol,
                             "default_base_url": default_base_url,
                             "voices": voices,
-                            "default_voice": e.get("default_voice").cloned().unwrap_or(Value::Null),
+                            "default_voice": default_voice,
                             "tones": tones,
                             "default_tone": e.get("default_tone").cloned().unwrap_or_else(|| json!("normal")),
                             "languages": languages,
@@ -530,6 +708,12 @@ impl VoiceRuntime {
             .filter(|s| !s.trim().is_empty() && ai_modes.iter().any(|m| m.id == s.trim()))
             .map(|s| s.trim().to_string())
             .unwrap_or(default_int_mode_id);
+        let active_voice_engine_id = cfg
+            .get("voice_engine_id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+            .unwrap_or(default_voice_engine_id);
         let active_base_url = cfg
             .get("base_url")
             .and_then(|v| v.as_str())
@@ -544,10 +728,13 @@ impl VoiceRuntime {
         json!({
             "ok": true,
             "generation": self.voice_stack_gen(),
+            "custom_registry_path": custom_path.display().to_string(),
+            "voice_engines": voice_engines,
             "stt_engines": stt_engines,
             "tts_engines": tts_engines,
             "ai_interruption_modes": ai_modes,
             "active": {
+                "voice_engine_id": active_voice_engine_id,
                 "stt_engine_id": active_stt_id,
                 "tts_engine_id": active_tts_id,
                 "tts_backend": active_tts_backend,
@@ -562,11 +749,200 @@ impl VoiceRuntime {
         })
     }
 
+    /// Resolves the JSON descriptor for a voice engine ID (from `voice-engines.json` +
+    /// `~/.xdive/custom-voice-engines.json`), defaulting to `voice-config.json`'s `voice_engine_id`
+    /// or `default_selection_policy.desktop_macos_arm64`.
+    pub fn resolve_voice_engine_entry(&self, preferred_id: Option<&str>) -> Option<Value> {
+        let custom_path = custom_voice_engines_path_for(&self.config_path);
+        let manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
+        let cfg = read_coordinator_config_at(&self.config_path);
+        let fallback_id = manifest
+            .get("default_selection_policy")
+            .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
+            .and_then(|v| v.as_str())
+            .unwrap_or("cascaded_local_splash_kokoro");
+        let chosen_id = preferred_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                cfg.get("voice_engine_id")
+                    .and_then(|v| v.as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or(fallback_id);
+        let engines = manifest.get("engines")?.as_array()?;
+        engines
+            .iter()
+            .find(|e| {
+                e.get("id").and_then(|v| v.as_str()) == Some(chosen_id)
+                    || e.get("transport_adapter_id").and_then(|v| v.as_str()) == Some(chosen_id)
+            })
+            .or_else(|| {
+                engines
+                    .iter()
+                    .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(fallback_id))
+            })
+            .cloned()
+    }
+
+    /// Registers or updates a custom voice, TTS, or STT engine in `~/.xdive/custom-voice-engines.json`
+    /// so UI, MCP (`voice__register_engine`), HTTP (`/api/voice-stack/register`), and CLI can add
+    /// new models/engines with zero code edits and instant hot-reload.
+    pub fn register_custom_voice_engine(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+        let kind = payload
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "missing required 'kind' (voice_engine | tts | stt)".to_string())?;
+        let array_key = match kind.as_str() {
+            "voice_engine" | "voice" | "stream" => "voice_engines",
+            "tts" | "tts_engine" => "tts_engines",
+            "stt" | "stt_engine" => "stt_engines",
+            other => {
+                return Err(format!(
+                    "unsupported kind '{other}' (expected voice_engine, tts, or stt)"
+                ))
+            }
+        };
+
+        let mut entry = payload
+            .get("entry")
+            .and_then(|v| v.as_object())
+            .cloned()
+            .unwrap_or_else(|| {
+                let mut m = payload.clone();
+                m.remove("kind");
+                m.remove("select");
+                m
+            });
+
+        let id = entry
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "missing required engine 'id'".to_string())?
+            .to_string();
+        if id.bytes().any(|b| b.is_ascii_control() || b == b'/' || b == b'\\') {
+            return Err("invalid characters in engine 'id'".to_string());
+        }
+        entry.insert("id".to_string(), Value::String(id.clone()));
+        entry.entry("enabled".to_string()).or_insert(Value::Bool(true));
+
+        let label = entry
+            .get("label")
+            .or_else(|| entry.get("display_name"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&id)
+            .to_string();
+        entry.entry("label".to_string()).or_insert(Value::String(label.clone()));
+        entry.entry("display_name".to_string()).or_insert(Value::String(label));
+
+        if array_key == "voice_engines" {
+            entry
+                .entry("wire_dialect".to_string())
+                .or_insert_with(|| Value::String("local_cascade_inproc".to_string()));
+            entry
+                .entry("harness_kind".to_string())
+                .or_insert_with(|| Value::String("stream".to_string()));
+            entry
+                .entry("billing_tier".to_string())
+                .or_insert_with(|| Value::String("user_configured".to_string()));
+            if entry.get("base_url").and_then(|v| v.as_str()).is_some()
+                && entry.get("reply_provider_order").is_none()
+            {
+                entry.insert(
+                    "reply_provider_order".to_string(),
+                    json!(["engine_endpoint", "configured_voice_llm", "local_coreai_npu"]),
+                );
+            }
+        } else if array_key == "tts_engines" {
+            entry
+                .entry("protocol".to_string())
+                .or_insert_with(|| Value::String("openai_audio_speech".to_string()));
+            entry
+                .entry("billing_tier".to_string())
+                .or_insert_with(|| Value::String("user_configured".to_string()));
+            if let Some(raw_url) = entry
+                .get("default_base_url")
+                .or_else(|| entry.get("base_url"))
+                .and_then(|v| v.as_str())
+                .map(String::from)
+            {
+                let safe = validate_tts_url(&raw_url, true)?;
+                entry.insert("default_base_url".to_string(), Value::String(safe));
+            }
+        } else if array_key == "stt_engines" {
+            let spdx = entry
+                .get("spdx_license")
+                .and_then(|v| v.as_str())
+                .unwrap_or("MIT")
+                .to_string();
+            let policy = crate::voice::stt_registry::SttLicensePolicy::from_json(None);
+            policy.validate(&id, &spdx)?;
+            entry
+                .entry("spdx_license".to_string())
+                .or_insert_with(|| Value::String(spdx));
+        }
+
+        let custom_path = custom_voice_engines_path_for(&self.config_path);
+        if let Some(parent) = custom_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create custom registry dir: {e}"))?;
+        }
+        let mut doc = read_custom_voice_engines_overlay(&custom_path);
+        if let Some(obj) = doc.as_object_mut() {
+            let arr = obj
+                .entry(array_key.to_string())
+                .or_insert_with(|| json!([]));
+            if let Some(list) = arr.as_array_mut() {
+                let entry_val = Value::Object(entry);
+                if let Some(pos) = list
+                    .iter()
+                    .position(|r| r.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
+                {
+                    list[pos] = entry_val;
+                } else {
+                    list.push(entry_val);
+                }
+            }
+        }
+        let encoded = serde_json::to_string_pretty(&doc)
+            .map_err(|e| format!("serialize custom-voice-engines.json: {e}"))?;
+        let tmp_path = custom_path.with_extension("json.tmp");
+        fs::write(&tmp_path, format!("{encoded}\n"))
+            .map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
+        fs::rename(&tmp_path, &custom_path)
+            .map_err(|e| format!("rename {}: {e}", custom_path.display()))?;
+
+        self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
+
+        let should_select = payload
+            .get("select")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if should_select {
+            let mut patch = Map::new();
+            let key = match array_key {
+                "voice_engines" => "voice_engine_id",
+                "tts_engines" => "tts_engine_id",
+                _ => "stt_engine_id",
+            };
+            patch.insert(key.to_string(), Value::String(id));
+            return self.configure_voice_stack(&patch);
+        }
+        Ok(self.voice_stack_status())
+    }
+
     /// Atomically merge a subset of voice-stack settings into `coordinator-config.json` and
     /// hot-reload live `SttRegistry`, `FastReplyClient`, and `AiInterruptionModePolicy` immediately
     /// (zero daemon restart required).
     pub fn configure_voice_stack(&self, patch: &Map<String, Value>) -> Result<Value, String> {
         const ALLOWED_KEYS: &[&str] = &[
+            "voice_engine_id",
             "stt_engine_id",
             "tts_engine_id",
             "tts_url",
@@ -577,6 +953,7 @@ impl VoiceRuntime {
             "base_url",
             "model",
         ];
+        let custom_path = custom_voice_engines_path_for(&self.config_path);
         let mut clean_patch = Map::new();
         for &key in ALLOWED_KEYS {
             if let Some(val) = patch.get(key) {
@@ -614,8 +991,28 @@ impl VoiceRuntime {
             new_int_policy = Some(found);
         }
 
-        // Validate TTS engine against loaded tts-engines.json and enforce SSRF/CRLF safety on tts_url.
-        let tts_manifest = load_tts_engines_manifest(&self.discovery_roots);
+        // Validate voice_engine_id against open-DATA voice-engines.json + custom-voice-engines.json.
+        if let Some(Value::String(ve_id)) = clean_patch.get("voice_engine_id") {
+            let voice_manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
+            let found = voice_manifest
+                .get("engines")
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter().any(|e| {
+                        e.get("id").and_then(|v| v.as_str()) == Some(ve_id.as_str())
+                            || e.get("transport_adapter_id").and_then(|v| v.as_str()) == Some(ve_id.as_str())
+                    })
+                })
+                .unwrap_or(false);
+            if !found {
+                return Err(format!(
+                    "unknown voice_engine_id '{ve_id}' (not present in voice-engines.json or custom-voice-engines.json)"
+                ));
+            }
+        }
+
+        // Validate TTS engine against loaded tts-engines.json (+ custom overlay) and enforce SSRF/CRLF safety on tts_url.
+        let tts_manifest = load_tts_engines_manifest_with_custom(&self.discovery_roots, &custom_path);
         let existing_cfg = read_coordinator_config_at(&self.config_path);
         let effective_tts_id = clean_patch
             .get("tts_engine_id")
@@ -1186,6 +1583,21 @@ mod voice_stack_tests {
         assert_eq!(sys_updated["active"]["tts_url"], "");
         assert_eq!(rt.fast_reply().config.tts_backend, "native_macos_say");
         assert_eq!(rt.fast_reply().config.kokoro_url, "");
+
+        // Register a brand-new custom voice engine into custom-voice-engines.json and activate it live!
+        let mut reg_req = Map::new();
+        reg_req.insert("kind".to_string(), json!("voice_engine"));
+        reg_req.insert("id".to_string(), json!("custom-test-cascade"));
+        reg_req.insert("label".to_string(), json!("Custom Test Cascade"));
+        reg_req.insert("base_url".to_string(), json!("http://127.0.0.1:11434/v1"));
+        reg_req.insert("model".to_string(), json!("custom-model:latest"));
+        reg_req.insert("select".to_string(), json!(true));
+        let reg_resp = rt.register_custom_voice_engine(&reg_req).expect("register_custom_voice_engine should succeed");
+        assert_eq!(reg_resp["active"]["voice_engine_id"], "custom-test-cascade");
+        let resolved = rt.resolve_voice_engine_entry(None).expect("must resolve custom engine");
+        assert_eq!(resolved["id"], "custom-test-cascade");
+        assert_eq!(resolved["wire_dialect"], "local_cascade_inproc");
+        assert_eq!(resolved["model"], "custom-model:latest");
 
         let _ = fs::remove_dir_all(&tmp);
     }

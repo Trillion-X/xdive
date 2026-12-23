@@ -346,9 +346,9 @@ struct TactileDestructiveButtonFace: View {
     }
 }
 
-/// Borderless tonal Liquid Glass recessed well for inline composers, chat bubbles, and working rows.
-/// Zero flat `strokeBorder` outlines — conveys depth strictly through calibrated tonal contrast
-/// and a whisper-soft inner optical catchlight.
+/// Canonical borderless Screen Look glass well for inline composers, inputs, and tonal containers:
+/// pure translucent glass fill (`white 7%` dark / `black 4.5%` light, brightening subtly on focus)
+/// with ZERO stroke border and ZERO sunken black fill.
 struct BorderlessTonalGlassWell: View {
     var cornerRadius: CGFloat = Theme.Radius.card
     var focused: Bool = false
@@ -364,27 +364,12 @@ struct BorderlessTonalGlassWell: View {
                 return isDark ? Color.white.opacity(0.115) : Color.black.opacity(0.072)
             }
             if isDark {
-                return Color.black.opacity(focused ? 0.30 : 0.23)
+                return Color.white.opacity(focused ? 0.095 : 0.07)
             }
-            return Color.black.opacity(focused ? 0.058 : 0.042)
+            return Color.black.opacity(focused ? 0.06 : 0.045)
         }()
-        let catchlightTop: Color = isDark
-            ? Color.white.opacity(lifted ? 0.06 : 0.025)
-            : Color.white.opacity(lifted ? 0.30 : 0.0)
-        let catchlightBottom: Color = isDark
-            ? Color.white.opacity(lifted ? 0.0 : 0.035)
-            : Color.black.opacity(lifted ? 0.015 : 0.01)
 
-        ZStack {
-            shape.fill(baseFill)
-            shape.fill(
-                LinearGradient(
-                    colors: [catchlightTop, Color.clear, catchlightBottom],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-            )
-        }
+        shape.fill(baseFill)
     }
 }
 

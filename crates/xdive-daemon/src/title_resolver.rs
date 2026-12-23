@@ -581,6 +581,43 @@ impl TitleResolver {
             .unwrap_or_default()
     }
 
+    /// Resolves the hosting T3 Code thread ID (bare UUID, without `t3:` prefix) for a native
+    /// provider conversation/session ID (e.g. `agy:42050316-...` or `42050316-...`) when the
+    /// session is owned by a T3 Code thread.
+    pub fn t3_thread_id_for(&self, id_or_session: &str) -> Option<String> {
+        let trimmed = id_or_session.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let wanted_bare = trimmed
+            .split_once(':')
+            .map(|(_, rest)| rest)
+            .unwrap_or(trimmed)
+            .trim();
+        if wanted_bare.is_empty() {
+            return None;
+        }
+        self.refresh_if_stale();
+        let guard = self.cache.lock().ok()?;
+        for (t3_key, native_key) in &guard.alias_pairs {
+            let native_bare = native_key
+                .split_once(':')
+                .map(|(_, rest)| rest)
+                .unwrap_or(native_key.as_str())
+                .trim();
+            if native_bare.eq_ignore_ascii_case(wanted_bare) {
+                let tid = t3_key
+                    .strip_prefix("t3:")
+                    .unwrap_or(t3_key.as_str())
+                    .trim();
+                if !tid.is_empty() {
+                    return Some(tid.to_string());
+                }
+            }
+        }
+        None
+    }
+
     pub fn is_open_in_host(&self, id: &str) -> bool {
         self.refresh_if_stale();
         let low = id.trim().to_ascii_lowercase();
@@ -637,15 +674,15 @@ mod tests {
             &home.join(".t3/userdata/statev2.sqlite"),
             r#"
             CREATE TABLE orchestration_v2_projection_threads (
-                thread_id TEXT PRIMARY KEY, title TEXT, updated_at TEXT, deleted_at TEXT, archived_at TEXT
+                thread_id TEXT PRIMARY KEY, title TEXT, updated_at TEXT, deleted_at TEXT, archived_at TEXT, default_provider TEXT, payload_json TEXT
             );
-            CREATE TABLE orchestration_v2_projection_provider_threads (
-                provider_thread_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT
+            CREATE TABLE orchestration_v2_projection_run_attempts (
+                attempt_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, payload_json TEXT
             );
             INSERT INTO orchestration_v2_projection_threads VALUES
-                ('5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d', 'neon lead for lots of stuff', '2026-12-22T20:00:00Z', NULL, NULL);
-            INSERT INTO orchestration_v2_projection_provider_threads VALUES
-                ('native-thread:7540c7ed-33d6-49d5-afe5-806169cb5839', '5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d', 'idle');
+                ('5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d', 'neon lead for lots of stuff', '2026-12-22T20:00:00Z', NULL, NULL, 'antigravity', '{"modelSelection":{"model":"gemini-4-neon"}}');
+            INSERT INTO orchestration_v2_projection_run_attempts VALUES
+                ('att-1', '5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d', 'idle', '{"nativeThreadId":"native-thread:7540c7ed-33d6-49d5-afe5-806169cb5839"}');
             "#,
         );
 
@@ -696,6 +733,15 @@ mod tests {
             "t3:5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d".into(),
             "agy:7540c7ed-33d6-49d5-afe5-806169cb5839".into()
         )));
+        assert_eq!(
+            resolver.t3_thread_id_for("agy:7540c7ed-33d6-49d5-afe5-806169cb5839").as_deref(),
+            Some("5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d")
+        );
+        assert_eq!(
+            resolver.t3_thread_id_for("7540c7ed-33d6-49d5-afe5-806169cb5839").as_deref(),
+            Some("5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d")
+        );
+        assert_eq!(resolver.t3_thread_id_for("agy:unknown-id"), None);
 
         let t_claude = resolver
             .lookup_title(Some("2a751e34-1111-2222-3333-444444444444"), None, None)

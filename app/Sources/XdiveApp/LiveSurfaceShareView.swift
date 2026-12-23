@@ -477,6 +477,22 @@ final class LiveSurfaceShareController: ObservableObject {
         }
     }
 
+    /// Ensures a live room invite link is available with minimal latency:
+    /// reuses any already-active daemon room first (`surface_list`), and only
+    /// starts a new shared room (`surface_share`) when none is active.
+    @discardableResult
+    func ensureShareLink() async -> Bool {
+        if isSharing, let link = shareLink, !link.isEmpty {
+            return true
+        }
+        guard !isBusy else { return isSharing }
+        await refresh()
+        if isSharing, let link = shareLink, !link.isEmpty {
+            return true
+        }
+        return await startSharing()
+    }
+
     @discardableResult
     func startSharing(forceProbe: Bool = false) async -> Bool {
         guard !isBusy else { return false }
@@ -518,12 +534,16 @@ final class LiveSurfaceShareController: ObservableObject {
             let reply = try await send(payload)
             isOffline = false
             applyShareReply(reply)
-            for rule in actorGrants {
-                _ = await syncRuleToBackend(rule)
-            }
-            await startMediaProducerIfReady()
             if isSharing {
                 statusNote = isLoopbackRefused ? Self.loopbackRefusalCopy : plainReachStatus
+            }
+            let grantsToSync = actorGrants
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                for rule in grantsToSync {
+                    _ = await self.syncRuleToBackend(rule)
+                }
+                await self.startMediaProducerIfReady()
             }
             return isSharing
         } catch {

@@ -29,12 +29,53 @@ use std::time::{Duration, Instant};
 
 pub const LITERT_LIB_FILENAME: &str = "liblitert-lm.dylib";
 pub const LITERT_DISPATCH_FILENAME: &str = "libLiteRtDispatch_AppleCoreAI.dylib";
-pub const DEFAULT_MODEL_DIR_NAME: &str = "gemma-4-E2B-skyfall-coreai";
-pub const DEFAULT_MODEL_FILENAME: &str = "gemma-4-E2B-skyfall_coreai_4k.litertlm";
 pub const DEFAULT_MAX_NUM_TOKENS: i32 = 4096;
 pub const DEFAULT_STREAM_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_ACTION_ROUTE_PREFIX: &str =
     "You route macOS user requests to one action: click, type, press, scroll, open, answer.\n";
+
+/// Resolves `(local_model_dir, local_model_file)` from canonical `multimodal-endpoints.json`
+/// (`providers.local_coreai_npu`) — zero hardcoded model names in Rust.
+fn configured_coreai_model_hints() -> Vec<(String, String)> {
+    let mut hints = Vec::new();
+    let doc: Value = serde_json::from_str(crate::check_verifier::DEFAULT_MULTIMODAL_ENDPOINTS_JSON)
+        .unwrap_or(Value::Null);
+    if let Some(providers) = doc.get("providers").and_then(|v| v.as_object()) {
+        for (_id, entry) in providers {
+            if entry.get("kind").and_then(|v| v.as_str()) == Some("litert_coreai_npu") {
+                if let (Some(dir), Some(file)) = (
+                    entry.get("local_model_dir").and_then(|v| v.as_str()),
+                    entry.get("local_model_file").and_then(|v| v.as_str()),
+                ) {
+                    hints.push((dir.to_string(), file.to_string()));
+                }
+            }
+        }
+    }
+    hints
+}
+
+fn discover_any_litertlm_in_models_dir(models_dir: &Path) -> Option<PathBuf> {
+    let rd = fs::read_dir(models_dir).ok()?;
+    let mut found: Vec<PathBuf> = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("litertlm") {
+            found.push(p);
+        } else if p.is_dir() {
+            if let Ok(sub) = fs::read_dir(&p) {
+                for sub_e in sub.flatten() {
+                    let sp = sub_e.path();
+                    if sp.is_file() && sp.extension().and_then(|e| e.to_str()) == Some("litertlm") {
+                        found.push(sp);
+                    }
+                }
+            }
+        }
+    }
+    found.sort();
+    found.into_iter().next()
+}
 
 const STATUS_OK: i32 = 0;
 const INPUT_DATA_TYPE_TEXT: i32 = 0;
@@ -134,12 +175,13 @@ impl LiteRtPaths {
             model_candidates.push(p);
         }
         if let Some(ref h) = home {
-            model_candidates.push(
-                h.join(".xdive")
-                    .join("models")
-                    .join(DEFAULT_MODEL_DIR_NAME)
-                    .join(DEFAULT_MODEL_FILENAME),
-            );
+            let models_dir = h.join(".xdive").join("models");
+            for (dir_name, file_name) in configured_coreai_model_hints() {
+                model_candidates.push(models_dir.join(dir_name).join(file_name));
+            }
+            if let Some(scanned) = discover_any_litertlm_in_models_dir(&models_dir) {
+                model_candidates.push(scanned);
+            }
         }
         let model_path = model_candidates.into_iter().find(|p| p.is_file())?;
 

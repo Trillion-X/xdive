@@ -626,4 +626,51 @@ import XdiveCore
             #expect(img.height >= 260)
         }
     }
+
+    @Test("ActorHoverGlanceCard expanded message composer renders borderless multi-line + voice tray in light & dark modes")
+    @MainActor
+    func hoverCardExpandedMessageComposerRendersInLightAndDark() throws {
+        let steps = ActorSeen(
+            id: "agy:42050316-33cf-48b2-8524-07effef1f059",
+            name: "Steps",
+            voice: "record:voice:lewis",
+            working_on: "xDive Launch Film Production",
+            speaking: false,
+            provider: "antigravity",
+            harnessKind: "turn",
+            sessionTitle: "xDive Launch Film Production",
+            idleSeconds: 120
+        )
+        let proofDir = ProcessInfo.processInfo.environment["XDIVE_HOVER_PROOF_DIR"]
+        for (label, scheme) in [("light", ColorScheme.light), ("dark", ColorScheme.dark)] {
+            let card = ActorHoverGlanceCard(
+                actor: steps,
+                connectedNames: ["Steps"],
+                messageExpanded: .constant(true),
+                onOpenIn: { _, _ in },
+                onSendMessage: { _, _ in true },
+                onToggleMute: { _ in },
+                onLeave: { _ in },
+                onViewSurface: { _ in }
+            )
+            .environment(\.colorScheme, scheme)
+            .environment(\.livingAvatarStatic, true)
+            .padding(20)
+            .background(scheme == .dark ? Color(red: 0.08, green: 0.08, blue: 0.09) : Color(red: 0.94, green: 0.93, blue: 0.91))
+
+            let renderer = ImageRenderer(content: card)
+            renderer.scale = 2.0
+            let img = try #require(renderer.cgImage)
+            #expect(img.width >= Int(ActorHoverGlanceCard.maxWidth * 2))
+            #expect(img.height >= 360)
+            if let proofDir, !proofDir.isEmpty {
+                let dirURL = URL(fileURLWithPath: proofDir, isDirectory: true)
+                try FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
+                let rep = NSBitmapImageRep(cgImage: img)
+                if let data = rep.representation(using: NSBitmapImageRep.FileType.png, properties: [:]) {
+                    try data.write(to: dirURL.appendingPathComponent("hover-composer-\(label).png"))
+                }
+            }
+        }
+    }
 }

@@ -1995,6 +1995,17 @@ fn handle_text_frame(
                         prev.close(1000, "restarted");
                     }
 
+                    if adapter_id == "cascaded_duplex" || adapter_id == "duplex_cascade" {
+                        let litert = Arc::clone(state.litert_coreai());
+                        if litert.is_available() {
+                            let _ = thread::Builder::new()
+                                .name("xdive-coreai-warm".to_string())
+                                .spawn(move || {
+                                    let _ = litert.warm();
+                                });
+                        }
+                    }
+
                     // Spawn non-blocking event pump dispatching ToolCalls to ToolWorkerPool (N=8)
                     let tx_ev = tx.clone();
                     let sid_ev = sess.session_id.clone();

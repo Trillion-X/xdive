@@ -985,20 +985,11 @@ final class CapabilitiesSettingsStore: ObservableObject {
             return options
         }
 
-        let preferredOrder = [
-            "cascaded_duplex",
-            "duplex_cascade",
-            "realtime_native",
-            "turn_based",
-            "amphion_live",
-            "gander",
-            "gpt_live",
-            "gemini_live_duplex",
-        ]
-        var decoded: [VoiceTransportAdapterOption] = []
+        var decoded: [(rank: Int, option: VoiceTransportAdapterOption)] = []
         for (id, row) in adapters {
             if let enabled = row["enabled"] as? Bool, !enabled { continue }
-            let friendlyLabel = id
+            let rank = (row["rank"] as? NSNumber)?.intValue ?? Int.max
+            let friendlyLabel = (row["label"] as? String) ?? id
                 .replacingOccurrences(of: "_", with: " ")
                 .split(separator: " ")
                 .map { token -> String in
@@ -1007,21 +998,22 @@ final class CapabilitiesSettingsStore: ObservableObject {
                     return token.prefix(1).uppercased() + token.dropFirst()
                 }
                 .joined(separator: " ")
-            decoded.append(VoiceTransportAdapterOption(
-                id: id,
-                label: friendlyLabel,
-                description: (row["description"] as? String) ?? "",
-                isLocal: (row["local_voice"] as? Bool) ?? true,
-                duplex: (row["duplex"] as? Bool) ?? true
+            decoded.append((
+                rank: rank,
+                option: VoiceTransportAdapterOption(
+                    id: id,
+                    label: friendlyLabel,
+                    description: (row["description"] as? String) ?? "",
+                    isLocal: (row["local_voice"] as? Bool) ?? true,
+                    duplex: (row["duplex"] as? Bool) ?? true
+                )
             ))
         }
         decoded.sort { lhs, rhs in
-            let li = preferredOrder.firstIndex(of: lhs.id) ?? Int.max
-            let ri = preferredOrder.firstIndex(of: rhs.id) ?? Int.max
-            if li != ri { return li < ri }
-            return lhs.label.localizedCaseInsensitiveCompare(rhs.label) == .orderedAscending
+            if lhs.rank != rhs.rank { return lhs.rank < rhs.rank }
+            return lhs.option.label.localizedCaseInsensitiveCompare(rhs.option.label) == .orderedAscending
         }
-        options.append(contentsOf: decoded)
+        options.append(contentsOf: decoded.map(\.option))
         return options
     }
 

@@ -1050,26 +1050,9 @@ struct SettingsView: View {
             add(row.model)
         }
 
-        // 2. Provider default + curated real options
+        // 2. Provider default + JSON-declared `suggested_models` from `vendors.json` (zero hardcoded model arrays)
         add(provider.defaultModel)
-        switch provider.vendor {
-        case "openai":
-            ["gpt-6-luna", "gpt-5.4", "gpt-5.4-mini", "gpt-4.1", "gpt-4.1-mini"].forEach(add)
-        case "anthropic":
-            ["claude-haiku-5-5", "claude-sonnet-4-6", "claude-opus-4-6"].forEach(add)
-        case "openrouter":
-            ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-4.6", "openai/gpt-5.4-mini", "google/gemini-3.1-flash-lite"].forEach(add)
-        case "gemini":
-            ["gemini-3.1-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash"].forEach(add)
-        case "deepseek":
-            ["deepseek-flash", "deepseek-chat", "deepseek-reasoner"].forEach(add)
-        case "ollama":
-            ["qwen3-vl:4b-instruct", "qwen3-vl:8b-instruct", "llama3.2-vision:11b", "gemma3:12b"].forEach(add)
-        case "chatgpt":
-            ["default"].forEach(add)
-        default:
-            break
-        }
+        XdiveDataRegistry.suggestedModels(forVendor: provider.vendor).forEach(add)
 
         // 3. Preserve any custom/current model the user already has selected
         add(currentModel)

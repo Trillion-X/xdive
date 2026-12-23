@@ -23,9 +23,34 @@
         "configured_coordinator_vision",
         "local_qwen3_vl_4b"
       ]
+    },
+    "voice_reply": {
+      "default_provider": "local_coreai_npu",
+      "fallback_order": [
+        "configured_voice_llm",
+        "local_coreai_npu"
+      ]
     }
   },
   "providers": {
+    "configured_voice_llm": {
+      "kind": "openai_compatible_voice_config",
+      "supports_chat": true,
+      "supports_vision": false,
+      "timeout_ms": 12000,
+      "notes": "Uses base_url and model configured in ~/.xdive/voice-config.json (via Settings UI, HTTP /api/voice-stack, or MCP voice__configure_stack)."
+    },
+    "local_coreai_npu": {
+      "kind": "litert_coreai_npu",
+      "model": "gemma-4-E2B-skyfall-coreai",
+      "local_model_dir": "gemma-4-E2B-skyfall-coreai",
+      "local_model_file": "gemma-4-E2B-skyfall_coreai_4k.litertlm",
+      "max_output_tokens": 160,
+      "supports_chat": true,
+      "supports_vision": true,
+      "timeout_ms": 15000,
+      "notes": "On-device Apple Neural Engine (CoreAI) LiteRT-LM runtime for zero-cloud local voice replies and UI grounding."
+    },
     "configured_coordinator": {
       "kind": "coordinator_active_endpoint",
       "supports_vision": false,

@@ -1,0 +1,133 @@
+{
+  "schema": "xdive.phone-actuators.v1",
+  "about": "Open-DATA catalog of bidirectional phone actuator descriptors for X-Dive Mobile. Zero closed vendor enums and zero plaintext host passwords.",
+  "actuators": [
+    {
+      "id": "xdive-inapp-room-surface",
+      "priority": 10,
+      "enabled": true,
+      "kind": "in_app_native_surface",
+      "direction": "bidirectional",
+      "platforms": ["ios", "watchos", "ipados", "web"],
+      "requires_usb": false,
+      "requires_developer_mode": false,
+      "supports_cellular_remote": true,
+      "stores_host_password": false,
+      "capabilities": [
+        "live_room_view",
+        "spatial_ink",
+        "cursor_handoff",
+        "voice_steer",
+        "confirm_pill",
+        "haptic_feedback",
+        "peer_presence"
+      ],
+      "license_spdx": "MITNC-1.0",
+      "description": "Primary zero-cable X-Dive room surface inside XdiveRoomKit and join.goxdive.com."
+    },
+    {
+      "id": "ios-app-intents",
+      "priority": 20,
+      "enabled": true,
+      "kind": "os_intent_bridge",
+      "direction": "bidirectional",
+      "platforms": ["ios", "watchos", "macos"],
+      "requires_usb": false,
+      "requires_developer_mode": false,
+      "supports_cellular_remote": true,
+      "stores_host_password": false,
+      "capabilities": [
+        "live_activity_controls",
+        "siri_shortcut_trigger",
+        "confirm_pill",
+        "pause_barge_in",
+        "mute_toggle"
+      ],
+      "license_spdx": "MITNC-1.0",
+      "description": "Apple AppIntents bridge powering Lock Screen, Dynamic Island, Smart Stack, and Siri actions."
+    },
+    {
+      "id": "macos-iphone-mirroring",
+      "priority": 30,
+      "enabled": true,
+      "kind": "os_window_mirror",
+      "direction": "bidirectional",
+      "platforms": ["macos", "ios"],
+      "bundle_id": "com.apple.ScreenContinuity",
+      "requires_usb": false,
+      "requires_developer_mode": false,
+      "supports_cellular_remote": false,
+      "stores_host_password": false,
+      "global_input": false,
+      "capabilities": [
+        "iphone_screen_on_mac",
+        "pointer_click_scroll",
+        "keyboard_input",
+        "notification_mirror"
+      ],
+      "license_spdx": "Apple-OS",
+      "description": "Zero-config macOS iPhone Mirroring window target without stealing Display 1 focus."
+    },
+    {
+      "id": "ictrl-xcuitest-runner",
+      "priority": 40,
+      "enabled": false,
+      "kind": "xcuitest_automation_runner",
+      "direction": "bidirectional",
+      "platforms": ["ios"],
+      "min_version": "1.32.0",
+      "requires_usb": true,
+      "requires_developer_mode": true,
+      "supports_cellular_remote": false,
+      "stores_host_password": false,
+      "capabilities": [
+        "accessibility_tree",
+        "tap_swipe_type",
+        "screenshot_capture",
+        "app_launch"
+      ],
+      "license_spdx": "Apache-2.0",
+      "description": "Optional USB/Developer-Mode XCUITest runner (>= 1.32.0) for automated iOS UI driving."
+    },
+    {
+      "id": "celluse-embedded-tunnel",
+      "priority": 50,
+      "enabled": false,
+      "kind": "on_device_loopback_tunnel",
+      "direction": "bidirectional",
+      "platforms": ["ios"],
+      "requires_usb": false,
+      "requires_developer_mode": true,
+      "supports_cellular_remote": false,
+      "stores_host_password": false,
+      "occupies_vpn_slot": true,
+      "capabilities": [
+        "on_device_developer_services",
+        "local_app_control"
+      ],
+      "license_spdx": "inspect-before-ship",
+      "description": "Optional embedded NEPacketTunnelProvider loopback for on-device iOS Developer Services only; never replaces remote Mac reach."
+    },
+    {
+      "id": "esp32-ble-hid-musedive",
+      "priority": 60,
+      "enabled": false,
+      "kind": "ble_hid_hardware_actuator",
+      "direction": "bidirectional",
+      "platforms": ["ios", "macos", "esp32-s3"],
+      "requires_usb": false,
+      "requires_developer_mode": false,
+      "supports_cellular_remote": true,
+      "stores_host_password": false,
+      "wake_mode": "wake_only_no_password",
+      "capabilities": [
+        "ble_hid_pointer",
+        "ble_hid_keyboard_wake",
+        "haptic_desk_mirror",
+        "presence_indicator"
+      ],
+      "license_spdx": "clean-room-MIT-required",
+      "description": "Optional ESP32-S3 BLE HID companion for wake-only keystrokes, physical presence, and haptic mirrors with zero plaintext password storage."
+    }
+  ]
+}

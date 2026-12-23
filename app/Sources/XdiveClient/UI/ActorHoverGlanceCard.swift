@@ -3,6 +3,7 @@ import Combine
 import CoreGraphics
 import Foundation
 import ScreenCaptureKit
+import ScreenLookMacChrome
 import SwiftUI
 import XdiveCore
 
@@ -1659,8 +1660,10 @@ public struct ActorHoverGlanceCard: View {
 
     @ObservedObject private var audioStore: ActorAudioPreferencesStore
     @ObservedObject private var cursorVisibilityStore: AgentCursorVisibilityStore
+    @StateObject private var voiceDictation = LosslessVoiceDictationController()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.livingAvatarStatic) private var avatarStatic
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var fallbackOpenIn = false
     @State private var fallbackMessage = false
     @State private var fallbackAudioMixer = false
@@ -1670,12 +1673,16 @@ public struct ActorHoverGlanceCard: View {
     @State private var messageDraft = ""
     @State private var sending = false
     @State private var sentNotice = false
+    @State private var sendError: String? = nil
     @State private var openInHovered = false
     @State private var viewSurfaceHovered = false
     @State private var msgHovered = false
     @State private var audioHovered = false
     @State private var cursorEyeHovered = false
     @State private var callActionHovered = false
+    @State private var composerCancelHovered = false
+    @State private var composerDoneHovered = false
+    @State private var composerMicHovered = false
     @FocusState private var composerFocused: Bool
     @FocusState private var renameFieldFocused: Bool
 
@@ -1981,8 +1988,9 @@ public struct ActorHoverGlanceCard: View {
         }
         .padding(Self.horizontalPadding)
         .frame(minWidth: Self.minWidth, maxWidth: Self.maxWidth, alignment: .leading)
-        .fixedSize(horizontal: thumbnail == nil, vertical: true)
+        .fixedSize(horizontal: thumbnail == nil && !(messageExpanded ?? $fallbackMessage).wrappedValue, vertical: true)
         .animation(Theme.Motion.snappy, value: thumbnail != nil)
+        .animation(Theme.Motion.snappy, value: (messageExpanded ?? $fallbackMessage).wrappedValue)
         .animation(Theme.Motion.snappy, value: (audioMixerExpanded ?? $fallbackAudioMixer).wrappedValue)
         .background(cardBackground(outerShape: outerShape))
         .clipShape(outerShape)
@@ -2321,13 +2329,37 @@ public struct ActorHoverGlanceCard: View {
         .overlay(shape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5))
     }
 
+    private func appendHoverDictatedText(_ spoken: String) {
+        let clean = spoken.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        let existing = messageDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        messageDraft = existing.isEmpty ? clean : "\(existing) \(clean)"
+    }
+
+    private func hoverBorderlessWellFill(focused: Bool = false, lifted: Bool = false) -> Color {
+        if colorScheme == .dark {
+            if focused { return Color.white.opacity(0.095) }
+            return lifted ? Color.white.opacity(0.11) : Color.white.opacity(0.07)
+        } else {
+            if focused { return Color.black.opacity(0.06) }
+            return lifted ? Color.black.opacity(0.07) : Color.black.opacity(0.045)
+        }
+    }
+
     @ViewBuilder
     private func hoverMessageComposer(shortName: String, messageBinding: Binding<Bool>) -> some View {
-        let inputFill = colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.04)
-        let submit = {
-            let trimmed = messageDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trayRadius: CGFloat = 16
+        let railInset: CGFloat = 10
+        let buttonRadius: CGFloat = Theme.Radius.chip // 6pt (exact concentric: 16 - 10 = 6)
+        let buttonSize: CGFloat = 28
+        let placeholder = "Message \(shortName)…"
+        let canSend = !messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending
+
+        let submitText: (String) -> Void = { raw in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, !sending, let onSendMessage else { return }
             sending = true
+            sendError = nil
             let target = actor
             Task { @MainActor in
                 let ok = await onSendMessage(target, trimmed)
@@ -2340,56 +2372,244 @@ public struct ActorHoverGlanceCard: View {
                     withAnimation(Theme.Motion.snappy) {
                         messageBinding.wrappedValue = false
                     }
-                }
-            }
-        }
-
-        HStack(spacing: 6) {
-            Group {
-                if avatarStatic {
-                    let display = messageDraft.isEmpty ? "Message \(shortName)…" : messageDraft
-                    Text(display)
-                        .font(.system(size: 12))
-                        .foregroundStyle(messageDraft.isEmpty ? Theme.Palette.ink3 : Theme.Palette.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: .infinity, alignment: .leading)
                 } else {
-                    TextField("Message \(shortName)…", text: $messageDraft)
-                        .textFieldStyle(.plain)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.Palette.ink)
-                        .focused($composerFocused)
-                        .onSubmit(submit)
-                        .disabled(sending)
+                    sendError = "Could not deliver message to \(shortName)."
                 }
             }
-            .padding(.horizontal, 9)
-            .frame(height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                    .fill(inputFill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                    .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.5)
-            )
-
-            Button(action: submit) {
-                Text(sending ? "…" : (sentNotice ? "Sent" : "Send"))
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(Theme.Palette.ink)
-                    .padding(.horizontal, 10)
-                    .frame(height: 28)
-                    .buttonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-            }
-            .buttonStyle(TactilePressStyle())
-            .disabled(sending || messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            .accessibilityLabel("Send message to \(shortName)")
         }
+
+        let submitDraft = {
+            submitText(messageDraft)
+        }
+
+        VStack(alignment: .leading, spacing: 5) {
+            if voiceDictation.isListening && !voiceDictation.partialText.isEmpty {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(Theme.Palette.canopy.opacity(0.85))
+                        .padding(.top, 2)
+                    ScrollViewReader { proxy in
+                        ScrollView(.vertical, showsIndicators: false) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text(voiceDictation.partialText)
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundStyle(Theme.Palette.ink2)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Color.clear.frame(height: 1).id("hover-voice-tail")
+                            }
+                        }
+                        .frame(maxHeight: 54)
+                        .onChange(of: voiceDictation.partialText) { _, _ in
+                            proxy.scrollTo("hover-voice-tail", anchor: .bottom)
+                        }
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: trayRadius, style: .continuous)
+                        .fill(hoverBorderlessWellFill(focused: false, lifted: false))
+                )
+                .transition(.opacity)
+            }
+
+            if let voiceErr = voiceDictation.errorText, !voiceErr.isEmpty {
+                Text(voiceErr)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.Palette.cutaway)
+                    .padding(.horizontal, 4)
+            } else if let sendError, !sendError.isEmpty {
+                Text(sendError)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.Palette.cutaway)
+                    .padding(.horizontal, 4)
+            }
+
+            // Exact duplicate of the Mac menu popover borderless Liquid Glass composer tray
+            // (16pt tray, 10pt symmetric rail inset, 6pt 28×28 buttons, 0px stroke border, voice + multi-line)
+            VStack(alignment: .leading, spacing: 4) {
+                Group {
+                    if avatarStatic {
+                        Text(messageDraft.isEmpty ? placeholder : messageDraft)
+                            .font(.system(size: 13.5, weight: .regular))
+                            .foregroundStyle(messageDraft.isEmpty ? Theme.Palette.ink3 : Theme.Palette.ink)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                    } else {
+                        ZStack(alignment: .topLeading) {
+                            if messageDraft.isEmpty {
+                                Text(placeholder)
+                                    .font(.system(size: 13.5, weight: .regular))
+                                    .foregroundStyle(Theme.Palette.ink3)
+                                    .allowsHitTesting(false)
+                            }
+                            TextField("", text: $messageDraft, axis: .vertical)
+                                .textFieldStyle(.plain)
+                                .font(.system(size: 13.5, weight: .regular))
+                                .foregroundStyle(Theme.Palette.ink)
+                                .lineLimit(1...4)
+                                .focused($composerFocused)
+                                .disabled(sending)
+                                .onSubmit {
+                                    if canSend { submitDraft() }
+                                }
+                                .onKeyPress(keys: [.return]) { press in
+                                    if press.modifiers.contains(.shift) {
+                                        return .ignored
+                                    }
+                                    if canSend {
+                                        submitDraft()
+                                        return .handled
+                                    }
+                                    return .ignored
+                                }
+                                .accessibilityLabel(placeholder)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+                .padding(.bottom, 4)
+
+                // Bottom action rail INSIDE the borderless Liquid Glass composer tray
+                HStack(spacing: 6) {
+                    if voiceDictation.isListening {
+                        // Left: [✕] Cancel dictation
+                        Button {
+                            voiceDictation.cancel()
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(composerCancelHovered ? Theme.Palette.ink : Theme.Palette.ink2)
+                                .frame(width: buttonSize, height: buttonSize)
+                                .glassControlFace(elevated: true, hovered: composerCancelHovered, cornerRadius: buttonRadius)
+                        }
+                        .buttonStyle(TactilePressStyle(isIcon: true))
+                        .onHover { composerCancelHovered = $0 }
+                        .accessibilityLabel("Cancel dictation")
+                        .xdiveTooltip("Cancel dictation without sending")
+
+                        // Center: Live glowing silk-thread wave ribbon (tap to insert into draft)
+                        HoverComposerVoiceWaveRibbon(
+                            level: voiceDictation.audioLevel,
+                            bands: voiceDictation.audioBands,
+                            height: buttonSize,
+                            shotStatic: avatarStatic || reduceMotion
+                        )
+                        .onTapGesture {
+                            let spoken = voiceDictation.finishAndCommit()
+                            appendHoverDictatedText(spoken)
+                            composerFocused = true
+                        }
+
+                        // Right-1: [✓] Finish dictating into draft
+                        Button {
+                            let spoken = voiceDictation.finishAndCommit()
+                            appendHoverDictatedText(spoken)
+                            composerFocused = true
+                        } label: {
+                            Image(systemName: "checkmark")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(composerDoneHovered ? Theme.Palette.ink : Theme.Palette.ink2)
+                                .frame(width: buttonSize, height: buttonSize)
+                                .glassControlFace(elevated: true, hovered: composerDoneHovered, cornerRadius: buttonRadius)
+                        }
+                        .buttonStyle(TactilePressStyle(isIcon: true))
+                        .onHover { composerDoneHovered = $0 }
+                        .accessibilityLabel("Finish dictating into draft")
+                        .xdiveTooltip("Done dictating (edit before sending)")
+
+                        // Right-2: [↑] Finish dictating and send immediately
+                        Button {
+                            let spoken = voiceDictation.finishAndCommit()
+                            appendHoverDictatedText(spoken)
+                            submitText(messageDraft)
+                        } label: {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 11, weight: .bold))
+                                .foregroundStyle(Theme.Palette.buttonPrimaryText)
+                                .frame(width: buttonSize, height: buttonSize)
+                                .background(TactileButtonFace(primary: true, pressed: false, cornerRadius: buttonRadius))
+                                .contentShape(RoundedRectangle(cornerRadius: buttonRadius, style: .continuous))
+                        }
+                        .buttonStyle(TactilePressStyle(isIcon: true))
+                        .accessibilityLabel("Finish dictating and send to \(shortName)")
+                        .xdiveTooltip("Finish dictating and send")
+                    } else {
+                        Spacer(minLength: 6)
+
+                        // Right-1: [🎙] Local on-device voice dictation (exact duplicate of Mac menu popover)
+                        Button {
+                            sendError = nil
+                            voiceDictation.onAutoCommit = { rescued in
+                                appendHoverDictatedText(rescued)
+                            }
+                            voiceDictation.start()
+                        } label: {
+                            Image(systemName: "mic.fill")
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(composerMicHovered ? Theme.Palette.ink : Theme.Palette.ink2)
+                                .frame(width: buttonSize, height: buttonSize)
+                                .glassControlFace(elevated: true, hovered: composerMicHovered, cornerRadius: buttonRadius)
+                        }
+                        .buttonStyle(TactilePressStyle(isIcon: true))
+                        .onHover { composerMicHovered = $0 }
+                        .disabled(sending)
+                        .accessibilityLabel("Dictate message to \(shortName)")
+                        .xdiveTooltip("Dictate a message (won't send until Done or Send)")
+
+                        // Right-2: [↑] Send button
+                        Button(action: submitDraft) {
+                            Group {
+                                if sending {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                } else if sentNotice {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(Theme.Palette.buttonPrimaryText)
+                                } else {
+                                    Image(systemName: "arrow.up")
+                                        .font(.system(size: 11, weight: .bold))
+                                        .foregroundStyle(canSend ? Theme.Palette.buttonPrimaryText : Theme.Palette.ink3)
+                                }
+                            }
+                            .frame(width: buttonSize, height: buttonSize)
+                            .background {
+                                if canSend || sentNotice {
+                                    TactileButtonFace(primary: true, pressed: false, cornerRadius: buttonRadius)
+                                } else {
+                                    RoundedRectangle(cornerRadius: buttonRadius, style: .continuous)
+                                        .fill(hoverBorderlessWellFill(focused: false, lifted: true))
+                                }
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: buttonRadius, style: .continuous))
+                        }
+                        .buttonStyle(TactilePressStyle(isIcon: true))
+                        .disabled(!canSend)
+                        .accessibilityLabel("Send message to \(shortName)")
+                    }
+                }
+                .padding(.horizontal, railInset)
+                .padding(.bottom, railInset)
+                .padding(.top, 2)
+            }
+            .background(
+                RoundedRectangle(cornerRadius: trayRadius, style: .continuous)
+                    .fill(hoverBorderlessWellFill(focused: composerFocused, lifted: false))
+            )
+        }
+        .animation(Theme.Motion.snappy, value: voiceDictation.isListening)
         .onAppear {
             DispatchQueue.main.async {
                 composerFocused = true
+            }
+        }
+        .onDisappear {
+            if voiceDictation.isListening {
+                voiceDictation.cancel()
             }
         }
     }
@@ -3179,5 +3399,77 @@ public struct ActorHoverAnchorRepresentable: NSViewRepresentable {
 
     public func updateNSView(_ nsView: NSView, context: Context) {
         box.view = nsView
+    }
+}
+
+/// Compact GPU-accelerated silk-thread glowing voice ribbon inside the hover card composer tray
+/// (1:1 visual parity with `PopoverLiveWaveView` & `ScreenLookVoiceWaveRibbon`).
+private struct HoverComposerVoiceWaveRibbon: View {
+    let level: Double
+    let bands: [Double]
+    var height: CGFloat = 28
+    var shotStatic: Bool = false
+
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        Group {
+            if shotStatic {
+                waveCanvas(phase: 1.4)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { tl in
+                    waveCanvas(phase: tl.date.timeIntervalSinceReferenceDate * 3.1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .contentShape(Rectangle())
+    }
+
+    private func waveCanvas(phase: Double) -> some View {
+        Canvas { ctx, size in
+            let w = size.width
+            let h = size.height
+            let midY = h * 0.5
+            let amp = max(0.14, min(1.0, level * 1.15 + 0.14))
+            let maxSwing = h * 0.38 * amp
+
+            let colors: [Color] = colorScheme == .dark
+                ? [
+                    Color(red: 0.96, green: 0.36, blue: 0.38).opacity(0.95),
+                    Color(red: 0.42, green: 0.68, blue: 1.00).opacity(0.90),
+                    Color(red: 0.30, green: 0.88, blue: 0.66).opacity(0.85),
+                ]
+                : [
+                    Color(red: 0.85, green: 0.18, blue: 0.22).opacity(0.90),
+                    Color(red: 0.20, green: 0.46, blue: 0.92).opacity(0.85),
+                    Color(red: 0.12, green: 0.66, blue: 0.48).opacity(0.80),
+                ]
+
+            for (idx, strokeColor) in colors.enumerated() {
+                var path = Path()
+                let freq = 2.2 + Double(idx) * 0.75
+                let speed = phase * (1.0 + Double(idx) * 0.28)
+                let steps = 44
+                for s in 0...steps {
+                    let t = Double(s) / Double(steps)
+                    let x = CGFloat(t) * w
+                    let env = sin(t * .pi)
+                    let bandIdx = min(max(0, Int(t * Double(max(1, bands.count - 1)))), max(0, bands.count - 1))
+                    let bandBoost = bands.isEmpty ? 0.3 : max(0.18, bands[bandIdx])
+                    let yOff = sin(t * .pi * freq + speed + Double(idx) * 1.1)
+                        * maxSwing
+                        * CGFloat(env * (0.55 + bandBoost * 0.7))
+                    let pt = CGPoint(x: x, y: midY + yOff)
+                    if s == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
+                }
+                ctx.stroke(
+                    path,
+                    with: .color(strokeColor),
+                    style: StrokeStyle(lineWidth: idx == 0 ? 1.8 : 1.2, lineCap: .round, lineJoin: .round)
+                )
+            }
+        }
     }
 }

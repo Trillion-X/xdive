@@ -221,16 +221,23 @@ pub fn create_profile(req: &Map<String, Value>) -> Result<Value, String> {
         );
     }
 
+    let (default_tts_id, tts_map) = canonical_tts_registry_for_profiles();
     let preferred_tts_engine = req
         .get("preferred_tts_engine")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or("caramel-2");
+        .map(String::from)
+        .unwrap_or_else(|| default_tts_id.clone());
     let tts_tone = req
         .get("tts_tone")
         .and_then(|v| v.as_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or("warm");
+        .unwrap_or("normal");
+    let tts_config = tts_map
+        .get(&preferred_tts_engine)
+        .or_else(|| tts_map.get(&default_tts_id))
+        .cloned()
+        .unwrap_or_else(|| json!({ "id": preferred_tts_engine }));
 
     Ok(json!({
         "schema_version": "1.0.0",
@@ -245,13 +252,7 @@ pub fn create_profile(req: &Map<String, Value>) -> Result<Value, String> {
             "fundamental_hz": Value::Null,
             "preferred_tts_engine": preferred_tts_engine,
             "tts_tone": tts_tone,
-            "tts_config": {
-                "id": "caramel-2",
-                "label": "Caramel 2 (Local MLX 1.1B)",
-                "license": "Apache-2.0",
-                "ttfa_seconds": 0.2,
-                "local_only": true,
-            }
+            "tts_config": tts_config
         },
         "silent_speech_model_ref": {
             "tool_id": "tool:read-silently-mouthed-words-from-headphone-motion",
@@ -1166,55 +1167,38 @@ pub fn summarize_profile(
 
 // ------------------------------------------------------------------ Canonical Schema-Driven Engine (V80-4, zero Node spawns)
 
+fn canonical_tts_registry_for_profiles() -> (String, Value) {
+    let manifest: Value = serde_json::from_str(
+        include_str!("../../../tools/talk-to-my-ais-by-voice/read-data/tts-engines.json"),
+    )
+    .unwrap_or_else(|_| json!({}));
+    let default_id = manifest
+        .get("default_selection_policy")
+        .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
+        .and_then(|v| v.as_str())
+        .unwrap_or("system-say")
+        .to_string();
+    let mut map = Map::new();
+    if let Some(arr) = manifest.get("engines").and_then(|v| v.as_array()) {
+        for eng in arr {
+            if let Some(id) = eng.get("id").and_then(|v| v.as_str()) {
+                map.insert(id.to_string(), eng.clone());
+            }
+        }
+    }
+    (default_id, Value::Object(map))
+}
+
 fn default_profile_schema_json() -> Value {
+    let (default_tts_engine, tts_engines) = canonical_tts_registry_for_profiles();
     json!({
         "schema_version": "1.0.0",
         "calibration_kinds": ["voice_signature", "silent_speech", "face_gaze", "hand_gestures", "talk_shortcut"],
         "default_talk_shortcut": "⌥Space",
         "talk_shortcut_modes": ["push_to_talk", "toggle", "hold_or_tap"],
         "silent_speech_tool_id": "tool:read-silently-mouthed-words-from-headphone-motion",
-        "default_tts_engine": "caramel-2",
-        "tts_engines": {
-            "caramel-2": {
-                "id": "caramel-2",
-                "label": "Caramel 2 (Local MLX 1.1B)",
-                "license": "Apache-2.0",
-                "runtime": "mlx",
-                "model_size": "1.1B",
-                "sample_rate_hz": 48000,
-                "tones": ["neutral", "warm", "crisp", "calm", "energetic", "whisper"],
-                "pause_syntax": "<p:ms>",
-                "ttfa_seconds": 0.2,
-                "local_only": true,
-                "default_tone": "warm"
-            },
-            "kokoro-local": {
-                "id": "kokoro-local",
-                "label": "Kokoro Local",
-                "license": "Apache-2.0",
-                "runtime": "onnx-or-mlx",
-                "model_size": "82M",
-                "sample_rate_hz": 24000,
-                "tones": ["neutral"],
-                "pause_syntax": Value::Null,
-                "ttfa_seconds": 0.15,
-                "local_only": true,
-                "default_tone": "neutral"
-            },
-            "macos-say": {
-                "id": "macos-say",
-                "label": "macOS Built-in Voice",
-                "license": "platform",
-                "runtime": "avspeech",
-                "model_size": "system",
-                "sample_rate_hz": 22050,
-                "tones": ["neutral"],
-                "pause_syntax": Value::Null,
-                "ttfa_seconds": 0.1,
-                "local_only": true,
-                "default_tone": "neutral"
-            }
-        },
+        "default_tts_engine": default_tts_engine,
+        "tts_engines": tts_engines,
         "default_harmonic_band_centers_hz": [125, 250, 500, 1000, 2000, 4000, 8000],
         "default_gesture_bindings": default_gesture_bindings(),
         "returnable_setups": [
@@ -1222,7 +1206,7 @@ fn default_profile_schema_json() -> Value {
                 "id": "setup:voice-signature",
                 "kind": "voice_signature",
                 "label": "Voice signature & local TTS",
-                "description": "Measure Nuraphone-style harmonic bands and pick your local voice engine (default: Apache-2.0 caramel-2 at 0.2s TTFA).",
+                "description": "Measure Nuraphone-style harmonic bands and pick your local voice engine from tts-engines.json.",
                 "linked_tool": "tool:person-profile",
                 "re_calibratable": true
             },
@@ -2299,7 +2283,8 @@ mod tests {
         let p = create_profile(req.as_object().unwrap()).unwrap();
         assert_eq!(p["actor_id"], "human:ana-ruiz");
         assert_eq!(p["talk_shortcut"], "⌥X");
-        assert_eq!(p["voice_signature"]["preferred_tts_engine"], "caramel-2");
+        let (expected_default_tts, _) = canonical_tts_registry_for_profiles();
+        assert_eq!(p["voice_signature"]["preferred_tts_engine"], expected_default_tts);
 
         let setups1 = list_returnable_setups(p.as_object().unwrap());
         assert_eq!(setups1["completed_count"], 1);

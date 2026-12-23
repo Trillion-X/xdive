@@ -1689,6 +1689,15 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 Err(msg) => (400, json!({ "ok": false, "error": msg })),
             }
         }
+        ("POST", "/v1/voice-stack/register") | ("POST", "/api/voice-stack/register") => {
+            let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
+                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
+            };
+            match state.register_voice_engine(&map) {
+                Ok(v) => (200, v),
+                Err(msg) => (400, json!({ "ok": false, "error": msg })),
+            }
+        }
         ("GET", "/v1/byo/models") | ("GET", "/api/byo/models") => {
             match state.byo_models_stateful_op("list", &serde_json::Map::new()) {
                 Ok(v) => (200, v),
@@ -1981,6 +1990,8 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/voice-gate")
         | (_, "/v1/voice-stack")
         | (_, "/api/voice-stack")
+        | (_, "/v1/voice-stack/register")
+        | (_, "/api/voice-stack/register")
         | (_, "/v1/byo/models")
         | (_, "/api/byo/models")
         | (_, "/v1/moment-tours/publish")
@@ -2517,7 +2528,7 @@ mod context_http_tests {
         assert_eq!(list_code, 200);
         let list_val: Value = serde_json::from_str(&list_body).unwrap();
         let tools = list_val["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 36, "expected all 36 pure-Rust MCP tools");
+        assert_eq!(tools.len(), 37, "expected all 37 pure-Rust MCP tools");
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t["name"].as_str())
@@ -2534,6 +2545,7 @@ mod context_http_tests {
             "xdive_drop_send",
             "voice__list_stack",
             "voice__configure_stack",
+            "voice__register_engine",
         ] {
             assert!(names.contains(&required), "missing tool {required}");
         }

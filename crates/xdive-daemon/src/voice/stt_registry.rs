@@ -1978,215 +1978,9 @@ impl SttRegistry {
         })
     }
 
-    /// Embedded safe default `voice-engines.json` v3 descriptor used if no disk copy is found.
+    /// Canonical `voice-engines.json` compiled directly from the repo SSOT (zero duplicate inline JSON in Rust).
     pub fn embedded_default_json() -> &'static str {
-        r#"{
-  "schema_version": 3,
-  "stt_license_policy": {
-    "enforcement": "fail_closed_tier1_only",
-    "allowed_spdx": ["Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "CC-BY-4.0"],
-    "blocked_spdx_tokens": ["NC", "NONCOMMERCIAL", "GPL", "AGPL", "LGPL", "SSPL", "BSL", "FSL", "ALL-RIGHTS-RESERVED"],
-    "blocked_repo_patterns": ["Fritter-ASR/Fritter", "Infatoshi/phonon", "kareem-g/swooplet", "screenpipe/screenpipe"]
-  },
-  "stt_selection_policy": {
-    "role_defaults": {
-      "live_verbatim": ["parakeet-ultra", "parakeet-tdt-0.6b-v3", "cohere-transcribe-2.0-nano", "moonshine-streaming-small"],
-      "human_dictation_clean": ["cohere-transcribe-2.0-nano", "cohere-transcribe-2.0", "parakeet-ultra", "parakeet-tdt-0.6b-v3"]
-    },
-    "fallback_stt_engine_id": "parakeet-tdt-0.6b-v3"
-  },
-  "stt_engines": [
-    {
-      "id": "parakeet-ultra",
-      "display_name": "Parakeet Ultra (Moondream CC-BY-4.0 CoreML ANE)",
-      "hf_repo_id": "moondream/parakeet-ultra",
-      "spdx_license": "CC-BY-4.0",
-      "enabled": true,
-      "status": "installed_ready",
-      "streaming_capability": {
-        "mode": "early_pause_windowed",
-        "chunk_ms": 160,
-        "min_audio_ms": 320,
-        "max_window_ms": 12000,
-        "static_shape_buckets_ms": [2000, 4000, 8000, 12000],
-        "emits_native_eou": false,
-        "authoritative_for_commit": true,
-        "preferred_compute_unit": "cpu_and_neural_engine"
-      },
-      "runtime_variants": [
-        {
-          "variant_id": "coreml_ane_fluidaudio",
-          "backend": "fluidaudio_coreml",
-          "repo_id": "moondream/parakeet-ultra",
-          "spdx_license": "CC-BY-4.0",
-          "quantization": "int8_ane",
-          "local_cache_hints": ["~/Library/Application Support/FluidAudio/Models/parakeet-ultra"]
-        }
-      ]
-    },
-    {
-      "id": "parakeet-tdt-0.6b-v3",
-      "display_name": "Parakeet TDT 0.6B v3 (INT8 ONNX)",
-      "hf_repo_id": "nvidia/parakeet-tdt-0.6b-v3",
-      "spdx_license": "CC-BY-4.0",
-      "enabled": true,
-      "status": "installed_ready",
-      "streaming_capability": {
-        "mode": "early_pause_windowed",
-        "chunk_ms": 160,
-        "min_audio_ms": 320,
-        "max_window_ms": 12000,
-        "static_shape_buckets_ms": [2000, 4000, 8000, 12000],
-        "emits_native_eou": false,
-        "authoritative_for_commit": true,
-        "preferred_compute_unit": "cpu"
-      },
-      "runtime_variants": [
-        {
-          "variant_id": "onnx_int8",
-          "backend": "onnx_asr",
-          "repo_id": "istupakov/parakeet-tdt-0.6b-v3-onnx",
-          "spdx_license": "CC-BY-4.0",
-          "quantization": "int8",
-          "local_cache_hints": ["~/Library/Application Support/xdive/models/parakeet-tdt-0.6b-v3-int8"]
-        },
-        {
-          "variant_id": "onnx_fp32",
-          "backend": "onnx_asr",
-          "repo_id": "istupakov/parakeet-tdt-0.6b-v3-onnx",
-          "spdx_license": "CC-BY-4.0",
-          "quantization": "fp32",
-          "local_cache_hints": ["~/.cache/huggingface/hub/models--istupakov--parakeet-tdt-0.6b-v3-onnx"]
-        }
-      ]
-    },
-    {
-      "id": "cohere-transcribe-2.0-nano",
-      "display_name": "Cohere Transcribe 2.0 Nano (Apache-2.0)",
-      "hf_repo_id": "CohereLabs/cohere-transcribe-2.0-nano",
-      "spdx_license": "Apache-2.0",
-      "enabled": true,
-      "status": "available_downloadable",
-      "streaming_capability": {
-        "mode": "early_pause_windowed",
-        "chunk_ms": 200,
-        "min_audio_ms": 320,
-        "max_window_ms": 15000,
-        "static_shape_buckets_ms": [2000, 5000, 10000, 15000],
-        "emits_native_eou": false,
-        "authoritative_for_commit": true,
-        "preferred_compute_unit": "cpu_and_neural_engine"
-      },
-      "runtime_variants": [
-        {
-          "variant_id": "coreml_ane",
-          "backend": "coreml",
-          "repo_id": "whispernotes/cohere-transcribe-2-nano-coreml",
-          "spdx_license": "Apache-2.0",
-          "quantization": "fp16_ane",
-          "local_cache_hints": ["~/.cache/huggingface/hub/models--whispernotes--cohere-transcribe-2-nano-coreml"]
-        }
-      ]
-    },
-    {
-      "id": "cohere-transcribe-2.0",
-      "display_name": "Cohere Transcribe 2.0 (2B Apache-2.0)",
-      "hf_repo_id": "CohereLabs/cohere-transcribe-2.0",
-      "spdx_license": "Apache-2.0",
-      "enabled": true,
-      "status": "available_downloadable",
-      "streaming_capability": {
-        "mode": "early_pause_windowed",
-        "chunk_ms": 200,
-        "min_audio_ms": 320,
-        "max_window_ms": 15000,
-        "static_shape_buckets_ms": [2000, 5000, 10000, 15000],
-        "emits_native_eou": false,
-        "authoritative_for_commit": true,
-        "preferred_compute_unit": "metal"
-      },
-      "runtime_variants": [
-        {
-          "variant_id": "mlx",
-          "backend": "mlx_audio",
-          "repo_id": "CohereLabs/cohere-transcribe-2.0",
-          "spdx_license": "Apache-2.0",
-          "quantization": "bf16_or_4bit",
-          "local_cache_hints": ["~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0"]
-        }
-      ]
-    },
-    {
-      "id": "moonshine-streaming-small",
-      "display_name": "Moonshine Streaming Small (MIT)",
-      "hf_repo_id": "moonshine-ai/moonshine-streaming-small",
-      "spdx_license": "MIT",
-      "enabled": true,
-      "status": "available_downloadable",
-      "streaming_capability": {
-        "mode": "native_chunk_streaming",
-        "chunk_ms": 100,
-        "min_audio_ms": 160,
-        "max_window_ms": 15000,
-        "static_shape_buckets_ms": [2000, 5000, 10000, 15000],
-        "emits_native_eou": false,
-        "authoritative_for_commit": true,
-        "preferred_compute_unit": "cpu_and_neural_engine"
-      },
-      "runtime_variants": [
-        {
-          "variant_id": "coreml_ane",
-          "backend": "coreml",
-          "repo_id": "moonshine-ai/moonshine-streaming-small",
-          "spdx_license": "MIT",
-          "quantization": "fp16_ane",
-          "local_cache_hints": ["~/.cache/huggingface/hub/models--moonshine-ai--moonshine-streaming-small"]
-        }
-      ]
-    },
-    {
-      "id": "moonshine-streaming-tiny",
-      "display_name": "Moonshine Streaming Tiny (MIT)",
-      "hf_repo_id": "moonshine-ai/moonshine-streaming-tiny",
-      "spdx_license": "MIT",
-      "enabled": true,
-      "status": "available_downloadable",
-      "streaming_capability": {
-        "mode": "native_chunk_streaming",
-        "chunk_ms": 100,
-        "min_audio_ms": 160,
-        "max_window_ms": 10000,
-        "static_shape_buckets_ms": [2000, 5000, 10000],
-        "emits_native_eou": false,
-        "authoritative_for_commit": false,
-        "preferred_compute_unit": "cpu"
-      },
-      "runtime_variants": [
-        {
-          "variant_id": "onnx_cpu",
-          "backend": "onnx_asr",
-          "repo_id": "moonshine-ai/moonshine-streaming-tiny",
-          "spdx_license": "MIT",
-          "quantization": "int8",
-          "local_cache_hints": ["~/.cache/huggingface/hub/models--moonshine-ai--moonshine-streaming-tiny"]
-        }
-      ]
-    }
-  ],
-  "predictive_sidecars": [
-    {
-      "id": "earlybird-29m",
-      "hf_repo_id": "sahilmahendrakar/Earlybird-29M",
-      "file": "earlybird.safetensors",
-      "spdx_license": "MIT",
-      "backend": "earlybird_predictive",
-      "chunk_ms": 80,
-      "lead_ms": 90,
-      "guess_words": 2,
-      "authoritative_for_commit": false
-    }
-  ]
-}"#
+        include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/voice-engines.json")
     }
 }
 
@@ -2284,15 +2078,13 @@ fn build_registry_state(
                 valid_variants.push(var);
             }
             desc.runtime_variants = valid_variants;
-            // Infer streaming mode from family/id when reading legacy v2 files lacking `streaming_capability`.
+            // Infer streaming compute unit purely from backend/capabilities declared in JSON (zero hardcoded model IDs).
             if raw.get("streaming_capability").is_none() {
-                if desc.id.starts_with("moonshine-streaming") {
-                    desc.streaming_capability.mode = "native_chunk_streaming".to_string();
-                    desc.streaming_capability.chunk_ms = 100;
-                    desc.streaming_capability.min_audio_ms = 160;
-                    desc.streaming_capability.preferred_compute_unit =
-                        "cpu_and_neural_engine".to_string();
-                } else if desc.id == "parakeet-ultra" {
+                let has_coreml = desc
+                    .runtime_variants
+                    .iter()
+                    .any(|v| v.backend == "fluidaudio_coreml" || v.backend == "coreml");
+                if has_coreml {
                     desc.streaming_capability.preferred_compute_unit =
                         "cpu_and_neural_engine".to_string();
                 }
@@ -2301,7 +2093,8 @@ fn build_registry_state(
         }
     }
 
-    // Build adapters (ONNX fallback first so FluidAudioCoreMlAdapter can delegate cleanly if C-ABI unlinked).
+    // Build adapters purely by JSON `backend` / `streaming_capability.mode` (zero hardcoded model-name checks).
+    // Build ONNX authoritative fallback first so CoreML ANE adapters can delegate cleanly if C-ABI is unlinked.
     let mut adapters: HashMap<String, Arc<dyn SttAdapter>> = HashMap::new();
     let mut shared_onnx_fallback: Option<Arc<dyn SttAdapter>> = None;
 
@@ -2310,7 +2103,7 @@ fn build_registry_state(
         else {
             continue;
         };
-        if var.backend == "onnx_asr" && desc.id.contains("parakeet") {
+        if var.backend == "onnx_asr" && desc.streaming_capability.mode != "native_chunk_streaming" {
             let discovered = discovered_models
                 .iter()
                 .find(|m| m.engine_id == desc.id && m.variant_id == var.variant_id)
@@ -2361,9 +2154,7 @@ fn build_registry_state(
                 desc.streaming_capability.clone(),
                 shared_onnx_fallback.clone(),
             ))
-        } else if desc.id.starts_with("moonshine-streaming")
-            || desc.streaming_capability.mode == "native_chunk_streaming"
-        {
+        } else if desc.streaming_capability.mode == "native_chunk_streaming" {
             Arc::new(MoonshineStreamingAdapter {
                 engine_id: desc.id.clone(),
                 variant_id,

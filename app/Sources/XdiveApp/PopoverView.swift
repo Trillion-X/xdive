@@ -20,9 +20,8 @@ typealias PopoverResizeEdge = ScreenLookResizeEdge
 /// mention dropdown, and decision actions. Every nested surface satisfies `R_outer - inset = R_inner`.
 enum PopoverRoomMetrics {
     static let cardRadius: CGFloat = Theme.Radius.card // 12pt
-    static let chatBodyInset: CGFloat = 3
-    static let composerTrayRadius: CGFloat = Theme.Radius.concentricInner(outer: cardRadius, inset: chatBodyInset) // 9pt
-    static let composerRailInset: CGFloat = 3
+    static let composerRailInset: CGFloat = 10
+    static let composerTrayRadius: CGFloat = Theme.Radius.concentricOuter(inner: Theme.Radius.chip, inset: composerRailInset) // 16pt
     static let composerButtonRadius: CGFloat = Theme.Radius.concentricInner(outer: composerTrayRadius, inset: composerRailInset) // 6pt
     static let headerBadgeInset: CGFloat = 6
     static let headerBadgeRadius: CGFloat = Theme.Radius.concentricInner(outer: cardRadius, inset: headerBadgeInset) // 6pt
@@ -1338,11 +1337,7 @@ struct PopoverView: View {
             HStack(spacing: 4) {
                 // Invite (unified hover + direct-click popover)
                 Button {
-                    if !shotStatic && !state.surfaceShare.isSharing {
-                        Task { @MainActor in
-                            _ = await state.surfaceShare.startSharing()
-                        }
-                    }
+                    ensureInviteLinkReady()
                     hoverPopoverGroup.toggleClickPin(id: "invite")
                 } label: {
                     inviteHeaderLabel(active: inviteActive)
@@ -1351,14 +1346,18 @@ struct PopoverView: View {
                 .fixedSize(horizontal: true, vertical: false)
                 .onHover { hovering in
                     inviteHovered = hovering
-                    if hovering && !shotStatic && !state.surfaceShare.isSharing {
-                        Task { @MainActor in
-                            _ = await state.surfaceShare.startSharing()
-                        }
+                    if hovering {
+                        ensureInviteLinkReady()
                     }
                 }
                 .screenLookHoverPopover(id: "invite", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-                    inviteHoverPopoverContent
+                    InviteHoverPopoverView(
+                        surfaceShare: state.surfaceShare,
+                        roomDisplayName: state.activeRoomDisplayName,
+                        controlSocketPort: state.controlSocketPort,
+                        inviteCopied: $inviteCopied,
+                        showShareQRPopover: $showShareQRPopover
+                    )
                 }
                 .accessibilityLabel(inviteCopied ? "Copied invite" : "Invite anyone to this room")
 
@@ -1695,6 +1694,20 @@ struct PopoverView: View {
         .glassControlFace(elevated: true, cornerRadius: PopoverRoomMetrics.cardRadius)
     }
 
+    /// Hydrates an existing active room link first (zero redundant ScreenCaptureKit restart),
+    /// and starts sharing only if no room link exists yet. Deduped via `surfaceShare.isBusy`.
+    private func ensureInviteLinkReady() {
+        guard !shotStatic else { return }
+        let share = state.surfaceShare
+        if share.isSharing, let existing = share.shareLink, !existing.isEmpty {
+            return
+        }
+        guard !share.isBusy else { return }
+        Task { @MainActor in
+            await share.ensureShareLink()
+        }
+    }
+
     private func inviteHeaderLabel(active: Bool) -> some View {
         HStack(spacing: 4) {
             Image(systemName: inviteCopied ? "checkmark" : "paperplane")
@@ -1709,80 +1722,6 @@ struct PopoverView: View {
         .frame(height: 28)
         .glassControlFace(elevated: active, hovered: inviteHovered, cornerRadius: Theme.Radius.button)
         .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous))
-    }
-
-    @ViewBuilder
-    private var inviteHoverPopoverContent: some View {
-        let liveLink = state.surfaceShare.shareLink ?? ""
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Invite anyone to \(state.activeRoomDisplayName)")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(P.ink)
-
-            HStack(spacing: 8) {
-                if !liveLink.isEmpty {
-                    Text(liveLink)
-                        .font(.system(size: 10.5, weight: .regular, design: .monospaced))
-                        .foregroundStyle(P.ink2)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Text("Starting room link…")
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(P.ink3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                Button {
-                    let textToCopy = liveLink.isEmpty ? GroupCallInvite.line(port: state.controlSocketPort) : liveLink
-                    let pb = NSPasteboard.general
-                    pb.clearContents()
-                    pb.setString(textToCopy, forType: .string)
-                    withAnimation(Theme.Motion.snappy) { inviteCopied = true }
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(1500))
-                        withAnimation(Theme.Motion.snappy) { inviteCopied = false }
-                    }
-                } label: {
-                    Image(systemName: inviteCopied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(inviteCopied ? P.landed : P.ink)
-                        .frame(width: 26, height: 24)
-                        .background {
-                            TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                        }
-                }
-                .buttonStyle(TactilePressStyle(isIcon: true))
-                .xdiveTooltip("Copy universal room link")
-
-                if !liveLink.isEmpty {
-                    Button {
-                        showShareQRPopover.toggle()
-                    } label: {
-                        Image(systemName: "qrcode")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(P.ink)
-                            .frame(width: 26, height: 24)
-                            .background {
-                                TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                            }
-                    }
-                    .buttonStyle(TactilePressStyle(isIcon: true))
-                    .xdiveTooltip("Show QR code")
-                    .popover(isPresented: $showShareQRPopover, arrowEdge: .bottom) {
-                        ShareQRCodePopoverContent(link: liveLink)
-                    }
-                }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                BorderlessTonalGlassWell(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, lifted: false)
-            )
-        }
-        .padding(4)
-        .frame(width: 288)
     }
 
     /// Coalesced, sanitized room messages (zero `"Sent to "` acks, zero lone fillers, 45s same-speaker merge).
@@ -2949,8 +2888,8 @@ struct PopoverView: View {
                             .accessibilityLabel(placeholder)
                     }
                 }
-                .padding(.horizontal, 10)
-                .padding(.top, 7)
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
                 .padding(.bottom, 4)
 
                 // Bottom action row INSIDE the borderless tonal Liquid Glass composer container
@@ -3694,6 +3633,94 @@ struct PopoverLiveWaveView: View {
         .buttonStyle(TactilePressStyle())
         .accessibilityLabel(active ? "Stop listening" : "Talk to xdive")
         .xdiveTooltip(active ? "Click to stop listening" : "Click or hold to talk", shortcut: active ? nil : shortcutWords)
+    }
+}
+
+/// Reactive Invite hover/click popover content observing `LiveSurfaceShareController` directly
+/// so the live share URL populates immediately without waiting for an unrelated `AppState` redraw.
+private struct InviteHoverPopoverView: View {
+    @ObservedObject var surfaceShare: LiveSurfaceShareController
+    let roomDisplayName: String
+    let controlSocketPort: Int
+    @Binding var inviteCopied: Bool
+    @Binding var showShareQRPopover: Bool
+
+    var body: some View {
+        let liveLink = surfaceShare.shareLink ?? ""
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Invite anyone to \(roomDisplayName)")
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(P.ink)
+
+            HStack(spacing: 8) {
+                if !liveLink.isEmpty {
+                    Text(liveLink)
+                        .font(.system(size: 10.5, weight: .regular, design: .monospaced))
+                        .foregroundStyle(P.ink2)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else if surfaceShare.isOffline {
+                    Text("Not connected — copy local invite")
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(P.ink3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                } else {
+                    Text("Starting room link…")
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(P.ink3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
+                Button {
+                    let textToCopy = liveLink.isEmpty ? GroupCallInvite.line(port: controlSocketPort) : liveLink
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(textToCopy, forType: .string)
+                    withAnimation(Theme.Motion.snappy) { inviteCopied = true }
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(1500))
+                        withAnimation(Theme.Motion.snappy) { inviteCopied = false }
+                    }
+                } label: {
+                    Image(systemName: inviteCopied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(inviteCopied ? P.landed : P.ink)
+                        .frame(width: 26, height: 24)
+                        .background {
+                            TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                        }
+                }
+                .buttonStyle(TactilePressStyle(isIcon: true))
+                .xdiveTooltip("Copy universal room link")
+
+                if !liveLink.isEmpty {
+                    Button {
+                        showShareQRPopover.toggle()
+                    } label: {
+                        Image(systemName: "qrcode")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(P.ink)
+                            .frame(width: 26, height: 24)
+                            .background {
+                                TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
+                            }
+                    }
+                    .buttonStyle(TactilePressStyle(isIcon: true))
+                    .xdiveTooltip("Show QR code")
+                    .popover(isPresented: $showShareQRPopover, arrowEdge: .bottom) {
+                        ShareQRCodePopoverContent(link: liveLink)
+                    }
+                }
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                BorderlessTonalGlassWell(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, lifted: false)
+            )
+        }
+        .padding(4)
+        .frame(width: 288)
     }
 }
 

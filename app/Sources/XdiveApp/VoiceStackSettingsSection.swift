@@ -143,7 +143,53 @@ struct VoiceStackInterruptionMode: Codable, Equatable, Identifiable {
     }
 }
 
+struct VoiceStackVoiceEngine: Codable, Equatable, Identifiable {
+    let id: String
+    let label: String
+    let wireDialect: String?
+    let billingTier: String?
+    let baseURL: String?
+    let model: String?
+
+    enum CodingKeys: String, CodingKey {
+        case id
+        case label
+        case displayName = "display_name"
+        case wireDialect = "wire_dialect"
+        case billingTier = "billing_tier"
+        case baseURL = "base_url"
+        case model
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        let decodedLabel = try c.decodeIfPresent(String.self, forKey: .label)
+        let decodedDisplay = try c.decodeIfPresent(String.self, forKey: .displayName)
+        label = (decodedLabel?.isEmpty == false ? decodedLabel : decodedDisplay) ?? id
+        wireDialect = try c.decodeIfPresent(String.self, forKey: .wireDialect)
+        billingTier = try c.decodeIfPresent(String.self, forKey: .billingTier)
+        baseURL = try c.decodeIfPresent(String.self, forKey: .baseURL)
+        model = try c.decodeIfPresent(String.self, forKey: .model)
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(label, forKey: .label)
+        try c.encodeIfPresent(wireDialect, forKey: .wireDialect)
+        try c.encodeIfPresent(billingTier, forKey: .billingTier)
+        try c.encodeIfPresent(baseURL, forKey: .baseURL)
+        try c.encodeIfPresent(model, forKey: .model)
+    }
+
+    var pickerLabel: String {
+        VoiceStackSttEngine.cleanEngineLabel(label)
+    }
+}
+
 struct VoiceStackActiveSelection: Codable, Equatable {
+    var voiceEngineId: String?
     var sttEngineId: String?
     var ttsEngineId: String?
     var ttsUrl: String?
@@ -155,6 +201,7 @@ struct VoiceStackActiveSelection: Codable, Equatable {
     var model: String?
 
     enum CodingKeys: String, CodingKey {
+        case voiceEngineId = "voice_engine_id"
         case sttEngineId = "stt_engine_id"
         case ttsEngineId = "tts_engine_id"
         case ttsUrl = "tts_url"
@@ -169,6 +216,7 @@ struct VoiceStackActiveSelection: Codable, Equatable {
 
 struct VoiceStackSnapshot: Codable, Equatable {
     let ok: Bool
+    let voiceEngines: [VoiceStackVoiceEngine]
     let sttEngines: [VoiceStackSttEngine]
     let ttsEngines: [VoiceStackTtsEngine]
     let aiInterruptionModes: [VoiceStackInterruptionMode]
@@ -176,10 +224,21 @@ struct VoiceStackSnapshot: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case ok
+        case voiceEngines = "voice_engines"
         case sttEngines = "stt_engines"
         case ttsEngines = "tts_engines"
         case aiInterruptionModes = "ai_interruption_modes"
         case active
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        ok = try c.decode(Bool.self, forKey: .ok)
+        voiceEngines = try c.decodeIfPresent([VoiceStackVoiceEngine].self, forKey: .voiceEngines) ?? []
+        sttEngines = try c.decodeIfPresent([VoiceStackSttEngine].self, forKey: .sttEngines) ?? []
+        ttsEngines = try c.decodeIfPresent([VoiceStackTtsEngine].self, forKey: .ttsEngines) ?? []
+        aiInterruptionModes = try c.decodeIfPresent([VoiceStackInterruptionMode].self, forKey: .aiInterruptionModes) ?? []
+        active = try c.decode(VoiceStackActiveSelection.self, forKey: .active)
     }
 }
 
@@ -253,6 +312,46 @@ final class VoiceStackStore: ObservableObject {
         }
     }
 
+    func registerCustomEngine(
+        kind: String,
+        id: String,
+        label: String,
+        baseURL: String,
+        model: String,
+        select: Bool = true,
+        authToken: String? = nil
+    ) async -> Bool {
+        var payload: [String: Any] = [
+            "kind": kind,
+            "id": id.trimmingCharacters(in: .whitespacesAndNewlines),
+            "label": label.trimmingCharacters(in: .whitespacesAndNewlines),
+            "select": select,
+        ]
+        let cleanURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !cleanURL.isEmpty { payload["base_url"] = cleanURL }
+        if !cleanModel.isEmpty { payload["model"] = cleanModel }
+        guard let body = try? JSONSerialization.data(withJSONObject: payload, options: []) else { return false }
+        var req = URLRequest(url: endpointURL.appendingPathComponent("register"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        applyAuth(to: &req, fallbackToken: authToken)
+        req.httpBody = body
+        do {
+            let (data, resp) = try await session.data(for: req)
+            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+                errorMessage = "Could not register custom engine."
+                return false
+            }
+            snapshot = try JSONDecoder().decode(VoiceStackSnapshot.self, from: data)
+            errorMessage = nil
+            return true
+        } catch {
+            errorMessage = "Voice service is offline."
+            return false
+        }
+    }
+
     static func friendlyLanguageLabel(_ code: String) -> String {
         let trimmed = code.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return "Default" }
@@ -280,6 +379,12 @@ final class VoiceStackStore: ObservableObject {
 struct VoiceStackSettingsSection: View {
     @ObservedObject var state: AppState
     @StateObject private var store = VoiceStackStore()
+    @State private var showAddCustomEngine = false
+    @State private var customKind = "voice_engine"
+    @State private var customID = ""
+    @State private var customLabel = ""
+    @State private var customBaseURL = ""
+    @State private var customModel = ""
 
     private var daemonAuthToken: String? {
         state.brain.ownerToken(for: ScreenLayerHostController.daemonURL())
@@ -308,6 +413,15 @@ struct VoiceStackSettingsSection: View {
     var body: some View {
         SettingsSection(title: "Voice & Ears Stack") {
             if let snap = activeSnapshot {
+                let voiceEngineOptions: [ScreenLookDropdownOption<String>] = snap.voiceEngines.map { eng in
+                    ScreenLookDropdownOption(
+                        value: eng.id,
+                        label: eng.pickerLabel,
+                        subtitle: eng.wireDialect == "local_cascade_inproc" ? "Local on this Mac" : (eng.billingTier ?? "Streaming"),
+                        statusDotColor: eng.wireDialect == "local_cascade_inproc" ? P.landed : P.ink3
+                    )
+                }
+
                 let sttOptions: [ScreenLookDropdownOption<String>] = snap.sttEngines.map { eng in
                     ScreenLookDropdownOption(
                         value: eng.id,
@@ -355,6 +469,25 @@ struct VoiceStackSettingsSection: View {
                         subtitle: mode.description,
                         symbol: mode.allowMidSentenceInterjection ? "bubble.left.and.bubble.right" : "hand.raised"
                     )
+                }
+
+                if !voiceEngineOptions.isEmpty {
+                    ScreenLookSettingsRow(title: "Live voice engine") {
+                        ScreenLookDropdown(
+                            selection: Binding(
+                                get: { snap.active.voiceEngineId ?? snap.voiceEngines.first?.id ?? "" },
+                                set: { picked in
+                                    Task { await store.update(["voice_engine_id": picked], authToken: daemonAuthToken) }
+                                }
+                            ),
+                            options: voiceEngineOptions,
+                            placeholder: "Choose voice engine",
+                            minWidth: 184,
+                            maxWidth: 256,
+                            popoverMinWidth: 270,
+                            accessibilityLabel: "Live voice engine"
+                        )
+                    }
                 }
 
                 ScreenLookSettingsRow(title: "Ears (speech recognition)") {
@@ -459,6 +592,72 @@ struct VoiceStackSettingsSection: View {
                         popoverMinWidth: 300,
                         accessibilityLabel: "When AI can interrupt you"
                     )
+                }
+
+                ScreenLookSettingsRow(
+                    title: "Custom engine",
+                    subtitle: "Add any local or OpenAI-compatible voice, TTS, or STT engine into JSON"
+                ) {
+                    ScreenLookTactileButton(
+                        title: showAddCustomEngine ? "Cancel" : "Add engine",
+                        variant: .secondary
+                    ) {
+                        showAddCustomEngine.toggle()
+                    }
+                }
+
+                if showAddCustomEngine {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            ScreenLookDropdown(
+                                selection: $customKind,
+                                options: [
+                                    ScreenLookDropdownOption(value: "voice_engine", label: "Live voice engine"),
+                                    ScreenLookDropdownOption(value: "tts", label: "Voice output (TTS)"),
+                                    ScreenLookDropdownOption(value: "stt", label: "Speech recognition (STT)"),
+                                ],
+                                placeholder: "Type",
+                                minWidth: 156,
+                                maxWidth: 190
+                            )
+                            TextField("Engine ID (e.g. my-local-llm)", text: $customID)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        HStack(spacing: 8) {
+                            TextField("Label", text: $customLabel)
+                                .textFieldStyle(.roundedBorder)
+                            TextField("Base URL (optional, e.g. http://127.0.0.1:11434/v1)", text: $customBaseURL)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        HStack(spacing: 8) {
+                            TextField("Model ID (optional)", text: $customModel)
+                                .textFieldStyle(.roundedBorder)
+                            ScreenLookTactileButton(title: "Save & use", variant: .primary) {
+                                let id = customID.trimmingCharacters(in: .whitespacesAndNewlines)
+                                guard !id.isEmpty else { return }
+                                let lbl = customLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+                                Task {
+                                    let ok = await store.registerCustomEngine(
+                                        kind: customKind,
+                                        id: id,
+                                        label: lbl.isEmpty ? id : lbl,
+                                        baseURL: customBaseURL,
+                                        model: customModel,
+                                        select: true,
+                                        authToken: daemonAuthToken
+                                    )
+                                    if ok {
+                                        customID = ""
+                                        customLabel = ""
+                                        customBaseURL = ""
+                                        customModel = ""
+                                        showAddCustomEngine = false
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    .padding(.vertical, 6)
                 }
             } else {
                 ScreenLookSettingsRow(

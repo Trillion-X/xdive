@@ -240,11 +240,10 @@ public struct SessionSurfaceReport: Codable, Equatable, Sendable {
 
 // MARK: - Live mode (README: Live mode)
 
-/// Live backends the app may start. Untested ones (the Qwen Omni stub) and
-/// the offline fake stay reachable from `xdive-client` for development only.
+/// Live backends resolved dynamically from `tools/route-model-calls/read-data/vendors.json`.
 public enum LiveProviders {
-    public static let appDefault = "gemini-live:gemini-live-1"
-    public static let appVendors: Set<String> = ["gemini-live", "gemini", "gemini-duplex", "openai-realtime", "realtime", "openai"]
+    public static var appDefault: String { XdiveDataRegistry.liveProviderDefaults().defaultSpec }
+    public static var appVendors: Set<String> { XdiveDataRegistry.liveProviderDefaults().vendors }
 
     /// `spec` when the app may use it, else the default.
     public static func forApp(_ spec: String?) -> String {

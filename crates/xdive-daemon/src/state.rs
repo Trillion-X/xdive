@@ -2558,6 +2558,15 @@ impl DaemonState {
         Ok(updated)
     }
 
+    pub fn register_voice_engine(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+        let updated = self.voice_runtime.register_custom_voice_engine(payload)?;
+        self.broadcast_ws(&json!({
+            "type": "voice_stack:updated",
+            "voice_stack": updated,
+        }));
+        Ok(updated)
+    }
+
     pub fn set_actual_http_port(&self, port: u16) {
         if let Ok(mut guard) = self.actual_http_port.write() {
             *guard = port;
@@ -5519,7 +5528,10 @@ impl DaemonState {
                 .and_then(|v| v.as_str())
                 .unwrap_or(&provider)
                 .to_string();
-            let where_map_val = obj.get("where_map").cloned().unwrap_or_else(|| json!({}));
+            let mut where_map_val = obj.get("where_map").cloned().unwrap_or_else(|| json!({}));
+            if let Some(wm_obj) = where_map_val.as_object_mut() {
+                self.enrich_where_with_t3_thread(wm_obj, &id, session_id_str);
+            }
             let where_hash: std::collections::HashMap<String, String> = where_map_val
                 .as_object()
                 .map(|m| {
@@ -5846,6 +5858,50 @@ impl DaemonState {
         wake_mailbox_call(&self.engines.wake_hearing, req)
     }
 
+    /// Enriches `where_map` with `T3CODE_THREAD_ID` when a native provider actor (e.g. `agy:<uuid>`,
+    /// `claude:<uuid>`, `codex:<uuid>`) is hosted inside a live T3 Code thread, so `wake::route_for`
+    /// selects `t3 thread send` and messages appear directly in the T3 Code chat.
+    pub fn enrich_where_with_t3_thread(
+        &self,
+        where_map: &mut Map<String, Value>,
+        actor_id: &str,
+        session_id: Option<&str>,
+    ) {
+        if where_map
+            .get("T3CODE_THREAD_ID")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+        {
+            return;
+        }
+        let mut candidates: Vec<String> = Vec::new();
+        if !actor_id.trim().is_empty() {
+            candidates.push(actor_id.trim().to_string());
+        }
+        if let Some(sid) = session_id.map(str::trim).filter(|s| !s.is_empty()) {
+            candidates.push(sid.to_string());
+        }
+        for key in ["AGY_CONVERSATION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID"] {
+            if let Some(val) = where_map
+                .get(key)
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                candidates.push(val.to_string());
+            }
+        }
+        for cand in candidates {
+            if let Some(t3_tid) = self.title_resolver.t3_thread_id_for(&cand) {
+                if crate::wake::is_safe_id(&t3_tid) {
+                    where_map.insert("T3CODE_THREAD_ID".to_string(), Value::String(t3_tid));
+                    return;
+                }
+            }
+        }
+    }
+
     /// Resolve a target actor ID (or name) to `(actor_id, display_name, where_map)` across
     /// connected MCP listeners AND discovered local CLI/IDE actors.
     pub fn resolve_actor_where(&self, target: &str) -> (String, String, Map<String, Value>) {
@@ -5863,9 +5919,10 @@ impl DaemonState {
                     || id.eq_ignore_ascii_case(&wanted_lc)
                     || name.eq_ignore_ascii_case(&wanted_lc)
                 {
-                    let where_map = crate::wake::where_for_actor(
+                    let sid = row.get("session_id").and_then(|v| v.as_str());
+                    let mut where_map = crate::wake::where_for_actor(
                         row.get("where"),
-                        row.get("session_id").and_then(|v| v.as_str()),
+                        sid,
                         row.get("harness_id")
                             .or_else(|| row.get("kind"))
                             .and_then(|v| v.as_str()),
@@ -5873,6 +5930,7 @@ impl DaemonState {
                         &rules,
                         &catalog,
                     );
+                    self.enrich_where_with_t3_thread(&mut where_map, id, sid);
                     return (id.to_string(), name.to_string(), where_map);
                 }
             }
@@ -5943,17 +6001,30 @@ impl DaemonState {
                         cl.contains("stream") || cl.contains("duplex") || cl.contains("realtime")
                     }) || peer.harness_kind.eq_ignore_ascii_case("stream");
                     if is_stream {
-                        // Never broadcast a dead-end "heard you. Start a live voice model or add a key"
-                        // fake-reply toast (L101). Return a structured setup_required receipt instead.
-                        receipts.push(json!({
-                            "actor_id": peer.id,
-                            "mode": "setup_required",
-                            "reason": if peer.endpoint_url.is_some() {
-                                "stream_endpoint_unreachable"
-                            } else {
-                                "no_live_stream_endpoint"
-                            },
-                        }));
+                        let resolved_engine = self
+                            .voice_runtime
+                            .resolve_voice_engine_entry(peer.adapter_id.as_deref());
+                        let is_local_cascade = resolved_engine
+                            .as_ref()
+                            .and_then(|e| e.get("wire_dialect").and_then(|v| v.as_str()))
+                            == Some("local_cascade_inproc");
+                        if is_local_cascade {
+                            receipts.push(json!({
+                                "actor_id": peer.id,
+                                "mode": "local_cascade_inproc",
+                                "handled_by": "voice_runtime",
+                            }));
+                        } else {
+                            receipts.push(json!({
+                                "actor_id": peer.id,
+                                "mode": "setup_required",
+                                "reason": if peer.endpoint_url.is_some() {
+                                    "stream_endpoint_unreachable"
+                                } else {
+                                    "no_live_stream_endpoint"
+                                },
+                            }));
+                        }
                         continue;
                     }
 

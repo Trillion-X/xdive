@@ -56,6 +56,11 @@
   },
   "stt_selection_policy": {
     "role_defaults": {
+      "live_verbatim": [
+        "parakeet-ultra",
+        "parakeet-tdt-0.6b-v3",
+        "cohere-transcribe-2.0-nano"
+      ],
       "coordinator_fast_verbatim": [
         "parakeet-ultra",
         "parakeet-tdt-0.6b-v3",
@@ -486,13 +491,15 @@
   "engines": [
     {
       "id": "cascaded_local_splash_kokoro",
-      "display_name": "Cascaded Local (Parakeet + Splash Qwen4 + Kokoro)",
+      "display_name": "Cascaded Local (Parakeet + Local NPU + Kokoro)",
       "provider": "local",
       "harness_kind": "stream",
       "family": "cascaded_duplex",
       "transport_adapter_id": "cascaded_duplex",
       "wire_dialect": "local_cascade_inproc",
       "default_model": "cascaded-local",
+      "reply_provider_order": ["configured_voice_llm", "local_coreai_npu"],
+      "system_prompt": "You are xdive, a live real-time voice assistant running on the user's Mac. Every word you output is automatically spoken aloud to the user right now through their local voice synthesizer, so you CAN speak out loud — never say you are a text-only model or cannot speak out loud. Answer directly in 1 to 2 short natural spoken sentences with no markdown, lists, or filler.",
       "billing_tier": "free_local",
       "requires_explicit_user_pick": false,
       "duplex_mode": "vad_barge_in_cascade",

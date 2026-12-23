@@ -1,0 +1,89 @@
+import Foundation
+
+/// Single canonical Open-DATA JSON loader for `XdiveCore` (and downstream `XdiveClient` / `XdiveApp`).
+/// Discovers registries from the packaged app bundle (`Contents/Resources/brain/...`), repo checkout
+/// (`tools/...`), or user overlay (`~/.xdive/...`) so zero model/provider/engine lists live in Swift code.
+public enum XdiveDataRegistry {
+    public static func discoverJSON(relativePath: String) -> Data? {
+        let fm = FileManager.default
+        var roots: [URL] = []
+        if let resURL = Bundle.main.resourceURL {
+            roots.append(resURL.appendingPathComponent("brain"))
+            roots.append(resURL)
+        }
+        #if DEBUG
+        roots.append(URL(fileURLWithPath: #filePath).deletingLastPathComponent())
+        #endif
+        roots.append(URL(fileURLWithPath: BrainLaunch.rootNextTo(bundlePath: Bundle.main.bundlePath)))
+        roots.append(URL(fileURLWithPath: fm.currentDirectoryPath))
+        roots.append(Bundle.main.bundleURL)
+
+        for start in roots {
+            var dir = start
+            for _ in 0..<10 {
+                let candidate = dir.appendingPathComponent(relativePath)
+                if fm.fileExists(atPath: candidate.path), let data = try? Data(contentsOf: candidate) {
+                    return data
+                }
+                let parent = dir.deletingLastPathComponent()
+                if parent.path == dir.path { break }
+                dir = parent
+            }
+        }
+        return nil
+    }
+
+    /// Loads `tools/route-model-calls/read-data/vendors.json` as a raw JSON dictionary.
+    public static func loadVendorsDocument() -> [String: Any] {
+        guard let data = discoverJSON(relativePath: "tools/route-model-calls/read-data/vendors.json"),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return [:]
+        }
+        return obj
+    }
+
+    /// Returns JSON-declared `suggested_models` for `vendor` from `vendors.json`.
+    public static func suggestedModels(forVendor vendor: String) -> [String] {
+        let doc = loadVendorsDocument()
+        guard let vendors = doc["vendors"] as? [String: [String: Any]],
+              let entry = vendors[vendor.lowercased()] ?? vendors[vendor],
+              let list = entry["suggested_models"] as? [String] else {
+            return []
+        }
+        return list
+    }
+
+    /// Returns JSON-declared `live` vendor IDs and default live spec from `vendors.json`.
+    public static func liveProviderDefaults() -> (defaultSpec: String, vendors: Set<String>, keyEnvByVendor: [String: String]) {
+        let doc = loadVendorsDocument()
+        guard let vendors = doc["vendors"] as? [String: [String: Any]] else {
+            return ("gemini-live:gemini-live-1", ["gemini-live", "gemini", "gemini-duplex", "openai-realtime", "realtime", "openai"], [:])
+        }
+        var allowed: Set<String> = []
+        var keyByVendor: [String: String] = [:]
+        var defaultSpec: String?
+        for (vendorID, row) in vendors {
+            guard let liveKind = row["live"] as? String, !liveKind.isEmpty else { continue }
+            let low = vendorID.lowercased()
+            if liveKind == "fake" || liveKind == "qwen" { continue }
+            allowed.insert(low)
+            if low == "gemini-live" { allowed.insert("gemini-duplex") }
+            if let defModel = row["live_default_model"] as? String, !defModel.isEmpty, defaultSpec == nil {
+                defaultSpec = "\(low):\(defModel)"
+            }
+            if let envs = row["key_env"] as? [String], let first = envs.first {
+                keyByVendor[low] = first
+            } else if let kv = row["key_vendor"] as? String,
+                      let parent = vendors[kv],
+                      let envs = parent["key_env"] as? [String],
+                      let first = envs.first {
+                keyByVendor[low] = first
+                if low == "gemini-live" { keyByVendor["gemini-duplex"] = first }
+            }
+        }
+        if allowed.isEmpty {
+            allowed = ["gemini-live", "gemini", "gemini-duplex", "openai-realtime", "realtime", "openai"]
+        }
+        return (defaultSpec ?? "gemini-live:gemini-live-1", allowed, keyByVendor)
+    }
+}

@@ -459,6 +459,7 @@ fn dispatch_tool_call(
         "xdive_drop_ack" => ctx.call_control("drop_ack", args),
         "voice__list_stack" => ctx.call_control("voice_list_stack", args),
         "voice__configure_stack" => ctx.call_control("voice_configure_stack", args),
+        "voice__register_engine" => ctx.call_control("voice_register_engine", args),
         other => Err(format!("unknown tool: {other}")),
     };
 

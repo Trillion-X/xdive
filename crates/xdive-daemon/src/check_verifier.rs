@@ -55,65 +55,8 @@ pub const DEFAULT_CHECK_POLICY_JSON: &str = r#"{
   "honest_blind_reason": "visual_verification_unavailable"
 }"#;
 
-pub const DEFAULT_MULTIMODAL_ENDPOINTS_JSON: &str = r#"{
-  "schema": "xdive.multimodal-endpoints.v1",
-  "roles": {
-    "grounder": {
-      "default_provider": null,
-      "fallback_order": ["local_dexter_ws", "local_uitars_1_5_7b", "local_qwen3_vl_4b", "configured_coordinator_vision"]
-    },
-    "checker_text": {
-      "default_provider": "configured_coordinator",
-      "fallback_order": ["configured_coordinator"]
-    },
-    "checker_vision": {
-      "default_provider": "configured_coordinator_vision",
-      "fallback_order": ["configured_coordinator_vision", "local_qwen3_vl_4b"]
-    }
-  },
-  "providers": {
-    "configured_coordinator": {
-      "kind": "coordinator_active_endpoint",
-      "supports_vision": false,
-      "timeout_ms": 6000
-    },
-    "configured_coordinator_vision": {
-      "kind": "coordinator_active_endpoint",
-      "supports_vision": true,
-      "coord_space": "pixels",
-      "timeout_ms": 8000
-    },
-    "local_dexter_ws": {
-      "kind": "msgpack_ws_pointer",
-      "base_url_env": "XDIVE_DEXTER_WS_URL",
-      "model": "Dexter-1-0.8B",
-      "supports_vision": true,
-      "coord_space": "normalized",
-      "max_edge_px": 1280,
-      "timeout_ms": 3000
-    },
-    "local_uitars_1_5_7b": {
-      "kind": "openai_compatible",
-      "base_url_env": "XDIVE_GROUNDER_URL",
-      "model": "ByteDance-Seed/UI-TARS-1.5-7B",
-      "license": "Apache-2.0",
-      "supports_vision": true,
-      "coord_space": "norm1000",
-      "max_edge_px": 1280,
-      "timeout_ms": 8000
-    },
-    "local_qwen3_vl_4b": {
-      "kind": "openai_compatible",
-      "base_url_env": "XDIVE_VISION_URL",
-      "model": "Qwen/Qwen3-VL-4B-Instruct",
-      "license": "Apache-2.0",
-      "supports_vision": true,
-      "coord_space": "pixels",
-      "max_edge_px": 1280,
-      "timeout_ms": 8000
-    }
-  }
-}"#;
+pub const DEFAULT_MULTIMODAL_ENDPOINTS_JSON: &str =
+    include_str!("../../../tools/route-model-calls/read-data/multimodal-endpoints.json");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CheckTierSpec {

@@ -16,6 +16,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 const DEFAULT_CATALOG_REL: &str = "route-model-calls/read-data/agent-harnesses.json";
+const EMBEDDED_WAKE_RULES_JSON: &str = include_str!("../../../src/xdive/wake.json");
+const EMBEDDED_HARNESS_CATALOG_JSON: &str =
+    include_str!("../../../tools/route-model-calls/read-data/agent-harnesses.json");
 const DEFAULT_BRIEF_TEXT_LIMIT: usize = 300;
 const SEEDS_READ_INSTRUCTION: &str =
     "Before you state what was decided or what state something is in, read these rows. End your reply with one line exactly: SEEDS-READ: {\"subject\": \"<the terms>\", \"read_seed_ids\": [<the ids you read, newest first>], \"statement\": \"<your answer in one sentence>\"}. A newer seed undoes an older decision only when it names the decision row in its came_from.replaces.";
@@ -253,7 +256,16 @@ pub fn load_harness_catalog(
         env_catalog,
         env_tool_registry,
     ) else {
-        return Vec::new();
+        if catalog_path.is_some() {
+            return Vec::new();
+        }
+        return serde_json::from_str::<Value>(EMBEDDED_HARNESS_CATALOG_JSON)
+            .ok()
+            .and_then(|raw| raw.get("harnesses").and_then(|v| v.as_array()).cloned())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|v| v.is_object())
+            .collect();
     };
     let Ok(meta) = fs::metadata(&target) else {
         return Vec::new();
@@ -1469,7 +1481,7 @@ fn load_default_rules(tools_roots: &[PathBuf], project_root: Option<&Path>) -> V
             }
         }
     }
-    json!({})
+    serde_json::from_str(EMBEDDED_WAKE_RULES_JSON).unwrap_or_else(|_| json!({}))
 }
 
 fn req_rules(req: &Value, tools_roots: &[PathBuf], project_root: Option<&Path>) -> Value {

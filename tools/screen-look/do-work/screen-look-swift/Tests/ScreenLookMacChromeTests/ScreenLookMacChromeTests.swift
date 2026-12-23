@@ -56,4 +56,19 @@ final class ScreenLookMacChromeTests: XCTestCase {
         XCTAssertTrue(receipt.anyDelivered)
         XCTAssertEqual(receipt.honestSummary(missingActionHint: "need SSN sign-in"), "Sent to X, IG · YT, TW need SSN sign-in")
     }
+
+    @MainActor
+    func testHoverPopoverPanelZeroArgInitStaysAbovePopUpMenuLevel() {
+        let panel = ScreenLookHoverPopoverPanel()
+        XCTAssertGreaterThan(
+            panel.level.rawValue,
+            NSWindow.Level.popUpMenu.rawValue,
+            "Hover popover panel must float above .popUpMenu PopoverPanel (never NSWindow.init() level 0)"
+        )
+        XCTAssertTrue(panel.styleMask.contains(.borderless))
+        XCTAssertTrue(panel.styleMask.contains(.nonactivatingPanel))
+        XCTAssertFalse(panel.isOpaque)
+        XCTAssertFalse(panel.hidesOnDeactivate)
+        XCTAssertTrue(panel.isFloatingPanel)
+    }
 }

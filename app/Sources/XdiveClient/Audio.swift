@@ -522,6 +522,11 @@ public protocol MicrophoneStreaming: AnyObject {
     var deviceID: UInt32? { get set }
     func start() throws
     func stop()
+    /// Non-blocking start (dispatches Core Audio / VPIO setup off the main thread on real `MicStreamer`).
+    /// Fake/test mics inherit the synchronous default so unit tests stay 100% deterministic.
+    func startAsync(_ completion: @escaping @Sendable (Error?) -> Void)
+    /// Non-blocking stop (dispatches Core Audio / VPIO teardown off the main thread on real `MicStreamer`).
+    func stopAsync()
 }
 
 public extension MicrophoneStreaming {
@@ -536,11 +541,24 @@ public extension MicrophoneStreaming {
     }
 
     var vqeBackend: String { VoiceProcessingPolicy.softwareDuckingBackend }
+
+    func startAsync(_ completion: @escaping @Sendable (Error?) -> Void) {
+        do {
+            try start()
+            completion(nil)
+        } catch {
+            completion(error)
+        }
+    }
+
+    func stopAsync() {
+        stop()
+    }
 }
 
 /// Microphone -> 24 kHz mono PCM16 chunks with Apple VoiceProcessingIO hardware AEC and safe fallback.
 /// Starting it opens the mic (and may prompt for permission); nothing starts it until the user holds the talk key.
-public final class MicStreamer: MicrophoneStreaming {
+public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     let engine = AVAudioEngine()
     var converter: PCMConverter?
     var chunker = PCMChunker()
@@ -548,8 +566,21 @@ public final class MicStreamer: MicrophoneStreaming {
     public var onLevel: ((Double) -> Void)?
     public var onBands: (([Double]) -> Void)?
     public var onVqeBackendChanged: ((String) -> Void)?
-    public private(set) var running = false
-    public private(set) var vqeBackend: String = VoiceProcessingPolicy.softwareDuckingBackend
+    private let engineQueue = DispatchQueue(label: "ai.xdive.mic-engine", qos: .userInitiated)
+    private let stateLock = NSLock()
+    private var _running = false
+    private var _vqeBackend: String = VoiceProcessingPolicy.softwareDuckingBackend
+    private var _opGeneration: UInt64 = 0
+    public var running: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _running
+    }
+    public var vqeBackend: String {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _vqeBackend
+    }
     public var voiceProcessingPolicy: VoiceProcessingPolicy = .aec
     /// Core Audio device to open; nil = the system default input.
     public var deviceID: UInt32?
@@ -558,37 +589,86 @@ public final class MicStreamer: MicrophoneStreaming {
 
     public static var permission: AVAuthorizationStatus { AVCaptureDevice.authorizationStatus(for: .audio) }
 
+    public func startAsync(_ completion: @escaping @Sendable (Error?) -> Void) {
+        stateLock.lock()
+        _opGeneration &+= 1
+        let gen = _opGeneration
+        let targetDeviceID = deviceID
+        stateLock.unlock()
+        engineQueue.async { [weak self] in
+            guard let self else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            self.stateLock.lock()
+            let stale = (self._opGeneration != gen)
+            self.stateLock.unlock()
+            if stale {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+            do {
+                try self.startOnEngineQueue(deviceID: targetDeviceID)
+                DispatchQueue.main.async { completion(nil) }
+            } catch {
+                DispatchQueue.main.async { completion(error) }
+            }
+        }
+    }
+
+    public func stopAsync() {
+        stateLock.lock()
+        _opGeneration &+= 1
+        stateLock.unlock()
+        engineQueue.async { [weak self] in
+            self?.stopOnEngineQueue()
+        }
+    }
+
     public func start() throws {
+        stateLock.lock()
+        _opGeneration &+= 1
+        let targetDeviceID = deviceID
+        stateLock.unlock()
+        try engineQueue.sync {
+            try startOnEngineQueue(deviceID: targetDeviceID)
+        }
+    }
+
+    private func startOnEngineQueue(deviceID targetDeviceID: UInt32?) throws {
         guard !running else { return }
-        let isBT = Self.isBluetoothAudioRoute(inputDeviceID: deviceID)
-        let isVirtual = Self.isVirtualOrBroadcastAudioRoute(inputDeviceID: deviceID)
+        let isBT = Self.isBluetoothAudioRoute(inputDeviceID: targetDeviceID)
+        let isVirtual = Self.isVirtualOrBroadcastAudioRoute(inputDeviceID: targetDeviceID)
         let rungs = voiceProcessingPolicy.attempts(
-            hasExplicitDevice: deviceID != nil,
+            hasExplicitDevice: targetDeviceID != nil,
             isBluetoothRoute: isBT,
             isVirtualOrBroadcastRoute: isVirtual
         )
         var lastError: Error?
         for rung in rungs {
             do {
-                try startRung(rung)
-                running = true
+                try startRung(rung, deviceID: targetDeviceID)
+                stateLock.lock()
+                _running = true
                 let nextBackend = rung.backendName
-                if vqeBackend != nextBackend {
-                    vqeBackend = nextBackend
-                }
-                onVqeBackendChanged?(vqeBackend)
+                let changed = (_vqeBackend != nextBackend)
+                if changed { _vqeBackend = nextBackend }
+                stateLock.unlock()
+                onVqeBackendChanged?(nextBackend)
                 return
             } catch {
                 lastError = error
                 tearDownFailedStart()
             }
         }
-        vqeBackend = VoiceProcessingPolicy.softwareDuckingBackend
-        onVqeBackendChanged?(vqeBackend)
+        stateLock.lock()
+        _vqeBackend = VoiceProcessingPolicy.softwareDuckingBackend
+        stateLock.unlock()
+        onVqeBackendChanged?(VoiceProcessingPolicy.softwareDuckingBackend)
         throw lastError ?? NSError(domain: "XdiveClient.Audio", code: 1, userInfo: [NSLocalizedDescriptionKey: "microphone start failed"])
     }
 
-    private func startRung(_ rung: VoiceProcessingPolicy.StartRung) throws {
+    private func startRung(_ rung: VoiceProcessingPolicy.StartRung, deviceID targetDeviceID: UInt32?) throws {
         let input = engine.inputNode
         switch rung {
         case .voiceProcessingIO:
@@ -596,7 +676,7 @@ public final class MicStreamer: MicrophoneStreaming {
                 try input.setVoiceProcessingEnabled(true)
             }
             applyVoiceProcessingKnobs(to: input)
-            if var id = deviceID, let unit = input.audioUnit, id != Self.defaultAudioDeviceID(input: true) {
+            if var id = targetDeviceID, let unit = input.audioUnit, id != Self.defaultAudioDeviceID(input: true) {
                 let status = AudioUnitSetProperty(
                     unit,
                     kAudioOutputUnitProperty_CurrentDevice,
@@ -629,7 +709,7 @@ public final class MicStreamer: MicrophoneStreaming {
             if input.isVoiceProcessingEnabled {
                 try? input.setVoiceProcessingEnabled(false)
             }
-            if rung == .plainPinnedDevice, var id = deviceID, let unit = input.audioUnit {
+            if rung == .plainPinnedDevice, var id = targetDeviceID, let unit = input.audioUnit {
                 // A device that vanished since Settings listed it: keep the default.
                 _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
                                          &id, UInt32(MemoryLayout<UInt32>.size))
@@ -758,6 +838,15 @@ public final class MicStreamer: MicrophoneStreaming {
     }
 
     public func stop() {
+        stateLock.lock()
+        _opGeneration &+= 1
+        stateLock.unlock()
+        engineQueue.sync {
+            stopOnEngineQueue()
+        }
+    }
+
+    private func stopOnEngineQueue() {
         guard running else { return }
         let input = engine.inputNode
         input.removeTap(onBus: 0)
@@ -768,7 +857,9 @@ public final class MicStreamer: MicrophoneStreaming {
             try? input.setVoiceProcessingEnabled(false)
         }
         engine.reset()
-        running = false
+        stateLock.lock()
+        _running = false
+        stateLock.unlock()
         if let tail = chunker.flush() { onChunk?(tail) }
     }
 

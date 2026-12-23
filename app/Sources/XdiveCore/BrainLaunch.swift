@@ -40,24 +40,39 @@ public enum BrainLaunch {
         return requested
     }
 
-    public static let providers: [Provider] = [
-        Provider(name: "OpenRouter", vendor: "openrouter", keyAccount: "OPENROUTER_API_KEY",
-                 defaultModel: "anthropic/claude-haiku-5.5", keyHint: "One key for many models: openrouter.ai/keys"),
-        Provider(name: "OpenAI", vendor: "openai", keyAccount: "OPENAI_API_KEY",
-                 defaultModel: "gpt-6-luna", keyHint: "platform.openai.com/api-keys"),
-        Provider(name: "Anthropic", vendor: "anthropic", keyAccount: "ANTHROPIC_API_KEY",
-                 defaultModel: "claude-haiku-5-5", keyHint: "console.anthropic.com/settings/keys"),
-        Provider(name: "Gemini", vendor: "gemini", keyAccount: "GEMINI_API_KEY",
-                 defaultModel: "gemini-3.1-flash-lite", keyHint: "aistudio.google.com/apikey"),
-        Provider(name: "DeepSeek", vendor: "deepseek", keyAccount: "DEEPSEEK_API_KEY",
-                 defaultModel: "deepseek-flash", keyHint: "platform.deepseek.com/api_keys"),
-        Provider(name: "Local", vendor: "ollama", keyAccount: nil,
-                 defaultModel: "qwen3-vl:4b-instruct", keyHint: "Runs on this Mac with Ollama, no key needed"),
-        Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil,
-                 defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
-        Provider(name: "Demo", vendor: "fake", keyAccount: nil,
-                 defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
-    ]
+    /// Loaded dynamically from canonical `tools/route-model-calls/read-data/vendors.json`
+    /// (`app_order`, `app_display_name`, `default_model`, `key_env`, `key_hint`) — zero hardcoded model lists.
+    public static let providers: [Provider] = {
+        let doc = XdiveDataRegistry.loadVendorsDocument()
+        guard let vendors = doc["vendors"] as? [String: [String: Any]] else {
+            return [
+                Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil, defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
+                Provider(name: "Demo", vendor: "fake", keyAccount: nil, defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
+            ]
+        }
+        var rows: [(order: Int, provider: Provider)] = []
+        for (vendorID, row) in vendors {
+            guard let order = (row["app_order"] as? NSNumber)?.intValue else { continue }
+            let displayName = (row["app_display_name"] as? String)
+                ?? (row["label"] as? String)
+                ?? vendorID.capitalized
+            let defaultModel = (row["default_model"] as? String) ?? "default"
+            let keyHint = (row["key_hint"] as? String) ?? ""
+            let keyAccount = (row["key_env"] as? [String])?.first
+            rows.append((
+                order: order,
+                provider: Provider(
+                    name: displayName,
+                    vendor: vendorID,
+                    keyAccount: keyAccount,
+                    defaultModel: defaultModel,
+                    keyHint: keyHint
+                )
+            ))
+        }
+        rows.sort { $0.order < $1.order }
+        return rows.map(\.provider)
+    }()
 
     /// Every Keychain account the app can store (Settings > Models > API keys).
     public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
@@ -69,9 +84,7 @@ public enum BrainLaunch {
     /// in the Keychain.
     public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
         let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
-        let liveKey = ["gemini-live": "GEMINI_API_KEY", "gemini": "GEMINI_API_KEY", "gemini-duplex": "GEMINI_API_KEY",
-                       "openai-realtime": "OPENAI_API_KEY", "realtime": "OPENAI_API_KEY",
-                       "openai": "OPENAI_API_KEY"][liveVendor]
+        let liveKey = XdiveDataRegistry.liveProviderDefaults().keyEnvByVendor[liveVendor]
         var out: [String] = []
         for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
             out.append(a)

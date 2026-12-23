@@ -334,6 +334,7 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
         var onPresent: () -> Void
         var onDismiss: () -> Void
         var isPointerProtected: () -> Bool
+        var isPanelVisible: () -> Bool
     }
 
     private var registrations: [String: Registration] = [:]
@@ -370,12 +371,14 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
         id: String,
         onPresent: @escaping () -> Void,
         onDismiss: @escaping () -> Void,
-        isPointerProtected: @escaping () -> Bool = { false }
+        isPointerProtected: @escaping () -> Bool = { false },
+        isPanelVisible: @escaping () -> Bool = { true }
     ) {
         registrations[id] = Registration(
             onPresent: onPresent,
             onDismiss: onDismiss,
-            isPointerProtected: isPointerProtected
+            isPointerProtected: isPointerProtected,
+            isPanelVisible: isPanelVisible
         )
     }
 
@@ -522,7 +525,8 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
         } else if pinnedID != id {
             pinnedID = nil
         }
-        if !alreadyActive {
+        let panelAlreadyVisible = alreadyActive && (registrations[id]?.isPanelVisible() ?? true)
+        if !panelAlreadyVisible {
             registrations[id]?.onPresent()
         }
     }
@@ -614,9 +618,12 @@ private struct HoverPopoverBubbleChrome: View {
 /// real-cursor `NSEvent.mouseLocation` watchdog, auto bottom/top screen flip, and non-focus-stealing
 /// `orderFrontRegardless()` presentation.
 public final class ScreenLookHoverPopoverPanel: KeyablePanel {
+    public static let defaultPopoverLevel = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
+
     public var onDismiss: (() -> Void)?
     public var onPointerHoverChanged: ((Bool) -> Void)?
     public var isDismissalPaused: (() -> Bool)?
+    public var resolveTriggerScreenRect: (() -> CGRect?)?
 
     public var triggerScreenRect: CGRect = .zero
     public var safeCorridorExitPoint: CGPoint?
@@ -636,17 +643,29 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
     public override var canBecomeKey: Bool { true }
     public override var canBecomeMain: Bool { false }
 
-    public convenience init(contentRect: NSRect = NSRect(x: 0, y: 0, width: 220, height: 120)) {
+    /// Explicit zero-arg initializer so `ScreenLookHoverPopoverPanel()` never falls through
+    /// to inherited `NSWindow.init()` (which leaves `level = .normal (0)` behind `.popUpMenu` panels).
+    public convenience init() {
+        self.init(contentRect: NSRect(x: 0, y: 0, width: 220, height: 120))
+    }
+
+    public convenience init(contentRect: NSRect) {
         self.init(
             contentRect: contentRect,
-            floatingLevel: NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2),
+            floatingLevel: Self.defaultPopoverLevel,
             resizable: false,
             allowsBecomingMain: false
         )
+        configurePopoverWindowProperties()
+    }
+
+    private func configurePopoverWindowProperties() {
         // `ClickThroughHostingView` already delivers first-mouse clicks; disabling double-dispatch
         // prevents duplicate button actions while `becomesKeyOnlyIfNeeded == true`.
         self.reDispatchesFirstClickWhenInactive = false
         self.isReleasedWhenClosed = false
+        self.isFloatingPanel = true
+        self.level = Self.defaultPopoverLevel
         self.becomesKeyOnlyIfNeeded = true
         self.hidesOnDeactivate = false
         self.isOpaque = false
@@ -686,8 +705,15 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
         if frame.insetBy(dx: -4, dy: -4).contains(mouseLocation) {
             return true
         }
-        if !triggerScreenRect.isEmpty,
-           triggerScreenRect.insetBy(dx: -4, dy: -4).contains(mouseLocation) {
+        let activeTriggerRect: CGRect = {
+            if let live = resolveTriggerScreenRect?(), !live.isEmpty {
+                triggerScreenRect = live
+                return live
+            }
+            return triggerScreenRect
+        }()
+        if !activeTriggerRect.isEmpty,
+           activeTriggerRect.insetBy(dx: -4, dy: -4).contains(mouseLocation) {
             return true
         }
         if let exitPoint = safeCorridorExitPoint,
@@ -746,6 +772,7 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
         clickThrough.autoresizingMask = [.width, .height]
         contentView = clickThrough
 
+        configurePopoverWindowProperties()
         setFrame(placement.frame, display: true)
         orderFrontRegardless()
 
@@ -866,8 +893,12 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
             guard let self, self.isVisible else { return event }
             let clickScreen = NSEvent.mouseLocation
+            let activeTriggerRect = self.resolveTriggerScreenRect?() ?? self.triggerScreenRect
+            if !activeTriggerRect.isEmpty {
+                self.triggerScreenRect = activeTriggerRect
+            }
             let insidePanel = self.frame.contains(clickScreen)
-            let insideTrigger = !self.triggerScreenRect.isEmpty && self.triggerScreenRect.contains(clickScreen)
+            let insideTrigger = !activeTriggerRect.isEmpty && activeTriggerRect.contains(clickScreen)
             if !insidePanel && !insideTrigger {
                 self.onDismiss?()
             }
@@ -877,8 +908,12 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
             Task { @MainActor [weak self] in
                 guard let self, self.isVisible else { return }
                 let clickScreen = NSEvent.mouseLocation
+                let activeTriggerRect = self.resolveTriggerScreenRect?() ?? self.triggerScreenRect
+                if !activeTriggerRect.isEmpty {
+                    self.triggerScreenRect = activeTriggerRect
+                }
                 let insidePanel = self.frame.contains(clickScreen)
-                let insideTrigger = !self.triggerScreenRect.isEmpty && self.triggerScreenRect.contains(clickScreen)
+                let insideTrigger = !activeTriggerRect.isEmpty && activeTriggerRect.contains(clickScreen)
                 if !insidePanel && !insideTrigger {
                     self.onDismiss?()
                 }
@@ -1055,6 +1090,10 @@ private final class ScreenLookHoverPopoverInstanceController: ObservableObject {
         return panel.isPointerInSafeRegion()
     }
 
+    var isPanelVisible: Bool {
+        panel?.isVisible == true
+    }
+
     func present(
         id: String,
         group: ScreenLookHoverPopoverGroup,
@@ -1066,9 +1105,12 @@ private final class ScreenLookHoverPopoverInstanceController: ObservableObject {
             group.dismiss(id: id, recordWarmTimestamp: false)
             return
         }
-        let targetPanel = panel ?? ScreenLookHoverPopoverPanel()
+        let targetPanel = panel ?? ScreenLookHoverPopoverPanel(contentRect: NSRect(x: 0, y: 0, width: 220, height: 120))
         panel = targetPanel
         targetPanel.leaveGraceMs = group.leaveGraceMs
+        targetPanel.resolveTriggerScreenRect = { [weak self] in
+            self?.resolvedTriggerRect()
+        }
         targetPanel.onDismiss = { [weak group] in
             group?.dismiss(id: id, recordWarmTimestamp: true)
         }
@@ -1208,6 +1250,9 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
             },
             isPointerProtected: {
                 controller.isPointerProtected()
+            },
+            isPanelVisible: {
+                controller.isPanelVisible
             }
         )
     }

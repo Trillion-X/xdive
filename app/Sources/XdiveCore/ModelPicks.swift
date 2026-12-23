@@ -77,20 +77,30 @@ public struct ModelPicks: Equatable, Sendable {
         return ModelPicks(models: f.models ?? [], providers: f.providers ?? [:])
     }
 
-    /// Where the app finds the file: in its own Resources (bundle.sh copies
-    /// it), else in the repo it was built from (`<root>/app/build/xdive.app`).
+    /// Where the app finds the canonical model-picks registry:
+    /// 1. Packaged app Resources (`Contents/Resources/brain/tools/route-model-calls/read-data/model-picks.json`)
+    /// 2. Canonical repo path (`tools/route-model-calls/read-data/model-picks.json`)
+    /// 3. Legacy bundle resource (`model_picks.json`)
     public static func candidates(resources: URL?, bundlePath: String) -> [URL] {
         var out: [URL] = []
-        if let resources { out.append(resources.appendingPathComponent("model_picks.json")) }
+        if let resources {
+            out.append(resources.appendingPathComponent("brain/tools/route-model-calls/read-data/model-picks.json"))
+            out.append(resources.appendingPathComponent("model_picks.json"))
+        }
         let root = BrainLaunch.rootNextTo(bundlePath: bundlePath)
+        out.append(URL(fileURLWithPath: root).appendingPathComponent("tools/route-model-calls/read-data/model-picks.json"))
         out.append(URL(fileURLWithPath: root).appendingPathComponent("src/xdive/model_picks.json"))
         return out
     }
 
-    /// The first readable candidate, else no picks (the static defaults hold).
+    /// The first readable candidate, else discovered via `XdiveDataRegistry`, else empty.
     public static func load(from urls: [URL]) -> ModelPicks {
         for url in urls {
             if let data = try? Data(contentsOf: url), let picks = parse(data) { return picks }
+        }
+        if let data = XdiveDataRegistry.discoverJSON(relativePath: "tools/route-model-calls/read-data/model-picks.json"),
+           let picks = parse(data) {
+            return picks
         }
         return .empty
     }

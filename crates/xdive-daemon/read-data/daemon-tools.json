@@ -2275,6 +2275,10 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "voice_engine_id": {
+            "type": "string",
+            "description": "Live streaming/cascaded voice engine ID from voice-engines.json or custom-voice-engines.json."
+          },
           "stt_engine_id": {
             "type": "string",
             "description": "Authoritative STT engine ID from voice-engines.json."
@@ -2310,6 +2314,74 @@
           "model": {
             "type": "string",
             "description": "Optional Coordinator LLM model ID."
+          }
+        }
+      }
+    },
+    {
+      "id": "voice__register_engine",
+      "canonical_uri": "xdive://mcp/voice__register_engine",
+      "source_kind": "daemon_mcp",
+      "daemon_op": "voice_register_engine",
+      "mcp_exposed": true,
+      "tier": 1,
+      "description": "Register or update a custom voice reply engine, TTS engine, or STT engine in ~/.xdive/custom-voice-engines.json and hot-reload immediately with zero code changes.",
+      "progress_label_template": "Registering voice engine…",
+      "tags": [
+        "voice",
+        "ears",
+        "stt",
+        "tts",
+        "register",
+        "custom",
+        "engine",
+        "model"
+      ],
+      "policy_meta": {
+        "tool_pattern_name": "voice_stack",
+        "verb": "register",
+        "mutating": true,
+        "estimated_cost_usd": 0.0,
+        "scope": "local_write",
+        "supports_parallel": false,
+        "default_timeout_ms": 3000
+      },
+      "inputSchema": {
+        "type": "object",
+        "required": ["kind", "id"],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": ["voice_engine", "tts", "stt"],
+            "description": "Which registry bucket to upsert into."
+          },
+          "id": {
+            "type": "string",
+            "description": "Unique engine ID (e.g. my-local-qwen-voice)."
+          },
+          "label": {
+            "type": "string",
+            "description": "Human-friendly label shown in Settings UI."
+          },
+          "base_url": {
+            "type": "string",
+            "description": "Optional OpenAI-compatible base URL (e.g. http://127.0.0.1:11434/v1)."
+          },
+          "model": {
+            "type": "string",
+            "description": "Optional model ID served by base_url."
+          },
+          "wire_dialect": {
+            "type": "string",
+            "description": "Optional wire dialect for voice_engine (defaults to local_cascade_inproc)."
+          },
+          "spdx_license": {
+            "type": "string",
+            "description": "Optional SPDX license ID for STT engines (defaults to MIT)."
+          },
+          "select": {
+            "type": "boolean",
+            "description": "When true, immediately activates the newly registered engine."
           }
         }
       }

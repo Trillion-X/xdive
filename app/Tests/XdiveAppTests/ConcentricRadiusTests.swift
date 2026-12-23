@@ -125,18 +125,9 @@ import XdiveCore
             )
         )
 
-        // Popover Room Card concentric ladder (crisp 12pt Theme.Radius.card):
-        // Level 1: Room card (12pt) -> 3pt symmetric chatBodyInset -> Composer tray (9pt)
+        // Popover Room Composer concentric ladder:
+        // Composer tray (16pt) -> 10pt symmetric railInset -> Action buttons (6pt == Theme.Radius.chip)
         #expect(PopoverRoomMetrics.cardRadius == Theme.Radius.card)
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: PopoverRoomMetrics.cardRadius,
-                inner: PopoverRoomMetrics.composerTrayRadius,
-                insetX: PopoverRoomMetrics.chatBodyInset,
-                insetY: PopoverRoomMetrics.chatBodyInset
-            )
-        )
-        // Level 2: Composer tray (9pt) -> 3pt symmetric railInset -> Action buttons (6pt)
         #expect(PopoverRoomMetrics.composerButtonRadius == Theme.Radius.chip)
         #expect(
             Theme.Radius.isConcentric(

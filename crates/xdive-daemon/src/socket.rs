@@ -778,6 +778,9 @@ pub fn dispatch_op(
         "voice_configure_stack" => state
             .configure_voice_stack(req)
             .map_err(DaemonError::BadRequest),
+        "voice_register_engine" => state
+            .register_voice_engine(req)
+            .map_err(DaemonError::BadRequest),
         "profile_rename" => state.profile_stateful_op("rename", req, kind),
         "profile_set_calibration" => state.profile_stateful_op("set_calibration", req, kind),
         "profile_returnable_setups" => state.profile_stateful_op("returnable_setups", req, kind),
