@@ -201,7 +201,12 @@ function initViewer() {
   let lastFallbackBlobUrl = null;
   let aiTokenRevealed = false;
   let copyResetTimer = null;
-  let voiceActive = false;
+  // Voice: this page's microphone is one local track under VOICE_KEY, sent on every connection like a
+  // screen track, so the same encrypt transform, offers and late-joiner path apply. Mute disables the
+  // track (silence is sent, the sender stays); leaving the room stops it.
+  const VOICE_KEY = 'voice';
+  let voiceOn = false;
+  let micOpening = false;
   let mobileDrawOpen = false;
   let activeHandoffAnimations = [];
   const seenHandoffIds = new Set();
@@ -209,6 +214,7 @@ function initViewer() {
 
   const peerConnections = new Map();
   const localStreams = new Map();
+  const remoteVoice = new Map();
   const pendingRemote = [];
   const appliedOpIds = new Set();
   let selfId = tokenActorId(token);
@@ -885,6 +891,12 @@ function initViewer() {
       }
     }
     localStreams.clear();
+    for (const track of [...remoteVoice.keys()]) dropRemoteVoice(track);
+    voiceOn = false;
+    if (btnDockVoice) {
+      btnDockVoice.classList.remove('is-active');
+      btnDockVoice.setAttribute('aria-pressed', 'false');
+    }
     if (sframeWorker) {
       try { sframeWorker.postMessage({ type: 'revoke' }); sframeWorker.terminate(); } catch {}
       sframeWorker = null;
@@ -1425,6 +1437,9 @@ function initViewer() {
     clearTimeout(entry.offerWatch);
     try { entry.cursorDc?.close(); } catch {}
     try { entry.controlDc?.close(); } catch {}
+    for (const r of entry.pc.getReceivers()) {
+      if (r.track?.kind === 'audio') dropRemoteVoice(r.track);
+    }
     try { entry.pc.close(); } catch {}
     if (peerConnections.get(entry.remoteId) === entry) peerConnections.delete(entry.remoteId);
   }
@@ -1621,8 +1636,137 @@ function initViewer() {
     }
   }
 
+  // The microphone track of this page, if it is open (live or muted).
+  function micTrack() {
+    return localStreams.get(VOICE_KEY)?.getAudioTracks()[0] || null;
+  }
+
+  // Press Voice: the first press opens the microphone (echo cancellation, noise suppression and
+  // automatic level on) and turns it on; later presses mute and unmute the same track.
+  async function toggleVoice() {
+    if (ended || micOpening) return;
+    resumeRemoteVoice();
+    const mic = micTrack();
+    if (mic) {
+      setVoice(!mic.enabled);
+      toast(mic.enabled ? 'Voice on' : 'Voice muted');
+      return;
+    }
+    if (selfPeer?.acl_mode === 'view') {
+      toast('View-only guests cannot talk in this room');
+      return;
+    }
+    micOpening = true;
+    try {
+      await openMicrophone();
+      setVoice(true);
+      toast('Voice on');
+    } catch (err) {
+      setVoice(false);
+      toast(micErrorText(err));
+    } finally {
+      micOpening = false;
+    }
+  }
+
+  async function openMicrophone() {
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+      throw Object.assign(new Error('no microphone API'), { name: 'NotSupportedError' });
+    }
+    await ensureRoomKeys();
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      video: false,
+    });
+    if (ended) {
+      for (const t of stream.getTracks()) t.stop();
+      throw Object.assign(new Error('room ended'), { name: 'AbortError' });
+    }
+    // The browser's own "stop sharing the microphone" ends the track: drop it like a stopped screen.
+    stream.getAudioTracks()[0].addEventListener('ended', () => {
+      if (localStreams.get(VOICE_KEY) !== stream) return;
+      stopMicrophone();
+      setVoice(false);
+      toast('Microphone stopped');
+    });
+    localStreams.set(VOICE_KEY, stream);
+    syncTracksAll();
+  }
+
+  function stopMicrophone() {
+    const stream = localStreams.get(VOICE_KEY);
+    if (!stream) return;
+    localStreams.delete(VOICE_KEY);
+    for (const t of stream.getTracks()) {
+      try { t.stop(); } catch {}
+    }
+    syncTracksAll();
+  }
+
+  // Sets the microphone on or off, paints the button and tells the room (the Mac app's voice_state).
+  function setVoice(on) {
+    const mic = micTrack();
+    if (mic) mic.enabled = on;
+    voiceOn = Boolean(mic) && on;
+    if (btnDockVoice) {
+      btnDockVoice.classList.toggle('is-active', voiceOn);
+      btnDockVoice.setAttribute('aria-pressed', voiceOn ? 'true' : 'false');
+    }
+    if (!ended) {
+      api(`/rooms/${encodeURIComponent(roomId)}/signal`, {
+        type: 'voice_state',
+        payload: { presence: voiceOn ? 'speaking' : 'silent' },
+      }).catch(() => {});
+    }
+  }
+
+  function micErrorText(err) {
+    const name = err?.name || '';
+    if (name === 'NotAllowedError' || name === 'SecurityError') return 'Microphone is blocked. Allow it for this page to talk.';
+    if (name === 'NotFoundError' || name === 'OverconstrainedError') return 'No microphone found to talk with.';
+    if (name === 'NotSupportedError') return "This browser can't open a microphone.";
+    return 'The microphone could not start.';
+  }
+
+  // Other people's voices, one hidden audio element per remote audio track. The element is started
+  // at once; if the browser refuses, the next press anywhere in the room starts it.
+  function playRemoteVoice(track) {
+    if (remoteVoice.has(track)) return;
+    const el = document.createElement('audio');
+    el.autoplay = true;
+    el.setAttribute('playsinline', '');
+    el.srcObject = new MediaStream([track]);
+    document.body.appendChild(el);
+    remoteVoice.set(track, el);
+    track.addEventListener('ended', () => dropRemoteVoice(track));
+    startRemoteVoice(el);
+  }
+
+  function startRemoteVoice(el) {
+    const started = el.play?.();
+    if (started && typeof started.catch === 'function') started.catch(() => {});
+  }
+
+  function resumeRemoteVoice() {
+    for (const el of remoteVoice.values()) {
+      if (el.paused) startRemoteVoice(el);
+    }
+  }
+
+  function dropRemoteVoice(track) {
+    const el = remoteVoice.get(track);
+    if (!el) return;
+    remoteVoice.delete(track);
+    el.srcObject = null;
+    el.remove();
+  }
+
   function onRemoteTrack(e) {
     if (e.receiver) attachMediaTransform(e.receiver, 'decrypt');
+    if (e.track.kind === 'audio') {
+      playRemoteVoice(e.track);
+      return;
+    }
     const stream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
     showPicture(stream);
     stream.addEventListener('removetrack', refreshPicture);
@@ -1791,13 +1935,10 @@ function initViewer() {
   if (btnCloseAi) btnCloseAi.onclick = () => closeAiPanel();
   if (btnPullCursorDesktop) btnPullCursorDesktop.onclick = () => triggerPullCursor().catch(() => {});
   if (btnDockPullCursor) btnDockPullCursor.onclick = () => triggerPullCursor().catch(() => {});
-  if (btnDockVoice) {
-    btnDockVoice.onclick = () => {
-      voiceActive = !voiceActive;
-      btnDockVoice.classList.toggle('is-active', voiceActive);
-      btnDockVoice.setAttribute('aria-pressed', voiceActive ? 'true' : 'false');
-      toast(voiceActive ? 'Voice steer active' : 'Voice muted');
-    };
+  if (btnDockVoice) btnDockVoice.onclick = () => toggleVoice();
+  // Any press in the room lets the browser start playing others' voices (iOS and Android need a press).
+  for (const type of ['pointerdown', 'touchend', 'click', 'keydown']) {
+    document.addEventListener(type, () => resumeRemoteVoice(), true);
   }
   if (btnDockDraw) {
     btnDockDraw.onclick = () => {

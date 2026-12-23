@@ -93,7 +93,7 @@ function makeCert() {
   return tlsMaterial;
 }
 
-function freePort() {
+async function freePort() {
   return new Promise((resolve, reject) => {
     const s = net.createServer();
     s.once('error', reject);
@@ -135,6 +135,10 @@ async function startRelay() {
 // display-capture stream so tests can read real inbound frame counts and simulate "Stop sharing".
 function spyInit() {
   window.__pcs = [];
+  // Test page only: one running AudioContext keeps headless Chromium's audio output pumped. Without it,
+  // a received stream can stall for a second or two in playout while packets keep arriving (seen in
+  // voice 3 as a receiver reading silence right after a mute). Real pages are not affected by this.
+  try { window.__keepAudio = new AudioContext(); window.__keepAudio.resume?.(); } catch {}
   const RPC = window.RTCPeerConnection;
   if (RPC) {
     window.RTCPeerConnection = class extends RPC {
@@ -384,13 +388,28 @@ async function anyInboundFramesGrowing(page, timeout = 12000) {
   }, { timeout, every: 300 });
 }
 
+// Voice tests: each phone has its own browser, so its fake microphone plays its own steady tone (a
+// browser process has one fake microphone). The tones differ, so the echo canceller does not take one
+// phone's microphone for an echo of another phone's speaker. The host has no microphone.
+const TONES = [440, 660, 880, 990];
+
 async function setupEnv() {
   const relay = await startRelay();
   const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
+  const micBrowsers = new Map();
   return {
     relay,
     browser,
+    async micBrowser(i) {
+      if (!micBrowsers.has(i)) {
+        const hz = TONES[i % TONES.length];
+        const args = [...LAUNCH_ARGS, `--use-file-for-fake-audio-capture=${fakeMicFile(hz)}`];
+        micBrowsers.set(i, chromium.launch({ headless: true, args }));
+      }
+      return micBrowsers.get(i);
+    },
     async close() {
+      for (const p of micBrowsers.values()) await (await p).close().catch(() => {});
       await browser.close().catch(() => {});
       await relay.close();
     },
@@ -738,6 +757,374 @@ test('5. the cursor label shows the person\'s display name, not the actor id', {
     assert.ok(label, 'host shows the cursor label "Maya Phone"');
     const shown = await host.page.evaluate(() => [...document.querySelectorAll('[data-actor-cursor]')].map((g) => g.textContent || ''));
     assert.equal(shown.some((t) => t.includes('maya-phone-7c1e')), false, 'the actor id is never shown as the label');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Voice. The Voice button is in the phone dock, so every voice test presses it on a phone.
+// Sound is measured on what the browser received: inbound-rtp audio totalAudioEnergy over
+// totalSamplesDuration gives the mean square of the received samples (RMS = its square root).
+// The fake microphone is a 440 Hz tone at about 0.35 RMS, so a live voice is far above LOUD and a
+// muted one (silence is sent) is far below SILENT.
+// ---------------------------------------------------------------------------------------------
+const LOUD = 0.05;
+const SILENT = 0.005;
+
+function fakeMicFile(hz) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdive-mic-'));
+  const file = path.join(dir, 'tone.wav');
+  const rate = 48000;
+  const n = rate * 4;
+  const buf = Buffer.alloc(44 + n * 2);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + n * 2, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(rate, 24);
+  buf.writeUInt32LE(rate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i += 1) {
+    buf.writeInt16LE(Math.round(0.5 * 32767 * Math.sin((2 * Math.PI * hz * i) / rate)), 44 + i * 2);
+  }
+  fs.writeFileSync(file, buf);
+  return file;
+}
+
+async function waitVoice(page, on, msg) {
+  const ok = await until(async () => {
+    const b = await voiceButton(page);
+    return b.on === on && b.pressed === String(on);
+  }, { timeout: 8000, every: 100 });
+  assert.ok(ok, msg);
+}
+
+async function pressVoice(page) {
+  await page.tap('#btnDockVoice');
+}
+
+async function voiceButton(page) {
+  return page.evaluate(() => {
+    const b = document.getElementById('btnDockVoice');
+    return { on: b.classList.contains('is-active'), pressed: b.getAttribute('aria-pressed') };
+  });
+}
+
+async function audioCounters(page) {
+  return page.evaluate(async () => {
+    const out = [];
+    for (const pc of window.__pcs || []) {
+      if (pc.connectionState === 'closed') continue;
+      const stats = await pc.getStats();
+      let row = null;
+      stats.forEach((s) => {
+        if (s.type === 'inbound-rtp' && s.kind === 'audio') {
+          row = {
+            energy: s.totalAudioEnergy || 0,
+            dur: s.totalSamplesDuration || 0,
+            lost: s.packetsLost || 0,
+            received: s.packetsReceived || 0,
+            state: pc.connectionState,
+          };
+        }
+      });
+      if (row) out.push(row);
+    }
+    return out;
+  });
+}
+
+// RMS of the sound received on each connection during the next `ms`, one number per connection.
+async function receivedLevels(page, ms = 1000) {
+  const a = await audioCounters(page);
+  await sleep(ms);
+  const b = await audioCounters(page);
+  return b.map((row, i) => {
+    const dDur = row.dur - (a[i]?.dur ?? 0);
+    const dEn = row.energy - (a[i]?.energy ?? 0);
+    return dDur > 0 ? Math.sqrt(Math.max(0, dEn) / dDur) : 0;
+  });
+}
+
+async function loudCount(page, ms = 1000) {
+  return (await receivedLevels(page, ms)).filter((x) => x > LOUD).length;
+}
+
+async function playingVoices(page) {
+  return page.evaluate(() => [...document.querySelectorAll('audio')].map((a) => ({ paused: a.paused, t: a.currentTime })));
+}
+
+async function toastText(page) {
+  return page.evaluate(() => document.getElementById('toast')?.textContent || '');
+}
+
+// Opens a room with a host (desktop, invites only) and the given phones, each joined by invite.
+async function phonesInRoom(env, people, names) {
+  const room = await openRoom(env.relay);
+  const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+  people.push(host);
+  await host.page.goto(room.hostUrl);
+  await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+  const phones = [];
+  for (const name of names) {
+    const p = await newPerson(await env.micBrowser(phones.length), env.relay, name, PHONE, { mobile: true });
+    people.push(p);
+    await p.page.goto(await inviteByHost(host, name));
+    phones.push(p);
+  }
+  assert.ok(await waitPeers(host.page, Math.min(names.length + 1, 3)), 'host sees the phones join');
+  return { room, host, phones };
+}
+
+// ---------------------------------------------------------------------------------------------
+// voice 1. Two people hear each other.
+// ---------------------------------------------------------------------------------------------
+test('voice 1. two phones hear each other through the room', { timeout: 240000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const { phones: [ana, ben] } = await phonesInRoom(env, people, ['Ana Phone', 'Ben Phone']);
+
+    const signals = [];
+    ana.page.on('request', (r) => {
+      if (r.method() === 'POST' && r.url().endsWith('/signal')) signals.push(r.postDataJSON());
+    });
+    await pressVoice(ana.page);
+    await waitVoice(ana.page, true, 'Ana sees Voice on');
+    assert.ok(await until(async () => (await loudCount(ben.page, 500)) >= 1, { timeout: 10000 }), 'Ben hears Ana');
+    // The room is told the way the Mac app's voice_state presence is written: speaking, then silent.
+    assert.ok(signals.some((x) => x.type === 'voice_state' && x.payload?.presence === 'speaking'), 'the room hears Ana speaking');
+    // Echo cancellation, noise suppression and automatic level are on for the microphone.
+    const settings = await ana.page.evaluate(() => {
+      const snd = window.__pcs.flatMap((pc) => pc.getSenders()).find((s) => s.track && s.track.kind === 'audio');
+      return snd ? snd.track.getSettings() : null;
+    });
+    assert.ok(settings && settings.echoCancellation === true && settings.noiseSuppression === true && settings.autoGainControl === true,
+      `microphone processing on (got ${JSON.stringify(settings && { e: settings.echoCancellation, n: settings.noiseSuppression, a: settings.autoGainControl })})`);
+
+    const benPressedAt = Date.now();
+    await pressVoice(ben.page);
+    await waitVoice(ben.page, true, 'Ben sees Voice on');
+    assert.ok(await until(async () => (await loudCount(ana.page, 500)) >= 1, { timeout: 10000 }), 'Ana hears Ben');
+    console.log(`voice 1: Ana hears Ben ${((Date.now() - benPressedAt) / 1000).toFixed(1)} s after Ben pressed Voice`);
+
+    const levelsBen = await receivedLevels(ben.page, 1500);
+    const levelsAna = await receivedLevels(ana.page, 1500);
+    console.log(`voice 1: RMS received by Ben per connection ${levelsBen.map((x) => x.toFixed(3)).join(', ')}; by Ana ${levelsAna.map((x) => x.toFixed(3)).join(', ')}`);
+    assert.ok(Math.max(...levelsBen) > LOUD, 'Ben receives Ana at speech level');
+    assert.ok(Math.max(...levelsAna) > LOUD, 'Ana receives Ben at speech level');
+    const playing = await playingVoices(ben.page);
+    assert.ok(playing.some((v) => !v.paused && v.t > 0), 'Ben\'s page plays the remote voice');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// voice 2. A third who joins late hears both, and both hear the third.
+// ---------------------------------------------------------------------------------------------
+test('voice 2. a late joiner hears both talkers, and both hear the late joiner', { timeout: 240000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const { host, phones: [ana, ben] } = await phonesInRoom(env, people, ['Ana Phone', 'Ben Phone']);
+    await pressVoice(ana.page);
+    await pressVoice(ben.page);
+    assert.ok(await until(async () => (await loudCount(ana.page, 500)) >= 1, { timeout: 10000 }), 'Ana hears Ben before the late joiner');
+    await sleep(1500);
+
+    const lateUrl = await inviteByHost(host, 'Cara Phone');
+    const cara = await newPerson(await env.micBrowser(2), env.relay, 'cara-phone', PHONE, { mobile: true });
+    people.push(cara);
+    await cara.page.goto(lateUrl);
+    await pressVoice(cara.page);
+    await waitVoice(cara.page, true, 'Cara sees Voice on');
+
+    assert.ok(await until(async () => (await loudCount(cara.page, 500)) >= 2, { timeout: 12000 }), 'Cara hears both Ana and Ben');
+    assert.ok(await until(async () => (await loudCount(ana.page, 500)) >= 2, { timeout: 12000 }), 'Ana hears Cara as well as Ben');
+    assert.ok(await until(async () => (await loudCount(ben.page, 500)) >= 2, { timeout: 12000 }), 'Ben hears Cara as well as Ana');
+    console.log(`voice 2: loud connections, Cara ${await loudCount(cara.page, 1000)}, Ana ${await loudCount(ana.page, 1000)}, Ben ${await loudCount(ben.page, 1000)}`);
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// voice 3. Mute silences the others within 1 s; unmute brings the sound back.
+// ---------------------------------------------------------------------------------------------
+test('voice 3. mute makes the sound the others receive silent within 1 s, and unmute brings it back', { timeout: 240000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const { phones: [ana, ben, cara] } = await phonesInRoom(env, people, ['Ana Phone', 'Ben Phone', 'Cara Phone']);
+    for (const p of [ana, ben, cara]) await pressVoice(p.page);
+    assert.ok(await until(async () => (await loudCount(ben.page, 500)) >= 2, { timeout: 12000 }), 'Ben hears Ana and Cara first');
+    assert.ok(await until(async () => (await loudCount(cara.page, 500)) >= 2, { timeout: 12000 }), 'Cara hears Ana and Ben first');
+
+    // The connection that carries Ana's voice is the one that goes quiet when Ana mutes. The
+    // host's connections are silent throughout (the host has no microphone), so only the loud
+    // connections before the mute are compared.
+    const beforeBen = await receivedLevels(ben.page, 1000);
+    const beforeCara = await receivedLevels(cara.page, 1000);
+    await pressVoice(ana.page);
+    await waitVoice(ana.page, false, 'Ana sees Voice muted');
+    await sleep(1000);
+    const afterBen = await receivedLevels(ben.page, 1000);
+    const afterCara = await receivedLevels(cara.page, 1000);
+    const fallenBen = beforeBen.map((_, i) => i).filter((i) => beforeBen[i] > LOUD && afterBen[i] < SILENT);
+    const fallenCara = beforeCara.map((_, i) => i).filter((i) => beforeCara[i] > LOUD && afterCara[i] < SILENT);
+    console.log(`voice 3: 1 s after Ana mutes, RMS on Ben ${afterBen.map((x) => x.toFixed(4)).join(', ')}; on Cara ${afterCara.map((x) => x.toFixed(4)).join(', ')}`);
+    assert.equal(fallenBen.length, 1, 'Ben: exactly the connection to Ana goes silent');
+    assert.equal(fallenCara.length, 1, 'Cara: exactly the connection to Ana goes silent');
+    assert.ok(afterBen.some((x, i) => !fallenBen.includes(i) && x > LOUD), 'Ben still hears Cara');
+    assert.ok(afterCara.some((x, i) => !fallenCara.includes(i) && x > LOUD), 'Cara still hears Ben');
+
+    await pressVoice(ana.page);
+    await waitVoice(ana.page, true, 'Ana sees Voice on again');
+    await sleep(1000);
+    const backBen = await receivedLevels(ben.page, 1000);
+    const backCara = await receivedLevels(cara.page, 1000);
+    console.log(`voice 3: 1 s after Ana unmutes, RMS on Ben ${backBen.map((x) => x.toFixed(4)).join(', ')}; on Cara ${backCara.map((x) => x.toFixed(4)).join(', ')}`);
+    assert.ok(backBen[fallenBen[0]] > LOUD, 'Ben hears Ana again within 1 s');
+    assert.ok(backCara[fallenCara[0]] > LOUD, 'Cara hears Ana again within 1 s');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// voice 4. Voice and a shared screen work at the same time; starting one does not break the other.
+// ---------------------------------------------------------------------------------------------
+test('voice 4. voice and a shared screen run together, and starting either one leaves the other working', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const { phones: [ana, ben] } = await phonesInRoom(env, people, ['Ana Phone', 'Ben Phone']);
+    await pressVoice(ana.page);
+    await pressVoice(ben.page);
+    assert.ok(await until(async () => (await loudCount(ben.page, 500)) >= 1, { timeout: 10000 }), 'voice runs first');
+
+    // Voice first, then Ana shares a screen: the voice keeps going and the picture arrives.
+    await shareScreen(ana.page);
+    assert.ok(await waitLive(ben.page, 10000), 'Ben sees Ana\'s screen while voice is on');
+    assert.ok(await loudCount(ben.page, 1000) >= 1, 'Ben still hears Ana after the screen starts');
+    await waitVoice(ana.page, true, 'Ana\'s Voice stays on');
+
+    // Ana stops the screen the way the browser's Stop sharing does: voice keeps going.
+    await ana.page.evaluate(() => {
+      const track = window.__shares.at(-1).getVideoTracks()[0];
+      track.stop();
+      track.dispatchEvent(new Event('ended'));
+    });
+    await sleep(1500);
+    assert.ok(await loudCount(ben.page, 1000) >= 1, 'Ben still hears Ana after the screen stops');
+
+    // Screen first, then voice: Ana mutes, shares again, then unmutes. Ben hears voice again.
+    await pressVoice(ana.page);
+    assert.ok(await until(async () => (await loudCount(ben.page, 500)) === 0, { timeout: 4000 }), 'Ben hears silence while Ana is muted');
+    await shareScreen(ana.page);
+    assert.ok(await waitLive(ben.page, 10000), 'Ben sees the screen while Ana is muted');
+    await pressVoice(ana.page);
+    assert.ok(await until(async () => (await loudCount(ben.page, 500)) >= 1, { timeout: 4000 }), 'Ben hears Ana again once unmuted with the screen on');
+    assert.ok(await anyInboundFramesGrowing(ben.page), 'Ben keeps receiving the screen frames with voice on');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// voice 5. A refused or missing microphone says so in one sentence, and the button goes back.
+// ---------------------------------------------------------------------------------------------
+test('voice 5. a refused or missing microphone says so and the Voice button goes back to off', { timeout: 120000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    const cases = [
+      { name: 'refused', error: 'NotAllowedError', text: 'Microphone is blocked. Allow it for this page to talk.' },
+      { name: 'missing', error: 'NotFoundError', text: 'No microphone found to talk with.' },
+    ];
+    for (const c of cases) {
+      const phone = await newPerson(env.browser, env.relay, `${c.name}-phone`, PHONE, { mobile: true });
+      people.push(phone);
+      // This page's microphone request fails the way the browser reports it.
+      await phone.context.addInitScript((name) => {
+        const md = navigator.mediaDevices;
+        const original = md.getUserMedia.bind(md);
+        md.getUserMedia = (constraints) => (constraints && constraints.audio
+          ? Promise.reject(Object.assign(new Error('microphone unavailable'), { name }))
+          : original(constraints));
+      }, c.error);
+      await phone.page.goto(await inviteByHost(host, `${c.name} Phone`));
+      await pressVoice(phone.page);
+      assert.ok(await until(async () => (await toastText(phone.page)) === c.text, { timeout: 3000, every: 100 }),
+        `${c.name}: the room says "${c.text}" (got "${await toastText(phone.page)}")`);
+      await waitVoice(phone.page, false, `${c.name}: the button goes back to off`);
+      // Pressing again asks again and fails the same way; the page keeps working.
+      await pressVoice(phone.page);
+      await waitVoice(phone.page, false, `${c.name}: still off after a second press`);
+    }
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// voice 6. Run by hand: XDIVE_VOICE_SOAK=1 node --test --test-name-pattern "voice 6" test/browser-room.test.mjs
+// Two phones talk for 5 minutes; every 30 s the sound each one receives is measured.
+// ---------------------------------------------------------------------------------------------
+test('voice 6. voice still works after 5 minutes', { timeout: 600000, skip: SKIP || !process.env.XDIVE_VOICE_SOAK }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const { phones: [ana, ben] } = await phonesInRoom(env, people, ['Ana Phone', 'Ben Phone']);
+    await pressVoice(ana.page);
+    await pressVoice(ben.page);
+    assert.ok(await until(async () => (await loudCount(ben.page, 500)) >= 1, { timeout: 10000 }), 'voice runs at the start');
+    const start = Date.now();
+    const rows = [];
+    while (Date.now() - start < 300000) {
+      await sleep(30000);
+      const benLevels = await receivedLevels(ben.page, 1000);
+      const anaLevels = await receivedLevels(ana.page, 1000);
+      const bc = (await audioCounters(ben.page)).map((r) => r.state);
+      rows.push({
+        t: Math.round((Date.now() - start) / 1000),
+        benFromAna: benLevels.length ? Math.max(...benLevels) : 0,
+        anaFromBen: anaLevels.length ? Math.max(...anaLevels) : 0,
+        benPc: bc.join('/'),
+        benPlaying: (await playingVoices(ben.page)).some((v) => !v.paused),
+      });
+    }
+    console.table(rows);
+    for (const r of rows) {
+      assert.ok(r.benFromAna > LOUD, `at ${r.t} s Ben hears Ana (RMS ${r.benFromAna.toFixed(3)})`);
+      assert.ok(r.anaFromBen > LOUD, `at ${r.t} s Ana hears Ben (RMS ${r.anaFromBen.toFixed(3)})`);
+    }
+    assert.ok(await voiceButton(ana.page).then((b) => b.on), 'Ana\'s Voice is still on after 5 minutes');
     assertNoPageErrors(people);
   } finally {
     for (const p of people) await p.context.close().catch(() => {});
