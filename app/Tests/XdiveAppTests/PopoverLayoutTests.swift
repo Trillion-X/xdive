@@ -965,3 +965,48 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
         #expect(img.width > 40 && img.height > 16)
     }
 }
+
+/// A saved custom height belongs to the expanded chat only. With a notice showing, the glass
+/// used to stop at that saved height while the outline ran on to the compact cap, leaving the
+/// lower half of the popover see-through. The composer also has to stay under the notice.
+@MainActor
+@Test func noticeWithSavedHeightKeepsOneHeightAndItsComposer() throws {
+    _ = NSApplication.shared
+    let suite = "ai.xdive.popover-notice-height-tests"
+    let store = try #require(UserDefaults(suiteName: suite))
+    store.removePersistentDomain(forName: suite)
+    defer { store.removePersistentDomain(forName: suite) }
+    let state = AppState(store: store)
+    state.keyIsSaved = { _ in true }
+    state.status = .connected
+    state.tasks = []
+    state.actors = [ActorSeen(id: "live:1", name: "Cascaded Local", voice: nil, working_on: nil, speaking: false, provider: "xdive", on_call: true)]
+
+    func height() -> CGFloat {
+        PopoverView(state: state, maximumHeight: 900).makeController()
+            .sizeThatFits(in: CGSize(width: 480, height: 900)).height
+    }
+    state.setPopoverCustomSize(width: 480, height: nil)
+    let quiet = height()
+    state.answer = "Accessibility is off."
+    state.answerIsProblem = true
+    let auto = height()
+    state.setPopoverCustomSize(width: 480, height: 260)
+
+    #expect(PopoverView(state: state, maximumHeight: 900).activeCustomHeight == nil)
+    #expect(abs(height() - auto) < 1)
+    #expect(auto > quiet + 30, "the notice adds to the popover instead of replacing the composer")
+
+    if let out = ProcessInfo.processInfo.environment["XDIVE_NOTICE_SHOT"] {
+        let host = PopoverView(state: state, maximumHeight: 900).environment(\.colorScheme, .dark)
+        let view = NSHostingView(rootView: host)
+        view.appearance = NSAppearance(named: .darkAqua)
+        view.frame = CGRect(x: 0, y: 0, width: 480, height: 420)
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: rep)
+        try #require(rep.representation(using: .png, properties: [:])).write(to: URL(fileURLWithPath: out))
+    }
+}

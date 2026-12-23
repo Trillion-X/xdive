@@ -530,7 +530,7 @@ struct PopoverView: View {
     /// Explicit user-resized height (`260...840`, clamped to display `maximumHeight`), or `nil` for auto-size.
     /// Never stretches compact/idle/live popover into a giant empty gap when no expandable drawer is open.
     var activeCustomHeight: CGFloat? {
-        guard coordinatorChatExpanded || showAddPeerLauncher || hasActivity else { return nil }
+        guard coordinatorChatExpanded || showAddPeerLauncher else { return nil }
         guard let raw = preferredHeight ?? state.popoverCustomHeight else { return nil }
         return Self.clampedHeight(raw, screenLimit: maximumHeight)
     }
@@ -799,7 +799,7 @@ struct PopoverView: View {
             let arrowH: CGFloat = showArrow ? Self.arrowHeight : 0
             // Exact top+bottom chrome around `adaptiveMiddleSection` so overflowing content
             // settles cleanly at `effectiveMaxHeight` without clipping or dead voids.
-            let bottomChrome: CGFloat = hasActivity ? 0 : (liveAgents.visible.isEmpty ? 50 : 108)
+            let bottomChrome: CGFloat = state.current != nil ? 0 : (liveAgents.visible.isEmpty ? 50 : 108)
             let chromeHeight: CGFloat = arrowH + 32 + 28 + 10 + 26 + 10 + 10 + bottomChrome
             let maxMiddle = max(100, (maxH - chromeHeight).rounded(.down))
             if middleContentHeight > maxMiddle {
@@ -835,9 +835,9 @@ struct PopoverView: View {
 
             adaptiveMiddleSection
 
-            if !liveAgents.visible.isEmpty && !hasActivity {
+            if !liveAgents.visible.isEmpty && state.current == nil {
                 peerComposerSection
-            } else if !hasActivity {
+            } else if state.current == nil {
                 askField
             }
 
@@ -2718,8 +2718,7 @@ struct PopoverView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(P.glassWell))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).stroke(P.glassBorder, lineWidth: 0.5))
+        .glassControlFace(cornerRadius: Theme.Radius.card)
         .accessibilityElement(children: .combine)
     }
 
@@ -2740,8 +2739,7 @@ struct PopoverView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(P.glassWell))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).stroke(P.hold.opacity(0.55), lineWidth: 0.75))
+        .glassControlFace(cornerRadius: Theme.Radius.card)
         .onAppear { if state.chatgptSignIn == .unchecked { state.checkChatGPTPlan() } }
     }
 
@@ -2810,16 +2808,9 @@ struct PopoverView: View {
                             .foregroundStyle(P.ink)
                             .padding(.horizontal, 8)
                             .frame(height: 22)
-                            .background(
-                                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                    .fill(P.glassWell)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                    .strokeBorder(P.glassBorder, lineWidth: 0.5)
-                            )
+                            .glassControlFace(cornerRadius: Theme.Radius.chip)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TactilePressStyle())
                     AnswerDismissButton {
                         state.answer = nil
                     }
@@ -2827,11 +2818,7 @@ struct PopoverView: View {
                 .padding(.horizontal, 11)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(P.glassWell))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-                        .strokeBorder(P.glassBorder, lineWidth: 0.5)
-                )
+                .glassControlFace(cornerRadius: Theme.Radius.card)
             } else {
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(alignment: .top, spacing: 8) {
@@ -2854,11 +2841,7 @@ struct PopoverView: View {
                 }
                 .padding(11)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous).fill(P.glassWell))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-                        .strokeBorder(P.cutaway.opacity(0.35), lineWidth: 0.5)
-                )
+                .glassControlFace(cornerRadius: Theme.Radius.card)
             }
         }
     }
@@ -3173,10 +3156,6 @@ struct PopoverView: View {
                     .background(
                         RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
                             .fill(P.hold.opacity(0.08))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                            .strokeBorder(P.hold.opacity(0.22), lineWidth: 0.5)
                     )
             }
             .buttonStyle(.plain)
