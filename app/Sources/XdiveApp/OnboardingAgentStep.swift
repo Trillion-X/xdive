@@ -224,6 +224,7 @@ extension OnboardingView {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(link, forType: .string)
+        state.surfaceShare.linkHandedOut()
         withAnimation(.easeOut(duration: 0.18)) {
             copiedConnectPrompt = true
         }

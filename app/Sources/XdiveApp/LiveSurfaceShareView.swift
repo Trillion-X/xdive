@@ -51,6 +51,10 @@ final class LiveSurfaceShareController: ObservableObject {
     let frameProducer: LiveShareFrameProducer
 
     @Published var isSharing: Bool = false
+    /// The room's link is ready and nobody has it yet, so nothing is sent.
+    @Published private(set) var isLinkOnly = false
+    /// The screen is being shared: a room is open and its link has been handed out.
+    var isLive: Bool { isSharing && !isLinkOnly }
     @Published var isBusy: Bool = false
     @Published var isOffline: Bool = false
     @Published var roomID: String?
@@ -116,6 +120,11 @@ final class LiveSurfaceShareController: ObservableObject {
     private var activeE2EEKey: String?
     private var activeSurfaceID: String = "surf-main-display"
     private var endTimer: Task<Void, Never>?
+    /// What the waiting link was made for.
+    private var linkChoices: [String] = []
+    private var choices: [String] {
+        [selectedScopeID, selectedScopeTarget, selectedEndRuleID, selectedRouteID, customRelayURL] + masterCapabilities.sorted()
+    }
 
     init(
         appState: AppState? = nil,
@@ -404,22 +413,28 @@ final class LiveSurfaceShareController: ObservableObject {
 
     /// Ensures a live room invite link is available with minimal latency:
     /// reuses any already-active daemon room first (`surface_list`), and only
-    /// starts a new shared room (`surface_share`) when none is active.
+    /// makes a new one (`surface_share`) when none is active. The screen is not sent until `linkHandedOut()`.
     @discardableResult
     func ensureShareLink() async -> Bool {
-        if isSharing, let link = shareLink, !link.isEmpty {
-            return true
+        let outOfDate = isLinkOnly && linkChoices != choices
+        if !outOfDate {
+            if isSharing, let link = shareLink, !link.isEmpty { return true }
+            guard !isBusy else { return isSharing }
+            await refresh()
+            if isSharing, let link = shareLink, !link.isEmpty { return true }
         }
-        guard !isBusy else { return isSharing }
-        await refresh()
-        if isSharing, let link = shareLink, !link.isEmpty {
-            return true
-        }
-        return await startSharing()
+        return await startSharing(linkOnly: true)
+    }
+
+    /// Someone may open the link now, so the screen is sent from here on.
+    func linkHandedOut() {
+        guard isLinkOnly else { return }
+        isLinkOnly = false
+        Task { await startMediaProducerIfReady() }
     }
 
     @discardableResult
-    func startSharing(forceProbe: Bool = false) async -> Bool {
+    func startSharing(forceProbe: Bool = false, linkOnly: Bool = false) async -> Bool {
         guard !isBusy else { return false }
         guard canStart else {
             statusNote = "Pick what to share first."
@@ -429,7 +444,11 @@ final class LiveSurfaceShareController: ObservableObject {
         statusNote = nil
         defer { isBusy = false }
 
+        if isLinkOnly, let roomID {
+            _ = try? await send(["op": "surface_stop", "room_id": roomID])
+        }
         let aclMode = defaultACLMode
+        let madeFor = choices
         let surfaceSpec = Self.surfaceSpec(
             scope: activeScopeDefinition,
             target: selectedScopeTarget.isEmpty ? nil : selectedScopeTarget,
@@ -459,6 +478,8 @@ final class LiveSurfaceShareController: ObservableObject {
             let reply = try await send(payload)
             isOffline = false
             applyShareReply(reply)
+            isLinkOnly = linkOnly && isSharing
+            linkChoices = madeFor
             if isSharing {
                 statusNote = isLoopbackRefused ? Self.loopbackRefusalCopy : plainReachStatus
             }
@@ -468,7 +489,7 @@ final class LiveSurfaceShareController: ObservableObject {
                 for rule in grantsToSync where await self.invite(rule) == nil {
                     self.statusNote = "Couldn't make a link for \(rule.displayName)."
                 }
-                await self.startMediaProducerIfReady()
+                if !self.isLinkOnly { await self.startMediaProducerIfReady() }
             }
             return isSharing
         } catch {
@@ -482,7 +503,7 @@ final class LiveSurfaceShareController: ObservableObject {
     @discardableResult
     func retryConnection() async -> Bool {
         if isSharing {
-            return await startSharing(forceProbe: true)
+            return await startSharing(forceProbe: true, linkOnly: isLinkOnly)
         }
         await refresh(forceProbe: true)
         return !isLoopbackRefused
@@ -537,6 +558,7 @@ final class LiveSurfaceShareController: ObservableObject {
         do {
             _ = try await send(["op": "surface_stop"])
             isSharing = false
+            isLinkOnly = false
             roomID = nil
             hostURL = nil
             shareLink = nil
@@ -626,6 +648,7 @@ final class LiveSurfaceShareController: ObservableObject {
         let pb = NSPasteboard.general
         pb.clearContents()
         pb.setString(link, forType: .string)
+        linkHandedOut()
         copiedTargetID = targetID
         Task { @MainActor in
             try? await Task.sleep(for: .milliseconds(1800))
@@ -770,6 +793,7 @@ final class LiveSurfaceShareController: ObservableObject {
     private func applyListState(_ reply: [String: Any]) {
         let active = (reply["active"] as? Bool) ?? false
         isSharing = active
+        if !active || reply["room_id"] as? String != roomID { isLinkOnly = false }
         stopWhenItEnds(reply)
         if active {
             roomID = reply["room_id"] as? String
@@ -1010,7 +1034,7 @@ struct LiveSurfaceShareView: View {
     private var shareYourScreenSection: some View {
         SettingsSection(title: "Share") {
             SettingsRow(title: "Live share", help: LiveShareHelp.liveShare) {
-                if controller.isSharing {
+                if controller.isLive {
                     HStack(spacing: ScreenLookControlMetrics.gap) {
                         if controller.isLoopbackRefused {
                             // Gate H1: Hard Loopback Refusal — disable/replace default "Copy link"
@@ -1066,7 +1090,7 @@ struct LiveSurfaceShareView: View {
                 }
             }
 
-            if controller.isSharing {
+            if controller.isLive {
                 liveReachStatusBanner
             }
 
@@ -1078,10 +1102,10 @@ struct LiveSurfaceShareView: View {
                 )
                 .frame(width: 316)
             }
-            .disabled(controller.isSharing)
+            .disabled(controller.isLive)
 
             if controller.activeScopeDefinition.needsTarget {
-                targetPickerRow.disabled(controller.isSharing)
+                targetPickerRow.disabled(controller.isLive)
             }
 
             SettingsRow(title: "When it ends", help: LiveShareHelp.whenItEnds) {
@@ -1094,7 +1118,7 @@ struct LiveSurfaceShareView: View {
                 )
                 .frame(width: 316)
             }
-            .disabled(controller.isSharing)
+            .disabled(controller.isLive)
         }
     }
 

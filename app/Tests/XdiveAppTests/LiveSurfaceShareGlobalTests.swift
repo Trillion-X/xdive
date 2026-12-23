@@ -326,6 +326,53 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
         #expect(sharedIDs.contains("custom_self_hosted_relay"))
     }
 
+    /// The mouse passing over Invite once sent the whole screen for an hour.
+    @MainActor
+    @Test func aLinkMadeAheadSendsNothingUntilItIsHandedOut() async throws {
+        let screen = MockCaptureBackend()
+        let uploader = RecordingFrameUploader()
+        var rooms = 0
+        var stopped: [String] = []
+        let share = LiveSurfaceShareController(
+            frameProducer: LiveShareFrameProducer(captureBackend: screen, uploader: uploader, fallbackCapture: { _ in nil }),
+            transport: { payload in
+                switch payload["op"] as? String {
+                case "surface_share":
+                    rooms += 1
+                    return ["ok": true, "room_id": "room-\(rooms)", "signal_url": "https://join.example", "host_token": "h",
+                            "public_url": "https://join.example/r/room-\(rooms)#t=p", "reach_scope": "global",
+                            "e2ee_key": LiveShareE2EECrypto.generateRootKey()]
+                case "surface_stop": stopped.append(payload["room_id"] as? String ?? "")
+                case "surface_list": return ["ok": true, "active": false]
+                default: break
+                }
+                return ["ok": true]
+            }
+        )
+        func sending() async throws -> Bool {
+            for _ in 0..<10 where !share.isStreamingMedia { try await Task.sleep(for: .milliseconds(50)) }
+            return share.isStreamingMedia || screen.startedDisplayCalls > 0 || !uploader.uploads.isEmpty
+        }
+
+        #expect(await share.ensureShareLink())
+        #expect(share.shareLink == "https://join.example/r/room-1#t=p" && !share.isLive)
+        #expect(try await !sending(), "the screen is sent before anybody has the link")
+
+        // Choosing something else to share makes the waiting link out of date.
+        share.selectedEndRuleID = try #require(share.availableEndRules.last?.id)
+        #expect(await share.ensureShareLink())
+        #expect(rooms == 2 && stopped == ["room-1"] && share.shareLink == "https://join.example/r/room-2#t=p")
+        #expect(await share.ensureShareLink())
+        #expect(rooms == 2, "an unchanged link is kept")
+        #expect(try await !sending())
+
+        share.linkHandedOut()
+        #expect(share.isLive)
+        #expect(try await sending())
+        #expect(screen.startedDisplayCalls == 1 && rooms == 2, "the same link is live now")
+        #expect(await share.stopSharing())
+    }
+
     @MainActor
     @Test func screenCaptureKitProducerPublishesAES256GCMFramesAndStopsCleanly() async throws {
         let mockBackend = MockCaptureBackend()

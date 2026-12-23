@@ -1531,7 +1531,7 @@ struct PopoverView: View {
     @ViewBuilder
     private var roomSwitcherCard: some View {
         let roomsList = state.rooms.isEmpty
-            ? [RoomSummary(id: "main", name: "Main", peerCount: liveAgents.visible.count, shared: state.surfaceShare.isSharing)]
+            ? [RoomSummary(id: "main", name: "Main", peerCount: liveAgents.visible.count, shared: state.surfaceShare.isLive)]
             : state.rooms
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -1596,7 +1596,7 @@ struct PopoverView: View {
     }
 
     /// Hydrates an existing active room link first (zero redundant ScreenCaptureKit restart),
-    /// and starts sharing only if no room link exists yet. Deduped via `surfaceShare.isBusy`.
+    /// and makes a link only if no room has one yet. Nothing is sent until the link is copied or shown. Deduped via `surfaceShare.isBusy`.
     private func ensureInviteLinkReady() {
         guard !shotStatic else { return }
         let share = state.surfaceShare
@@ -3055,19 +3055,21 @@ private struct InviteHoverPopoverView: View {
                     let pb = NSPasteboard.general
                     pb.clearContents()
                     pb.setString(textToCopy, forType: .string)
+                    surfaceShare.linkHandedOut()
                     withAnimation(Theme.Motion.snappy) { inviteCopied = true }
                     Task { @MainActor in
                         try? await Task.sleep(for: .milliseconds(1500))
                         withAnimation(Theme.Motion.snappy) { inviteCopied = false }
                     }
                 }
-                .iconTooltip("Copy universal room link")
+                .iconTooltip("Copy link and share your screen")
 
                 if !liveLink.isEmpty {
                     ScreenLookTactileButton(symbol: "qrcode", variant: .subtle, isOpen: showShareQRPopover) {
                         showShareQRPopover.toggle()
+                        surfaceShare.linkHandedOut()
                     }
-                    .iconTooltip("Show QR code")
+                    .iconTooltip("Show QR code and share your screen")
                     .popover(isPresented: $showShareQRPopover, arrowEdge: .bottom) {
                         ScreenOpener.open("screen:xdive/share-qr-popover") { ShareQRCodePopoverContent(link: liveLink) }
                     }
