@@ -1,0 +1,390 @@
+// tools/share-live-screens-and-surfaces/test/room_lifetime_and_presence.test.mjs
+//
+// Room lifetime (one `ttl_seconds` sets both the room's end and its host key's end, up to 24 hours)
+// and presence (`snapshot.inside_now`: who has an open event stream right now).
+// Time is moved with a fake Date.now, so nothing here waits for a real hour.
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import http from 'node:http';
+
+import { createSignalServer } from '../do-work/signal_server.mjs';
+
+const HOUR_MS = 3600_000;
+const DAY_S = 86400;
+const START_MS = Date.UTC(2026, 11, 23, 12, 0, 0);
+
+// Ports 8890 to 8894 (each test takes one; servers close before the next test starts).
+const PORT = { day: 8890, sweep: 8891, defaults: 8892, invalid: 8893, presence: 8894, end: 8890, guest: 8891, removal: 8892, times: 8893 };
+
+async function withClock(run) {
+  const realNow = Date.now;
+  let now = START_MS;
+  Date.now = () => now;
+  const clock = {
+    advance(ms) {
+      now += ms;
+    },
+    set(ms) {
+      now = ms;
+    },
+  };
+  try {
+    return await run(clock);
+  } finally {
+    Date.now = realNow;
+  }
+}
+
+async function call(base, method, path, { token = null, body = undefined } = {}) {
+  const headers = { 'content-type': 'application/json' };
+  if (token) headers.authorization = `Bearer ${token}`;
+  const res = await fetch(`${base}${path}`, {
+    method,
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {}
+  return { status: res.status, json };
+}
+
+/** Opens an event stream as a real client would. The returned state says when the server ends it. */
+function openStream(base, roomId, token, streams) {
+  return new Promise((resolve) => {
+    const req = http.request(
+      `${base}/rooms/${roomId}/events`,
+      { headers: { authorization: `Bearer ${token}`, accept: 'text/event-stream' } },
+      (res) => {
+        const state = { status: res.statusCode, ended: false, req, socket: res.socket };
+        res.resume();
+        res.on('end', () => (state.ended = true));
+        res.on('close', () => (state.ended = true));
+        streams.push(state);
+        resolve(state);
+      },
+    );
+    req.on('error', () => {});
+    req.end();
+  });
+}
+
+async function waitFor(check, label) {
+  for (let i = 0; i < 200; i += 1) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`timed out waiting for: ${label}`);
+}
+
+function keyLifetimeSeconds(token) {
+  const claims = JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+  return claims.exp - claims.iat;
+}
+
+function keyClaims(token) {
+  return JSON.parse(Buffer.from(token.split('.')[1], 'base64url').toString('utf8'));
+}
+
+async function withServer(port, run) {
+  const signal = createSignalServer();
+  const { url } = await signal.listen({ host: '127.0.0.1', port });
+  const streams = [];
+  try {
+    return await run({ signal, url, streams });
+  } finally {
+    for (const s of streams) {
+      try {
+        s.req.destroy();
+      } catch {}
+    }
+    await signal.close();
+  }
+}
+
+test('a 24-hour room: the host can invite at hour 3 and at hour 23, and can end it at hour 23', async () => {
+  await withClock((clock) =>
+    withServer(PORT.day, async ({ url }) => {
+      const created = await call(url, 'POST', '/rooms', { body: { host_actor: 'host', ttl_seconds: DAY_S } });
+      assert.equal(created.status, 201);
+      const { room_id, host_token } = created.json;
+      assert.equal(keyLifetimeSeconds(host_token), DAY_S);
+
+      clock.advance(3 * HOUR_MS);
+      assert.equal((await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: host_token })).status, 200);
+      const inviteAt3 = await call(url, 'POST', `/rooms/${room_id}/invite`, {
+        token: host_token,
+        body: { actor_id: 'late-at-3', acl_mode: 'draw' },
+      });
+      assert.equal(inviteAt3.status, 201, 'invite at hour 3');
+
+      clock.advance(20 * HOUR_MS);
+      const inviteAt23 = await call(url, 'POST', `/rooms/${room_id}/invite`, {
+        token: host_token,
+        body: { actor_id: 'late-at-23', acl_mode: 'draw' },
+      });
+      assert.equal(inviteAt23.status, 201, 'invite at hour 23');
+
+      const ended = await call(url, 'DELETE', `/rooms/${room_id}`, { token: host_token });
+      assert.equal(ended.status, 200, 'end at hour 23');
+    }),
+  );
+});
+
+test('after 24 hours the host key is refused and the room is ended; open streams close (lazily and by the sweep)', async () => {
+  await withClock((clock) =>
+    withServer(PORT.sweep, async ({ signal, url, streams }) => {
+      const lazy = await call(url, 'POST', '/rooms', {
+        body: { host_actor: 'host', ttl_seconds: DAY_S, invites: [{ actor_id: 'ana', acl_mode: 'draw', display_name: 'Ana' }] },
+      });
+      const swept = await call(url, 'POST', '/rooms', { body: { host_actor: 'host', ttl_seconds: DAY_S } });
+      assert.equal(lazy.status, 201);
+      assert.equal(swept.status, 201);
+      const lazyStream = await openStream(url, lazy.json.room_id, lazy.json.invites.ana.token, streams);
+      const sweptStream = await openStream(url, swept.json.room_id, swept.json.host_token, streams);
+      assert.equal(lazyStream.status, 200);
+      assert.equal(sweptStream.status, 200);
+
+      clock.set(START_MS + DAY_S * 1000 - 1000);
+      assert.equal(
+        (await call(url, 'POST', `/rooms/${lazy.json.room_id}/invite`, { token: lazy.json.host_token, body: { actor_id: 'x' } })).status,
+        201,
+        'one second before 24 hours the key still works',
+      );
+
+      clock.set(START_MS + DAY_S * 1000);
+      const refused = await call(url, 'POST', `/rooms/${lazy.json.room_id}/invite`, {
+        token: lazy.json.host_token,
+        body: { actor_id: 'x' },
+      });
+      assert.equal(refused.status, 410, 'at 24 hours the host key is refused');
+      assert.equal(refused.json.code, 'ROOM_REVOKED');
+      await waitFor(() => lazyStream.ended, 'stream of the room ended lazily to close');
+      assert.equal((await call(url, 'GET', `/rooms/${lazy.json.room_id}/snapshot`, { token: lazy.json.host_token })).status, 410);
+      assert.equal((await call(url, 'GET', `/rooms/${lazy.json.room_id}/snapshot`, { token: lazy.json.invites.ana.token })).status, 410);
+
+      assert.equal(signal.sweepExpiredRooms(), 1, 'the sweep ends the one room no request touched');
+      await waitFor(() => sweptStream.ended, 'stream of the swept room to close');
+      const sweptKey = await call(url, 'GET', `/rooms/${swept.json.room_id}/snapshot`, { token: swept.json.host_token });
+      assert.equal(sweptKey.status, 410);
+    }),
+  );
+});
+
+test('with no lifetime asked for, the host key lasts 2 hours and the room stays open, with everyone in it', async () => {
+  await withClock((clock) =>
+    withServer(PORT.defaults, async ({ url, signal, streams }) => {
+      for (const body of [{ host_actor: 'host' }, { host_actor: 'host', ttl_seconds: null }]) {
+        const created = await call(url, 'POST', '/rooms', { body });
+        assert.equal(created.status, 201);
+        const { room_id, host_token } = created.json;
+        assert.equal(keyLifetimeSeconds(host_token), 7200);
+        const stream = await openStream(url, room_id, host_token, streams);
+        clock.advance(5 * HOUR_MS);
+        assert.equal(signal.sweepExpiredRooms(), 0, 'no end was asked for, so nothing ends it');
+        assert.ok(signal.rooms.has(room_id));
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        assert.equal(stream.ended, false, 'people inside stay inside');
+        const refused = await call(url, 'POST', `/rooms/${room_id}/invite`, { token: host_token, body: { actor_id: 'b' } });
+        assert.ok([401, 403].includes(refused.status), `the old key is refused, was ${refused.status}`);
+      }
+    }),
+  );
+});
+
+test('an invalid lifetime is refused with 400 INVALID_TTL and leaves no room behind; 24 hours exactly is accepted', async () => {
+  await withClock(() =>
+    withServer(PORT.invalid, async ({ signal, url }) => {
+      const refused = [
+        ['25 hours', 25 * 3600],
+        ['zero', 0],
+        ['negative', -3600],
+        ['words', 'forever'],
+        ['numeric string', '86400'],
+        ['fraction', 3600.5],
+        ['boolean', true],
+        ['object', { hours: 1 }],
+      ];
+      for (const [label, value] of refused) {
+        const res = await call(url, 'POST', '/rooms', { body: { host_actor: 'host', ttl_seconds: value } });
+        assert.equal(res.status, 400, `${label} is refused`);
+        assert.equal(res.json.code, 'INVALID_TTL', `${label} gets INVALID_TTL`);
+      }
+      assert.equal(signal.rooms.size, 0, 'no refused ask leaves a room open');
+
+      const cap = await call(url, 'POST', '/rooms', { body: { host_actor: 'host', ttl_seconds: DAY_S } });
+      assert.equal(cap.status, 201, 'exactly 24 hours is accepted');
+      assert.equal(keyLifetimeSeconds(cap.json.host_token), DAY_S);
+    }),
+  );
+});
+
+test('a guest key is not a host key and is not made longer by the room', async () => {
+  await withClock(() =>
+    withServer(PORT.guest, async ({ url }) => {
+      const created = await call(url, 'POST', '/rooms', {
+        body: {
+          host_actor: 'host',
+          ttl_seconds: DAY_S,
+          invites: [{ actor_id: 'guest-ana', acl_mode: 'draw', display_name: 'Ana' }],
+        },
+      });
+      assert.equal(created.status, 201);
+      const { room_id, host_token } = created.json;
+      const guest = created.json.invites['guest-ana'].token;
+
+      assert.equal(keyLifetimeSeconds(guest), 7200, 'guest key keeps the 2-hour default inside a 24-hour room');
+      assert.equal(keyClaims(guest).is_host, false);
+      assert.equal(keyClaims(host_token).is_host, true);
+
+      assert.equal((await call(url, 'POST', `/rooms/${room_id}/invite`, { token: guest, body: { actor_id: 'x' } })).status, 403);
+      const guestEnd = await call(url, 'DELETE', `/rooms/${room_id}`, { token: guest });
+      assert.equal(guestEnd.status, 403);
+      assert.equal(guestEnd.json.code, 'ACL_HOST_REQUIRED');
+      assert.equal((await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: guest })).status, 200, 'guest still reads the room');
+    }),
+  );
+});
+
+test('inside now: one joins, two join, one leaves, one drops without saying goodbye', async () => {
+  await withClock(() =>
+    withServer(PORT.presence, async ({ url, streams }) => {
+      const created = await call(url, 'POST', '/rooms', {
+        body: {
+          host_actor: 'host',
+          invites: [
+            { actor_id: 'guest-ana', acl_mode: 'draw', display_name: 'Ana' },
+            { actor_id: 'guest-ben', acl_mode: 'draw', display_name: 'Ben' },
+          ],
+        },
+      });
+      const { room_id, host_token } = created.json;
+      const ana = created.json.invites['guest-ana'].token;
+      const ben = created.json.invites['guest-ben'].token;
+
+      const inside = async () => (await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: host_token })).json.snapshot.inside_now;
+
+      assert.deepEqual(await inside(), { count: 0, names: [] }, 'nobody yet');
+
+      const anaJoin = await call(url, 'POST', `/rooms/${room_id}/join`, { token: ana, body: {} });
+      assert.equal(anaJoin.status, 200);
+      const anaTab1 = await openStream(url, room_id, ana, streams);
+      assert.equal(anaTab1.status, 200);
+      await waitFor(async () => (await inside()).count === 1, 'one joined');
+      assert.deepEqual(await inside(), { count: 1, names: ['Ana'] }, 'one joins');
+
+      await call(url, 'POST', `/rooms/${room_id}/join`, { token: ben, body: {} });
+      const benStream = await openStream(url, room_id, ben, streams);
+      assert.equal(benStream.status, 200);
+      await waitFor(async () => (await inside()).count === 2, 'two joined');
+      assert.deepEqual(await inside(), { count: 2, names: ['Ana', 'Ben'] }, 'two join');
+
+      const anaTab2 = await openStream(url, room_id, ana, streams);
+      assert.equal(anaTab2.status, 200);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal((await inside()).count, 2, 'one person in two tabs is counted once');
+
+      anaTab1.req.destroy();
+      anaTab2.req.destroy();
+      await waitFor(async () => (await inside()).count === 1, 'Ana left');
+      assert.deepEqual(await inside(), { count: 1, names: ['Ben'] }, 'one leaves');
+
+      benStream.socket.destroy();
+      await waitFor(async () => (await inside()).count === 0, 'Ben dropped');
+      assert.deepEqual(await inside(), { count: 0, names: [] }, 'one drops without goodbye');
+
+      const noToken = await call(url, 'GET', `/rooms/${room_id}/snapshot`);
+      assert.equal(noToken.status, 403, 'no token, no status');
+      assert.equal(noToken.json.snapshot, undefined, 'the presence answer goes only to a caller who may read the status');
+    }),
+  );
+});
+
+test('a 24-hour host key stops at once when the host stops the share, and every key is refused after that', async () => {
+  await withClock((clock) =>
+    withServer(PORT.end, async ({ url, streams }) => {
+      const created = await call(url, 'POST', '/rooms', {
+        body: { host_actor: 'host', ttl_seconds: DAY_S, invites: [{ actor_id: 'ana', acl_mode: 'draw', display_name: 'Ana', ttl_seconds: DAY_S }] },
+      });
+      const { room_id, host_token } = created.json;
+      const ana = created.json.invites.ana.token;
+      const anaStream = await openStream(url, room_id, ana, streams);
+      assert.equal(anaStream.status, 200);
+
+      clock.advance(HOUR_MS);
+      assert.equal((await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: host_token })).status, 200);
+      const ended = await call(url, 'DELETE', `/rooms/${room_id}`, { token: host_token });
+      assert.equal(ended.status, 200, 'the host stops the share at hour 1');
+
+      assert.equal((await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: host_token })).status, 410, 'host key refused');
+      assert.equal((await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: ana })).status, 410, 'guest key refused');
+      assert.equal((await call(url, 'POST', `/rooms/${room_id}/invite`, { token: host_token, body: { actor_id: 'x' } })).status, 410, 'no invites');
+      const stream = await call(url, 'GET', `/rooms/${room_id}/events`, { token: ana });
+      assert.equal(stream.status, 410, 'no new stream');
+      await waitFor(() => anaStream.ended, 'open stream closed by the stop');
+    }),
+  );
+});
+
+test('removing a person ends their long-lived key at once; the host key and the room carry on', async () => {
+  await withClock((clock) =>
+    withServer(PORT.removal, async ({ url, streams }) => {
+      const created = await call(url, 'POST', '/rooms', {
+        body: {
+          host_actor: 'host',
+          ttl_seconds: DAY_S,
+          invites: [
+            { actor_id: 'ana', acl_mode: 'draw', display_name: 'Ana', ttl_seconds: DAY_S },
+            { actor_id: 'ben', acl_mode: 'draw', display_name: 'Ben', ttl_seconds: DAY_S },
+          ],
+        },
+      });
+      const { room_id, host_token } = created.json;
+      const ana = created.json.invites.ana.token;
+      const ben = created.json.invites.ben.token;
+      const anaStream = await openStream(url, room_id, ana, streams);
+      assert.equal(anaStream.status, 200);
+
+      clock.advance(5 * HOUR_MS);
+      assert.equal((await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: ana })).status, 200, 'Ana holds a key at hour 5');
+
+      const removed = await call(url, 'POST', `/rooms/${room_id}/acl`, {
+        token: host_token,
+        body: { actor_id: 'ana', revoke: true },
+      });
+      assert.equal(removed.status, 200, 'host removes Ana');
+      assert.equal((await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: ana })).status, 403, 'Ana is refused at once');
+      assert.equal((await call(url, 'GET', `/rooms/${room_id}/events`, { token: ana })).status, 403, 'Ana cannot reconnect');
+      await waitFor(() => anaStream.ended, 'Ana stream closed');
+
+      assert.equal((await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: ben })).status, 200, 'Ben is unaffected');
+      assert.equal((await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: host_token })).status, 200, 'host is unaffected');
+    }),
+  );
+});
+
+test('the app end times, one hour and eight hours, end on time, and the one-day cap holds', async () => {
+  await withClock((clock) =>
+    withServer(PORT.times, async ({ url }) => {
+      const oneHour = await call(url, 'POST', '/rooms', { body: { host_actor: 'host', ttl_seconds: 3600 } });
+      assert.equal(oneHour.status, 201);
+      assert.equal(keyLifetimeSeconds(oneHour.json.host_token), 3600);
+      clock.advance(3600_000 - 1000);
+      assert.equal((await call(url, 'POST', `/rooms/${oneHour.json.room_id}/invite`, { token: oneHour.json.host_token, body: { actor_id: 'a' } })).status, 201, 'one hour: still open at 59:59');
+      clock.advance(1000);
+      assert.equal((await call(url, 'POST', `/rooms/${oneHour.json.room_id}/invite`, { token: oneHour.json.host_token, body: { actor_id: 'b' } })).status, 410, 'one hour: ended at 1:00');
+
+      clock.advance(HOUR_MS);
+      const eightHours = await call(url, 'POST', '/rooms', { body: { host_actor: 'host', ttl_seconds: 8 * 3600 } });
+      assert.equal(eightHours.status, 201);
+      assert.equal(keyLifetimeSeconds(eightHours.json.host_token), 8 * 3600);
+      clock.advance(8 * HOUR_MS - 1000);
+      assert.equal((await call(url, 'DELETE', `/rooms/${eightHours.json.room_id}`, { token: eightHours.json.host_token })).status, 200, 'eight hours: still open at 7:59:59');
+      const day = await call(url, 'POST', '/rooms', { body: { host_actor: 'host', ttl_seconds: DAY_S } });
+      assert.equal(day.status, 201, 'the one-day cap is accepted');
+    }),
+  );
+});

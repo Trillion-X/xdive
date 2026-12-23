@@ -298,7 +298,7 @@ export function createSignalServer({
     return delivered;
   }
 
-  function revokeRoomById(roomId, { revokedBy = 'host', nowMs = Date.now() } = {}) {
+  function revokeRoomById(roomId, { revokedBy = 'host', nowMs = Date.now(), reason = 'host_stopped' } = {}) {
     const room = rooms.get(roomId);
     if (!room) return null;
     const revInfo = {
@@ -306,7 +306,7 @@ export function createSignalServer({
       revoked: true,
       revoked_at: nowMs,
       revoked_by: revokedBy,
-      reason: 'host_stopped',
+      reason,
     };
     // Broadcast room.revoked and close every open SSE stream immediately (<500 ms Gate H7)
     emitRoomEvent(roomId, 'room.revoked', revInfo);
@@ -328,6 +328,33 @@ export function createSignalServer({
     return revInfo;
   }
 
+  /** Ends a room whose lifetime has run out, at the same moment its host key stops working. */
+  function endIfExpired(roomId, nowMs = Date.now()) {
+    const room = rooms.get(roomId);
+    if (!room || typeof room.expires_at !== 'number' || nowMs < room.expires_at) return false;
+    revokeRoomById(roomId, { revokedBy: 'expired', nowMs, reason: 'expired' });
+    return true;
+  }
+
+  function sweepExpiredRooms(nowMs = Date.now()) {
+    let ended = 0;
+    for (const roomId of [...rooms.keys()]) {
+      if (endIfExpired(roomId, nowMs)) ended += 1;
+    }
+    return ended;
+  }
+
+  /** Who has an open event stream on this room right now, named as the room shows them (display name, else actor id). */
+  function insideNow(roomId) {
+    const room = rooms.get(roomId);
+    const connected = new Map();
+    for (const client of sseClients.get(roomId) ?? []) {
+      if (!connected.has(client.actor_id)) connected.set(client.actor_id, client);
+    }
+    const names = [...connected.keys()].map((actorId) => room?.peers.get(actorId)?.display_name || actorId);
+    return { count: names.length, names };
+  }
+
   function effectiveOrigin(req) {
     if (publicUrl) return String(publicUrl).replace(/\/+$/g, '');
     const envBase = env?.XDIVE_SHARE_PUBLIC_BASE_URL || env?.XDIVE_LIVE_SHARE_ORIGIN || '';
@@ -347,6 +374,14 @@ export function createSignalServer({
     if (spec.room_id && rooms.has(spec.room_id)) {
       throw new SurfaceValidationError('a room with this id is already open', 'ROOM_EXISTS');
     }
+    // One lifetime, in whole seconds, sets both the room's end and its host key's end. Without one, the host key gets
+    // the policy default and the room stays open until someone ends it. Anything outside 1..max is refused, never clamped.
+    const maxTtl = policy.token_defaults.max_ttl_seconds;
+    const ttlSeconds = spec.ttl_seconds ?? policy.token_defaults.ttl_seconds;
+    if (!Number.isInteger(ttlSeconds) || ttlSeconds < 1 || ttlSeconds > maxTtl) {
+      throw new SurfaceValidationError(`ttl_seconds must be a whole number of seconds from 1 to ${maxTtl}`, 'INVALID_TTL');
+    }
+    const nowMs = Date.now();
     const room = new SurfaceRoom({
       room_id: spec.room_id || `room-${crypto.randomBytes(6).toString('hex')}`,
       host_actor: spec.host_actor || 'host',
@@ -360,6 +395,7 @@ export function createSignalServer({
       host_display_name: spec.display_name ?? null,
       policy,
     });
+    room.expires_at = spec.ttl_seconds == null ? null : nowMs + ttlSeconds * 1000;
     revokedRooms.delete(room.room_id);
     rooms.set(room.room_id, room);
     sseClients.set(room.room_id, new Set());
@@ -370,6 +406,8 @@ export function createSignalServer({
       acl_mode: 'control',
       is_host: true,
       display_name: spec.display_name ?? null,
+      ttl_seconds: ttlSeconds,
+      now_ms: nowMs,
     });
     const hostJoin = safeJoinUrlForRoom(room, hostMint.token, {
       origin: room.transport.signaling_origin,
@@ -384,6 +422,10 @@ export function createSignalServer({
       guidance: hostJoin.guidance,
     };
   }
+
+  // Ends rooms at their lifetime even when nobody calls them. unref: this timer never keeps the process alive.
+  const expirySweep = setInterval(() => sweepExpiredRooms(), 30000);
+  expirySweep.unref();
 
   const server = http.createServer(async (req, res) => {
     const reqStart = Date.now();
@@ -551,6 +593,11 @@ export function createSignalServer({
           logFinish(404);
           return;
         }
+        if (endIfExpired(roomId)) {
+          sendJson(res, 410, { error: 'This share has ended', code: 'ROOM_REVOKED', room_id: roomId });
+          logFinish(410);
+          return;
+        }
         const token = extractToken(req);
         const claims = room.verifyToken(token);
         if (!claims.is_host && claims.actor_id !== room.host_actor) {
@@ -572,6 +619,12 @@ export function createSignalServer({
       const subPath = match[2];
 
       if (isRoomRevoked(roomId)) {
+        sendJson(res, 410, { error: 'This share has ended', code: 'ROOM_REVOKED', room_id: roomId });
+        logFinish(410);
+        return;
+      }
+
+      if (endIfExpired(roomId)) {
         sendJson(res, 410, { error: 'This share has ended', code: 'ROOM_REVOKED', room_id: roomId });
         logFinish(410);
         return;
@@ -648,7 +701,7 @@ export function createSignalServer({
       if (req.method === 'GET' && subPath === 'snapshot') {
         const token = extractToken(req);
         const claims = room.verifyToken(token);
-        sendJson(res, 200, { ok: true, snapshot: room.getSnapshotFor(claims) });
+        sendJson(res, 200, { ok: true, snapshot: { ...room.getSnapshotFor(claims), inside_now: insideNow(roomId) } });
         logFinish(200);
         return;
       }
@@ -972,6 +1025,7 @@ export function createSignalServer({
     sseClients,
     createRoom: createRoomRecord,
     revokeRoom: revokeRoomById,
+    sweepExpiredRooms,
     async listen({ host = '127.0.0.1', port = 0 } = {}) {
       await new Promise((resolve, reject) => {
         server.once('error', reject);
@@ -988,6 +1042,7 @@ export function createSignalServer({
       };
     },
     async close() {
+      clearInterval(expirySweep);
       for (const set of sseClients.values()) {
         for (const client of set) {
           clearInterval(client.keepalive);
