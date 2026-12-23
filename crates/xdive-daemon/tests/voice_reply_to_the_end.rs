@@ -100,7 +100,10 @@ impl Drop for Room {
 }
 
 impl Room {
-    fn open(replies: &[&str], hears_itself: bool) -> Room {
+    fn open(replies: &[&str], hears_itself: bool) -> Room { Room::open_for(replies, hears_itself, true) }
+
+    /// `known`: whether the person has saved a voiceprint.
+    fn open_for(replies: &[&str], hears_itself: bool, known: bool) -> Room {
         let started = Instant::now();
         let stop = Arc::new(AtomicBool::new(false));
         let here = PathBuf::from(std::env::var("STAND_IN_SPEECH").expect("STAND_IN_SPEECH"));
@@ -201,9 +204,13 @@ impl Room {
         let gate = state.voice_runtime().speaker_gate();
         let samples: Vec<Vec<f64>> = [QUESTION, OTHER_QUESTION, "Please open the calendar and show me the next week.", "Stop there, I want something else."]
             .iter().map(|t| gate.embed_16k(&state, &speech(OWNER, t)).expect("voice print")).collect();
-        std::fs::write(std::env::var("XDIVE_VOICE_PRINTS_PATH").unwrap(),
-            json!({ "owner": { "person": "owner", "name": "Owner", "me": true, "samples": samples } }).to_string()).unwrap();
-        assert_eq!(gate.reload_prints(), 1);
+        if known {
+            std::fs::write(std::env::var("XDIVE_VOICE_PRINTS_PATH").unwrap(),
+                json!({ "owner": { "person": "owner", "name": "Owner", "me": true, "samples": samples } }).to_string()).unwrap();
+        } else {
+            let _ = std::fs::remove_file(std::env::var("XDIVE_VOICE_PRINTS_PATH").unwrap());
+        }
+        assert_eq!(gate.reload_prints(), known as usize);
 
         // Live, as the app opens it on a Mac with echo cancelling.
         let mut ws = TcpStream::connect(daemon.http_addr()).unwrap();
@@ -345,6 +352,23 @@ fn the_same_question_asked_again_is_answered() {
     room.owner_says(QUESTION);
     room.wait(15, |r| r.spoken(1));
     room.assert_spoken_whole(1, OTHER_REPLY, 1);
+}
+
+/// The same for someone with no saved voiceprint, once the reply is over.
+#[test]
+#[ignore = "needs the speech models; run scripts/test-voice-replies.sh"]
+fn the_same_question_asked_again_is_answered_without_a_voiceprint() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let echo = format!("Sure. {QUESTION}");
+    let room = Room::open_for(&[&echo, OTHER_REPLY], true, false);
+    room.owner_says(QUESTION);
+    assert!(room.wait(30, |r| r.spoken(0)), "the first answer was not spoken");
+    std::thread::sleep(Duration::from_millis(5000));
+    assert_eq!(room.heard.lock().unwrap().len(), 1, "it answered its own voice");
+    room.owner_says(QUESTION);
+    room.wait(15, |r| r.spoken(1));
+    assert_eq!(room.lines().get(1).map(|l| l.input.clone()).as_deref(), Some(OTHER_REPLY));
+    assert_eq!(room.heard.lock().unwrap().len(), 2, "it answered its own voice");
 }
 
 /// The owner talks over the reply: it stops, and what they say next is answered.

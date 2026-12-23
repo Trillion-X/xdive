@@ -46,6 +46,40 @@ const FORBIDDEN_SECRET_KEYS: &[&str] = &[
     "shell",
 ];
 
+/// Splits a typed command into words the way a shell does, with quotes and `~/`, but without running a shell.
+fn split_command(line: &str) -> Vec<String> {
+    let (mut words, mut word, mut open, mut quote) = (Vec::new(), String::new(), false, None);
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (None, '\'' | '"') => (quote, open) = (Some(c), true),
+            (None | Some('"'), '\\') => {
+                word.extend(chars.next());
+                open = true;
+            }
+            (None, _) if c.is_whitespace() => {
+                if std::mem::take(&mut open) {
+                    words.push(std::mem::take(&mut word));
+                }
+            }
+            _ => {
+                word.push(c);
+                open = true;
+            }
+        }
+    }
+    if open {
+        words.push(word);
+    }
+    if let (Some(first), Some(home)) = (words.first_mut(), std::env::var_os("HOME")) {
+        if let Some(rest) = first.strip_prefix("~/") {
+            *first = Path::new(&home).join(rest).to_string_lossy().into_owned();
+        }
+    }
+    words
+}
+
 fn contains_forbidden_secret_key(val: &Value) -> Option<String> {
     match val {
         Value::Object(map) => {
@@ -3478,6 +3512,16 @@ impl DaemonState {
         None
     }
 
+    /// A harness the person added themselves. A catalog pack can only list harnesses, never run a command here.
+    fn own_adapter(&self, id: &str) -> Option<Value> {
+        ["custom-peer-adapters.json", "peer-adapters.json"].iter().find_map(|file| {
+            let raw = fs::read_to_string(self.data_dir_resolved().join(file)).ok()?;
+            let saved: Value = serde_json::from_str(&raw).ok()?;
+            let own = saved["adapters"].as_array()?.iter().find(|a| a["id"].as_str().or(a["adapter_id"].as_str()) == Some(id));
+            own.cloned()
+        })
+    }
+
     fn custom_peer_adapter_paths(&self) -> Vec<PathBuf> {
         let mut paths = vec![
             self.data_dir_resolved().join("peer-adapters.json"),
@@ -6025,10 +6069,19 @@ impl DaemonState {
                         .cloned()
                 };
                 if let Some(peer) = spawned_peer_opt {
-                    let is_stream = peer.capabilities.iter().any(|c| {
+                    let own = peer.adapter_id.as_deref().and_then(|id| self.own_adapter(id));
+                    let own_command = own
+                        .as_ref()
+                        .and_then(|a| a["command"].as_str())
+                        .map(split_command)
+                        .filter(|words| !words.is_empty())
+                        .map(|words| words.into_iter().map(Value::String).collect::<Vec<Value>>());
+                    let own_key = own.as_ref().and_then(|a| a["api_key_env"].as_str()).map(String::from);
+                    let is_own = own_command.is_some();
+                    let is_stream = !is_own && (peer.capabilities.iter().any(|c| {
                         let cl = c.to_ascii_lowercase();
                         cl.contains("stream") || cl.contains("duplex") || cl.contains("realtime")
-                    }) || peer.harness_kind.eq_ignore_ascii_case("stream");
+                    }) || peer.harness_kind.eq_ignore_ascii_case("stream"));
                     if is_stream {
                         let resolved_engine = self
                             .voice_runtime
@@ -6082,21 +6135,17 @@ impl DaemonState {
                             })
                         });
 
-                    let cli_plan: Option<(Vec<String>, bool)> = matched_harness.and_then(|h| {
+                    let template_for = |h: &Value| -> Option<Vec<Value>> {
+                        let resumes = peer.session_id.as_deref().is_some_and(|sid| !sid.trim().is_empty());
+                        let send = h.get("send_cmd").and_then(|v| v.as_array()).filter(|_| resumes);
+                        send.or_else(|| h.get("spawn_cmd").and_then(|v| v.as_array())).cloned()
+                    };
+                    let cli_plan: Option<(Vec<String>, bool)> = own_command.or_else(|| matched_harness.and_then(template_for)).and_then(|template| {
                         let workdir_str = peer
                             .workdir
                             .as_deref()
                             .filter(|s| !s.trim().is_empty())
                             .unwrap_or(".");
-                        let template = if let Some(ref sid) = peer.session_id {
-                            if !sid.trim().is_empty() {
-                                h.get("send_cmd").and_then(|v| v.as_array()).or_else(|| h.get("spawn_cmd").and_then(|v| v.as_array()))
-                            } else {
-                                h.get("spawn_cmd").and_then(|v| v.as_array())
-                            }
-                        } else {
-                            h.get("spawn_cmd").and_then(|v| v.as_array())
-                        }?;
                         let first_bin = template.first()?.as_str()?;
                         let resolved_bin = Self::resolve_binary_path(first_bin, Some(&sp))?;
                         let mut uses_stdin = false;
@@ -6144,6 +6193,15 @@ impl DaemonState {
                                 let bin = &argv[0];
                                 let mut cmd = std::process::Command::new(bin);
                                 cmd.args(&argv[1..]);
+                                if is_own {
+                                    // Only the key it was given, not the keys saved for other companies.
+                                    for (name, _) in std::env::vars_os() {
+                                        let shown = name.to_string_lossy();
+                                        if shown.ends_with("_API_KEY") && Some(shown.as_ref()) != own_key.as_deref() {
+                                            cmd.env_remove(&name);
+                                        }
+                                    }
+                                }
                                 if let Some(ref wd) = workdir_bg {
                                     if Path::new(wd).is_dir() {
                                         cmd.current_dir(wd);
@@ -6250,6 +6308,12 @@ impl DaemonState {
                         }));
                         continue;
                     }
+                    receipts.push(json!({
+                        "actor_id": peer.id,
+                        "mode": "setup_required",
+                        "reason": if is_own { "binary_not_found" } else { "no_command" },
+                    }));
+                    continue;
                 }
                 receipts.push(json!({
                     "actor_id": actor_id,
@@ -10140,6 +10204,47 @@ mod unit_tests {
         assert_eq!(row["model"], "unseen-model-x");
         assert_eq!(state.peer_stream_count(), 1);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_custom_harness_runs_its_command_with_the_message_and_only_its_own_key() {
+        let (dir, state) = make_isolated_peer_state("own-command");
+        let script = dir.join("my harness.sh");
+        let out = dir.join("out");
+        fs::write(&script, format!("#!/bin/sh\nprintf '%s|' \"$@\" \"$XDIVE_T1_API_KEY\" \"$XDIVE_T2_API_KEY\" > '{0}.part'\nmv '{0}.part' '{0}'\n", out.display())).unwrap();
+        fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        std::env::set_var("XDIVE_T1_API_KEY", "mine");
+        std::env::set_var("XDIVE_T2_API_KEY", "someone-elses");
+        let command = format!("'{}' --say \"two words\"", script.display());
+        state
+            .add_custom_adapter(&json!({ "id": "custom-mine", "name": "Mine", "harness_kind": "turn", "command": command, "api_key_env": "XDIVE_T1_API_KEY" }))
+            .unwrap();
+        let add = |id: &str| {
+            let spawned = state.spawn_peer(json!({ "adapter_id": id, "harness_kind": "turn" }).as_object().unwrap()).unwrap();
+            spawned["peer"]["id"].as_str().unwrap().to_string()
+        };
+        let sent = state.dispatch_wake_or_steer(&[add("custom-mine")], "hi there", "text");
+        assert_eq!(sent[0]["mode"], "cli_spawned", "{sent:?}");
+        for _ in 0..200 {
+            if out.exists() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(fs::read_to_string(&out).unwrap(), "--say|two words|hi there|mine||");
+
+        // One with nothing to run can't be reached, and a pack from the internet can't bring a command.
+        state.import_catalog_pack(&json!({ "pack_id": "p", "adapters": [{ "id": "from-pack", "harness_kind": "turn", "command": command }] })).unwrap();
+        for id in ["nothing-to-run", "from-pack"] {
+            let peer = add(id);
+            let sent = state.dispatch_wake_or_steer(&[peer.clone()], "hi", "text");
+            assert_eq!(sent[0]["mode"], "setup_required", "{id}: {sent:?}");
+            let ask = json!({ "text": "hi", "targeted_actor_ids": [peer] });
+            let reply = crate::socket::dispatch_op(&state, "actor_steer", ask.as_object().unwrap(), None, None).unwrap();
+            assert_eq!(reply["delivered"], false);
+            assert!(reply["error"].as_str().unwrap().contains("command"), "{reply}");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

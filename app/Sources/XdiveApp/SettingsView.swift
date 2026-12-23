@@ -4029,7 +4029,7 @@ struct SettingsHarnessesPane: View {
                 }
 
                 ScreenLookTextField(
-                    placeholder: "Endpoint URL (https:// or ws://) or CLI command",
+                    placeholder: "Command to run, with your message added at the end, or a URL (https:// or ws://)",
                     text: $customEndpointOrCommand,
                     monospaced: true
                 )

@@ -343,6 +343,7 @@ final class ProfileSetupController: ObservableObject {
     private let transport: ControlTransport
     private let makeMic: () -> any MicrophoneStreaming
     private weak var appState: AppState?
+    lazy var triggers: ProfileTriggersStore = appState?.profileTriggers ?? ProfileTriggersStore()
     private var activeMic: (any MicrophoneStreaming)?
     private var capturedPCM = Data()
     private var accumulatedBands: [Double] = Array(repeating: 0, count: 12)
@@ -573,39 +574,6 @@ final class ProfileSetupController: ObservableObject {
                 "data": data,
             ])
             statusMessage = "\(kind.title) updated"
-            await refresh()
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-    }
-
-    func saveCustomGesture(
-        id: String,
-        label: String,
-        action: String,
-        triggerModality: String = "hand_gesture",
-        enabled: Bool = true
-    ) async {
-        guard let targetID = activeProfile?.id else { return }
-        let cleanLabel = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !cleanLabel.isEmpty else {
-            errorMessage = "Enter a gesture name."
-            return
-        }
-        errorMessage = nil
-        do {
-            _ = try await transport([
-                "op": "profile_set_gesture",
-                "actor_id": targetID,
-                "gesture_id": id,
-                "action_spec": [
-                    "label": cleanLabel,
-                    "action": action,
-                    "trigger_modality": triggerModality,
-                    "enabled": enabled,
-                ],
-            ])
-            statusMessage = "Saved gesture \(cleanLabel)"
             await refresh()
         } catch {
             errorMessage = error.localizedDescription
@@ -1584,7 +1552,10 @@ struct ProfileSetupView: View {
     }
 
     private func returnableSetupRow(_ kind: ProfileSetupKind) -> some View {
-        let status = activeProfile?.status(for: kind) ?? .empty
+        let gestures = CustomGesturesSetupSheet.gestures.filter { !controller.triggers.operation(forGesture: $0.id).isEmpty }.count
+        let status = kind == .customGestures
+            ? ProfileSetupStatus(completed: gestures > 0, summary: gestures > 0 ? "Ready" : "", count: gestures)
+            : activeProfile?.status(for: kind) ?? .empty
         let buttonTitle: String = {
             switch kind {
             case .voiceSignature: return status.completed ? "Update" : "Add voice"
@@ -2726,22 +2697,35 @@ struct SilentSpeechSetupSheet: View {
 
 // MARK: - Custom Gestures Returnable Setup Sheet
 
+/// What each hand gesture does. The five xdive can recognise; the choices are saved with the other triggers.
 struct CustomGesturesSetupSheet: View {
-    @ObservedObject var controller: ProfileSetupController
+    @ObservedObject var triggers: ProfileTriggersStore
+    @ObservedObject private var tracker = VisionMultimodalTracker.shared
     @Environment(\.dismiss) private var dismiss
-    @ViewState private var newLabel = ""
-    @ViewState private var newAction = "pause_mic"
 
-    private let actions: [(id: String, title: String)] = [
+    init(controller: ProfileSetupController) {
+        triggers = controller.triggers
+    }
+
+    static let gestures: [(id: String, title: String)] = [
+        ("pinch", "Pinch"),
+        ("open_palm", "Open palm"),
+        ("wrist_flick", "Wrist flick"),
+        ("two_finger_tap", "Two-finger tap"),
+        ("point_and_hold", "Point and hold"),
+    ]
+    static let actions: [(id: String, title: String)] = [
+        ("", "Nothing"),
+        ("approve_pending", "Approve"),
+        ("dismiss_pending", "Dismiss"),
         ("pause_mic", "Pause microphone"),
-        ("approve_active_suggestion", "Approve suggestion"),
-        ("dismiss_active_suggestion", "Dismiss suggestion"),
-        ("tour_advance", "Next step"),
-        ("put_pointed_item", "Pin pointed item"),
+        ("toggle_live", "Start or stop Live"),
+        ("undock", "Float popover"),
+        ("show_everyone", "Open all actor surfaces"),
+        ("party_set_mode:lock", "Lock your room"),
     ]
 
     var body: some View {
-        let gestures = controller.activeProfile?.gestures ?? PersonProfileSummary.defaultGestures()
         VStack(alignment: .leading, spacing: Theme.Space.s16) {
             HStack {
                 Text("Custom gestures")
@@ -2752,59 +2736,29 @@ struct CustomGesturesSetupSheet: View {
             }
 
             SettingsGroupCard {
-                ForEach(gestures) { gesture in
-                    SettingsToggleRow(
-                        title: gesture.label,
-                        subtitle: gesture.action.replacingOccurrences(of: "_", with: " "),
-                        isOn: Binding(
-                            get: { gesture.enabled },
-                            set: { on in
-                                Task {
-                                    await controller.saveCustomGesture(
-                                        id: gesture.id,
-                                        label: gesture.label,
-                                        action: gesture.action,
-                                        triggerModality: gesture.triggerModality,
-                                        enabled: on
-                                    )
-                                }
-                            }
+                ForEach(Self.gestures, id: \.id) { gesture in
+                    let chosen = triggers.operation(forGesture: gesture.id)
+                    let own = Self.actions.contains { $0.id == chosen } ? [] : [(chosen, ScreenLookLabels.triggerOperation(chosen))]
+                    SettingsRow(title: gesture.title) {
+                        ScreenLookDropdown(
+                            selection: Binding(
+                                get: { chosen },
+                                set: { triggers.setGesture(gesture.id, label: gesture.title, operation: $0) }
+                            ),
+                            simpleOptions: Self.actions.map { ($0.id, $0.title) } + own,
+                            placeholder: "Nothing",
+                            minWidth: 168,
+                            maxWidth: 200,
+                            accessibilityLabel: "What \(gesture.title) does"
                         )
-                    )
+                    }
                 }
             }
 
-            VStack(alignment: .leading, spacing: Theme.Space.s8) {
-                Text("Add custom gesture")
+            if !tracker.handGesturesEnabled {
+                Text("Hand gestures are off. Turn them on in Settings > Profiles.")
                     .font(T.caption)
                     .foregroundStyle(P.ink3)
-                HStack(spacing: Theme.Space.s8) {
-                    ScreenLookTextField(placeholder: "Gesture name (e.g. Snap to mute)", text: $newLabel)
-                    ScreenLookDropdown(
-                        selection: $newAction,
-                        simpleOptions: actions.map { ($0.id, $0.title) },
-                        placeholder: "Choose action",
-                        minWidth: 146,
-                        maxWidth: 168,
-                        accessibilityLabel: "Gesture action"
-                    )
-                    ScreenLookTactileButton(title: "Add", variant: .primary) {
-                        let label = newLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !label.isEmpty else { return }
-                        let slug = label.lowercased()
-                            .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
-                            .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
-                        newLabel = ""
-                        Task {
-                            await controller.saveCustomGesture(
-                                id: slug.isEmpty ? "custom-gesture" : slug,
-                                label: label,
-                                action: newAction
-                            )
-                        }
-                    }
-                    .disabled(newLabel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
             }
         }
         .padding(Theme.Space.s20)

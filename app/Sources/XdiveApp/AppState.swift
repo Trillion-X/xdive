@@ -1770,7 +1770,17 @@ final class AppState: ObservableObject {
     /// of that process only: the selected provider's, the Live model's, and
     /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
     var keyAccountsForBrain: [String] {
-        BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        let own = BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
+        return own + harnessKeyAccounts.filter { !own.contains($0) }
+    }
+
+    /// Names of the saved keys that harnesses the person added need; the service hands each harness only its own.
+    var harnessKeyAccounts: [String] { defaults.stringArray(forKey: "harnessKeyAccounts") ?? [] }
+
+    func useKeyForHarness(_ account: String) {
+        guard !harnessKeyAccounts.contains(account) else { return }
+        defaults.set(harnessKeyAccounts + [account], forKey: "harnessKeyAccounts")
+        brainSettingsChanged()
     }
 
     /// What to say when the app uses a brain it did not start.
@@ -2628,7 +2638,9 @@ final class AppState: ObservableObject {
             let targetCount = (payload["target_count"] as? Int)
                 ?? (payload["targets"] as? [String])?.count
                 ?? 0
-            if delivered && targetCount > 0 {
+            if let problem = payload["error"] as? String {
+                peerDispatchError = problem
+            } else if delivered && targetCount > 0 {
                 setPeerDispatchReceipt("Sent to \(targetCount) \(targetCount == 1 ? "peer" : "peers")")
             } else if !delivered {
                 setPeerDispatchReceipt(nil)

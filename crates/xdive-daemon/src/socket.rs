@@ -1224,7 +1224,20 @@ pub fn dispatch_op(
             } else {
                 Vec::new()
             };
-            let delivered = !allowed_targets.is_empty();
+            let unreachable: Vec<&Value> = dispatched.iter().filter(|r| r["mode"] == "setup_required").collect();
+            let delivered = unreachable.len() < allowed_targets.len();
+            let problem = unreachable.first().map(|r| {
+                let names = state.list_actors(None);
+                let who = names["actors"]
+                    .as_array()
+                    .and_then(|rows| rows.iter().find(|a| a["id"] == r["actor_id"])?["name"].as_str())
+                    .unwrap_or("This AI");
+                match r["reason"].as_str() {
+                    Some("binary_not_found") => format!("{who} didn't get this: its command isn't on this computer."),
+                    Some("no_command") => format!("{who} didn't get this: it has no command to run."),
+                    _ => format!("{who} didn't get this: its voice server isn't connected."),
+                }
+            });
             state.broadcast_ws(&json!({
                 "type": "room:message_delivered",
                 "text": text,
@@ -1234,6 +1247,7 @@ pub fn dispatch_op(
                 "targets": allowed_targets,
                 "target_count": allowed_targets.len(),
                 "dispatched_count": dispatched.len(),
+                "error": problem,
             }));
             let mut resp = json!({
                 "ok": true,
@@ -1244,6 +1258,9 @@ pub fn dispatch_op(
                 "dispatched_count": dispatched.len(),
                 "engine": "rust",
             });
+            if let Some(problem) = problem {
+                resp["error"] = json!(problem);
+            }
             if !skipped_kicked.is_empty() {
                 resp["skipped_kicked"] = json!(skipped_kicked);
             }

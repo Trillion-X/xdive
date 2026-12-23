@@ -314,6 +314,41 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         #expect(cues == ["Build failed"])
     }
 
+    @MainActor
+    @Test func aHandGestureDoesWhatItsRowSaysAndEveryRowIsOneXdiveCanSee() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("triggers-\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = ProfileTriggersStore(fileURL: file)
+        #expect(store.operation(forGesture: "open_palm") == "pause_mic")
+        #expect(store.operation(forGesture: "pinch") == "", "approving by accident is not a default")
+        store.setGesture("pinch", label: "Pinch", operation: "approve_pending")
+        store.setGesture("pinch", label: "Pinch", operation: "toggle_live")
+        store.setGesture("open_palm", label: "Open palm", operation: "")
+        let saved = ProfileTriggersStore(fileURL: file)
+        #expect(saved.operation(forGesture: "pinch") == "toggle_live")
+        #expect(saved.bindings.filter { $0.modality == "hand_gesture" }.map(\.match_key) == ["wrist_flick", "pinch"])
+
+        let seen = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../Sources/XdiveClient/VisionMultimodalTracker.swift"), encoding: .utf8)
+        for gesture in CustomGesturesSetupSheet.gestures {
+            #expect(seen.contains("emitIfReady(id: \"\(gesture.id)\""), "\(gesture.id)")
+        }
+    }
+
+    @MainActor
+    @Test func aHarnessYouAddGetsItsKeyAndSaysWhenItCannotBeReached() throws {
+        let state = AppState(store: try #require(UserDefaults(suiteName: "harness-\(UUID().uuidString)")))
+        let before = state.keyAccountsForBrain
+        state.useKeyForHarness("MY_ADAPTER_KEY")
+        state.useKeyForHarness("MY_ADAPTER_KEY")
+        #expect(state.keyAccountsForBrain == before + ["MY_ADAPTER_KEY"])
+
+        state.handleCoordinatorActivityEvent(type: "room:message_delivered", payload: [
+            "delivered": false, "target_count": 1, "error": "Mine didn't get this: it has no command to run.",
+        ])
+        #expect(state.peerDispatchError == "Mine didn't get this: it has no command to run.")
+    }
+
     // MARK: - 4. Open-DATA Profile Triggers, Chimes & Schedules, and 3-State Gate & Spend
 
     @MainActor

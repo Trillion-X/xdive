@@ -434,6 +434,16 @@ final class ProfileTriggersStore: ObservableObject {
         save()
     }
 
+    /// What a hand gesture does; empty when nothing.
+    func operation(forGesture id: String) -> String {
+        bindings.first { $0.modality == "hand_gesture" && $0.match_key == id && $0.enabled }?.operation ?? ""
+    }
+
+    func setGesture(_ id: String, label: String, operation: String) {
+        bindings.removeAll { $0.modality == "hand_gesture" && $0.match_key == id }
+        if operation.isEmpty { save() } else { add(label: label, modality: "hand_gesture", matchKey: id, operation: operation) }
+    }
+
     func update(_ item: ProfileTriggerBinding) {
         guard let idx = bindings.firstIndex(where: { $0.id == item.id }) else { return }
         bindings[idx] = item

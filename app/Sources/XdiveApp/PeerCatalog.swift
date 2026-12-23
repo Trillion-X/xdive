@@ -1429,6 +1429,7 @@ extension AppState {
             return (false, "Could not encode adapter definition.")
         }
         if let problem = await addToCatalog(path: "api/custom-adapters", body: encoded) { return (false, problem) }
+        if let account = normalized.apiKeyEnv { useKeyForHarness(account) }
         return (true, "Added \(trimmedName).")
     }
 
