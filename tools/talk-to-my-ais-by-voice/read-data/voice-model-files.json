@@ -1,0 +1,44 @@
+{
+  "about": "What `xdive-daemon speech-model install` downloads so a Mac can hear: each file pinned to one revision and checked against its SHA-256. They go to ~/Library/Application Support/xdive/models. `gives` is what a group is for; a group this Mac already has is not downloaded again.",
+  "models": {
+    "parakeet:v3": {
+      "remove": "parakeet-tdt-0.6b-v3-int8",
+      "groups": [
+        {
+          "gives": "speech to text",
+          "licence": "CC-BY-4.0, NVIDIA Parakeet TDT 0.6B v3, ONNX by istupakov",
+          "from": "https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx/resolve/14bad591109f9512ad41f964d38c55b3c5d4a67e/",
+          "to": "parakeet-tdt-0.6b-v3-int8/",
+          "files": [
+            ["config.json", 221, "eaab520009b972fb278a2ecdadb80661031aac7d14cda8b23b6a89eefe1ddd1c"],
+            ["vocab.txt", 93939, "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d"],
+            ["nemo128.onnx", 138778, "52a876971ab68a567d3654ae5790234601146ca2808381204e00fdc5b99a3c07"],
+            ["decoder_joint-model.int8.onnx", 23543873, "4a4a463225c6fb65618ce2d26b4a38e825a372a170b7dcbc1cd23a3e6d6dc5b0"],
+            ["encoder-model.int8.onnx", 636386400, "9aae7296cc0207f48dab8f983a8a359ec21cf7bdc224d0e70af1a817681cc441"]
+          ]
+        },
+        {
+          "gives": "when speech starts",
+          "licence": "MIT, Silero VAD",
+          "from": "https://huggingface.co/onnx-community/silero-vad/resolve/e71cae966052b992a7eca6b17738916ce0eca4ec/onnx/",
+          "to": "silero-vad/",
+          "files": [["model.onnx", 2243022, "a4a068cd6cf1ea8355b84327595838ca748ec29a25bc91fc82e6c299ccdc5808"]]
+        },
+        {
+          "gives": "when a turn ends",
+          "licence": "BSD-2-Clause, Pipecat Smart Turn v3",
+          "from": "https://huggingface.co/pipecat-ai/smart-turn-v3/resolve/f766f81d3cfdf7737ac64aad813d91bbfd56bf93/",
+          "to": "smart-turn-v3/",
+          "files": [["smart-turn-v3.2-cpu.onnx", 8679182, "2bb026316b14a660486a75b1733cd3fbab8c2fd0314dc9af7be49f8cca967e4f"]]
+        },
+        {
+          "gives": "who is speaking",
+          "licence": "CC-BY-4.0, WeSpeaker ResNet34-LM",
+          "from": "https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM/resolve/f0c48c298fd835726c27956a5d617bad7115627e/",
+          "to": "wespeaker-resnet34-onnx/",
+          "files": [["voxceleb_resnet34_LM.onnx", 26530309, "7bb2f06e9df17cdf1ef14ee8a15ab08ed28e8d0ef5054ee135741560df2ec068"]]
+        }
+      ]
+    }
+  }
+}

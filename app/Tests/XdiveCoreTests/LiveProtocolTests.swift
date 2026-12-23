@@ -53,10 +53,10 @@ import Testing
     }
 
     @Test func readsTheSpeechModelTool() {
-        let s = LocalSpeechModel.status(line: "whisper:turbo missing")
-        #expect(s?.id == "whisper:turbo" && s?.state == .missing)
+        let s = LocalSpeechModel.status(line: "parakeet:v3 missing")
+        #expect(s?.id == "parakeet:v3" && s?.state == .missing)
         #expect(LocalSpeechModel.status(line: "other:model ready") == nil && LocalSpeechModel.status(line: "unavailable") == nil)
-        #expect(LocalSpeechModel.named("") == nil && LocalSpeechModel.named("canary:180m-flash") != nil)
+        #expect(LocalSpeechModel.named("") == nil && LocalSpeechModel.named("parakeet:v3") != nil)
         #expect(SpeechModelState(line: "runtime") == nil && LocalSpeechModel.status(line: "needs-runtime") == nil)
         #expect(SpeechModelState(line: "progress 0.42") == .downloading(0.42))
         #expect(SpeechModelState(line: "ready") == .ready && SpeechModelState(line: "missing") == .missing)

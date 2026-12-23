@@ -258,3 +258,11 @@ import Testing
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))
     }
 }
+
+/// Downloading a speech model was dead in every release without Python: the app must run its own service for it.
+@Test func aServiceToolRunsTheProgramInsideTheApp() throws {
+    let daemon = "/Applications/xdive.app/Contents/MacOS/xdive-daemon"
+    let c = try BrainLaunch.tool(install: nil, bundlePath: "/Applications/xdive.app", uvCandidates: [],
+                                 arguments: ["speech-model", "status"], exists: { $0 == daemon })
+    #expect(c.executable == daemon && c.arguments == ["speech-model", "status"])
+}

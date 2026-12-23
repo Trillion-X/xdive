@@ -70,7 +70,7 @@ public final class BrainProcess {
         return [home + "/.local/bin/uv", "/opt/homebrew/bin/uv", "/usr/local/bin/uv", home + "/.cargo/bin/uv"]
     }
 
-    /// A `xdive` subcommand run with the installed brain's Python.
+    /// A subcommand of the service, such as `speech-model status`.
     public static func tool(_ arguments: [String]) throws -> BrainLaunch.Command {
         try BrainLaunch.tool(install: readInstall(), bundlePath: Bundle.main.bundlePath, uvCandidates: uvCandidates,
                              arguments: arguments, exists: { FileManager.default.fileExists(atPath: $0) })

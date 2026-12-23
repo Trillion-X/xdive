@@ -430,6 +430,10 @@ impl SmartTurnOnnxScorer {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let installed = super::model_files::models_dir().join("smart-turn-v3/smart-turn-v3.2-cpu.onnx");
+        if installed.is_file() {
+            return Some(installed);
+        }
         let snaps = home
             .join(".cache")
             .join("huggingface")

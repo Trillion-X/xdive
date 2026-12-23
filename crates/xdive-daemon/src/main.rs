@@ -340,6 +340,11 @@ fn main() {
         return;
     }
 
+    // Subcommand: `xdive-daemon speech-model status | install ID | remove ID`
+    if raw_args.first().map(|s| s.as_str()) == Some("speech-model") {
+        std::process::exit(xdive_daemon::voice::model_files::run(&raw_args[1..]));
+    }
+
     // Subcommand: `xdive-daemon mcp [--socket <path>] [--port <port>] [--token <secret>] [--no-present]`
     if raw_args.first().map(|s| s.as_str()) == Some("mcp") {
         let mut mcp_cfg = xdive_daemon::mcp_stdio::McpStdioConfig::default_from_env();

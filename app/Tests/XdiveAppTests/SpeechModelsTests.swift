@@ -31,12 +31,12 @@ import Testing
     @Test func installReportsProgressAndHandsBackTheReadyModel() async throws {
         let m = try models("""
         case "$2" in
-          status) echo "parakeet:v3 missing"; echo "whisper:small ready";;
+          status) echo "parakeet:v3 missing";;
           install) echo "progress 0.5"; sleep 0.2; echo "progress 1"; echo ready;;
         esac
         """)
         m.refresh()
-        await wait(m) { m.state("whisper:small") == .ready }
+        await wait(m) { m.state("parakeet:v3") == .missing }
         #expect(m.state("parakeet:v3") == .missing)
         var picked: String?
         // The status run may still be finishing: one tool at a time, so retry until it is accepted.
@@ -54,22 +54,22 @@ import Testing
     @Test func aRejectedHashIsShownAndNothingIsSelected() async throws {
         let m = try models(#"echo "progress 0.9"; echo "error The downloaded file vocab.txt is not the expected one. Try again."; exit 1"#)
         var picked = false
-        m.install("whisper:small") { picked = true }
+        m.install("parakeet:v3") { picked = true }
         await wait(m) { m.working == nil }
         #expect(!picked)
-        #expect(m.state("whisper:small") == .failed("The downloaded file vocab.txt is not the expected one. Try again."))
+        #expect(m.state("parakeet:v3") == .failed("The downloaded file vocab.txt is not the expected one. Try again."))
     }
 
     @Test func cancelStopsTheToolAndTheModelIsMissing() async throws {
         let m = try models(#"echo "progress 0.1"; exec sleep 30"#)
         var picked = false
-        m.install("whisper:turbo") { picked = true }
-        await wait(m) { m.state("whisper:turbo") == .downloading(0.1) }
+        m.install("parakeet:v3") { picked = true }
+        await wait(m) { m.state("parakeet:v3") == .downloading(0.1) }
         m.cancel()
         #expect(m.working == nil)
-        #expect(m.state("whisper:turbo") == .missing)
+        #expect(m.state("parakeet:v3") == .missing)
         try? await Task.sleep(nanoseconds: 200_000_000)
         #expect(!picked)
-        #expect(m.state("whisper:turbo") == .missing)
+        #expect(m.state("parakeet:v3") == .missing)
     }
 }

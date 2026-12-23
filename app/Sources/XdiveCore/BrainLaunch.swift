@@ -642,20 +642,13 @@ public enum BrainLaunch {
         throw LaunchError.notInstalled
     }
 
-    /// Legacy stub kept for callers awaiting pure-Rust subcommand parity.
-    /// Always throws `LaunchError.notInstalled` (embedded Python was removed).
+    /// A subcommand of the service, such as `speech-model status`, run with the same program the app starts.
     public static func tool(install: Install?, bundlePath: String, uvCandidates: [String], arguments: [String],
                             exists: (String) -> Bool) throws -> Command {
-        _ = (install, bundlePath, uvCandidates, arguments, exists)
-        throw LaunchError.notInstalled
-    }
-
-    /// Legacy stub kept for callers awaiting pure-Rust subcommand parity.
-    /// Always throws `LaunchError.notInstalled` (embedded Python was removed).
-    public static func pythonCommand(_ pythonArguments: [String], install: Install?, bundlePath: String,
-                                     uvCandidates: [String], exists: (String) -> Bool) throws -> Command {
-        _ = (pythonArguments, install, bundlePath, uvCandidates, exists)
-        throw LaunchError.notInstalled
+        var c = try command(install: install, bundlePath: bundlePath, uvCandidates: uvCandidates, host: "127.0.0.1",
+                            port: 8765, providerSpec: "", exists: exists)
+        c.arguments = arguments
+        return c
     }
 
     public static let notInstalledMessage =
