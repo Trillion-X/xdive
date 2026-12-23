@@ -2964,6 +2964,7 @@ fn spawn_early_pause_worker(
 
             let voice_rt = state.voice_runtime();
             let during_tts = tick.captured_during_tts || state.tts_echo().is_playing_or_grace();
+            let after_speaking = !during_tts && state.tts_echo().began_after_speaking(pcm_16k.len() as u64 / 16);
 
             // 1. Early WeSpeaker owner verification (>= 180 ms, sticky per utterance_epoch >= 0.45).
             let gate_enabled = state
@@ -3014,6 +3015,7 @@ fn spawn_early_pause_worker(
                 None,
             );
             let echo_detected = echo_eval.is_echo
+                && !after_speaking
                 && !state.tts_echo().is_owner_speaking(gate_enabled && owner_verified, owner_score);
 
             // Drop stale hypothesis if FinalCommit / Start already happened while STT ran.
@@ -3281,6 +3283,7 @@ fn spawn_audio_turn_worker(
             let t_pipeline = Instant::now();
             let voice_rt = state.voice_runtime();
             let during_tts = captured_during_tts || state.tts_echo().is_playing_or_grace();
+            let after_speaking = !during_tts && state.tts_echo().began_after_speaking(pcm_16k.len() as u64 / 16);
 
             // Run speaker gate & Parakeet ONNX STT concurrently!
             let state_gate = Arc::clone(&state);
@@ -3345,7 +3348,7 @@ fn spawn_audio_turn_worker(
             let owner_speaking = gate_res
                 .as_ref()
                 .is_some_and(|g| state.tts_echo().is_owner_speaking(g.admitted && g.is_me, g.score));
-            if !owner_speaking && !raw_transcript.trim().is_empty() {
+            if !owner_speaking && !after_speaking && !raw_transcript.trim().is_empty() {
                 let echo_eval = state.tts_echo().evaluate_transcript(
                     &raw_transcript,
                     during_tts,

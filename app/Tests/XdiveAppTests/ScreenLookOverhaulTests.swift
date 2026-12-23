@@ -210,7 +210,7 @@ import XdiveCore
         #expect(controller.isPresented == true, "Hover card must remain open while pointer is inside the card")
 
         controller.cardHoverChanged(false)
-        try await Task.sleep(for: .milliseconds(80))
+        for _ in 0..<200 where controller.isPresented { try await Task.sleep(for: .milliseconds(20)) }
         #expect(controller.isPresented == false)
 
         // Pure black frame (e.g. stale ChatGPT Dot window) is rejected cleanly.

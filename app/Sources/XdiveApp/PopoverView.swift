@@ -2099,7 +2099,7 @@ struct PopoverView: View {
                     state.peerDispatchError = res.error ?? "Could not deliver message to peers."
                 }
             } else if res.targets.isEmpty || !res.delivered {
-                state.peerDispatchError = "No voice peer in room · click + to add a streaming peer"
+                state.peerDispatchError = res.error ?? "No voice peer in room · click + to add a streaming peer"
             } else {
                 let labelsByID = Dictionary(
                     uniqueKeysWithValues: visible.map { ($0.id, ActiveActors.shortName(for: $0.name)) }

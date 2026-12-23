@@ -1760,6 +1760,7 @@ mod tests {
         // Settings shows these before anyone has changed a trigger, so they work before that too.
         assert_eq!(mgr.bound_operation("voice_phrase", "Quiet mode.").as_deref(), Some("party_set_mode:lock"));
         assert_eq!(mgr.bound_operation("voice_phrase", "turn on quiet mode for me"), None);
+        assert_eq!(mgr.bound_operation("hand_gesture", "open_palm").as_deref(), Some("pause_mic"));
         fs::write(&file, json!([
             { "id": "a", "modality": "voice_phrase", "match_key": "Show everyone", "operation": "show_everyone", "enabled": false },
             { "id": "b", "modality": "hand_gesture", "match_key": "wrist flick", "operation": "decision.dismiss" },

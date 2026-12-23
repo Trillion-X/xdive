@@ -17,6 +17,8 @@ const EMBEDDED_ECHO_SUPPRESSION_JSON: &str = include_str!(
     "../../../../tools/tell-our-own-voice-from-what-was-heard/read-data/echo-suppression.json"
 );
 
+/// Room echo and sound still on its way to the speakers, after a line should be over.
+const SURELY_SILENT_AFTER_MS: i64 = 1_000;
 const RECENT_SPOKEN_WINDOW_MS: i64 = 15_000;
 const RECENT_SPOKEN_MAX_ENTRIES: usize = 64;
 
@@ -408,6 +410,21 @@ impl TtsEchoTracker {
         voiceprint_matched
             && score.is_some_and(|s| s >= STICKY_OWNER_CACHE_SCORE)
             && !self.spoke_in_owners_voice_at(now_epoch_ms())
+    }
+
+    /// Whether a clip that is `clip_ms` long and ended just now began after xdive had surely finished speaking.
+    /// An echo cannot begin that late, so its words are a person's even when xdive said the same ones.
+    /// Uses the longest each line could have lasted, not when it was reported done, so xdive never answers itself.
+    pub fn began_after_speaking(&self, clip_ms: u64) -> bool {
+        self.began_after_speaking_at(now_epoch_ms(), clip_ms)
+    }
+
+    fn began_after_speaking_at(&self, now_ms: i64, clip_ms: u64) -> bool {
+        let began = now_ms - clip_ms as i64;
+        self.inner
+            .lock()
+            .map(|g| g.recent_spoken.iter().all(|u| began > u.ended_ms + SURELY_SILENT_AFTER_MS))
+            .unwrap_or(false)
     }
 
     fn spoke_in_owners_voice_at(&self, now_ms: i64) -> bool {
@@ -968,6 +985,18 @@ mod tests {
             !vqe_barge_in.is_echo && vqe_barge_in.allow_barge_in,
             "genuine owner interruption under VPIO with incidental word overlap must be admitted: {vqe_barge_in:?}"
         );
+    }
+
+    #[test]
+    fn words_that_begin_well_after_xdive_spoke_are_not_its_echo() {
+        let t = TtsEchoTracker::from_roots(&[]);
+        t.mark_tts_started_at(10_000, "Can you read the screen?", 2_000); // over by 12 s at the latest
+        t.mark_tts_stopped_at(11_000); // reported done early: not trusted
+        assert!(!t.began_after_speaking_at(13_500, 1_500), "began at 12 s");
+        assert!(!t.began_after_speaking_at(14_000, 3_000), "began while it spoke");
+        assert!(t.began_after_speaking_at(15_000, 1_500), "began at 13.5 s");
+        t.mark_tts_started_at(15_200, "Yes.", 700);
+        assert!(!t.began_after_speaking_at(15_300, 1_500), "it has begun another line");
     }
 
     #[test]
