@@ -192,7 +192,9 @@
             "room.item.local",
             "room.message.out",
             "room.cursor.show",
-            "room.cursor.forget"
+            "room.cursor.forget",
+            "mark.show",
+            "mark.clear"
           ]
         },
         "id": {
@@ -1148,6 +1150,40 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/RoomCursorForget"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "mark.show"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/MarkShow"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "mark.clear"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/MarkClear"
               }
             }
           }
@@ -2180,6 +2216,14 @@
         },
         "h": {
           "type": "integer"
+        },
+        "app": {
+          "type": "string",
+          "description": "The program the element is in, on a whole-screen read."
+        },
+        "inside": {
+          "type": "string",
+          "description": "The nearest thing around it with a name, else its window's title."
         }
       },
       "examples": [
@@ -2231,6 +2275,27 @@
         },
         "frame": {
           "$ref": "#/$defs/Size"
+        },
+        "table": {
+          "type": "string",
+          "description": "The id of the numbered table the elements' n belong to."
+        },
+        "pointer": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Where a press without a place would land, in frame pixels; absent when that is not on this display."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "True only when something was left out."
+        },
+        "error": {
+          "type": "string",
+          "description": "Instead of a list, why none was read (accessibility_off)."
         }
       },
       "examples": [
@@ -3041,6 +3106,10 @@
               "minimum": 1
             }
           }
+        },
+        "by": {
+          "type": "string",
+          "description": "The id of the AI that wrote the command."
         }
       },
       "examples": [
@@ -4222,21 +4291,66 @@
       ],
       "additionalProperties": false,
       "properties": {
-        "room_id": {"type": "string", "minLength": 1, "maxLength": 128},
-        "whose": {"type": "string", "minLength": 1, "maxLength": 128},
-        "id": {"type": "string", "minLength": 1, "maxLength": 128},
-        "name": {"type": ["string", "null"], "maxLength": 200},
-        "is_person": {"type": "boolean"},
-        "colour": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "whose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "is_person": {
+          "type": "boolean"
+        },
+        "colour": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
         "tip": {
           "type": "object",
-          "required": ["x", "y"],
+          "required": [
+            "x",
+            "y"
+          ],
           "additionalProperties": false,
-          "properties": {"x": {"type": "number"}, "y": {"type": "number"}}
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          }
         },
-        "state": {"enum": ["idle", "working", "needsYou", "speaking"]},
-        "say": {"type": "string", "maxLength": 400},
-        "gone": {"type": "boolean"}
+        "state": {
+          "enum": [
+            "idle",
+            "working",
+            "needsYou",
+            "speaking"
+          ]
+        },
+        "say": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "gone": {
+          "type": "boolean"
+        }
       }
     },
     "RoomCursorForget": {
@@ -4246,11 +4360,22 @@
         "room.cursor.forget"
       ],
       "type": "object",
-      "required": ["room_id", "whose"],
+      "required": [
+        "room_id",
+        "whose"
+      ],
       "additionalProperties": false,
       "properties": {
-        "room_id": {"type": "string", "minLength": 1, "maxLength": 128},
-        "whose": {"type": "string", "minLength": 1, "maxLength": 128}
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "whose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
       }
     },
     "RoomMessageOut": {
@@ -4297,6 +4422,207 @@
           "maxLength": 350572
         }
       }
+    },
+    "MarkSpot": {
+      "description": "A place an AI names for a mark: a rectangle in picture pixels, and the thing it is on, when it is on one.",
+      "type": "object",
+      "required": [
+        "x",
+        "y",
+        "w",
+        "h"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "w": {
+          "type": "number"
+        },
+        "h": {
+          "type": "number"
+        },
+        "table": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "n": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "words": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Mark": {
+      "description": "One mark as an AI asked for it. Without seconds it stays. says is the sentence for somebody who cannot see the mark.",
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "says"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "circle",
+            "box",
+            "highlight",
+            "underline",
+            "arrow",
+            "line",
+            "label",
+            "step",
+            "cover",
+            "draw"
+          ]
+        },
+        "at": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/MarkSpot"
+          }
+        },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarkSpot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "number": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "draw": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seconds": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "says": {
+          "type": "string"
+        }
+      }
+    },
+    "MarkShow": {
+      "description": "The marks one AI draws now. The app answers in the observed of a command result.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "mark.show"
+      ],
+      "type": "object",
+      "required": [
+        "cmd_id",
+        "by",
+        "marks"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cmd_id": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "marks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Mark"
+          }
+        }
+      },
+      "examples": [
+        {
+          "cmd_id": "m_1",
+          "by": "claude",
+          "marks": [
+            {
+              "id": "a",
+              "kind": "circle",
+              "at": [
+                {
+                  "x": 10,
+                  "y": 20,
+                  "w": 80,
+                  "h": 24
+                }
+              ],
+              "says": "The Send button"
+            }
+          ]
+        }
+      ]
+    },
+    "MarkClear": {
+      "description": "The marks of one AI to take away. Without ids, all of its marks.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "mark.clear"
+      ],
+      "type": "object",
+      "required": [
+        "cmd_id",
+        "by"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cmd_id": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "ids": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "examples": [
+        {
+          "cmd_id": "m_2",
+          "by": "claude"
+        }
+      ]
     }
   }
 }
