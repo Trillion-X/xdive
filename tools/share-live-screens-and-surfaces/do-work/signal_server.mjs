@@ -243,6 +243,7 @@ export function createSignalServer({
   turnUrls = null,
   env = process.env,
   fetchImpl = fetch,
+  lastWayStopsAtBytes = undefined,
   onRequestLog = null,
   viewerHtmlProvider = () => readFileSync(VIEWER_HTML_PATH, 'utf8'),
   viewerJsProvider = () => readFileSync(VIEWER_JS_PATH, 'utf8'),
@@ -259,7 +260,7 @@ export function createSignalServer({
   const sseClients = new Map();
 
   const passRules = readRoomPassRules(env);
-  const lastWayIn = makeLastWayIn({ env, fetchImpl });
+  const lastWayIn = makeLastWayIn({ env, fetchImpl, stopsAtBytes: lastWayStopsAtBytes });
   const maxTombstones = Number(policy?.security?.revocation_tombstone_max_entries ?? 4096);
   const tombstoneTtlMs = Number(policy?.security?.revocation_tombstone_ttl_seconds ?? 86400) * 1000;
 

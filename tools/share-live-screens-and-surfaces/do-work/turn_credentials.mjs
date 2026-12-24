@@ -79,11 +79,13 @@ export function verifyEphemeralTurnCredentials({
 
 const CLOUDFLARE_KEYS = 'https://rtc.live.cloudflare.com/v1/turn/keys';
 const LAST_WAY = 'turns:turn.cloudflare.com:443?transport=tcp';
-/** Cloudflare gives this much a month for free. We stop at 70% of it, so it can never cost anything. */
+/** Cloudflare gives this much a month for free, its relay and its picture server together. We stop at 70% of it, so it can
+ *  never cost anything. */
 export const LAST_WAY_FREE_BYTES = 1000e9;
 export const LAST_WAY_STOPS_AT_BYTES = 0.7 * LAST_WAY_FREE_BYTES;
+const COUNTS = ['callsTurnUsageAdaptiveGroups', 'callsUsageAdaptiveGroups']; // the relay, the picture server
 const USED_THIS_MONTH = `query ($account: string!, $from: Date!) { viewer { accounts(filter: { accountTag: $account }) {
-  callsTurnUsageAdaptiveGroups(limit: 1, filter: { date_geq: $from }) { sum { egressBytes ingressBytes } } } } }`;
+  ${COUNTS.map((count) => `${count}(limit: 1, filter: { date_geq: $from }) { sum { egressBytes ingressBytes } }`).join('\n  ')} } } }`;
 
 /**
  * The last way in, for somebody whose network leaves only TLS on port 443 open: Cloudflare's relay. Our own server cannot
@@ -92,7 +94,7 @@ const USED_THIS_MONTH = `query ($account: string!, $from: Date!) { viewer { acco
  * free amount, or when it cannot be read. Each key is for one person in one room, and stops with the room. While any is
  * out, the use is looked at every minute, and at the limit all of them stop.
  */
-export function makeLastWayIn({ env = process.env, fetchImpl = fetch, now = Date.now } = {}) {
+export function makeLastWayIn({ env = process.env, fetchImpl = fetch, now = Date.now, stopsAtBytes = LAST_WAY_STOPS_AT_BYTES } = {}) {
   const { CF_ACCOUNT_ID: account, CF_USAGE_API_TOKEN: usageToken, CF_TURN_KEY_ID: keyId, CF_TURN_API_TOKEN: keyToken } = env || {};
   const isOn = Boolean(account && usageToken && keyId && keyToken);
   const given = new Map(); // room id -> the user names made for it
@@ -110,8 +112,8 @@ export function makeLastWayIn({ env = process.env, fetchImpl = fetch, now = Date
     const from = `${new Date(now()).toISOString().slice(0, 7)}-01`;
     const res = await post('https://api.cloudflare.com/client/v4/graphql', usageToken, { query: USED_THIS_MONTH, variables: { account, from } });
     const said = await res.json(), accounts = said?.data?.viewer?.accounts;
-    if (!res.ok || said.errors?.length || accounts?.length !== 1 || !Array.isArray(accounts[0].callsTurnUsageAdaptiveGroups)) throw new Error('the use cannot be read');
-    const bytes = accounts[0].callsTurnUsageAdaptiveGroups.reduce((all, { sum }) => all + sum.egressBytes + sum.ingressBytes, 0);
+    if (!res.ok || said.errors?.length || accounts?.length !== 1 || !COUNTS.every((count) => Array.isArray(accounts[0][count]))) throw new Error('the use cannot be read');
+    const bytes = COUNTS.flatMap((count) => accounts[0][count]).reduce((all, { sum }) => all + sum.egressBytes + sum.ingressBytes, 0);
     if (!Number.isFinite(bytes)) throw new Error('the use cannot be read');
     used = { bytes, at: now() };
     return bytes;
@@ -126,7 +128,7 @@ export function makeLastWayIn({ env = process.env, fetchImpl = fetch, now = Date
   }
   /** Five minutes without an answer counts as over the limit. */
   async function look() {
-    unread = await usedThisMonth().then((bytes) => (bytes >= LAST_WAY_STOPS_AT_BYTES ? 5 : 0), () => unread + 1);
+    unread = await usedThisMonth().then((bytes) => (bytes >= stopsAtBytes ? 5 : 0), () => unread + 1);
     if (unread >= 5) await Promise.all([...given.keys()].map(end));
   }
 
@@ -137,7 +139,7 @@ export function makeLastWayIn({ env = process.env, fetchImpl = fetch, now = Date
     async ask(roomId, ttlSeconds = 4 * 3600) {
       if (!isOn) return [];
       try {
-        if (await usedThisMonth() >= LAST_WAY_STOPS_AT_BYTES) return [];
+        if (await usedThisMonth() >= stopsAtBytes) return [];
         const res = await post(`${CLOUDFLARE_KEYS}/${encodeURIComponent(keyId)}/credentials/generate-ice-servers`, keyToken, { ttl: ttlSeconds });
         const made = res.ok ? [(await res.json())?.iceServers].flat().find((s) => s?.username && s.credential) : null;
         if (!made) return [];

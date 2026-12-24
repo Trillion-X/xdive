@@ -988,6 +988,46 @@ test('R27: a connection that cannot get through asks once for the last way in, a
   }
 });
 
+test('R27: when no way gets through, the page says what to do, and the picture comes once one does', { timeout: 180000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    for (const name of ['host', 'ben']) people.push(await newPerson(env.browser, env.relay, name, DESKTOP));
+    const [host, ben] = people;
+    for (const { context } of people) {
+      // The other side's addresses lead nowhere until the network opens.
+      await context.addInitScript(() => {
+        const Real = window.RTCPeerConnection;
+        const open = () => window.__networkIsOpen;
+        const lost = (text) => text.replace(/(candidate:\S+ \d+ \S+ \d+ )\S+( \d+ typ)/g, '$1192.0.2.1$2');
+        window.RTCPeerConnection = class extends Real {
+          addIceCandidate(c) { return super.addIceCandidate(c?.candidate && !open() ? { ...(c.toJSON?.() ?? c), candidate: lost(c.candidate) } : c); }
+          setRemoteDescription(d) { return super.setRemoteDescription(open() ? d : { type: d.type, sdp: lost(d.sdp) }); }
+        };
+      });
+      await context.route('**/ice-credentials?last_way=1', (route) => route.fulfill({ json: { ok: true, ice_servers: [] } }));
+    }
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    await ben.page.goto(await inviteByHost(host, 'Ben'));
+    const words = () => ben.page.evaluate(() => [document.getElementById('emptyTitle').textContent, document.getElementById('emptySub').textContent, getComputedStyle(document.getElementById('emptyState')).display]);
+    const before = await words();
+    assert.ok(await until(async () => /^Can't reach /.test((await words())[0]), { timeout: 90000 }), 'it says so');
+    const [title, sub, shown] = await words();
+    assert.ok(title === "Can't reach Ana Host" && /hotspot/.test(sub) && shown !== 'none', `${title} | ${sub} | ${shown}`);
+    if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await ben.page.screenshot({ path: path.join(SHOTS, 'no-way.png') }); await ben.page.setViewportSize({ width: 390, height: 844 }); await ben.page.screenshot({ path: path.join(SHOTS, 'no-way-phone.png') }); }
+    for (const { page } of people) await page.evaluate(() => { window.__networkIsOpen = true; });
+    assert.ok(await waitLive(ben.page, 90000), 'the picture comes once the network lets it through');
+    assert.deepEqual((await words()).slice(0, 2), before.slice(0, 2), 'the words are the usual ones again');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
 // ---------------------------------------------------------------------------------------------
 // 5. The name of the person is shown beside their cursor, never the actor id.
 // ---------------------------------------------------------------------------------------------

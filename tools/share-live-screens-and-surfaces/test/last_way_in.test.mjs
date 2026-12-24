@@ -5,14 +5,15 @@ import { LAST_WAY_STOPS_AT_BYTES, makeLastWayIn } from '../do-work/turn_credenti
 
 const KEYS = { CF_ACCOUNT_ID: 'acc', CF_USAGE_API_TOKEN: 'read', CF_TURN_KEY_ID: 'key', CF_TURN_API_TOKEN: 'main-key' };
 function cloudflare(bytes) {
-  const it = { bytes, broken: false, calls: [], made: 0 };
+  const it = { bytes, pictures: 0, broken: false, calls: [], made: 0 };
   it.fetch = async (url, { body, headers }) => {
     const what = url.includes('graphql') ? 'count' : url.split('/').pop();
     it.calls.push(what === 'revoke' ? `revoke ${url.split('/').at(-2)}` : what);
     if (what === 'count') {
       assert.equal(headers.authorization, 'Bearer read');
       if (it.broken) return new Response('{"data":null,"errors":[{"message":"no"}]}');
-      return Response.json({ data: { viewer: { accounts: [{ callsTurnUsageAdaptiveGroups: it.bytes === null ? [] : [{ sum: { egressBytes: it.bytes, ingressBytes: 0 } }] }] } }, errors: null });
+      return Response.json({ data: { viewer: { accounts: [{ callsTurnUsageAdaptiveGroups: it.bytes === null ? [] : [{ sum: { egressBytes: it.bytes, ingressBytes: 0 } }],
+        ...(it.pictures !== null && { callsUsageAdaptiveGroups: [{ sum: { egressBytes: it.pictures, ingressBytes: 0 } }] }) }] } }, errors: null });
     }
     if (what === 'revoke') return new Response(null, { status: 204 });
     assert.ok(JSON.parse(body).ttl <= 14400);
@@ -34,6 +35,11 @@ test('below the limit it gives port 443 only; at the limit, or when the count ca
     const cf = cloudflare(bytes), got = await makeLastWayIn({ env: KEYS, fetchImpl: cf.fetch }).ask('r');
     assert.deepEqual(got.map((s) => s.urls), gives ? [['turns:turn.cloudflare.com:443?transport=tcp']] : [], `${bytes}`);
     assert.equal(cf.made, gives ? 1 : 0);
+  }
+  // The relay and the picture server share the free amount. A count that names only one of them is no count.
+  for (const [pictures, gives] of [[LAST_WAY_STOPS_AT_BYTES - 2, 1], [LAST_WAY_STOPS_AT_BYTES - 1, 0], [null, 0]]) {
+    const both = Object.assign(cloudflare(1), { pictures });
+    assert.equal((await makeLastWayIn({ env: KEYS, fetchImpl: both.fetch }).ask('r')).length, gives, `${pictures}`);
   }
   const cf = cloudflare(0); cf.broken = true;
   assert.deepEqual(await makeLastWayIn({ env: KEYS, fetchImpl: cf.fetch }).ask('r'), []);

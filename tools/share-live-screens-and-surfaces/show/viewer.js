@@ -1723,6 +1723,8 @@ function initViewer() {
       notWatching: new Set(),
       small: new Set(),
       askedLastWay: false,
+      failedBefore: false,
+      noWay: false,
     };
     const early = earlyIce.get(remoteId);
     if (early?.session === session) {
@@ -2072,7 +2074,10 @@ function initViewer() {
     if (st === 'connected') {
       clearTimeout(entry.disconnectTimer);
       clearTimeout(entry.failedTimer);
+      entry.failedBefore = false;
+      entry.noWay = false;
       setStatus('live', 'Live');
+      refreshPicture();
     } else if (st === 'disconnected') {
       setStatus('warn', 'Reconnecting');
       clearTimeout(entry.disconnectTimer);
@@ -2083,6 +2088,12 @@ function initViewer() {
       }, 3000);
     } else if (st === 'failed') {
       setStatus('warn', 'Reconnecting');
+      if (entry.failedBefore && !entry.noWay) {
+        entry.noWay = true;
+        refreshPicture();
+        if (!saidNoWay) toast(`Can't reach ${nameOfPeer(entry.remoteId)}`);
+      }
+      entry.failedBefore = true;
       tryAnotherWay(entry);
       // The connection closed for good if it has not come back: that person's cursor and drawings go.
       // A restart that works in time keeps them.
@@ -2275,6 +2286,18 @@ function initViewer() {
     ensureVideoPlaying();
   }
 
+  const nameOfPeer = (actorId) => roomPeers.get(actorId)?.display_name || actorId;
+  // Nothing got through to whoever shares this screen, twice in a row. The page keeps trying, but a picture that stands still
+  // helps nobody: it says what the person can do.
+  let saidNoWay = null; // the words that were there before
+  function sayNoWay(actorId) {
+    saidNoWay ??= [emptyTitle.textContent, emptySub.textContent];
+    emptyTitle.textContent = `Can't reach ${nameOfPeer(actorId)}`;
+    emptySub.textContent = "One of your networks blocks the call. Try another one, like a phone's hotspot.";
+    videoEl.srcObject = null;
+    emptyState.style.display = '';
+  }
+
   // The picture is the screen this page looks at. While that one is still on its way, the one before it stays, unless it is
   // no longer shared.
   function refreshPicture() {
@@ -2283,6 +2306,10 @@ function initViewer() {
       const video = btn.querySelector('video');
       if (small && video.srcObject?.getVideoTracks()[0] !== small.getVideoTracks()[0]) video.srcObject = small;
     }
+    const owner = surfaces.get(activeSurfaceId)?.owner_actor;
+    if (peerConnections.get(owner)?.noWay) return sayNoWay(owner);
+    if (saidNoWay) [emptyTitle.textContent, emptySub.textContent] = saidNoWay;
+    saidNoWay = null;
     const stream = pictureOf(activeSurfaceId);
     if (stream) return showPicture(stream);
     const [now] = videoEl.srcObject?.getVideoTracks() ?? [];
