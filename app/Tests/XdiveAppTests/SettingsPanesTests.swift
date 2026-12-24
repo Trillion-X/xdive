@@ -28,6 +28,30 @@ extension OpenedScreensTests {
         }
     }
 
+    /// On a busy Mac a pane can take half a second to build. Meanwhile the click must not look dead.
+    @Test func aClickIsAnsweredBeforeItsPaneIsBuilt() async throws {
+        let navigation = SettingsNavigationState(selectedPane: .general)
+        let model = Watched()
+        let window = hidden(TwoPanes(navigation: navigation, model: model), size: CGSize(width: 60, height: 60))
+        func click(_ pane: SettingsView.Pane) {
+            navigation.open(pane)
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(Set(model.draws.keys) == [.general], "the first pane comes with the window")
+        click(.about)
+        #expect(model.draws[.about] == nil)
+        try await settle(window)
+        #expect(model.draws[.about] != nil)
+
+        // Back again before the pane was built: nobody waits for it anymore.
+        let about = openPages(in: window)
+        click(.voice)
+        click(.about)
+        try await settle(window)
+        #expect(model.draws[.voice] == nil && openPages(in: window) == about)
+    }
+
     @Test func thingsRestWhileNobodyCanSeeThemAndCatchUp() async throws {
         let navigation = SettingsNavigationState(selectedPane: .general)
         let model = Watched()
