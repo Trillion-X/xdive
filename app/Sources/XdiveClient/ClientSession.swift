@@ -824,10 +824,8 @@ public final class ClientSession {
     }
 
     func applySessionConfigure(_ c: SessionConfigure) {
-        if let consent = c.drive_consent {
-            config.driveConsent = consent
-        }
-        if let modeRaw = c.mode, let newMode = InputMode(rawValue: modeRaw) {
+        // Drive moves the real pointer: only the person's own setting allows it, never a message.
+        if let modeRaw = c.mode, let newMode = InputMode(rawValue: modeRaw), newMode != .drive || config.driveConsent {
             config.mode = newMode
             executor.mode = newMode
         }

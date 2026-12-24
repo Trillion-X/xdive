@@ -2314,20 +2314,19 @@ impl ComputerRpcHub {
                     "unsupported mode: {new_mode} (expected dry-run, background, drive, or guide)"
                 )));
             }
-            if new_mode == "drive" && req.get("drive_consent").and_then(|v| v.as_bool()).unwrap_or(false) {
-                g.drive_consent = true;
-            } else if new_mode != "drive" {
-                g.drive_consent = false;
+            // Drive moves the person's real pointer. Only they allow it, in the app's Settings: an AI can ask for
+            // the mode, and nothing it sends counts as their yes.
+            if new_mode == "drive" && !g.drive_consent {
+                return Err(DaemonError::Forbidden(
+                    "Only the person can allow Drive mode, in xDive's Settings under Direct control. Ask them, or use background mode.".to_string(),
+                ));
             }
             g.mode = new_mode.to_string();
             if let Some(ref slot) = g.active_session {
                 let env = make_rpc_envelope(
                     "session.configure",
                     Some(&slot.session_id),
-                    json!({
-                        "mode": g.mode,
-                        "drive_consent": g.drive_consent,
-                    }),
+                    json!({ "mode": g.mode }),
                 );
                 let _ = slot.outbound_tx.send(env);
             }
@@ -3874,5 +3873,18 @@ mod tests {
         assert_eq!(cache_res["target_app"], "1Password");
         assert_eq!(cache_res["label"], "Vault — Logins");
         assert_eq!(cache_res["session_id"], "elem-meta-sess");
+    }
+
+    #[test]
+    fn an_ai_cannot_allow_itself_to_drive_the_pointer() {
+        let hub = ComputerRpcHub::default();
+        let ask = json!({ "mode": "drive", "drive_consent": true }).as_object().unwrap().clone();
+        assert!(matches!(hub.op_mode(&ask), Err(DaemonError::Forbidden(_))), "it gave itself the person's yes");
+        assert_eq!(hub.op_mode(&Map::new()).unwrap()["drive_consent"], false);
+        // The person's own setting, sent by their app, still works, and an AI changing modes does not undo it.
+        hub.sync_session_config(None, None, Some(true));
+        assert_eq!(hub.op_mode(&ask).unwrap()["mode"], "drive");
+        let back = json!({ "mode": "background" }).as_object().unwrap().clone();
+        assert_eq!(hub.op_mode(&back).unwrap()["drive_consent"], true);
     }
 }

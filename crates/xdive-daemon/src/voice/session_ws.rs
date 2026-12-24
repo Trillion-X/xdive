@@ -2463,7 +2463,9 @@ fn handle_text_frame(
             {
                 state.tts_echo().set_vqe_backend(vqe);
             }
-            if let Some(dc) = data.get("drive_consent").and_then(|v| v.as_bool()) {
+            // Only the person's own app can say yes for them; anyone can take it back.
+            let allowed = data.get("drive_consent").and_then(|v| v.as_bool()).filter(|yes| sess.is_owner || !yes);
+            if let Some(dc) = allowed {
                 let revoked = state.computer_rpc().sync_session_config(None, None, Some(dc));
                 if revoked {
                     let _ = state.computer_rpc().op_cancel(&Map::new());
