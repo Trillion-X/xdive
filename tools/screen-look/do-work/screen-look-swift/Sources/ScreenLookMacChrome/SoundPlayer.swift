@@ -216,6 +216,7 @@ public final class SoundPlayer: ObservableObject {
 
     /// The shared catalog beside this package, or the one in the app bundle. Nil when neither exists.
     nonisolated public static func discoverCatalogURL() -> URL? {
+        #if DEBUG  // a shipped app never holds the folder it was built in
         let sourceDir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         let beside = sourceDir
             .appendingPathComponent("../../../../../capture-and-play-live-audio/read-data/sound-design-catalog.json")
@@ -223,6 +224,7 @@ public final class SoundPlayer: ObservableObject {
         if FileManager.default.fileExists(atPath: beside.path) {
             return beside
         }
+        #endif
         if let bundled = Bundle.main.resourceURL?.appendingPathComponent("sound-design-catalog.json"),
            FileManager.default.fileExists(atPath: bundled.path) {
             return bundled

@@ -2,6 +2,7 @@ import AppKit
 import Combine
 import Foundation
 import ScreenLookMacChrome
+import XdiveCore
 
 // The project's sound settings. What a sound sounds like, how it is made, faded and played is the shared
 // `SoundPlayer` (ScreenLookMacChrome). This file holds only XDive's rows: its events and when each may sound, its
@@ -206,7 +207,9 @@ enum SoundCueRows {
         let plain_predicate: String?
     }
 
-    static let shared: (events: [SoundCueEventDescriptor], rules: [SoundCuePlayRuleDescriptor]) = load(SoundPlayer.discoverCatalogURL())
+    static let shared: (events: [SoundCueEventDescriptor], rules: [SoundCuePlayRuleDescriptor]) = load(catalogURL)
+    /// The sound list in the installed app, or in the checkout.
+    static let catalogURL = XdiveDataRegistry.find("tools/capture-and-play-live-audio/read-data/sound-design-catalog.json")
 
     static func load(_ url: URL?) -> (events: [SoundCueEventDescriptor], rules: [SoundCuePlayRuleDescriptor]) {
         guard let url, let data = try? Data(contentsOf: url), let root = try? JSONDecoder().decode(Root.self, from: data) else {
@@ -348,7 +351,7 @@ final class SoundFeedbackEngine: ObservableObject {
         self.userSoundsDir = soundsRoot
         self.userPacksDir = soundsRoot.appendingPathComponent("packs")
 
-        let catalog = catalogURL ?? SoundPlayer.discoverCatalogURL()
+        let catalog = catalogURL ?? SoundCueRows.catalogURL
         player = SoundPlayer(settings: SoundPlayerSettings(
             places: SoundPlaces(root: soundsRoot, customFolder: soundsRoot, packsFolder: soundsRoot.appendingPathComponent("packs"), scans: []),
             chimeSet: Self.chimeSet,
