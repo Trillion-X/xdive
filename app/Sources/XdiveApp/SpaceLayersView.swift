@@ -898,10 +898,7 @@ struct SpaceLayersView: View {
                     controller.placeMediaPickerRemoteMedia(media)
                 }
             ) }
-            .onAppear {
-                controller.silenceUnexpectedMediaPickerSound()
-                controller.ensureDirectStickerOverlayActive()
-            }
+            .onAppear { controller.ensureDirectStickerOverlayActive() }
             .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
             .padding(.bottom, ScreenLookMetrics.rowVerticalPadding)
         }

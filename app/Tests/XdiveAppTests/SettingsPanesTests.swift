@@ -179,6 +179,16 @@ extension OpenedScreensTests {
         #expect(asked.count == 1 && !asked.onMain)
     }
 
+    /// Which sounds play is the person's choice. Looking at a pane doesn't change it.
+    @Test func lookingAtLayersLeavesTheStickerSoundAlone() async throws {
+        let sounds = SoundFeedbackEngine.shared, before = sounds.ruleSelection(for: .stickerPlaced)
+        defer { sounds.setRuleSelection(before, for: .stickerPlaced) }
+        sounds.setRuleSelection(.explicit(.always), for: .stickerPlaced)
+        let window = hidden(SettingsView(state: try sampleState(), initialPane: .layers), size: CGSize(width: 820, height: 600))
+        try await settle(window)
+        #expect(sounds.ruleSelection(for: .stickerPlaced) == .explicit(.always))
+    }
+
     /// A border, a rim or a shadow would be a third colour between the background and the card.
     @Test(arguments: [ColorScheme.dark, .light]) func cardsHaveNoBorder(scheme: ColorScheme) throws {
         let cards: [(name: String, view: AnyView)] = [
