@@ -30,14 +30,13 @@ public enum AppNotes {
     /// The apps Settings offers: the names of the running apps exactly as
     /// macOS reports them, which is also the name the client reports as the
     /// front app, so a note matches. They are localized ("Courrier" for Mail
-    /// on a French Mac); nothing here is a hard-coded English name. Regular
-    /// apps only (no agents or helpers), xdive itself left out, each name
-    /// once, sorted.
-    public static func choices(running: [(name: String?, regular: Bool)], own: String?) -> [String] {
+    /// on a French Mac); nothing here is a hard-coded English name. xdive
+    /// itself is left out, each name comes once, sorted.
+    public static func choices(running: [String?], own: String?) -> [String] {
         var seen = Set<String>()
         var out: [String] = []
-        for app in running where app.regular {
-            guard let name = app.name?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+        for app in running {
+            guard let name = app?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
                   name != own, seen.insert(name.lowercased()).inserted else { continue }
             out.append(name)
         }

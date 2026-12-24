@@ -1128,6 +1128,7 @@ struct LiveSurfaceShareView: View {
     @ObservedWhileSeen var controller: LiveSurfaceShareController
     var onCompactTitleChange: ((Bool) -> Void)? = nil
     var staticSnapshot: Bool = false
+    @ViewState private var apps: [String] = []
     @Environment(\.colorScheme) private var colorScheme
 
     init(
@@ -1315,7 +1316,7 @@ struct LiveSurfaceShareView: View {
         let scope = controller.activeScopeDefinition
         let isDisplay = scope.id == "display"
         let isWindow = scope.id == "window"
-        let names = isDisplay ? controller.availableDisplayNames : SettingsView.appChoices(controller.selectedScopeTarget)
+        let names = isDisplay ? controller.availableDisplayNames : apps.keeping(controller.selectedScopeTarget)
         return SettingsRow(title: scope.label) {
             Picker("", selection: $controller.selectedScopeTarget) {
                 if isWindow {
@@ -1334,6 +1335,7 @@ struct LiveSurfaceShareView: View {
             .frame(width: 216)
             // Reloads when the scope changes too, since the row itself stays in place when going from display to window.
             .task(id: controller.selectedScopeID) { await controller.refreshWindowChoices() }
+            .refreshesWhenSeen { apps = await RunningApps.names() }
         }
     }
 
@@ -1892,7 +1894,7 @@ struct DisclosureView: View {
                     Text("App to share").font(T.callout).foregroundStyle(P.ink2)
                     Picker("", selection: $state.privateApp) {
                         Text("Pick an app").tag("")
-                        ForEach(apps, id: \.self) { Text($0).tag($0) }
+                        ForEach(apps.keeping(state.privateApp), id: \.self) { Text($0).tag($0) }
                     }
                     .labelsHidden().frame(width: 200)
                     .accessibilityLabel("App to share in Private mode")
@@ -1920,6 +1922,6 @@ struct DisclosureView: View {
         .padding(28)
         .frame(width: 480, height: 250, alignment: .topLeading)
         .background(P.surface)
-        .onAppear { apps = SettingsView.appChoices(state.privateApp) }
+        .task { apps = await RunningApps.names() }
     }
 }

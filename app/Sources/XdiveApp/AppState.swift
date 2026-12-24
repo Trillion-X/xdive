@@ -1629,15 +1629,6 @@ final class AppState: ObservableObject {
                              active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
     }
 
-    /// Apps Private mode can share: running apps with a Dock icon, not xdive.
-    static func shareableApps() -> [String] {
-        let own = ProcessInfo.processInfo.processIdentifier
-        let names = NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular && $0.processIdentifier != own }
-            .compactMap(\.localizedName)
-        return Array(Set(names)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-    }
-
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
         guard changed, session != nil else { return }
