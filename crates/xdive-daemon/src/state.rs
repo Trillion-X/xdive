@@ -2114,6 +2114,7 @@ pub struct DaemonState {
     screen_drafts: RwLock<crate::screen_drafts::DraftsPatchesStore>,
     screen_safety: RwLock<crate::screen_safety_a11y::SafetyA11yStore>,
     screen_audio: RwLock<crate::screen_audio_share::AudioShareStore>,
+    /// Who was found on this computer, and until when that is good enough.
     discovered_actors_cache: Mutex<(Option<Instant>, Vec<Value>)>,
     voice_line_actor: Mutex<Option<String>>,
 }
@@ -3005,6 +3006,7 @@ impl DaemonState {
             }
         }
         conn.present += 1;
+        let came = conn.present == 1;
         let conn_active = conn.active_s;
         let conn_kind = conn.kind.clone();
         let conn_where = conn.where_map.clone();
@@ -3055,6 +3057,9 @@ impl DaemonState {
             }
         }
         drop(guard);
+        if came {
+            self.look_soon();
+        }
         self.chats.came(client);
         self.seat_chat(client, req.get("kind").and_then(Value::as_str), Some(&conn_where), chosen_name.as_deref());
         // One that called before xdive started again, or just now, doesn't have to call once more to be in the list.
@@ -3075,6 +3080,9 @@ impl DaemonState {
         });
         if still_here == 0 {
             self.chats.left(client);
+            // Reading titles can take a moment, and nobody else should wait for that.
+            drop(guard);
+            self.look_soon();
         }
     }
 
@@ -4738,6 +4746,15 @@ impl DaemonState {
         }
     }
 
+    /// A connection came or went.
+    fn look_soon(&self) {
+        self.title_resolver.look_soon();
+        // What a test put there stays.
+        if Self::may_look_at_this_computer() {
+            crate::title_resolver::look_soon(&mut self.discovered_actors_cache.lock().unwrap_or_else(|e| e.into_inner()).0);
+        }
+    }
+
     /// What a look at this computer would find, for as long as a test runs.
     #[cfg(test)]
     pub(crate) fn see_actors(&self, rows: Vec<Value>) {
@@ -5245,10 +5262,8 @@ impl DaemonState {
 
     fn discover_local_actors_cached(&self) -> Vec<Value> {
         if let Ok(cache) = self.discovered_actors_cache.lock() {
-            if let Some(ts) = cache.0 {
-                if ts.elapsed() < std::time::Duration::from_millis(2000) {
-                    return cache.1.clone();
-                }
+            if cache.0.is_some_and(|until| Instant::now() < until) {
+                return cache.1.clone();
             }
         }
         if !Self::may_look_at_this_computer() {
@@ -5289,8 +5304,7 @@ impl DaemonState {
 
         self.find_the_apps_they_are_in();
 
-        // Collect raw discovered rows from BOTH Antigravity brain dirs AND live host CLI/IDE processes
-        // (Claude Code, Codex, Cursor, OpenCode, Windsurf, T3 Code, Aider, Gemini) via State-2 libactor_discovery.dylib!
+        // The AIs that Antigravity runs, from its folders.
         let mut raw_rows: Vec<Value> = Vec::new();
         if !roots.is_empty() {
             let req = json!({
@@ -5306,101 +5320,6 @@ impl DaemonState {
             if let Ok(resp) = ad.discover_antigravity(&req) {
                 if let Some(arr) = resp.get("actors").and_then(|v| v.as_array()) {
                     raw_rows.extend(arr.iter().cloned());
-                }
-            }
-        }
-
-        // State-2 B-37: Invoke libactor_discovery.dylib `filter_processes` across live `ps` output with etime & tty!
-        if let Ok(ps_out) = std::process::Command::new("ps")
-            .args(["-axo", "pid=,stat=,pcpu=,etime=,tty=,command="])
-            .output()
-        {
-            if ps_out.status.success() {
-                let text = String::from_utf8_lossy(&ps_out.stdout);
-                let mut procs: Vec<Value> = Vec::new();
-                for line in text.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let mut fields = trimmed.split_whitespace();
-                    let Some(pid_s) = fields.next() else { continue };
-                    let Some(stat) = fields.next() else { continue };
-                    let Some(pcpu_s) = fields.next() else { continue };
-                    let Some(etime_s) = fields.next() else { continue };
-                    let Some(tty) = fields.next() else { continue };
-                    let pid = pid_s.parse::<i64>().unwrap_or(0);
-                    let pcpu = pcpu_s.parse::<f64>().unwrap_or(0.0);
-                    // Locate command tail after the 5th whitespace-delimited token
-                    let mut rest = trimmed;
-                    for tok in [pid_s, stat, pcpu_s, etime_s, tty] {
-                        if let Some(idx) = rest.find(tok) {
-                            rest = rest[idx + tok.len()..].trim_start();
-                        }
-                    }
-                    let cmd = rest.trim();
-                    if pid > 0 && !cmd.is_empty() {
-                        procs.push(json!({
-                            "pid": pid,
-                            "stat": stat,
-                            "cpu_pct": pcpu,
-                            "etime": etime_s,
-                            "tty": tty,
-                            "command": cmd,
-                        }));
-                    }
-                }
-                // Load ALL harnesses dynamically from the open DATA registry (`agent-harnesses.json`)
-                // — ZERO hardcoded closed harness lists!
-                let harness_catalog: Value = self
-                    .harnesses_catalog_payload()
-                    .get("harnesses")
-                    .and_then(|h| h.as_array())
-                    .map(|arr| {
-                        let mapped: Vec<Value> = arr
-                            .iter()
-                            .filter_map(|h| {
-                                let id = h.get("id").and_then(|v| v.as_str())?;
-                                let binaries = h
-                                    .get("binaries")
-                                    .and_then(|v| v.as_array())
-                                    .cloned()
-                                    .or_else(|| {
-                                        h.get("binary")
-                                            .and_then(|v| v.as_str())
-                                            .map(|b| vec![Value::String(b.to_string())])
-                                    })
-                                    .unwrap_or_default();
-                                if binaries.is_empty() {
-                                    return None;
-                                }
-                                Some(json!({
-                                    "id": id,
-                                    "name": h.get("name").and_then(|v| v.as_str()).unwrap_or(id),
-                                    "provider": h.get("provider").and_then(|v| v.as_str()).unwrap_or(id),
-                                    "binaries": binaries,
-                                    "ephemeral_flags": h.get("ephemeral_flags").cloned().unwrap_or_else(|| json!([])),
-                                    "session_flags": h.get("session_flags").cloned().unwrap_or_else(|| json!([])),
-                                    "cwd_flags": h.get("cwd_flags").cloned().unwrap_or_else(|| json!([])),
-                                }))
-                            })
-                            .collect();
-                        Value::Array(mapped)
-                    })
-                    .unwrap_or_else(|| Value::Array(Vec::new()));
-                let proc_req = json!({
-                    "processes": procs,
-                    "harness_catalog": harness_catalog,
-                    "own_pid": std::process::id() as i64,
-                    "mono_now": mono_now,
-                    "working_window_s": 180.0,
-                    "idle_inline_window_s": 1800.0,
-                    "idle_drawer_window_s": 14400.0,
-                });
-                if let Ok(proc_resp) = ad.filter_processes(&proc_req) {
-                    if let Some(arr) = proc_resp.get("actors").and_then(|v| v.as_array()) {
-                        raw_rows.extend(arr.iter().cloned());
-                    }
                 }
             }
         }
@@ -5597,7 +5516,7 @@ impl DaemonState {
         }
 
         if let Ok(mut cache) = self.discovered_actors_cache.lock() {
-            *cache = (Some(Instant::now()), discovered.clone());
+            *cache = (Some(Instant::now() + crate::title_resolver::SLOW_BEAT), discovered.clone());
         }
         discovered
     }

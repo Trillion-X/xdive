@@ -18,7 +18,8 @@ use std::time::Duration;
 
 const MAX_CONTROL_LINE_BYTES: usize = 1024 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
-const PRESENT_POLL_TIMEOUT: Duration = Duration::from_millis(50);
+/// An AI that goes, or that the person removes, ends its connection at once. This is only for when xDive itself stops.
+const PRESENT_POLL_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub struct SocketServer {
     path: PathBuf,

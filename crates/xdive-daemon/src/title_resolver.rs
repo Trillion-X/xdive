@@ -192,9 +192,20 @@ pub struct ResolvedTitle {
     pub priority: i32,
 }
 
+/// How often xdive looks who is here and what their chats are called while no connection comes or goes.
+pub const SLOW_BEAT: Duration = Duration::from_secs(15);
+
+/// A connection came or went: look again soon, and once for all that come together.
+pub fn look_soon(good_until: &mut Option<Instant>) {
+    let soon = Instant::now() + Duration::from_secs(2);
+    *good_until = good_until.map(|until| until.min(soon));
+}
+
 #[derive(Debug, Default)]
 struct TitleCacheState {
-    refreshed_at: Option<Instant>,
+    good_until: Option<Instant>,
+    /// What each file of a chat said, and when it was written then. Only a file that changed is read again.
+    tails: HashMap<PathBuf, (std::time::SystemTime, Option<String>)>,
     titles_by_key: HashMap<String, ResolvedTitle>,
     alias_pairs: Vec<(String, String)>,
     /// Which chat was started by which other one.
@@ -205,7 +216,6 @@ struct TitleCacheState {
 
 pub struct TitleResolver {
     home_dir: PathBuf,
-    ttl: Duration,
     cache: Mutex<TitleCacheState>,
     sources_override: Option<Vec<Value>>,
 }
@@ -356,7 +366,6 @@ impl TitleResolver {
     pub fn new(home_dir: PathBuf) -> Self {
         Self {
             home_dir,
-            ttl: Duration::from_secs(5),
             cache: Mutex::new(TitleCacheState::default()),
             sources_override: None,
         }
@@ -365,15 +374,14 @@ impl TitleResolver {
     pub fn with_sources(home_dir: PathBuf, sources: Vec<Value>) -> Self {
         Self {
             home_dir,
-            ttl: Duration::from_secs(5),
             cache: Mutex::new(TitleCacheState::default()),
             sources_override: Some(sources),
         }
     }
 
-    pub fn invalidate(&self) {
+    pub fn look_soon(&self) {
         if let Ok(mut guard) = self.cache.lock() {
-            guard.refreshed_at = None;
+            look_soon(&mut guard.good_until);
         }
     }
 
@@ -381,11 +389,10 @@ impl TitleResolver {
         let Ok(mut guard) = self.cache.lock() else {
             return;
         };
-        if let Some(ts) = guard.refreshed_at {
-            if ts.elapsed() < self.ttl {
-                return;
-            }
+        if guard.good_until.is_some_and(|until| Instant::now() < until) {
+            return;
         }
+        let mut before = std::mem::take(&mut guard.tails);
         let sources = self
             .sources_override
             .clone()
@@ -540,11 +547,14 @@ impl TitleResolver {
                         .collect();
                 candidates.sort_by(|a, b| b.0.cmp(&a.0));
                 candidates.truncate(64);
-                for (_, path) in candidates {
+                for (written, path) in candidates {
+                    let known = before.remove(&path).filter(|(at, _)| *at == written).map(|(_, title)| title);
+                    let title = known.unwrap_or_else(|| read_jsonl_tail_title(&path, tail_bytes, &fields));
+                    guard.tails.insert(path.clone(), (written, title.clone()));
                     let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
                         continue;
                     };
-                    if let Some(clean) = read_jsonl_tail_title(&path, tail_bytes, &fields) {
+                    if let Some(clean) = title {
                         insert_if_higher_priority(&mut titles_by_key, stem.to_string(), &clean, source_id, priority);
                         insert_if_higher_priority(&mut titles_by_key, format!("claude:{stem}"), &clean, source_id, priority);
                         insert_if_higher_priority(&mut titles_by_key, format!("session:{stem}"), &clean, source_id, priority);
@@ -558,7 +568,7 @@ impl TitleResolver {
         guard.started_in = started_in;
         guard.not_fully_idle_ids = not_fully_idle_ids;
         guard.active_lock_ids = active_lock_ids;
-        guard.refreshed_at = Some(Instant::now());
+        guard.good_until = Some(Instant::now() + SLOW_BEAT);
     }
 
     pub fn lookup_title(
@@ -706,6 +716,64 @@ mod tests {
     }
 
     #[test]
+    fn a_connection_is_a_reason_to_look_and_a_file_is_read_again_only_when_it_changed() {
+        let home = std::env::temp_dir().join(format!("xdive-title-beat-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&home);
+        fs::create_dir_all(home.join(".claude/projects/xdive")).unwrap();
+        let file = home.join(".claude/projects/xdive/chat-1.jsonl");
+        let write = |title: &str, at: u64| {
+            fs::write(&file, format!("{{\"type\":\"custom-title\",\"customTitle\":\"{title}\"}}\n")).unwrap();
+            File::options().append(true).open(&file).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(at)).unwrap();
+        };
+        let resolver = TitleResolver::new(home.clone());
+        let title = || resolver.lookup_title(Some("chat-1"), None, None).unwrap().title;
+        let look_now = || resolver.cache.lock().unwrap().good_until = None;
+        write("First", 1_000);
+        assert_eq!(title(), "First");
+        write("Second", 2_000);
+        assert_eq!(title(), "First", "not looked at before the next beat");
+        look_now();
+        assert_eq!(title(), "Second");
+        write("Not written, says its time", 2_000);
+        look_now();
+        assert_eq!(title(), "Second");
+
+        let left = || resolver.cache.lock().unwrap().good_until.unwrap().saturating_duration_since(Instant::now());
+        assert!(left() > Duration::from_secs(2));
+        resolver.look_soon();
+        let soon = resolver.cache.lock().unwrap().good_until;
+        assert!(left() <= Duration::from_secs(2));
+        resolver.look_soon();
+        assert_eq!(resolver.cache.lock().unwrap().good_until, soon, "more of them don't put it off");
+        let _ = fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn a_chat_stands_where_its_newest_run_left_it() {
+        let dir = std::env::temp_dir().join(format!("xdive-newest-run-{}", std::process::id()));
+        let db = dir.join("statev2.sqlite");
+        create_test_db(
+            &db,
+            r#"
+            CREATE TABLE orchestration_v2_projection_threads (
+                thread_id TEXT PRIMARY KEY, title TEXT, updated_at TEXT, deleted_at TEXT, archived_at TEXT, default_provider TEXT, payload_json TEXT
+            );
+            CREATE TABLE orchestration_v2_projection_run_attempts (attempt_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, payload_json TEXT);
+            INSERT INTO orchestration_v2_projection_threads VALUES
+                ('works', 'Works now', '2', NULL, NULL, 'codex', '{}'), ('rests', 'Rests now', '1', NULL, NULL, 'codex', '{}');
+            INSERT INTO orchestration_v2_projection_run_attempts VALUES
+                ('a1', 'works', 'completed', '{"nativeThreadId":"w"}'), ('b1', 'rests', 'running', '{"nativeThreadId":"r"}'),
+                ('a2', 'works', 'running', '{"nativeThreadId":"w"}'), ('b2', 'rests', 'completed', '{"nativeThreadId":"r"}');
+            "#,
+        );
+        let source = embedded_title_sources().into_iter().find(|source| source["id"] == "t3-statev2-sqlite").unwrap();
+        let rows = RoSqlite::open_ro(&db).unwrap().query_rows(source["query"].as_str().unwrap());
+        let stand: Vec<_> = rows.iter().map(|row| (row["title"].as_str(), row["status"].as_str())).collect();
+        assert_eq!(stand, [("Works now", "running"), ("Rests now", "completed")]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn resolves_t3_antigravity_claude_and_codex_titles_and_registers_aliases() {
         let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let home = std::env::temp_dir().join(format!("xdive-title-resolver-{nonce}"));
@@ -725,6 +793,9 @@ mod tests {
                 ('5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d', 'neon lead for lots of stuff', '2026-12-22T20:00:00Z', NULL, NULL, 'antigravity', '{"modelSelection":{"model":"gemini-4-neon"},"lineage":{"parentThreadId":"thread-0"}}');
             INSERT INTO orchestration_v2_projection_run_attempts VALUES
                 ('att-1', '5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d', 'idle', '{"nativeThreadId":"native-thread:7540c7ed-33d6-49d5-afe5-806169cb5839"}');
+            -- Newer chats in which nothing was said yet take nobody's place.
+            WITH RECURSIVE empty(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM empty WHERE n < 300)
+            INSERT INTO orchestration_v2_projection_threads SELECT 'empty-' || n, 'New chat', '2026-12-23T00:00:00Z', NULL, NULL, 'codex', '{}' FROM empty;
             "#,
         );
 
