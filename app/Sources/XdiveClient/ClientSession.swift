@@ -236,9 +236,10 @@ public final class ClientSession {
     /// user chose (no token) as before, though capture still waits for
     /// session.created.
     var mayReach: Bool { brainVerified || config.ownerToken == nil }
-    /// Frames, audio and the app's events go out only while the mic is open (R146: paused sends no frame).
+    /// Frames, audio and spoken words go out only while the mic is open (R146: paused sends no frame).
     var mayTalk: Bool { !micPaused && mayReach }
-    /// The brain's mic state (mic.state). Paused: no frame or audio leaves this client, and the brain hears nothing.
+    /// The brain's mic state (mic.state). Paused: no frame or audio leaves this client, and the brain hears nothing. What other
+    /// AIs do goes on, so their answers still go out.
     public private(set) var micPaused = false
     /// Called with the mic state whenever it changes (true: paused).
     public var onMicState: ((Bool) -> Void)?
@@ -249,7 +250,7 @@ public final class ClientSession {
     /// Pause (true) or resume (false) the mic. Applied here at once, so no frame leaves while the brain answers.
     public func setMicPaused(_ paused: Bool) {
         applyMicPaused(paused)
-        send(EventType.micSet, MicState(state: paused ? "paused" : "open", how: "app"), whilePaused: true)
+        send(EventType.micSet, MicState(state: paused ? "paused" : "open", how: "app"))
     }
 
     /// Paused: the local resume spotter listens (no frame leaves). Resumed: it stops.
@@ -805,9 +806,9 @@ public final class ClientSession {
 
     // MARK: - Outgoing
 
-    /// `whilePaused`: the mic state itself, which must still go out to resume.
-    func send<T: Encodable>(_ type: String, _ payload: T, whilePaused: Bool = false) {
-        guard whilePaused ? mayReach : mayTalk, let data = try? JSONValue.from(payload) else { return }
+    /// `isHeard`: it comes from the microphone, so it stays here while that is paused.
+    func send<T: Encodable>(_ type: String, _ payload: T, isHeard: Bool = false) {
+        guard isHeard ? mayTalk : mayReach, let data = try? JSONValue.from(payload) else { return }
         connection.send(Envelope(type: type, session: sessionID, ts: clock.now(), data: data))
     }
 
@@ -840,17 +841,17 @@ public final class ClientSession {
     public func sendRoomItem(_ body: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: body),
               let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
-        send(EventType.roomItemLocal, value, whilePaused: true)
+        send(EventType.roomItemLocal, value)
     }
 
-    /// Room frames (room.message.in, room.person.left) on this web socket. They go out while the mic is paused:
-    /// pausing sets only `micPaused` (applyMicPaused), never `brainVerified`, so `mayReach` stays true.
+    /// Room frames (room.message.in, room.person.left) on this web socket. They go out while the mic is paused, like everything
+    /// that doesn't come from it.
     public func sendRoomFrame(_ frame: RoomFrame) {
         switch frame {
         case let .messageIn(roomID, fromActor, payload):
-            send(EventType.roomMessageIn, RoomMessageInData(room_id: roomID, from_actor: fromActor, payload: payload), whilePaused: true)
+            send(EventType.roomMessageIn, RoomMessageInData(room_id: roomID, from_actor: fromActor, payload: payload))
         case let .personLeft(roomID, actorID, removed):
-            send(EventType.roomPersonLeft, RoomPersonLeftData(room_id: roomID, actor_id: actorID, removed: removed), whilePaused: true)
+            send(EventType.roomPersonLeft, RoomPersonLeftData(room_id: roomID, actor_id: actorID, removed: removed))
         }
     }
 
@@ -917,7 +918,7 @@ public final class ClientSession {
             overlay?.model.say(SpeechFallback.notice)
         }
         resumeInput()
-        send(EventType.inputTextAppend, InputTextAppend(text: text, spoken: true))
+        send(EventType.inputTextAppend, InputTextAppend(text: text, spoken: true), isHeard: true)
     }
 
     /// Push to talk pressed (not Live, which streams continuously).
@@ -931,7 +932,7 @@ public final class ClientSession {
     public func endAudio() {
         talk.end()
         let p = Displays.pointer
-        send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())])
+        send(EventType.inputAudioEnd, ["pointer": ClientState.Point(x: Double(p.x).rounded(), y: Double(p.y).rounded())], isHeard: true)
     }
 
     public func taskAction(_ type: String, id: String) { send(type, ["task_id": id]) }
@@ -1267,8 +1268,9 @@ public final class ClientSession {
         publishState(force: true)
     }
 
+    /// Also while the mic is paused: what an AI may press is judged by it.
     func publishState(force: Bool = false) {
-        guard mayTalk else { return }
+        guard mayReach else { return }
         let front = config.desktopID == nil ? Apps.frontmost : appThere(target: nil, bound: nil)
         let p = Displays.pointer
         guard !busy || force else { return }

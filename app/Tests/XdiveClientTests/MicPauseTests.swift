@@ -35,6 +35,25 @@ import Testing
         #expect(!s.micPaused && s.mayTalk)
     }
 
+    /// Somebody who keeps listening off still has AIs that work on the screen.
+    @Test func whileItIsPausedOtherAIsGoOnWorking() {
+        let s = session()
+        var sent: [String] = []
+        s.connection.sentTap = { sent.append($0.type) }
+        s.setMicPaused(true)
+        s.publishState(force: true)
+        s.handle(Envelope(type: EventType.commands, ts: 0, data: ["cmds": .array([.object(["cmd_id": .string("c1"), "line": .string("wait 1")])])]))
+        #expect(sent.starts(with: [EventType.micSet, EventType.clientState]) && sent.contains(EventType.commandResults))
+        // Nothing that comes from the microphone.
+        sent = []
+        s.endAudio()
+        s.sendAudio(Data([0, 1]), seq: 1)
+        #expect(sent.isEmpty)
+        s.setMicPaused(false)
+        s.endAudio()
+        #expect(sent == [EventType.micSet, EventType.inputAudioEnd])
+    }
+
     @Test func theMicStateRoundTripsItsWireShape() throws {
         let row = try JSONValue.from(MicState(state: "paused", how: "app"))
         let back = try row.decode(MicState.self)
