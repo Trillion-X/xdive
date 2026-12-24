@@ -1298,9 +1298,9 @@ public final class StickerDirectOverlayController: ObservableObject {
     public static let shared = StickerDirectOverlayController()
 
     @Published public var stickers: [StickerPlacement] = [] { didSet { settle() } }
-    /// Stickers on these layers aren't drawn, so they can't be clicked either.
-    @Published public var hiddenLayers: Set<String> = [] { didSet { settle() } }
-    public var visibleStickers: [StickerPlacement] { stickers.filter { !hiddenLayers.contains($0.layer) } }
+    /// Whose stickers you want to see. The others aren't drawn, so they can't be clicked either.
+    @Published public var shows: (_ maker: String) -> Bool = { _ in true } { didSet { settle() } }
+    public var visibleStickers: [StickerPlacement] { stickers.filter { shows($0.madeBy) } }
     @Published public var selectedStickerID: String?
     @Published public var hoveredStickerID: String?
     @Published public var isInteracting: Bool = false { didSet { if !isInteracting { settle() } } }
@@ -1907,7 +1907,7 @@ public struct StickerGifMemePickerView: View {
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
 
-            Text("1-click drop onto live layer · Hover any sticker on screen to drag, resize, or click ✕ · Drag .gif/.png/.webp or ⌘V")
+            Text("Click one and it's on your screen. Point at it there to move it, change its size or take it off.")
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.Palette.ink3)
         }
@@ -2024,7 +2024,7 @@ public struct StickerGifMemePickerView: View {
             .background(well)
         }
         .buttonStyle(.plain)
-        .xdiveTooltip("Drop \"\(item.title)\" onto active layer")
+        .xdiveTooltip("Put \"\(item.title)\" on the screen")
     }
 
     private func ownTile(_ entry: StickerCatalogEntry) -> some View {
@@ -2047,6 +2047,6 @@ public struct StickerGifMemePickerView: View {
             .background(well)
         }
         .buttonStyle(.plain)
-        .xdiveTooltip("Drop \"\(entry.label)\" onto active layer")
+        .xdiveTooltip("Put \"\(entry.label)\" on the screen")
     }
 }

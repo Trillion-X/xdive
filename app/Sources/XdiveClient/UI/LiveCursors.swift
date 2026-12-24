@@ -233,6 +233,10 @@ public final class LiveCursors: ObservableObject {
     }
 
     public private(set) var actors: [ActorSeen] = []
+    /// Who is here has changed, or is about to.
+    let knows = PassthroughSubject<Void, Never>()
+    /// What everybody put on the screen.
+    weak var things: WhoseThings?
     public private(set) var connectedNames: Set<String> = []
     /// A line that stays for a moment after you changed something, and takes it back when you press it.
     @Published public private(set) var note: Note?
@@ -242,6 +246,8 @@ public final class LiveCursors: ObservableObject {
         /// Nil: it waits until you are there.
         fileprivate var until: Double?
         fileprivate var before: [String: CursorSettings.Choice]
+        /// What can't be taken back, so it waits until the line is gone.
+        fileprivate var then: (() -> Void)?
         fileprivate(set) var size = CGSize.zero
         public static func == (a: Note, b: Note) -> Bool { a.words == b.words && a.tip == b.tip && a.until == b.until }
     }
@@ -325,6 +331,7 @@ public final class LiveCursors: ObservableObject {
     public func know(_ actors: [ActorSeen], connected: Set<String>) {
         guard actors != self.actors || connected != connectedNames else { return }
         self.actors = actors
+        knows.send()
         connectedNames = connected
         seen = ActiveActors.strip(from: actors, connectedNames: connectedNames).visible
         nextArrange = 0
@@ -442,6 +449,9 @@ public final class LiveCursors: ObservableObject {
         if moved != cursor { nextArrange = 0 }  // more than its place changed
     }
 
+    /// What a friend is called whose cursor, or whose AI's, is here.
+    func friend(_ whose: String) -> String? { friends.values.first { $0.cursor.whose == whose && $0.cursor.isPerson }?.cursor.name }
+
     /// A friend left, or you stopped sharing: their cursor and their AIs' go. Without a name, everybody's.
     public func forget(_ whose: String? = nil) {
         friends = friends.filter { whose != nil && $0.value.cursor.whose != whose }
@@ -554,7 +564,7 @@ public final class LiveCursors: ObservableObject {
 
     /// How everybody is before you choose anything.
     var usual: CursorSettings.Choice {
-        .init(show: .all, parts: Self.usualParts, size: 1, moves: look.moves.compactMapValues { $0.when == nil ? nil : $0.move })
+        .init(show: .all, parts: Self.usualParts, size: 1, moves: look.moves.compactMapValues { $0.when == nil ? nil : $0.move }, things: true)
     }
 
     /// Everybody at work whose cursor you want to see.
@@ -598,7 +608,7 @@ public final class LiveCursors: ObservableObject {
 
     private func arrange(now: Double) {
         targets = targets.filter { now - $0.value.at < look.seconds.target }
-        if let until = note?.until, now >= until { note = nil }
+        if let until = note?.until, now >= until { closeNote() }
         let held = held
         says = says.filter { now - $0.value.since < look.seconds.says.seconds(for: $0.value.words) || held.contains($0.key) }
         let working = working(now: now)
@@ -772,13 +782,20 @@ public final class LiveCursors: ObservableObject {
     }
 
     /// Changes what you chose, says so where `cursor` stands, or beside your pointer, and takes it back if you press that line.
-    /// `waits`: somebody else changed it for you, so the line stays until you are there to read it.
-    func change(_ words: String, at cursor: LiveCursor?, waits: Bool = false, _ change: (CursorSettings) -> Void) {
+    /// `waits`: somebody else changed it for you, so the line stays until you are there to read it. `then` comes when you didn't press.
+    func change(_ words: String, at cursor: LiveCursor?, waits: Bool = false, then: (() -> Void)? = nil, _ change: (CursorSettings) -> Void) {
+        closeNote()
         let before = settings.choices, frame = cursor?.cardFrame(look) ?? .null
         let tip = frame.isNull ? cursor?.place.tip ?? CGPoint(x: pointer.x + look.place.toYouX, y: pointer.y + look.place.toYouY) : frame.origin
         change(settings)
-        note = Note(words: words, tip: tip, until: waits ? nil : lastStep + look.seconds.note, before: before)
+        note = Note(words: words, tip: tip, until: waits ? nil : lastStep + look.seconds.note, before: before, then: then)
         nextArrange = 0
+    }
+
+    private func closeNote() {
+        let then = note?.then
+        note = nil
+        then?()
     }
 
     public func takeBack() {
@@ -836,7 +853,10 @@ public final class LiveCursors: ObservableObject {
         guard rests != resting else { return }
         resting = rests
         arrange(now: now)
-        if let rests { askAbout(rests) }
+        if let rests {
+            askAbout(rests)
+            Task { await things?.refresh() }  // so its menu knows
+        }
     }
 
     /// The app comes first. A cursor that stands on something you can press has made room by the time this is known. Where it

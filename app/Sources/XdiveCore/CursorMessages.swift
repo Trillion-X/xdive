@@ -11,6 +11,8 @@ public struct CursorChange: Codable, Equatable, Sendable {
     public var show: String?
     public var size: Double?
     public var parts: [String]?
+    /// Whether what they put on the screen shows.
+    public var things: Bool?
     /// Where they stand from now on: x and y in the picture.
     public var at: [Double]?
     /// They go where they work again.

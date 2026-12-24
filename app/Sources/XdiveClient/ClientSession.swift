@@ -1666,7 +1666,7 @@ public final class ClientSession {
                     "op": "add",
                     "kind": "box",
                     "tool": "box",
-                    "made_by": "agent:xdive",
+                    "made_by": by ?? "agent:xdive",
                     "layer_path": "layer:default",
                     "points": [[Double(padded.minX), Double(padded.minY)], [Double(padded.maxX), Double(padded.maxY)]],
                     "rect": [Double(padded.minX), Double(padded.minY), Double(padded.width), Double(padded.height)],
@@ -1678,7 +1678,7 @@ public final class ClientSession {
                     "op": "add",
                     "kind": "text",
                     "tool": "text",
-                    "made_by": "agent:xdive",
+                    "made_by": by ?? "agent:xdive",
                     "layer_path": "layer:default",
                     "text": label,
                     "points": [[Double(p.x), Double(below)]],
@@ -1691,12 +1691,14 @@ public final class ClientSession {
 
     /// Forward an open screen-layer operation into the canonical ScreenLayerHostController,
     /// enforcing pause and password-field safety before pushing to the JS bridge.
-    func runScreenLayer(_ cmd: WireCommand, _ op: ScreenLayerOp, mapping: Mapping?, element: (node: AXNode, frame: CGRect)?, ticket: UUID) {
+    func runScreenLayer(_ cmd: WireCommand, _ asked: ScreenLayerOp, mapping: Mapping?, element: (node: AXNode, frame: CGRect)?, ticket: UUID) {
         func done(_ out: ExecOutcome) { if generation == ticket { finish(cmd, out) } }
         guard let o = overlay else {
             done(ExecOutcome(ok: true, via: "overlay", postedAt: clock.now()))
             return
         }
+        var op = asked
+        op.params["by"] = op.params["by"] ?? cmd.by.map(JSONValue.string)
         if op.kind == "erase" {
             o.screenLayer.applyScreenLayerOp(op, mapping: mapping, elementFrame: element?.frame)
             events.guide(GuideMark(kind: "erase", label: op.id))

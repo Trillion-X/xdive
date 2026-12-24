@@ -188,6 +188,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     private var pendingItems: [[String: Any]] = []
     private var lastAppliedTheme: [String: Any]?
     private var lastAppliedPointerStyle: PointerStyleID = .standard
+    private var lastAppliedMakers: String?
 
     /// True when the Screen Layer is accepting mouse/keyboard input for drawing, panning, zooming,
     /// managing layers, and interacting with placed items & A2UI widgets. False at rest (100% click-through).
@@ -633,6 +634,16 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         }
     }
 
+    public func moveItem(id: String, to origin: CGPoint) {
+        guard let id = Self.encodeJSONString(id) else { return }
+        evaluateInAll("window.xdiveLayerBridge?.moveItem(\(id),\(origin.x),\(origin.y));")
+    }
+
+    public func resizeItem(id: String, to size: CGSize) {
+        guard let id = Self.encodeJSONString(id) else { return }
+        evaluateInAll("window.xdiveLayerBridge?.resizeItem(\(id),\(size.width),\(size.height));")
+    }
+
     public func setLayers(_ layers: [[String: Any]]) {
         if let script = Self.scriptForSetLayers(layers) {
             evaluateInAll(script)
@@ -679,6 +690,51 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     public func setPointerStyle(_ style: PointerStyleID) {
         lastAppliedPointerStyle = style
         evaluateInAll(Self.scriptForSetPointerStyle(style))
+    }
+
+    // MARK: - Whose things
+
+    /// One thing on the panels, and the name it was made under. `kind`: an item's kind, or `mark` for a line.
+    public struct MadeThing: Equatable, Sendable {
+        public var id: String, by: String, kind: String
+
+        public init(id: String, by: String, kind: String) {
+            (self.id, self.by, self.kind) = (id, by, kind)
+        }
+    }
+
+    /// Whose things show: by the names they are made under, in small letters, and everybody else. A panel that opens later is told too.
+    public func setMakers(others: Bool, by makers: [String: Bool]) {
+        guard let script = Self.scriptForMakers(others: others, by: makers), script != lastAppliedMakers else { return }
+        lastAppliedMakers = script
+        evaluateInAll(script)
+    }
+
+    /// Everything on the panels, also what is hidden. The same thing on two screens counts once.
+    @MainActor
+    public func whose() async -> [MadeThing] {
+        var things: [String: MadeThing] = [:]
+        for host in hosts where host.ready {
+            let rows = try? await host.webView.evaluateJavaScript("window.xdiveLayerBridge?.whose() ?? []") as? [[String: Any]]
+            for row in rows ?? [] {
+                guard let id = row["id"] as? String, let by = row["by"] as? String, let kind = row["kind"] as? String else { continue }
+                things[id] = MadeThing(id: id, by: by, kind: kind)
+            }
+        }
+        return things.values.sorted { $0.id < $1.id }
+    }
+
+    /// Takes everything off that was made under these names, for good.
+    public func takeAway(_ makers: [String]) {
+        if !makers.isEmpty, let script = Self.scriptForTakeAway(makers) { evaluateInAll(script) }
+    }
+
+    static func scriptForMakers(others: Bool, by makers: [String: Bool]) -> String? {
+        encodeJSON(["others": others, "by": makers]).map { "window.xdiveLayerBridge?.setMakers(\($0));" }
+    }
+
+    static func scriptForTakeAway(_ makers: [String]) -> String? {
+        encodeJSON(makers).map { "window.xdiveLayerBridge?.takeAway(\($0));" }
     }
 
     // MARK: - JS Evaluation & Queueing
@@ -736,6 +792,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             webView.evaluateJavaScript(script, completionHandler: nil)
         }
         webView.evaluateJavaScript(Self.scriptForSetPointerStyle(lastAppliedPointerStyle), completionHandler: nil)
+        if let lastAppliedMakers { webView.evaluateJavaScript(lastAppliedMakers, completionHandler: nil) }
         if !currentPlacedItems.isEmpty, let script = Self.scriptForPlacedItems(currentPlacedItems) {
             webView.evaluateJavaScript(script, completionHandler: nil)
         }

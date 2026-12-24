@@ -26,9 +26,9 @@ struct GuidedWalkthroughView: View {
         ),
         GuidedWalkthroughStep(
             id: "layers",
-            symbol: "square.stack.3d.up",
-            title: "Organize screen layers",
-            detail: "Use Layers in Settings to switch, solo, or drop GIFs, memes, and transparent stickers onto your active screen layer."
+            symbol: "scribble.variable",
+            title: "See who put what on your screen",
+            detail: "On your screen, in Settings, shows everybody's drawings, notes and stickers. Hide one person's, see only theirs, or take them off."
         ),
         GuidedWalkthroughStep(
             id: "sharing",

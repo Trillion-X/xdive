@@ -916,6 +916,8 @@ public final class OverlayController {
     public let cursors: LiveCursors
     /// What the AIs mark on the screen, each with its own cursor.
     public let marks: LiveMarks
+    /// Whose marks, stickers and notes there are, and whose you want to see.
+    public let things: WhoseThings
     /// What you circle yourself, to ask about it, and who gets that: chosen from your words, or only proposed.
     public let hand: HandMarks
     public var whoIsAsked: ((String) -> (actor: ActorSeen, isSure: Bool)?)?
@@ -968,6 +970,8 @@ public final class OverlayController {
         cursors = LiveCursors(settings: model.cursorSettings)
         marks = LiveMarks()
         hand = HandMarks()
+        things = WhoseThings(cursors: cursors, marks: marks, panel: screenLayer, stickers: .shared)
+        cursors.things = things
         marks.lead = { [cursors] in cursors.lead($0, to: $1) }
         marks.pen = { [cursors] in cursors.pen($0, at: $1) }
         marks.who = { [cursors] in cursors.look(of: $0) }

@@ -331,6 +331,7 @@ export interface ScreenLayerState {
   links: ItemLinkRecord[];
   commentsByItem: Record<string, ItemCommentRecord[]>;
   filters: ScreenLayerFilterState;
+  makers: MakersShown;
   defaultMarkFade: ItemFadePolicy | null;
   selectedToolId: string;
   selectedStyleId: string;
@@ -364,6 +365,19 @@ export interface ScreenLayerState {
   pointerStyle: PointerStyleMode;
 }
 
+/** Whose things show: each maker by name, and everybody else. */
+export interface MakersShown {
+  others: boolean;
+  by: Record<string, boolean>;
+}
+
+/** One thing on the layer. `kind` is an item's kind, or `mark` for a line. */
+export interface MadeThing {
+  id: string;
+  by: string;
+  kind: string;
+}
+
 export interface BridgeEvent {
   type: string;
   payload: Record<string, unknown>;
@@ -388,6 +402,9 @@ export interface XdiveLayerBridge {
   addComment(itemId: string, text: string, parentCommentId?: string | null): ItemCommentRecord;
   getItemWhy(itemId: string, question?: string): Promise<Record<string, unknown>>;
   setFilters(partial: Partial<ScreenLayerFilterState>): void;
+  setMakers(makers: MakersShown): void;
+  whose(): MadeThing[];
+  takeAway(makers: string[]): void;
   finishJob(jobId: string): string[];
   setDefaultMarkFade(fade: ItemFadePolicy | null): void;
   setLayers(layers: LayerRecord[]): void;

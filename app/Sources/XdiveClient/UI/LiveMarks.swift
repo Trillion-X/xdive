@@ -136,6 +136,8 @@ public final class LiveMarks: ObservableObject {
     public var pen: ((_ by: String, _ at: CGPoint?) -> Void)?
     /// What the AI is called, and which of the look's cursor colours it has.
     public var who: ((_ by: String) -> (name: String, colour: Int))?
+    /// Whether you want to see what it puts on the screen.
+    public var shows: ((_ by: String) -> Bool)?
     /// The visible part of each screen, in the points all screens share, and where the person's pointer is.
     public var screens: [CGRect] = []
     public var pointer = CGPoint.zero
@@ -302,13 +304,13 @@ public final class LiveMarks: ObservableObject {
         for mark in shown where mark.leavingSince == nil {
             if let finished = mark.finishedAt, let stay = mark.stay, now - finished >= stay { leave(mark, now: now) }
         }
-        let fade = look.live.fadeSeconds
+        let fade = look.live.fadeSeconds, unseen = Set(shown.map(\.by)).filter { shows?($0) == false }
         for mark in shown {
             if let since = mark.leavingSince {
                 let next = max(0, min(mark.opacity, 1 - (now - since) / look.leaveSeconds))
                 if mark.opacity != next { mark.opacity = next }
             } else {
-                let target = mark.hidden || mark.startedAt == nil ? 0.0 : 1.0
+                let target = mark.hidden || mark.startedAt == nil || unseen.contains(mark.by) ? 0.0 : 1.0
                 let next = mark.opacity < target ? min(target, mark.opacity + dt / fade) : max(target, mark.opacity - dt / fade)
                 if mark.opacity != next { mark.opacity = next }
             }

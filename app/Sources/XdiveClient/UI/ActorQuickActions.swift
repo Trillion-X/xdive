@@ -169,21 +169,6 @@ public enum ActiveActors {
         return false
     }
 
-    /// Returns a clean human-readable display name for a layer title or actor label, replacing
-    /// any raw internal `mcp_rust_*` identifier with `"Agent"` (or `"Agent's layer"`).
-    public static func sanitizeLayerTitle(_ title: String, fallbackActorName: String) -> String {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "\(fallbackActorName)'s layer" }
-        let lower = trimmed.lowercased()
-        if isInternalTransportID(trimmed) {
-            return "\(fallbackActorName)'s layer"
-        }
-        if lower.hasPrefix("mcp_rust_") || lower.hasPrefix("mcp-rust-") || lower.contains("mcp_rust_") || lower.contains("mcp-rust-") {
-            return "\(fallbackActorName)'s layer"
-        }
-        return trimmed
-    }
-
     /// Compact chip label: preserves named seats ("Ada"), condenses generic
     /// "<Harness> in <project>" names to "<project>", trims session suffixes
     /// like "Claude Code · ai-command-center" or "Antigravity · 7540c7ed" to the

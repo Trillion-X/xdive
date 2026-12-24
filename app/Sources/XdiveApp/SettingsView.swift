@@ -347,7 +347,7 @@ final class SettingsNavigationState: ObservableObject {
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
         case general = "General"
-        case layers = "Layers"
+        case screen = "On your screen"
         case sharing = "Sharing"
         case history = "History"
         case profiles = "Profiles"
@@ -361,12 +361,12 @@ struct SettingsView: View {
 
         var id: String { rawValue }
 
-        var address: String { "screen:xdive/pane-\(rawValue.lowercased())" }
+        var address: String { "screen:xdive/pane-\(rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))" }
 
         var iconSymbol: String {
             switch self {
             case .general: return "gearshape.fill"
-            case .layers: return "square.3.layers.3d"
+            case .screen: return "scribble.variable"
             case .sharing: return "rectangle.on.rectangle"
             case .history: return "clock.arrow.circlepath"
             case .profiles: return "person.crop.circle.fill"
@@ -383,7 +383,7 @@ struct SettingsView: View {
         var badgeTone: TactileIconBadge.Tone {
             switch self {
             case .general: return .graphite
-            case .layers: return .cobalt
+            case .screen: return .cobalt
             case .sharing: return .emerald
             case .history: return .teal
             case .profiles: return .cobalt
@@ -401,7 +401,7 @@ struct SettingsView: View {
         var subtitle: String {
             switch self {
             case .general: return "Appearance, avatars, and how xdive behaves on this computer."
-            case .layers: return "Switch, solo, and organize live layers on screen."
+            case .screen: return "What you and your AIs drew, stuck and wrote on top of your apps."
             case .sharing: return "Share your screen, a display, or one app, and choose who can join."
             case .history: return "Recent tasks, steps, and timings from this computer."
             case .profiles: return "Voiceprint, face, silent speech, and custom gestures."
@@ -420,8 +420,8 @@ struct SettingsView: View {
             switch self {
             case .general:
                 return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
-            case .layers:
-                return ["layers", "space layers", "solo", "hide", "show", "canvas", "stack", "nest", "drawing toolbar"]
+            case .screen:
+                return ["screen", "draw", "drawings", "drawing toolbar", "stickers", "gifs", "memes", "pictures", "paste", "notes", "marks", "layers", "canvas", "solo", "only", "hide", "show", "erase", "clear"]
             case .sharing:
                 return ["sharing", "share screen", "screen share", "viewer link", "join", "collaborate"]
             case .history:
@@ -610,7 +610,7 @@ struct SettingsView: View {
     ) -> some View {
         let screens = ScreenOpener()
         screens.finished("screen:xdive/pane-general") { SettingsGeneralPane(state: state, onCompactTitleChange: onCompactTitleChange) }
-        screens.finished("screen:xdive/pane-layers") { SpaceLayersView(state: state, onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-on-your-screen") { OnYourScreenPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-sharing") { LiveSurfaceShareView(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-history") { SettingsHistoryPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-profiles") {
@@ -748,20 +748,6 @@ struct SettingsGeneralPane: View {
                         .disabled(!state.hasCustomFloatingPillOffset)
                         .accessibilityHint("Moves the floating listening pill back to its default screen position.")
                 }
-            }
-
-            SettingsSection(title: "Drawing on screen") {
-                SettingsToggleRow(
-                    title: "Let xdive draw on my screen",
-                    help: SettingsHelpCatalog.drawingOn,
-                    isOn: $state.drawingOn
-                )
-
-                SettingsToggleRow(
-                    title: "Let the model see its drawings",
-                    help: SettingsHelpCatalog.modelSeesDrawings,
-                    isOn: $state.drawingsVisible
-                )
 
                 SettingsRow(
                     title: "Pointer speed",

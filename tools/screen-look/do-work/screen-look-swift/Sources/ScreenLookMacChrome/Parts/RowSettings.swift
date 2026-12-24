@@ -78,6 +78,8 @@ public struct MacSettingsRow<Trailing: View>: View {
     public var subtitleColour: Color?
     /// The help button, as the app draws it. Nil for no help.
     public var help: AnyView?
+    /// What stands before the words, such as a face. Nil for nothing.
+    public var leading: AnyView?
     @ViewBuilder public var trailing: () -> Trailing
 
     @Environment(\.macLook) private var look
@@ -88,18 +90,21 @@ public struct MacSettingsRow<Trailing: View>: View {
         subtitle: String? = nil,
         subtitleColour: Color? = nil,
         help: AnyView? = nil,
+        leading: AnyView? = nil,
         @ViewBuilder trailing: @escaping () -> Trailing
     ) {
         self.title = title
         self.subtitle = subtitle
         self.subtitleColour = subtitleColour
         self.help = help
+        self.leading = leading
         self.trailing = trailing
     }
 
     public var body: some View {
         let rows = look.rows(RowLook.self)
         HStack(alignment: .center, spacing: CGFloat(rows.trailingGap)) {
+            leading
             VStack(alignment: .leading, spacing: CGFloat(rows.titleGap)) {
                 HStack(spacing: CGFloat(rows.helpGap)) {
                     Text(title)

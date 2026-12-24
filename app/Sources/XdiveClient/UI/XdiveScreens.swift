@@ -26,7 +26,7 @@ extension ScreenOpener {
         "connection-notice", "talk-moved-notice", "update-notice", "problem-or-answer-card", "chat-composer", "task-card",
         "step-back", "surface-viewer", "hand-over-shelf", "spatial-canvas", "gifs-and-stickers", "sticker-overlay", "actor-hover-card", "actor-open-in-popover",
         "screen-overlay", "room-message-toast", "setting-help",
-        "pane-general", "pane-layers", "pane-sharing", "pane-history", "pane-profiles", "pane-voice", "pane-harnesses",
+        "pane-general", "pane-on-your-screen", "pane-sharing", "pane-history", "pane-profiles", "pane-voice", "pane-harnesses",
         "pane-models", "pane-safety", "pane-shortcuts", "pane-privacy", "pane-about",
         "chime-sound-popover", "membership-card", "add-access-editor", "voice-signature-sheet", "face-recognition-sheet", "silent-speech-sheet",
         "custom-gestures-sheet",

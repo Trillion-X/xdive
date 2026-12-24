@@ -224,7 +224,7 @@ import XdiveCore
         #expect(SettingsView.Pane.allCases.count == 12)
         #expect(SettingsView.Pane.allCases.contains(.harnesses))
         #expect(SettingsView.Pane.allCases.contains(.history))
-        #expect(SettingsView.Pane.allCases.contains(.layers))
+        #expect(SettingsView.Pane.allCases.contains(.screen))
         #expect(SettingsView.Pane.allCases.contains(.sharing))
 
         // Verify canonical ScreenLookSegmentedControl and SettingsStepperControl render crisply in Light & Dark mode
@@ -279,7 +279,7 @@ import XdiveCore
         // 2. Every Pane has a concise 1-line plain-English subtitle.
         let expectedSubtitles: [SettingsView.Pane: String] = [
             .general: "Appearance, avatars, and how xdive behaves on this computer.",
-            .layers: "Switch, solo, and organize live layers on screen.",
+            .screen: "What you and your AIs drew, stuck and wrote on top of your apps.",
             .sharing: "Share your screen, a display, or one app, and choose who can join.",
             .history: "Recent tasks, steps, and timings from this computer.",
             .profiles: "Voiceprint, face, silent speech, and custom gestures.",

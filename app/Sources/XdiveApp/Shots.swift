@@ -133,7 +133,15 @@ enum Shots {
             if suffix == "history-empty" {
                 state.tasks = []
             }
-            let targetPane = SettingsView.Pane.allCases.first { suffix.hasPrefix($0.rawValue.lowercased()) } ?? .general
+            let targetPane = SettingsView.Pane.allCases.first { suffix.hasPrefix($0.address.components(separatedBy: "pane-")[1]) } ?? .general
+            if suffix == "on-your-screen" {
+                // Somebody has a lot there, somebody a little, somebody is hidden, and you too have something.
+                let made = [("actor:me", "note"), ("actor:me", "sticker")] + state.actors.prefix(3).enumerated().flatMap { index, actor in
+                    Array(repeating: (actor.id, "mark"), count: 3 - index) + (index == 0 ? [(actor.id, "sticker")] : [])
+                }
+                state.overlay.things.look = { made.enumerated().map { .init(id: "\($0.offset)", by: $0.element.0, kind: $0.element.1) } }
+                state.actors.dropFirst().first.map { state.overlay.cursors.settings.lay([$0.id: .init(things: false)], by: "shot") }
+            }
             w = AppWindows.make("settings", state: state)
             w.contentViewController = NSHostingController(rootView: SettingsView(state: state, initialPane: targetPane)
                 .environment(\.colorScheme, scheme))

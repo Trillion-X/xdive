@@ -35,6 +35,11 @@ final class CursorMenu: NSMenu, NSMenuDelegate {
         menu.add("Size", "arrow.up.left.and.arrow.down.right", menu.sizes(cursor))
         menu.add("Show", "eye", menu.parts(cursor))
         menu.add("Motions", "figure.wave", menu.motions(cursor))
+        if let its = cursors.things?.of(cursor.actor) {
+            let things = CursorMenu(cursors)
+            for item in cursors.things?.menu(its, at: cursor) ?? [] { things.add(item.title, item.symbol, item.choose) }
+            menu.add("What \(name) put here", "scribble.variable", things)
+        }
         menu.add("Everyone like \(name)", "person.2") {
             // Also those who had their own size, parts and motions.
             let like = CursorSettings.Choice(parts: cursor.parts, size: cursor.size, moves: cursors.settings.now(for: cursors.names(of: cursor)).moves)

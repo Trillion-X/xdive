@@ -289,10 +289,6 @@
       "part_of": "screen:xdive/screen-overlay"
     },
     {
-      "symbol": "LayersStackMiniPreview",
-      "part_of": "screen:xdive/pane-layers"
-    },
-    {
       "symbol": "LiveListeningAvatarStage",
       "part_of": "screen:xdive/pane-profiles"
     },
@@ -475,10 +471,6 @@
     {
       "symbol": "ShortcutRecorder",
       "part_of": "screen:xdive/pane-shortcuts"
-    },
-    {
-      "symbol": "SpaceLayerItemRow",
-      "part_of": "screen:xdive/pane-layers"
     },
     {
       "symbol": "SpeechBubble",
@@ -1208,17 +1200,17 @@
       "opened_by": "Sidebar row General (the default pane)"
     },
     {
-      "address": "screen:xdive/pane-layers",
-      "title": "Layers",
+      "address": "screen:xdive/pane-on-your-screen",
+      "title": "On your screen",
       "level": 1,
       "made_from": {
-        "file": "app/Sources/XdiveApp/SpaceLayersView.swift",
-        "symbol": "SpaceLayersView"
+        "file": "app/Sources/XdiveApp/OnYourScreen.swift",
+        "symbol": "OnYourScreenPane"
       },
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Sidebar row Layers"
+      "opened_by": "Sidebar row On your screen"
     },
     {
       "address": "screen:xdive/pane-sharing",

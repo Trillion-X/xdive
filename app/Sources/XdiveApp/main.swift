@@ -1360,7 +1360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if !state.voices.isEmpty { m.addItem(agentVoicesMenu()) }
         m.addItem(.separator())
         let screenLayerItem = NSMenuItem(
-            title: state.overlay.screenLayer.isInteractive ? "Done Drawing & Layers" : "Drawing & Layers",
+            title: state.overlay.screenLayer.isInteractive ? "Stop Drawing" : "Draw on the Screen",
             action: #selector(toggleScreenLayerInteractive),
             keyEquivalent: "D"
         )

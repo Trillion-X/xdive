@@ -78,6 +78,7 @@ import type {
   ItemReactionSummary,
   KillSwitchState,
   LayerRecord,
+  MadeThing,
   LowVisionState,
   PlacedItemRecord,
   PointerStyleMode,
@@ -265,6 +266,7 @@ export class ScreenLayerHostApp {
       links: [],
       commentsByItem: {},
       filters: { madeBy: null, kind: null, timeWindow: 'all', layerPath: null },
+      makers: { others: true, by: {} },
       defaultMarkFade: null,
       selectedToolId: starterTools[0]?.id ?? 'tool:draw',
       selectedStyleId: starterStyles[0]?.id ?? 'style:primary-line',
@@ -592,15 +594,7 @@ export class ScreenLayerHostApp {
           e.preventDefault();
           const ref = this.state.selectedMarkRef;
           this.state.selectedMarkRef = null;
-          this.appendOperation({
-            id: uid('mark:delete'),
-            target: this.state.target,
-            tool_ref: 'tool:erase',
-            made_by: this.state.actor,
-            layer_path: this.state.activeLayerPath,
-            created_at: new Date().toISOString(),
-            body: { coordinate_sets: [], effects: { hide_refs: [ref] } },
-          });
+          this.eraseMarks([ref]);
         } else if (this.state.selectedItemId) {
           e.preventDefault();
           const itemId = this.state.selectedItemId;
@@ -979,20 +973,7 @@ export class ScreenLayerHostApp {
           if (!this.isLayerLocked(hit?.layerPath)) hidden.add(ref);
         }
       }
-      if (hidden.size > 0) {
-        this.appendOperation({
-          id: uid('mark:erase'),
-          target: this.state.target,
-          tool_ref: tool?.id ?? 'tool:erase',
-          made_by: this.state.actor,
-          layer_path: this.state.activeLayerPath,
-          created_at: new Date().toISOString(),
-          body: {
-            coordinate_sets: [],
-            effects: { hide_refs: [...hidden] },
-          },
-        });
-      }
+      this.eraseMarks([...hidden], this.state.activeLayerPath, tool?.id);
       return;
     }
 
@@ -1206,27 +1187,35 @@ export class ScreenLayerHostApp {
     this.emit('filters:change', { filters: { ...this.state.filters } });
   }
 
-  private visibleMaterial() {
+  /** Whose things show is the app's to say: for each maker by name, and for everybody else. */
+  private showsMaker(maker = ''): boolean {
+    return this.state.makers.by[maker.trim().toLowerCase()] ?? this.state.makers.others;
+  }
+
+  /** Everything that is on the layer now, and who made it. What the app hides is told as well. */
+  private whose(): MadeThing[] {
+    return [
+      ...this.visibleMaterial(true).paths.map((path) => ({ id: path.ref, by: path.madeBy ?? '', kind: 'mark' })),
+      ...this.visibleItemsForRender(true).map((item) => ({ id: item.id, by: item.made_by, kind: item.kind })),
+    ];
+  }
+
+  /** The lines to draw. Only lines are left out here, never what erased or moved them: that counts, whoever did it and wherever. */
+  private visibleMaterial(ofEveryMaker = false) {
     const nowMs = Date.now();
-    const visibleOps = this.activeOperationsForRender().filter((op) => {
-      if (!this.isLayerVisible(op.layerPath)) return false;
-      if (
-        !this.matchesFilters({
-          madeBy: op.madeBy,
-          kind: op.toolRef ?? 'mark',
-          layerPath: op.layerPath,
-          createdAt: op.createdAt,
-        })
-      ) {
-        return false;
-      }
-      return this.markFadeOpacity(op, nowMs) > 0;
-    });
-    return materializeMarkRecords({
-      operations: visibleOps,
+    const material = materializeMarkRecords({
+      operations: this.activeOperationsForRender(),
       styles: this.state.styles,
       target: this.state.target,
     });
+    return {
+      ...material,
+      paths: material.paths.filter(({ madeBy, layerPath, operation }) =>
+        this.isLayerVisible(layerPath)
+        && (ofEveryMaker || this.showsMaker(madeBy))
+        && this.matchesFilters({ madeBy, kind: operation.toolRef ?? 'mark', layerPath, createdAt: operation.createdAt })
+        && this.markFadeOpacity(operation, nowMs) > 0),
+    };
   }
 
   private normalizeIncomingOperation(rawOp: Record<string, unknown>): Record<string, unknown> {
@@ -1476,30 +1465,31 @@ export class ScreenLayerHostApp {
     const newest = [...mat.paths].sort(
       (a, b) => b.order - a.order || (b.operation.createdAt ?? '').localeCompare(a.operation.createdAt ?? ''),
     )[0];
-    if (!newest) return;
-    this.appendOperation({
-      id: uid('mark:undo'),
-      target: this.state.target,
-      tool_ref: 'tool:erase',
-      made_by: this.state.actor,
-      layer_path: newest.layerPath ?? this.state.activeLayerPath,
-      created_at: new Date().toISOString(),
-      body: { coordinate_sets: [], effects: { hide_refs: [newest.ref] } },
-    });
+    if (newest) this.eraseMarks([newest.ref], newest.layerPath);
   }
 
   private clearVisibleMarks(): void {
-    const mat = this.visibleMaterial();
-    if (mat.paths.length === 0) return;
+    this.eraseMarks(this.visibleMaterial().paths.map((p) => p.ref));
+  }
+
+  private eraseMarks(refs: string[], layerPath = this.state.activeLayerPath, toolRef = 'tool:erase'): void {
+    if (refs.length === 0) return;
     this.appendOperation({
-      id: uid('mark:clear'),
+      id: uid('mark:erase'),
       target: this.state.target,
-      tool_ref: 'tool:erase',
+      tool_ref: toolRef,
       made_by: this.state.actor,
-      layer_path: this.state.activeLayerPath,
+      layer_path: layerPath,
       created_at: new Date().toISOString(),
-      body: { coordinate_sets: [], effects: { hide_refs: mat.paths.map((p) => p.ref) } },
+      body: { coordinate_sets: [], effects: { hide_refs: refs } },
     });
+  }
+
+  /** Everything these made, taken off for good: lines as with the eraser, everything else as with its cross. */
+  private takeAway(makers: string[]): void {
+    const theirs = this.whose().filter((thing) => makers.includes(thing.by));
+    this.eraseMarks(theirs.filter((thing) => thing.kind === 'mark').map((thing) => thing.id));
+    for (const thing of theirs) if (thing.kind !== 'mark') this.removeItem(thing.id);
   }
 
   private toggleLayerVisibility(path: string): void {
@@ -2507,10 +2497,11 @@ export class ScreenLayerHostApp {
     }
   }
 
-  private visibleItemsForRender(): PlacedItemRecord[] {
+  private visibleItemsForRender(ofEveryMaker = false): PlacedItemRecord[] {
     const nowMs = Date.now();
     return this.activeItemsForRender().filter((item) => {
       if (!this.isLayerVisible(item.layer_path)) return false;
+      if (!ofEveryMaker && !this.showsMaker(item.made_by)) return false;
       if (
         !this.matchesFilters({
           madeBy: item.made_by,
@@ -4395,6 +4386,13 @@ export class ScreenLayerHostApp {
       addComment: (itemId, text, parentCommentId) => this.addComment(itemId, text, parentCommentId ?? null, false),
       getItemWhy: (itemId, question) => this.getItemWhy(itemId, question),
       setFilters: (partial) => this.setFilters(partial),
+      setMakers: (makers) => {
+        this.state.makers = makers;
+        this.renderItems();
+        this.renderMarks();
+      },
+      whose: () => this.whose(),
+      takeAway: (makers) => this.takeAway(makers),
       finishJob: (jobId) => this.finishJob(jobId, false),
       setDefaultMarkFade: (fade) => {
         this.state.defaultMarkFade = this.resolveFadePolicy(fade);

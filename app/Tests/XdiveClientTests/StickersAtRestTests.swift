@@ -92,7 +92,7 @@ struct StickersAtRestTests {
     @Test func noStickerNoWindowTimerMonitorOrQuestion() async throws {
         let mac = Mac(), hand = newHand(mac)
         hand.configure(daemonBaseURL: "http://127.0.0.1:8765")
-        hand.hiddenLayers = []
+        hand.shows = { _ in true }
         hand.updatePointerCapture()
         try await Task.sleep(for: .seconds(2))  // longer than the 1.5 s it used to ask after
         expectNothing(hand, mac, "after, zero stickers")
@@ -120,10 +120,10 @@ struct StickersAtRestTests {
         #expect(on() == [901])
         hand.show(row(src, x: 100_900))
         #expect(on() == [901, 902], "one that lies on both has a window on both")
-        hand.hiddenLayers = ["layer:default"]
+        hand.shows = { $0 != "actor:ai" }
         #expect(on() == [])
         #expect(hand.monitors.isEmpty)
-        hand.hiddenLayers = []
+        hand.shows = { _ in true }
         #expect(on() == [901, 902])
     }
 

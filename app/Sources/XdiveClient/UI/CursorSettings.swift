@@ -23,18 +23,23 @@ public final class CursorSettings: ObservableObject {
         public var place: CGPoint?
         /// The motion it makes when something happens, by the word for that (`moves` in `cursor.json`). `none`: it holds still.
         public var moves: [String: String]?
+        /// Whether what they put on the screen shows: marks, lines, stickers, notes.
+        public var things: Bool?
 
-        public init(show: Show? = nil, parts: Set<Part>? = nil, size: Double? = nil, place: CGPoint? = nil, moves: [String: String]? = nil) {
+        public init(show: Show? = nil, parts: Set<Part>? = nil, size: Double? = nil, place: CGPoint? = nil, moves: [String: String]? = nil,
+                    things: Bool? = nil) {
             self.show = show
             self.parts = parts
             self.size = size
             self.place = place
             self.moves = moves
+            self.things = things
         }
 
         /// Everything `next` says, on top of this.
         mutating func take(_ next: Choice) {
             (show, parts, size, place) = (next.show ?? show, next.parts ?? parts, next.size ?? size, next.place ?? place)
+            things = next.things ?? things
             moves = (moves ?? [:]).merging(next.moves ?? [:]) { $1 }.nonEmpty
         }
 
@@ -45,6 +50,7 @@ public final class CursorSettings: ObservableObject {
             if other.parts != nil { (same.parts, rest.parts) = (parts, nil) }
             if other.size != nil { (same.size, rest.size) = (size, nil) }
             if other.place != nil { (same.place, rest.place) = (place, nil) }
+            if other.things != nil { (same.things, rest.things) = (things, nil) }
             same.moves = moves?.filter { other.moves?[$0.key] != nil }.nonEmpty
             rest.moves = moves?.filter { other.moves?[$0.key] == nil }.nonEmpty
             return (same, rest)
@@ -54,6 +60,8 @@ public final class CursorSettings: ObservableObject {
     public static let everybody = "all"
     public static func app(_ name: String) -> String { key("app:" + name) }
     public static func group(_ id: String) -> String { key("group:" + id) }
+    /// Whether a key means a program or a group, not one of them.
+    static func isMany(_ key: String) -> Bool { key.hasPrefix("app:") || key.hasPrefix("group:") }
     public static func key(_ who: String) -> String { who.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
 
     /// Yours, by who they are for. Kept.

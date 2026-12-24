@@ -26,6 +26,7 @@
   ],
   "refusals": {
     "paused": "Nothing was drawn, because the person turned drawing off. Tell them in words.",
+    "hidden": "Nothing was drawn, because the person hid what you put on their screen. Tell them in words.",
     "password": "{at} was not marked. xDive draws nothing on a password.",
     "gone": "{at} went away in that moment. Look again, and name what you see now.",
     "off_screen": "{at} is out of sight. Scroll to it first.",

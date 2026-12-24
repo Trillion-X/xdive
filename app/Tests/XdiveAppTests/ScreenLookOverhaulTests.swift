@@ -248,12 +248,6 @@ import XdiveCore
                     simpleOptions: [("auto", "Automatic"), ("cascaded_duplex", "Cascaded duplex")],
                     accessibilityLabel: "Voice transport"
                 )
-                LayersStackMiniPreview(
-                    layers: SpaceLayersController.previewSample().layers,
-                    activeLayerID: "layer:me",
-                    soloLayerID: nil,
-                    onSelectLayer: { _ in }
-                )
                 MembershipCardSheet(model: HoloMembershipCardModel.previewSample(), isStatic: true)
             }
             .padding(16)

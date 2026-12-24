@@ -927,9 +927,6 @@ final class AppState: ObservableObject {
     var decisionPollIntervalSeconds: TimeInterval = 5.0
     var coordinatorDecisionPollTask: Task<Void, Never>?
 
-    /// Active layer selected in the Space Layers switcher (V80-2).
-    @Published var activeSpaceLayerID: String?
-
     /// Brief, non-intrusive 2.5 s notice shown when `Only my voice` filters an unmatched utterance.
     @Published var voiceGateNotice: String?
     private var voiceGateNoticeTask: Task<Void, Never>?
@@ -946,9 +943,11 @@ final class AppState: ObservableObject {
     @Published var isStartingMomentTour: Bool = false
     @Published var momentTourNote: String?
 
-    /// Shared Space Layers (V80-2), Live Screen Sharing (V80-22), and Phase S2 Isolated Actor Surface Streaming Hub.
     lazy var gazeClicks: EventPoster = reachesDaemon ? CGEventPoster() : RecordingPoster()
-    @MainActor lazy var spaceLayers: SpaceLayersController = SpaceLayersController(appState: self)
+    /// The stickers you picked yourself: they make no sound, you know that they are there.
+    var pickedStickers: Set<String> = []
+
+    /// Live Screen Sharing (V80-22) and Phase S2 Isolated Actor Surface Streaming Hub.
     @MainActor lazy var surfaceShare: LiveSurfaceShareController = LiveSurfaceShareController(appState: self)
     @MainActor lazy var actorSurfaceHub: ActorSurfaceStreamHub = .shared
 
@@ -1492,12 +1491,11 @@ final class AppState: ObservableObject {
                     guard let self, self.pointerStyle != parsed else { return }
                     self.pointerStyle = parsed
                 }
-            } else if type == "sticker:placed" {
-                self.triggerSoundCue(.stickerPlaced)
-            } else if type == "item:put",
+            } else if type == "sticker:placed" || type == "item:put",
                       let item = payload["item"] as? [String: Any],
                       let kind = (item["kind"] as? String)?.lowercased(),
-                      kind == "sticker" || kind == "gif" || kind == "meme" {
+                      kind == "sticker" || kind == "gif" || kind == "meme",
+                      !self.pickedStickers.contains(item["id"] as? String ?? "") {
                 self.triggerSoundCue(.stickerPlaced)
             }
         }
@@ -1515,6 +1513,7 @@ final class AppState: ObservableObject {
         }
         MainActor.assumeIsolated {
             overlay.cursors.ask = { [weak self] id in await self?.exactWork(of: id) ?? [] }
+            overlay.things.yours = { [weak self] in self?.yourID }
             overlay.hand.onAsk = { [weak self] in self?.hearQuestion() }
             overlay.hand.keep = { [weak self] in self?.saveDroppedPhoto($0, mimeType: "image/jpeg") }
             overlay.whoIsAsked = { [weak self] in self?.whoIsAsked($0) }
@@ -1554,35 +1553,6 @@ final class AppState: ObservableObject {
             return "http://\(host):\(port)"
         }
         return "http://127.0.0.1:8765"
-    }
-
-    /// Reads an image from the system clipboard (`Cmd+V`) and places it as a transparent sticker on the active layer.
-    @MainActor
-    @discardableResult
-    func pasteStickerFromClipboard(from pb: NSPasteboard = .general) -> StickerPlacement? {
-        guard let asset = StickerPasteAndDropHelper.extractStickerPayload(from: pb) else {
-            return nil
-        }
-        let layer = activeSpaceLayerID ?? ScreenLayerHostController.defaultLayerPath
-        let actorID = spaceLayers.localActorID
-        let placement = StickerPlacement(
-            title: asset.title,
-            src: asset.dataURI,
-            layer: layer,
-            madeBy: actorID,
-            origin: CGPoint(x: 240, y: 180),
-            size: asset.size,
-            mime: asset.mime
-        )
-        overlay.screenLayer.placeSticker(placement.toBridgePayload())
-        triggerSoundCue(.stickerPlaced)
-        let socketPayload = placement.toSocketPlacePayload()
-        let path = controlSocketPath
-        Task { [weak self] in
-            guard let self else { return }
-            _ = try? await self.controlSocketSend(path, socketPayload, 4.0)
-        }
-        return placement
     }
 
     /// Resumes talking when the user clicks the waveform Talk icon on the Paused floating pill.
@@ -2203,7 +2173,7 @@ final class AppState: ObservableObject {
                 await self?.refreshPendingDecisions()
                 await self?.refreshActors()
                 await self?.partyPresence.refresh()
-                await self?.spaceLayers.refresh()  // the service forgets hidden layers when it restarts
+                self?.holdStickers()
                 _ = await self?.refreshDropsInbox()
             }
             self.startDaemonActivityWebSocketIfNeeded()

@@ -100,7 +100,7 @@ extension LiveCursors {
             if motion != Self.noMotion { _ = try self.motion(motion) }
         }
         return .init(show: try ask.show.map { try Self.word($0, of: "show") }, parts: parts,
-                     size: ask.size.map { min(max($0, look.sizes.least), look.sizes.most) }, place: place, moves: ask.moves?.nonEmpty)
+                     size: ask.size.map { min(max($0, look.sizes.least), look.sizes.most) }, place: place, moves: ask.moves?.nonEmpty, things: ask.things)
     }
 
     private static func word<Word: RawRepresentable<String> & CaseIterable>(_ said: String, of field: String) throws -> Word {
@@ -132,6 +132,7 @@ extension LiveCursors {
         if let size = choice.size { says.append(who.says("is", "are") + (size == 1 ? " as big as usual" : " \(size.formatted()) times as big")) }
         if let parts = choice.parts { says.append(who.says("shows", "show") + " only " + Self.list(CursorSettings.Part.allCases.filter(parts.contains).map(\.rawValue))) }
         if choice.place != nil { says.append(who.says("stays there now", "stay there now")) }
+        if let things = choice.things { says.append("What \(who.called == "Everyone" ? "everyone" : who.called) put on the screen \(things ? "shows" : "is hidden")") }
         for (what, motion) in (choice.moves ?? [:]).sorted(by: { $0.key < $1.key }) {
             says.append("\(who.called), \(look.moves[what]?.when?.startingSmall ?? what): \(motions[motion]?.words.startingSmall ?? "holds still")")
         }

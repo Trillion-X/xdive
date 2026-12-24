@@ -36,8 +36,9 @@ extension ClientSession {
             let checked = requests.map { self.checkMark($0, sight: sight) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { () -> Void in
-                    self.answer(m.cmd_id, MarkResult(marks: checked.map { $0.0 }, cleared: nil))
-                    o.marks.show(checked.compactMap { $0.1 }, now: BuddyModel.now)
+                    let isSeen = o.things.shows(m.by)
+                    self.answer(m.cmd_id, MarkResult(marks: checked.map { isSeen ? $0.0 : MarkOutcome(id: $0.0.id, ok: false, why: "hidden") }, cleared: nil))
+                    if isSeen { o.marks.show(checked.compactMap { $0.1 }, now: BuddyModel.now) }
                 }
             }
         }

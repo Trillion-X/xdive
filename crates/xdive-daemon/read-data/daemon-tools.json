@@ -221,6 +221,10 @@
             },
             "description": "All there is of it, like [\"face\"]. news: its card opens for new work. words: it stays open. past: what it did before."
           },
+          "things": {
+            "type": "boolean",
+            "description": "false hides what they put on the screen: drawings, stickers, notes. true shows it again."
+          },
           "at": {
             "type": "string",
             "description": "Where it stays: the words on a thing, like \"Send\", or a place like \"640 400\", x y from the picture. \"back\": it goes where it works again."

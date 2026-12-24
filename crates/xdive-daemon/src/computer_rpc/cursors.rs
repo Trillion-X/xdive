@@ -25,6 +25,7 @@ struct Change {
     show: Option<String>,
     size: Option<f64>,
     parts: Option<Vec<String>>,
+    things: Option<bool>,
     #[serde(rename(deserialize = "when"))]
     moves: Option<BTreeMap<String, String>>,
     play: Option<String>,
@@ -43,7 +44,7 @@ impl Change {
 }
 
 impl ComputerRpcHub {
-    /// `cursor`: `{who?, but?, show?, size?, parts?, at?, when?, play?}`. The app does it, and its own words come back.
+    /// `cursor`: `{who?, but?, show?, size?, parts?, things?, at?, when?, play?}`. The app does it, and its own words come back.
     pub fn op_cursor(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let no = DaemonError::BadRequest;
         if !self.has_active_session() {

@@ -64,7 +64,7 @@ public struct MarkResult: Codable, Equatable, Sendable {
 public struct MarkOutcome: Codable, Equatable, Sendable {
     public var id: String
     public var ok: Bool
-    /// gone, covered, off_screen, password, paused or unreadable, when it is not ok.
+    /// gone, covered, off_screen, password, paused, hidden or unreadable, when it is not ok.
     public var why: String?
     /// Which of the mark's spots it was about: counted from 0, `at` first, then `to`.
     public var spot: Int?

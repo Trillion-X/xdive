@@ -838,6 +838,7 @@ fn an_ai_changes_cursors_when_the_person_asks() {
         (json!({}), json!({})),
         (json!({ "size": 3 }), json!({ "size": 3.0 })),
         (json!({ "who": "everyone", "but": ["Juno", "Codex"], "show": "none" }), json!({ "who": ["everyone"], "but": ["Juno", "Codex"], "show": "none" })),
+        (json!({ "who": "Juno", "things": false }), json!({ "who": ["Juno"], "things": false })),
         (json!({ "parts": "face", "when": { "finished": "jump" }, "play": "wave" }), json!({ "parts": ["face"], "moves": { "finished": "jump" }, "play": "wave" })),
         // Beside a thing it stands at its corner, so it points at it and covers nothing of it.
         (json!({ "at": "Next" }), json!({ "at": [180.0, 230.0] })),
