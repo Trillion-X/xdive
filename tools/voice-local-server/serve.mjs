@@ -541,6 +541,10 @@ function startServer() {
       }));
     }
 
+    // Only a cloned voice can add words of its own, so only its lines are heard again before they play. The hearing model
+    // is let go after a pause, and loading it again kept a plain voice's answer waiting 4 to 13 s (Dec 23 2026).
+    const playWhole = async () => ({ cut: false, why: 'only a cloned voice is heard again' });
+
     let made = 0;
     function referenceFromFiles(identity) {
       if (!filesRangeSource) throw Object.assign(new Error(`the voice reference ${identity} is a Files identity and this server was not given --files-range-source`), { status: 500 });
@@ -566,7 +570,7 @@ function startServer() {
       const native = nativeFor(speed, settings);
       let answer;
       try {
-        answer = await sayHere({ text, voice: row.id, out, native_speed: native }, { settings, ask: request => speaker().ask(request), person, allowFallback: false });
+        answer = await sayHere({ text, voice: row.id, out, native_speed: native }, { settings, ask: request => speaker().ask(request), person, allowFallback: false, ...(row.reference ? {} : { endsOn: playWhole }) });
       } catch (error) {
         warm?.close(); warm = null;
         rmSync(out, { force: true });
