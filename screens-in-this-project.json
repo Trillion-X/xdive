@@ -77,6 +77,34 @@
       "part_of": "screen:xdive/surface-viewer"
     },
     {
+      "symbol": "FaceInTheRoom",
+      "part_of": "screen:xdive/step-back"
+    },
+    {
+      "symbol": "HeldWindow",
+      "part_of": "screen:xdive/step-back"
+    },
+    {
+      "symbol": "RoomLight",
+      "part_of": "screen:xdive/step-back"
+    },
+    {
+      "symbol": "SomebodysPicture",
+      "part_of": "screen:xdive/step-back"
+    },
+    {
+      "symbol": "Who",
+      "part_of": "screen:xdive/step-back"
+    },
+    {
+      "symbol": "YourPicture",
+      "part_of": "screen:xdive/step-back"
+    },
+    {
+      "symbol": "OwnScreenPicture",
+      "part_of": "screen:xdive/step-back"
+    },
+    {
       "symbol": "NewDesktopCard",
       "part_of": "screen:xdive/surface-viewer"
     },
@@ -1065,6 +1093,19 @@
         "mac"
       ],
       "opened_by": "Shown while a task runs or waits for approval"
+    },
+    {
+      "address": "screen:xdive/step-back",
+      "title": "Everybody",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/RoomView.swift",
+        "symbol": "RoomView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Holding Control, Option and Command, or See everybody in a cursor's menu"
     },
     {
       "address": "screen:xdive/surface-viewer",

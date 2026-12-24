@@ -921,6 +921,10 @@ public final class OverlayController {
     public var whoIsAsked: ((String) -> (actor: ActorSeen, isSure: Bool)?)?
     /// False in tests: nothing opens on the screen.
     var opensWindows = true
+    /// The screen you stepped back from, in the points all screens share.
+    @MainActor public var away: CGRect? {
+        didSet { (cursors.away, marks.away) = (away, away) }
+    }
     private var _actorHoverGlance: ActorHoverGlanceController?
     /// The card a click on a cursor opens: the same one as in the menu bar.
     @MainActor public var actorHoverGlance: ActorHoverGlanceController {

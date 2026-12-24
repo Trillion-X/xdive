@@ -222,6 +222,7 @@ struct DesktopPicture: View {
     let tile: SurfaceTile
     /// Everybody's cursors, to see each AI at work on its desktop.
     var cursors: LiveCursors?
+    var corner = Theme.Radius.card
     static var shape: RoundedRectangle { RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous) }
 
     var body: some View {
@@ -247,7 +248,7 @@ struct DesktopPicture: View {
                 Text(why).font(T.callout).foregroundStyle(P.ink3).multilineTextAlignment(.center).padding(Theme.Space.s16)
             }
         }
-        .clipShape(Self.shape)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
     }
 }
 

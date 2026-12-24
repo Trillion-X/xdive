@@ -74,6 +74,10 @@ public final class Executor {
         [CGEventType.keyDown, .leftMouseDown].map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? .infinity
     }
     static let personIsThere = "the person is using this app right now. Try again in a moment, or work in another app"
+    static let personSteppedBack = "the person stepped back from their screen to look at everybody. Try again in a moment"
+    /// Whether the room they look at them in lies over one of these points, and how long an action waits for that. Replaceable in tests.
+    var roomLies: ([CGPoint]) -> Bool = { OwnWindows.roomLies(over: $0) }
+    var stepsBackFor: Double = 6
     /// Our own pid, never targeted.
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
@@ -459,6 +463,7 @@ public final class Executor {
             return ExecOutcome(ok: true, via: cmd.isMutating || cursor != nil ? "dry-run" : "noop", postedAt: clock.now(),
                                planned: planned, cursor: cursor)
         case .drive:
+            guard waitForPerson(planned) else { return ExecOutcome(ok: false, error: Self.personSteppedBack, via: "none", planned: planned, cursor: cursor) }
             // A release without a point (`release_mouse`) always goes through.
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
                 // HID events land on the frontmost window under the point:
@@ -563,6 +568,22 @@ public final class Executor {
             releaseAll()
             throw error
         }
+    }
+
+    /// While the person stands back from their screen, a click there would land on the room. Most are home again in a moment.
+    private func waitForPerson(_ planned: [OSEvent]) -> Bool {
+        let keys = planned.contains { $0.kind == .keyDown || $0.kind == .unicode }, here = pointerLocation()
+        let points = planned.compactMap { event -> CGPoint? in
+            if let x = event.x, let y = event.y { return CGPoint(x: x, y: y) }
+            return event.kind == .mouseDown || event.kind == .scroll ? CGPoint(x: here.x, y: here.y) : nil
+        }
+        guard keys || !points.isEmpty else { return true }
+        let end = Date().addingTimeInterval(stepsBackFor)
+        while roomLies(keys ? [] : points) {
+            guard Date() < end else { return false }
+            usleep(50_000)
+        }
+        return true
     }
 
     /// On an AI's own desktop: the app listens to its window there while it acts, and to the person's again right after. While the

@@ -1,0 +1,14 @@
+{
+  "_about": "Stepping back from your screen into the room where everybody is (XdiveApp/StepBack.swift, XdiveCore/StepBack.swift). Lengths are points, times are seconds. keys.settles: how long the three keys are down until they mean this, and not another program's shortcut with them. keys.peeks: held longer than this, letting go brings you home; shorter, you stay. keys.points: how far your pointer has gone until letting go over somebody takes you there. room: `edge` and `gap` are the space around everything and between two pictures, `words` the line under a picture, `alone` and `together` how much of the room your own screens take without and with others, `least` how small a picture gets before the rest is only counted, `most` how big one gets next to yours. flight: the spring the room moves by. corner: how round your own screen is in the room; at home it has corners. cursor: how big a cursor is on a small picture, against its size on the screen. waits: how long the room waits for the first picture of your screen. light: what your screen throws into the room: `soft` how far a colour reaches, against how wide the screen is, `grey` how much a place without colour counts, `colour` how strong it is, `shade` how much of the look's ground lies over it. visit: with somebody, the space left around their picture, and the height under it where their name and the way back are. lift: how far you pull until a window comes along, how big it is in your hand, and how big over somebody who would get it. faces: who has no picture stands along the lower edge: how big a face is, how high that row, and how many are shown before the rest is counted. pictures: the longest edge in pixels and the pictures a second, for the screen you come from and for your others.",
+  "keys": { "settles": 0.14, "peeks": 0.45, "points": 12 },
+  "room": { "edge": 48, "gap": 32, "words": 40, "alone": 0.64, "together": 0.46, "least": 168, "most": 0.72 },
+  "flight": { "response": 0.42, "damping": 0.88 },
+  "corner": 14,
+  "cursor": 0.72,
+  "faces": { "size": 36, "row": 84, "most": 14 },
+  "waits": 0.7,
+  "light": { "soft": 0.2, "grey": 0.02, "colour": 1.3, "shade": { "light": 0.5, "dark": 0.46 } },
+  "visit": { "edge": 40, "foot": 64 },
+  "lift": { "points": 8, "size": 0.86, "over": 0.5 },
+  "pictures": { "near": { "edge": 4096, "fps": 30 }, "far": { "edge": 1280, "fps": 12 } }
+}

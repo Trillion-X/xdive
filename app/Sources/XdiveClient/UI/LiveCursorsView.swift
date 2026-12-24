@@ -12,6 +12,10 @@ struct LiveCursorsView: View {
     let screen: CGRect
 
     var body: some View {
+        if cursors.away != screen { cursorsHere }
+    }
+
+    private var cursorsHere: some View {
         ZStack(alignment: .topLeading) {
             Color.clear
             ForEach(cursors.shown.filter { $0.screen == screen }) { cursor in

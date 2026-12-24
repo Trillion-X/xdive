@@ -33,6 +33,26 @@ import XdiveCore
         #expect(log.said == ["take", "back after \(poster.log.count)"], "the person is in another app, so nothing waits")
     }
 
+    /// The person stepped back to look at everybody: a real click would land on what they look at.
+    @Test func aRealClickWaitsUntilThePersonIsHomeAgain() {
+        let screen = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 800, scale: 1), left = CGRect(x: 0, y: 0, width: 500, height: 800)
+        func click(_ x: Int, homeAfter looks: Int) -> (ExecOutcome, Int) {
+            let poster = RecordingPoster(), executor = Executor(mode: .drive, poster: poster)
+            var looked = 0
+            executor.stepsBackFor = 0.3
+            executor.roomLies = { points in
+                looked += 1
+                return looked <= looks && (points.isEmpty || points.contains(where: left.contains))
+            }
+            return (executor.execute(.click(x: x, y: 100, button: .left, count: 1), mapping: Mapping(shotW: 1000, shotH: 800, display: screen)), poster.log.count)
+        }
+        let (waited, posted) = click(100, homeAfter: 2)
+        #expect(waited.ok && posted > 0, "it comes a moment later")
+        let (refused, none) = click(100, homeAfter: .max)
+        #expect(!refused.ok && refused.error == Executor.personSteppedBack && none == 0)
+        #expect(click(900, homeAfter: .max).0.ok, "their other screen is as it was")
+    }
+
     @Test func whileThePersonTypesInTheSameAppNothingIsDone() {
         let (executor, poster, log) = hands(front: mail.pid, pause: 0.2)
         let out = executor.execute(.type(text: "hi"), mapping: mapping)

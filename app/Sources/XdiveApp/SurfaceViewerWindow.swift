@@ -388,7 +388,8 @@ final class SurfaceViewerController: ObservableObject {
         go { $0.openTileID = own.map { "tile:\($0.id)" } ?? "tile:local:\(actor.id)" }
     }
 
-    func focusTile(_ tile: SurfaceTile) { go { $0.openTileID = tile.id } }
+    func focusTile(_ tile: SurfaceTile) { open(tile.id) }
+    func open(_ tileID: String?) { go { $0.openTileID = tileID } }
 
     func focusDesktop(_ id: String) { go { $0.openTileID = "tile:\(id)" } }
 
@@ -718,8 +719,27 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         window?.orderOut(nil)
     }
 
+    var appearance: NSAppearance? { state.appearanceMode.nsAppearance }
+    /// While you are in the room that shows these pictures: whether this window was here, what was open in it, and whom it was about.
+    private var aside: (isShown: Bool, open: String?, chosen: Set<String>)?
+
+    func stepAside() {
+        aside = (window?.isVisible == true, controller.openTileID, controller.chosenActorIDs)
+        window?.orderOut(nil)
+        controller.setWindowSeen(true)
+    }
+
+    func comeBack() {
+        guard let was = aside else { return }
+        aside = nil
+        guard was.isShown else { return controller.stop() }
+        controller.chosenActorIDs = was.chosen
+        controller.open(was.open)
+        window?.orderFront(nil)
+    }
+
     func windowDidChangeOcclusionState(_ notification: Notification) {
-        guard let window else { return }
+        guard let window, aside == nil else { return }
         controller.setWindowSeen(window.occlusionState.contains(.visible))
     }
 
