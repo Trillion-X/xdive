@@ -13,10 +13,13 @@ from __future__ import annotations
 import http.server
 import json
 import re
+import shutil
 import socketserver
 import subprocess
 import threading
 from pathlib import Path
+
+import pytest
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -47,6 +50,9 @@ REQUIRED_LOOK_TOKENS = [
     "--font-sans",
     "--shadow-floating",
 ]
+
+# GitHub's machines don't have the obscura browser; a Mac that has it runs these three.
+needs_obscura = pytest.mark.skipif(shutil.which("obscura") is None, reason="needs the obscura browser on PATH")
 
 
 def _run_obscura_eval(url_query: str, js_expr: str) -> dict:
@@ -172,6 +178,7 @@ def test_built_css_defines_canonical_tokens_and_resources_are_synced() -> None:
         )
 
 
+@needs_obscura
 def test_live_set_theme_and_per_layer_look_ref_in_obscura() -> None:
     js = """
     (() => {
@@ -213,6 +220,7 @@ def test_live_set_theme_and_per_layer_look_ref_in_obscura() -> None:
     assert res["rootAccent"] == "#ff1d1d"
 
 
+@needs_obscura
 def test_draggable_toolbar_item_move_resize_and_mark_select_move_in_obscura() -> None:
     js = """
     (() => {
@@ -295,6 +303,7 @@ def test_draggable_toolbar_item_move_resize_and_mark_select_move_in_obscura() ->
     assert res["hasMarkMoveOp"] is True
 
 
+@needs_obscura
 def test_layer_algebra_opacity_multiselect_merge_view_all_and_session_replay_in_obscura() -> None:
     js = """
     (() => {
