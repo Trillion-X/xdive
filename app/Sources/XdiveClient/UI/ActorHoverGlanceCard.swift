@@ -1672,6 +1672,17 @@ public struct ActorHoverGlanceCard: View {
     @ViewState private var fallbackRenaming = false
     @ViewState private var renameDraft = ""
     @ViewState private var messageDraft = ""
+    /// What you had begun to write to each AI, so a card that closes loses none of it.
+    @MainActor static var drafts: [String: String] = [:]
+    /// The AI you are saying a message to, and what ends that. What you said is kept.
+    @MainActor static var hearing: (id: String, stop: () -> String)?
+
+    @MainActor static func stopHearing(_ id: String?) {
+        guard let now = hearing, now.id == id else { return }
+        hearing = nil
+        let said = now.stop()
+        if !said.isEmpty { drafts[now.id] = drafts[now.id].map { "\($0) \(said)" } ?? said }
+    }
     @ViewState private var sending = false
     @ViewState private var sentNotice = false
     @ViewState private var sendError: String? = nil
@@ -2314,6 +2325,7 @@ public struct ActorHoverGlanceCard: View {
                 sending = false
                 if ok {
                     messageDraft = ""
+                    Self.drafts[target.id] = nil
                     sentNotice = true
                     try? await Task.sleep(for: .milliseconds(900))
                     sentNotice = false
@@ -2420,6 +2432,10 @@ public struct ActorHoverGlanceCard: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 10)
                 .padding(.bottom, 4)
+                .onAppear {
+                    if messageDraft.isEmpty, let begun = Self.drafts[actor.id] { messageDraft = begun }
+                }
+                .onChange(of: messageDraft) { _, text in Self.drafts[actor.id] = text.isEmpty ? nil : text }
 
                 // Bottom action rail INSIDE the borderless Liquid Glass composer tray
                 HStack(spacing: ScreenLookControlMetrics.gap) {
@@ -2518,11 +2534,15 @@ public struct ActorHoverGlanceCard: View {
                 composerFocused = true
             }
         }
-        .onDisappear {
-            if voiceDictation.isListening {
-                voiceDictation.cancel()
+        .onChange(of: voiceDictation.isListening) { _, on in
+            let dictation = voiceDictation
+            if on {
+                Self.hearing = (actor.id, { dictation.finishAndCommit() })
+            } else if Self.hearing?.id == actor.id {
+                Self.hearing = nil
             }
         }
+        .onDisappear { Self.stopHearing(actor.id) }
     }
 
     @ViewBuilder
@@ -2659,8 +2679,14 @@ public final class ActorHoverGlanceState: ObservableObject {
     @Published public var isDraggingAudioSlider: Bool = false
     @Published public var renamingExpanded: Bool = false
 
-    public var isInteracting: Bool {
-        openInPresented || messageExpanded || audioMixerExpanded || isDraggingAudioSlider || renamingExpanded
+    public var isInteracting: Bool { messageExpanded || isChoosing }
+
+    var isChoosing: Bool { openInPresented || audioMixerExpanded || isDraggingAudioSlider || renamingExpanded }
+
+    /// You have begun something here. A click on a cursor opens the message box by itself, so an empty one is not that.
+    @MainActor var isInUse: Bool {
+        let hasBegun = actor.map { ActorHoverGlanceCard.drafts[$0.id] != nil } ?? false
+        return isChoosing || messageExpanded && (hasBegun || ActorHoverGlanceCard.hearing.map { $0.id == actor?.id } ?? false)
     }
 
     public init() {}
@@ -2841,6 +2867,10 @@ public final class ActorHoverGlanceController: ObservableObject {
     private var dismissTask: Task<Void, Never>?
     private var pointerWatchTask: Task<Void, Never>?
     private var captureTask: Task<Void, Never>?
+    /// A card you opened with a click has nobody who says that your pointer left, so it watches for that itself.
+    private var closeWatchTask: Task<Void, Never>?
+    private var closeMonitors: [Any] = []
+    var pointer: () -> CGPoint = { NSEvent.mouseLocation }
 
     public var isPresented: Bool { state.isPresented }
     public var windowNumber: Int? { panel?.windowNumber }
@@ -2875,6 +2905,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         dwellTask?.cancel()
         dismissTask?.cancel()
         captureTask?.cancel()
+        closeWatchTask?.cancel()
     }
 
     /// Presents the exact `ActorHoverGlanceCard` immediately (0ms delay) when clicking or right-clicking
@@ -2910,6 +2941,80 @@ public final class ActorHoverGlanceController: ObservableObject {
             state.messageExpanded = true
             interactionChanged(true)
         }
+        // It was a click, not a hover: nobody will call `endHover`.
+        pendingHoverActorID = nil
+        watchForClose()
+    }
+
+    // MARK: Closing a card you opened with a click
+
+    /// It closes on Escape, on a click elsewhere, and once your pointer has left it, unless you have begun something in it.
+    private func watchForClose() {
+        stopWatchingForClose()
+        let openedAt = pointer()
+        // With the box open you may move your hand to the keyboard first.
+        let grace = Duration.milliseconds(max(0, dismissGraceMs) * (state.messageExpanded ? 3 : 1))
+        closeWatchTask = Task { @MainActor [weak self] in
+            var awaySince: ContinuousClock.Instant?
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                guard let self, !Task.isCancelled, self.state.isPresented else { return }
+                let now = self.pointer()
+                let isNear = hypot(now.x - openedAt.x, now.y - openedAt.y) <= Self.stillNear || self.isOnCard(now)
+                guard !isNear, !self.state.isInUse else { awaySince = nil; continue }
+                let since = awaySince ?? .now
+                awaySince = since
+                if since.duration(to: .now) >= grace { return self.dismissImmediately() }
+            }
+        }
+        // Clicks and keys in other apps. They only pass by: the app in front still gets them.
+        let elsewhere = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            let isKey = event.type == .keyDown, key = isKey ? event.keyCode : 0
+            MainActor.assumeIsolated { isKey ? self?.pressed(key: key) : self?.clicked(in: nil) }
+        }
+        let here = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .keyDown]) { [weak self] event in
+            let isKey = event.type == .keyDown, key = isKey ? event.keyCode : 0, window = event.window
+            MainActor.assumeIsolated { isKey ? self?.pressed(key: key) : self?.clicked(in: window) }
+            return event
+        }
+        closeMonitors = [elsewhere, here].compactMap { $0 }
+    }
+
+    private func stopWatchingForClose() {
+        closeWatchTask?.cancel()
+        closeWatchTask = nil
+        closeMonitors.forEach(NSEvent.removeMonitor)
+        closeMonitors = []
+    }
+
+    /// `window` is one of xdive's own, or nil for another app's. The card's list and the file chooser belong to the card.
+    func clicked(in window: NSWindow?) {
+        guard state.isPresented else { return }
+        if let window, window === panel || window is NSSavePanel || state.openInPresented { return }
+        dismissImmediately()
+    }
+
+    func pressed(key: UInt16) {
+        guard state.isPresented, key == Keys.escapeKeyCode else { return }
+        dismissImmediately()
+    }
+
+    private func isOnCard(_ point: CGPoint) -> Bool {
+        if let panel, panel.frame.insetBy(dx: -4, dy: -4).contains(point) { return true }
+        guard let anchorRect else { return false }
+        let mainH = CGDisplayBounds(CGMainDisplayID()).height
+        return CGRect(x: anchorRect.minX, y: mainH - anchorRect.maxY, width: anchorRect.width, height: anchorRect.height)
+            .insetBy(dx: -4, dy: -4).contains(point)
+    }
+
+    private static let stillNear: CGFloat = 24
+
+    /// Once a frame while a card is open. It writes only what changed, since every write draws the card and the cursors again,
+    /// and the voice level only while this AI speaks, the only time the card shows it.
+    func keepUp(level: Double, connected: Set<String>) {
+        let heard = state.actor?.speaking == true ? level : 0
+        if state.speechLevel != heard { state.speechLevel = heard }
+        if state.connectedNames != connected { state.connectedNames = connected }
     }
 
     /// Starts the `>= 180ms` hover dwell timer for `actor`. If another agent's card is already
@@ -2993,7 +3098,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         if hovering {
             dismissTask?.cancel()
             dismissTask = nil
-        } else if state.isPresented, pendingHoverActorID == nil, !state.isInteracting {
+        } else if state.isPresented, pendingHoverActorID == nil, !state.isInteracting, closeWatchTask == nil {
             scheduleDismissIfUnfocused()
         }
     }
@@ -3010,7 +3115,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         if interacting {
             dismissTask?.cancel()
             dismissTask = nil
-        } else if state.isPresented, pendingHoverActorID == nil, !isPointerInsideCard {
+        } else if state.isPresented, pendingHoverActorID == nil, !isPointerInsideCard, closeWatchTask == nil {
             scheduleDismissIfUnfocused()
         }
         DispatchQueue.main.async { [weak self] in
@@ -3086,6 +3191,7 @@ public final class ActorHoverGlanceController: ObservableObject {
 
     /// Immediately closes the hover card and cancels any pending dwell or capture tasks.
     public func dismissImmediately() {
+        ActorHoverGlanceCard.stopHearing(state.actor?.id)
         pendingHoverActorID = nil
         isPointerInsideCard = false
         dwellTask?.cancel()
@@ -3096,6 +3202,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         pointerWatchTask = nil
         captureTask?.cancel()
         captureTask = nil
+        stopWatchingForClose()
 
         closePanel()
         anchorRect = nil

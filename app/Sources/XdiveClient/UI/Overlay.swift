@@ -467,7 +467,8 @@ struct GazeCalibrationOverlayLeaf: View {
 struct OverlayRootView: View {
     @ObservedObject var model: BuddyModel
     @ObservedObject var cursors: LiveCursors
-    @ObservedObject var hoverGlanceState: ActorHoverGlanceState
+    /// Only passed on to the cursors: following it here drew the whole overlay again with every change of an open card.
+    let hoverGlanceState: ActorHoverGlanceState
     let displayID: CGDirectDisplayID
     /// Quartz origin of this screen (global points, top-left).
     let origin: CGPoint
@@ -1146,8 +1147,7 @@ public final class OverlayController {
         let cursor = MainActor.assumeIsolated {
             cursors.step(pointer: pointer, pressed: NSEvent.pressedMouseButtons != 0)
             if let glance = _actorHoverGlance, glance.isPresented {
-                glance.state.speechLevel = model.micLevel
-                glance.state.connectedNames = cursors.connectedNames
+                glance.keepUp(level: model.micLevel, connected: cursors.connectedNames)
             }
             return cursors.takesClicks
         }
