@@ -168,6 +168,9 @@ public final class ClientSession {
     var history: FrameHistory
     var frames: [UInt32: Mapping] = [:]
     var latest: Mapping?
+    /// The screen in memory that the service on this computer looks at. Nil: pictures are sent to it.
+    private(set) var liveScreen: LiveScreen?
+    private var liveLine: LiveLine?
     /// Runs dry-run commands. Internal so tests can read what it recorded.
     let simulation = Executor(mode: .dryRun)
     /// Changes on every stop. A command checks it on the executor queue right
@@ -414,6 +417,8 @@ public final class ClientSession {
         appObservers.removeAll()
         capturing = true  // no more retries
         capturer?.stop()
+        liveScreen?.isFor(nil)
+        liveLine?.close()
         // Electron apps and browsers asked for their accessibility tree go
         // back as they were: here, not on a capture restart inside the session.
         if capturer != nil, config.desktopID == nil { SecureFieldMask.restoreManualAccessibility() }
@@ -476,7 +481,7 @@ public final class ClientSession {
         brainVerified = true
         if config.desktopID == nil { ClientSession.current = self }
         if config.captureEnabled {
-            startCapture()
+            if let path = c.live_picture, isOnThisComputer, LiveScreen.canShow { showLive(at: path, to: c.session) } else { startCapture() }
         } else if config.blankFrames {
             startBlankFrames()
         }
@@ -487,21 +492,61 @@ public final class ClientSession {
 
     public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain xdive started. Nothing was sent to it."
 
+    private var isOnThisComputer: Bool { ["127.0.0.1", "localhost", "::1", "[::1]"].contains(config.brainURL.host ?? "") }
+
+    /// The service is on this computer, so it looks at the screen in this app's memory, over a line of its own. Without that
+    /// line it gets pictures sent, as anywhere else. When the line ends before the session does, it is opened again.
+    private func showLive(at path: String, to session: String) {
+        let token = config.ownerToken
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let line = LiveLine.open(path, session: session, token: token)
+            DispatchQueue.main.async {
+                guard let self, self.connection.isOpen else { return }
+                let again = { [weak self] in
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) { if self?.connection.isOpen == true { self?.showLive(at: path, to: session) } }
+                }
+                guard let line else {
+                    if self.capturer == nil { self.startCapture() } else if self.liveScreen != nil { again() }
+                    return
+                }
+                let screen = self.liveScreen ?? LiveScreen(after: self.lastFrameSeq)
+                (self.liveScreen, self.liveLine) = (screen, line)
+                screen.isFor(line.give)
+                line.listen(screen.want) {
+                    screen.isFor(nil)
+                    again()
+                }
+                if self.capturer == nil { self.startCapture() }
+            }
+        }
+    }
+
     /// A capturer for this session. A restart (Private mode retry) continues
     /// the numbering: the brain refuses a frame whose seq is not above the
     /// last one it has.
     func newCapturer() -> ScreenCapturer {
-        let c = ScreenCapturer(options: configCapture(), clock: clock) { [weak self] f in
+        let c = ScreenCapturer(options: configCapture(), clock: clock, live: liveScreen) { [weak self] f in
             DispatchQueue.main.async {
                 self?.noteScreenFrame()
                 self?.sendFrame(f)
             }
         }
         c.seq = max(c.seq, lastFrameSeq)
+        c.onShown = { [weak self] look, mapping in
+            DispatchQueue.main.async {
+                guard let self, self.connection.isOpen else { return }
+                (self.capturing, self.showsLive) = (true, true)
+                self.sees(look, mapping)
+            }
+        }
+        c.onFailure = { [weak self, weak c] error in
+            DispatchQueue.main.async { if let c { self?.captureStartFailed(c, error: error, permitted: ScreenCapturer.hasPermission) } }
+        }
         return c
     }
 
     func startCapture() {
+        showsLive = false
         let c = newCapturer()
         c.onLog = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         c.onHold = { [weak self] why, since in
@@ -535,7 +580,7 @@ public final class ClientSession {
     /// Keep system error text and private app names out of the overlay.
     func captureStartFailed(_ source: ScreenCapturer, error: Error, permitted: Bool) {
         guard capturer === source, !source.stopped else { return }
-        capturing = false
+        (capturing, showsLive) = (false, false)
         let cause = error as NSError
         let message: String
         if !permitted {
@@ -575,6 +620,9 @@ public final class ClientSession {
         appObservers = [
             ws.addObserver(forName: NSWorkspace.didLaunchApplicationNotification, object: nil, queue: .main, using: retry),
             ws.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main, using: retry),
+            ws.addObserver(forName: NSWorkspace.didTerminateApplicationNotification, object: nil, queue: .main) { [weak self] note in
+                (note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication).map { self?.capturer?.ended($0.processIdentifier) }
+            },
         ]
     }
 
@@ -1056,19 +1104,31 @@ public final class ClientSession {
 
     func sendFrame(_ f: CapturedFrame) {
         guard connection.isOpen, mayTalk else { return }
-        lastCaptureFailure = nil
-        lastFrameSeq = max(lastFrameSeq, f.seq)
-        // A frame goes out: whatever held frames before (even a capture that
-        // was restarted while holding) is over.
-        if framesHeld != nil { heldFrames(nil, since: 0) }
-        connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
-        send(EventType.mediaFrameMeta, f.meta)
         history.record(seq: f.seq, ts: f.ts, changedRect: f.changedRect)
         frames[f.seq] = f.mapping
         if frames.count > 64, let oldest = frames.keys.min() { frames[oldest] = nil }
-        latest = f.mapping
+        sees(f.seq, f.mapping)
+        connection.send(media: MediaFrame(kind: .jpeg, ts: f.ts, seq: f.seq, payload: f.jpeg))
+        send(EventType.mediaFrameMeta, f.meta)
         events.frame(f)
-        refreshElements(seq: f.seq, mapping: f.mapping)
+    }
+
+    /// The service sees the screen as it was in this look, in memory or in a picture that goes out now.
+    func sees(_ look: UInt32, _ mapping: Mapping) {
+        lastCaptureFailure = nil
+        lastFrameSeq = max(lastFrameSeq, look)
+        // Whatever held pictures before (even a capture that was restarted while holding) is over.
+        if framesHeld != nil { heldFrames(nil, since: 0) }
+        latest = mapping
+        refreshElements(seq: look, mapping: mapping)
+    }
+
+    /// How a spot in the picture an AI has becomes a place on the screen, as it was in that look.
+    func mapping(of look: UInt32?) -> Mapping? { look.flatMap { liveScreen?.mapping(of: $0) ?? frames[$0] } ?? latest }
+
+    /// What a command means may be gone since the look it is about.
+    func isStale(_ look: UInt32?, at point: (x: Int, y: Int)) -> Bool {
+        liveScreen?.isStale(look, at: point, ms: config.staleMs) ?? history.isStale(seq: look, now: clock.now(), point: point)
     }
 
     // MARK: element tables (ax.elements)
@@ -1171,12 +1231,15 @@ public final class ClientSession {
 
     /// When ScreenCaptureKit last delivered a real frame (never the gray
     /// self-test frames). Proof that Screen Recording works even when
-    /// `CGPreflightScreenCaptureAccess()` says it does not.
-    public private(set) var lastScreenFrameAt: Date?
+    /// `CGPreflightScreenCaptureAccess()` says it does not. The live screen is captured only while somebody looks, and until
+    /// that fails it works.
+    public var lastScreenFrameAt: Date? { showsLive ? Date() : lastSentFrameAt }
+    private var lastSentFrameAt: Date?
+    private var showsLive = false
 
     /// Called on the main queue for every captured screen frame.
     public func noteScreenFrame(at date: Date = Date()) {
-        lastScreenFrameAt = date
+        lastSentFrameAt = date
     }
 
     func heldFrames(_ why: SecureFieldMask.Hold?, since: Double) {
@@ -1436,7 +1499,7 @@ public final class ClientSession {
     /// (`BuddyModel.cancelPreview`).
     func preview(_ s: SafetyEvent) {
         guard !takeoverPending, !stopped, config.flyToTargets, let o = overlay,
-              let p = Self.previewPoint(s, mapping: s.frame_seq.flatMap { frames[$0] } ?? latest) else { return }
+              let p = Self.previewPoint(s, mapping: mapping(of: s.frame_seq)) else { return }
         o.model.preview(to: p)
     }
 
@@ -1671,7 +1734,7 @@ public final class ClientSession {
             return
         }
         let ticket = generation
-        let mapping = cmd.frame_seq.flatMap { frames[$0] } ?? latest
+        let mapping = mapping(of: cmd.frame_seq)
         let parsed = CommandParser.parse(cmd.line, width: mapping?.shotW, height: mapping?.shotH)
         guard let p = parsed, let command = p.command else {
             var reason = "unparsed"
@@ -1693,7 +1756,7 @@ public final class ClientSession {
         // own frame: a screen that changed since is not a reason to fail it
         // (public #938).
         let readsItsFrame: Bool = { if case .inspect = command { return true } else { return false } }()
-        if !readsItsFrame, let pt = command.point, history.isStale(seq: cmd.frame_seq, now: clock.now(), point: pt) {
+        if !readsItsFrame, let pt = command.point, isStale(cmd.frame_seq, at: pt) {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
