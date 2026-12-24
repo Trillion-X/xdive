@@ -995,6 +995,65 @@ struct PopoverView: View {
         }
     }
 
+    private var noticesPopoverView: some View {
+        NoticeCenterView(center: NoticeFeed.shared.center, faces: .xdive, onAction: { noticeAction($0, $1, $2) })
+            .frame(width: 340)
+            .frame(maxHeight: 420)
+    }
+
+    /// A row's press or button. A file opens the tray. Reply aims the message box at its speaker, as the message card's
+    /// Reply does. A choice answers the question. Any other press opens that AI, as pressing it in the app's list does.
+    private func noticeAction(_ record: NoticeRecord, _ action: NoticeAction, _ words: String?) {
+        if record.kind == "transfer" {
+            hoverPopoverGroup.toggleClickPin(id: "drops")
+        } else if action.id == "reply" {
+            PeerReplyRequest.shared.message = RoomToastMessage(
+                id: UUID().uuidString, speakerID: record.about ?? "", speakerName: record.title, provider: record.face?.provider,
+                harness: nil, model: nil, sessionTitle: nil, text: record.detail ?? "", timestamp: Date())
+        } else if record.id.hasPrefix("needs:"), let id = record.about {
+            Task { @MainActor in
+                guard await !state.respondToDecision(id: id, choice: action.id) else { return }
+                await state.refreshPendingDecisions()
+                NoticeFeed.shared.answerNotTaken(id, stillAsked: state.pendingDecisions.contains { $0.id == id })
+            }
+        } else if let actor = state.actors.first(where: { NoticeFeed.rowID(of: $0) == record.id }) {
+            focusChatHere(for: actor)
+        }
+    }
+
+    /// The count on a header button: the bell's and the tray's share this one view.
+    private struct HeaderCountBadge: View {
+        let count: Int
+
+        var body: some View {
+            if count > 0 {
+                Text("\(min(count, 99))")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 3.5)
+                    .frame(minWidth: 13, minHeight: 13)
+                    .background(Capsule().fill(P.canopy))
+                    .offset(x: 2, y: -1)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    /// The bell: the list's unread count on the same header button the tray uses.
+    private struct NoticeBellButton: View {
+        @ObservedObject var center: NoticeCenter
+        let isOpen: Bool
+        let action: () -> Void
+
+        var body: some View {
+            ScreenLookTactileButton(symbol: "bell", variant: .subtle, isOpen: isOpen, tint: center.unreadCount > 0 ? P.canopy : nil) {
+                action()
+            }
+            .overlay(alignment: .topTrailing) { HeaderCountBadge(count: center.unreadCount) }
+            .accessibilityLabel(center.unreadCount > 0 ? "Notifications, \(center.unreadCount) unread" : "Notifications")
+        }
+    }
+
     private var dropsInboxPopoverView: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -1209,6 +1268,7 @@ struct PopoverView: View {
         let inviteActive = hoverPopoverGroup.activeID == "invite"
         let handActive = hoverPopoverGroup.activeID == "hand"
         let dropsActive = hoverPopoverGroup.activeID == "drops"
+        let noticesActive = hoverPopoverGroup.activeID == "notices"
         let sfxMutedBinding = Binding<Bool>(
             get: { !soundEngine.enabled || soundEngine.packID == SoundFeedbackEngine.silentPackID || soundEngine.volume <= 0.001 },
             set: { nextMuted in
@@ -1293,6 +1353,14 @@ struct PopoverView: View {
                     .accessibilityLabel("Screen access: \(partyDesc.plainLabel)")
                 }
 
+                // Notifications list (unified hover + direct-click popover), left of the tray
+                NoticeBellButton(center: NoticeFeed.shared.center, isOpen: noticesActive) {
+                    hoverPopoverGroup.toggleClickPin(id: "notices")
+                }
+                .screenLookHoverPopover(id: "notices", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
+                    ScreenOpener.open("screen:xdive/notifications-popover") { noticesPopoverView }
+                }
+
                 // Drops inbox (unified hover + direct-click popover)
                 ScreenLookTactileButton(symbol: "tray", variant: .subtle, isOpen: dropsActive, tint: state.unreadDropsCount > 0 ? P.canopy : nil) {
                     if !shotStatic {
@@ -1300,18 +1368,7 @@ struct PopoverView: View {
                     }
                     hoverPopoverGroup.toggleClickPin(id: "drops")
                 }
-                .overlay(alignment: .topTrailing) {
-                    if state.unreadDropsCount > 0 {
-                        Text("\(min(state.unreadDropsCount, 99))")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 3.5)
-                            .frame(minWidth: 13, minHeight: 13)
-                            .background(Capsule().fill(P.canopy))
-                            .offset(x: 2, y: -1)
-                            .allowsHitTesting(false)
-                    }
-                }
+                .overlay(alignment: .topTrailing) { HeaderCountBadge(count: state.unreadDropsCount) }
                 .onHover { hovering in
                     if hovering && !shotStatic {
                         Task { _ = await state.refreshDropsInbox() }

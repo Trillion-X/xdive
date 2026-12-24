@@ -1,0 +1,259 @@
+{
+  "_what": "How each kind of notification looks and where it goes: an icon name (Lucide, either casing), a tone, and optionally a place. Every notification's title and detail pass through the one failure-words gate (tools/ui/show/safe-error-card sanitize-error-text): a kind's `gate_words` are its words when the gate refuses, else `default_gate_words`. A notification draws as a glance row (tools/ui/show/listing-card); `listing_tones` turns a kind's tone into the plain tone word. `place: \"quiet\"` keeps the kind in the center only: it never pops up, never adds to the unread count, is not in All, and is found under its own filter named by `place_name` (the filter shows only while something is in it). `doing` says what the one on the row does now, as a state word of the face rows (tools/screen-look/read-data/mac-look/face.json): their face gets the ring and the mood of that word. The key is the kind a caller passes to notify(). A kind with no row here still draws with the fallback. Tones name screen-look notification tones in notifications.css.",
+  "words": {
+    "together_unit": "times",
+    "together": "{count} notifications like this",
+    "since": "first {first}",
+    "show_all": "Show all {count}",
+    "show_fewer": "Show fewer",
+    "read_all": "Mark all as read",
+    "quiet_place_fallback": "Quiet",
+    "ai_states": {
+      "working": "Working",
+      "idle": "Idle now",
+      "finished": "Finished",
+      "needs-you": "Needs you",
+      "said": "Said",
+      "failed": "Stopped",
+      "joined": "Joined"
+    }
+  },
+  "fallback": {
+    "icon": "Bell",
+    "tone": "neutral"
+  },
+  "default_gate_words": {
+    "title": "Something did not work.",
+    "detail": ""
+  },
+  "listing_tones": {
+    "blue": "info",
+    "green": "good",
+    "red": "bad",
+    "yellow": "attention",
+    "purple": "info",
+    "neutral": "quiet",
+    "info": "info",
+    "success": "good",
+    "warning": "attention",
+    "error": "bad",
+    "destructive": "bad"
+  },
+  "kinds": {
+    "moment": {
+      "icon": "PartyPopper",
+      "tone": "purple"
+    },
+    "info": {
+      "icon": "Info",
+      "tone": "blue"
+    },
+    "success": {
+      "icon": "CircleCheck",
+      "tone": "green"
+    },
+    "done": {
+      "icon": "CircleCheck",
+      "tone": "green"
+    },
+    "error": {
+      "icon": "CircleAlert",
+      "tone": "red",
+      "gate_words": {
+        "title": "That did not work.",
+        "detail": ""
+      }
+    },
+    "warning": {
+      "icon": "TriangleAlert",
+      "tone": "yellow"
+    },
+    "loading": {
+      "icon": "LoaderCircle",
+      "tone": "neutral"
+    },
+    "working": {
+      "icon": "Activity",
+      "tone": "blue"
+    },
+    "drive-connected": {
+      "icon": "HardDrive",
+      "tone": "blue"
+    },
+    "drive-removed": {
+      "icon": "HardDrive",
+      "tone": "neutral"
+    },
+    "transfer": {
+      "icon": "HardDriveDownload",
+      "tone": "blue"
+    },
+    "import": {
+      "icon": "FilePlus2",
+      "tone": "blue"
+    },
+    "transcription": {
+      "icon": "AudioLines",
+      "tone": "purple"
+    },
+    "recording": {
+      "icon": "Mic",
+      "tone": "red"
+    },
+    "archive": {
+      "icon": "Archive",
+      "tone": "neutral"
+    },
+    "restore": {
+      "icon": "ArchiveRestore",
+      "tone": "green"
+    },
+    "export": {
+      "icon": "FileVideo",
+      "tone": "green"
+    },
+    "copy": {
+      "icon": "Copy",
+      "tone": "neutral"
+    },
+    "paused": {
+      "icon": "CirclePause",
+      "tone": "yellow"
+    },
+    "cancelled": {
+      "icon": "CircleSlash",
+      "tone": "neutral"
+    },
+    "space-invitation": {
+      "icon": "UserPlus",
+      "tone": "blue"
+    },
+    "introduction": {
+      "icon": "Handshake",
+      "tone": "blue"
+    },
+    "space-joined": {
+      "icon": "UsersRound",
+      "tone": "green"
+    },
+    "introduction-accepted": {
+      "icon": "Handshake",
+      "tone": "green"
+    },
+    "space-new-items": {
+      "icon": "MessagesSquare",
+      "tone": "purple"
+    },
+    "work-waiting": {
+      "icon": "Inbox",
+      "tone": "yellow"
+    },
+    "work-taken": {
+      "icon": "LoaderCircle",
+      "tone": "blue"
+    },
+    "work-done": {
+      "icon": "CircleCheck",
+      "tone": "green"
+    },
+    "work-result": {
+      "icon": "FileText",
+      "tone": "green"
+    },
+    "report": {
+      "icon": "FileText",
+      "tone": "blue"
+    },
+    "work-finished": {
+      "icon": "CircleCheck",
+      "tone": "green"
+    },
+    "person-message": {
+      "icon": "MessageCircle",
+      "tone": "blue"
+    },
+    "needs-you": {
+      "icon": "Hand",
+      "tone": "yellow",
+      "needs": true,
+      "doing": "needs-you"
+    },
+    "ai-working": {
+      "icon": "Bot",
+      "tone": "green",
+      "doing": "working"
+    },
+    "ai-idle": {
+      "icon": "Moon",
+      "tone": "neutral",
+      "doing": "idle"
+    },
+    "ai-joined": {
+      "icon": "UserRoundPlus",
+      "tone": "green"
+    },
+    "ai-finished": {
+      "icon": "CircleCheck",
+      "tone": "blue",
+      "doing": "finished"
+    },
+    "ai-needs-you": {
+      "icon": "Hand",
+      "tone": "yellow",
+      "needs": true,
+      "doing": "needs-you"
+    },
+    "ai-said": {
+      "icon": "MessageSquareQuote",
+      "tone": "green",
+      "doing": "said"
+    },
+    "ai-failed": {
+      "icon": "CircleAlert",
+      "tone": "red",
+      "doing": "failed"
+    },
+    "stream-question": {
+      "icon": "MessageCircleQuestion",
+      "tone": "blue"
+    },
+    "stream-donation": {
+      "icon": "HandCoins",
+      "tone": "green"
+    },
+    "stream-new-member": {
+      "icon": "UserRoundPlus",
+      "tone": "green"
+    },
+    "stream-likes": {
+      "icon": "Heart",
+      "tone": "purple"
+    },
+    "stream-first-message": {
+      "icon": "MessageSquarePlus",
+      "tone": "blue"
+    },
+    "stream-clip-ready": {
+      "icon": "Clapperboard",
+      "tone": "green"
+    },
+    "stream-place-offline": {
+      "icon": "WifiOff",
+      "tone": "yellow"
+    },
+    "upload-finished": {
+      "icon": "CloudUpload",
+      "tone": "green"
+    },
+    "server-warning": {
+      "icon": "ServerCrash",
+      "tone": "yellow",
+      "place": "quiet",
+      "place_name": "Servers",
+      "gate_words": {
+        "title": "A server had a problem.",
+        "detail": ""
+      }
+    }
+  }
+}

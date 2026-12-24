@@ -257,6 +257,10 @@
       "part_of": "screen:xdive/pane-history"
     },
     {
+      "symbol": "HeaderCountBadge",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
       "symbol": "HistoryClockLegend",
       "part_of": "screen:xdive/pane-history"
     },
@@ -329,6 +333,10 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
+      "symbol": "NoticeBellButton",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
       "symbol": "NuraphoneVoiceSignatureView",
       "part_of": "screen:xdive/voice-signature-sheet"
     },
@@ -375,10 +383,6 @@
     {
       "symbol": "PartyPresencePill",
       "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "TimelineWhileSeen",
-      "part_of": "screen:xdive/settings"
     },
     {
       "symbol": "ToolRulesSettingsSection",
@@ -679,18 +683,6 @@
     {
       "symbol": "XdiveMark",
       "part_of": "screen:xdive/onboarding"
-    },
-    {
-      "symbol": "XdiveTooltip",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "XdiveTooltipHostView",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "XdiveTooltipKbd",
-      "part_of": "screen:xdive/menu-bar-popover"
     }
   ],
   "screens": [
@@ -940,6 +932,19 @@
         "mac"
       ],
       "opened_by": "Picking a drop target for an actor (dropTargetActor)"
+    },
+    {
+      "address": "screen:xdive/notifications-popover",
+      "title": "Notifications",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/PopoverView.swift",
+        "symbol": "noticesPopoverView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Hover or click the bell button in the header"
     },
     {
       "address": "screen:xdive/sound-mixer-popover",

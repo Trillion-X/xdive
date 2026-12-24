@@ -1,0 +1,65 @@
+{
+  "toggle": {
+    "height": 22,
+    "horizontalPadding": 8,
+    "gap": 3.5,
+    "cornerRadius": 6,
+    "fontSize": 11,
+    "onWeight": "semibold",
+    "offWeight": "regular",
+    "checkSize": 8.5,
+    "checkWeight": "bold",
+    "fill": {
+      "on": {
+        "light": "#000000@0.08",
+        "dark": "#FFFFFF@0.14"
+      },
+      "off": {
+        "light": "#000000@0.03",
+        "dark": "#FFFFFF@0.04"
+      }
+    },
+    "stroke": {
+      "on": {
+        "light": "#000000@0.14",
+        "dark": "#FFFFFF@0.18"
+      },
+      "off": {
+        "light": "#000000@0",
+        "dark": "#000000@0"
+      }
+    },
+    "strokeWidth": 0.5,
+    "ink": {
+      "on": "ink",
+      "off": "ink_3"
+    }
+  },
+  "filter": {
+    "height": 24,
+    "horizontalPadding": 5.5,
+    "cornerRadius": 6,
+    "fontSize": 10.5,
+    "chosenWeight": "semibold",
+    "otherWeight": "medium",
+    "hoverFill": "glass_well",
+    "ink": {
+      "on": "ink",
+      "off": "ink_2"
+    },
+    "hoverScale": 1.03,
+    "pressScale": 0.96,
+    "hoverMotion": {
+      "spring": {
+        "response": 0.28,
+        "damping": 0.82
+      }
+    },
+    "pressMotion": {
+      "easeOut": {
+        "seconds": 0.08
+      }
+    },
+    "disabledOpacity": 0.5
+  }
+}

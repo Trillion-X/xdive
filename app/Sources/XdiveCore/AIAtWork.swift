@@ -8,6 +8,9 @@ public struct AIAtWork: Codable, Equatable, Identifiable, Sendable {
     public var session: String?
     /// The AI that asked this one for help.
     public var parent: String?
+    /// The chat's name, when its program gives one, and whose AI it is.
+    public var title: String?
+    public var provider: String?
     public var state: String
     public var kind: String
     public var say: String
@@ -19,11 +22,13 @@ public struct AIAtWork: Codable, Equatable, Identifiable, Sendable {
     public var windows: [String]?
     public var pid: Int32?
 
-    public init(id: String, session: String? = nil, parent: String? = nil, state: String = "working", kind: String = "work", say: String,
+    public init(id: String, session: String? = nil, parent: String? = nil, title: String? = nil, provider: String? = nil, state: String = "working", kind: String = "work", say: String,
                 since_ms: Double = 0, same: String? = nil, windows: [String]? = nil, pid: Int32? = nil) {
         self.id = id
         self.session = session
         self.parent = parent
+        self.title = title
+        self.provider = provider
         self.state = state
         self.kind = kind
         self.say = say

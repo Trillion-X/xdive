@@ -2142,7 +2142,7 @@ public struct ActorHoverGlanceCard: View {
                         action: {
                             let next = !audioBinding.wrappedValue
                             if next {
-                                XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
+                                TooltipController.shared.dismiss()
                             }
                             withAnimation(Theme.Motion.snappy) {
                                 audioBinding.wrappedValue = next
@@ -3183,7 +3183,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         let needsKeyboard = state.messageExpanded || state.renamingExpanded || state.characterExpanded
         panel?.allowKeyWindow = needsKeyboard
         if state.audioMixerExpanded {
-            XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
+            TooltipController.shared.dismiss()
         }
         if needsKeyboard, ordersPanelFront {
             panel?.makeKeyAndOrderFront(nil)

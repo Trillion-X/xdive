@@ -1,0 +1,123 @@
+{
+  "_what": "The look rows of the Mac notice list (ScreenLookMacChrome/Notices, family key notices, read through MacLook.rows(NoticeListLook.self)). Sizes in points; colours are palette keys or key@opacity, as in every mac-look family. A row leads with a face (rows: face.json) or, when nobody is behind it, with a glossy icon tile (rows: badge.json) in the badge tone that tile.tones gives for the kind's colour word in notification-kinds.json. tones: the ink of a state word and the fill of a count, in each colour word; every ink reaches 4.5 to 1 on the surface. read: how a row that was read steps back; there is no dot.",
+  "title": {
+    "size": 13,
+    "weight": "semibold"
+  },
+  "detail": {
+    "size": 12,
+    "weight": "regular"
+  },
+  "state": {
+    "size": 11.5,
+    "weight": "semibold"
+  },
+  "time": {
+    "size": 11,
+    "weight": "regular"
+  },
+  "count": {
+    "size": 10.5,
+    "weight": "semibold"
+  },
+  "section": {
+    "size": 11,
+    "weight": "medium"
+  },
+  "header": {
+    "size": 15,
+    "weight": "semibold"
+  },
+  "empty": {
+    "size": 13,
+    "weight": "medium"
+  },
+  "bell": {
+    "size": 14,
+    "weight": "medium"
+  },
+  "badge": {
+    "size": 9,
+    "weight": "semibold"
+  },
+  "tile": {
+    "size": 34,
+    "tones": {
+      "blue": "cobalt",
+      "purple": "indigo",
+      "green": "emerald",
+      "yellow": "amber",
+      "red": "crimson",
+      "neutral": "slate"
+    },
+    "otherTone": "slate"
+  },
+  "read": {
+    "ink": "ink_2",
+    "weight": "medium",
+    "tileOpacity": 0.78
+  },
+  "row": {
+    "padding": 10,
+    "gap": 11,
+    "indent": 22,
+    "radius": 12,
+    "lineGap": 2,
+    "sectionGap": 14
+  },
+  "colours": {
+    "ink": "ink",
+    "inkSecondary": "ink_2",
+    "inkTertiary": "ink_3",
+    "surface": "surface",
+    "hairline": "hairline",
+    "badge": {
+      "fill": "canopy",
+      "ink": "surface"
+    },
+    "tones": {
+      "blue": {
+        "fill": "sky@0.14",
+        "ink": {
+          "light": "#235DDD",
+          "dark": "#6AA8FF"
+        }
+      },
+      "purple": {
+        "fill": "prism_violet@0.18",
+        "ink": {
+          "light": "#6E44E2",
+          "dark": "#9E77F8"
+        }
+      },
+      "green": {
+        "fill": "landed@0.14",
+        "ink": {
+          "light": "#137751",
+          "dark": "#4FCF94"
+        }
+      },
+      "yellow": {
+        "fill": "hold@0.16",
+        "ink": {
+          "light": "#A44C08",
+          "dark": "#F59E0B"
+        }
+      },
+      "red": {
+        "fill": "cutaway@0.14",
+        "ink": {
+          "light": "#B42318",
+          "dark": "#FF6B6B"
+        }
+      },
+      "neutral": {
+        "fill": "ink@0.10",
+        "ink": {
+          "light": "#555453",
+          "dark": "#D0D0D0"
+        }
+      }
+    }
+  }
+}

@@ -20,3 +20,17 @@ public enum SmallHex {
         return (Double((value >> 16) & 0xFF) / 255, Double((value >> 8) & 0xFF) / 255, Double(value & 0xFF) / 255)
     }
 }
+
+/// A font weight by name, so a rows file can say `"medium"`. Any other name is a wrong row, and `MacLook` reports it.
+public enum PartTextWeight: String, Codable, Sendable {
+    case regular, medium, semibold, bold
+
+    public var value: Font.Weight {
+        switch self {
+        case .regular: return .regular
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .bold: return .bold
+        }
+    }
+}

@@ -245,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         // Migrate legacy app data folders once on upgrade (V58).
         XdiveDataMove.migrateHomeDirs()
+        NoticeFeed.openSaved()
         state.applyCurrentScreenLook()
         // Apps a crashed or killed run asked for their accessibility tree go back first.
         try? FileManager.default.createDirectory(at: UpdateController.profile, withIntermediateDirectories: true)

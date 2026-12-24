@@ -128,7 +128,7 @@ let package = Package(
                 .product(name: "TrillionScreens", package: "ScreenLookMacChrome"),
             ],
             // The screen list stays at the project root, and the app ships that same file.
-            resources: [.copy("Resources/HoloFoil.metal"), .copy("../../../screens-in-this-project.json")],
+            resources: [.copy("Resources/HoloFoil.metal"), .copy("Resources/notification-kinds.json"), .copy("Resources/notice-symbols.json"), .copy("../../../screens-in-this-project.json")],
             swiftSettings: v5,
             linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security"), .linkedFramework("Metal"), .linkedFramework("WebKit")]
         ),

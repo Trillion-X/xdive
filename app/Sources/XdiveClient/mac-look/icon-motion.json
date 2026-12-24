@@ -1,0 +1,484 @@
+{
+  "_what": "How symbols move (ScreenLookMacChrome/Parts/IconMotion.swift). symbols: an SF Symbol's name and the motion it has when the pointer comes to it (enter), when it is pressed or something new has come (press), and when it has just taken another symbol's place (becomes); lit: its colours while the pointer is on it or what it opens is open. A symbol with no row does what `other` says. motions: hops is the system's own hop; else steps, one after another, each with its seconds and where the symbol is at its end (x and y in points, turn in degrees, wide and tall as scales, light and spark from 0 to 1). ease: `in` lands hard, `out` lands softly. What a step leaves out is at rest, so the last step names nothing. pivot: the point it turns, stretches and throws its sparks from. A look that moves no icons says so in icon-button.json (symbolsMove).",
+  "other": { "enter": "hop" },
+  "symbols": {
+    "bolt.fill": {
+      "enter": "strike",
+      "press": "strike",
+      "lit": {
+        "top": "#FF8F85",
+        "middle": "canopy",
+        "bottom": "#A31414",
+        "middleAt": 0.42,
+        "edge": "#FFFFFF@0.32",
+        "shadow": "#000000@0.45",
+        "glow": "canopy@0.45",
+        "glowRadius": 3
+      }
+    },
+    "pin": { "enter": "hop", "becomes": "pull" },
+    "pin.fill": { "enter": "hop", "becomes": "stick" },
+    "bell": { "enter": "ring", "press": "ring" },
+    "mic.fill": { "enter": "hop", "press": "speak" },
+    "mic": { "enter": "hop", "press": "speak" },
+    "waveform": { "enter": "hop", "press": "speak" },
+    "mic.slash": { "enter": "no", "press": "no" },
+    "speaker.slash": { "enter": "no", "press": "no" },
+    "video.slash": { "enter": "no", "press": "no" },
+    "exclamationmark.triangle.fill": { "enter": "no", "press": "no" },
+    "exclamationmark.circle.fill": { "enter": "no", "press": "no" },
+    "speaker.wave.2": { "enter": "hop", "press": "sound" },
+    "speaker.wave.2.fill": { "enter": "hop", "press": "sound" },
+    "video": { "enter": "look", "press": "look" },
+    "video.fill": { "enter": "look", "press": "look" },
+    "display": { "enter": "focus", "press": "focus" },
+    "desktopcomputer": { "enter": "focus", "press": "focus" },
+    "camera.fill": { "enter": "hop", "press": "snap" },
+    "camera": { "enter": "hop", "press": "snap" },
+    "play.fill": { "enter": "go", "press": "go" },
+    "play": { "enter": "go", "press": "go" },
+    "forward.end.fill": { "enter": "go", "press": "go" },
+    "trash": { "enter": "hop", "press": "lid" },
+    "pencil": { "enter": "write", "press": "write" },
+    "pencil.tip": { "enter": "write", "press": "write" },
+    "pencil.and.outline": { "enter": "write", "press": "write" },
+    "scribble.variable": { "enter": "write", "press": "write" },
+    "arrow.up": { "enter": "hop", "press": "launch" },
+    "paperplane.fill": { "enter": "hop", "press": "launch" },
+    "square.and.arrow.up": { "enter": "hop", "press": "launch" },
+    "square.and.arrow.down": { "enter": "hop", "press": "land" },
+    "tray.and.arrow.down": { "enter": "hop", "press": "land" },
+    "arrow.down.circle": { "enter": "hop", "press": "land" },
+    "doc.on.clipboard": { "enter": "hop", "press": "land" },
+    "plus": { "enter": "pop", "press": "pop" },
+    "person.badge.plus": { "enter": "pop", "press": "pop" },
+    "folder.badge.plus": { "enter": "pop", "press": "pop" },
+    "link.badge.plus": { "enter": "pop", "press": "pop" },
+    "xmark": { "enter": "shut", "press": "shut" },
+    "checkmark": { "enter": "hop", "press": "tick", "becomes": "tick" },
+    "checkmark.circle.fill": { "enter": "hop", "press": "tick", "becomes": "tick" },
+    "magnifyingglass": { "enter": "seek", "press": "seek" },
+    "arrow.clockwise": { "enter": "hop", "press": "round" },
+    "arrow.trianglehead.2.clockwise": { "enter": "hop", "press": "round" },
+    "arrow.counterclockwise": { "enter": "hop", "press": "back" },
+    "arrow.uturn.backward": { "enter": "hop", "press": "back" },
+    "clock.arrow.circlepath": { "enter": "hop", "press": "back" },
+    "gearshape": { "enter": "hop", "press": "crank" },
+    "gearshape.fill": { "enter": "hop", "press": "crank" },
+    "slider.horizontal.3": { "enter": "slide", "press": "slide" },
+    "sparkles": { "enter": "hop", "press": "twinkle" },
+    "hand.raised": { "enter": "wave", "press": "wave" },
+    "hand.wave": { "enter": "wave", "press": "wave" },
+    "hand.wave.fill": { "enter": "wave", "press": "wave" },
+    "hand.tap.fill": { "enter": "hop", "press": "tap" },
+    "cursorarrow": { "enter": "hop", "press": "tap" },
+    "cursorarrow.rays": { "enter": "hop", "press": "pop" },
+    "person": { "enter": "hello", "press": "hello" },
+    "person.2": { "enter": "hello", "press": "hello" },
+    "person.3": { "enter": "hello", "press": "hello" },
+    "person.2.wave.2": { "enter": "hello", "press": "hello" },
+    "phone.down": { "enter": "hangup", "press": "hangup" },
+    "phone.down.fill": { "enter": "hangup", "press": "hangup" },
+    "eye": { "enter": "hop", "press": "blink" },
+    "eye.fill": { "enter": "hop", "press": "blink" },
+    "faceid": { "enter": "hop", "press": "blink" },
+    "bubble.left": { "enter": "talk", "press": "talk" },
+    "text.bubble": { "enter": "talk", "press": "talk" },
+    "bubble.left.and.bubble.right": { "enter": "talk", "press": "talk" },
+    "record.circle": { "enter": "beat", "press": "beat" },
+    "rectangle.dashed.badge.record": { "enter": "beat", "press": "beat" },
+    "heart": { "enter": "beat", "press": "beat" },
+    "heart.fill": { "enter": "beat", "press": "beat" },
+    "globe": { "enter": "hop", "press": "spin" },
+    "square.3.layers.3d": { "enter": "fan", "press": "fan" },
+    "square.stack.3d.up": { "enter": "fan", "press": "fan" },
+    "rectangle.on.rectangle": { "enter": "fan", "press": "fan" },
+    "key": { "enter": "unlock", "press": "unlock" },
+    "key.fill": { "enter": "unlock", "press": "unlock" },
+    "lock.fill": { "enter": "click", "press": "click" },
+    "lock.shield": { "enter": "click", "press": "click" },
+    "checkmark.shield": { "enter": "click", "press": "click" },
+    "door.left.hand.open": { "enter": "open", "press": "open" },
+    "folder": { "enter": "open", "press": "open" },
+    "qrcode": { "enter": "focus", "press": "focus" },
+    "qrcode.viewfinder": { "enter": "focus", "press": "focus" },
+    "photo": { "enter": "focus", "press": "focus" },
+    "questionmark.circle": { "enter": "wonder", "press": "wonder" },
+    "questionmark.circle.fill": { "enter": "wonder", "press": "wonder" },
+    "chevron.right": { "enter": "right", "press": "right" },
+    "arrow.right": { "enter": "right", "press": "right" },
+    "arrow.right.to.line": { "enter": "right", "press": "right" },
+    "chevron.left": { "enter": "left", "press": "left" },
+    "arrow.left": { "enter": "left", "press": "left" },
+    "chevron.up": { "enter": "up", "press": "up" },
+    "chevron.down": { "enter": "down", "press": "down" }
+  },
+  "motions": {
+    "hop": { "hops": true },
+    "strike": {
+      "pivot": [0.5, 1],
+      "light": { "light": "#FFC21A@0.85", "dark": "#FFD65A@0.80" },
+      "lightSize": 30,
+      "sparks": {
+        "angles": [-172, -148, -124, -56, -32, -8],
+        "start": 3,
+        "reach": 13,
+        "length": 6,
+        "width": 1.6,
+        "colour": { "light": "#F59E0B", "dark": "#FFE08A" }
+      },
+      "steps": [
+        { "seconds": 0.11, "ease": "out", "y": -6, "turn": 9, "wide": 0.9, "tall": 1.12 },
+        { "seconds": 0.06, "ease": "in", "y": 1.5, "turn": -6, "wide": 1.18, "tall": 0.82, "light": 1 },
+        { "seconds": 0.05, "ease": "out", "x": 1.6, "turn": 6, "wide": 0.96, "tall": 1.06, "light": 0.3, "spark": 0.4 },
+        { "seconds": 0.05, "x": -1.4, "turn": -5, "light": 0.95, "spark": 0.65 },
+        { "seconds": 0.06, "x": 1, "turn": 3, "light": 0.2, "spark": 0.85 },
+        { "seconds": 0.06, "x": -0.5, "turn": -1.5, "light": 0.55, "spark": 1 },
+        { "seconds": 0.2, "ease": "out", "spark": 1 }
+      ]
+    },
+    "stick": {
+      "pivot": [0.5, 1],
+      "sparks": {
+        "angles": [-174, -152, -28, -6],
+        "start": 2.5,
+        "reach": 7,
+        "length": 4,
+        "width": 1.3,
+        "colour": "#FFFFFF@0.9"
+      },
+      "steps": [
+        { "seconds": 0.1, "ease": "out", "y": -7, "turn": -20, "wide": 0.94, "tall": 1.08 },
+        { "seconds": 0.07, "ease": "in", "y": 1.5, "wide": 1.18, "tall": 0.76 },
+        { "seconds": 0.08, "ease": "out", "y": -0.8, "wide": 0.95, "tall": 1.08, "spark": 0.6 },
+        { "seconds": 0.09, "wide": 1.03, "tall": 0.97, "spark": 1 },
+        { "seconds": 0.12, "spark": 1 }
+      ]
+    },
+    "pull": {
+      "pivot": [0.5, 1],
+      "steps": [
+        { "seconds": 0.07, "ease": "in", "y": 0.8, "wide": 1.08, "tall": 0.9 },
+        { "seconds": 0.11, "ease": "out", "y": -6, "turn": 16, "wide": 0.94, "tall": 1.1 },
+        { "seconds": 0.12, "y": -1.5, "turn": -7 },
+        { "seconds": 0.09, "y": 0.4, "turn": 3 },
+        { "seconds": 0.09 }
+      ]
+    },
+    "ring": {
+      "pivot": [0.5, 0],
+      "steps": [
+        { "seconds": 0.07, "ease": "out", "turn": 17 },
+        { "seconds": 0.09, "turn": -14 },
+        { "seconds": 0.09, "turn": 11 },
+        { "seconds": 0.08, "turn": -8 },
+        { "seconds": 0.08, "turn": 5 },
+        { "seconds": 0.08, "turn": -2 },
+        { "seconds": 0.08 }
+      ]
+    },
+    "speak": {
+      "light": "canopy@0.45",
+      "lightSize": 24,
+      "steps": [
+        { "seconds": 0.1, "ease": "out", "wide": 1.06, "tall": 1.12, "light": 0.5 },
+        { "seconds": 0.08, "ease": "in", "wide": 0.97, "tall": 0.94, "light": 0.3 },
+        { "seconds": 0.12, "ease": "out", "wide": 1.06, "tall": 1.12, "light": 0.5 },
+        { "seconds": 0.12 }
+      ]
+    },
+    "no": {
+      "steps": [
+        { "seconds": 0.07, "turn": -4, "x": -2.5 },
+        { "seconds": 0.09, "turn": 4, "x": 2.5 },
+        { "seconds": 0.09, "turn": -3, "x": -2 },
+        { "seconds": 0.08, "turn": 1.5, "x": 1.2 },
+        { "seconds": 0.08 }
+      ]
+    },
+    "sound": {
+      "pivot": [0.9, 0.5],
+      "sparks": { "angles": [-30, 0, 30], "start": 1.8, "reach": 3, "length": 2.6, "width": 1.2, "colour": { "light": "#1F1F23@0.5", "dark": "#FFFFFF@0.85" } },
+      "steps": [
+        { "seconds": 0.08, "ease": "out", "x": -1.5, "wide": 0.9 },
+        { "seconds": 0.07, "ease": "in", "x": 1.2, "wide": 1.1, "spark": 0.1 },
+        { "seconds": 0.12, "ease": "out", "x": -0.3, "wide": 0.98, "spark": 0.7 },
+        { "seconds": 0.12, "spark": 1 }
+      ]
+    },
+    "look": {
+      "steps": [
+        { "seconds": 0.12, "ease": "out", "turn": -9 },
+        { "seconds": 0.14, "turn": 7 },
+        { "seconds": 0.12, "turn": -3 },
+        { "seconds": 0.1 }
+      ]
+    },
+    "snap": {
+      "light": { "light": "#FFFFFF", "dark": "#FFFFFF@0.6" },
+      "lightSize": 24,
+      "steps": [
+        { "seconds": 0.07, "ease": "in", "wide": 1.1, "tall": 0.9, "light": 1 },
+        { "seconds": 0.09, "ease": "out", "wide": 0.96, "tall": 1.04, "light": 0.4 },
+        { "seconds": 0.12 }
+      ]
+    },
+    "go": {
+      "steps": [
+        { "seconds": 0.11, "ease": "out", "x": -2, "wide": 0.9 },
+        { "seconds": 0.09, "ease": "in", "x": 3, "wide": 1.12, "tall": 0.94 },
+        { "seconds": 0.12, "ease": "out", "x": -0.7, "wide": 0.98 },
+        { "seconds": 0.1 }
+      ]
+    },
+    "lid": {
+      "pivot": [0, 1],
+      "steps": [
+        { "seconds": 0.12, "ease": "out", "turn": -18 },
+        { "seconds": 0.14, "ease": "in", "turn": 4 },
+        { "seconds": 0.1, "turn": -1 },
+        { "seconds": 0.08 }
+      ]
+    },
+    "write": {
+      "pivot": [0, 1],
+      "steps": [
+        { "seconds": 0.08, "ease": "out", "turn": -10 },
+        { "seconds": 0.1, "ease": "in", "turn": 3 },
+        { "seconds": 0.08, "ease": "out", "turn": -10 },
+        { "seconds": 0.1, "ease": "in", "turn": 3 },
+        { "seconds": 0.1 }
+      ]
+    },
+    "launch": {
+      "sparks": { "angles": [65, 90, 115], "start": 5, "reach": 5, "length": 4, "width": 1.4, "colour": { "light": "#1F1F23@0.5", "dark": "#FFFFFF@0.85" } },
+      "steps": [
+        { "seconds": 0.1, "ease": "out", "y": 1.5, "wide": 1.08, "tall": 0.9 },
+        { "seconds": 0.09, "ease": "in", "y": -6, "wide": 0.95, "tall": 1.1 },
+        { "seconds": 0.12, "ease": "out", "y": -1, "spark": 0.5 },
+        { "seconds": 0.14, "ease": "out", "spark": 1 }
+      ]
+    },
+    "land": {
+      "steps": [
+        { "seconds": 0.001, "y": -4 },
+        { "seconds": 0.2, "ease": "in", "y": 1.5, "wide": 1.15, "tall": 0.8 },
+        { "seconds": 0.1, "ease": "out", "y": -0.6, "wide": 0.96, "tall": 1.05 },
+        { "seconds": 0.1 }
+      ]
+    },
+    "pop": {
+      "steps": [
+        { "seconds": 0.14, "ease": "out", "turn": 12 },
+        { "seconds": 0.12, "ease": "in", "turn": -3 },
+        { "seconds": 0.1, "turn": 1 },
+        { "seconds": 0.08 }
+      ]
+    },
+    "shut": {
+      "steps": [
+        { "seconds": 0.14, "ease": "out", "turn": -12 },
+        { "seconds": 0.12, "ease": "in", "turn": 3 },
+        { "seconds": 0.1, "turn": -1 },
+        { "seconds": 0.08 }
+      ]
+    },
+    "tick": {
+      "sparks": { "angles": [-160, -115, -65, -20, 35, 145], "start": 8, "reach": 4, "length": 3, "width": 1.3, "colour": { "light": "#F59E0B", "dark": "#FFE08A" } },
+      "steps": [
+        { "seconds": 0.001, "wide": 0.6, "tall": 0.6 },
+        { "seconds": 0.12, "ease": "out", "wide": 1.14, "tall": 1.14, "spark": 0.1 },
+        { "seconds": 0.1, "ease": "in", "wide": 0.96, "tall": 0.96, "spark": 0.65 },
+        { "seconds": 0.12, "ease": "out", "spark": 1 }
+      ]
+    },
+    "seek": {
+      "steps": [
+        { "seconds": 0.08, "x": 2 },
+        { "seconds": 0.1, "y": 2 },
+        { "seconds": 0.1, "x": -2 },
+        { "seconds": 0.1, "y": -2 },
+        { "seconds": 0.08 }
+      ]
+    },
+    "round": {
+      "steps": [
+        { "seconds": 0.001, "turn": -360 },
+        { "seconds": 0.4, "ease": "out" }
+      ]
+    },
+    "back": {
+      "steps": [
+        { "seconds": 0.001, "turn": 360 },
+        { "seconds": 0.4, "ease": "out" }
+      ]
+    },
+    "crank": {
+      "steps": [
+        { "seconds": 0.001, "turn": -90 },
+        { "seconds": 0.12, "ease": "out", "turn": -45, "y": -1.5 },
+        { "seconds": 0.14, "ease": "out", "y": -1.5 },
+        { "seconds": 0.08 }
+      ]
+    },
+    "slide": {
+      "steps": [
+        { "seconds": 0.12, "ease": "out", "x": -2.5 },
+        { "seconds": 0.14, "x": 1.8 },
+        { "seconds": 0.1, "x": -0.6 },
+        { "seconds": 0.08 }
+      ]
+    },
+    "twinkle": {
+      "sparks": { "angles": [-150, -90, -30, 30, 90, 150], "start": 8, "reach": 4, "length": 2.5, "width": 1.2, "colour": { "light": "#F59E0B", "dark": "#FFE08A" } },
+      "steps": [
+        { "seconds": 0.1, "ease": "in", "wide": 0.84, "tall": 0.84, "turn": -8 },
+        { "seconds": 0.1, "ease": "out", "wide": 1.14, "tall": 1.14, "turn": 6, "spark": 0.15 },
+        { "seconds": 0.12, "wide": 0.97, "tall": 0.97, "turn": -2, "spark": 0.7 },
+        { "seconds": 0.12, "spark": 1 }
+      ]
+    },
+    "wave": {
+      "pivot": [0.5, 1],
+      "steps": [
+        { "seconds": 0.09, "ease": "out", "turn": 14 },
+        { "seconds": 0.11, "ease": "in", "turn": -12 },
+        { "seconds": 0.11, "turn": 10 },
+        { "seconds": 0.1, "turn": -4 },
+        { "seconds": 0.08 }
+      ]
+    },
+    "tap": {
+      "pivot": [0.3, 0.1],
+      "sparks": { "angles": [-165, -110, -55], "start": 3, "reach": 4, "length": 3, "width": 1.3, "colour": { "light": "#1F1F23@0.5", "dark": "#FFFFFF@0.85" } },
+      "steps": [
+        { "seconds": 0.1, "ease": "out", "x": 1.5, "y": 2 },
+        { "seconds": 0.07, "ease": "in", "x": -0.8, "y": -0.8, "wide": 0.92, "tall": 0.92 },
+        { "seconds": 0.12, "ease": "out", "x": 0.4, "y": 0.4, "spark": 0.7 },
+        { "seconds": 0.1, "spark": 1 }
+      ]
+    },
+    "hello": {
+      "pivot": [0.5, 1],
+      "steps": [
+        { "seconds": 0.12, "ease": "out", "turn": 9 },
+        { "seconds": 0.14, "ease": "in", "turn": -7 },
+        { "seconds": 0.12, "turn": 3 },
+        { "seconds": 0.1 }
+      ]
+    },
+    "hangup": {
+      "steps": [
+        { "seconds": 0.14, "ease": "in", "y": 4, "turn": 10 },
+        { "seconds": 0.14, "ease": "out" }
+      ]
+    },
+    "talk": {
+      "pivot": [0, 1],
+      "steps": [
+        { "seconds": 0.12, "ease": "out", "wide": 1.1, "tall": 1.1 },
+        { "seconds": 0.12, "ease": "in", "wide": 0.95, "tall": 0.95 },
+        { "seconds": 0.1, "ease": "out", "wide": 1.04, "tall": 1.04 },
+        { "seconds": 0.1 }
+      ]
+    },
+    "blink": {
+      "steps": [
+        { "seconds": 0.07, "ease": "in", "tall": 0.12 },
+        { "seconds": 0.07, "ease": "out" },
+        { "seconds": 0.07, "ease": "in", "tall": 0.12 },
+        { "seconds": 0.07, "ease": "out" }
+      ]
+    },
+    "beat": {
+      "steps": [
+        { "seconds": 0.08, "ease": "out", "wide": 1.12, "tall": 1.12 },
+        { "seconds": 0.08, "ease": "in", "wide": 0.95, "tall": 0.95 },
+        { "seconds": 0.08, "ease": "out", "wide": 1.1, "tall": 1.1 },
+        { "seconds": 0.08, "ease": "in", "wide": 0.97, "tall": 0.97 },
+        { "seconds": 0.1 }
+      ]
+    },
+    "spin": {
+      "steps": [
+        { "seconds": 0.14, "ease": "in", "wide": 0.1 },
+        { "seconds": 0.14, "ease": "out", "wide": 1.04 },
+        { "seconds": 0.08 }
+      ]
+    },
+    "fan": {
+      "steps": [
+        { "seconds": 0.14, "ease": "out", "y": -3, "wide": 1.08, "tall": 1.08 },
+        { "seconds": 0.14, "ease": "in", "y": 0.6, "wide": 0.97, "tall": 0.97 },
+        { "seconds": 0.1 }
+      ]
+    },
+    "unlock": {
+      "steps": [
+        { "seconds": 0.14, "ease": "out", "turn": 16 },
+        { "seconds": 0.14, "turn": 16 },
+        { "seconds": 0.14, "ease": "out" }
+      ]
+    },
+    "click": {
+      "steps": [
+        { "seconds": 0.1, "ease": "in", "y": 1.5, "wide": 1.06, "tall": 0.9 },
+        { "seconds": 0.1, "ease": "out", "y": -0.5, "wide": 0.98, "tall": 1.04 },
+        { "seconds": 0.1 }
+      ]
+    },
+    "open": {
+      "pivot": [0, 0.5],
+      "steps": [
+        { "seconds": 0.16, "ease": "out", "wide": 0.76 },
+        { "seconds": 0.14, "ease": "in", "wide": 1.08 },
+        { "seconds": 0.1, "ease": "out", "wide": 0.98 },
+        { "seconds": 0.08 }
+      ]
+    },
+    "focus": {
+      "steps": [
+        { "seconds": 0.12, "ease": "out", "wide": 1.12, "tall": 1.12 },
+        { "seconds": 0.12, "ease": "in", "wide": 0.97, "tall": 0.97 },
+        { "seconds": 0.1 }
+      ]
+    },
+    "wonder": {
+      "pivot": [0.5, 1],
+      "steps": [
+        { "seconds": 0.14, "ease": "out", "x": -0.8, "y": -1.4, "turn": -16 },
+        { "seconds": 0.16, "x": -0.8, "y": -1.4, "turn": -18 },
+        { "seconds": 0.12, "ease": "in", "y": 0.6, "turn": 4 },
+        { "seconds": 0.08 }
+      ]
+    },
+    "right": {
+      "steps": [
+        { "seconds": 0.1, "ease": "out", "x": 2.5 },
+        { "seconds": 0.12, "ease": "in", "x": -1.2 },
+        { "seconds": 0.1, "ease": "out" }
+      ]
+    },
+    "left": {
+      "steps": [
+        { "seconds": 0.1, "ease": "out", "x": -2.5 },
+        { "seconds": 0.12, "ease": "in", "x": 1.2 },
+        { "seconds": 0.1, "ease": "out" }
+      ]
+    },
+    "up": {
+      "steps": [
+        { "seconds": 0.1, "ease": "out", "y": -2.5 },
+        { "seconds": 0.12, "ease": "in", "y": 1.2 },
+        { "seconds": 0.1, "ease": "out" }
+      ]
+    },
+    "down": {
+      "steps": [
+        { "seconds": 0.1, "ease": "out", "y": 2.5 },
+        { "seconds": 0.12, "ease": "in", "y": -1.2 },
+        { "seconds": 0.1, "ease": "out" }
+      ]
+    }
+  }
+}

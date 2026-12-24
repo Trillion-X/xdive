@@ -89,6 +89,7 @@ public struct ScreenLookTactileButton: View {
     }
 
     private var raised: Bool { isActive || isOpen }
+    private var name: String { accessibilityLabelText ?? title ?? tooltip ?? "Button" }
 
     private var ink: Color {
         if variant == .primary { return Theme.Palette.buttonPrimaryText }
@@ -138,8 +139,8 @@ public struct ScreenLookTactileButton: View {
         .disabled(isBusy)
         .opacity(isEnabled ? 1 : 0.48)
         .onHover { hovered = $0 }
-        .modifier(OptionalTooltip(text: tooltip, shortcut: tooltipShortcut, visibleLabel: title))
-        .accessibilityLabel(accessibilityLabelText ?? title ?? tooltip ?? "Button")
+        .xdiveTooltip(tooltip, shortcut: tooltipShortcut, visibleTriggerLabel: title, name: name)
+        .accessibilityLabel(name)
         .accessibilityAddTraits(isActive ? .isSelected : [])
     }
 
@@ -155,25 +156,11 @@ public struct ScreenLookTactileButton: View {
             GlassSurfaceBackground(elevated: raised, hovered: hovered && isEnabled, cornerRadius: radius)
         }
     }
-
-    private struct OptionalTooltip: ViewModifier {
-        let text: String?
-        let shortcut: String?
-        let visibleLabel: String?
-
-        func body(content: Content) -> some View {
-            if let text, !text.isEmpty {
-                content.xdiveTooltip(text, shortcut: shortcut, visibleTriggerLabel: visibleLabel)
-            } else {
-                content
-            }
-        }
-    }
 }
 
 public extension View {
     /// Tooltip and spoken name in one, for a control whose icon has no words beside it.
     func iconTooltip(_ text: String, shortcut: String? = nil) -> some View {
-        xdiveTooltip(text, shortcut: shortcut).accessibilityLabel(text)
+        xdiveTooltip(text, shortcut: shortcut, name: text).accessibilityLabel(text)
     }
 }

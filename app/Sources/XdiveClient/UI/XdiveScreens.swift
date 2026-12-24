@@ -21,7 +21,7 @@ extension ScreenOpener {
     /// Every address xdive opens.
     public static let xdiveAddresses = [
         "menu-bar-popover", "floating-command-panel", "settings", "onboarding", "disclosure", "guide", "history", "default-window",
-        "invite-popover", "share-qr-popover", "screen-access-popover", "drops-inbox-popover", "quick-drop-popover",
+        "invite-popover", "share-qr-popover", "screen-access-popover", "drops-inbox-popover", "notifications-popover", "quick-drop-popover",
         "sound-mixer-popover", "room-switcher", "room-messages", "filter-popover", "add-peer", "peer-decision-card",
         "connection-notice", "talk-moved-notice", "update-notice", "problem-or-answer-card", "chat-composer", "task-card",
         "step-back", "surface-viewer", "hand-over-shelf", "spatial-canvas", "gifs-and-stickers", "sticker-overlay", "actor-hover-card", "actor-open-in-popover",

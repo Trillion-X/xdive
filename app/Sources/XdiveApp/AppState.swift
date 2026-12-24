@@ -2578,7 +2578,10 @@ final class AppState: ObservableObject {
 
         case "ais:doing":
             let rows = AIAtWork.rows(in: payload)
-            MainActor.assumeIsolated { overlay.cursors.hear(rows, now: BuddyModel.now) }
+            MainActor.assumeIsolated {
+                overlay.cursors.hear(rows, now: BuddyModel.now)
+                NoticeFeed.shared.aisAtWork(rows)
+            }
             meetNewcomers(in: rows)
 
         case "actor:update":
@@ -2670,6 +2673,7 @@ final class AppState: ObservableObject {
             let provider = matchedActor?.provider
             let hm = matchedActor.map { ActiveActors.harnessAndModel(for: $0) }
             let sessionTitle = matchedActor.flatMap { ActiveActors.cleanedSessionTitle(for: $0) }
+            Task { @MainActor in NoticeFeed.shared.heard(matchedActor, id: speakerId, name: displayName, provider: provider, text: text) }
             onPeerMessageToast?(speakerId, displayName, provider, hm?.harness, hm?.model, sessionTitle, text)
 
         case "chime:event":
@@ -2744,6 +2748,7 @@ final class AppState: ObservableObject {
                         ?? ActiveActors.provider(for: ActorSeen(id: resolvedId, name: displayName, voice: nil, working_on: nil, speaking: false, provider: nil))
                     let hm = matchedActor.map { ActiveActors.harnessAndModel(for: $0) }
                     let sessionTitle = matchedActor.flatMap { ActiveActors.cleanedSessionTitle(for: $0) }
+                    Task { @MainActor in NoticeFeed.shared.heard(matchedActor, id: resolvedId, name: displayName, provider: inferredProvider, text: trimmedReply) }
                     onPeerMessageToast?(resolvedId, displayName, inferredProvider, hm?.harness, hm?.model, sessionTitle, trimmedReply)
                 }
             }
@@ -2770,6 +2775,9 @@ final class AppState: ObservableObject {
     }
 
     private func observeActorWorkTransitions(_ nextActors: [ActorSeen]) {
+        let shownActors = ActiveActors.strip(from: nextActors, connectedNames: connectedActorNames).visible
+        let muted = mutedActorIDs
+        Task { @MainActor in NoticeFeed.shared.actorsSeen(shownActors, muted: muted) }
         var nextWork: [String: String] = [:]
         for actor in nextActors {
             let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -4853,6 +4861,7 @@ final class AppState: ObservableObject {
         let parsed = rawDrops.compactMap(LocketDropItem.from(dictionary:))
         dropsInbox = parsed
         unreadDropsCount = parsed.filter { !$0.acked }.count
+        NoticeFeed.shared.dropsInbox(parsed)
         return parsed
     }
 

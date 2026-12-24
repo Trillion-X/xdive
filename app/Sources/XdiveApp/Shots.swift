@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
 import SwiftUI
@@ -66,6 +67,16 @@ enum Shots {
             )
             .environment(\.popoverShotStatic, true)
             .environment(\.livingAvatarStatic, true))
+        case "popover-notices":
+            // A hosting view that no window shows: a scroll view's rows are drawn too (ImageRenderer leaves them out).
+            let host = NSHostingView(rootView: noticesPreviewCanvas(isDark: isDark).environment(\.colorScheme, scheme))
+            host.appearance = appearance
+            host.frame = NSRect(x: 0, y: 0, width: 364, height: 444)
+            host.layoutSubtreeIfNeeded()
+            let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds)
+            picture.map { host.cacheDisplay(in: host.bounds, to: $0) }
+            save(picture, to: out)
+            exit(0)
         case "triangle-zoom":
             configurePopoverShot(name: "popover-idle", state: state)
             draw(triangleZoomPreviewCanvas(state: state, isDark: isDark)
@@ -378,6 +389,30 @@ enum Shots {
         }
         .frame(width: 392, height: 156, alignment: .top)
         .clipped()
+    }
+
+    /// The list in its popover: made-up names only. One AI working, one finished, one that needs an answer, two messages
+    /// from one person, one file.
+    @MainActor private static func noticesPreviewCanvas(isDark: Bool) -> some View {
+        let feed = NoticeFeed()
+        func ai(_ id: String, _ title: String, _ provider: String, _ state: String, _ say: String) -> AIAtWork {
+            AIAtWork(id: id, title: title, provider: provider, state: state, say: say)
+        }
+        feed.aisAtWork([ai("atlas", "Plan the launch week", "claude", "working", "Running tests"), ai("juno", "Fix the login page", "openai", "working", "Editing code")])
+        feed.aisAtWork([ai("atlas", "Plan the launch week", "claude", "working", "Running tests"), ai("juno", "Fix the login page", "openai", "finished", "Done")])
+        feed.decisionsPending([CoordinatorDecisionItem(
+            id: "decision:kestrel", title: "Kestrel asks", summary: "Keep the old API for one more release?", actorName: "Kestrel",
+            choices: [CoordinatorDecisionChoice(id: "yes", label: "Yes", kind: "choose"), CoordinatorDecisionChoice(id: "no", label: "No", kind: "choose")])])
+        feed.personSaid(id: "person:sam", name: "Sam", provider: nil, text: "Can you look at the drop notes?")
+        feed.personSaid(id: "person:sam", name: "Sam", provider: nil, text: "Also the tray count.")
+        feed.dropsInbox([LocketDropItem(id: "drop:ren", fromActorID: "person:ren", toActorID: "actor:local", payloadKind: "text",
+                                        text: "Notes for review", hasImage: false, strokeCount: 0, deliveredChannel: "xdive",
+                                        acked: false, createdAt: nil)])
+        return NoticeCenterView(center: feed.center, faces: .xdive, onAction: { _, _, _ in })
+            .environment(\.livingFaceStill, true)
+            .frame(width: 340, height: 420)
+            .padding(12)
+            .background(isDark ? srgb(0x121520) : srgb(0xE8E2D6))
     }
 
     /// High-resolution close-up of the overlapping `[Avatar(ring)]⫘[ModelLogo]` chips,

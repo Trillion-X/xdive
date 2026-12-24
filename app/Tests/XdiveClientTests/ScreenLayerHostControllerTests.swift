@@ -92,11 +92,9 @@ import WebKit
 
         let screenLayerPanel = ScreenLayerPanel(display: display, mainHeight: 900)
         let hoverCardPanel = ActorHoverGlancePanel(contentRect: rect)
-        let tooltipPanel = XdiveTooltipPanel(contentRect: rect)
 
         #expect(screenLayerPanel.sharingType == .readOnly)
         #expect(hoverCardPanel.sharingType == .readOnly)
-        #expect(tooltipPanel.sharingType == .readOnly)
 
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let overlayPanel = OverlayPanel(screen: screen, displayID: CGMainDisplayID())
