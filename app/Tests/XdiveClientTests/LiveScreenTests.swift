@@ -334,9 +334,11 @@ import Testing
             address.sun_family = sa_family_t(AF_UNIX)
             withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array(path.utf8)) }
             listening = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+            var on: Int32 = 1
+            setsockopt(listening, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))  // whoever asked may be gone. Every line it takes has this from it.
             withUnsafePointer(to: &address) { _ = $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(listening, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) } }
             Darwin.listen(listening, 1)
-            DispatchQueue.global().async { [self] in
+            Thread.detachNewThread { [self] in  // on a busy Mac all the shared ones may be taken
                 socket = accept(listening, nil, nil)
                 asked = (try? JSONSerialization.jsonObject(with: Data(line().utf8))) as? [String: Any] ?? [:]
                 say(answer(asked))
@@ -366,7 +368,7 @@ import Testing
             let isIt = ask["owner_proof"] as? String == BrainLaunch.ownerProof(token: token, role: .app, nonce: nonce) && nonce.hasSuffix("livepicture")
             return isIt ? #"{"value":{"owner_proof":"\#(BrainLaunch.ownerProof(token: token, role: .brain, nonce: nonce))"}}"# + "\n" + #"{"value":{"pictures_a_second":0}}"# : "{}"
         }
-        let line = try #require(LiveLine.open(service.path, session: "s1", token: token))
+        let line = try #require(LiveLine.open(service.path, session: "s1", token: token, waits: 60))
         #expect(service.asked["op"] as? String == "live_picture" && service.asked["session"] as? String == "s1")
         #expect(!(service.asked.values.contains { $0 as? String == token }), "the token itself is never sent")
         let (heard, hears) = AsyncStream.makeStream(of: Int.self)
@@ -384,9 +386,9 @@ import Testing
     @Test func aLineToSomebodyElseIsNoLine() {
         let token = BrainLaunch.newOwnerToken()
         let wrong = Service { _ in #"{"value":{"owner_proof":"\#(String(repeating: "0", count: 64))"}}"# }
-        #expect(LiveLine.open(wrong.path, session: "s1", token: token) == nil)
+        #expect(LiveLine.open(wrong.path, session: "s1", token: token, waits: 60) == nil)
         let refuses = Service { _ in #"{"error":"There is no such session."}"# }
-        #expect(LiveLine.open(refuses.path, session: "s1", token: nil) == nil)
+        #expect(LiveLine.open(refuses.path, session: "s1", token: nil, waits: 60) == nil)
         #expect(LiveLine.open("/nowhere/at/all.sock", session: "s1", token: nil) == nil)
     }
 }
