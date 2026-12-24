@@ -5,9 +5,14 @@ import Foundation
 /// (`tools/...`), or user overlay (`~/.xdive/...`) so zero model/provider/engine lists live in Swift code.
 public enum XdiveDataRegistry {
     public static func discoverJSON(relativePath: String) -> Data? {
+        find(relativePath).flatMap { try? Data(contentsOf: $0) }
+    }
+
+    /// Where a data file is: in the installed app first, then the checkout.
+    public static func find(_ relativePath: String, resources: URL? = Bundle.main.resourceURL) -> URL? {
         let fm = FileManager.default
         var roots: [URL] = []
-        if let resURL = Bundle.main.resourceURL {
+        if let resURL = resources {
             roots.append(resURL.appendingPathComponent("brain"))
             roots.append(resURL)
         }
@@ -22,8 +27,8 @@ public enum XdiveDataRegistry {
             var dir = start
             for _ in 0..<10 {
                 let candidate = dir.appendingPathComponent(relativePath)
-                if fm.fileExists(atPath: candidate.path), let data = try? Data(contentsOf: candidate) {
-                    return data
+                if fm.isReadableFile(atPath: candidate.path) {
+                    return candidate
                 }
                 let parent = dir.deletingLastPathComponent()
                 if parent.path == dir.path { break }
