@@ -30,11 +30,9 @@ public struct FirstMinute: Equatable, Sendable {
         /// The person agreed to everybody who would get something of theirs.
         public var agreed: Bool
         public var hands: Bool, eyes: Bool, ears: Bool
-        /// There is a room to step back to.
-        public var hasRoom: Bool
 
-        public init(somebodyIsHere: Bool = false, agreed: Bool = false, hands: Bool = false, eyes: Bool = false, ears: Bool = false, hasRoom: Bool = true) {
-            (self.somebodyIsHere, self.agreed, self.hands, self.eyes, self.ears, self.hasRoom) = (somebodyIsHere, agreed, hands, eyes, ears, hasRoom)
+        public init(somebodyIsHere: Bool = false, agreed: Bool = false, hands: Bool = false, eyes: Bool = false, ears: Bool = false) {
+            (self.somebodyIsHere, self.agreed, self.hands, self.eyes, self.ears) = (somebodyIsHere, agreed, hands, eyes, ears)
         }
 
         func ask(for beat: Beat) -> Bool {
@@ -47,7 +45,7 @@ public struct FirstMinute: Equatable, Sendable {
             case .ears: !ears
             // Its keys work in every app only with hands, and without eyes there is nothing to ask about and nobody to see.
             case .circle: hands && eyes && agreed
-            case .room: hasRoom && hands && eyes
+            case .room: hands && eyes
             }
         }
     }

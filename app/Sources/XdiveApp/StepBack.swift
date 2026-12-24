@@ -73,6 +73,7 @@ final class StepBack: ObservableObject {
     let look: StepBackLook
     let overlay: OverlayController
     private let window: SurfaceViewerWindowController?
+    /// Without it a window stays where it is.
     private let handOver: HandOver?
     private let places: any SurfacePlaces
     private let mover: any WindowMover
@@ -184,6 +185,7 @@ final class StepBack: ObservableObject {
         guard !isOpen, let here = screens.all.first else { return }
         isOpen = true
         window?.stepAside()
+        desktops.isRoom = true
         desktops.open(actors: [])
         if here.isSeen { return appear() }
         let number = flight
@@ -216,6 +218,7 @@ final class StepBack: ObservableObject {
         overlay.away = nil
         if isOpen {
             desktops.query = ""
+            desktops.isRoom = false
             if window == nil { desktops.stop() } else { window?.comeBack() }
         }
         (isOpen, isShown, place, hasArrived, showsKeys) = (false, false, .home, true, false)
@@ -394,7 +397,7 @@ extension StepBack {
 
     func pull(from start: CGPoint, to spot: CGPoint, in room: RoomNow) {
         if held == nil {
-            guard !pullsNothing, place == .room, hasArrived else { return }
+            guard !pullsNothing, place == .room, hasArrived, handOver != nil else { return }
             guard let found = find(at: start, in: room) else {
                 pullsNothing = true
                 return

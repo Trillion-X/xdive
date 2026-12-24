@@ -205,6 +205,8 @@ final class SurfaceViewerController: ObservableObject {
 
     /// Only the screens friends share: the AIs' desktops are not in this version yet.
     var showsOnlyFriends = false
+    /// You stepped back into the room: there everybody has at least a face.
+    var isRoom = false
 
     let surfaceHub: ActorSurfaceStreamHub
     let spatialCanvasState = SpatialCanvasState()
@@ -332,7 +334,7 @@ final class SurfaceViewerController: ObservableObject {
 
     /// The AIs this window is about. A search also finds the ones that are resting.
     private func actors() -> [ActorSeen] {
-        guard !showsOnlyFriends else { return [] }
+        guard !showsOnlyFriends || isRoom else { return [] }
         let strip = activeStrip()
         let all = strip.visible + (query.isEmpty ? [] : strip.idleZombies)
         return chosenActorIDs.isEmpty ? all : all.filter { chosenActorIDs.contains($0.id) }
@@ -345,7 +347,7 @@ final class SurfaceViewerController: ObservableObject {
         let own = owned
             .filter { chosenActorIDs.isEmpty || $0.1.map { chosenActorIDs.contains($0.id) } == true }
             .map { SurfaceTile.fromDesktop($0.0, owner: $0.1, feedState: feedStates[$0.0.id], frame: frames[$0.0.id]) }
-        let windows = actors()
+        let windows = showsOnlyFriends ? [] : actors()
             .filter { !withDesktop.contains($0.id) && (frames[$0.id] != nil || attachments[$0.id] != nil) }
             .map(windowTile)
         return own + windows + (chosenActorIDs.isEmpty ? shared.map(SurfaceTile.fromShared) : [])
@@ -616,7 +618,7 @@ final class SurfaceViewerController: ObservableObject {
         // An AI without a desktop is always asked for, so its window shows up when it opens one.
         let withDesktop = Set(desktops.compactMap { owner(of: $0)?.id })
         surfaceHub.setActiveTargets(
-            actors().filter { !withDesktop.contains($0.id) && (arranging || !outOfSight.contains("tile:local:\($0.id)")) },
+            showsOnlyFriends ? [] : actors().filter { !withDesktop.contains($0.id) && (arranging || !outOfSight.contains("tile:local:\($0.id)")) },
             desktops: desktops.map(\.id).filter { arranging || !outOfSight.contains("tile:\($0)") },
             maxEdgePx: PictureCare.wall.edge, targetFPS: PictureCare.wall.fps
         )

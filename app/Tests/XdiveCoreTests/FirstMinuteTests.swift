@@ -54,11 +54,6 @@ import Testing
         #expect(walk(FirstMinute(noHands), noHands) == [.hello, .hi, .hands, .bye])
     }
 
-    @Test func aRoomThatIsNotThereIsNotShown() {
-        let facts = Facts(somebodyIsHere: true, agreed: true, hands: true, eyes: true, ears: true, hasRoom: false)
-        #expect(walk(FirstMinute(facts), facts) == [.hello, .hi, .circle, .bye])
-    }
-
     @Test func afterMacOSClosedItItGoesOnWhereItWas() {
         #expect(FirstMinute(saved: "eyes", Facts(agreed: true, hands: true)).beat == .eyes)
         #expect(FirstMinute(saved: "eyes", Facts(agreed: true, hands: true, eyes: true)).beat == .ears)

@@ -291,14 +291,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.openDrawingAndLayersToolbar = { [weak self] in
             self?.toggleScreenLayerInteractive()
         }
-        if AIDesktops.areOn { MainActor.assumeIsolated {
-            let handOver = HandOver(viewer: surfaceViewer.controller)
-            handOver.start()
-            self.handOver = handOver
+        MainActor.assumeIsolated {
+            if AIDesktops.areOn {
+                handOver = HandOver(viewer: surfaceViewer.controller)
+                handOver?.start()
+            }
             let stepBack = StepBack(window: surfaceViewer, desktops: surfaceViewer.controller, overlay: state.overlay, handOver: handOver)
             state.overlay.cursors.onEverybody = { [weak stepBack] in stepBack?.open() }
             self.stepBack = stepBack
-        } }
+        }
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
         }
@@ -1205,7 +1206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let talk = state.companion.talk
         refreshIndicator()  // the tooltip names the chosen talk shortcut
         // Before the talk key, which may be the beginning of it.
-        if AIDesktops.areOn, ![state.companion.talk, state.companion.stop, state.companion.open].contains(StepBack.keys) {
+        if ![state.companion.talk, state.companion.stop, state.companion.open].contains(StepBack.keys) {
             stepBackHotkey = ModifierChordHotkey(
                 modifiers: StepBack.keys.modifiers, interrupts: .infinity,
                 down: { [weak self] in

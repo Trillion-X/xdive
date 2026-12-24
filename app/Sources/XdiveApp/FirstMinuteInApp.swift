@@ -50,8 +50,7 @@ import XdiveCore
         let hands = AXIsProcessTrusted()
         if hands, !hadHands { state.shortcutsChanged?() }  // its keys reach it in other apps from now on
         hadHands = hands
-        return .init(somebodyIsHere: somebody != nil, agreed: state.disclosureAccepted, hands: hands, eyes: CGPreflightScreenCaptureAccess(), ears: MicStreamer.permission == .authorized,
-                     hasRoom: AIDesktops.areOn)
+        return .init(somebodyIsHere: somebody != nil, agreed: state.disclosureAccepted, hands: hands, eyes: CGPreflightScreenCaptureAccess(), ears: MicStreamer.permission == .authorized)
     }
 
     // MARK: The person

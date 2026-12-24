@@ -24,13 +24,14 @@ import XdiveCore
         private let store: UserDefaults
         private let suite = "ai.xdive.step-back.\(UUID().uuidString)"
 
-        init(_ names: [String], screens frames: [CGRect] = [CGRect(x: 0, y: 0, width: 1728, height: 1117)], picture: CVPixelBuffer? = Day.screen(864, 558)) {
+        init(_ names: [String], screens frames: [CGRect] = [CGRect(x: 0, y: 0, width: 1728, height: 1117)], picture: CVPixelBuffer? = Day.screen(864, 558), haveDesktops: Bool = true) {
             _ = NSApplication.shared
             store = UserDefaults(suiteName: suite)!
             state = AppState(store: store)
             state.actors = names.map { ActorSeen(id: "present:\($0)", name: $0, voice: nil, working_on: "Answering Acme", speaking: false, provider: "claude", on_call: true, lifecycle: "active") }
             state.overlay.opensWindows = false
             desktops = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: AIDesktops.pretend(mac), captureBackend: mac))
+            desktops.showsOnlyFriends = !haveDesktops
             var me: () -> Day? = { nil }
             screens = OwnScreens { id, care, show in
                 await MainActor.run {
@@ -43,7 +44,7 @@ import XdiveCore
             var look: StepBackLook = MacLook.current.rows()
             (look.keys.settles, look.keys.peeks, look.waits) = (0.05, 0.2, 0.15)
             mac.standing = [Self.notes, Self.mail]
-            step = StepBack(window: nil, desktops: desktops, overlay: state.overlay, handOver: HandOver(viewer: desktops, places: mac, shelf: false), screens: screens,
+            step = StepBack(window: nil, desktops: desktops, overlay: state.overlay, handOver: haveDesktops ? HandOver(viewer: desktops, places: mac, shelf: false) : nil, screens: screens,
                             places: mac, mover: mac, mine: { frames.enumerated().map { OwnScreen(id: CGDirectDisplayID($0.offset + 1), frame: $0.element) } },
                             pointer: { me()?.pointer ?? .zero }, look: look, store: store)
             me = { [weak self] in self }
@@ -269,6 +270,22 @@ import XdiveCore
         await day.until("you are home") { day.isHome }
     }
 
+    /// Not every version gives AIs desktops. The room is there all the same.
+    @Test func withoutDesktopsEverybodyHasAFace() async {
+        let day = Day(["Nova", "Kai"], haveDesktops: false)
+        day.step.open()
+        await day.until("you are in the room") { day.room }
+        #expect(day.now.others.isEmpty && Set(day.now.faces.map(\.name)) == ["Nova", "Kai"] && day.mac.running == 0)
+        let start = day.spot(300, 230)
+        day.step.point(at: start, in: day.now)
+        #expect(day.step.over?.window == Day.mail, "you can go home to it")
+        day.step.pull(from: start, to: CGPoint(x: start.x + 60, y: start.y), in: day.now)
+        #expect(day.step.held == nil, "nobody has a place to put it")
+        day.step.goHome()
+        await day.until("you are home") { day.isHome }
+        #expect(day.desktops.quietActors().isEmpty, "the wall is only about friends")
+    }
+
     @Test func lettingGoAnywhereElseChangesNothing() async throws {
         let day = Day(["Nova"])
         await day.open(["Nova"])
@@ -367,13 +384,13 @@ import XdiveCore
         #expect(wrong < 40, "\(wrong) of about 1,100 places are not your screen (only the edges of lines may differ)")
     }
 
-    /// Set XDIVE_CURSOR_PICTURES to a folder to look at the room: alone, with a few, with many, and with somebody.
+    /// Set XDIVE_CURSOR_PICTURES to a folder to look at the room: alone, with a few, with many, without desktops, and with somebody.
     @Test(arguments: [true, false]) func theRoomDrawsInBothLooks(_ dark: Bool) async throws {
         let looks = dark ? "dark" : "light"
-        for (name, people) in [("alone", 0), ("one", 1), ("five", 5), ("many", 60)] {
-            let names = (0 ..< people + min(people, 4)).map { ["Nova", "Kai", "Juno", "Rex", "Mira", "Theo", "Lena", "Ada", "Neon"][$0 % 9] + ($0 < 9 ? "" : " \($0)") }
-            let day = Day(names)
-            await day.open(Array(names.prefix(people)))
+        for (name, people, haveDesktops) in [("alone", 0, true), ("one", 1, true), ("five", 5, true), ("many", 60, true), ("faces", 26, false)] {
+            let names = (0 ..< people + (haveDesktops ? min(people, 4) : 0)).map { ["Nova", "Kai", "Juno", "Rex", "Mira", "Theo", "Lena", "Ada", "Neon"][$0 % 9] + ($0 < 9 ? "" : " \($0)") }
+            let day = Day(names, haveDesktops: haveDesktops)
+            await day.open(haveDesktops ? Array(names.prefix(people)) : [])
             for desktop in day.desktops.desktops { _ = await day.desktops.surfaceHub.desktops.ready(desktop.id) }
             day.step.open()
             await day.until("you are in the room") { day.room }
