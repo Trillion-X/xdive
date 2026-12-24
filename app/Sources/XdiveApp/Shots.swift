@@ -123,6 +123,7 @@ enum Shots {
             )
             .environment(\.onboardingStatic, true))
         case "settings-speed":
+            app.setActivationPolicy(.accessory) // Gets the processor as soon as the app itself would. Still nothing shows.
             Task { await settingsSpeed(state: state, appearance: appearance, folder: out) }
             return app.run()
         case _ where name == "settings" || name.hasPrefix("settings-"):
@@ -153,18 +154,24 @@ enum Shots {
     }
 
     /// `--shot settings-speed --out FOLDER`: opens Settings, clicks every page in the sidebar, then goes back to each.
-    /// Prints how long a click took until its page was drawn, and saves the page as it looked right then.
+    /// Prints how long it took until the clicked row lit up and until its page was drawn, and saves the page as it looked
+    /// right then.
     @MainActor private static func settingsSpeed(state: AppState, appearance: NSAppearance?, folder: URL) async {
         let navigation = SettingsNavigationState()
         var window: NSWindow?
         var clicks = 0
         func click(_ name: String, _ open: () -> Void) async {
             let start = ContinuousClock.now
+            func drawn() -> Double {
+                window?.contentView?.layoutSubtreeIfNeeded()
+                window?.displayIfNeeded()
+                CATransaction.flush()
+                return (ContinuousClock.now - start) / .milliseconds(1)
+            }
             open()
-            window?.contentView?.layoutSubtreeIfNeeded()
-            window?.displayIfNeeded()
-            CATransaction.flush()
-            print(String(format: "%4.0f ms  %@", (ContinuousClock.now - start) / .milliseconds(1), name))
+            let row = drawn()
+            await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } } // A new page is built now.
+            print(String(format: "row %4.0f ms, page %4.0f ms: %@", row, drawn(), name))
             clicks += 1
             save(window.flatMap(picture), to: folder.appendingPathComponent(String(format: "%02d %@.png", clicks, name)))
             try? await Task.sleep(for: .seconds(1)) // A person looks at a page for at least as long.
