@@ -67,7 +67,7 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
         if let data = try? JSONEncoder().encode(self) { d.set(data, forKey: Self.defaultsKey) }
     }
 
-    enum CodingKeys: String, CodingKey { case talk, stop, open, microphoneUID, memoryEnabled }
+    enum CodingKeys: String, CodingKey { case talk, stop, open, microphoneUID, memoryEnabled, talkMode, agentVoices }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -78,6 +78,8 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
         open = c.contains(.open) ? (try? c.decodeIfPresent(Shortcut.self, forKey: .open)) ?? nil : Shortcut.defaultOpen
         microphoneUID = try? c.decodeIfPresent(String.self, forKey: .microphoneUID)
         memoryEnabled = (try? c.decodeIfPresent(Bool.self, forKey: .memoryEnabled)) ?? true
+        talkMode = try? c.decodeIfPresent(String.self, forKey: .talkMode)
+        agentVoices = try? c.decodeIfPresent([String: String].self, forKey: .agentVoices)
         // A saved shortcut that became unsafe (rules tightened) falls back.
         if !ShortcutRules.allowed(talk) { talk = Shortcut.defaultTalk }
         if let s = stop, !ShortcutRules.allowed(s, other: talk) { stop = nil }
@@ -91,6 +93,8 @@ public struct CompanionSettings: Codable, Equatable, Sendable {
         try c.encode(open, forKey: .open)  // null when turned off, so it is not reset to the default
         try c.encodeIfPresent(microphoneUID, forKey: .microphoneUID)
         try c.encode(memoryEnabled, forKey: .memoryEnabled)
+        try c.encodeIfPresent(talkMode, forKey: .talkMode)
+        try c.encodeIfPresent(agentVoices, forKey: .agentVoices)
     }
 }
 

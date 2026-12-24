@@ -2170,6 +2170,11 @@ final class AppState: ObservableObject {
         s.onMicState = { [weak self, weak s] paused in
             guard let self, let s, self.session === s, paused != self.listeningOff else { return }
             self.listeningOff = paused
+            self.handsFreeEndpointTracker.reset()
+            if paused {
+                self.overlay.model.setMicLevel(0)
+                self.overlay.model.setMicBands([])
+            }
             self.startIfAlwaysListening()
         }
         s.events.connected = { [weak self, weak s] created in
@@ -3674,7 +3679,7 @@ final class AppState: ObservableObject {
                 let current = self.audioGeneration
                 self.audioWatchLock.unlock()
                 guard current == gen else { return }
-                if self.isMicMuted {
+                if self.isMicMuted || self.listeningOff {
                     self.overlay.model.setMicLevel(0)
                     return
                 }
@@ -3694,7 +3699,7 @@ final class AppState: ObservableObject {
                 let current = self.audioGeneration
                 self.audioWatchLock.unlock()
                 guard current == gen else { return }
-                if self.isMicMuted {
+                if self.isMicMuted || self.listeningOff {
                     self.overlay.model.setMicBands(Array(repeating: 0.0, count: AudioSignalMeter.bandCount))
                     return
                 }
@@ -3726,7 +3731,8 @@ final class AppState: ObservableObject {
             if self.isMicMuted { return }
             if requiresLive && !self.live { return }
             self.audioSeq &+= 1
-            self.recovery.append(c)
+            // Paused: the session only listens for its resume words, and nothing is kept to send later.
+            if !self.listeningOff { self.recovery.append(c) }
             self.session?.sendAudio(c, seq: self.audioSeq)
         }
         stopAudioWatch?()
@@ -3770,7 +3776,7 @@ final class AppState: ObservableObject {
     /// True when the active mic session should auto-endpoint utterances on pause without manual Send.
     /// Explicitly disabled during `.turnDictate` so silence pauses NEVER chop dictation prematurely.
     var isHandsFreeAutoEndpointActive: Bool {
-        guard voiceCaptureMode != .turnDictate else { return false }
+        guard voiceCaptureMode != .turnDictate, !listeningOff else { return false }
         return live || (listening && (handsFree || talkMode.end_on_silence_ms != nil))
     }
 
@@ -3793,10 +3799,7 @@ final class AppState: ObservableObject {
             hook()
             return
         }
-        guard let session, status == .connected else { return }
-        if session.micPaused {
-            session.setMicPaused(false)
-        }
+        guard let session, status == .connected, !session.micPaused else { return }
         session.resumeInput()
         session.endAudio()
         triggerSoundCue(.voiceSent)

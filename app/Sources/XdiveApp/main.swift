@@ -256,7 +256,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         indicatorObserver = state.$status.combineLatest(state.$live, state.$captureMode, state.$privateApp)
             .combineLatest(state.$label, state.$listening, state.$voiceGateNotice)
             .combineLatest(state.$pendingDecisions, state.$heardVoiceActive)
-            .combineLatest(state.$activeSpeakerName, state.$activeSpeakerVerified)
+            .combineLatest(state.$activeSpeakerName, state.$activeSpeakerVerified, state.$listeningOff)
             .sink { [weak self] _ in
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }

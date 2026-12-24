@@ -32,6 +32,7 @@ import Testing
         state.talkModes = [
             TalkMode(id: "always-listening", name: "Always listening", starts: [.connected, .keyDown, .woke],
                      stops: [.keyDown], end_on_silence_ms: 800, keeps_listening: true, default: true),
+            TalkMode(id: "press-once", name: "Press once to talk", starts: [.keyDown], stops: [.keyDown]),
         ]
         connect(state)
         return (state, mic)
@@ -93,6 +94,51 @@ import Testing
         with("desk") { store in
             open(store).0.stopDeskVoice()
             expectStaysOff(store, "Stopped at the desk")
+        }
+    }
+
+    @Test func liveTurnedOffInTheWindow() {
+        with("live") { store in
+            let (before, _) = open(store)
+            before.setLive(false)
+            let (state, mic) = open(store)
+            state.microphoneMayWorkAgain()
+            state.ensureHandsFreeMicActive()
+            #expect(!state.handsFree && !state.listening && mic.starts == 0)
+        }
+    }
+
+    @Test func everyCompanionSettingIsSaved() throws {
+        try with("companion") { store in
+            var saved = CompanionSettings()
+            saved.stop = Shortcut.defaultOpen
+            saved.open = nil
+            saved.microphoneUID = "mic"
+            saved.memoryEnabled = false
+            saved.talkMode = "hold"
+            saved.agentVoices = ["Codex": "af_heart"]
+            for field in Mirror(reflecting: saved).children where field.label != "talk" && field.label != "open" {
+                #expect("\(field.value)" != "nil", "Give \(field.label ?? "") a value here, so this test sees it saved")
+            }
+            saved.save(to: store)
+            #expect(CompanionSettings.load(from: store) == saved)
+        }
+    }
+
+    /// The microphone stays open while paused, to hear "wake up". Talking nearby must not switch it on, or be kept.
+    @Test func talkingWhilePausedDoesNotResume() {
+        with("talking") { store in
+            let (state, mic) = open(store)
+            state.session?.setMicPaused(true)
+            let kept = state.recovery.snapshot().count
+            for i in 0..<20 { state.evaluateHandsFreeEndpoint(level: 0.8, at: 100 + Double(i) * 0.1) }
+            for i in 0..<60 {
+                state.evaluateHandsFreeEndpoint(level: 0, at: 102 + Double(i) * 0.1)
+                state.evaluateHandsFreeEndpointTick(at: 102.05 + Double(i) * 0.1)
+            }
+            mic.onChunk?(Data(repeating: 1, count: 4800))
+            #expect(state.session?.micPaused == true && state.listeningOff)
+            #expect(state.recovery.snapshot().count == kept, "Nothing said while paused is kept for a reconnect")
         }
     }
 
