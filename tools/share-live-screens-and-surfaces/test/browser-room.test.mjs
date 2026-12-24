@@ -738,8 +738,14 @@ test('3. a guest who reloads or loses the network for 20 s gets the picture back
         await phone.page.goto(await inviteByHost(host, 'Maya Phone'));
         assert.ok(await waitPeers(host.page, 2), 'host sees the phone');
         await Promise.all([shareScreen(host.page), phone.page.click('#btnShareSurface')]);
-        assert.ok(await anyInboundFramesGrowing(host.page), 'host receives frames from the phone');
-        assert.ok(await anyInboundFramesGrowing(phone.page), 'phone receives frames from the host');
+        // Each is sent the other's picture when they look at it.
+        for (const { page, name } of [host, phone]) {
+          await until(() => page.evaluate(() => document.querySelectorAll('#surfaceSwitcher .surface-btn').length === 2), { timeout: 8000 });
+          await page.evaluate(() => [...document.querySelectorAll('#surfaceSwitcher .surface-btn')].find((b) => !b.classList.contains('active')).click());
+          const other = await anyInboundFramesGrowing(page, 3000);
+          await page.evaluate(() => [...document.querySelectorAll('#surfaceSwitcher .surface-btn')].find((b) => !b.classList.contains('active')).click());
+          assert.ok(other || await anyInboundFramesGrowing(page), `${name} receives the other's picture`);
+        }
         assertNoPageErrors([host, phone]);
       } finally {
         await host.context.close();
@@ -855,6 +861,28 @@ test('R5: with three screens from two people, each person sees the one they pick
         assert.ok(await until(async () => await colourOf(page) === colour, { timeout: 8000, every: 100 }), `${name} picks ${colour} and sees ${await colourOf(page)}`);
       }
     }
+
+    // Nobody is sent a screen they do not look at. The tablet looks at one of three.
+    const arriving = (page) => page.evaluate(async () => {
+      const bytes = async () => {
+        const all = new Map();
+        for (const pc of window.__pcs) for (const s of (await pc.getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video') all.set(s.id + s.ssrc, s.bytesReceived);
+        return all;
+      };
+      const before = await bytes();
+      await new Promise((done) => { setTimeout(done, 700); });
+      return [...await bytes()].filter(([id, n]) => n > (before.get(id) ?? 0)).length;
+    });
+    const only = async (page) => until(async () => await arriving(page) === 1, { timeout: 4000, every: 50 });
+    assert.ok(await only(tablet.page), `the tablet is sent one picture, not ${await arriving(tablet.page)}`);
+    const pictures = () => tablet.page.evaluate(() => document.getElementById('remoteVideo').getVideoPlaybackQuality().totalVideoFrames);
+    const pickedAt = Date.now();
+    await pick(tablet.page, 0);
+    const shownBefore = await pictures();
+    assert.ok(await until(async () => await pictures() > shownBefore + 1, { timeout: 3000, every: 10 }), 'its picture moves again');
+    console.log(`R5: a screen that was not sent moves again ${Date.now() - pickedAt} ms after it is picked`);
+    assert.ok(await until(async () => await colourOf(tablet.page) === 'red', { timeout: 3000, every: 20 }), 'a screen it left comes back when picked');
+    assert.ok(await only(tablet.page), 'and the other one stops');
 
     // A line on the green screen: seen there, and on no other.
     await pick(host.page, 1);

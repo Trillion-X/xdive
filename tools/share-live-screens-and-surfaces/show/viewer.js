@@ -1410,6 +1410,7 @@ function initViewer() {
     renderSurfaceSwitcher();
     refreshPicture();
     settleInk();
+    tellWhatIsHidden().catch(() => {});
     if (aiModal && !aiModal.hidden) renderAiPanel();
   }
 
@@ -1551,8 +1552,37 @@ function initViewer() {
       sendOn(dc, await sealChannelMessage({ channel: 'sl', event_type: 'item:put', payload: { item }, actor_id: selfPeer.actor_id, surface_id: activeSurfaceId, ts: Date.now() }));
     }
   }
+  // Everybody hears which screens this page does not show, so nobody sends it those (JOIN-A-ROOM.md). A screen it has not
+  // named is sent.
+  async function tellWhatIsHidden(channels = [...peerConnections.values()].map((entry) => entry.controlDc)) {
+    if (!roomKeys || !selfPeer || ended) return;
+    const hidden = [...surfaces.keys()].filter((id) => id !== activeSurfaceId);
+    const wire = await sealChannelMessage({ type: 'not_watching', surfaces: hidden });
+    for (const dc of channels) if (dc) sendOn(dc, wire);
+  }
+
+  // One person does not look at some of our screens: their pictures stop, on that person's connection only.
+  async function sendWhatIsWatched(entry) {
+    entry.watchedChanged = true;
+    if (entry.settingWatched) return; // the run that is busy takes this change along
+    entry.settingWatched = true;
+    while (entry.watchedChanged) {
+      entry.watchedChanged = false;
+      for (const [id, stream] of localStreams) {
+        const sender = entry.pc.getSenders().find((s) => s.track && stream.getVideoTracks().includes(s.track));
+        const settings = sender?.getParameters();
+        const active = !entry.notWatching.has(id);
+        if (!settings?.encodings?.length || settings.encodings.every((e) => (e.active ?? true) === active)) continue;
+        for (const encoding of settings.encodings) encoding.active = active;
+        await sender.setParameters(settings).catch(() => {});
+      }
+    }
+    entry.settingWatched = false;
+  }
+
   function onControlOpen(dc) {
     replayOwnSl(dc);
+    tellWhatIsHidden([dc]).catch(() => {});
     if (selfPeer?.is_host) replayOthersItems(dc).catch(() => {});
   }
 
@@ -1565,6 +1595,15 @@ function initViewer() {
       openChannelMessage(whole).then((parsed) => {
         // These messages never pass the server, so each page checks the sender itself. Someone who may only watch, or
         // who is not in the room, puts nothing on this screen, whatever their own page lets them send.
+        // What they do not look at is theirs to say, also when they may only watch.
+        if (parsed?.type === 'not_watching' && Array.isArray(parsed.surfaces)) {
+          const entry = peerConnections.get(peerId);
+          if (entry) {
+            entry.notWatching = new Set(parsed.surfaces);
+            sendWhatIsWatched(entry);
+          }
+          return;
+        }
         if ((roomPeers.get(peerId)?.acl_mode || 'view') === 'view') return;
         if (parsed?.channel === 'sl') {
           // Who said it is the person this connection was checked for, never a name in the message.

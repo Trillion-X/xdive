@@ -177,6 +177,9 @@ They are plain WebRTC tracks, locked between the two of you by WebRTC itself.
   after `a=msid:`) is the `surface_id`, so you know which picture is which.
 - **To send them:** only after an offer or answer between you two was checked. Add the track, then offer again. Give
   a screen's stream the `surface_id` as its id. If your WebRTC library picks the id itself, replace it in the text you sign and send.
+- **To save your line:** say which screens you do not show, on the control lane: `{"type":"not_watching","surfaces":["<surface id>"]}`.
+  Whoever shares those may stop sending them to you, until you send a list without them. A screen you never named is sent.
+  Say it again when somebody new connects.
 - **To share a screen:** `POST /rooms/<room id>/surfaces` first, then add the track. To stop, remove the track and
   `DELETE /rooms/<room id>/surfaces/<surface id>`.
 - **To speak:** add one audio track. To mute, send silence and keep the track.
