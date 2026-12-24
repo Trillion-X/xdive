@@ -235,12 +235,6 @@
       "answers_now_when": "answer now",
       "wait_ms": 50
     },
-    "slop_gate": {
-      "kind": "lexical_hybrid_linear",
-      "model": "slop_lexical_linear.json",
-      "weights_path": "read-data/models/slop_lexical_linear.json",
-      "threshold": 0.55
-    },
     "answerer": {
       "model": "mlx-community/Qwen4-35B-A3B-4bit",
       "url": "http://127.0.0.1:8181/v1/chat/completions",
