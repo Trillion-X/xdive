@@ -128,6 +128,7 @@ mkdir -p "$OWN"
 cp "$ROOT/LICENSE" "$ROOT"/LICENSE-UPSTREAM-* "$ROOT/tools/agent-cursor/LICENSE-OpenSkydive" \
   "$ROOT/docs/THIRD_PARTY_NOTICES_PHONE_CONTROL.md" "$OWN/"
 cp "$ROOT/tools/read-silently-mouthed-words-from-headphone-motion/do-work/third-party-licences.txt" "$OWN/LICENSE-silent-speech.txt"
+cp "$ROOT/app/licences/speech-models.txt" "$APP/Contents/Resources/licences/"
 
 step "Tool data the app reads at runtime"
 "$ROOT/scripts/stage-tool-data.sh" "$APP"
