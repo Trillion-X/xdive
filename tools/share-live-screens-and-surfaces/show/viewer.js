@@ -1238,9 +1238,7 @@ function initViewer() {
 
       if (kind === 'clear') {
         const st = bridge.getState();
-        const refs = (st.operations || [])
-          .filter((op) => op.made_by === ev.actor_id)
-          .map((op) => op.id);
+        const refs = marksOf(st, ev.actor_id);
         if (refs.length > 0) {
           bridge.pushOperation({
             ...baseOp,
@@ -2509,6 +2507,8 @@ function initViewer() {
     forgetPerson(actorId);
   }
 
+  const marksOf = (state, actorId) => (state.operations || []).filter((op) => op.madeBy === actorId).map((op) => op.id);
+
   function takeCursorAway(actorId) {
     const cursors = { ...(bridge.getState().cursors || {}) };
     delete cursors[actorId];
@@ -2519,7 +2519,7 @@ function initViewer() {
   function dropPersonInk(actorId) {
     if (!bridge) return;
     const st = bridge.getState();
-    const refs = (st.operations || []).filter((op) => op.made_by === actorId).map((op) => op.id);
+    const refs = marksOf(st, actorId);
     const items = itemsMadeBy(st.items, actorId);
     withRemoteGuard(() => {
       for (const item of items) bridge.removeItem(item.id);

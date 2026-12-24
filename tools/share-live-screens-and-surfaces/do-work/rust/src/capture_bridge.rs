@@ -171,7 +171,14 @@ pub fn sanitize_draw_id(raw: &str, max_len: usize) -> String {
     }
     let trimmed = out.trim_matches('-');
     let chosen = if trimmed.is_empty() { "mark" } else { trimmed };
-    chosen.chars().take(max_len).collect()
+    if chosen.len() <= max_len {
+        return chosen.to_string();
+    }
+    // Too long: its end says which drawing it is, so the whole id goes on as a short number.
+    let mut whole = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(raw, &mut whole);
+    let number = format!("-{:08x}", std::hash::Hasher::finish(&whole) as u32);
+    chosen.chars().take(max_len.saturating_sub(number.len())).collect::<String>() + &number
 }
 
 pub fn sanitize_color(raw: Option<&str>) -> String {
@@ -905,7 +912,9 @@ fn is_select_or_move(tool: &str) -> bool {
 
 pub fn mark_events(op: &Value, actor: &str, surface_id: &str) -> Vec<Value> {
     let body = op.get("body").unwrap_or(&Value::Null);
-    let item_of = |raw: &str| format!("{actor}:{raw}");
+    // A mark's paths: the first is shown under the mark's own name, the others with their number after it. The page
+    // calls them `<mark>:set:<number>` when it erases one.
+    let item_of = |id: &str, path: &str| if path == "0" { format!("{actor}:{id}") } else { format!("{actor}:{id}-{path}") };
     let mut events = Vec::new();
     for raw in body
         .pointer("/effects/hide_refs")
@@ -919,7 +928,7 @@ pub fn mark_events(op: &Value, actor: &str, surface_id: &str) -> Vec<Value> {
             "surface_id": surface_id,
             "actor_id": actor,
             "actor_kind": "person",
-            "item_id": item_of(raw),
+            "item_id": raw.rsplit_once(":set:").map_or_else(|| item_of(raw, "0"), |(id, path)| item_of(id, path)),
         }));
     }
     let tool = op.get("tool_ref").and_then(Value::as_str).unwrap_or("");
@@ -942,9 +951,8 @@ pub fn mark_events(op: &Value, actor: &str, surface_id: &str) -> Vec<Value> {
                 .collect()
         })
         .unwrap_or_default();
-    let many = sets.len() > 1;
     for (i, pts) in sets.iter().enumerate() {
-        let item = item_of(&if many { format!("{id}-{i}") } else { id.to_string() });
+        let item = item_of(id, &i.to_string());
         let base = |kind: &str| {
             json!({ "kind": kind, "surface_id": surface_id, "actor_id": actor, "actor_kind": "person", "item_id": item })
         };

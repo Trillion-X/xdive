@@ -51,6 +51,7 @@ tools/talk-to-my-ais-by-voice/do-work/rust:libturn_router.dylib
 tools/share-cursors-between-people-and-computers/do-work/rust:libspace_layer_engine.dylib
 tools/keep-and-wake-ai-sessions-on-this-computer/do-work/rust:libwake_hearing_engine.dylib
 tools/addressed-marks/do-work/rust:libmarks_engine.dylib
+tools/share-live-data-between-programs/do-work/rust:libshare_live_data.dylib
 tools/capture-and-play-live-audio/do-work/rust:liblive_audio_dsp.dylib
 tools/know-who-is-in-this/do-work/rust:libspeaker_attribution.dylib
 tools/give-each-ai-a-name-and-voice/do-work/rust:libseat_assigner.dylib

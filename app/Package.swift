@@ -69,6 +69,8 @@ let package = Package(
         .package(name: "SharedCameraBus", path: "../tools/act-on-what-any-device-sees/do-work/act-on-what-any-device-sees-swift"),
         // Canonical shared macOS menu-bar popover chrome, lossless dictation, and delivery receipts (synced from tool-registry tools/screen-look/do-work/swift; unique dir name avoids SwiftPM 6 identity clash with capture-the-screen/do-work/swift).
         .package(name: "ScreenLookMacChrome", path: "../tools/screen-look/do-work/screen-look-swift"),
+        // The screen in memory that other programs look at (tools/share-live-data-between-programs). macOS only.
+        .package(name: "ShareLiveData", path: "../tools/share-live-data-between-programs/do-work/share-live-data-swift"),
         // Google's WebRTC for the Mac app's live video to each person in a room. Pinned; macOS only.
         .package(url: "https://github.com/stasel/WebRTC.git", exact: "159.0.0"),
     ] + phonePackages,
@@ -89,6 +91,7 @@ let package = Package(
                 .product(name: "SharedCameraBus", package: "SharedCameraBus"),
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
                 .product(name: "TrillionScreens", package: "ScreenLookMacChrome"),
+                .product(name: "ShareLiveData", package: "ShareLiveData", condition: .when(platforms: [.macOS])),
                 .product(name: "WebRTC", package: "WebRTC", condition: .when(platforms: [.macOS])),
             ],
             resources: [.process("Resources"), .copy("AvatarPacks"), .copy("mac-look"), .copy("mac-look-app")],
@@ -158,6 +161,7 @@ let package = Package(
                 .product(name: "CaptureTheScreen", package: "CaptureTheScreen"),
                 .product(name: "SharedCameraBus", package: "SharedCameraBus"),
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
+                .product(name: "ShareLiveData", package: "ShareLiveData"),
             ],
             swiftSettings: testSwift, linkerSettings: testLink),
     ]

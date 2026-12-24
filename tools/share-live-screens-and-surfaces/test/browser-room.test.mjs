@@ -2077,7 +2077,7 @@ test('R2: two people connect at the same moment, 20 times, and both get the pict
   }
 });
 
-test("R22: a removed person's stickers leave the board, checked on a real board item", { timeout: 300000, skip: SKIP }, async () => {
+test("R22: a removed person's stickers and lines leave the board, checked on what is shown", { timeout: 300000, skip: SKIP }, async () => {
   const env = await setupEnv();
   const people = [];
   try {
@@ -2117,8 +2117,13 @@ test("R22: a removed person's stickers leave the board, checked on a real board 
     assert.equal(real.kind, 'sticker');
     assert.equal(typeof real.layer_path, 'string', 'a real item carries its layer');
     assert.ok(await until(async () => (await boardOf(tablet.page)).some((i) => i.made_by === phoneId), { timeout: 12000 }), 'the tablet board has it too');
+    const rect = await pictureRect(phone.page);
+    await drawLine(phone.page, { x: rect.x + rect.w * 0.2, y: rect.y + rect.h * 0.6 }, { x: rect.x + rect.w * 0.6, y: rect.y + rect.h * 0.8 });
+    const linesOf = (page) => page.evaluate((id) => document.querySelectorAll(`[data-mark-ref][data-made-by="${id}"]`).length, phoneId);
+    for (const { page, name } of [host, tablet]) assert.ok(await until(async () => await linesOf(page) === 1, { timeout: 8000 }), `${name} shows the phone's line`);
 
     assert.equal(await removePerson(env.relay, room.roomId, room.hostToken, phoneId), 200);
+    for (const { page, name } of [host, tablet]) assert.ok(await until(async () => await linesOf(page) === 0, { timeout: 3000 }), `${name} drops the line within 3 s`);
     assert.ok(await until(async () => !(await boardOf(host.page)).some((i) => i.made_by === phoneId), { timeout: 3000 }), 'the host board drops the sticker within 3 s');
     assert.ok(await until(async () => !(await boardOf(tablet.page)).some((i) => i.made_by === phoneId), { timeout: 3000 }), 'the tablet board drops it within 3 s');
     assertNoPageErrors(people);
