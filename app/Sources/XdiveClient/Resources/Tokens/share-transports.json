@@ -89,6 +89,27 @@
       "ice_transport_policy": "all"
     }
   },
+  "meeting_networks": {
+    "_what": "Public Nostr relays where two people with the same link find each other (do-work/meeting_notes.mjs). Several are used at once. Each one let anybody pass on short notes that are not stored, and none names a rule against it in its own description (read Dec 24, 2026). Public MQTT brokers are left out on purpose: they say they are for testing only. Add or remove a row freely.",
+    "at_once": 5,
+    "urls": [
+      "wss://bucket.coracle.social",
+      "wss://relay.snort.social",
+      "wss://relay.ditto.pub",
+      "wss://relay.primal.net",
+      "wss://relay.nostr.net",
+      "wss://relay.nostr.com",
+      "wss://nostr.hifish.org",
+      "wss://nostr.overmind.lol",
+      "wss://nostrelay.circum.space",
+      "wss://relay.nostrhub.fr",
+      "wss://no.str.cr",
+      "wss://nostr.data.haus",
+      "wss://nostr.sathoarder.com",
+      "wss://soloco.nl",
+      "wss://nostr.azzamo.net"
+    ]
+  },
   "routes": [
     {
       "id": "managed_goxdive_rendezvous",
