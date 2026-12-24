@@ -6,16 +6,18 @@
 //! The words people read always come from that second file, so nothing out of an AI's work can reach a screen. The one
 //! exception, `about_one`, answers for a single AI when its owner asks.
 
-use crate::{collapse_ws, read_jsonl_tail, slice_chars, store};
+use crate::{collapse_ws, slice_chars, store};
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
+use std::cell::LazyCell;
 use std::collections::hash_map::RandomState;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::BuildHasher;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const WORDS: &str = include_str!("../../../read-data/what-an-ai-is-doing.json");
@@ -25,10 +27,14 @@ const STORES: &str = include_str!("../../../read-data/chat-stores.json");
 const THINKING_AFTER_MS: u64 = 3_000;
 /// A turn nobody wrote to for this long is not at work: its program stopped, or the computer slept.
 const STALE_AFTER_MS: u64 = 45 * 60_000;
-/// Logs changed within this time belong to sessions that may be at work.
+/// Logs changed within this time belong to sessions that may be at work. A session somebody knows to be open may be
+/// silent for as long as a turn may: a long step writes nothing.
 const LOG_FRESH: Duration = Duration::from_secs(120);
-const LOG_SCAN_EVERY: Duration = Duration::from_secs(10);
-const LOG_TAILS: [usize; 3] = [64 * 1024, 256 * 1024, 1024 * 1024];
+const LOG_SCAN_EVERY: Duration = Duration::from_secs(3);
+/// A log nobody wrote to for this long is only looked at again now and then.
+const LOG_OLD: Duration = Duration::from_secs(24 * 3600);
+const OLD_LOGS_EVERY: Duration = Duration::from_secs(60);
+const LOG_TAILS: [u64; 3] = [64 * 1024, 256 * 1024, 1024 * 1024];
 
 // ------------------------------------------------------------------ One step, and the word for it
 
@@ -377,8 +383,8 @@ impl Places {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct DoingRequest {
-    /// Chats somebody already knows, each by the names its program gives it (`{"CLAUDE_CODE_SESSION_ID": "…"}`), so the
-    /// log of one that was quiet for a while is found too.
+    /// Chats somebody knows to be open, each by the names its program gives it (`{"CLAUDE_CODE_SESSION_ID": "…"}`), so one
+    /// that is in the middle of a long step still counts as at work.
     pub sessions: Vec<HashMap<String, String>>,
     /// A turn that ended this long ago is still told, as finished or failed.
     pub recent_ms: Option<u64>,
@@ -491,7 +497,7 @@ fn look(req: &DoingRequest) -> (Vec<Seen>, Vec<Failed>) {
         if !file.is_file() {
             continue;
         }
-        match store::ask(&file, &place.doing.join("\n"), &[(":recent", &iso_ms(now.saturating_sub(recent)))]) {
+        match ask_store(&file, &place.doing.join("\n"), &iso_ms(now.saturating_sub(recent))) {
             Ok(rows) => {
                 for mut row in rows {
                     let mut take = |key: &str| row.remove(key).filter(|v| !v.trim().is_empty());
@@ -508,7 +514,7 @@ fn look(req: &DoingRequest) -> (Vec<Seen>, Vec<Failed>) {
                     let at = take("at").as_deref().and_then(ms_of_iso).unwrap_or(now);
                     let state = take("state").unwrap_or_else(|| "working".into());
                     let who = Who { id, id_is: place.id_is.clone(), source: place.id.clone(), session: take("session"), parent: take("parent"), provider: take("provider"), title: take("title"), windows: place.windows.clone() };
-                    seen.extend(row_of(words, who, step, open, &state, at, now));
+                    seen.extend(row_of(words, who, step, open, &state, at, now, recent));
                 }
             }
             Err(why) => failed.push(Failed { source: place.id.clone(), why }),
@@ -522,11 +528,8 @@ fn look(req: &DoingRequest) -> (Vec<Seen>, Vec<Failed>) {
                 continue;
             }
             let Some((step, open, state, at)) = read_log(log, &file) else { continue };
-            if state == "finished" && now.saturating_sub(at) > recent {
-                continue;
-            }
             let who = Who { id: session.clone(), id_is: log.id_is.clone(), source: log.id.clone(), session: Some(session), parent: None, provider: Some(log.provider.clone()), title: None, windows: Vec::new() };
-            seen.extend(row_of(words, who, step, open, state, at, now));
+            seen.extend(row_of(words, who, step, open, state, at, now, recent));
         }
     }
 
@@ -557,9 +560,10 @@ struct Who {
     windows: Vec<String>,
 }
 
-fn row_of(words: &Words, who: Who, step: Step, open: bool, state: &str, at: u64, now: u64) -> Option<Seen> {
+#[allow(clippy::too_many_arguments)]
+fn row_of(words: &Words, who: Who, step: Step, open: bool, state: &str, at: u64, now: u64, recent: u64) -> Option<Seen> {
     let quiet = now.saturating_sub(at);
-    if quiet > STALE_AFTER_MS || state == "idle" {
+    if quiet > STALE_AFTER_MS || state == "idle" || matches!(state, "finished" | "failed") && quiet > recent {
         return None;
     }
     let mut kind = words.kind(&step);
@@ -603,44 +607,100 @@ fn scrambled(path: &str) -> String {
     format!("{:016x}", SALT.get_or_init(RandomState::new).hash_one(path))
 }
 
+/// The rows of a store's question. While nothing was written to the store, its last answer still holds.
+fn ask_store(file: &Path, sql: &str, recent: &str) -> Result<Vec<HashMap<String, String>>, String> {
+    type Kept = HashMap<(PathBuf, String), (Vec<Option<(u64, SystemTime)>>, Vec<HashMap<String, String>>)>;
+    static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
+    let mark = |file: &Path| fs::metadata(file).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+    let mut side = file.as_os_str().to_owned();
+    side.push("-wal");
+    // Read before the question, so what is written meanwhile is asked for next time.
+    let marks = vec![mark(file), mark(Path::new(&side))];
+    let key = (file.to_path_buf(), sql.to_string());
+    let kept = KEPT.get_or_init(Default::default);
+    if let Some((before, rows)) = kept.lock().ok().and_then(|kept| kept.get(&key).cloned()) {
+        if before == marks {
+            return Ok(rows);
+        }
+    }
+    let rows = store::ask(file, sql, &[(":recent", recent)])?;
+    if let Ok(mut kept) = kept.lock() {
+        kept.insert(key, (marks, rows.clone()));
+    }
+    Ok(rows)
+}
+
 // ------------------------------------------------------------------ Logs: one line for each step
 
 type LogState = (Step, bool, &'static str, u64);
 
-/// The newest step of one session's log, and whether its turn goes on. Reads the end of the file only, more of it while a
-/// long line hides the last step. The same file, unchanged, is not read twice.
+/// How far one session's log is read, and what its newest step was there.
+#[derive(Default)]
+struct LogRead {
+    mark: Option<(u64, SystemTime)>,
+    /// Where the first line that was not whole yet begins.
+    upto: u64,
+    /// The step, whether it goes on, and its id.
+    last: Option<(Step, bool, String)>,
+    state: &'static str,
+    at: u64,
+}
+
+/// The newest step of one session's log, and whether its turn goes on. The first time only the end of the file is read,
+/// more of it while a long line hides the last step. After that, only what was added.
 fn read_log(log: &LogRow, file: &Path) -> Option<LogState> {
-    type Kept = HashMap<PathBuf, ((u64, SystemTime), Option<LogState>)>;
-    static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
+    static KEPT: OnceLock<Mutex<HashMap<PathBuf, LogRead>>> = OnceLock::new();
     let meta = fs::metadata(file).ok()?;
     let mark = (meta.len(), meta.modified().ok()?);
-    let kept = KEPT.get_or_init(Default::default);
-    if let Some((seen, state)) = kept.lock().ok()?.get(file) {
-        if *seen == mark {
-            return state.clone();
-        }
-    }
-    let at = mark.1.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-    let state = LOG_TAILS.iter().find_map(|bytes| last_step(log, read_jsonl_tail(file, *bytes), at).or_else(|| (meta.len() <= *bytes as u64).then_some(None)?));
-    let mut kept = kept.lock().ok()?;
+    let mut kept = KEPT.get_or_init(Default::default).lock().ok()?;
     if kept.len() > 400 {
         kept.clear();
     }
-    kept.insert(file.to_path_buf(), (mark, state.clone()));
-    state
+    let read = kept.entry(file.to_path_buf()).or_default();
+    if read.mark != Some(mark) {
+        let changed_at = mark.1.duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        if read.mark.is_some() && (read.upto..=read.upto + LOG_TAILS[2]).contains(&mark.0) {
+            read.add(log, file, read.upto, true, changed_at);
+        } else {
+            for tail in LOG_TAILS {
+                let from = mark.0.saturating_sub(tail);
+                *read = LogRead { state: "working", at: changed_at, ..LogRead::default() };
+                read.add(log, file, from, from == 0, changed_at);
+                if read.last.is_some() || from == 0 {
+                    break;
+                }
+            }
+        }
+        read.mark = Some(mark);
+    }
+    let (step, open, _) = read.last.clone()?;
+    Some((step, open, read.state, read.at))
 }
 
-fn last_step(log: &LogRow, lines: Vec<Map<String, Value>>, changed_at: u64) -> Option<LogState> {
-    let [step_is, done_is, think_is, answer_is, asked_is, finished_is] = log
-        .patterns
-        .get_or_init(|| [&log.step, &log.done, &log.think, &log.answer, &log.asked.is, &log.finished.is].map(|p| pattern(p).ok()));
-    let is = |p: &Option<Regex>, text: &str| p.as_ref().is_some_and(|p| !text.is_empty() && p.is_match(text));
-    let mut last: Option<(Step, bool, String)> = None;
-    let mut state = "working";
-    let mut at = changed_at;
-    for line in lines {
-        let line = Value::Object(line);
-        let entries: Vec<Value> = match dig(&line, &log.entries) {
+impl LogRead {
+    /// Takes in every line from `from` on. `whole`: a line begins there. What stands after the last line break may be half
+    /// a line: it counts if it can be read, and is read again with what follows.
+    fn add(&mut self, log: &LogRow, file: &Path, from: u64, whole: bool, changed_at: u64) {
+        let mut bytes = Vec::new();
+        let read = fs::File::open(file).and_then(|mut file| file.seek(SeekFrom::Start(from)).and_then(|_| file.read_to_end(&mut bytes)));
+        if read.is_err() {
+            return;
+        }
+        let begin = if whole { 0 } else { memchr::memchr(b'\n', &bytes).map_or(bytes.len(), |at| at + 1) };
+        self.upto = from + memchr::memrchr(b'\n', &bytes).map_or(begin, |at| at + 1) as u64;
+        for line in bytes[begin..].split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
+            if let Ok(line @ Value::Object(_)) = serde_json::from_str(&String::from_utf8_lossy(line)) {
+                self.take(log, &line, changed_at);
+            }
+        }
+    }
+
+    fn take(&mut self, log: &LogRow, line: &Value, changed_at: u64) {
+        let [step_is, done_is, think_is, answer_is, asked_is, finished_is] = log
+            .patterns
+            .get_or_init(|| [&log.step, &log.done, &log.think, &log.answer, &log.asked.is, &log.finished.is].map(|p| pattern(p).ok()));
+        let is = |p: &Option<Regex>, text: &str| p.as_ref().is_some_and(|p| !text.is_empty() && p.is_match(text));
+        let entries: Vec<Value> = match dig(line, &log.entries) {
             Some(Value::Array(list)) => list.clone(),
             Some(one @ Value::Object(_)) => vec![one.clone()],
             _ => Vec::new(),
@@ -653,11 +713,11 @@ fn last_step(log: &LogRow, lines: Vec<Map<String, Value>>, changed_at: u64) -> O
                 let entry = with_arguments(entry, log.arguments.as_deref());
                 let first = |paths: &[String]| paths.iter().map(|p| text_at(&entry, p)).find(|t| !t.is_empty()).unwrap_or_default();
                 let step = Step { kind: "tool".into(), tool: text_at(&entry, &log.tool), command: first(&log.command), file: first(&log.file), about: first(&log.about) };
-                last = Some((step, true, text_at(&entry, &log.step_id)));
-                (told, state) = (true, "working");
+                self.last = Some((step, true, text_at(&entry, &log.step_id)));
+                (told, self.state) = (true, "working");
             } else if is(done_is, &kind) {
                 answered = true;
-                if let Some((_, open, id)) = last.as_mut() {
+                if let Some((_, open, id)) = self.last.as_mut() {
                     if *id == text_at(entry, &log.done_id) {
                         *open = false;
                         told = true;
@@ -665,21 +725,20 @@ fn last_step(log: &LogRow, lines: Vec<Map<String, Value>>, changed_at: u64) -> O
                 }
             } else if is(think_is, &kind) || is(answer_is, &kind) {
                 let kind = if is(think_is, &kind) { "think" } else { "answer" };
-                last = Some((Step { kind: kind.into(), ..Step::default() }, false, String::new()));
-                (told, state) = (true, "working");
+                self.last = Some((Step { kind: kind.into(), ..Step::default() }, false, String::new()));
+                (told, self.state) = (true, "working");
             }
         }
-        if is(finished_is, &text_at(&line, &log.finished.at)) {
-            (told, state) = (true, "finished");
-        } else if !answered && is(asked_is, &text_at(&line, &log.asked.at)) {
-            last = Some((Step { kind: "think".into(), ..Step::default() }, false, String::new()));
-            (told, state) = (true, "working");
+        if is(finished_is, &text_at(line, &log.finished.at)) {
+            (told, self.state) = (true, "finished");
+        } else if !answered && is(asked_is, &text_at(line, &log.asked.at)) {
+            self.last = Some((Step { kind: "think".into(), ..Step::default() }, false, String::new()));
+            (told, self.state) = (true, "working");
         }
         if told {
-            at = ms_of_iso(&text_at(&line, &log.at)).unwrap_or(changed_at);
+            self.at = ms_of_iso(&text_at(line, &log.at)).unwrap_or(changed_at);
         }
     }
-    last.map(|(step, open, _)| (step, open, state, at))
 }
 
 /// Codex keeps a step's arguments as JSON in a text.
@@ -705,69 +764,94 @@ fn text_at(value: &Value, path: &str) -> String {
     }
 }
 
-/// The logs of sessions that may be at work: the ones somebody knows, and every one written to lately.
-fn fresh_logs(log: &LogRow, home: &str, known: &[HashMap<String, String>]) -> Vec<(String, PathBuf)> {
-    type Scans = HashMap<(String, String), (Instant, Vec<(String, PathBuf)>)>;
-    static SCANS: OnceLock<Mutex<Scans>> = OnceLock::new();
+/// One session's log, and when it was written to last.
+struct Log {
+    session: String,
+    file: PathBuf,
+    changed: SystemTime,
+}
+
+impl Log {
+    fn quiet_for(&self) -> Duration {
+        self.changed.elapsed().unwrap_or_default()
+    }
+}
+
+/// Every log of one program, looked for again every few seconds.
+fn all_logs(log: &LogRow, home: &str) -> Arc<Vec<Log>> {
+    /// When it was looked for, when the old ones were looked at too, and what was there.
+    type Kept = HashMap<String, (Instant, Instant, Arc<Vec<Log>>)>;
+    static KEPT: OnceLock<Mutex<Kept>> = OnceLock::new();
     let pattern = log.files.replacen('~', home, 1);
-    let key = (log.id.clone(), pattern.clone());
-    let fresh = |p: &Path| fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|m| m.elapsed().ok()).is_none_or(|e| e < LOG_FRESH);
-    let Ok(mut scans) = SCANS.get_or_init(Default::default).lock() else { return Vec::new() };
-    let stale = scans.get(&key).is_none_or(|(at, _)| at.elapsed() > LOG_SCAN_EVERY);
-    if stale {
-        let found = matching(&pattern).into_iter().filter(|(_, p)| fresh(p)).collect();
-        scans.insert(key.clone(), (Instant::now(), found));
+    let Ok(mut kept) = KEPT.get_or_init(Default::default).lock() else { return Arc::default() };
+    let before = kept.get(&pattern);
+    if let Some((_, _, logs)) = before.filter(|(at, ..)| at.elapsed() < LOG_SCAN_EVERY) {
+        return logs.clone();
     }
-    let mut out: Vec<(String, PathBuf)> = scans.get(&key).map(|(_, f)| f.clone()).unwrap_or_default();
-    drop(scans);
-    for id in known.iter().filter_map(|names| names.get(&log.id_is)).filter(|id| plain_id(id)) {
-        if !out.iter().any(|(told, _)| told == id) {
-            out.extend(matching(&pattern.replace("{session}", id)).into_iter().map(|(_, p)| (id.clone(), p)).filter(|(_, p)| fresh(p)));
-        }
-    }
-    out
+    let old_too = before.is_none_or(|(_, at, _)| at.elapsed() > OLD_LOGS_EVERY);
+    let old: HashMap<&Path, SystemTime> = match before {
+        Some((_, _, logs)) if !old_too => logs.iter().filter(|log| log.quiet_for() > LOG_OLD).map(|log| (log.file.as_path(), log.changed)).collect(),
+        _ => HashMap::new(),
+    };
+    let changed = |file: &Path| old.get(file).copied().or_else(|| fs::metadata(file).ok().filter(|m| m.is_file())?.modified().ok());
+    let logs = Arc::new(matching(&pattern).into_iter().filter_map(|(session, file)| Some(Log { changed: changed(&file)?, session, file })).collect::<Vec<_>>());
+    let old_at = before.filter(|_| !old_too).map_or_else(Instant::now, |(_, at, _)| *at);
+    kept.insert(pattern, (Instant::now(), old_at, logs.clone()));
+    logs
 }
 
-fn plain_id(id: &str) -> bool {
-    !id.is_empty() && id.len() < 80 && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+/// The logs of sessions that may be at work: the ones written to lately, and for longer the ones of a session that is open.
+fn fresh_logs(log: &LogRow, home: &str, open: &[HashMap<String, String>]) -> Vec<(String, PathBuf)> {
+    let open: HashSet<&String> = open.iter().filter_map(|names| names.get(&log.id_is)).collect();
+    all_logs(log, home)
+        .iter()
+        .filter(|log| log.quiet_for() < if open.contains(&log.session) { Duration::from_millis(STALE_AFTER_MS) } else { LOG_FRESH })
+        .map(|log| (log.session.clone(), log.file.clone()))
+        .collect()
 }
 
-/// The files a pattern names, each with what stood at `{session}`. `*` stands for anything inside one folder's name.
+/// The places a pattern names, each with what stood at `{session}`. `*` stands for anything inside one folder's name.
+/// A folder that did not change since is not listed again.
 fn matching(pattern: &str) -> Vec<(String, PathBuf)> {
+    type Fits = Vec<(Option<String>, PathBuf)>;
+    static KEPT: OnceLock<Mutex<HashMap<(PathBuf, String), (SystemTime, Fits)>>> = OnceLock::new();
+    let Ok(mut kept) = KEPT.get_or_init(Default::default).lock() else { return Vec::new() };
     let mut found = vec![(String::new(), PathBuf::from("/"))];
     for part in pattern.split('/').filter(|p| !p.is_empty()) {
         if !part.contains('*') && !part.contains("{session}") {
             found.iter_mut().for_each(|(_, p)| p.push(part));
             continue;
         }
-        let shape = format!("^{}$", regex::escape(part).replace("\\*", ".*").replace("\\{session\\}", "([0-9A-Za-z_-]{8,}?)"));
-        let Ok(shape) = Regex::new(&shape) else { return Vec::new() };
-        found = found
-            .iter()
-            .filter_map(|(session, folder)| Some((session, fs::read_dir(folder).ok()?)))
-            .flat_map(|(session, entries)| {
-                let shape = &shape;
-                entries.flatten().filter_map(move |entry| {
-                    let name = entry.file_name().to_string_lossy().into_owned();
-                    let hit = shape.captures(&name)?;
-                    Some((hit.get(1).map(|m| m.as_str().to_string()).unwrap_or_else(|| session.clone()), entry.path()))
-                })
-            })
-            .collect();
+        let shape = LazyCell::new(|| Regex::new(&format!("^{}$", regex::escape(part).replace("\\*", ".*").replace("\\{session\\}", "([0-9A-Za-z_-]{8,}?)"))));
+        let list = |folder: &Path| -> Option<Fits> {
+            let shape = shape.as_ref().ok()?;
+            let fits = fs::read_dir(folder).ok()?.flatten().filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                let hit = shape.captures(&name)?;
+                Some((hit.get(1).map(|m| m.as_str().to_string()), entry.path()))
+            });
+            Some(fits.collect())
+        };
+        let mut inside = Vec::new();
+        for (session, folder) in found {
+            let Ok(changed) = fs::metadata(&folder).and_then(|m| m.modified()) else { continue };
+            let key = (folder, part.to_string());
+            if kept.get(&key).is_none_or(|(at, _)| *at != changed) {
+                let Some(fits) = list(&key.0) else { continue };
+                kept.insert(key.clone(), (changed, fits));
+            }
+            inside.extend(kept[&key].1.iter().map(|(own, path)| (own.clone().unwrap_or_else(|| session.clone()), path.clone())));
+        }
+        found = inside;
     }
-    found.retain(|(_, p)| p.is_file());
     found
 }
 
 /// The AI's own sentence about its step, from its log.
 fn own_sentence(req: &DoingRequest, session: &str) -> Option<String> {
     let home = req.home.clone().or_else(|| std::env::var("HOME").ok())?;
-    if !plain_id(session) {
-        return None;
-    }
     Places::shipped().logs.iter().find_map(|log| {
-        let file = matching(&log.files.replacen('~', &home, 1).replace("{session}", session)).pop()?.1;
-        let (step, open, ..) = read_log(log, &file)?;
+        let (step, open, ..) = all_logs(log, &home).iter().filter(|one| one.session == session).find_map(|one| read_log(log, &one.file))?;
         (open && !step.about.is_empty()).then_some(step.about)
     })
 }
@@ -1032,6 +1116,89 @@ mod tests {
         assert_eq!(from_log(&[asked]).0.unwrap().say, "Thinking");
     }
 
+    /// A long step writes nothing for a long time. The session is at work as long as somebody knows it is open.
+    #[test]
+    fn a_long_step_counts_while_its_session_is_open() {
+        let home = tempfile::tempdir().unwrap();
+        let mut step = used_line("t1", "Bash", json!({ "command": "cargo test" }));
+        step["timestamp"] = json!(iso_ms(NOW - 600_000));
+        log_file(home.path(), &[step]);
+        let log = fs::File::options().write(true).open(home.path().join(".claude/projects/p/11111111-aaaa.jsonl")).unwrap();
+        log.set_modified(SystemTime::now() - Duration::from_secs(600)).unwrap();
+        let mut places: Value = serde_json::from_str(STORES).unwrap();
+        places["stores"] = json!([]);
+        let mut req = request(home.path(), places);
+        assert_eq!(doing(&req).rows, []);
+        req.sessions = vec![HashMap::from([("CLAUDE_CODE_SESSION_ID".into(), "11111111-aaaa".into())])];
+        assert_eq!(doing(&req).rows[0].say, "Running tests");
+    }
+
+    /// What did not change is not asked twice, and what did is seen at once.
+    #[test]
+    fn a_new_log_and_a_new_row_are_seen() {
+        let home = tempfile::tempdir().unwrap();
+        for folder in ["a", "b"] {
+            fs::create_dir(home.path().join(folder)).unwrap();
+        }
+        let pattern = format!("{}/*/{{session}}.log", home.path().display());
+        let seen = || {
+            let mut all: Vec<String> = matching(&pattern).into_iter().map(|(session, _)| session).collect();
+            all.sort();
+            all
+        };
+        assert_eq!(seen(), [""; 0]);
+        fs::write(home.path().join("a/11111111.log"), "").unwrap();
+        fs::write(home.path().join("b/no-log-at-all"), "").unwrap();
+        assert_eq!((seen(), seen()), (vec!["11111111".to_string()], vec!["11111111".to_string()]));
+        fs::write(home.path().join("b/22222222.log"), "").unwrap();
+        assert_eq!(seen(), ["11111111", "22222222"]);
+        fs::remove_file(home.path().join("a/11111111.log")).unwrap();
+        assert_eq!(seen(), ["22222222"]);
+
+        let req = one_store(home.path(), &format!("('a','First',NULL,NULL,'working','{}','cmd','running',NULL,'cargo test',NULL)", iso_ms(NOW - 500)));
+        assert_eq!((doing(&req).rows.len(), doing(&req).rows.len()), (1, 1));
+        store::make(&home.path().join("s.db"), &format!("INSERT INTO t VALUES ('b','Second',NULL,NULL,'finished','{}','cmd','completed',NULL,'ls',NULL);", iso_ms(NOW - 500)));
+        assert_eq!(doing(&req).rows.len(), 2);
+        // Nothing was written since, but the one that ended is no longer news.
+        assert_eq!(doing(&DoingRequest { now_ms: Some(NOW + 60_000), ..req }).rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), ["a"]);
+    }
+
+    /// A log that grows, half a line at a time too, says the same as one read from its start.
+    #[test]
+    fn a_log_that_grows_is_read_on_from_where_it_was() {
+        let places: Places = serde_json::from_str(STORES).unwrap();
+        let log = places.logs.iter().find(|log| log.id_is == "CLAUDE_CODE_SESSION_ID").unwrap();
+        let ended = |id: &str| json!({ "type": "user", "timestamp": iso_ms(NOW - 100), "message": { "content": [{ "type": "tool_result", "tool_use_id": id, "content": "x".repeat(90_000) }] } });
+        let lines = [
+            json!({ "type": "user", "timestamp": iso_ms(NOW - 9_000), "message": { "content": "do it" } }),
+            used_line("t1", "Bash", json!({ "command": "cargo test" })),
+            ended("t1"),
+            used_line("t2", "Read", json!({ "file_path": "/a.rs" })),
+            ended("t1"),
+            ended("t2"),
+            json!({ "type": "assistant", "timestamp": iso_ms(NOW - 50), "message": { "stop_reason": "end_turn", "content": [{ "type": "text", "text": "Done é." }] } }),
+        ];
+        let folder = tempfile::tempdir().unwrap();
+        let (grows, whole) = (folder.path().join("grows.jsonl"), folder.path().join("whole.jsonl"));
+        let mut text = Vec::new();
+        for (n, line) in lines.iter().enumerate() {
+            let line = format!("{line}\n").into_bytes();
+            for part in [&line[..line.len() / 2], &line[line.len() / 2..]] {
+                text.extend_from_slice(part);
+                fs::write(&grows, &text).unwrap();
+                fs::write(&whole, &text).unwrap();
+                let once = whole.with_file_name(format!("{n}-{}.jsonl", text.len()));
+                fs::rename(&whole, &once).unwrap();
+                let (grown, once) = (read_log(log, &grows), read_log(log, &once));
+                let told = |state: &Option<LogState>| state.as_ref().map(|(step, open, state, at)| (step.tool.clone(), step.kind.clone(), *open, *state, *at));
+                assert_eq!(told(&grown), told(&once), "after line {n}");
+            }
+        }
+        // Written anew and shorter: it starts over.
+        fs::write(&grows, format!("{}\n", lines[1])).unwrap();
+        assert_eq!(read_log(log, &grows).unwrap().0.tool, "Bash");
+    }
+
     #[test]
     fn a_broken_log_gives_a_row_or_nothing_and_never_stops() {
         assert_eq!(from_log(&[]).0, None);
@@ -1062,13 +1229,5 @@ mod tests {
             })
             .collect();
         assert_eq!(says, [None, None, Some("Reading".into()), Some("Reading".into()), Some("Reading".into())]);
-    }
-
-    #[test]
-    fn a_session_name_cannot_walk_out_of_its_folder() {
-        for id in ["../../etc/passwd", "a/b", "", "*", "x y"] {
-            assert!(!plain_id(id), "{id}");
-        }
-        assert!(plain_id("8e7a2767-776b-4867-8776-29634d2b6d1a"));
     }
 }

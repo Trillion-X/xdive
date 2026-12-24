@@ -3,6 +3,8 @@
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::io::Read;
 use std::os::raw::{c_char, c_int, c_void};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -54,8 +56,9 @@ impl Drop for Question {
     }
 }
 
-/// The file as an address, and whether its program has it open. One that closed cleanly leaves no `-wal` file, and a
-/// read-only open cannot make one: it is then read as it stands.
+/// The file as an address, and whether it may stay open. A store that keeps its changes in a `-wal` file has none once its
+/// program closed it, and a read-only open cannot make one: it is read as it stands. Every other store is read with its
+/// program's locks, so never half-written.
 fn address(file: &Path) -> (String, bool) {
     let mut uri = String::from("file:");
     for byte in file.to_string_lossy().bytes() {
@@ -67,11 +70,17 @@ fn address(file: &Path) -> (String, bool) {
     }
     let mut side = file.as_os_str().to_owned();
     side.push("-wal");
-    let live = Path::new(&side).exists();
+    let live = Path::new(&side).exists() || !uses_wal(file);
     if !live {
         uri.push_str("?immutable=1");
     }
     (uri, live)
+}
+
+/// The file's 19th byte says how changes are written to it: 2 is with a `-wal` file.
+fn uses_wal(file: &Path) -> bool {
+    let mut head = [0; 19];
+    File::open(file).and_then(|mut file| file.read_exact(&mut head)).is_ok() && head[18] == 2
 }
 
 /// Opening a store costs more than asking it, so a live one stays open between questions (nothing is held while it waits).
@@ -97,7 +106,7 @@ fn open(file: &Path) -> Result<(Db, bool), String> {
 /// The rows of one question. A column that is empty in the store is not in its row. `values` fill the named places (`:since`).
 pub fn ask(file: &Path, sql: &str, values: &[(&str, &str)]) -> Result<Vec<HashMap<String, String>>, String> {
     let sql = CString::new(sql).map_err(|_| "the question holds a nul".to_string())?;
-    let number = std::fs::metadata(file).map_err(|e| e.to_string())?.ino();
+    let number = file.metadata().map_err(|e| e.to_string())?.ino();
     let kept = open_stores().lock().ok().and_then(|mut all| all.remove(file)).filter(|(n, _)| *n == number);
     let (db, live) = match kept {
         Some((_, db)) => (db, true),
@@ -164,6 +173,11 @@ fn ask_open(db: &Db, sql: &CStr, values: &[(&str, &str)]) -> Result<Vec<HashMap<
 
 #[cfg(test)]
 pub fn make(file: &Path, sql: &str) {
+    write(file, sql);
+}
+
+#[cfg(test)]
+fn write(file: &Path, sql: &str) -> Db {
     #[link(name = "sqlite3")]
     extern "C" {
         fn sqlite3_exec(db: *mut c_void, sql: *const c_char, each: *const c_void, arg: *mut c_void, err: *mut *mut c_char) -> c_int;
@@ -174,5 +188,31 @@ pub fn make(file: &Path, sql: &str) {
         assert_eq!(sqlite3_open_v2(file.as_ptr(), &mut raw, 0x2 | 0x4, ptr::null()), OK);
         let db = Db(raw);
         assert_eq!(sqlite3_exec(db.0, sql.as_ptr(), ptr::null(), ptr::null_mut(), ptr::null_mut()), OK);
+        db
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_store_is_never_read_half_written() {
+        let home = tempfile::tempdir().unwrap();
+        let says = |file: &Path| ask(file, "select a from t", &[]).map(|rows| rows.iter().map(|r| r["a"].clone()).collect::<Vec<_>>());
+        for mode in ["delete", "wal"] {
+            let file = home.path().join(mode);
+            make(&file, &format!("pragma journal_mode = {mode}; create table t(a); insert into t values('one');"));
+            assert_eq!(says(&file).unwrap(), ["one"], "{mode}, closed");
+            let writer = write(&file, "begin exclusive; update t set a = 'half';");
+            match mode {
+                "wal" => assert_eq!(says(&file).unwrap(), ["one"], "what was there before"),
+                _ => assert!(says(&file).unwrap_err().contains("locked")),
+            }
+            drop(writer);
+            assert_eq!(says(&file).unwrap(), ["one"], "{mode}, taken back");
+            make(&file, "update t set a = 'two'");
+            assert_eq!(says(&file).unwrap(), ["two"], "{mode}, written");
+        }
     }
 }
