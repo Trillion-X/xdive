@@ -1580,12 +1580,6 @@ fn wave7_hub_lifecycle_mcp_and_cli_native_socket_http_and_ffi() {
     assert_eq!(mtok_ok, 200);
     assert!(mtok_body["expected"].as_str().unwrap().starts_with("Bearer "));
 
-    let sock_pt = send_socket(
-        &sock,
-        &json!({ "op": "mcp_format_point", "instruction": "Click \"Apply\"" }),
-    );
-    assert_eq!(sock_pt["value"]["line"], "point \"Click \\\"Apply\\\"\"");
-
     // 5. Direct C-ABI FFI roundtrip for Wave 7 ops
     let call_ffi = |payload: Value| -> Value {
         let c_in = CString::new(payload.to_string()).unwrap();

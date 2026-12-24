@@ -1,0 +1,34 @@
+{
+  "about": "What an AI can draw on the person's screen (crates/xdive-daemon computer_rpc/marks.rs), and how the answer tells it. seconds: how long a mark stays. at_once: how many one call draws. longest_text: the words beside a mark. spot: how wide a place is that nothing stands at, in pixels. kinds: id is what the app draws and what kind takes; also: other words for it; did: the answer, with {at} the thing, {to} the second one, {text} the words and {n} the number; without_at: the answer when at names nothing; needs: what must be given; several: what more than one thing in at means (each: a mark for each, together: one round all, next: from one to the next); words_first: a text of that name goes before a button of that name; counts: it is numbered; keeps: it stays until it is cleared. fields: what each input is, for an answer that asks for it. refusals: why the app did not draw one.",
+  "seconds": 6,
+  "at_once": 12,
+  "longest_text": 140,
+  "spot": 44,
+  "with_text": ", with {text} beside it",
+  "fields": {
+    "at": "at, the words on the thing you mean, like \"Send\"",
+    "to": "to, the words on the thing it goes to",
+    "text": "text, the words to write",
+    "draw": "draw, an SVG path like M 0 0 L 100 50"
+  },
+  "kinds": [
+    { "id": "circle", "did": "Circled {at}", "needs": ["at"], "also": ["ellipse", "oval", "ring", "round", "dot", "loop", "mark", "spotlight", "point"] },
+    { "id": "box", "did": "Drew a box round {at}", "needs": ["at"], "several": "together", "also": ["rect", "rectangle", "square", "frame", "outline", "border", "group"] },
+    { "id": "highlight", "did": "Highlighted {at}", "needs": ["at"], "words_first": true, "also": ["marker"] },
+    { "id": "underline", "did": "Underlined {at}", "needs": ["at"], "words_first": true, "also": ["underscore"] },
+    { "id": "arrow", "did": "Drew an arrow from {at} to {to}", "without_at": "Drew an arrow to {to}", "needs": ["to"], "several": "next", "also": ["pointer", "path", "route", "flow", "trail"] },
+    { "id": "line", "did": "Drew a line from {at} to {to}", "needs": ["at", "to"], "several": "next", "also": ["connect", "connection"] },
+    { "id": "label", "did": "Wrote {text} beside {at}", "without_at": "Wrote {text} on the screen", "needs": ["text"], "also": ["note", "callout", "text", "caption", "comment", "write"] },
+    { "id": "step", "did": "Put {n} on {at}", "needs": ["at"], "counts": true, "also": ["steps", "number", "numbers", "badge"] },
+    { "id": "cover", "did": "Covered {at}", "needs": ["at"], "keeps": true, "also": ["hide", "blur", "redact", "mask"] },
+    { "id": "draw", "did": "Drew it over {at}", "without_at": "Drew it on the screen", "needs": ["draw"], "also": ["drawing", "svg", "shape", "pen", "freehand", "sketch"] }
+  ],
+  "refusals": {
+    "paused": "Nothing was drawn, because the person turned drawing off. Tell them in words.",
+    "password": "{at} was not marked. xDive draws nothing on a password.",
+    "gone": "{at} went away in that moment. Look again, and name what you see now.",
+    "off_screen": "{at} is out of sight. Scroll to it first.",
+    "covered": "{at} is behind another window now, so nothing was drawn there.",
+    "unreadable": "That path could not be read. draw takes an SVG path, like M 0 0 L 100 50."
+  }
+}

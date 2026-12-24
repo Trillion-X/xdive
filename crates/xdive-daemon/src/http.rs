@@ -407,10 +407,6 @@ fn handle_mcp_http_post(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Op
             std::process::id()
         ),
         hold_present: false,
-        voice: std::env::var("XDIVE_VOICE")
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty()),
         where_map: json!({}),
     };
     let mut ctx = crate::mcp_stdio::McpSessionContext::new(mcp_cfg);
@@ -1789,15 +1785,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
             (code, resp)
         }
-        ("POST", "/v1/mcp/format-point") | ("POST", "/api/mcp/format-point") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::mcp_ops::dispatch_mcp_op("mcp_format_point", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "mcp_format_point failed" }));
-            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
-            (code, resp)
-        }
         ("POST", "/v1/hub/classify-op") | ("POST", "/api/hub/classify-op") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
                 return (400, json!({ "ok": false, "error": "invalid JSON body" }));
@@ -2036,8 +2023,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/mcp")
         | (_, "/v1/mcp/validate-token")
         | (_, "/api/mcp/validate-token")
-        | (_, "/v1/mcp/format-point")
-        | (_, "/api/mcp/format-point")
         | (_, "/v1/hub/classify-op")
         | (_, "/api/hub/classify-op")
         | (_, "/v1/hub/task-id-block")
@@ -2580,7 +2565,7 @@ mod context_http_tests {
             "xdive_observe",
             "xdive_act",
             "xdive_run_task",
-            "xdive_point",
+            "xdive_mark",
             "xdive_actors",
             "xdive_decisions",
             "xdive_surface_share",
@@ -2618,7 +2603,7 @@ mod context_http_tests {
             "jsonrpc": "2.0",
             "id": 4,
             "method": "tools/call",
-            "params": { "name": "xdive_point", "arguments": { "instruction": "" } }
+            "params": { "name": "xdive_act", "arguments": { "lines": [] } }
         });
         let (bt_code, _, bt_body) =
             raw_http_call(addr, "POST", "/mcp", &[], &bad_tool_req.to_string());
@@ -2626,7 +2611,7 @@ mod context_http_tests {
         let bt_val: Value = serde_json::from_str(&bt_body).unwrap();
         assert_eq!(bt_val["result"]["isError"], true);
         let err_msg = bt_val["result"]["content"][0]["text"].as_str().unwrap_or("");
-        assert!(err_msg.contains("instruction"), "unexpected error: {err_msg}");
+        assert!(err_msg.contains("Give at least one line"), "unexpected error: {err_msg}");
 
         handle.stop();
         let _ = std::fs::remove_dir_all(&dir);

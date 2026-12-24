@@ -1,0 +1,492 @@
+//! `mark`: shows the person something on their own screen. An AI names what it sees there, and its cursor circles it, points an
+//! arrow at it or writes beside it. Nothing is ever pressed. What can be drawn, and how each is told, are rows of
+//! `read-data/mark-kinds.json`.
+
+use super::line::{error, on, On};
+use super::things::Asking;
+use super::{shown_as, signs, text, who, yes, ComputerRpcHub, NEXT_CMD_SEQ, NOT_OPEN};
+use crate::element_store::AxSnapshotTable;
+use crate::look_up::{said, thing_at, For};
+use crate::state::{DaemonError, DaemonState};
+use crate::target_resolver::{load_target_resolver_policy, ResolvedTarget};
+use serde::Deserialize;
+use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::OnceLock;
+use std::time::Duration;
+
+/// How long the app may take to say what it draws.
+const MAY_TAKE: Duration = Duration::from_secs(10);
+const LONGEST_PATH: usize = 20_000;
+/// A place means the thing that stands there, unless that thing fills more than one part in this many of the screen.
+const SMALL: i64 = 30;
+
+static NEXT_MARK_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Deserialize)]
+struct Rows {
+    seconds: u64,
+    at_once: usize,
+    longest_text: usize,
+    spot: i32,
+    with_text: String,
+    fields: BTreeMap<String, String>,
+    kinds: Vec<Kind>,
+    refusals: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct Kind {
+    id: String,
+    also: Vec<String>,
+    did: String,
+    without_at: Option<String>,
+    needs: Vec<String>,
+    #[serde(default)]
+    several: Several,
+    #[serde(default)]
+    words_first: bool,
+    #[serde(default)]
+    counts: bool,
+    #[serde(default)]
+    keeps: bool,
+}
+
+/// What more than one thing in `at` means.
+#[derive(Clone, Copy, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Several {
+    #[default]
+    Each,
+    Together,
+    Next,
+}
+
+fn rows() -> &'static Rows {
+    static ROWS: OnceLock<Rows> = OnceLock::new();
+    ROWS.get_or_init(|| serde_json::from_str(include_str!("../../read-data/mark-kinds.json")).expect("mark-kinds.json parses"))
+}
+
+fn kind(word: &str) -> Option<&'static Kind> {
+    let word = word.trim().to_lowercase();
+    rows().kinds.iter().find(|kind| kind.id == word || kind.also.contains(&word))
+}
+
+/// What a mark goes on.
+enum Where {
+    Thing(On),
+    Screen,
+}
+
+/// One mark as an AI asks for it.
+struct Asked {
+    kind: &'static Kind,
+    at: Vec<Where>,
+    to: Vec<Where>,
+    /// Only a part of the last thing it names, or of the screen: left, top, width, height.
+    part: Option<[f64; 4]>,
+    near: Option<String>,
+    text: Option<String>,
+    path: Option<String>,
+    keep: bool,
+    /// There is no such kind.
+    unknown: Option<String>,
+}
+
+impl Asked {
+    /// The marks of a call: the one it describes, or those in `marks`, for which it gives what they leave out.
+    fn all(req: &Map<String, Value>) -> Result<Vec<Self>, String> {
+        let Some(marks) = req.get("marks").and_then(Value::as_array).filter(|marks| !marks.is_empty()) else {
+            return Ok(vec![Self::read(req)?]);
+        };
+        let whole = |mark: &Value| {
+            let own = mark.as_object().cloned().unwrap_or_else(|| Map::from_iter([("at".to_string(), mark.clone())]));
+            req.iter().filter(|(key, _)| *key != "marks").map(|(key, value)| (key.clone(), value.clone())).chain(own).collect::<Map<_, _>>()
+        };
+        marks.iter().map(|mark| Self::read(&whole(mark))).collect()
+    }
+
+    fn read(req: &Map<String, Value>) -> Result<Self, String> {
+        let (mut at, mut to) = (things(req.get("at"))?, things(req.get("to"))?);
+        let part = req.get("box").filter(|part| !part.is_null()).map(part).transpose()?;
+        let path = text(req, "draw").map(String::from);
+        let words = text(req, "text").map(|words| words.split_whitespace().collect::<Vec<_>>().join(" "));
+        let longest = rows().longest_text;
+        let words = words.map(|words| if words.chars().count() > longest { format!("{}…", words.chars().take(longest - 1).collect::<String>().trim_end()) } else { words });
+        let named = text(req, "kind");
+        let fits = match () {
+            _ if path.is_some() => "draw",
+            _ if !to.is_empty() => "arrow",
+            _ if !at.is_empty() => "circle",
+            _ if part.is_some() => "box",
+            _ if words.is_some() => "label",
+            _ => "circle",
+        };
+        let kind = named.and_then(self::kind).or_else(|| self::kind(fits)).expect("every kind that is chosen here is a row");
+        if kind.several != Several::Next {
+            at.append(&mut to); // a box from one thing to another goes round both
+        } else if to.is_empty() && at.len() < 2 {
+            to.append(&mut at); // an arrow and one thing: it points there
+        }
+        let end = if kind.several == Several::Next { &mut to } else { &mut at };
+        if part.is_some() && end.is_empty() {
+            end.push(Where::Screen);
+        }
+        let asked = Self {
+            kind,
+            at,
+            to,
+            part,
+            near: text(req, "near").map(String::from),
+            text: words,
+            path,
+            keep: kind.keeps || yes(req, "keep"),
+            unknown: named.filter(|word| self::kind(word).is_none()).map(String::from),
+        };
+        match kind.needs.iter().find(|field| !asked.has(field)) {
+            Some(field) => Err(format!("Give {}.", rows().fields[field])),
+            None if asked.path.as_ref().is_some_and(|path| path.len() > LONGEST_PATH || !path.starts_with(['M', 'm'])) => Err(rows().refusals["unreadable"].clone()),
+            None => Ok(asked),
+        }
+    }
+
+    fn has(&self, field: &str) -> bool {
+        match field {
+            "at" => !self.at.is_empty(),
+            "to" => !self.to.is_empty() || self.at.len() > 1,
+            "text" => self.text.is_some(),
+            _ => self.path.is_some(),
+        }
+    }
+
+    /// What is drawn as one: from these things, to that one.
+    fn each(&self) -> Vec<(&[Where], Option<&Where>)> {
+        match self.kind.several {
+            Several::Together => vec![(&self.at, None)],
+            Several::Next if self.to.is_empty() => self.at.windows(2).map(|two| (&two[..1], Some(&two[1]))).collect(),
+            Several::Next if self.at.is_empty() => self.to.iter().map(|to| (&[][..], Some(to))).collect(),
+            Several::Next => self.at.chunks(1).flat_map(|at| self.to.iter().map(move |to| (at, Some(to)))).collect(),
+            Several::Each if self.at.is_empty() => vec![(&[], None)],
+            Several::Each => self.at.chunks(1).map(|at| (at, None)).collect(),
+        }
+    }
+
+    fn want(&self) -> For {
+        For::Mark { words_first: self.kind.words_first }
+    }
+}
+
+/// `"Send"`, `"#7"`, `"640 400"`, `[640, 400]`, or a list of such.
+fn things(value: Option<&Value>) -> Result<Vec<Where>, String> {
+    Ok(match value {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::String(words)) if words.trim().is_empty() => Vec::new(),
+        Some(Value::String(words)) => vec![Where::Thing(on(words))],
+        Some(Value::Number(n)) => vec![Where::Thing(on(&n.to_string()))],
+        Some(Value::Array(all)) => match all.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>().as_deref() {
+            Some([x, y]) => vec![Where::Thing(On::Place(*x, *y))],
+            _ => all.iter().map(|one| things(Some(one))).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect(),
+        },
+        Some(_) => return Err(format!("Give {}.", rows().fields["at"])),
+    })
+}
+
+/// `[50, 0, 50, 100]` is the right half: percent. With a number above 100 they are pixels, and none above 1 means parts of 1.
+fn part(value: &Value) -> Result<[f64; 4], String> {
+    let numbers: Option<Vec<f64>> = value.as_array().and_then(|all| all.iter().map(Value::as_f64).collect());
+    let part: Option<[f64; 4]> = numbers.and_then(|all| all.try_into().ok()).filter(|part: &[f64; 4]| part[2] > 0.0 && part[3] > 0.0);
+    let part = part.ok_or("Give box as left, top, width and height in percent, like [50, 0, 50, 100] for the right half.")?;
+    Ok(if part.iter().all(|n| *n <= 1.0) { part.map(|n| n * 100.0) } else { part })
+}
+
+/// Where a mark goes, as the app gets it, and what the answer calls it.
+struct Spot {
+    wire: Value,
+    said: String,
+    app: Option<String>,
+}
+
+/// A mark that is ready to be drawn. `did`: what the AI is told then.
+struct Mark {
+    id: String,
+    wire: Value,
+    did: String,
+    on: Vec<String>,
+    keep: bool,
+}
+
+/// One call: who draws, and what is on the screen now.
+struct Drawing<'a> {
+    hub: &'a ComputerRpcHub,
+    by: Asking<'a>,
+    signs: String,
+    list: Option<AxSnapshotTable>,
+    /// The number of the last step.
+    step: u32,
+}
+
+impl ComputerRpcHub {
+    /// `mark`: `{at, kind?, to?, text?, near?, box?, draw?, keep?, marks?, clear?}`. The answer says in words what was marked, or
+    /// why nothing was.
+    pub fn op_mark(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let no = DaemonError::BadRequest;
+        if !self.has_active_session() {
+            return Err(no(NOT_OPEN.to_string()));
+        }
+        let who = who(req);
+        if let Some(ids) = cleared(req.get("clear")) {
+            let gone = self.clear_marks(&shown_as(state, &who), &ids).map_err(no)?;
+            if ["at", "to", "box", "text", "draw", "marks"].iter().all(|field| req.get(*field).is_none_or(Value::is_null)) {
+                return Ok(Value::String(gone));
+            }
+        }
+        let asked = Asked::all(req).map_err(no)?;
+        let policy = load_target_resolver_policy();
+        // One look for everything it names. A note that goes beside nothing needs none.
+        let on = |mark: &'_ Asked| mark.at.iter().chain(&mark.to).count() > 0 || mark.path.is_some();
+        let is_there = |list: &AxSnapshotTable| {
+            asked.iter().all(|mark| {
+                mark.at.iter().chain(&mark.to).all(|on| match on {
+                    Where::Thing(On::Place(..)) | Where::Screen => true,
+                    Where::Thing(on) => self.wanted(&who, on).map_or(true, |wanted| wanted.is_in(list, mark.near.as_deref(), mark.want(), &policy)),
+                })
+            })
+        };
+        let list = if asked.iter().any(on) { self.things_with(Some("*"), &policy, is_there) } else { None };
+        let mut drawing = Drawing { hub: self, by: Asking { state, who: &who, policy: &policy }, signs: signs(state, req), list, step: 0 };
+        let each: Vec<(&Asked, _)> = asked.iter().flat_map(|mark| mark.each().into_iter().map(move |on| (mark, on))).collect();
+        let too_many = each.len() > rows().at_once;
+        let ready: Vec<Result<Mark, String>> = each.into_iter().take(rows().at_once).map(|(mark, (at, to))| drawing.ready(mark, at, to)).collect();
+
+        let marks: Vec<&Value> = ready.iter().flatten().map(|mark| &mark.wire).collect();
+        let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
+        let answer = if marks.is_empty() { Value::Null } else { self.ask_app("mark.show", &id, json!({ "cmd_id": id, "by": shown_as(state, &who), "marks": marks }), MAY_TAKE) };
+        let mut told: Vec<String> = Vec::new();
+        let mut drawn: Vec<&Mark> = Vec::new();
+        for mark in &ready {
+            let line = match mark {
+                Err(why) => why.clone(),
+                Ok(mark) => match refused(mark, &answer) {
+                    Some(why) => why,
+                    None => {
+                        drawn.push(mark);
+                        format!("{}.", mark.did)
+                    }
+                },
+            };
+            if !told.contains(&line) {
+                told.push(line);
+            }
+        }
+        if too_many {
+            told.push(format!("Only the first {} were asked for: more at once would hide the screen.", rows().at_once));
+        }
+        if drawn.is_empty() {
+            return Err(no(told.join("\n")));
+        }
+        told.push(stay(&drawn));
+        if let Some(word) = asked.iter().find_map(|mark| mark.unknown.as_ref()) {
+            let kinds: Vec<&str> = rows().kinds.iter().map(|kind| kind.id.as_str()).collect();
+            told.push(format!("There is no \"{word}\", so it is another kind. kind takes {}.", kinds.join(", ")));
+        }
+        Ok(Value::String(told.join("\n")))
+    }
+
+    /// Takes away marks of this AI, all of them when no id is given.
+    fn clear_marks(&self, by: &str, ids: &[String]) -> Result<String, String> {
+        let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
+        let answer = self.ask_app("mark.clear", &id, json!({ "cmd_id": id, "by": by, "ids": ids }), MAY_TAKE);
+        if answer["ok"] != true {
+            return Err(format!("Nothing was cleared: {}.", error(answer["error"].as_str().unwrap_or("no_answer"))));
+        }
+        Ok(match answer["observed"]["cleared"].as_u64().unwrap_or(0) {
+            0 => "You had no such mark on the screen.".to_string(),
+            1 => "1 mark is gone.".to_string(),
+            n => format!("{n} marks are gone."),
+        })
+    }
+}
+
+impl Drawing<'_> {
+    fn ready(&mut self, mark: &Asked, at: &[Where], to: Option<&Where>) -> Result<Mark, String> {
+        let kind = mark.kind;
+        // A step says its own number when text is one, else it is the next.
+        let own = mark.text.as_ref().and_then(|text| text.parse::<u32>().ok()).filter(|_| kind.counts);
+        if kind.counts {
+            self.step = own.unwrap_or(self.step + 1);
+        }
+        let step = self.step;
+        let still = |why: String| if kind.counts { format!("{why} For its number, give text \"{step}\".") } else { why };
+        let mut spots: Vec<Spot> = at.iter().map(|on| self.spot(mark, on, to.is_none())).collect::<Result<_, _>>().map_err(still)?;
+        let from = spots.len();
+        if let Some(to) = to {
+            spots.push(self.spot(mark, to, true)?);
+        }
+        let mut apps: Vec<String> = spots.iter().filter_map(|spot| spot.app.clone()).collect();
+        if apps.is_empty() {
+            apps = self.hub.apps_in_use();
+        }
+        if let Some((_, rule)) = crate::owner_rules::check(self.by.state, &self.signs, &apps, "mark", "").filter(|(decision, _)| decision == "off") {
+            return Err(format!("Nothing was drawn there, because the person has a rule: {rule}."));
+        }
+
+        let text = mark.text.as_ref().filter(|_| own.is_none());
+        let mut did = if from == 0 { kind.without_at.as_ref().unwrap_or(&kind.did) } else { &kind.did }.clone();
+        if text.is_some() && !did.contains("{text}") {
+            did += &rows().with_text;
+        }
+        let names = |spots: &[Spot]| match spots {
+            [one] => one.said.clone(),
+            all => format!("{} things: {}", all.len(), all.iter().map(|spot| spot.said.as_str()).collect::<Vec<_>>().join("; ")),
+        };
+        let did = filled(&did, |field| match field {
+            "at" => names(&spots[..from]),
+            "to" => names(&spots[from..]),
+            "n" => step.to_string(),
+            _ => format!("\"{}\"", text.map_or("", String::as_str)),
+        });
+        let id = format!("m{}", NEXT_MARK_SEQ.fetch_add(1, Ordering::Relaxed));
+        let mut wire = json!({ "id": id, "kind": kind.id, "at": spots[..from].iter().map(|spot| &spot.wire).collect::<Vec<_>>(), "says": did });
+        for (key, value) in [
+            ("to", spots[from..].first().map(|spot| spot.wire.clone())),
+            ("text", text.map(|text| json!(text))),
+            ("number", kind.counts.then(|| json!(step))),
+            ("draw", mark.path.as_ref().map(|path| json!(path))),
+            ("seconds", (!mark.keep).then(|| json!(rows().seconds))),
+        ] {
+            if let Some(value) = value {
+                wire[key] = value;
+            }
+        }
+        Ok(Mark { id, wire, did, on: spots.into_iter().map(|spot| spot.said).collect(), keep: mark.keep })
+    }
+
+    /// `is_last`: the part that was asked for is a part of this one.
+    fn spot(&self, mark: &Asked, on: &Where, is_last: bool) -> Result<Spot, String> {
+        let policy = self.by.policy;
+        let (width, height) = self.list.as_ref().map(|list| (list.width, list.height)).filter(|(w, h)| *w > 0 && *h > 0).unwrap_or_else(|| self.hub.latest_frame_dims());
+        let around = |x: i32, y: i32| [x - rows().spot / 2, y - rows().spot / 2, rows().spot, rows().spot];
+        let found: Option<ResolvedTarget> = match on {
+            Where::Screen => None,
+            Where::Thing(On::Place(x, y)) => self.list.as_ref().and_then(|list| {
+                let el = thing_at((*x, *y), list, policy).filter(|el| i64::from(el.w) * i64::from(el.h) * SMALL <= i64::from(width) * i64::from(height))?;
+                Some(ResolvedTarget::of("", list, el, "place", 1.0))
+            }),
+            Where::Thing(on) => {
+                let wanted = self.hub.wanted(self.by.who, on)?;
+                Some(self.hub.find_in(self.by, &wanted, mark.near.as_deref(), mark.want(), self.list.as_ref()).map_err(|no| no.said)?)
+            }
+        };
+        let thing = found.as_ref().and_then(|found| found.thing.as_ref());
+        let (mut rect, mut called) = match (&found, on) {
+            (Some(found), _) => match thing {
+                Some(el) if found.is_part => ([el.x, el.y, el.w, el.h], format!("\"{}\" in {}", found.target_query, said(el, policy))),
+                Some(el) => ([el.x, el.y, el.w, el.h], said(el, policy)),
+                None if found.w > 8 && found.h > 8 => ([found.x - found.w / 2, found.y - found.h / 2, found.w, found.h], format!("what looks like \"{}\"", found.target_query)),
+                None => (around(found.x, found.y), format!("what looks like \"{}\"", found.target_query)),
+            },
+            (None, Where::Thing(On::Place(x, y))) => (around(*x as i32, *y as i32), format!("the place at {x:.0} {y:.0}")),
+            _ => ([0, 0, width as i32, height as i32], "the screen".to_string()),
+        };
+        if thing.is_some_and(|el| el.is_secure(&policy.redact_secure_roles)) {
+            return Err(filled(&rows().refusals["password"], |_| called.clone()));
+        }
+        if let Some(part) = mark.part.filter(|_| is_last) {
+            // Pixels are pixels of the picture, whatever they are a part of.
+            let [x, y, w, h] = part.map(|n| n.round() as i32);
+            let of = |n: f64, size: i32| (n * f64::from(size) / 100.0).round() as i32;
+            rect = if part.iter().any(|n| *n > 100.0) { [x, y, w, h] } else { [rect[0] + of(part[0], rect[2]), rect[1] + of(part[1], rect[3]), of(part[2], rect[2]), of(part[3], rect[3])] };
+            called = format!("that part of {called}");
+        }
+        let [x, y, w, h] = rect;
+        let mut wire = json!({ "x": x, "y": y, "w": w, "h": h });
+        if let Some((table, n)) = found.as_ref().and_then(ResolvedTarget::handle) {
+            (wire["table"], wire["n"]) = (json!(table), json!(n));
+        }
+        if let Some(found) = found.as_ref().filter(|found| found.is_part) {
+            wire["words"] = json!(found.target_query);
+        }
+        Ok(Spot { wire, said: called, app: thing.and_then(|el| el.app.clone()) })
+    }
+}
+
+/// Why the app did not draw it. None when it did.
+fn refused(mark: &Mark, answer: &Value) -> Option<String> {
+    if answer["ok"] != true && answer["observed"]["marks"].is_null() {
+        return Some(format!("Nothing was drawn: {}.", error(answer["error"].as_str().unwrap_or("no_answer"))));
+    }
+    let its = answer["observed"]["marks"].as_array().into_iter().flatten().find(|one| one["id"] == mark.id);
+    let why = its.filter(|its| its["ok"] != true).map(|its| (its["why"].as_str().unwrap_or(""), its["spot"].as_u64().unwrap_or(0) as usize));
+    why.map(|(why, spot)| match rows().refusals.get(why) {
+        Some(sentence) => filled(sentence, |_| mark.on.get(spot).cloned().unwrap_or_else(|| "It".to_string())),
+        None => format!("Nothing was drawn: {}.", error(why)),
+    })
+}
+
+/// How long they stay.
+fn stay(drawn: &[&Mark]) -> String {
+    let kept: Vec<String> = drawn.iter().filter(|mark| mark.keep).map(|mark| format!("\"{}\"", mark.id)).collect();
+    let seconds = rows().seconds;
+    match (kept.as_slice(), drawn.len()) {
+        ([], 1) => format!("It goes away in {seconds} seconds."),
+        ([], _) => format!("They go away in {seconds} seconds."),
+        ([id], 1) => format!("It stays until you clear it: clear {id}."),
+        (kept, all) if kept.len() == all => "They stay until you clear them: clear true.".to_string(),
+        (kept, _) => format!("{} stay until you clear them. The others go away in {seconds} seconds.", kept.join(", ")),
+    }
+}
+
+/// Which marks are to go: none asked for, all (an empty list), or these.
+fn cleared(value: Option<&Value>) -> Option<Vec<String>> {
+    match value? {
+        Value::Bool(true) => Some(Vec::new()),
+        Value::String(ids) => {
+            let ids: Vec<String> = ids.split([',', ' ']).map(|id| id.trim_start_matches('@').to_string()).filter(|id| !id.is_empty()).collect();
+            (!ids.is_empty()).then(|| if ids.iter().any(|id| ["true", "all", "*"].contains(&id.as_str())) { Vec::new() } else { ids })
+        }
+        Value::Array(ids) => {
+            let ids: Vec<String> = ids.iter().filter_map(Value::as_str).map(String::from).collect();
+            (!ids.is_empty()).then_some(ids)
+        }
+        _ => None,
+    }
+}
+
+/// The sentence with its {fields} filled in.
+fn filled(sentence: &str, field: impl Fn(&str) -> String) -> String {
+    sentence.split(['{', '}']).enumerate().map(|(i, part)| if i % 2 == 0 { part.to_string() } else { field(part) }).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_row_can_be_told_and_no_word_means_two_kinds() {
+        let mut words = std::collections::BTreeSet::new();
+        for kind in &rows().kinds {
+            assert!(std::iter::once(&kind.id).chain(&kind.also).all(|word| words.insert(word.clone())), "{} has a word of another kind", kind.id);
+            assert!(kind.needs.iter().all(|field| rows().fields.contains_key(field)), "{} needs what nobody can give", kind.id);
+            assert!(kind.needs.iter().any(|field| field == "at") || kind.without_at.is_some(), "{} says nothing without at", kind.id);
+            for sentence in std::iter::once(&kind.did).chain(&kind.without_at) {
+                filled(sentence, |field| {
+                    assert!(["at", "to", "text", "n"].contains(&field), "{}: {field}", kind.id);
+                    String::new()
+                });
+            }
+        }
+        for fits in ["draw", "arrow", "circle", "box", "label"] {
+            assert!(kind(fits).is_some(), "{fits}");
+        }
+    }
+
+    #[test]
+    fn a_part_is_read_in_every_scale() {
+        let read = |value: Value| part(&value).ok();
+        assert_eq!(read(json!([50, 0, 50, 100])), Some([50.0, 0.0, 50.0, 100.0]));
+        assert_eq!(read(json!([0.5, 0, 0.5, 1])), Some([50.0, 0.0, 50.0, 100.0]));
+        assert_eq!(read(json!([200, 100, 300, 40])), Some([200.0, 100.0, 300.0, 40.0]));
+        assert_eq!((read(json!([1, 2, 3])), read(json!([1, 2, 0, 4])), read(json!("half"))), (None, None, None));
+    }
+}

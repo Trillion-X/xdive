@@ -1,0 +1,778 @@
+//! What an AI gets when it looks, finds and acts, tried on an app that is only pretended.
+
+use super::*;
+use crate::owner_rules::RULES_FILE;
+use crate::state::DaemonConfig;
+use std::collections::VecDeque;
+use std::thread;
+
+/// An app as the service sees it: it says what is on its screen, gives the person's answer to every question, and does what it
+/// is told. Everything that reached it is in `seen`, a question with a ? behind it.
+struct App {
+    state: Arc<DaemonState>,
+    is: Arc<Mutex<Pretended>>,
+    tell: mpsc::Sender<String>,
+}
+
+#[derive(Default)]
+struct Pretended {
+    /// Whose the last action was.
+    by: String,
+    things: Vec<Value>,
+    name: Option<&'static str>,
+    pointer: Option<(i32, i32)>,
+    /// The person says yes.
+    allows: bool,
+    /// What it answers to the next commands, instead of that they worked.
+    answers: VecDeque<Value>,
+    /// What is on the screen after the next command.
+    then: Option<Vec<Value>>,
+    lists: u32,
+    /// In which app it looked last.
+    looked_in: Value,
+    /// Why it does not draw the next marks.
+    draws_not: VecDeque<Value>,
+    seen: Vec<String>,
+    has_heard_all: bool,
+}
+
+/// A mark as it reached the app: `circle 100 200 80 30 #2`, and what else it has.
+fn drawn(mark: &Value) -> String {
+    let spot = |spot: &Value| {
+        let words = spot["words"].as_str().map(|words| format!(" at {words:?}")).unwrap_or_default();
+        let number = spot["n"].as_u64().map(|n| format!(" #{n}")).unwrap_or_default();
+        format!("{} {} {} {}{number}{words}", spot["x"], spot["y"], spot["w"], spot["h"])
+    };
+    let at = mark["at"].as_array().unwrap().iter().map(spot).collect::<Vec<_>>().join(" + ");
+    let to = mark.get("to").map(|to| format!(" to {}", spot(to))).unwrap_or_default();
+    let more: Vec<String> = ["number", "text", "draw"].iter().filter_map(|key| Some(format!(" {key} {}", mark.get(*key)?))).collect();
+    let keeps = if mark.get("seconds").is_none() { " keep" } else { "" };
+    format!("{} {at}{to}{}{keeps}", mark["kind"].as_str().unwrap(), more.concat()).replace("  ", " ")
+}
+
+fn thing(role: &str, name: &str, x: i32, y: i32, w: i32, h: i32) -> Value {
+    json!({ "role": role, "title": name, "x": x, "y": y, "w": w, "h": h })
+}
+
+/// A bank: things that are harmless, things that are not, and some that cannot be told apart by their name.
+fn bank() -> Vec<Value> {
+    let mut nameless = thing("AXButton", "", 300, 400, 30, 30);
+    nameless["inside"] = json!("Anna");
+    let mut open_files = thing("AXLink", "Open", 100, 500, 40, 20);
+    open_files["inside"] = json!("Files");
+    let mut open_photos = thing("AXLink", "Open", 100, 540, 40, 20);
+    open_photos["inside"] = json!("Photos");
+    vec![
+        thing("AXButton", "Delete account", 100, 100, 120, 30), // 1
+        thing("AXButton", "Next", 100, 200, 80, 30),            // 2
+        thing("AXTextField", "Notes", 100, 300, 200, 30),       // 3
+        nameless,                                               // 4
+        thing("AXRow", "Anna", 100, 400, 240, 30),              // 5
+        thing("AXStaticText", "Next", 110, 205, 40, 20),        // 6
+        open_files,                                             // 7
+        open_photos,                                            // 8
+        thing("AXDockItem", "Trash", 900, 700, 40, 40),         // 9
+    ]
+}
+
+impl App {
+    fn open(things: Vec<Value>) -> Self {
+        Self::with_rules(things, "")
+    }
+
+    /// `rules`: the person's own, as Settings saves them.
+    fn with_rules(things: Vec<Value>, rules: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        // What no list names is looked for in the picture, by the model on this computer. Here it is only words that count.
+        static NO_MODEL: std::sync::Once = std::sync::Once::new();
+        NO_MODEL.call_once(|| std::env::set_var("XDIVE_LITERT_DISABLE", "1"));
+        let dir = std::env::temp_dir().join(format!("xdive-act-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(RULES_FILE), if rules.is_empty() { r#"{"rules":[]}"# } else { rules }).unwrap();
+        let config = DaemonConfig { auto_approve_rules_path: dir.join("auto-approve-rules.json"), enable_native_engines: true, ..DaemonConfig::default() };
+        let state = Arc::new(DaemonState::new(config));
+        let is = Arc::new(Mutex::new(Pretended { things, ..Pretended::default() }));
+        let (tell, told) = mpsc::channel::<String>();
+        state.computer_rpc().attach_session_owned("pretended", true, tell.clone());
+        let (its, service) = (Arc::clone(&is), Arc::downgrade(&state));
+        thread::spawn(move || {
+            for raw in told {
+                let Some(state) = service.upgrade() else { return };
+                let said: Value = serde_json::from_str(&raw).unwrap();
+                its.lock().unwrap().hears(said["type"].as_str().unwrap(), &said["data"], state.computer_rpc());
+            }
+        });
+        Self { state, is, tell }
+    }
+
+    fn call(&self, ask: Value) -> Value {
+        self.state.computer_rpc().op_act(&self.state, ask.as_object().unwrap()).unwrap_or_else(|e| json!(e.message()))
+    }
+
+    /// One line of one AI, and what is said behind it.
+    fn act(&self, line: &str) -> String {
+        let answer = self.call(json!({ "client": "claude-code", "lines": [line], "confirm_timeout_ms": 1000 }));
+        answer[0].as_str().and_then(|answer| answer.strip_prefix(line)).unwrap_or_else(|| panic!("{line}: {answer}")).trim().to_string()
+    }
+
+    /// What an AI is told when it marks something, and what the app drew.
+    fn mark(&self, ask: Value) -> (String, Vec<String>) {
+        let mut ask = ask.as_object().unwrap().clone();
+        ask.entry("client").or_insert(json!("claude-code"));
+        let told = self.state.computer_rpc().op_mark(&self.state, &ask);
+        // Its marks count up for everybody, so a test reads them as "m".
+        let told = told.map_or_else(|e| format!("no: {}", e.message()), |told| told.as_str().unwrap().to_string());
+        let words: Vec<String> = told.split('"').map(|part| if part.strip_prefix('m').is_some_and(|n| n.parse::<u64>().is_ok()) { "m".to_string() } else { part.to_string() }).collect();
+        (words.join("\""), self.seen())
+    }
+
+    /// The list as an AI reads it.
+    fn look(&self, ask: Value) -> String {
+        let mut ask = ask.as_object().unwrap().clone();
+        ask.entry("client").or_insert(json!("claude-code"));
+        ask.insert("in_words".into(), json!(true));
+        self.state.computer_rpc().op_elements(&ask).map_or_else(|e| e.message().to_string(), |list| list.as_str().unwrap().to_string())
+    }
+
+    fn is(&self) -> std::sync::MutexGuard<'_, Pretended> {
+        self.is.lock().unwrap()
+    }
+
+    /// What reached it since the last time.
+    fn seen(&self) -> Vec<String> {
+        // It hears everything in order, so once it heard this, it heard all that was said before.
+        self.tell.send(json!({ "type": "is that all" }).to_string()).unwrap();
+        while !std::mem::take(&mut self.is().has_heard_all) {
+            thread::yield_now();
+        }
+        std::mem::take(&mut self.is().seen)
+    }
+}
+
+impl Pretended {
+    fn hears(&mut self, what: &str, data: &Value, hub: &ComputerRpcHub) {
+        match what {
+            "ax.query" => {
+                self.lists += 1;
+                self.looked_in = data["app"].clone();
+                let things: Vec<Value> = self.things.iter().enumerate().map(|(i, thing)| {
+                    let mut thing = thing.clone();
+                    thing["n"] = json!(i + 1);
+                    thing
+                }).collect();
+                hub.resolve_ax_result(&json!({ "query_id": data["query_id"], "table": format!("e{}", self.lists), "app": self.name, "frame": [1000, 800], "elements": things, "pointer": self.pointer }));
+            }
+            "confirm.request" => {
+                self.seen.push(format!("{}?", data["summary"].as_str().unwrap()));
+                hub.resolve_confirm_reply(data["confirm_id"].as_str().unwrap(), self.allows);
+            }
+            "computer.commands" => {
+                let command = &data["cmds"][0];
+                self.by = command["by"].as_str().unwrap().to_string();
+                let list = command["element"]["table"].as_str().map(|list| format!(" of {list}")).unwrap_or_default();
+                self.seen.push(format!("{}{list}", command["line"].as_str().unwrap()));
+                let mut answer = self.answers.pop_front().unwrap_or(json!({ "ok": true }));
+                answer["cmd_id"] = command["cmd_id"].clone();
+                if let Some(then) = self.then.take() {
+                    self.things = then;
+                }
+                hub.resolve_command_results(&json!({ "results": [answer] }));
+            }
+            "mark.show" => {
+                let marks: Vec<Value> = data["marks"].as_array().unwrap().iter().map(|mark| {
+                    self.seen.push(drawn(mark));
+                    let mut answer = self.draws_not.pop_front().unwrap_or(json!({ "ok": true }));
+                    answer["id"] = mark["id"].clone();
+                    answer
+                }).collect();
+                hub.resolve_command_results(&json!({ "results": [{ "cmd_id": data["cmd_id"], "ok": true, "observed": { "marks": marks } }] }));
+            }
+            "mark.clear" => {
+                self.seen.push(format!("clear {}", data["ids"]));
+                hub.resolve_command_results(&json!({ "results": [{ "cmd_id": data["cmd_id"], "ok": true, "observed": { "cleared": 2 } }] }));
+            }
+            "say" | "computer.escalated" => self.seen.push(what.to_string()),
+            "is that all" => self.has_heard_all = true,
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn a_thing_is_pressed_by_its_name_its_number_or_its_place() {
+    let app = App::open(bank());
+    app.look(json!({})); // now it knows the numbers
+    for (line, answer, reached) in [
+        ("click @\"Next\"", "(ok, \"Next\", a button)", "press #2 of e2"),
+        ("click the Next button", "(ok, \"Next\", a button)", "press #2 of e3"),
+        ("press #2", "(ok, \"Next\", a button)", "press #2 of e4"),
+        ("click 130 215", "(ok, \"Next\", a button)", "click 130 215"),
+        ("double \"Next\"", "(ok, \"Next\", a button)", "double 140 215"),
+        ("click \"Next\" right", "(ok, \"Next\", a button)", "click 140 215 right"),
+        ("type \"hello\" into Notes", "(ok, \"Notes\", a field)", "type #3 \"hello\" of e8"),
+        ("focus Notes", "(ok, \"Notes\", a field)", "focus #3 of e9"),
+        ("scroll down in Notes", "(ok, \"Notes\", a field)", "scroll 200 315 0 500"),
+        ("scroll down", "(ok)", "scroll 500 400 0 500"),
+        ("press cmd+l", "(ok)", "press cmd+l"),
+        ("say \"hi\"", "(ok)", "say"),
+    ] {
+        assert_eq!((app.act(line), app.seen()), (answer.to_string(), vec![reached.to_string()]), "{line}");
+    }
+    // A line break can send what is typed, so that is asked first.
+    app.is().allows = true;
+    assert_eq!(app.act("type \"one\ntwo\""), "(ok)");
+    assert_eq!(app.seen(), ["Type \"one two\"?", "type \"one\\ntwo\""]);
+}
+
+#[test]
+fn a_name_that_fits_no_one_thing_is_a_question_and_its_numbers_work() {
+    let app = App::open(bank());
+    assert_eq!(app.act("click Open"), "(error: 2 things are named \"Open\", from the top: #1 \"Open\" (link, in \"Files\"), #2 \"Open\" (link, in \"Photos\").)");
+    assert_eq!(app.act("click #2"), "(ok, \"Open\", a link)");
+    assert_eq!(app.seen(), ["press #8 of e2"]);
+    assert!(app.act("click Zebra").starts_with("(error: Nothing on the screen is named \"Zebra\"."));
+    assert!(app.seen().is_empty());
+}
+
+#[test]
+fn a_number_means_one_thing_for_good() {
+    let app = App::open(bank());
+    let list = app.look(json!({}));
+    assert!(list.starts_with("#1 button \"Delete account\"\n#2 button \"Next\"\n#3 field \"Notes\"\n#4 button, in \"Anna\"\n"), "{list}");
+    // The first button is gone, so in the app's own list everything has another number.
+    let mut left = bank();
+    left.remove(0);
+    left.push(thing("AXButton", "Pay now", 500, 100, 80, 30));
+    app.is().things = left;
+    assert_eq!(app.act("click #2"), "(ok, \"Next\", a button)");
+    assert_eq!(app.seen(), ["press #1 of e2"]);
+    let gone = app.act("click #1");
+    assert!(gone.starts_with("(error: #1 was \"Delete account\", a button. It is gone"), "{gone}");
+    assert_eq!(app.look(json!({ "query": "pay" })), "#10 button \"Pay now\"");
+    assert_eq!(app.look(json!({ "role": "button" })), "#2 button \"Next\"\n#4 button, in \"Anna\"\n#10 button \"Pay now\"");
+    // Another AI has its own numbers.
+    assert_eq!(app.look(json!({ "client": "codex", "query": "pay" })), "#1 button \"Pay now\"");
+    assert!(app.act("click #99").contains("#99 is no number you were given"));
+}
+
+#[test]
+fn a_list_says_which_app_it_is_and_what_to_do_when_nothing_fits() {
+    let app = App::open(bank());
+    app.is().name = Some("Bank");
+    assert!(app.look(json!({})).starts_with("Bank:\n#1 button \"Delete account\"\n"));
+    assert_eq!(app.look(json!({ "role": "slider" })), "There is no slider on the screen now.");
+    assert_eq!(app.look(json!({ "query": "Nxt" })), "Nothing on the screen is named \"Nxt\". The closest: #2 \"Next\" (button, top left).");
+    app.is().things = Vec::new();
+    assert_eq!(app.look(json!({})), "Nothing on the screen has a name now.");
+    app.is().things = (0..400).map(|i| thing("AXButton", &format!("Number {i}"), 0, 30 * i, 80, 20)).collect();
+    let many = app.look(json!({}));
+    assert!(many.ends_with("\n\nThese are 150 of 400 things. To see others, name an app, a role or some words in query."), "{many}");
+}
+
+#[test]
+fn data_for_a_program_has_the_app_the_window_and_the_same_numbers() {
+    let app = App::open(bank());
+    let hub = app.state.computer_rpc();
+    hub.sync_session_config(Some("background"), Some("Bank"), None);
+    let look = || hub.op_elements(json!({ "client": "a", "role": "AXButton" }).as_object().unwrap()).unwrap();
+    let list = look();
+    assert_eq!((&list["source"], &list["target_app"], &list["session_id"], &list["count"]), (&json!("live_ws"), &json!("Bank"), &json!("pretended"), &json!(3)));
+    assert_eq!(list["elements"][1]["n"], 2);
+    let found = hub.op_find(&app.state, json!({ "target": "@\"Next\"" }).as_object().unwrap()).unwrap();
+    assert_eq!((&found["found"], &found["ref"], &found["x"], &found["y"]), (&json!(true), &json!("t1"), &json!(140), &json!(215)));
+    assert_eq!(app.act("click @t1"), "(ok, \"Next\", a button)");
+    let open = hub.op_find(&app.state, json!({ "query": "Open" }).as_object().unwrap()).unwrap();
+    assert!(open["error"].as_str().unwrap().starts_with("2 things are named \"Open\""));
+}
+
+#[test]
+fn what_only_the_picture_shows_is_clicked_and_then_typed_into() {
+    let app = App::open(bank());
+    let seen = ResolvedTarget { table_id: None, thing: None, x: 110, y: 310, ..ResolvedTarget::of("the notes", &AxSnapshotTable::default(), &Default::default(), "grounder:eyes", 0.9) };
+    app.state.computer_rpc().remember(seen);
+    assert_eq!(app.act("type \"hello\" into @t1"), "(ok)");
+    assert_eq!(app.seen(), ["click 110 310", "type \"hello\""]);
+}
+
+#[test]
+fn a_thing_that_changed_in_that_moment_is_found_again_once() {
+    let app = App::open(bank());
+    let stale = || json!({ "ok": false, "error": "stale_target" });
+    let mut moved = bank();
+    moved.insert(0, thing("AXButton", "New", 0, 0, 10, 10));
+    app.is().answers = [stale()].into();
+    app.is().then = Some(moved);
+    let answer = app.call(json!({ "client": "a", "lines": ["click Next"], "detailed": true }));
+    assert_eq!(app.seen(), ["press #2 of e1", "press #3 of e2"]);
+    assert_eq!((&answer["ok"], &answer["landed"], &answer["fallback_reasons"][0]["reason"]), (&json!(true), &json!(true), &json!("stale_target_retry")));
+
+    app.is().answers = [stale(), stale(), stale()].into();
+    assert!(app.act("click Next").starts_with("(error: it changed or went away in that moment. Look again"));
+    assert_eq!(app.seen().len(), 2);
+}
+
+#[test]
+fn the_first_line_that_does_not_work_ends_the_call() {
+    let app = App::open(bank());
+    app.is().answers = [json!({ "ok": true }), json!({ "ok": false, "error": "element_disabled" })].into();
+    let answer = app.call(json!({ "client": "a", "lines": ["click Next", "click Notes", "type \"x\"", "press return"] }));
+    assert_eq!(answer, json!([
+        "click Next (ok, \"Next\", a button)",
+        "click Notes (error: it is dimmed, so it can't be used now)",
+        "The 2 lines after it were not done, because each step builds on the one before."
+    ]));
+    assert_eq!(app.seen(), ["press #2 of e1", "press #3 of e2"]);
+    // One text with a line for each works too.
+    let answer = app.call(json!({ "client": "a", "lines": "click Next\n\npress return\n" }));
+    assert_eq!(answer, json!(["click Next (ok, \"Next\", a button)", "press return (ok)"]));
+    assert_eq!(app.call(json!({ "lines": [] })), json!("Give at least one line in lines, like click \"Send\"."));
+    assert!(app.act("jump up and down").starts_with("(error: that begins with nothing xDive can do."));
+}
+
+/// The cursor of that chat does it on the screen.
+#[test]
+fn an_action_says_which_chat_it_comes_from() {
+    let app = App::open(bank());
+    app.act("click Next");
+    assert_eq!(app.is().by, "claude-code", "nobody said which chat it is");
+    let here = json!({ "kind": "claude", "where": { "CLAUDE_CODE_SESSION_ID": "chat-1" } });
+    app.state.register_present("claude-code", here.as_object().unwrap()).unwrap();
+    app.act("click Next");
+    assert_eq!(app.is().by, "chat-1");
+}
+
+#[test]
+fn without_the_app_nothing_is_done_and_it_says_so() {
+    let app = App::open(bank());
+    app.state.computer_rpc().detach_session("pretended");
+    for line in ["click Next", "circle 400 300 40", "say \"hi\""] {
+        assert_eq!(app.call(json!({ "lines": [line] })), json!(NOT_OPEN), "{line}");
+    }
+    assert_eq!(app.look(json!({})), things::NOTHING_TO_READ);
+}
+
+/// By its name, by its number or by its place: xDive's own check knows what is about to be pressed.
+#[test]
+fn a_risky_button_asks_however_it_is_pressed_and_so_does_what_has_no_name() {
+    let app = App::open(bank());
+    app.look(json!({})); // now it knows the numbers
+    for line in ["click @\"Delete account\"", "press #1", "click 130 115", "click 315 415", "click 900 900", "press cmd+q"] {
+        assert_eq!(app.act(line), "(declined)", "{line}");
+    }
+    assert_eq!(app.seen(), [
+        "Press \"Delete account\"?", "Press \"Delete account\"?", "Press \"Delete account\"?", "Press something without a name?",
+        "Press something without a name?", "Press cmd+q (quits or closes)?",
+    ]);
+    for line in ["click Next", "click 130 215", "click 150 415", "type \"hello\" into Notes", "press cmd+l", "right_click \"Delete account\""] {
+        assert!(app.act(line).starts_with("(ok"), "{line}");
+    }
+    assert!(app.act("type \"sudo rm -rf /\" into Notes").starts_with("(blocked: "));
+    assert!(app.seen().iter().all(|seen| !seen.ends_with('?')));
+    app.is().allows = true;
+    assert_eq!(app.act("click \"Delete account\""), "(ok, \"Delete account\", a button)");
+}
+
+/// The app takes more spellings than one. None of them gets past the check.
+#[test]
+fn another_spelling_is_judged_the_same() {
+    let app = App::open(bank());
+    for line in ["click(130, 115)", "- dblclick 130 115", "hotkey cmd+q", "press(win+q)", "tap \"Delete account\""] {
+        assert_eq!(app.act(line), "(declined)", "{line}");
+    }
+    for line in ["write \"sudo rm -rf /\"", "1. type 'sudo rm -rf /'"] {
+        assert!(app.act(line).starts_with("(blocked: "), "{line}");
+    }
+    assert!(app.act("sudo rm -rf /").starts_with("(error: "));
+    assert_eq!(app.seen(), [
+        "Press \"Delete account\"?", "Double-click \"Delete account\"?", "Press cmd+q (quits or closes)?", "Press win+q (quits or closes)?",
+        "Press \"Delete account\"?",
+    ]);
+}
+
+/// Two harmless lines that press something together are judged when the button goes down, by what lies under the pointer then.
+#[test]
+fn a_mouse_button_that_goes_down_is_judged_by_where_the_pointer_is() {
+    let app = App::open(bank());
+    let press = |at: Option<(i32, i32)>| {
+        app.is().pointer = at;
+        app.call(json!({ "client": "a", "lines": ["move 130 215", "hold mouse", "release mouse"], "confirm_timeout_ms": 1000 }))
+    };
+    assert_eq!(press(Some((130, 215)))[1], "hold mouse (ok, \"Next\", a button)");
+    assert_eq!(app.seen(), ["move 130 215", "hold mouse", "release mouse"]);
+    // Somebody moved the mouse in between, or nobody knows where it is.
+    assert_eq!(press(Some((130, 115)))[1], "hold mouse (declined)");
+    assert_eq!(press(None)[1], "hold mouse (declined)");
+    assert_eq!(app.seen(), ["move 130 215", "Hold the mouse button down on \"Delete account\"?", "move 130 215", "Hold the mouse button down on something without a name?"]);
+    // A drag counts by where it ends.
+    assert_eq!(app.act("drag Anna to Trash"), "(declined)");
+    assert_eq!(app.act("drag 150 415 920 720"), "(declined)");
+    assert_eq!(app.seen(), ["Drag something to \"Trash\"?", "Drag something to \"Trash\"?"]);
+    assert!(app.act("drag 150 415 600 600").starts_with("(ok"));
+}
+
+/// A rule is about the app a thing is in. In the background that need not be the one in front.
+#[test]
+fn a_rule_holds_for_the_app_that_is_worked_in() {
+    let app = App::with_rules(bank(), r#"{"rules":[{"tool_id":"Bank","label":"No Bank","decision":"off"},{"tool_id":"Games","label":"Games","decision":"auto"}]}"#);
+    let works_in = |mode: &str, target: &str, front: &str, things_of: Option<&'static str>| {
+        app.state.computer_rpc().sync_session_config(Some(mode), Some(target), Some(true));
+        app.state.computer_rpc().sync_client_state(Some(front), None);
+        app.is().name = things_of;
+    };
+    works_in("background", "Bank", "Safari", None);
+    assert_eq!(app.act("click Next"), "(blocked: your rule: No Bank)");
+    works_in("background", "Safari", "Bank", None);
+    assert_eq!(app.act("press return"), "(ok)");
+    works_in("drive", "Safari", "Bank", None);
+    assert_eq!(app.act("type \"hi\""), "(blocked: your rule: No Bank)", "typing goes to the app in front");
+    works_in("background", "Safari", "Safari", Some("Bank"));
+    assert_eq!(app.act("click Next"), "(blocked: your rule: No Bank)", "the app says whose button that is");
+    assert_eq!(app.act("open \"Bank\""), "(blocked: your rule: No Bank)");
+    // An app that may do as it likes is not asked about what has no name. What is risky still asks.
+    works_in("background", "Games", "Safari", None);
+    app.seen();
+    assert_eq!(app.act("click 315 415"), "(ok, a button without a name)");
+    assert_eq!(app.act("click \"Delete account\""), "(declined)");
+    assert_eq!(app.seen(), ["click 315 415", "Press \"Delete account\" in Games?"]);
+}
+
+#[test]
+fn the_owners_rules_count_when_xdives_own_questions_are_off() {
+    let app = App::with_rules(vec![thing("AXButton", "Buy now", 100, 100, 80, 30), thing("AXButton", "Details", 100, 200, 80, 30)],
+        r#"{"rules":[{"actor_scope":"*","tool_id":"payments","label":"Purchases","decision":"ask"}]}"#);
+    app.state.computer_rpc().sync_confirmations(false);
+    assert_eq!((app.act("click \"Buy now\""), app.act("click Details")), ("(declined)".to_string(), "(ok, \"Details\", a button)".to_string()));
+    assert_eq!(app.seen(), ["Press \"Buy now\" (your rule: Purchases)?", "press #2 of e2"]);
+    // Words from somewhere untrusted ask all the same.
+    let tainted = app.call(json!({ "client": "a", "lines": ["press return"], "taint_sources": ["untrusted_web"], "confirm_timeout_ms": 1000 }));
+    assert_eq!(tainted, json!(["press return (declined)"]));
+}
+
+#[test]
+fn a_question_is_short_whatever_is_typed() {
+    let app = App::open(bank());
+    app.state.computer_rpc().sync_session_config(Some("background"), Some("Mail"), None);
+    let rules = r#"{"rules":[{"tool_id":"Mail","label":"Ask in Mail","decision":"ask"}]}"#;
+    let app = App::with_rules(bank(), rules);
+    app.state.computer_rpc().sync_session_config(Some("background"), Some("Mail"), None);
+    app.act(&format!("type \"{}\" into Notes", "word ".repeat(30)));
+    app.act("press cmd+l");
+    let seen = app.seen();
+    assert_eq!(seen, ["Type \"word word word word word word word word…\" into \"Notes\" in Mail (your rule: Ask in Mail)?", "Press cmd+l in Mail (your rule: Ask in Mail)?"]);
+}
+
+#[test]
+fn a_worker_is_paused_until_somebody_looked_and_any_other_ai_is_told_to_look() {
+    let app = App::open(bank());
+    let fails = || json!({ "ok": true, "verified": false });
+    let publish = |key: &str| app.call(json!({ key: format!("one with {key}"), "lines": ["click Next"], "expected_text": "Published" }));
+    app.is().answers = [json!({ "ok": true, "verified": true, "matched_text": "Published now", "verify_ms": 0.9 })].into();
+    let good = publish("actor_id");
+    assert_eq!((&good["ok"], &good["verified"], &good["matched_text"], &good["strikes"]), (&json!(true), &json!(true), &json!("Published now"), &json!(0)));
+    assert_eq!(good["results"], json!(["click Next (ok, \"Next\", a button; verified)"]));
+
+    app.is().answers = [fails(), fails(), fails(), fails(), fails()].into();
+    let first = publish("actor_id");
+    assert_eq!((&first["ok"], &first["strikes"], &first["escalated"]), (&json!(false), &json!(1), &json!(false)));
+    assert_eq!(first["results"], json!(["click Next (unverified: Published)"]));
+    app.seen();
+    let second = publish("actor_id");
+    assert_eq!((&second["paused"], &second["strikes"], &second["escalate_target"]), (&json!(true), &json!(2), &json!("coordinator")));
+    assert!(second["escalation_reason"].as_str().unwrap().contains("strike_limit_reached"));
+    assert_eq!((second["last_failed_steps"].as_array().unwrap().len(), second["ax_snapshot"].as_array().unwrap().len()), (2, 9));
+    assert_eq!(app.seen(), ["press #2 of e3", "computer.escalated"]);
+    assert_eq!(publish("actor_id")["paused"], true);
+    assert!(app.seen().is_empty(), "a paused worker reached the app");
+
+    // Nobody looks after an AI from outside, so it looks itself, and goes on.
+    assert_eq!(publish("client")["strikes"], 1);
+    let told = publish("client");
+    assert!(told["results"][1].as_str().unwrap().starts_with("Twice in a row this did not work. Look at the screen"), "{told}");
+    assert_eq!(publish("client")["strikes"], 1);
+}
+
+#[test]
+fn one_step_that_takes_too_long_pauses_a_worker_too() {
+    let hub = ComputerRpcHub::new();
+    let step = |ts_ms: i64| FailedStep { ts_ms, ..FailedStep::new("click 10 20", Some("Done".into()), None, &Value::Null, "expected_text not verified: Done".into()) };
+    hub.lock().escalation_policy.strike_limit = 5;
+    assert!(hub.strike("slow", step(2_000), Some(1_000), true, &[]).is_none());
+    let stuck = hub.strike("slow", step(11_500), None, true, &["click 10 20 (unverified: Done)".into()]).unwrap();
+    assert!(stuck["escalation_reason"].as_str().unwrap().contains("stall_timeout_exceeded"), "{stuck}");
+    assert_eq!(stuck["last_failed_steps"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn a_thing_is_marked_by_its_name_and_the_answer_says_what_it_is() {
+    let app = App::open(bank());
+    let goes = |did: &str| format!("{did}\nIt goes away in 6 seconds.");
+    for (ask, told, reached) in [
+        (json!({ "at": "Next" }), goes("Circled \"Next\", a button."), "circle 100 200 80 30 #2"),
+        (json!({ "at": "#1" }), "no: #1 is no number you were given. Name the thing as you see it, or call xdive_elements for the numbers.".to_string(), ""),
+        (json!({ "at": "Delete account", "text": "  This  one " }), goes("Circled \"Delete account\", a button, with \"This one\" beside it."), "circle 100 100 120 30 #1 text \"This one\""),
+        (json!({ "to": "Next" }), goes("Drew an arrow to \"Next\", a button."), "arrow to 100 200 80 30 #2"),
+        (json!({ "kind": "arrow", "at": "Next" }), goes("Drew an arrow to \"Next\", a button."), "arrow to 100 200 80 30 #2"),
+        (json!({ "at": "Notes", "to": "Next" }), goes("Drew an arrow from \"Notes\", a field to \"Next\", a button."), "arrow 100 300 200 30 #3 to 100 200 80 30 #2"),
+        (json!({ "at": "Open", "near": "Photos" }), goes("Circled \"Open\", a link."), "circle 100 540 40 20 #8"),
+        (json!({ "at": "Next", "kind": "highlight" }), goes("Highlighted \"Next\", text."), "highlight 110 205 40 20 #6"),
+        (json!({ "at": "130 215" }), goes("Circled \"Next\", a button."), "circle 100 200 80 30 #2"),
+        (json!({ "at": [600, 300] }), goes("Circled the place at 600 300."), "circle 578 278 44 44"),
+        (json!({ "box": [50, 0, 50, 100] }), goes("Drew a box round that part of the screen."), "box 500 0 500 800"),
+        (json!({ "at": "Notes", "box": [0, 0, 50, 100], "kind": "underline" }), goes("Underlined that part of \"Notes\", a field."), "underline 100 300 100 30 #3"),
+        (json!({ "text": "Look at this" }), goes("Wrote \"Look at this\" on the screen."), "label text \"Look at this\""),
+        (json!({ "text": "Your name", "at": "Notes", "kind": "note" }), goes("Wrote \"Your name\" beside \"Notes\", a field."), "label 100 300 200 30 #3 text \"Your name\""),
+        (json!({ "draw": "M 0 0 L 10 10", "at": "Notes" }), goes("Drew it over \"Notes\", a field."), "draw 100 300 200 30 #3 draw \"M 0 0 L 10 10\""),
+        (json!({ "at": "Next", "keep": true }), "Circled \"Next\", a button.\nIt stays until you clear it: clear \"m\".".to_string(), "circle 100 200 80 30 #2 keep"),
+    ] {
+        let reached: Vec<String> = Some(reached.to_string()).filter(|reached| !reached.is_empty()).into_iter().collect();
+        assert_eq!(app.mark(ask.clone()), (told, reached), "{ask}");
+    }
+    assert_eq!(app.is().looked_in, "*", "the person sees the whole screen, so the whole screen is looked at");
+}
+
+#[test]
+fn several_things_are_marked_in_one_call() {
+    let app = App::open(bank());
+    let (told, drawn) = app.mark(json!({ "at": ["Notes", "Zebra", "Next"], "kind": "step" }));
+    assert_eq!(told, "Put 1 on \"Notes\", a field.\nNothing on the screen is named \"Zebra\". For its number, give text \"2\".\nPut 3 on \"Next\", a button.\nThey go away in 6 seconds.");
+    assert_eq!(drawn, ["step 100 300 200 30 #3 number 1", "step 100 200 80 30 #2 number 3"]);
+    assert_eq!(app.mark(json!({ "at": "Delete account", "kind": "step", "text": "2" })).1, ["step 100 100 120 30 #1 number 2"]);
+
+    let (told, drawn) = app.mark(json!({ "at": ["Notes", "Next"], "kind": "box" }));
+    assert_eq!(told, "Drew a box round 2 things: \"Notes\", a field; \"Next\", a button.\nIt goes away in 6 seconds.");
+    assert_eq!(drawn, ["box 100 300 200 30 #3 + 100 200 80 30 #2"]);
+    assert_eq!(app.mark(json!({ "at": ["Notes", "Next", "Trash"], "kind": "arrow" })).1, ["arrow 100 300 200 30 #3 to 100 200 80 30 #2", "arrow 100 200 80 30 #2 to 900 700 40 40 #9"]);
+
+    // What a mark in the list leaves out, the call gives.
+    let (told, drawn) = app.mark(json!({ "marks": [{ "at": "Notes" }, { "at": "Next", "keep": false }, "Trash"], "kind": "underline", "keep": true }));
+    assert!(told.ends_with("stay until you clear them. The others go away in 6 seconds."), "{told}");
+    assert_eq!(drawn, ["underline 100 300 200 30 #3 keep", "underline 110 205 40 20 #6", "underline 900 700 40 40 #9 keep"]);
+
+    let (told, drawn) = app.mark(json!({ "marks": vec![json!({ "at": "Next" }); 20] }));
+    assert!(told.contains("Only the first 12 were asked for") && drawn.len() == 12, "{told}");
+}
+
+/// An AI marks things by their names with a tool of its own. A room draws for a friend with lines, as before.
+#[test]
+fn a_line_draws_only_where_marks_have_no_tool() {
+    let app = App::open(bank());
+    let ask = |more: Value| {
+        let mut ask = json!({ "client": "a", "lines": ["circle 400 300 40"] });
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        app.call(ask)
+    };
+    assert_eq!(ask(json!({})), json!(["circle 400 300 40 (ok)"]));
+    assert_eq!(ask(json!({ "marks_by": "xdive_mark" })), json!(["circle 400 300 40 (error: to mark something, call xdive_mark with the words you see on it, like at: \"Send\")"]));
+    assert_eq!(app.seen(), ["circle 400 300 40"]);
+}
+
+#[test]
+fn a_picture_comes_with_its_size_and_how_old_it_is() {
+    let app = App::open(bank());
+    let hub = app.state.computer_rpc();
+    let words = |ask: Value| hub.op_observe(ask.as_object().unwrap()).unwrap()["words"].clone();
+    hub.record_jpeg_frame(1, vec![1; 64]);
+    hub.update_frame_meta(1, Some(1728), Some(1117));
+    assert_eq!(words(json!({})), Value::Null);
+    assert_eq!(words(json!({ "in_words": true })), json!("This is the screen, 1728 x 1117 pixels, as it is now. Name what you see in xdive_act or xdive_mark."));
+}
+
+#[test]
+fn when_nothing_is_drawn_it_says_why() {
+    let mut things = bank();
+    things.push(thing("AXSecureTextField", "Password", 100, 600, 200, 30));
+    let app = App::open(things);
+    let why = |ask: Value| app.mark(ask).0;
+    assert_eq!(why(json!({})), "no: Give at, the words on the thing you mean, like \"Send\".");
+    assert_eq!(why(json!({ "kind": "label", "at": "Next" })), "no: Give text, the words to write.");
+    assert_eq!(why(json!({ "kind": "line", "at": "Next" })), "no: Give at, the words on the thing you mean, like \"Send\".");
+    assert_eq!(why(json!({ "draw": "a cat" })), "no: That path could not be read. draw takes an SVG path, like M 0 0 L 100 50.");
+    assert!(why(json!({ "box": [1, 2] })).starts_with("no: Give box as left, top, width and height"));
+    assert!(why(json!({ "at": "Open" })).starts_with("no: 2 things are named \"Open\", from the top: #1 "));
+    assert_eq!(app.mark(json!({ "at": "Password" })), ("no: \"Password\", a password field was not marked. xDive draws nothing on a password.".to_string(), vec![]));
+
+    app.is().draws_not = [json!({ "ok": false, "why": "paused" })].into();
+    assert_eq!(why(json!({ "at": "Next" })), "no: Nothing was drawn, because the person turned drawing off. Tell them in words.");
+    app.is().draws_not = [json!({ "ok": false, "why": "gone", "spot": 1 })].into();
+    assert_eq!(why(json!({ "at": "Next", "to": "Trash" })), format!("no: {} went away in that moment. Look again, and name what you see now.", "\"Trash\", a Dock icon"));
+    let (told, drawn) = app.mark(json!({ "at": "Next", "kind": "star" }));
+    assert!(told.contains("There is no \"star\", so it is another kind. kind takes circle, box, ") && drawn == ["circle 100 200 80 30 #2"], "{told}");
+    app.state.computer_rpc().detach_session("pretended");
+    assert_eq!(app.state.computer_rpc().op_mark(&app.state, json!({ "at": "Next" }).as_object().unwrap()).unwrap_err().message(), NOT_OPEN);
+}
+
+#[test]
+fn marks_keep_to_the_persons_rules_and_go_when_they_are_cleared() {
+    let app = App::with_rules(bank(), r#"{"rules":[{"tool_id":"Bank","label":"No Bank","decision":"off"},{"tool_id":"Mail","label":"Ask in Mail","decision":"ask"}]}"#);
+    app.is().name = Some("Bank");
+    assert_eq!(app.mark(json!({ "at": "Next" })), ("no: Nothing was drawn there, because the person has a rule: No Bank.".to_string(), vec![]));
+    app.is().name = Some("Mail");
+    assert_eq!(app.mark(json!({ "at": "Next" })).1, ["circle 100 200 80 30 #2"], "to show something is not to do it");
+    assert_eq!(app.mark(json!({ "clear": true })), ("2 marks are gone.".to_string(), vec!["clear []".to_string()]));
+    assert_eq!(app.mark(json!({ "clear": "m3, m4" })).1, ["clear [\"m3\",\"m4\"]"]);
+    assert_eq!(app.mark(json!({ "clear": "all", "at": "Next" })).1, ["clear []", "circle 100 200 80 30 #2"]);
+    assert_eq!(app.mark(json!({ "clear": false, "at": "Next" })).1, ["circle 100 200 80 30 #2"]);
+}
+
+#[test]
+fn stop_ends_everything_that_is_still_to_come() {
+    let app = App::open(bank());
+    let (state, begun) = (Arc::clone(&app.state), Instant::now());
+    let stop = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        state.computer_rpc().op_cancel(&Map::new()).unwrap();
+    });
+    let answer = app.call(json!({ "client": "a", "lines": ["click Nowhere", "click Next"] }));
+    stop.join().unwrap();
+    assert!(!app.seen().contains(&"press #2 of e1".to_string()), "{answer} after {:?}", begun.elapsed());
+}
+
+#[test]
+fn an_ai_cannot_allow_itself_to_drive_the_pointer() {
+    let app = App::open(bank());
+    let hub = app.state.computer_rpc();
+    let ask = json!({ "mode": "drive", "drive_consent": true }).as_object().unwrap().clone();
+    assert!(matches!(hub.op_mode(&ask), Err(DaemonError::Forbidden(_))), "it gave itself the person's yes");
+    assert_eq!(hub.op_mode(&Map::new()).unwrap()["drive_consent"], false);
+    // The person's own setting, sent by their app, still works, and an AI changing modes does not undo it.
+    hub.sync_session_config(None, None, Some(true));
+    assert_eq!(hub.op_mode(&ask).unwrap()["mode"], "drive");
+    assert_eq!(app.act("click Next"), "(ok, \"Next\", a button)");
+    // Taken back, that is told once, and nothing is done in that mode any more.
+    assert!(hub.sync_session_config(None, None, Some(false)));
+    assert!(!hub.sync_session_config(None, None, Some(false)));
+    assert_eq!(app.call(json!({ "lines": ["click Next"] })), json!(ONLY_THE_PERSON_ALLOWS_DRIVE));
+}
+
+/// What the app's own reader takes is read from its source, so a spelling that is added there and not here fails.
+#[test]
+fn every_word_the_app_knows_goes_through_the_check() {
+    let source = |file: &str| std::fs::read_to_string(format!("{}/../../app/Sources/XdiveCore/{file}", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let quoted = |text: &str| -> Vec<String> { text.split('"').skip(1).step_by(2).map(|word| word.replace("\\\\", "\\")).collect() };
+    // Everything between `from` and the end of that list.
+    let list = |source: &str, from: &str| {
+        let start = source.find(from).unwrap_or_else(|| panic!("the app has no {from} any more")) + from.len();
+        quoted(&source[start..start + source[start..].find(']').unwrap()])
+    };
+    let (commands, marks, keys) = (source("Commands.swift"), source("ScreenLayerProtocol.swift"), source("Keys.swift"));
+    let mut wrong = Vec::new();
+    for verb in list(&commands, "static let verbs: Set<String> = Set([").into_iter().chain(list(&marks, "public static let verbs: Set<String> = [")) {
+        if line::verb_of(&verb).is_none() {
+            wrong.push(verb);
+        }
+    }
+    let pairs = |all: Vec<String>| -> Vec<(String, String)> { all.chunks(2).map(|pair| (pair[0].clone(), pair[1].clone())).collect() };
+    let also = pairs(list(&commands, "static let verbAliases: [String: String] = [")).into_iter().chain(pairs(list(&marks, "public static let aliases: [String: String] = [")));
+    for (word, means) in also {
+        if line::verb_of(&word).map(|verb| if verb == "right_click" { "click".to_string() } else { verb }) != line::verb_of(&means) {
+            wrong.push(word);
+        }
+    }
+    for (key, means) in pairs(list(&keys, "public static let aliases: [String: String] = [")) {
+        if line::keys(&key) != line::keys(&means) && means != "+" {
+            wrong.push(key);
+        }
+    }
+    assert!(wrong.is_empty(), "the app knows words the check does not: {wrong:?}. Add them to read-data/act-words.json");
+}
+
+#[test]
+fn resolve_surface_report_evicts_actor_on_screen_detach() {
+    let hub = ComputerRpcHub::new();
+    hub.resolve_surface_report(&json!({
+        "actor_id": "alpha",
+        "surface": "virtual_display",
+        "display_id": 42,
+        "width": 1280,
+        "height": 800
+    }));
+    let st = hub.op_virtual_display(json!({"action": "status"}).as_object().unwrap()).unwrap();
+    assert!(st["surfaces"].get("alpha").is_some());
+
+    hub.resolve_surface_report(&json!({
+        "actor_id": "alpha",
+        "surface": "screen",
+        "display_id": 1
+    }));
+    let st2 = hub.op_virtual_display(json!({"action": "status"}).as_object().unwrap()).unwrap();
+    assert!(st2["surfaces"].get("alpha").is_none());
+}
+
+#[test]
+fn op_decide_validates_question_schema_strictly() {
+    let mut cfg = DaemonConfig::default();
+    cfg.enable_native_engines = false;
+    let state = DaemonState::new(cfg);
+    let hub = state.computer_rpc();
+
+    let bad_kind = json!({
+        "questions": [{ "name": "q1", "kind": "invalid", "instructions": "check" }]
+    });
+    let err = hub.op_decide(&state, bad_kind.as_object().unwrap()).unwrap_err();
+    assert!(err.message().contains("unsupported question kind"));
+
+    let bad_choice = json!({
+        "questions": [{ "name": "q2", "kind": "choice", "instructions": "pick", "options": [] }]
+    });
+    let err2 = hub.op_decide(&state, bad_choice.as_object().unwrap()).unwrap_err();
+    assert!(err2.message().contains("non-empty options"));
+
+    let bad_score = json!({
+        "questions": [{ "name": "q3", "kind": "score", "instructions": "rate", "levels": 99 }]
+    });
+    let err3 = hub.op_decide(&state, bad_score.as_object().unwrap()).unwrap_err();
+    assert!(err3.message().contains("levels in 2..=10"));
+}
+
+#[test]
+fn op_check_diffs_previous_frame_against_current_frame() {
+    let mut cfg = DaemonConfig::default();
+    cfg.enable_native_engines = false;
+    let state = Arc::new(DaemonState::new(cfg));
+    let hub = state.computer_rpc();
+    // Record two genuinely different frames; op_check must NOT compare latest frame to itself.
+    hub.record_jpeg_frame(1, vec![0x11u8; 64]);
+    hub.record_jpeg_frame(2, vec![0xEEu8; 64]);
+    let res = hub
+        .op_check(
+            &state,
+            json!({
+                "question": "Has the screen changed?",
+                "supports_vision": false
+            })
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(res["via"], "roi_xxh3_diff", "got {res}");
+    assert_eq!(res["answer"], "yes", "got {res}");
+    let diff_frac = res["evidence"]["frame_changed_fraction"]
+        .as_f64()
+        .unwrap_or(0.0);
+    assert!(
+        diff_frac > 0.0,
+        "expected frame_changed_fraction > 0.0 when consecutive frames differ, got {res}"
+    );
+}
+
+#[test]
+fn op_resolve_ladder_accepts_action_and_available_rungs_aliases() {
+    let hub = ComputerRpcHub::new();
+    let res = hub
+        .op_resolve_ladder(
+            json!({
+                "action": "rename 20 files",
+                "available_rungs": ["cli", "screen_pixel"]
+            })
+            .as_object()
+            .unwrap(),
+        )
+        .unwrap();
+    let ordered = res["ordered_rungs"].as_array().unwrap();
+    assert!(!ordered.is_empty(), "expected non-empty ordered_rungs: {res}");
+    assert_eq!(ordered[0], "cli", "got {res}");
+    assert!(
+        ordered.iter().any(|r| r == "screen_pixel"),
+        "expected screen_pixel in {res}"
+    );
+}

@@ -1473,6 +1473,11 @@ impl Listener {
         self.client.split('#').next().unwrap_or(&self.client)
     }
 
+    /// The chat this connection belongs to, by the id its program gives it.
+    fn session_id(&self) -> Option<&str> {
+        ["CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "AGY_CONVERSATION_ID", "T3CODE_THREAD_ID"].iter().find_map(|name| self.where_map.get(*name)?.as_str())
+    }
+
     fn to_hearing_snapshot(&self, held: bool) -> Value {
         json!({
             "client": self.client,
@@ -1492,13 +1497,7 @@ impl Listener {
     fn to_actor_row(&self, held: bool, now_s: f64) -> Value {
         let on_call = self.present > 0 || held || self.waiting > 0;
         let idle_s = (now_s - self.active_s).max(0.0);
-        let session_id = self
-            .where_map
-            .get("CLAUDE_CODE_SESSION_ID")
-            .or_else(|| self.where_map.get("CODEX_SESSION_ID"))
-            .or_else(|| self.where_map.get("AGY_CONVERSATION_ID"))
-            .or_else(|| self.where_map.get("T3CODE_THREAD_ID"))
-            .cloned();
+        let session_id = self.session_id();
         let cwd = self.where_map.get("cwd").cloned();
         let provider = self
             .provider
@@ -2803,6 +2802,11 @@ impl DaemonState {
     fn kicked_actors_path(&self) -> PathBuf {
         self.data_dir_resolved()
             .join(crate::hub_ops::KICKED_ACTORS_FILENAME)
+    }
+
+    /// The chat a connection belongs to, when its program says which.
+    pub fn session_of(&self, client: &str) -> Option<String> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).listeners.get(client)?.session_id().map(String::from)
     }
 
     pub fn is_kicked_request(&self, client: Option<&str>, req: &Map<String, Value>) -> bool {

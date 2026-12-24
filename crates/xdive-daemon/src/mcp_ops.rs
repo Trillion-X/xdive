@@ -5,7 +5,7 @@
 //! - Loopback `127.0.0.1:<port>` bind parsing
 //! - Windows loopback endpoint file reader (`control-<port>.json`)
 //! - Control-channel JSON request framing (`present`, `call`), response unwrapping, and retry backoff
-//! - `xdive_point` instruction quoting & validation, `xdive_listen` result shaping, client kind sanitization
+//! - `xdive_listen` result shaping, client kind sanitization
 //!
 //! Zero extra Cargo dependencies (`std` + `serde_json` only).
 
@@ -87,7 +87,8 @@ pub fn next_backoff(delay: f64, max_retry_s: f64) -> f64 {
     }
 }
 
-/// Build a newline-terminated JSON control request payload for `present` or `call`.
+/// Build a newline-terminated JSON control request payload for `present` or `call`. `extra` is what an AI wrote, so it never
+/// decides what is asked or who asks.
 pub fn build_control_request(
     op: &str,
     client: &str,
@@ -96,7 +97,11 @@ pub fn build_control_request(
     extra: Option<&Map<String, Value>>,
     token: Option<&str>,
 ) -> String {
-    let mut obj = Map::new();
+    let mut obj = extra.cloned().unwrap_or_default();
+    // What it calls `kind` is about what it asks for, not about what program it is.
+    if let Some(kind) = obj.remove("kind") {
+        obj.insert("asked_kind".to_string(), kind);
+    }
     obj.insert("op".to_string(), Value::String(op.to_string()));
     obj.insert("client".to_string(), Value::String(client.to_string()));
     obj.insert(
@@ -104,11 +109,6 @@ pub fn build_control_request(
         kind.map(|s| Value::String(s.to_string())).unwrap_or(Value::Null),
     );
     obj.insert("where".to_string(), where_map.clone());
-    if let Some(map) = extra {
-        for (k, v) in map {
-            obj.insert(k.clone(), v.clone());
-        }
-    }
     if let Some(tok) = token {
         obj.insert("token".to_string(), Value::String(tok.to_string()));
     }
@@ -139,16 +139,6 @@ pub fn unwrap_control_response(raw_line: &str, has_token: bool) -> Result<Value,
         return Ok(json!({ "handled": true, "value": val }));
     }
     Ok(json!({ "handled": false, "value": Value::Null }))
-}
-
-/// Validate and quote a `point "..."` command line for `xdive_point`.
-pub fn format_point_line(instruction: &str) -> Result<String, String> {
-    let trimmed = instruction.trim();
-    if trimmed.is_empty() {
-        return Err("point needs an instruction, e.g. 'Click the \"Apply\" button'".to_string());
-    }
-    let quoted = trimmed.replace('\\', "\\\\").replace('"', "\\\"");
-    Ok(format!("point \"{quoted}\""))
 }
 
 /// What `xdive_listen` answers: the words heard, or that there were none.
@@ -238,13 +228,6 @@ pub fn dispatch_mcp_op(op: &str, req: &Value) -> Option<Value> {
                 Err(e) => Some(json!({ "ok": false, "error": e })),
             }
         }
-        "mcp_format_point" => {
-            let instruction = req.get("instruction").and_then(|v| v.as_str()).unwrap_or("");
-            match format_point_line(instruction) {
-                Ok(line) => Some(json!({ "ok": true, "line": line })),
-                Err(e) => Some(json!({ "ok": false, "error": e })),
-            }
-        }
         _ => None,
     }
 }
@@ -268,13 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_point_bind_and_control_framing_match_python_contract() {
-        assert_eq!(
-            format_point_line(r#"  Click the "Apply" \ button  "#).unwrap(),
-            r#"point "Click the \"Apply\" \\ button""#
-        );
-        assert!(format_point_line("   ").is_err());
-
+    fn mcp_bind_and_control_framing_match_python_contract() {
         assert_eq!(parse_http_bind("127.0.0.1:8766").unwrap(), ("127.0.0.1".to_string(), 8766));
         assert!(parse_http_bind("0.0.0.0:8766").is_err());
 
@@ -283,12 +260,13 @@ mod tests {
             "mcp_1234",
             Some("claude-code"),
             &json!({"CODEX_THREAD_ID": "t1"}),
-            Some(json!({"timeout_s": 30, "name": "nova"}).as_object().unwrap()),
+            Some(json!({ "timeout_s": 30, "name": "nova", "op": "decision_respond", "client": "somebody else", "kind": "box" }).as_object().unwrap()),
             Some("tok123"),
         );
         assert!(req_line.ends_with('\n'));
         let parsed: Value = serde_json::from_str(&req_line).unwrap();
-        assert_eq!(parsed["op"], "listen");
+        assert_eq!((&parsed["op"], &parsed["client"], &parsed["kind"]), (&json!("listen"), &json!("mcp_1234"), &json!("claude-code")), "an AI chose what is asked, or who asks");
+        assert_eq!(parsed["asked_kind"], "box");
         assert_eq!(parsed["token"], "tok123");
         assert_eq!(parsed["name"], "nova");
 

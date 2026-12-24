@@ -141,6 +141,9 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         .remove("client")
         .and_then(|v| v.as_str().map(String::from));
     let kind = req.remove("kind").and_then(|v| v.as_str().map(String::from));
+    if let Some(asked) = req.remove("asked_kind") {
+        req.insert("kind".to_string(), asked);
+    }
     let where_map = req
         .remove("where")
         .and_then(|v| v.as_object().cloned());
@@ -837,17 +840,25 @@ pub fn dispatch_op(
             .voice_runtime()
             .speaker_gate()
             .enroll_voice_sample(state, req),
-        "observe" => state.computer_rpc().op_observe(req),
-        "find" => state.computer_rpc().op_find(state, req),
-        "check" => state.computer_rpc().op_check(state, req),
-        "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
-        "act" => {
-            // A rule of the person's may be about this one AI, so what it does carries who it is.
+        "observe" | "find" | "elements" | "act" | "mark" => {
+            // Whom the person sent away neither sees the screen nor touches it.
+            if state.is_kicked_request(client, req) {
+                return Err(DaemonError::Forbidden(crate::hub_ops::KICKED_REFUSAL_ERROR.to_string()));
+            }
+            // What an AI is told and does is its own: its numbers, its marks, the person's rules about it.
             let mut asked = req.clone();
             asked.insert("client".to_string(), json!(client));
-            state.computer_rpc().op_act(state, &asked)
+            let screen = state.computer_rpc();
+            match op {
+                "observe" => screen.op_observe(&asked),
+                "find" => screen.op_find(state, &asked),
+                "elements" => screen.op_elements(&asked),
+                "mark" => screen.op_mark(state, &asked),
+                _ => screen.op_act(state, &asked),
+            }
         }
-        "elements" => state.computer_rpc().op_elements(req),
+        "check" => state.computer_rpc().op_check(state, req),
+        "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
         "tasks" => state.computer_rpc().op_tasks(),
         "task_status" => state.computer_rpc().op_task_status(req),
         "run_task" => state.computer_rpc().op_run_task(req),
@@ -922,7 +933,7 @@ pub fn dispatch_op(
         "byo_models_save" => state.byo_models_stateful_op("save", req),
         "byo_models_remove" => state.byo_models_stateful_op("remove", req),
         "tour" => state.tour_stateful_op(req),
-        "mcp_validate_token" | "mcp_format_point" | "mcp_parse_http_bind" => {
+        "mcp_validate_token" | "mcp_parse_http_bind" => {
             let val = Value::Object(req.clone());
             let resp = crate::mcp_ops::dispatch_mcp_op(op, &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));

@@ -520,7 +520,7 @@ fn wave_b2_computer_use_session_rpcs_over_live_ws_and_socket() {
     );
     assert_eq!(
         act["value"],
-        json!(["click 120 80 (ok)", "say \"Clicked\" (ok)"]),
+        json!(["click 120 80 (ok, \"Apply\", a button)", "say \"Clicked\" (ok)"]),
         "act failed: {act}"
     );
 
@@ -1009,16 +1009,12 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
     }));
     assert_eq!(surf_call["result"]["isError"], false);
 
-    let act_draw = rpc(json!({
-        "jsonrpc": "2.0",
-        "id": 9,
-        "method": "tools/call",
-        "params": {
-            "name": "xdive_act",
-            "arguments": { "lines": ["circle 100 100 20"] }
-        }
-    }));
-    assert_eq!(act_draw["result"]["isError"], false);
+    // No app is open here, and that is what an AI is told whatever it wants to do on the screen.
+    for (tool, arguments) in [("xdive_act", json!({ "lines": ["click \"Send\""] })), ("xdive_mark", json!({ "at": "Send" }))] {
+        let refused = rpc(json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": tool, "arguments": arguments } }));
+        assert_eq!(refused["result"]["isError"], true, "{tool}: {refused}");
+        assert!(refused["result"]["content"][0]["text"].as_str().unwrap().starts_with("xDive is not open on this computer."), "{tool}: {refused}");
+    }
 
     drop(stdin);
     let status = child.wait().expect("wait mcp child");
