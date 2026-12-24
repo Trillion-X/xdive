@@ -217,15 +217,7 @@
       "tools/read-the-newest-seeds-about-a-subject/do-work/read-seeds.py"
     ],
     "limit": 5,
-    "timeout_s": 120,
-    "direct_fallback": {
-      "what_this_is": "Fallback when the primary seeds reader cannot run (for example when trillion CLI is not signed in or macOS Keychain is unreachable): query public.seeds directly through this computer's local vault helper and psql service entry (no password in argv, logs, or Python memory).",
-      "database": "trillion_x_pursuits_for_who_runs_it",
-      "connection_secret": "trillion_x_pursuits_for_who_runs_it-connection",
-      "vault_reader": "~/dev/trillion-apps/scripts/read-a-held-value.sh",
-      "password_wrapper": "~/dev/trillion-workshop/tools/run-sql-in-my-database/do-work/with-the-held-password.py",
-      "citations_module": "tools/read-the-newest-seeds-about-a-subject/read-data/seed_citations.py"
-    }
+    "timeout_s": 120
   },
   "sources": [
     {

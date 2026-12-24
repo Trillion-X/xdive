@@ -2005,14 +2005,6 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
                 Err(e) => Some(json!({ "ok": false, "error": e })),
             }
         }
-        "wake_direct_seeds_config" => {
-            let seeds = req.get("seeds").unwrap_or(&Value::Null);
-            let limit = req.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize);
-            Some(json!({
-                "ok": true,
-                "config": resolve_direct_seeds_config(seeds, limit),
-            }))
-        }
         _ => None,
     }
 }
@@ -2151,47 +2143,6 @@ pub fn extract_seeds_block(
     } else {
         Ok(block.to_string())
     }
-}
-
-pub fn resolve_direct_seeds_config(seeds: &Value, limit: Option<usize>) -> Value {
-    let Some(fb) = seeds.get("direct_fallback").and_then(|v| v.as_object()) else {
-        return Value::Null;
-    };
-    let database = fb
-        .get("database")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    if database.is_empty() {
-        return Value::Null;
-    }
-    let vault_reader = expand_tilde_path(fb.get("vault_reader").and_then(|v| v.as_str()).unwrap_or(""));
-    let password_wrapper = expand_tilde_path(fb.get("password_wrapper").and_then(|v| v.as_str()).unwrap_or(""));
-    let connection_secret = fb
-        .get("connection_secret")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .unwrap_or_else(|| format!("{database}-connection"));
-    let citations_rel = fb
-        .get("citations_module")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("tools/read-the-newest-seeds-about-a-subject/read-data/seed_citations.py")
-        .to_string();
-    let timeout_s = seeds.get("timeout_s").and_then(|v| v.as_f64()).unwrap_or(120.0);
-    let effective_limit = limit.unwrap_or_else(|| seeds.get("limit").and_then(|v| v.as_u64()).unwrap_or(5) as usize);
-    json!({
-        "vault_reader": vault_reader,
-        "password_wrapper": password_wrapper,
-        "database": database,
-        "connection_secret": connection_secret,
-        "citations_rel": citations_rel,
-        "timeout_s": timeout_s,
-        "effective_limit": effective_limit,
-    })
 }
 
 // ------------------------------------------------------------------ Live Subprocess Execution (B-39)
