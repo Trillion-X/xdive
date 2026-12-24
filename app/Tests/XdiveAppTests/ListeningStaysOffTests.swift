@@ -85,7 +85,9 @@ import Testing
 
     @Test func stoppedWithTheTalkShortcut() {
         with("key") { store in
-            open(store).0.talk(.keyDown)
+            let (state, _) = open(store)
+            state.talk(.keyDown)
+            state.talk(.keyUp)
             expectStaysOff(store, "Stopped with the shortcut")
         }
     }

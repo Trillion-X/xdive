@@ -1,0 +1,186 @@
+import AppKit
+import Foundation
+import Testing
+@testable import XdiveApp
+@testable import XdiveClient
+@testable import XdiveCore
+
+/// Hold the talk key, circle something, say or write what you want to know: it goes to one AI, together with what you circled.
+@MainActor @Suite(.serialized) struct AskAboutCircledTests {
+    private final class StillMic: MicrophoneStreaming {
+        var onChunk: ((Data) -> Void)?
+        var onLevel: ((Double) -> Void)?
+        var deviceID: UInt32?
+        func start() throws {}
+        func stop() {}
+    }
+
+    /// xdive with two AIs, and a button called Send where your hand goes.
+    private final class Desk {
+        let state: AppState
+        /// What went to the service over the voice connection, and what an AI got.
+        var sent: [Envelope] = []
+        var told: [(actor: String, text: String)] = []
+        var now = 10.0
+        private let store: UserDefaults
+        private let suite = "ai.xdive.test.ask-about-circled.\(UUID().uuidString)"
+
+        @MainActor init(_ mode: TalkMode, microphone: InputReadiness.Microphone = .allowed) {
+            _ = NSApplication.shared
+            store = UserDefaults(suiteName: suite)!
+            state = AppState(store: store, mic: StillMic())
+            state.keyIsSaved = { _ in true }
+            state.provider = "OpenAI"
+            state.model = "gpt-6-luna"
+            state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+            state.startAudioWatch = { _ in {} }
+            state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: microphone) }
+            state.recordReadiness = { _ in }
+            state.talkModes = [mode]
+            let session = ClientSession(config: SessionConfig())
+            state.session = session
+            state.wire(session)
+            session.connection.sentTap = { [weak self] in self?.sent.append($0) }
+            state.controlSocketSend = { [weak self] _, payload, _ in
+                if payload["op"] as? String == "actor_steer" { self?.told.append((payload["actor_id"] as? String ?? "", payload["text"] as? String ?? "")) }
+                return ["ok": true]
+            }
+            session.events.connected(SessionCreated(session: UUID().uuidString))
+            session.handle(Envelope(type: EventType.micState, ts: 0, data: ["state": .string("open"), "how": .string("session.create")]))
+            state.actors = ["Juno", "Kai"].map {
+                ActorSeen(id: "present:\($0)", name: $0, voice: nil, working_on: nil, speaking: false, provider: "claude", on_call: true, lifecycle: "active")
+            }
+            state.overlay.opensWindows = false
+            state.overlay.hand.look = { _, tell in await tell(HandThing(rect: CGRect(x: 500, y: 300, width: 90, height: 32), names: ["Send"], kind: "button", app: "Mail"), nil) }
+            sent = []
+        }
+        deinit { store.removePersistentDomain(forName: suite) }
+
+        /// Round the button, and then the hand stands.
+        @MainActor func circle() {
+            for look in 0 ... 60 {
+                now += 1.0 / 60
+                let angle = Double(min(look, 48)) / 48 * 2.2 * .pi
+                state.overlay.hand.step(pointer: CGPoint(x: 545 + 60 * cos(angle), y: 316 + 32 * sin(angle)), pressed: false, isOpen: false, now: now)
+            }
+        }
+        /// The service heard this.
+        @MainActor func hears(_ words: String) {
+            _ = state.handleRawSessionEnvelope(Envelope(type: "dictation.final", ts: 0, data: ["text": .string(words)]))
+        }
+        /// Until it has gone where it goes.
+        @MainActor func settles(_ isDone: () -> Bool) async {
+            for _ in 0 ..< 400 where !isDone() { try? await Task.sleep(for: .milliseconds(5)) }
+        }
+        @MainActor func modes(_ type: String) -> [String] { sent.filter { $0.type == type }.compactMap { $0.data["mode"]?.string } }
+        @MainActor var card: ActorHoverGlanceState { state.overlay.actorHoverGlance.state }
+    }
+
+    private static let hold = TalkMode(id: "hold", name: "Hold to talk", starts: [.keyDown], stops: [.keyUp])
+    private static let always = TalkMode(id: "always", name: "Always listening", starts: [.connected, .keyDown, .woke], stops: [.keyDown], end_on_silence_ms: 800, keeps_listening: true, default: true)
+
+    @Test(arguments: [hold, always]) func whatYouSayGoesWithWhatYouCircled(_ mode: TalkMode) async {
+        let desk = Desk(mode), wasListening = desk.state.listening
+        #expect(wasListening == (mode.id == "always"))
+        desk.state.talk(.keyDown)
+        #expect(desk.state.listening, "also while you draw")
+        desk.circle()
+        #expect(desk.state.listening && desk.modes("audio.mode.set").last == "turn_dictate", "you are heard until you let go, however long you think")
+        desk.state.talk(.keyUp)
+        #expect(desk.modes(EventType.inputAudioEnd).last == "turn_dictate" && desk.told.isEmpty)
+        #expect(desk.state.listening == wasListening, "asking changes nothing about always listening")
+        desk.hears("Kai, what does this do?")
+        await desk.settles { !desk.told.isEmpty }
+        #expect(desk.told.map(\.actor) == ["present:Kai"], "the one you named")
+        #expect(desk.told.first?.text.hasPrefix("Kai, what does this do?") == true && desk.told.first?.text.contains("“Send” (button) in Mail") == true)
+        // From now on she is the one you talk to.
+        desk.state.talk(.keyDown)
+        desk.circle()
+        desk.state.talk(.keyUp)
+        desk.hears("And this?")
+        await desk.settles { desk.told.count == 2 }
+        #expect(desk.told.map(\.actor) == ["present:Kai", "present:Kai"])
+        #expect(!desk.card.isPresented, "nothing had to be typed")
+    }
+
+    @Test func somebodyYouNeverWroteToIsOnlyProposed() async throws {
+        let desk = Desk(Self.hold)
+        desk.state.talk(.keyDown)
+        desk.circle()
+        desk.state.talk(.keyUp)
+        await desk.settles { desk.state.overlay.hand.rings.first?.thing.name == "Send" }
+        desk.hears("What does this do?")
+        #expect(desk.told.isEmpty && desk.card.isPresented && desk.card.messageExpanded)
+        let juno = try #require(desk.card.actor)
+        #expect(ActorHoverGlanceCard.drafts[juno.id] == "What does this do?" && ActorHoverGlanceCard.about == "“Send”")
+        // Return in the card sends it, with what you circled.
+        #expect(await desk.state.overlay.actorHoverGlance.onSendMessage?(juno, "What does this do?") == true)
+        #expect(desk.told.first?.text.contains("“Send” (button) in Mail") == true)
+        ActorHoverGlanceCard.drafts[juno.id] = nil
+        desk.state.overlay.dismissActorHoverGlance()
+    }
+
+    @Test func withoutAWordOrAMicrophoneYouTypeIt() {
+        for microphone in [InputReadiness.Microphone.allowed, .denied] {
+            let desk = Desk(Self.hold, microphone: microphone)
+            desk.state.talk(.keyDown)
+            desk.circle()
+            desk.state.talk(.keyUp)
+            desk.hears("")
+            #expect(desk.card.isPresented && desk.card.messageExpanded && !desk.state.listening, "\(microphone)")
+            desk.state.overlay.dismissActorHoverGlance()
+        }
+    }
+
+    @Test(arguments: [hold, always]) func whatIsStillCircledIsWhatYouTalkAboutNext(_ mode: TalkMode) async {
+        let desk = Desk(mode), wasListening = desk.state.listening
+        desk.state.talk(.keyDown)
+        desk.circle()
+        desk.state.talk(.keyUp)
+        desk.hears("")
+        #expect(desk.card.isPresented, "you may write it")
+        desk.state.talk(.keyDown)
+        #expect(desk.state.listening && desk.modes("audio.mode.set").last == "turn_dictate", "or say it")
+        desk.state.talk(.keyUp)
+        #expect(desk.state.listening == wasListening, "the microphone is as it was before")
+        desk.hears("Kai, what is it?")
+        await desk.settles { !desk.card.isPresented }
+        #expect(desk.told.map(\.actor) == ["present:Kai"] && desk.told.first?.text.contains("“Send” (button) in Mail") == true)
+        #expect(!desk.card.isPresented, "nobody waits for you to write any more")
+    }
+
+    @Test func anotherKeyTakesItBack() {
+        let desk = Desk(Self.always)
+        desk.state.talk(.keyDown)
+        desk.circle()
+        desk.state.cancelListening()  // the keys were a shortcut of another program
+        #expect(desk.sent.contains { $0.type == "input.audio.cancel" } && !desk.sent.contains { $0.type == EventType.inputAudioEnd && $0.data["mode"]?.string == "turn_dictate" })
+        #expect(desk.state.listening && desk.state.voiceCaptureMode == .idle && desk.state.overlay.hand.rings.isEmpty)
+        desk.state.talk(.keyUp)
+        #expect(desk.told.isEmpty && !desk.card.isPresented)
+    }
+
+    @Test func alwaysListeningIsSwitchedOffWhenYouLetGo() {
+        let desk = Desk(Self.always)
+        desk.state.talk(.keyDown)
+        #expect(desk.state.listening, "you may still circle something")
+        desk.state.cancelListening()
+        #expect(desk.state.listening, "a shortcut of another program changes nothing")
+        desk.state.talk(.keyDown)
+        desk.state.talk(.keyUp)
+        #expect(!desk.state.listening && desk.state.listeningOff)
+        desk.state.talk(.keyDown)
+        #expect(desk.state.listening, "and on again at once")
+        desk.state.talk(.keyUp)
+        #expect(desk.state.listening && !desk.card.isPresented)
+    }
+
+    @Test func aKeyThatCirclesNothingWorksAsAlways() {
+        let desk = Desk(Self.hold)
+        desk.state.talk(.keyDown)
+        #expect(desk.state.listening)
+        desk.state.talk(.keyUp)
+        #expect(!desk.state.listening && desk.sent.contains { $0.type == EventType.inputAudioEnd } && desk.modes("audio.mode.set") == ["live_duplex"])
+        #expect(!desk.card.isPresented)
+    }
+}

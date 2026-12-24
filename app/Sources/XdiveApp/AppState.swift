@@ -983,6 +983,19 @@ final class AppState: ObservableObject {
 
     /// The talk shortcut or the connection did something: open or close the microphone as the talk mode says.
     func talk(_ event: TalkMode.Event) {
+        var event = event
+        if event == .keyDown {
+            question = Question(number: question.number + 1, wasListening: listening, wasOff: listeningOff)
+            MainActor.assumeIsolated { overlay.hand.hold() }
+            if question.isRecorded { return }  // something is still circled, and you say it now
+            // An open microphone closes when you let go: what you say until then may be about something you circle.
+            question.closes = listening && talkMode.stops.contains(.keyDown)
+            if question.closes { return }
+        } else if event == .keyUp {
+            if MainActor.assumeIsolated({ overlay.hand.letGo() }) { return askAboutCircled() }
+            if question.closes { event = .keyDown }
+            question.closes = false
+        }
         switch TalkModes.action(event, mode: talkMode, listening: listening) {
         case .start: startListening()
         case .stop:
@@ -991,6 +1004,75 @@ final class AppState: ObservableObject {
         case .none: if event == .keyDown { session?.stopSpeaking() }  // the talk shortcut still silences xdive
         }
     }
+
+    /// What you say while you circle something, and how you were heard before the key went down.
+    private struct Question {
+        var number = 0
+        var wasListening = false, wasOff = false
+        /// Letting go closes the microphone, unless you circled something.
+        var closes = false
+        /// It is recorded, and the service was asked for its words.
+        var isRecorded = false, waits = false
+        /// So long the service may take for the words, in seconds. After that you type them.
+        static let answersWithin = 8.0
+    }
+    private var question = Question()
+
+    /// Something is circled while you hold the key: you are heard until you let go, whatever your way to talk is. What you had
+    /// begun to say belongs to it.
+    private func hearQuestion() {
+        guard !live, voiceCaptureMode != .turnDictate, checkReadiness(for: .spoken) == nil else { return }
+        question.isRecorded = true
+        guard listening else { return startTurnDictation() }
+        voiceCaptureMode = .turnDictate
+        sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("turn_dictate")]))
+    }
+
+    /// You let go. What you said comes back in words (`dictation.final`), and those go out with what you circled. If nobody could
+    /// hear you, you type it.
+    private func askAboutCircled() {
+        let isHeard = question.isRecorded && listening && session != nil && status == .connected
+        if question.isRecorded, listening {
+            closeMicrophone()
+            (voiceCaptureMode, dictationAutoSendRequested) = (.idle, false)
+            if isHeard { endDictationAudio() } else { recovery.finish() }
+        }
+        listenAsBefore()
+        guard isHeard else { return MainActor.assumeIsolated { overlay.askAboutCircled() } }
+        let number = question.number
+        question.waits = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Question.answersWithin) { [weak self] in
+            if self?.question.number == number { self?.heardQuestion("") }
+        }
+    }
+
+    private func heardQuestion(_ words: String) {
+        guard question.waits else { return }
+        question.waits = false
+        if !listening { overlay.model.set(state: .idle) }
+        MainActor.assumeIsolated { overlay.askAboutCircled(words) }
+    }
+
+    /// The key that means a question also switches always-listening. That was not what you wanted then.
+    private func listenAsBefore() {
+        (question.isRecorded, question.closes) = (false, false)
+        guard handsFree else { return }
+        listeningOff = question.wasOff
+        if question.wasListening { startIfAlwaysListening() }
+    }
+
+    /// Who gets what you ask about something you circled: whom you name first, else whom you last wrote to, else xdive itself when
+    /// nobody is here. Somebody you never wrote to is only proposed (`isSure` is false).
+    private func whoIsAsked(_ words: String) -> (actor: ActorSeen, isSure: Bool) {
+        let here = ActiveActors.strip(from: actors, connectedNames: connectedActorNames).visible, last = defaults.string(forKey: Self.lastWrittenTo)
+        let named = here.first { actor in
+            let rest = words.range(of: ActiveActors.shortName(for: actor.name), options: [.anchored, .caseInsensitive]).map { words[$0.upperBound...] }
+            return rest.map { $0.first?.isLetter != true } ?? false
+        }
+        if let sure = named ?? here.first(where: { $0.id == last }) { return (sure, true) }
+        return here.first.map { ($0, false) } ?? (ActorSeen(id: Self.ownAgentName, name: Self.ownAgentName, voice: nil, working_on: nil, speaking: false), true)
+    }
+    private static let lastWrittenTo = "lastWrittenTo"
 
     /// The voices the brain's voice server speaks in (session.created `voices`); empty when the brain speaks nothing.
     @Published var voices: [VoiceChoice] = []
@@ -1414,6 +1496,9 @@ final class AppState: ObservableObject {
         }
         MainActor.assumeIsolated {
             overlay.cursors.ask = { [weak self] id in await self?.exactWork(of: id) ?? [] }
+            overlay.hand.onAsk = { [weak self] in self?.hearQuestion() }
+            overlay.hand.keep = { [weak self] in self?.saveDroppedPhoto($0, mimeType: "image/jpeg") }
+            overlay.whoIsAsked = { [weak self] in self?.whoIsAsked($0) }
         }
         overlay.actorActions = FloatingActorActionHandlers(
             onLoadHarnesses: { [weak self] actor in
@@ -2032,6 +2117,10 @@ final class AppState: ObservableObject {
         case "dictation.final":
             if case .object(let obj) = env.data {
                 let text = (obj["text"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if question.waits {
+                    heardQuestion(text)
+                    return true
+                }
                 let serverAutoSend = obj["auto_send"]?.bool ?? false
                 let shouldAutoSend = serverAutoSend || dictationAutoSendRequested
                 dictationAutoSendRequested = false
@@ -4157,6 +4246,12 @@ final class AppState: ObservableObject {
     /// Aborts push-to-talk without sending audio (for example when a modifier
     /// chord like ⌃⌥ immediately turns into a window-snapping shortcut such as ⌃⌥←).
     func cancelListening() {
+        MainActor.assumeIsolated { overlay.hand.drop() }
+        if question.isRecorded {
+            cancelTurnDictation()
+            return listenAsBefore()
+        }
+        if question.closes { return question.closes = false }  // it is still open
         guard listening, !live else { return }
         audioTransitionGeneration &+= 1
         mic.stopAsync()
@@ -4593,6 +4688,10 @@ final class AppState: ObservableObject {
     func steerActor(_ actor: ActorSeen, text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
+        if actor.id == Self.ownAgentName {
+            ask(trimmed)
+            return true
+        }
         let socketPath = controlSocketPath
         let payload: [String: Any] = [
             "op": "actor_steer",
@@ -4604,7 +4703,9 @@ final class AppState: ObservableObject {
             return false
         }
         let inner = Self.unwrapSocketPayload(reply)
-        return (reply["ok"] as? Bool) ?? (inner?["ok"] as? Bool) ?? false
+        let isThere = (reply["ok"] as? Bool) ?? (inner?["ok"] as? Bool) ?? false
+        if isThere { defaults.set(actor.id, forKey: Self.lastWrittenTo) }
+        return isThere
     }
 
     /// Where a photo dropped on an AI is kept so the AI can open it.

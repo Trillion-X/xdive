@@ -469,6 +469,7 @@ struct OverlayRootView: View {
     /// Only passed on to the views that draw them: following them here drew the whole overlay again with every change.
     let cursors: LiveCursors
     let marks: LiveMarks
+    let hand: HandMarks
     let hoverGlanceState: ActorHoverGlanceState
     let displayID: CGDirectDisplayID
     /// Quartz origin of this screen (global points, top-left).
@@ -487,6 +488,7 @@ struct OverlayRootView: View {
         model: BuddyModel,
         cursors: LiveCursors? = nil,
         marks: LiveMarks? = nil,
+        hand: HandMarks? = nil,
         hoverGlanceState: ActorHoverGlanceState = ActorHoverGlanceState(),
         displayID: CGDirectDisplayID = CGMainDisplayID(),
         origin: CGPoint,
@@ -496,6 +498,7 @@ struct OverlayRootView: View {
         self.model = model
         self.cursors = cursors ?? LiveCursors(settings: model.cursorSettings)
         self.marks = marks ?? LiveMarks()
+        self.hand = hand ?? HandMarks()
         self.hoverGlanceState = hoverGlanceState
         self.displayID = displayID
         self.origin = origin
@@ -670,6 +673,7 @@ struct OverlayRootView: View {
             }
 
             LiveMarksView(marks: marks, screen: CGRect(origin: origin, size: size))
+            HandMarksView(hand: hand, screen: CGRect(origin: origin, size: size))
             LiveCursorsView(cursors: cursors, talk: hoverGlanceState, screen: CGRect(origin: origin, size: size))
 
             // Guided 5-point spotlight Eye Gaze Calibration overlay (top layer when active,
@@ -912,6 +916,11 @@ public final class OverlayController {
     public let cursors: LiveCursors
     /// What the AIs mark on the screen, each with its own cursor.
     public let marks: LiveMarks
+    /// What you circle yourself, to ask about it, and who gets that: chosen from your words, or only proposed.
+    public let hand: HandMarks
+    public var whoIsAsked: ((String) -> (actor: ActorSeen, isSure: Bool)?)?
+    /// False in tests: nothing opens on the screen.
+    var opensWindows = true
     private var _actorHoverGlance: ActorHoverGlanceController?
     /// The card a click on a cursor opens: the same one as in the menu bar.
     @MainActor public var actorHoverGlance: ActorHoverGlanceController {
@@ -954,6 +963,7 @@ public final class OverlayController {
         self.model = model
         cursors = LiveCursors(settings: model.cursorSettings)
         marks = LiveMarks()
+        hand = HandMarks()
         marks.lead = { [cursors] in cursors.lead($0, to: $1) }
         marks.pen = { [cursors] in cursors.pen($0, at: $1) }
         marks.who = { [cursors] in cursors.look(of: $0) }
@@ -977,7 +987,7 @@ public final class OverlayController {
             }
         }
         controller.onOpenIn = handlers.onOpenIn
-        controller.onSendMessage = handlers.onSendMessage
+        controller.onSendMessage = handlers.onSendMessage.map { send in { [weak self] in await self?.send($1, to: $0, by: send) ?? false } }
         // Enable the full Voice + SFX mixer backed by `ActorAudioPreferencesStore.shared` on on-screen cursor cards.
         controller.onToggleMute = { _ in }
         controller.onInvite = { [weak controller] actor in
@@ -1009,6 +1019,7 @@ public final class OverlayController {
     ) {
         let controller = actorHoverGlance
         syncHoverGlanceHandlers(to: controller)
+        ActorHoverGlanceCard.about = hand.called
         controller.presentImmediately(
             actor: actor,
             avatarKey: ActiveActors.shortName(for: actor.name),
@@ -1019,6 +1030,32 @@ public final class OverlayController {
             expandMessage: expandMessage,
             openPanelWindow: openPanelWindow
         )
+    }
+
+    /// Asks about what you circled. Words you said go at once. Without any the card opens for you to write, and it holds them when
+    /// it isn't sure who gets them or when they don't arrive.
+    @MainActor
+    public func askAboutCircled(_ words: String = "") {
+        guard let thing = hand.rings.last?.thing.rect, let (actor, isSure) = whoIsAsked?(words) else { return hand.clear() }
+        let open = { [self] in
+            if !words.isEmpty { ActorHoverGlanceCard.drafts[actor.id] = words }
+            presentActorHoverGlance(for: actor, anchorRect: thing, expandMessage: true, openPanelWindow: opensWindows)
+        }
+        guard !words.isEmpty, isSure, let send = actorActions.onSendMessage else { return open() }
+        Task { @MainActor in
+            guard await self.send(words, to: actor, by: send) else { return open() }
+            hand.done()
+            if ActorHoverGlanceCard.about != nil { dismissActorHoverGlance() }  // you were asked to write it, and said it
+        }
+    }
+
+    /// Your words go to an AI together with what you circled, and its cursor comes there.
+    @MainActor
+    private func send(_ words: String, to actor: ActorSeen, by send: (ActorSeen, String) async -> Bool) async -> Bool {
+        let thing = hand.rings.last?.thing.rect
+        guard await send(actor, await hand.saying(words)) else { return false }
+        if let thing { cursors.act(nil, at: CGPoint(x: thing.maxX, y: thing.maxY), by: actor.id) }
+        return true
     }
 
     @MainActor
@@ -1138,6 +1175,7 @@ public final class OverlayController {
                 model: model,
                 cursors: cursors,
                 marks: marks,
+                hand: hand,
                 hoverGlanceState: hoverState,
                 displayID: id,
                 origin: b.origin,
@@ -1152,16 +1190,18 @@ public final class OverlayController {
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)
             return p
         }
-        MainActor.assumeIsolated { marks.screens = visible }
+        MainActor.assumeIsolated { (marks.screens, hand.screens) = (visible, visible) }
     }
 
     func step() {
         let pointer = Displays.pointer
         model.advance(pointer: pointer)
         let cursor = MainActor.assumeIsolated {
-            cursors.step(pointer: pointer, pressed: NSEvent.pressedMouseButtons != 0)
+            let pressed = NSEvent.pressedMouseButtons != 0
+            cursors.step(pointer: pointer, pressed: pressed)
             marks.pointer = pointer
             marks.step(now: BuddyModel.now)
+            hand.step(pointer: pointer, pressed: pressed, isOpen: _actorHoverGlance?.isPresented == true, now: BuddyModel.now)
             if let glance = _actorHoverGlance, glance.isPresented {
                 glance.keepUp(level: model.micLevel, connected: cursors.connectedNames)
             }

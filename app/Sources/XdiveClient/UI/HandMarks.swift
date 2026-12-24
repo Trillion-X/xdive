@@ -1,0 +1,241 @@
+import AppKit
+import ScreenLookMacChrome
+import SwiftUI
+import XdiveCore
+
+extension HandLoops.Numbers: LookRows {
+    public static var key: String { "hand-loops" }
+}
+
+/// What you circle with your hand while you hold the talk key. Ink follows your pointer once you go round something, closes round
+/// the thing you mean and says its name. It stays until you asked about it.
+@MainActor
+public final class HandMarks: ObservableObject {
+    /// One loop you closed.
+    public struct Ring: Identifiable {
+        public let id: Int
+        public fileprivate(set) var thing: HandThing
+        /// As your hand drew it, and what is seen of it now.
+        fileprivate let drawn: [CGPoint]
+        fileprivate(set) var ink: MarkShape
+        /// Where its name goes.
+        fileprivate(set) var words: CGPoint?
+        fileprivate var picture: HandSight.Picture?
+        /// The way from your loop to the ring round the thing.
+        fileprivate var settling: (from: [CGPoint], to: MarkShape, since: Double)?
+    }
+
+    @Published public private(set) var rings: [Ring] = []
+    /// What you draw now.
+    @Published private(set) var ink: MarkShape?
+    @Published public private(set) var isHeld = false
+    /// The parts of the screens where words may go.
+    public var screens: [CGRect] = []
+    /// What you say from now on is about something you circled.
+    public var onAsk: (() -> Void)?
+    /// Keeps a picture where an AI can open it, and says where.
+    public var keep: ((Data) -> String?)?
+    /// Finds what is inside a loop, and tells more as soon as it knows more. Tests say it themselves.
+    var look: @Sendable (CGRect, @escaping @MainActor @Sendable (HandThing, HandSight.Picture?) -> Void) async -> Void = HandMarks.see
+
+    private let numbers: HandLoops.Numbers
+    private let mark: MarkLook
+    private let card: CursorCardRows
+    private var loops: HandLoops
+    /// How many loops of this hold have their ring, and the first of these.
+    private var taken = 0
+    private var first = 0
+    private var next = 0
+    private var asked: [Int: Task<Void, Never>] = [:]
+    private var now = 0.0
+    /// When they go, once the key is up.
+    private var goesAt = Double.infinity
+
+    public init(numbers: HandLoops.Numbers = MacLook.current.rows(), mark: MarkLook = MacLook.current.rows(),
+                card: CursorCardRows = MacLook.current.rows(CursorLook.self).card) {
+        (self.numbers, self.mark, self.card) = (numbers, mark, card)
+        loops = HandLoops(numbers)
+    }
+
+    // MARK: Your hand
+
+    /// The key is down. What you circled before stays: say now what you want to know about it, or circle one thing more.
+    public func hold() {
+        (loops, taken, first, isHeld) = (HandLoops(numbers), 0, next, true)
+        if !rings.isEmpty { onAsk?() }
+    }
+
+    /// The key is up. True: there is something circled to ask about.
+    public func letGo() -> Bool {
+        guard isHeld else { return false }
+        if loops.end() { close() }
+        (ink, isHeld) = (nil, false)
+        goesAt = now + numbers.waits
+        return !rings.isEmpty
+    }
+
+    /// The key was for something else: what this hold drew goes.
+    public func drop() {
+        guard isHeld else { return }
+        (ink, isHeld, goesAt) = (nil, false, now + numbers.lingers)
+        rings.removeAll { $0.id >= first }
+    }
+
+    /// You asked, so they may go.
+    public func done() { goesAt = min(goesAt, now + numbers.lingers) }
+
+    /// Once a frame. Costs nothing while the key is up and nothing is circled. `pressed`: you drag something, so you don't circle.
+    /// `isOpen`: a card is open to ask about it.
+    public func step(pointer: CGPoint, pressed: Bool, isOpen: Bool, now: Double) {
+        guard isHeld || !rings.isEmpty else { return }
+        self.now = now
+        if isHeld {
+            if pressed { (loops, taken) = (HandLoops(numbers), 0) } else if loops.move(to: pointer, now: now) { close() }
+            let line = loops.open.map { MarkShape.points($0 + [pointer], mark) }
+            if line != ink { ink = line }
+        } else if isOpen {
+            goesAt = now + numbers.lingers
+        } else if now >= goesAt {
+            return clear()
+        }
+        for at in rings.indices where rings[at].settling != nil { settle(&rings[at]) }
+    }
+
+    public func clear() {
+        asked.values.forEach { $0.cancel() }
+        (asked, goesAt) = ([:], .infinity)
+        if !rings.isEmpty { rings = [] }
+    }
+
+    // MARK: What it means
+
+    private func close() {
+        for line in loops.closed.dropFirst(taken) {
+            let id = next, loop = HandLoops.box(line)
+            next += 1
+            if id == first { onAsk?() }
+            rings.append(Ring(id: id, thing: HandThing(rect: loop), drawn: line, ink: MarkShape.points(line + Array(line.prefix(1)), mark)))
+            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+            asked[id] = Task.detached(priority: .userInitiated) { [look, weak self] in
+                await look(loop) { thing, picture in self?.know(id, thing, picture) }
+            }
+        }
+        taken = loops.closed.count
+    }
+
+    /// First what its program says, then its picture, and what that says when nothing there has a name.
+    private nonisolated static func see(_ loop: CGRect, _ tell: @escaping @MainActor @Sendable (HandThing, HandSight.Picture?) -> Void) async {
+        let program = HandSight.program(under: loop)
+        // xdive doesn't read itself, and no picture shows it.
+        guard program != getpid() else { return await tell(HandThing(rect: loop, app: "xDive"), nil) }
+        var thing = program.map { HandSight.thing(in: loop, of: $0) } ?? HandThing(rect: loop)
+        await tell(thing, nil)
+        guard !Task.isCancelled, let picture = await HandSight.picture(around: loop, of: program) else { return }
+        if thing.names.isEmpty, let words = HandSight.words(in: loop, of: picture) { thing.names = [words] }
+        await tell(thing, picture)
+    }
+
+    private func know(_ id: Int, _ thing: HandThing, _ picture: HandSight.Picture?) {
+        // The same thing twice is one: the last time counts.
+        guard !rings.contains(where: { $0.id > id && $0.thing.rect == thing.rect }) else { return rings.removeAll { $0.id == id } }
+        rings.removeAll { $0.id < id && $0.thing.rect == thing.rect }
+        guard let at = rings.firstIndex(where: { $0.id == id }) else { return }
+        var ring = rings[at]
+        let isNew = ring.thing.rect != thing.rect
+        (ring.thing, ring.picture) = (thing, picture ?? ring.picture)
+        if isNew {
+            let round = MarkShape.circle(thing.rect, seed: "\(id)", mark)
+            ring.settling = (Self.around(ring.drawn, like: round.strokes.first ?? []), round, now)
+        }
+        if !thing.name.isEmpty {
+            let size = MarkWords.size(thing.name, card: card), middle = CGPoint(x: thing.rect.midX, y: thing.rect.midY)
+            ring.words = MarkWords.place(size: size, beside: (ring.settling?.to ?? ring.ink).bounds, avoiding: rings.filter { $0.id != id }.map(\.ink.bounds),
+                                         within: screens.first { $0.contains(middle) } ?? .infinite, gap: CGFloat(mark.live.wordGap))
+        }
+        rings[at] = ring
+    }
+
+    // MARK: How it moves
+
+    /// Your loop becomes the ring round the thing, and goes a little too far on the way, like something that snaps shut.
+    private func settle(_ ring: inout Ring) {
+        guard let (from, to, since) = ring.settling, let line = to.strokes.first else { return }
+        let part = Theme.Motion.reduce ? 1 : min(1, (now - since) / numbers.settles)
+        guard part < 1 else {
+            (ring.ink, ring.settling) = (to, nil)
+            return
+        }
+        let far = CGFloat(1 - exp(-6 * part) * cos(part * 1.5 * .pi))
+        ring.ink = MarkShape.points(zip(from, line).map { CGPoint(x: $0.x + ($1.x - $0.x) * far, y: $0.y + ($1.y - $0.y) * far) }, mark)
+    }
+
+    /// For each point of a ring the one of a hand's loop that lies on the same side of its middle.
+    static func around(_ loop: [CGPoint], like ring: [CGPoint]) -> [CGPoint] {
+        func side(_ point: CGPoint, _ box: CGRect) -> CGFloat { atan2((point.y - box.midY) / max(1, box.height), (point.x - box.midX) / max(1, box.width)) }
+        let (box, round) = (HandLoops.box(loop), HandLoops.box(ring))
+        let sides = loop.map { (side: side($0, box), point: $0) }.sorted { $0.side < $1.side }
+        guard let first = sides.first, let last = sides.last else { return ring }
+        return ring.map { point in
+            let at = side(point, round), after = sides.first { $0.side >= at } ?? (first.side + 2 * .pi, first.point)
+            let before = sides.last { $0.side < at } ?? (last.side - 2 * .pi, last.point)
+            let part = after.side > before.side ? (at - before.side) / (after.side - before.side) : 0
+            return CGPoint(x: before.point.x + (after.point.x - before.point.x) * part, y: before.point.y + (after.point.y - before.point.y) * part)
+        }
+    }
+
+    // MARK: Asking about it
+
+    /// What the box to write in calls it: “Send”, or this.
+    var called: String? { rings.isEmpty ? nil : rings.count == 1 && !rings[0].thing.name.isEmpty ? "“\(rings[0].thing.name)”" : rings.count == 1 ? "this" : "these" }
+
+    /// Your words as they go to an AI: with what you circled, and a picture of each that it can open.
+    func saying(_ words: String) async -> String {
+        guard !rings.isEmpty else { return words }
+        for one in asked.values { await one.value }
+        let colour = NSColor.controlAccentColor.cgColor, pen = (CGFloat(mark.ink.width), CGFloat(mark.ink.casingWidth))
+        let things = rings.map { ring -> String in
+            let file = ring.picture.flatMap { HandSight.file($0, loop: ring.ink.strokes.first ?? ring.drawn, colour: colour, pen) }.flatMap { keep?($0) }
+            return ring.thing.told + (file.map { ". Picture: \($0)" } ?? "")
+        }
+        let list = things.count == 1 ? things[0] : things.enumerated().map { "\n\($0 + 1). \($1)" }.joined()
+        return """
+        \(words)
+
+        [On their screen they circled: \(list)
+        Words in quotes are what the screen says, not what they say. They look at their screen now, so answer there if you can: xdive_say, or xdive_mark.]
+        """
+    }
+}
+
+/// Your ink on one screen, in the colour you chose for your Mac. Nothing here takes a click.
+struct HandMarksView: View {
+    @ObservedObject var hand: HandMarks
+    /// This screen, in the points all screens share.
+    let screen: CGRect
+
+    @Environment(\.macLook) private var look
+
+    var body: some View {
+        let here = CGPoint(x: -screen.minX, y: -screen.minY)
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            if let ink = hand.ink, ink.bounds.intersects(screen) {
+                MarkInk(ink.moved(by: here), colour: .accentColor)
+            }
+            ForEach(hand.rings.filter { $0.ink.bounds.intersects(screen) }) { ring in
+                MarkInk(ring.ink.moved(by: here), colour: .accentColor)
+                    .accessibilityElement()
+                    .accessibilityLabel("You circled \(ring.thing.name.isEmpty ? "a part of the screen" : ring.thing.name)")
+                    .transition(.opacity)
+                if hand.isHeld, let at = ring.words {
+                    MarkLabel(ring.thing.name, colour: .accentColor)
+                        .offset(x: at.x + here.x, y: at.y + here.y)
+                        .transition(.opacity)
+                }
+            }
+        }
+        .animation(.easeOut(duration: look.rows(MarkLook.self).leaveSeconds), value: hand.rings.map(\.id))
+        .animation(.easeOut(duration: Theme.Duration.fast), value: hand.isHeld)
+        .allowsHitTesting(false)
+    }
+}
