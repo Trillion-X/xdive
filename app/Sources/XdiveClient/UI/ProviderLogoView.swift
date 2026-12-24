@@ -371,57 +371,13 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
 /// Thread-safe loader for official bundled provider logo assets across `swift test`,
 /// `swift run`, and packaged `xdive.app` bundles.
 public enum ProviderLogoAssets {
-    private static let bundleName = "xdive_XdiveClient.bundle"
     private static let lock = NSLock()
     private static nonisolated(unsafe) var cache: [String: NSImage] = [:]
     private static nonisolated(unsafe) var cachedBrandIds: [String]?
     private static nonisolated(unsafe) var cachedBrandIdSet: Set<String>?
 
-    private final class BundleToken {}
-
-    /// Candidate resource bundles searched in priority order:
-    /// 1. `xdive.app/Contents/Resources/xdive_XdiveClient.bundle`
-    /// 2. Sibling `xdive_XdiveClient.bundle` next to executable / test bundle
-    /// 3. SwiftPM `Bundle.module`
-    /// 4. `Bundle.main` fallback
-    ///
-    /// They are found once: every logo that is drawn asks for them.
-    static let candidateBundles: [Bundle] = {
-        var urls: [URL] = []
-        if let res = Bundle.main.resourceURL {
-            urls.append(res.appendingPathComponent(bundleName))
-        }
-        urls.append(Bundle.main.bundleURL.appendingPathComponent(bundleName))
-        let classBundle = Bundle(for: BundleToken.self)
-        if let res = classBundle.resourceURL {
-            urls.append(res.appendingPathComponent(bundleName))
-        }
-        urls.append(classBundle.bundleURL.deletingLastPathComponent().appendingPathComponent(bundleName))
-
-        var out: [Bundle] = []
-        var seen = Set<String>()
-        for url in urls {
-            let path = url.standardizedFileURL.path
-            if seen.insert(path).inserted, let bundle = Bundle(url: url) {
-                out.append(bundle)
-            }
-        }
-        #if DEBUG
-        let modulePath = Bundle.module.bundleURL.standardizedFileURL.path
-        if seen.insert(modulePath).inserted {
-            out.append(Bundle.module)
-        }
-        #endif
-        let mainPath = Bundle.main.bundleURL.standardizedFileURL.path
-        if seen.insert(mainPath).inserted {
-            out.append(Bundle.main)
-        }
-        return out
-    }()
-
-    /// Dynamically discovers all bundled brand IDs from `ProviderLogos/*.png` (or flattened `.png`
-    /// resources inside `xdive_XdiveClient.bundle`), folding `<id>-dark.png` / `<id>-light.png`
-    /// theme pairs into `<id>`.
+    /// Dynamically discovers all bundled brand IDs from `ProviderLogos/*.png` (or the `.png` files at the top of the
+    /// bundle, where SwiftPM puts them), folding `<id>-dark.png` / `<id>-light.png` theme pairs into `<id>`.
     public static func discoveredBrandIds() -> [String] {
         lock.lock()
         if let hit = cachedBrandIds {
@@ -431,27 +387,19 @@ public enum ProviderLogoAssets {
         lock.unlock()
 
         var ids = Set<String>()
-        for bundle in candidateBundles {
-            let subURLs = bundle.urls(forResourcesWithExtension: "png", subdirectory: "ProviderLogos") ?? []
-            let rootURLs: [URL] = {
-                guard subURLs.isEmpty else { return [] }
-                // Only scan flattened root PNGs in the XdiveClient resource bundle (never arbitrary app icons in Bundle.main).
-                let path = bundle.bundleURL.lastPathComponent
-                guard path == bundleName || path.contains("XdiveClient") else { return [] }
-                return bundle.urls(forResourcesWithExtension: "png", subdirectory: nil) ?? []
-            }()
-            for url in (subURLs + rootURLs) {
-                let stem = url.deletingPathExtension().lastPathComponent.lowercased()
-                guard !stem.isEmpty else { continue }
-                if stem.hasSuffix("-dark") {
-                    ids.insert(String(stem.dropLast(5)))
-                } else if stem.hasSuffix("-light") {
-                    ids.insert(String(stem.dropLast(6)))
-                } else {
-                    ids.insert(stem)
-                }
+        let pictures = ["ProviderLogos", nil].lazy
+            .compactMap { Bundle.xdiveClient.urls(forResourcesWithExtension: "png", subdirectory: $0) }
+            .first { !$0.isEmpty }
+        for url in pictures ?? [] {
+            let stem = url.deletingPathExtension().lastPathComponent.lowercased()
+            guard !stem.isEmpty else { continue }
+            if stem.hasSuffix("-dark") {
+                ids.insert(String(stem.dropLast(5)))
+            } else if stem.hasSuffix("-light") {
+                ids.insert(String(stem.dropLast(6)))
+            } else {
+                ids.insert(stem)
             }
-            if !ids.isEmpty { break }
         }
         let sorted = ids.sorted()
         lock.lock()
@@ -477,15 +425,7 @@ public enum ProviderLogoAssets {
 
     /// Resolves the URL of a bundled logo PNG by stem name.
     public static func url(forAsset named: String) -> URL? {
-        for bundle in candidateBundles {
-            if let url = bundle.url(forResource: named, withExtension: "png", subdirectory: "ProviderLogos") {
-                return url
-            }
-            if let url = bundle.url(forResource: named, withExtension: "png") {
-                return url
-            }
-        }
-        return nil
+        Bundle.xdiveClient.file("\(named).png", in: "ProviderLogos")
     }
 
     /// Loads and caches the real bundled `NSImage` for a `ProviderBrand`.
