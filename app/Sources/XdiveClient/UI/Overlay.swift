@@ -1050,8 +1050,10 @@ public final class OverlayController {
             presentActorHoverGlance(for: actor, anchorRect: thing, expandMessage: true, openPanelWindow: opensWindows)
         }
         guard !words.isEmpty, isSure, let send = actorActions.onSendMessage else { return open() }
+        let holds = hand.holds
         Task { @MainActor in
             guard await self.send(words, to: actor, by: send) else { return open() }
+            guard hand.holds == holds else { return }
             hand.done()
             if ActorHoverGlanceCard.about != nil { dismissActorHoverGlance() }  // you were asked to write it, and said it
         }

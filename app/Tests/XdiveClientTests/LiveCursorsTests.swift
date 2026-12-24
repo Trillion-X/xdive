@@ -148,6 +148,7 @@ extension Trait where Self == HeldMotion {
     @Test func whoSaysSomethingHasACursorForThatLong() throws {
         let day = try Day()
         day.pointer = CGPoint(x: 800, y: 500)
+        day.pass(0.1)
         #expect(day.cursors.say("Hello", by: "present:Neon", now: day.now))
         day.pass(0.5)
         let neon = try #require(day["Neon"])

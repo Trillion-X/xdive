@@ -103,6 +103,33 @@ import Testing
         #expect(!desk.card.isPresented, "nothing had to be typed")
     }
 
+    /// You are quicker than their answer: it ends only the question it belongs to.
+    @Test func aLateAnswerEndsNoLaterQuestion() async {
+        let desk = Desk(Self.hold), send = desk.state.controlSocketSend
+        var isLate = true
+        desk.state.controlSocketSend = { [weak desk] path, payload, seconds in
+            let answer = try await send(path, payload, seconds)
+            while isLate, desk?.told.count == 1 { try await Task.sleep(for: .milliseconds(5)) }
+            return answer
+        }
+        func circle() {
+            desk.state.talk(.keyDown)
+            desk.circle()
+            desk.state.talk(.keyUp)
+        }
+        circle()
+        desk.hears("Kai, what does this do?")
+        await desk.settles { !desk.told.isEmpty }
+        circle()
+        isLate = false
+        try? await Task.sleep(for: .milliseconds(50))
+        desk.now += 1
+        desk.state.overlay.hand.step(pointer: .zero, pressed: false, isOpen: false, now: desk.now)
+        desk.hears("And this?")
+        await desk.settles { desk.told.count == 2 }
+        #expect(desk.told.map(\.actor) == ["present:Kai", "present:Kai"] && desk.told.last?.text.contains("“Send” (button) in Mail") == true)
+    }
+
     @Test func somebodyYouNeverWroteToIsOnlyProposed() async throws {
         let desk = Desk(Self.hold)
         desk.state.talk(.keyDown)

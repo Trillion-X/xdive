@@ -29,6 +29,8 @@ public final class HandMarks: ObservableObject {
     /// What you draw now.
     @Published private(set) var ink: MarkShape?
     @Published public private(set) var isHeld = false
+    /// How often you held the key. The end of an earlier question puts away nothing of the next one.
+    private(set) var holds = 0
     /// The parts of the screens where words may go.
     public var screens: [CGRect] = []
     /// What you say from now on is about something you circled.
@@ -61,7 +63,7 @@ public final class HandMarks: ObservableObject {
 
     /// The key is down. What you circled before stays: say now what you want to know about it, or circle one thing more.
     public func hold() {
-        (loops, taken, first, isHeld) = (HandLoops(numbers), 0, next, true)
+        (loops, taken, first, isHeld, holds) = (HandLoops(numbers), 0, next, true, holds + 1)
         if !rings.isEmpty { onAsk?() }
     }
 

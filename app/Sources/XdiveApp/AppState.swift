@@ -4611,6 +4611,7 @@ final class AppState: ObservableObject {
             ask(trimmed)
             return true
         }
+        defaults.set(actor.id, forKey: Self.lastWrittenTo)  // at once: the next thing you ask may be quicker than their answer
         let socketPath = controlSocketPath
         let payload: [String: Any] = [
             "op": "actor_steer",
@@ -4622,9 +4623,7 @@ final class AppState: ObservableObject {
             return false
         }
         let inner = Self.unwrapSocketPayload(reply)
-        let isThere = (reply["ok"] as? Bool) ?? (inner?["ok"] as? Bool) ?? false
-        if isThere { defaults.set(actor.id, forKey: Self.lastWrittenTo) }
-        return isThere
+        return (reply["ok"] as? Bool) ?? (inner?["ok"] as? Bool) ?? false
     }
 
     /// Where a photo dropped on an AI is kept so the AI can open it.
