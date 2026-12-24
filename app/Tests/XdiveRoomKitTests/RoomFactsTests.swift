@@ -93,6 +93,16 @@ final class RoomFactsTests: XCTestCase {
         XCTAssertNil(facts.snapshot.pendingConfirm)
     }
 
+    func testWhatChangesNothingLeavesTheRoomAsItIs() {
+        var facts = guest
+        _ = facts.take(event("room.snapshot", whole))
+        let before = facts.snapshot
+        for (name, said) in [("overlay.event", #"{"actor_id":"host","type":"cursor","x":0.4,"y":0.2}"#), ("webrtc.ice", #"{"from_actor":"host","candidate":{}}"#), ("something.new", "{}")] {
+            XCTAssertEqual(facts.take(event(name, said)), [])
+            XCTAssertEqual(facts.snapshot, before, name)
+        }
+    }
+
     func testTheEndSaysWhy() {
         var facts = guest
         XCTAssertEqual(facts.take(event("room.revoked", #"{"room_id":"r1","revoked":true,"reason":"host_stopped"}"#)), [.ended(.closed)])

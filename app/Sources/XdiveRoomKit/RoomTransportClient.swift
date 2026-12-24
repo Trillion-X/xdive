@@ -653,9 +653,9 @@ public final class RoomTransportClient: ObservableObject {
         guard Self.isDemo else { return }
         let palette = hostConfig.darkTokens
         let people = [
-            RoomPeer(id: "peer-human-gamma", displayName: "Room Host", kind: .human, accentCSS: palette.warning.cssHex, presence: .speaking, permission: .host),
-            RoomPeer(id: "peer-local-alpha", displayName: "Local Reasoner", kind: .ai, modelLabel: "local-weights", accentCSS: palette.info.cssHex, presence: .listening),
-            RoomPeer(id: "peer-browser-beta", displayName: "Browser Agent", kind: .ai, modelLabel: "custom-endpoint", accentCSS: palette.success.cssHex, presence: .thinking),
+            RoomPeer(id: "peer-human-gamma", displayName: "Ana", kind: .human, accentCSS: palette.warning.cssHex, presence: .speaking, permission: .host),
+            RoomPeer(id: "peer-local-alpha", displayName: "Mira", kind: .ai, modelLabel: "local-weights", accentCSS: palette.info.cssHex, presence: .listening),
+            RoomPeer(id: "peer-browser-beta", displayName: "Kit", kind: .ai, modelLabel: "custom-endpoint", accentCSS: palette.success.cssHex, presence: .thinking),
             RoomPeer(id: deviceID, displayName: "You", kind: .human, accentCSS: palette.portalGlow.cssHex, presence: .silent),
         ]
         snapshot = RoomSnapshot(

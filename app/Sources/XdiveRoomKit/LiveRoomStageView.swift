@@ -32,13 +32,14 @@ public struct LiveRoomStageView: View {
 
 private struct RoomScene: View {
     @ObservedObject var room: LiveRoom
-    @ObservedObject var transport: RoomTransportClient
+    let transport: RoomTransportClient
     @ObservedObject var page: RoomPage
     let phoneControl: PhoneControlSession?
     let showsKeys: Bool
     let bringsLight: Bool
     let leave: (() -> Void)?
-    @StateObject private var place = PicturePlace()
+    @ViewState private var place = PicturePlace()
+    @ViewState private var isLarge = false
     @StateObject private var hand = RestingHand()
     @ViewState private var isLost = false
     @ViewState private var controlsPhone = false
@@ -95,9 +96,10 @@ private struct RoomScene: View {
     private func stage(_ isSideways: Bool, _ safe: EdgeInsets) -> some View {
         let ask = transport.snapshot?.pendingConfirm
         // On its side the picture has the whole display: what stands on it goes when nobody touches it.
-        let isAway = isSideways && hand.isResting && ask == nil && room.opened == nil && !isLost && !isSpoken && page.picture != nil
+        let isAway = isSideways && hand.isResting && ask == nil && room.opened == nil && room.held == nil && !isLost && !isSpoken && page.picture != nil
         return ZStack {
             picture
+            if isLarge, !isAway { TopShade() }
             if isLost || page.picture == nil && !page.keepsOwnKeys && !RoomTransportClient.isDemo { waiting.transition(.opacity) }
             CrossingCursor(room: room, place: place).ignoresSafeArea()
             if room.opened != nil {
@@ -105,7 +107,7 @@ private struct RoomScene: View {
             }
             VStack(spacing: 8) {
                 if !page.keepsOwnKeys {
-                    RoomPeople(room: room, people: room.people, isAsleep: isLost, isSmall: isSideways, asks: ask?.actorID)
+                    RoomPeople(room: room, people: room.people, isAsleep: isLost, isSmall: isSideways || isLarge, asks: ask?.actorID)
                     if page.screens.count > 1 { screens }
                 }
                 if let peer = room.people.first(where: { $0.id == room.opened }) {
@@ -132,7 +134,11 @@ private struct RoomScene: View {
         .animation(.room(isStill), value: room.word)
         .animation(.room(isStill), value: room.fresh)
         .animation(.easeInOut(duration: isStill ? 0.12 : 0.35), value: isAway)
-        .onAppear { hand.touched() }
+        .animation(.room(isStill), value: isLarge)
+        .onReceive(place.$isLarge) { isLarge = $0 }
+        .preference(key: WholeDisplay.self, value: isAway)
+        // Turned over, everything shows where it stands now before it leaves.
+        .onChange(of: isSideways, initial: true) { hand.touched() }
     }
 
     @ViewBuilder
@@ -150,7 +156,11 @@ private struct RoomScene: View {
         hands.tap = { room.ping(at: $0) }
         hands.point = room.mayAct ? { room.point(at: $0) } : nil
         hands.stroke = { await room.draw($0, width: $1, colour: colour) }
-        hands.touched = { finger in room.gaze.finger = finger; hand.touched() }
+        hands.touched = { finger in
+            room.gaze.finger = finger
+            hand.touched()
+            if finger != nil, room.held != nil { room.held = nil }
+        }
         return hands
     }
 
@@ -171,7 +181,7 @@ private struct RoomScene: View {
     private var waiting: some View {
         VStack(spacing: 8) {
             RoomWaiting(colours: room.people.map { look.own($0).color }).frame(width: 200, height: 200)
-            LateWords(words: waitsFor).padding(.horizontal, 32)
+            LateWords(words: waitsFor, isOverPicture: page.picture != nil).padding(.horizontal, 32)
         }
     }
 
@@ -187,13 +197,19 @@ private struct RoomScene: View {
 /// Says what is waited for, once the wait is long enough to wonder.
 public struct LateWords: View {
     let words: String
-    public init(words: String) { self.words = words }
+    let isOverPicture: Bool
+    public init(words: String, isOverPicture: Bool = false) {
+        self.words = words
+        self.isOverPicture = isOverPicture
+    }
     @Environment(\.xdiveLook) private var look
     @ViewState private var isLate = false
 
     public var body: some View {
-        Text(words).font(look.font(.headline)).foregroundStyle(look.inkColor).multilineTextAlignment(.center)
-            .contentTransition(.opacity).opacity(isLate ? 1 : 0).blur(radius: isLate ? 0 : 6)
+        let said = Text(words).font(look.font(.headline)).foregroundStyle(look.inkColor).multilineTextAlignment(.center).contentTransition(.opacity)
+        // Over a picture it stands on glass, or a bright one would swallow it.
+        Group { if isOverPicture { said.padding(.horizontal, 16).padding(.vertical, 12).modifier(RoomGlass()) } else { said } }
+            .opacity(isLate ? 1 : 0).blur(radius: isLate ? 0 : 6)
             .animation(.smooth(duration: 0.4), value: isLate).animation(.smooth(duration: 0.3), value: words)
             .task { try? await Task.sleep(nanoseconds: 1_200_000_000); isLate = true }
     }
@@ -255,7 +271,7 @@ struct RoomLight: View {
 
     private func light(at now: Double) -> some View {
         func sway(_ by: Double) -> Float { 0.5 + Float(0.11 * sin(now + by)) }
-        let ground = look.backgroundColor, warm = look.portalGlow.withOpacity(look.isDark ? 0.42 : 0.3), cool = look.info.withOpacity(look.isDark ? 0.34 : 0.24)
+        let ground = look.backgroundColor, warm = look.warning.withOpacity(look.isDark ? 0.3 : 0.26), cool = look.info.withOpacity(look.isDark ? 0.5 : 0.3)
         return ground.overlay {
             MeshGradient(width: 3, height: 3, points: [[0, 0], [sway(0), 0], [1, 0], [0, sway(1.4)], [sway(2.2), sway(3.1)], [1, sway(4)], [0, 1], [sway(5.2), 1], [1, 1]],
                          colors: [ground, cool, ground, warm, ground, cool, ground, warm, ground])
@@ -272,7 +288,8 @@ enum MadeUpScreen {
         let ink = XdiveLookTokens.warmPaper
         let picture = UIGraphicsImageRenderer(size: size).image { renderer in
             let context = renderer.cgContext
-            let ground = CGGradient(colorsSpace: nil, colors: [UIColor(ink.info.color).cgColor, UIColor(ink.portalGlow.color).cgColor, UIColor(ink.warning.color).cgColor] as CFArray, locations: [0, 0.6, 1])!
+            let paper = ink.backgroundColor, sky = [ink.info.color.mix(with: paper, by: 0.25), ink.portalGlow.color.mix(with: paper, by: 0.5), ink.warning.color.mix(with: paper, by: 0.6)]
+            let ground = CGGradient(colorsSpace: nil, colors: sky.map { UIColor($0).cgColor } as CFArray, locations: [0, 0.6, 1])!
             context.drawLinearGradient(ground, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
             func window(_ frame: CGRect, _ lines: Int) {
                 context.setShadow(offset: CGSize(width: 0, height: 24), blur: 60, color: UIColor(ink.shadeColor.opacity(0.35)).cgColor)

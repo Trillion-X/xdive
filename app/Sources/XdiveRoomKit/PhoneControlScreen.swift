@@ -31,9 +31,9 @@ public struct PhoneControlScreen: View {
                 if session.isPairingDeviceHub { pairing.transition(.scale(scale: 0.9).combined(with: .opacity)) } else { main }
                 VStack(spacing: 0) {
                     part("Permission", session.isDeviceHubPaired ? "On" : "Off") { permission }
-                    part("Tunnel", session.tunnelStatus) { tunnel }
+                    part("Tunnel", session.isTunnelConnected ? "On" : "Off") { tunnel }
                     part("Model", session.isModelReady ? session.activeModelSummary : "None") { PhoneModels(session: session, store: session.localModelStore) }
-                    part("Older helper", session.runnerStatusText) { runner }
+                    part("Older helper", session.isRunnerPaired ? "On" : "Off") { runner }
                     if !session.recentLog.isEmpty { part("What happened", "") { log } }
                 }
                 .padding(.top, 8)

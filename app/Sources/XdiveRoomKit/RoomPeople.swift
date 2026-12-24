@@ -46,9 +46,13 @@ struct PersonFace: View {
             VStack(spacing: 4) {
                 RingedFace(room: room, peer: peer, mood: mood, size: size)
                 if showsName {
-                    Text(isMe ? "You" : peer.displayName).font(look.font(.caption)).foregroundStyle(look.inkColor)
-                        .lineLimit(1).truncationMode(.tail).frame(maxWidth: size + 20)
-                        .transition(.opacity)
+                    // A long name shows its first word, as people call each other.
+                    ViewThatFits(in: .horizontal) {
+                        Text(isMe ? "You" : peer.displayName)
+                        Text(peer.displayName.split(separator: " ").first.map(String.init) ?? peer.displayName).truncationMode(.tail)
+                    }
+                    .font(look.font(.caption)).foregroundStyle(look.inkColor).lineLimit(1).frame(maxWidth: size + 20)
+                    .transition(.opacity)
                 }
             }
             .frame(minWidth: max(44, size + 4), minHeight: 44)
@@ -56,7 +60,7 @@ struct PersonFace: View {
         .buttonStyle(RoomPress())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(isMe ? "You" : peer.displayName)
-        .accessibilityValue(peer.presence == .speaking ? "Microphone on" : "")
+        .accessibilityValue(room.isOpen(peer) ? "Microphone on" : "")
         .accessibilityAddTraits(.isButton)
         .accessibilityIdentifier("room-face")
     }
@@ -64,19 +68,35 @@ struct PersonFace: View {
 
 /// A face in its ring. The ring is thin while they are quiet, and grows and glows with how loud they are.
 struct RingedFace: View {
-    let room: LiveRoom
+    @ObservedObject var room: LiveRoom
     let peer: RoomPeer
-    var mood = FaceMood.calm
+    let mood: FaceMood
     let size: CGFloat
+    @ObservedObject private var voices: RoomVoices
     @Environment(\.xdiveLook) private var look
     @Environment(\.accessibilityReduceMotion) private var isStill
 
+    init(room: LiveRoom, peer: RoomPeer, mood: FaceMood = .calm, size: CGFloat) {
+        self.room = room
+        self.peer = peer
+        self.mood = mood
+        self.size = size
+        voices = room.page.voices
+    }
+
+    /// How loud they are at a moment.
+    private var loudness: (@MainActor (TimeInterval) -> Double)? {
+        let voices = voices, id = peer.id
+        return { voices.level(of: id, at: $0) }
+    }
+
     var body: some View {
-        let id = peer.id, voices = room.page.voices, isOpen = id == room.me ? room.isVoiceOn : peer.presence == .speaking
+        let id = peer.id, isHeard = voices.speaking.contains(id), isOpen = room.isOpen(peer)
         let colour = look.own(peer).color
+        let voice = isHeard ? loudness : nil
         ZStack {
-            TimelineView(.animation(minimumInterval: 1.0 / 60)) { time in
-                let level = voices.level(of: id, at: time.date.timeIntervalSinceReferenceDate)
+            TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !isHeard)) { time in
+                let level: Double = voice?(time.date.timeIntervalSinceReferenceDate) ?? 0
                 Canvas { context, whole in
                     let middle = CGPoint(x: whole.width / 2, y: whole.height / 2)
                     func ring(_ out: CGFloat) -> Path { Path(ellipseIn: CGRect(x: middle.x - size / 2 - out, y: middle.y - size / 2 - out, width: size + out * 2, height: size + out * 2)) }
@@ -90,7 +110,7 @@ struct RingedFace: View {
                 }
                 .frame(width: size + 44, height: size + 44)
             }
-            RoomFace(id: id, mood: mood, voice: { voices.level(of: id, at: $0) }, gaze: room.gaze).frame(width: size - 3, height: size - 3)
+            RoomFace(id: id, mood: mood, voice: voice, gaze: room.gaze).frame(width: size - 3, height: size - 3)
         }
         .frame(width: size, height: size)
     }

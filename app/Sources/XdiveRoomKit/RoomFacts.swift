@@ -63,7 +63,9 @@ struct RoomFacts {
     }
 
     mutating func take(_ event: RoomEvent) -> [RoomNews] {
-        defer { snapshot.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000) }
+        let before = snapshot
+        // A cursor that moves changes nothing here, so nobody draws anything again for it.
+        defer { if snapshot != before { snapshot.updatedAtMs = Int64(Date().timeIntervalSince1970 * 1000) } }
         switch event.name {
         case "room.snapshot": return whole(event.data)
         case "peer.joined":

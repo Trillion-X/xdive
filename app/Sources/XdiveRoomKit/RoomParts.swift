@@ -65,7 +65,7 @@ public struct RoomButton: View {
 
     public var body: some View {
         Button(action: act) {
-            let label = Text(title).font(look.font(.headline)).lineLimit(2).multilineTextAlignment(.center)
+            let label = Text(title).font(look.font(.headline)).lineLimit(2).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 20).padding(.vertical, 12).frame(maxWidth: .infinity, minHeight: 52)
             if isFirst {
                 label.foregroundStyle(look.inkOnAccentColor)
@@ -79,10 +79,13 @@ public struct RoomButton: View {
     }
 }
 
-/// Where a shared picture lies now, and how large. Only what stands on it follows it.
+/// Where a shared picture lies now, and how large. It moves with every frame of a zoom, so only what stands on it follows it:
+/// the screen around it holds it as plain state.
 @MainActor
 public final class PicturePlace: ObservableObject {
     @Published public internal(set) var frame = CGRect.zero
+    /// Somebody looks closely, so the picture lies under everything else.
+    @Published public internal(set) var isLarge = false
     public init() {}
 }
 
@@ -108,6 +111,19 @@ private struct AboveKeyboard: ViewModifier {
     }
 }
 
+/// Lies between a large picture and what stands at the top of the display, so both can be seen.
+public struct TopShade: View {
+    @Environment(\.xdiveLook) private var look
+    public init() {}
+
+    public var body: some View {
+        LinearGradient(colors: [look.backgroundColor.opacity(0.7), look.backgroundColor.opacity(0.36), look.backgroundColor.opacity(0)], startPoint: .top, endPoint: .bottom)
+            .frame(height: 168).frame(maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
+            .transition(.opacity)
+    }
+}
+
 /// One line that comes, is read, and goes.
 public struct RoomLine: View {
     @Environment(\.xdiveLook) private var look
@@ -120,6 +136,13 @@ public struct RoomLine: View {
             .transition(.blurReplace)
             .accessibilityAddTraits(.updatesFrequently)
     }
+}
+
+/// A picture wants the whole display now: the phone is on its side, and nobody touches it. An app with a bar of its own can
+/// put the bar away meanwhile (`onPreferenceChange(WholeDisplay.self)`).
+public struct WholeDisplay: PreferenceKey {
+    public static let defaultValue = false
+    public static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
 }
 
 /// Knows when nobody has touched the picture for a while. On its side the picture then has the whole display.
@@ -167,7 +190,12 @@ public struct SharedScreen: View {
 
     public var body: some View {
         var hands = hands
-        hands.place = { [place] frame, _ in DispatchQueue.main.async { if place.frame != frame { place.frame = frame } } }
+        hands.place = { [place] frame, zoom in
+            DispatchQueue.main.async {
+                if place.frame != frame { place.frame = frame }
+                if place.isLarge != (zoom > 1.02) { place.isLarge = zoom > 1.02 }
+            }
+        }
         return ZStack {
             Following(light: light, place: place)
             RoomStage(content: content, picture: picture, isDrawing: isDrawing, colour: colour, name: name, hands: hands)
@@ -176,6 +204,9 @@ public struct SharedScreen: View {
         }
         .animation(.easeInOut(duration: isStill ? 0.12 : 0.6), value: isLost)
         .ignoresSafeArea()
+        // Somebody who watches touches nothing for a long time. The display stays on for them while there is a picture.
+        .onChange(of: picture != nil && !isLost, initial: true) { _, isWatched in UIApplication.shared.isIdleTimerDisabled = isWatched }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
     }
 
     private struct Following: View {

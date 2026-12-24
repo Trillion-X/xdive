@@ -17,12 +17,20 @@ public struct RoomWebStageView: UIViewRepresentable {
 /// How loud each person is right now. It changes many times a second, so whoever draws it reads it while drawing, and nothing
 /// is drawn anew for it.
 @MainActor
-public final class RoomVoices {
+public final class RoomVoices: ObservableObject {
+    /// Who is heard now. While somebody is quiet their ring stands still, and costs the phone nothing.
+    @Published private(set) var speaking: Set<String> = []
     private var heard: [String: (level: Double, at: TimeInterval)] = [:]
 
     func hear(_ id: String, _ level: Double) {
         // A voice is heard by its loudness as an ear has it: quiet speech already fills half.
         heard[id] = (min(1, pow(max(0, level) * 6, 0.6)), Date().timeIntervalSinceReferenceDate)
+        guard level > 0.001, !speaking.contains(id) else { return }
+        speaking.insert(id)
+        Task { [weak self] in
+            while let self, let last = heard[id], Date().timeIntervalSinceReferenceDate - last.at < 0.6 { try? await Task.sleep(nanoseconds: 300_000_000) }
+            self?.speaking.remove(id)
+        }
     }
 
     /// 0 when nothing was heard of them for a moment.

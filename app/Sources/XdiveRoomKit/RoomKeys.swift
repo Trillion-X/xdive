@@ -5,18 +5,17 @@ import SwiftUI
 /// They are one small view, so the app can stand them in its own bar: they need nothing but the room.
 public struct RoomKeys: View {
     @ObservedObject var room: LiveRoom
-    @ObservedObject var transport: RoomTransportClient
     /// One over the other, by the thumb, while the phone is on its side.
     let isUpright: Bool
     @Environment(\.xdiveLook) private var look
     @Environment(\.accessibilityReduceMotion) private var isStill
-    @ViewState private var behind: Key?
 
     enum Key: Hashable { case voice, draw, cursor }
+    /// The key that is held open.
+    private var behind: Key? { get { room.held } nonmutating set { room.held = newValue } }
 
     public init(room: LiveRoom, isUpright: Bool = false) {
         self.room = room
-        self.transport = room.transport
         self.isUpright = isUpright
     }
 
@@ -115,12 +114,12 @@ private struct RoomWays<Ways: View>: ViewModifier {
     let ways: Ways
 
     func body(content: Content) -> some View {
-        content.overlay(alignment: isUpright ? .leading : .top) {
+        // A key is 56 deep, and 12 lie between it and what it opens.
+        content.overlay(alignment: isUpright ? .trailing : .bottom) {
             if isOpen {
-                VStack(spacing: 0) { ways }.padding(4).modifier(RoomGlass(corner: look.radiusOuter)).fixedSize()
+                VStack(spacing: 0) { ways }.padding(4).modifier(RoomGlass(corner: look.radiusControl + 4)).fixedSize()
                     .transition(.scale(scale: 0.5, anchor: isUpright ? .trailing : .bottom).combined(with: .opacity))
-                    .alignmentGuide(.top) { $0[.bottom] + 12 }
-                    .alignmentGuide(.leading) { $0[.trailing] + 12 }
+                    .padding(isUpright ? .trailing : .bottom, 68)
             }
         }
         .animation(.room(isStill, 0.32, 0.78), value: isOpen)

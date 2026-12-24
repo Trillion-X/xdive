@@ -39,8 +39,9 @@ public final class LiveRoom: ObservableObject {
     @Published public private(set) var isQuiet = false
     @Published public private(set) var hasInk = false
     @Published private(set) var crossing: (event: CursorHandoffEvent, at: Date)?
-    /// Whose face is open.
+    /// Whose face is open, and which key.
     @Published var opened: String?
+    @Published var held: RoomKeys.Key?
     /// One short thing to say, for a moment.
     @Published private(set) var word: String?
     /// Why a link from outside the app opened no room. Its door says it.
@@ -59,6 +60,8 @@ public final class LiveRoom: ObservableObject {
         page.me = { [weak transport] in transport?.myID }
         transport.onNews = { [weak self] in self?.take($0) }
         transport.onHandoffReceived = { [weak self] in self?.cross($0) }
+        // Whoever watches the room also sees what changes on the line to it: who is there, what this person may do, the microphone.
+        transport.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }.store(in: &holds)
         transport.$activeRoomURL.removeDuplicates().sink { [weak self] url in
             guard let self else { return }
             if let url { page.open(url) } else { page.close() }
@@ -67,6 +70,7 @@ public final class LiveRoom: ObservableObject {
             isDrawing = false
             isQuiet = false
             opened = nil
+            held = nil
             word = nil
         }.store(in: &holds)
         transport.$phase.removeDuplicates().scan((RoomConnectionPhase.idle, RoomConnectionPhase.idle)) { ($0.1, $1) }.sink { [weak self] before, now in
@@ -112,6 +116,8 @@ public final class LiveRoom: ObservableObject {
     public var mayAct: Bool { (transport.snapshot?.myPermission ?? .view) >= .draw }
     public var isHost: Bool { transport.snapshot?.myPermission == .host }
     public var isVoiceOn: Bool { transport.isMicLive }
+    /// Whose microphone is open.
+    func isOpen(_ peer: RoomPeer) -> Bool { peer.id == me ? isVoiceOn : peer.presence == .speaking }
     /// The others first, in the order they came. This person last, nearest their thumb.
     var people: [RoomPeer] {
         let all = transport.snapshot?.peers ?? []

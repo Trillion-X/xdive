@@ -80,7 +80,7 @@ struct RoomDoor: View {
         case .unasked: return "Look at the code on your Mac"
         case .looking: return "Point at the code on your Mac"
         case .refused: return "The camera is off for this app"
-        case .none: return "Copy the room's link, then come back"
+        case .none: return copied.isThere ? "Paste the link to go in" : "Copy the room's link, then come back"
         }
     }
 
@@ -112,7 +112,7 @@ struct RoomDoor: View {
                 .transition(isStill ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
             HStack(spacing: 8) {
-                quiet(isTyping ? "Use the camera" : "Type a code") { isTyping.toggle(); problem = nil; code = "" }
+                quiet(!isTyping ? "Type a code" : camera.state == .none ? "Use a link" : "Use the camera") { isTyping.toggle(); problem = nil; code = "" }
                 if let controlPhone { quiet("Control this phone", controlPhone) }
             }
         }
