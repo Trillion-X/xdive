@@ -313,6 +313,14 @@
       "part_of": "screen:xdive/screen-overlay"
     },
     {
+      "symbol": "LiveMarkView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "LiveMarksView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
       "symbol": "PersonalizeInlineNameField",
       "part_of": "screen:xdive/onboarding-personalize"
     },
