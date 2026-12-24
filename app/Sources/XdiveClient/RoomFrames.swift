@@ -30,13 +30,6 @@ public struct RoomMessageOutData: Decodable, Equatable, Sendable {
 }
 
 public enum RoomFrames {
-    static let messageIn = "room.message.in"
-    static let personLeft = "room.person.left"
-    static let messageOut = "room.message.out"
-    static let itemLocal = "room.item.local"
-    static let cursorShow = "room.cursor.show"
-    static let cursorForget = "room.cursor.forget"
-
     /// Only the room being shared is delivered. A message for another room, or with no room shared, is ignored.
     public static func isForShare(_ message: RoomMessageOutData, roomID: String?) -> Bool {
         roomID != nil && message.room_id == roomID

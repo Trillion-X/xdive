@@ -36,6 +36,10 @@ public enum EventType {
     public static let clockSync = "clock.sync"
     /// Virtual display / surface status report (client -> brain).
     public static let sessionSurface = "session.surface"
+    /// A friend's message, a friend who left, and the owner's own drawing in a shared room (RoomFrames.swift).
+    public static let roomMessageIn = "room.message.in"
+    public static let roomPersonLeft = "room.person.left"
+    public static let roomItemLocal = "room.item.local"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -78,6 +82,10 @@ public enum EventType {
     public static let surfacePlacement = "surface.placement"
     /// Live runtime update of mode, target app, capture mode, or drive consent (brain -> client).
     public static let sessionConfigure = "session.configure"
+    /// A message for the friends in a shared room, and a friend's cursor to show or forget.
+    public static let roomMessageOut = "room.message.out"
+    public static let roomCursorShow = "room.cursor.show"
+    public static let roomCursorForget = "room.cursor.forget"
     public static let error = "error"
 }
 

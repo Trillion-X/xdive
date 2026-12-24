@@ -29,6 +29,7 @@ MACHINE_PATH = re.compile(
 )
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z][\w.-]*")
 EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com)$")
+LICENCES = ("app/licences/",)  # other people's licence texts name their authors, and must stay as they are
 SKIP_DIRS = ("docs/",)  # the website: generated from a template the export already scanned
 
 
@@ -56,7 +57,7 @@ def leaks() -> list[str]:
             if MACHINE_PATH.search(line):
                 problems.append(f"{rel}:{i}: machine path: {line.strip()[:160]}")
             for m in EMAIL.finditer(line):
-                if not EMAIL_OK.search(m.group(0)):
+                if not EMAIL_OK.search(m.group(0)) and not str(rel).startswith(LICENCES):
                     problems.append(f"{rel}:{i}: email: {line.strip()[:160]}")
     return problems
 

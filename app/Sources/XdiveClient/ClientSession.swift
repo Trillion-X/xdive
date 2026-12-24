@@ -1042,7 +1042,7 @@ public final class ClientSession {
     public func sendRoomItem(_ body: [String: Any]) {
         guard let data = try? JSONSerialization.data(withJSONObject: body),
               let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
-        send(RoomFrames.itemLocal, value, whilePaused: true)
+        send(EventType.roomItemLocal, value, whilePaused: true)
     }
 
     /// Room frames (room.message.in, room.person.left) on this web socket. They go out while the mic is paused:
@@ -1050,9 +1050,9 @@ public final class ClientSession {
     public func sendRoomFrame(_ frame: RoomFrame) {
         switch frame {
         case let .messageIn(roomID, fromActor, payload):
-            send(RoomFrames.messageIn, RoomMessageInData(room_id: roomID, from_actor: fromActor, payload: payload), whilePaused: true)
+            send(EventType.roomMessageIn, RoomMessageInData(room_id: roomID, from_actor: fromActor, payload: payload), whilePaused: true)
         case let .personLeft(roomID, actorID, removed):
-            send(RoomFrames.personLeft, RoomPersonLeftData(room_id: roomID, actor_id: actorID, removed: removed), whilePaused: true)
+            send(EventType.roomPersonLeft, RoomPersonLeftData(room_id: roomID, actor_id: actorID, removed: removed), whilePaused: true)
         }
     }
 
@@ -1562,16 +1562,16 @@ public final class ClientSession {
             if let marks = try? env.payload(MarkShow.self) { showMarks(marks) }
         case EventType.markClear:
             if let marks = try? env.payload(MarkClear.self) { clearMarks(marks) }
-        case RoomFrames.messageOut:
+        case EventType.roomMessageOut:
             if let message = try? env.payload(RoomMessageOutData.self) {
                 // handle runs on the main queue (BrainConnection), so the order the daemon sent them is kept.
                 MainActor.assumeIsolated { ClientSession.roomMessageOut?(message) }
             }
-        case RoomFrames.cursorShow:
+        case EventType.roomCursorShow:
             if let frame = Self.roomCursorFrame(env.data) {
                 MainActor.assumeIsolated { ClientSession.roomCursorShow?(frame) }
             }
-        case RoomFrames.cursorForget:
+        case EventType.roomCursorForget:
             if let room = env.data["room_id"]?.string, let whose = env.data["whose"]?.string {
                 MainActor.assumeIsolated { ClientSession.roomCursorForget?(room, whose) }
             }
