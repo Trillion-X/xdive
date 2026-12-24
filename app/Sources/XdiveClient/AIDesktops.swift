@@ -85,7 +85,6 @@ public final class AIDesktops: ObservableObject {
     /// Replaceable in tests.
     var mostInAMinute = 4
     static let notNow = "Too many new desktops at once. Try again in a minute."
-    static let locked = "This computer is locked. A new desktop can start once it's unlocked."
     /// Which window stands where on each desktop, from its corner.
     private var stood: [String: [CGWindowID: CGPoint]] = [:]
     private var looking: Task<Void, Never>?
@@ -197,7 +196,6 @@ public final class AIDesktops: ObservableObject {
             handles[id] = resized
             await settle()
         } else {
-            guard !backend.isLocked else { return fail(id, Self.locked) }
             let now = ContinuousClock().now
             made.removeAll { now - $0 > .seconds(60) }
             guard made.count < mostInAMinute else { return fail(id, Self.notNow) }
@@ -278,7 +276,7 @@ public final class AIDesktops: ObservableObject {
         guard !isSettling, screens == Self.screensNow() || screens.isEmpty else { return true }
         let there = places.windows()
         stood = Dictionary(uniqueKeysWithValues: all.compactMap { desktop in
-            // Off for a while, like behind a lock: what was noted before still counts.
+            // Off for a while: what was noted before still counts.
             guard let screen = desktop.displayID.flatMap(places.frame(displayID:)) else { return stood[desktop.id].map { (desktop.id, $0) } }
             let its = there.filter { screen.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
             return (desktop.id, Dictionary(its.map { ($0.windowID, CGPoint(x: $0.frame.minX - screen.minX, y: $0.frame.minY - screen.minY)) }, uniquingKeysWith: { first, _ in first }))

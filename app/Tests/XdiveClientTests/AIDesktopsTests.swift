@@ -211,16 +211,9 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
         #expect(desktops[id]?.state == .failed("This computer can't make extra desktops right now."))
     }
 
-    @Test func onALockedMacNoneIsMadeButOneThatIsThereStillServes() async {
-        let (desktops, backend, _) = make()
-        let first = desktops.open(name: "Inbox")
-        _ = await desktops.ready(first)
-        backend.isLocked = true
-        let second = desktops.open(name: "Two")
-        #expect(await desktops.ready(second) == nil && desktops[second]?.state == .failed(AIDesktops.locked))
-        #expect(backend.createdSpecs.count == 1, "macOS would never turn it on")
-        desktops.close(first)
-        #expect(await desktops.ready(desktops.open(name: "Three")) == screen && backend.createdSpecs.count == 1)
+    /// macOS takes a screen as wide as a TV for one, and keeps the desktop off it.
+    @Test func noDesktopIsAsBigAsATV() {
+        #expect(VirtualDisplaySpec.millimeters.width < 400 && VirtualDisplaySpec.millimeters.height < 300)
     }
 
     @Test func closingOneFreesItAndMacOSClosingItTakesItOffTheList() async throws {

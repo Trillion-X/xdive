@@ -26,6 +26,9 @@ public struct VirtualDisplaySpec: Equatable, Hashable, Codable, Sendable {
     var size: CGSize { CGSize(width: CGFloat(width), height: CGFloat(height)) }
     /// Nobody gets a bigger one.
     static let biggest = VirtualDisplaySpec(name: "", width: 3840, height: 2160)
+    /// How big macOS thinks each one is: a laptop's screen. One as big as a TV it keeps off the desktop until the person says what to
+    /// show there, and it remembers that for every screen with the same `productID` (measured on macOS 15.7, Dec 24 2026).
+    static let millimeters = CGSize(width: 296, height: 185)
 
     public init(
         name: String,
@@ -35,7 +38,7 @@ public struct VirtualDisplaySpec: Equatable, Hashable, Codable, Sendable {
         hiDPI: Bool = false,
         serialNumber: UInt32 = 1,
         vendorID: UInt32 = 0x5844, // "XD"
-        productID: UInt32 = 0x5332 // "S2"
+        productID: UInt32 = 0x4431 // "D1"
     ) {
         self.name = name
         self.width = max(640, width)
@@ -94,8 +97,6 @@ public final class VirtualDisplayHandle: @unchecked Sendable {
 /// Abstract virtual display allocator so unit tests run hermetically without mutating real OS displays.
 public protocol VirtualDisplayBackend: Sendable {
     var isAvailable: Bool { get }
-    /// While this Mac is locked, macOS gives a new screen a place but never turns it on (measured Dec 24 2026).
-    var isLocked: Bool { get }
     func createDisplay(actorID: String, spec: VirtualDisplaySpec, onTerminated: (@Sendable () -> Void)?) -> VirtualDisplayHandle?
     func destroyDisplay(_ handle: VirtualDisplayHandle)
     /// The same screen in another size. It never goes away in between, and macOS notes nothing new.
@@ -109,7 +110,6 @@ public protocol VirtualDisplayBackend: Sendable {
 }
 
 extension VirtualDisplayBackend {
-    public var isLocked: Bool { false }
     public func standAside(_ handles: [VirtualDisplayHandle]) -> Bool { true }
     public func putAside(_ handles: [VirtualDisplayHandle]) {}
     public func resize(_ handle: VirtualDisplayHandle, width: UInt32, height: UInt32) -> VirtualDisplayHandle? { nil }
@@ -130,10 +130,6 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
             && NSClassFromString("CGVirtualDisplayDescriptor") != nil
             && NSClassFromString("CGVirtualDisplaySettings") != nil
             && NSClassFromString("CGVirtualDisplayMode") != nil
-    }
-
-    public var isLocked: Bool {
-        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
     }
 
     public func createDisplay(
@@ -160,10 +156,7 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
         Self.setUInt32(descriptor, selector: "setMaxPixelsWide:", value: most.width)
         Self.setUInt32(descriptor, selector: "setMaxPixelsHigh:", value: most.height)
 
-        // ~110 PPI virtual physical dimensions for natural macOS point sizing.
-        let widthMm = Double(most.width) / 110.0 * 25.4
-        let heightMm = Double(most.height) / 110.0 * 25.4
-        Self.setCGSize(descriptor, selector: "setSizeInMillimeters:", value: CGSize(width: widthMm, height: heightMm))
+        Self.setCGSize(descriptor, selector: "setSizeInMillimeters:", value: VirtualDisplaySpec.millimeters)
         Self.setCGPoint(descriptor, selector: "setRedPrimary:", value: CGPoint(x: 0.64, y: 0.33))
         Self.setCGPoint(descriptor, selector: "setGreenPrimary:", value: CGPoint(x: 0.30, y: 0.60))
         Self.setCGPoint(descriptor, selector: "setBluePrimary:", value: CGPoint(x: 0.15, y: 0.06))

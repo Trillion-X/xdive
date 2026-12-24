@@ -21,7 +21,6 @@ final class MockVirtualDisplayBackend: VirtualDisplayBackend, @unchecked Sendabl
         self.available = available
     }
 
-    var isLocked = false
     var isAvailable: Bool {
         lock.lock()
         defer { lock.unlock() }
