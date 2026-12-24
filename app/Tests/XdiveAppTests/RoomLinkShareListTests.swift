@@ -1,0 +1,85 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import XdiveApp
+
+/// Nothing here opens the share list or sends anything: the tests answer for macOS.
+@MainActor
+struct RoomLinkShareListTests {
+    private let link = "https://join.example/r/room-1#t=p&k=q"
+    private let picker = NSSharingServicePicker(items: ["x"])
+    private let messages = NSSharingService(named: .composeMessage)
+
+    /// A room with a link nobody has yet. It has no host token, so the app never gets as far as capturing the screen.
+    private func linkOnlyRoom() async -> LiveSurfaceShareController {
+        let share = LiveSurfaceShareController(
+            transport: { payload in
+                payload["op"] as? String == "surface_share"
+                    ? ["ok": true, "active": true, "room_id": "room-1", "signal_url": "https://join.example",
+                       "public_url": "https://join.example/r/room-1#t=p", "reach_scope": "global"]
+                    : ["ok": true, "active": false]
+            }
+        )
+        #expect(await share.ensureShareLink())
+        #expect(!share.isLive)
+        return share
+    }
+
+    @Test func closingTheListStartsNothingAndPickingStartsItOnce() async throws {
+        let share = await linkOnlyRoom()
+        var held: [Bool] = []
+        let list = RoomLinkShareList(link: try #require(share.shareLink), sharing: share) { held.append($0) }
+
+        list.sharingServicePicker(picker, didChoose: nil)
+        #expect(!share.isLive, "Escape sent the screen")
+
+        let service = try #require(messages)
+        list.sharingServicePicker(picker, didChoose: service)
+        #expect(share.isLive)
+        list.sharingServicePicker(picker, didChoose: service)
+        #expect(share.isLive)
+        #expect(held == [false, false, false], "the Invite view is let go every time the list closes")
+    }
+
+    @Test func aLinkThatIsGoneOrChangedStartsNothing() async throws {
+        let service = try #require(messages)
+        for now in [nil, "https://join.example/r/room-2#t=p"] {
+            let share = await linkOnlyRoom()
+            let list = RoomLinkShareList(link: try #require(share.shareLink), sharing: share) { _ in }
+            share.shareLink = now
+            list.sharingServicePicker(picker, didChoose: service)
+            #expect(!share.isLive)
+        }
+    }
+
+    @Test func theLinkArrivesWholeInAFormTheMacCanSend() throws {
+        let items = try #require(RoomLinkShareList.items(link))
+        #expect((items.last as? URL)?.absoluteString == link, "the part after # is the key to the room")
+        #expect(items.first is String)
+        #expect(try #require(messages).canPerform(withItems: items), "Messages doesn't take this, so the list may be empty")
+        #expect(RoomLinkShareList.items("") == nil)
+    }
+
+    /// Set XDIVE_SHOTS to a folder to look at the pictures.
+    @Test func theInviteViewFitsWithAndWithoutALink() throws {
+        for (state, now) in [("link", link), ("starting", nil)] as [(String, String?)] {
+            for (name, look) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+                let share = LiveSurfaceShareController(transport: { _ in ["ok": true] })
+                share.shareLink = now
+                let host = NSHostingView(rootView: InviteHoverPopoverView(
+                    surfaceShare: share, roomDisplayName: "Studio", controlSocketPort: 1,
+                    inviteCopied: .constant(false), showShareQRPopover: .constant(false)
+                ).background(Color(nsColor: .windowBackgroundColor)))
+                host.appearance = NSAppearance(named: look)
+                host.frame = CGRect(origin: .zero, size: host.fittingSize)
+                host.layoutSubtreeIfNeeded()
+                #expect(host.fittingSize.width == 288, "the buttons push the view wider")
+                let picture = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+                host.cacheDisplay(in: host.bounds, to: picture)
+                if let folder = ProcessInfo.processInfo.environment["XDIVE_SHOTS"] {
+                    try picture.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: folder).appendingPathComponent("invite-\(state)-\(name).png"))
+                }
+            }
+        }
+    }
+}

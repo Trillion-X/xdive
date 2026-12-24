@@ -1328,7 +1328,9 @@ struct PopoverView: View {
                             roomDisplayName: state.activeRoomDisplayName,
                             controlSocketPort: state.controlSocketPort,
                             inviteCopied: $inviteCopied,
-                            showShareQRPopover: $showShareQRPopover
+                            showShareQRPopover: $showShareQRPopover,
+                            // Otherwise this closes, and the list with it, as soon as the pointer moves onto the list.
+                            onShareListOpenChanged: { hoverPopoverGroup.isInteracting = $0 }
                         )
                     }
                 }
@@ -3013,12 +3015,15 @@ struct PopoverLiveWaveView: View {
 
 /// Reactive Invite hover/click popover content observing `LiveSurfaceShareController` directly
 /// so the live share URL populates immediately without waiting for an unrelated `AppState` redraw.
-private struct InviteHoverPopoverView: View {
+struct InviteHoverPopoverView: View {
     @ObservedObject var surfaceShare: LiveSurfaceShareController
     let roomDisplayName: String
     let controlSocketPort: Int
     @Binding var inviteCopied: Bool
     @Binding var showShareQRPopover: Bool
+    var onShareListOpenChanged: (Bool) -> Void = { _ in }
+    @ViewState private var shareListOpen = false
+    @ViewState private var shareListAnchor = NSView()
 
     var body: some View {
         let liveLink = surfaceShare.shareLink ?? ""
@@ -3062,6 +3067,15 @@ private struct InviteHoverPopoverView: View {
                 .iconTooltip("Copy link and share your screen")
 
                 if !liveLink.isEmpty {
+                    ScreenLookTactileButton(symbol: "square.and.arrow.up", variant: .subtle, isOpen: shareListOpen) {
+                        RoomLinkShareList.open(liveLink, sharing: surfaceShare, from: shareListAnchor) {
+                            shareListOpen = $0
+                            onShareListOpenChanged($0)
+                        }
+                    }
+                    .background(ShareListAnchor(view: shareListAnchor))
+                    .iconTooltip("Send link and share your screen")
+
                     ScreenLookTactileButton(symbol: "qrcode", variant: .subtle, isOpen: showShareQRPopover) {
                         showShareQRPopover.toggle()
                         surfaceShare.linkHandedOut()
