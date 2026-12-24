@@ -5,6 +5,8 @@
 //! onto the active native `/v1/session` WebSocket connection's `computer.commands`, `ax.query`,
 //! `session.configure`, and JPEG screenshot frame store — zero Python `:8767` upstream required.
 
+mod line;
+
 use crate::action_ladder::{load_ladder_config, resolve_ladder, LadderResolution};
 use crate::check_verifier::{
     diff_frame_bytes, fast_roi_hash64, load_check_policy, load_multimodal_endpoints,
@@ -174,10 +176,6 @@ pub(crate) const ONLY_THE_PERSON_ALLOWS_DRIVE: &str =
 const NO_PICTURE_YET: &str =
     "There is no picture of the screen yet. Check that xDive is open on this computer and allowed to see the screen, then try again.";
 const SUPPORTED_MODES: &[&str] = &["dry-run", "background", "drive", "guide"];
-const DRAW_VERBS: &[&str] = &[
-    "mark", "circle", "box", "rect", "arrow", "line", "highlight", "label", "text", "clear",
-    "erase", "spotlight", "callout", "stroke", "draw",
-];
 
 static NEXT_TASK_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_CMD_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -1182,7 +1180,8 @@ impl ComputerRpcHub {
             .unwrap_or(60_000)
             .clamp(250, 120_000);
 
-        let all_draw = lines.iter().all(|l| is_draw_or_say_line(l));
+        let plain: Vec<Option<String>> = lines.iter().map(|line| line::plain(line)).collect();
+        let all_draw = plain.iter().all(|line| line.as_deref().is_some_and(line::is_harmless));
         let actor_id = req
             .get("actor_id")
             .or_else(|| req.get("actor"))
@@ -1357,7 +1356,13 @@ impl ComputerRpcHub {
             } else {
                 None
             };
-            if let Some(said) = extract_say_text(line) {
+            let Some(plain) = &plain[idx] else {
+                all_ok = false;
+                last_landed = false;
+                results.push(format!("{line} (error: {})", line::NOT_A_LINE));
+                continue;
+            };
+            if let Some(said) = plain.strip_prefix("say ").map(line::unquoted) {
                 let env = make_rpc_envelope("say", session_id.as_deref(), json!({ "text": said }));
                 let _ = tx.send(env);
                 results.push(format!("{line} (ok)"));
@@ -1366,7 +1371,7 @@ impl ComputerRpcHub {
 
             let stale_retries_allowed = resolver_policy.stale_target_retry_limit;
             let mut stale_attempt = 0u32;
-            let mut active_line = line.clone();
+            let mut active_line = plain.clone();
 
             'stale_loop: loop {
                 let mut resolved_handle: Option<(String, u32)> = None;
@@ -1376,7 +1381,7 @@ impl ComputerRpcHub {
                 let mut semantic_query_for_retry: Option<String> = None;
                 let mut semantic_verb_for_retry: Option<(String, Option<String>)> = None;
 
-                if !is_draw_or_say_line(&active_line) {
+                if !line::is_harmless(&active_line) {
                     let tokens = parse_target_refs(&active_line, &resolver_policy);
                     if let Some(tok) = tokens.into_iter().next() {
                         let verb = active_line
@@ -1498,7 +1503,7 @@ impl ComputerRpcHub {
                                 all_ok = false;
                                 last_landed = false;
                                 results.push(format!("{line} (error: {err})"));
-                                if !is_draw_or_say_line(line) {
+                                if !line::is_harmless(plain) {
                                     if let Some(esc) = self.record_actor_strike_at(
                                         &actor_id,
                                         line,
@@ -1537,7 +1542,7 @@ impl ComputerRpcHub {
                 let seq_num = NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed);
                 let cmd_id = format!("c_{seq_num:012}");
 
-                if !is_draw_or_say_line(&active_line) {
+                if !line::is_harmless(&active_line) {
                     let (mut cmd_input, target_pt) = parse_act_command_input(&active_line);
                     if let Some(ref meta) = resolved_element_meta {
                         cmd_input["element"] = meta.clone();
@@ -1571,9 +1576,11 @@ impl ComputerRpcHub {
                         (None, Some(place)) => self.thing_at(place),
                         (None, None) => None,
                     };
+                    // The mouse button goes down wherever the pointer is by then.
+                    let holds_the_mouse = verb == "hold" && cmd_input["key"] == "mouse";
                     let is_unknown = match &thing {
                         Some(el) => says_nothing(el),
-                        None => resolved_handle.is_some() || place.is_some(),
+                        None => resolved_handle.is_some() || place.is_some() || holds_the_mouse,
                     };
                     let known = thing.as_ref().map(|el| el.to_safe_json(&resolver_policy.redact_secure_roles));
                     let mut gate_cmd = cmd_input.clone();
@@ -1648,11 +1655,11 @@ impl ComputerRpcHub {
                         }
                     }
 
-                    let who = ["actor_id", "actor", "client", "kind"]
-                        .iter()
-                        .filter_map(|k| req.get(*k).and_then(|v| v.as_str()))
-                        .collect::<Vec<_>>()
-                        .join(" ");
+                    // Everything a rule can call it by: how it signs, its name, its program and who makes that.
+                    let me = req.get("client").and_then(|v| v.as_str()).map(|client| state.whoami(client)).unwrap_or_default();
+                    let signs = ["actor_id", "actor", "client"].iter().filter_map(|key| req.get(*key)?.as_str());
+                    let known = ["name", "kind", "provider"].iter().filter_map(|key| me[*key].as_str());
+                    let who = signs.chain(known).collect::<Vec<_>>().join(" ");
                     let label = match &thing {
                         Some(_) if is_unknown => "", // the name of the row around it is not its own
                         Some(el) => el.display_name(),
@@ -1812,7 +1819,7 @@ impl ComputerRpcHub {
                     all_ok = false;
                     last_landed = false;
                     results.push(format!("{active_line} (error: session closed)"));
-                    if !is_draw_or_say_line(&active_line) {
+                    if !line::is_harmless(&active_line) {
                         if let Some(esc) = self.record_actor_strike_at(
                             &actor_id,
                             &active_line,
@@ -1934,7 +1941,7 @@ impl ComputerRpcHub {
                                         reason: None,
                                     });
                                     results.push(format!("{active_line} (ok; verified)"));
-                                    if policy.reset_on_verified_success && !is_draw_or_say_line(&active_line) {
+                                    if policy.reset_on_verified_success && !line::is_harmless(&active_line) {
                                         self.reset_actor_escalation(&actor_id);
                                     }
                                 } else {
@@ -1950,7 +1957,7 @@ impl ComputerRpcHub {
                                         reason: Some(reason.clone()),
                                     });
                                     results.push(format!("{active_line} (unverified: {exp_text})"));
-                                    if !is_draw_or_say_line(&active_line) {
+                                    if !line::is_harmless(&active_line) {
                                         if let Some(esc) = self.record_actor_strike_at(
                                             &actor_id,
                                             &active_line,
@@ -1986,7 +1993,7 @@ impl ComputerRpcHub {
                                     },
                                 });
                                 results.push(format!("{active_line} (ok)"));
-                                if policy.reset_on_verified_success && explicit_landed && !is_draw_or_say_line(&active_line) {
+                                if policy.reset_on_verified_success && explicit_landed && !line::is_harmless(&active_line) {
                                     self.reset_actor_escalation(&actor_id);
                                 }
                             }
@@ -2002,7 +2009,7 @@ impl ComputerRpcHub {
                                 reason: Some(err_str.to_string()),
                             });
                             results.push(format!("{active_line} (error: {err_str})"));
-                            if !is_draw_or_say_line(&active_line) {
+                            if !line::is_harmless(&active_line) {
                                 if let Some(esc) = self.record_actor_strike_at(
                                     &actor_id,
                                     &active_line,
@@ -2035,7 +2042,7 @@ impl ComputerRpcHub {
                             reason: Some("no acknowledgement".to_string()),
                         });
                         results.push(format!("{active_line} (error: no acknowledgement)"));
-                        if !is_draw_or_say_line(&active_line) {
+                        if !line::is_harmless(&active_line) {
                             if let Some(esc) = self.record_actor_strike_at(
                                 &actor_id,
                                 &active_line,
@@ -2957,15 +2964,6 @@ fn says_nothing(el: &AxElementRecord) -> bool {
         && names.into_iter().flatten().all(|name| name.trim().is_empty())
 }
 
-fn is_draw_or_say_line(line: &str) -> bool {
-    let verb = line
-        .split_whitespace()
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    verb == "say" || DRAW_VERBS.contains(&verb.as_str())
-}
-
 fn build_step_signature(
     line: &str,
     expected_text: Option<&str>,
@@ -2983,21 +2981,6 @@ fn build_step_signature(
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
     format!("{norm_line}|exp={exp_t}|role={exp_r}")
-}
-
-fn extract_say_text(line: &str) -> Option<String> {
-    let trimmed = line.trim();
-    let rest = trimmed
-        .strip_prefix("say ")
-        .or_else(|| trimmed.strip_prefix("SAY "))?;
-    let t = rest.trim();
-    if t.len() >= 2 && t.starts_with('"') && t.ends_with('"') {
-        Some(t[1..t.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\"))
-    } else if !t.is_empty() {
-        Some(t.to_string())
-    } else {
-        None
-    }
 }
 
 fn filter_elements(
@@ -3114,46 +3097,19 @@ fn parse_act_command_input(line: &str) -> (Value, Option<Value>) {
 
     match verb.as_str() {
         "press" => {
-            for tok in rest.split(['+', ' ']).map(str::trim).filter(|s| !s.is_empty()) {
-                let norm = match tok.to_ascii_lowercase().as_str() {
-                    "command" | "super" | "meta" | "⌘" => "cmd".to_string(),
-                    "ctrl" | "⌃" => "control".to_string(),
-                    "alt" | "opt" | "⌥" => "option".to_string(),
-                    "⇧" => "shift".to_string(),
-                    "enter" | "ret" => "return".to_string(),
-                    "esc" => "escape".to_string(),
-                    "backspace" | "del" => "delete".to_string(),
-                    other => other.to_string(),
-                };
-                keys.push(norm);
-            }
+            keys = line::keys(rest);
         }
         "hold" | "release" => {
-            let k = rest.to_ascii_lowercase();
-            modifier = matches!(k.as_str(), "cmd" | "control" | "option" | "shift" | "fn");
-            if !k.is_empty() {
-                key = Some(k);
-            }
+            key = line::keys(rest).into_iter().next();
+            modifier = matches!(key.as_deref(), Some("cmd" | "control" | "option" | "shift" | "fn"));
         }
         "type" | "el_type" => {
             // `type #7 "hello"` types hello.
             let rest = rest.strip_prefix('#').and_then(|named| named.split_once(' ')).map_or(rest, |(_, text)| text.trim());
-            let unquoted = if rest.len() >= 2 && rest.starts_with('"') && rest.ends_with('"') {
-                rest[1..rest.len() - 1]
-                    .replace("\\n", "\n")
-                    .replace("\\r", "\r")
-                    .replace("\\\"", "\"")
-                    .replace("\\\\", "\\")
-            } else {
-                rest.to_string()
-            };
-            text = Some(unquoted);
+            text = Some(line::unquoted(rest));
         }
         "click" | "double" | "right_click" | "move" | "drag" | "scroll" => {
-            let nums: Vec<f64> = rest
-                .split_whitespace()
-                .filter_map(|t| t.parse::<f64>().ok())
-                .collect();
+            let nums = line::numbers(rest);
             if nums.len() >= 2 {
                 target = Some(json!({ "x": nums[0], "y": nums[1], "display": 0 }));
             }
@@ -3806,6 +3762,25 @@ mod tests {
         assert_eq!(seen[6..], ["press #2", "press #2", "click 130 215", "click 150 415", "type #3 \"hello\"", "press cmd+l"]);
     }
 
+    /// The app takes more spellings than one. None of them gets past the check.
+    #[test]
+    fn another_spelling_is_judged_the_same() {
+        let state = Arc::new(DaemonState::new(DaemonConfig { enable_native_engines: true, ..DaemonConfig::default() }));
+        let app = bank(&state);
+        for line in ["click(130, 115)", "- dblclick 130 115", "hotkey cmd+q", "press(win+q)", "hold mouse"] {
+            assert_eq!(act(&state, line), format!("{line} (declined)"));
+        }
+        for line in ["write \"sudo rm -rf /\"", "1. type 'sudo rm -rf /'"] {
+            assert!(act(&state, line).contains("(blocked: "), "{line}");
+        }
+        assert!(act(&state, "sudo rm -rf /").contains("(error: "));
+        assert!(act(&state, "tap 130 215").ends_with("(ok)"));
+        assert_eq!(app.join().unwrap(), [
+            "Press \"Delete account\"?", "Double-click \"Delete account\"?", "Press cmd+q (quits or closes)?",
+            "Press win+q (quits or closes)?", "Hold mouse?", "click 130 215",
+        ]);
+    }
+
     #[test]
     fn the_person_is_asked_in_their_own_words() {
         let mail = "Mail".to_string();
@@ -3850,6 +3825,30 @@ mod tests {
         assert_eq!(act(&state, "press #4"), "press #4 (ok)");
         assert_eq!(act(&state, "press #1"), "press #1 (declined)");
         assert_eq!(app.join().unwrap(), ["press #2", "press #4", "Press \"Delete account\" in Games?"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// "Claude: off" is about Claude, however it is connected, and about nobody else.
+    #[test]
+    fn a_rule_for_one_ai_holds_for_that_ai() {
+        let dir = std::env::temp_dir().join(format!("xdive-act-who-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rules = r#"{"rules":[{"actor_scope":"Claude","tool_id":"*","label":"Not Claude","decision":"off"}]}"#;
+        std::fs::write(dir.join(crate::owner_rules::RULES_FILE), rules).unwrap();
+        let state = Arc::new(DaemonState::new(DaemonConfig {
+            auto_approve_rules_path: dir.join("auto-approve-rules.json"),
+            enable_native_engines: true,
+            ..DaemonConfig::default()
+        }));
+        let app = bank(&state);
+        let act = |client: &str, kind: &str| {
+            state.touch_client(client, Some(kind), None);
+            let ask = json!({ "lines": ["press #2"], "allow_raw_coords": true, "timeout_ms": 1000 });
+            crate::socket::dispatch_op(&state, "act", ask.as_object().unwrap(), Some(client), Some(kind)).unwrap()
+        };
+        assert_eq!(act("mcp_rust_1", "claude-code"), json!(["press #2 (blocked: your rule: Not Claude)"]));
+        assert_eq!(act("mcp_rust_2", "codex"), json!(["press #2 (ok)"]));
+        assert_eq!(app.join().unwrap(), ["press #2"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

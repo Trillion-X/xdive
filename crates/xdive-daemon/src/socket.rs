@@ -841,7 +841,12 @@ pub fn dispatch_op(
         "find" => state.computer_rpc().op_find(state, req),
         "check" => state.computer_rpc().op_check(state, req),
         "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
-        "act" => state.computer_rpc().op_act(state, req),
+        "act" => {
+            // A rule of the person's may be about this one AI, so what it does carries who it is.
+            let mut asked = req.clone();
+            asked.insert("client".to_string(), json!(client));
+            state.computer_rpc().op_act(state, &asked)
+        }
         "elements" => state.computer_rpc().op_elements(req),
         "tasks" => state.computer_rpc().op_tasks(),
         "task_status" => state.computer_rpc().op_task_status(req),
