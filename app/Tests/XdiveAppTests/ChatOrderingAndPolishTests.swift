@@ -235,12 +235,9 @@ struct ChatOrderingAndPolishTests {
     @MainActor
     @Test("Camera privacy deep-link uses x-apple.systempreferences Privacy_Camera")
     func cameraPrivacyDeepLinkIsAvailable() {
-        let state = makeIsolatedState()
-        let view = PopoverView(state: state)
-        _ = view
-        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
-        #expect(url != nil)
-        #expect(url?.scheme == "x-apple.systempreferences")
-        #expect(url?.query == "Privacy_Camera")
+        let pane = PopoverView.permissionPrompt(for: "Camera is off for xdive.")?.pane
+        #expect(pane == "Privacy_Camera")
+        // The whole address: macOS 15 finds no `query` in it, macOS 27 does.
+        #expect(PermissionsModel.link(to: "Privacy_Camera")?.absoluteString == "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
     }
 }

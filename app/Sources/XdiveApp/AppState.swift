@@ -5409,8 +5409,9 @@ final class PermissionsModel: ObservableObject {
             }
         default: break
         }
-        if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(u) }
+        if let u = link(to: pane) { NSWorkspace.shared.open(u) }
     }
+    static func link(to pane: String) -> URL? { URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") }
 }
 
 /// One Locket Drop envelope returned by `drop_list` (used by the Popover Drops Inbox).
