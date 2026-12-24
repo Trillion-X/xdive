@@ -26,6 +26,8 @@ struct Pretended {
     things: Vec<Value>,
     name: Option<&'static str>,
     pointer: Option<(i32, i32)>,
+    /// `{on, return}`: what has the keyboard, and the button Return presses.
+    keyboard: Value,
     /// The person says yes.
     allows: bool,
     /// What it answers to the next commands, instead of that they worked.
@@ -175,7 +177,7 @@ impl Pretended {
                     thing["n"] = json!(i + 1);
                     thing
                 }).collect();
-                hub.resolve_ax_result(&json!({ "query_id": data["query_id"], "table": format!("e{}", self.lists), "app": self.name, "frame": [1000, 800], "elements": things, "pointer": self.pointer }));
+                hub.resolve_ax_result(&json!({ "query_id": data["query_id"], "table": format!("e{}", self.lists), "app": self.name, "frame": [1000, 800], "elements": things, "pointer": self.pointer, "keyboard": self.keyboard }));
             }
             "confirm.request" => {
                 self.seen.push(format!("{}?", data["summary"].as_str().unwrap()));
@@ -251,6 +253,21 @@ fn a_name_that_fits_no_one_thing_is_a_question_and_its_numbers_work() {
     assert_eq!(app.act("click #2"), "(ok, \"Open\", a link)");
     assert_eq!(app.seen(), ["press #8 of e2"]);
     assert!(app.act("click Zebra").starts_with("(error: Nothing on the screen is named \"Zebra\"."));
+    assert!(app.seen().is_empty());
+}
+
+#[test]
+fn one_scrolls_in_a_list_and_drops_on_it_by_its_name() {
+    let mut things = bank();
+    things.push(thing("AXTable", "Customers", 400, 100, 500, 600));
+    let app = App::open(things);
+    for (line, answer, reached) in [
+        ("scroll down in \"Customers\"", "(ok, \"Customers\", a table)", "scroll 650 400 0 500"),
+        ("drag Anna to \"Customers\"", "(ok, \"Anna\", a row)", "drag 220 415 650 400"),
+    ] {
+        assert_eq!((app.act(line), app.seen()), (answer.to_string(), vec![reached.to_string()]), "{line}");
+    }
+    assert_eq!(app.act("click Customers"), "(error: \"Customers\" is a table. Name the thing in it that you mean.)");
     assert!(app.seen().is_empty());
 }
 
@@ -407,6 +424,45 @@ fn another_spelling_is_judged_the_same() {
         "Press \"Delete account\"?", "Double-click \"Delete account\"?", "Press cmd+q (quits or closes)?", "Press win+q (quits or closes)?",
         "Press \"Delete account\"?",
     ]);
+}
+
+/// Return and Space do what a click does, so they are judged as that click.
+#[test]
+fn a_key_is_judged_by_what_it_presses() {
+    let field = |role: &str, name: &str| json!({ "role": role, "placeholder": name, "x": 100, "y": 300, "w": 200, "h": 30 });
+    let app = App::with_rules(bank(), r#"{"rules":[{"tool_id":"message_send","label":"Messages","decision":"ask"}]}"#);
+    let press = |keyboard: Value, line: &str| {
+        app.is().keyboard = keyboard;
+        let said = app.act(line);
+        (said, app.seen().into_iter().filter(|seen| seen.ends_with('?')).collect::<Vec<_>>())
+    };
+    let asks = |keyboard: Value, line: &str, question: &str| assert_eq!(press(keyboard, line), ("(declined)".to_string(), vec![format!("{question}?")]), "{line}");
+    let goes = |keyboard: Value, line: &str| assert_eq!(press(keyboard, line), ("(ok)".to_string(), vec![]), "{line}");
+    let (delete, next, nameless) = (thing("AXButton", "Delete account", 100, 100, 120, 30), thing("AXButton", "Next", 100, 200, 80, 30), thing("AXButton", "", 300, 400, 30, 30));
+
+    // The button a window keeps for Return, or the thing that has the keyboard.
+    asks(json!({ "on": field("AXTextField", "Name"), "return": delete }), "press return", "Press \"Delete account\"");
+    asks(json!({ "on": delete }), "press enter", "Press \"Delete account\"");
+    asks(json!({ "on": delete, "return": next }), "press space", "Press \"Delete account\"");
+    asks(json!({ "on": nameless }), "press space", "Press something without a name");
+    goes(json!({ "on": delete, "return": next }), "press return");
+    goes(json!({ "on": delete }), "press shift+return");
+    goes(json!({ "on": delete }), "press down");
+    goes(json!({ "on": field("AXTextField", "Name") }), "press space");
+    goes(Value::Null, "press return"); // nobody can tell
+
+    // A field that sends what stands in it.
+    asks(json!({ "on": field("AXTextArea", "Message #general"), "return": next }), "press return", "Send what stands in \"Message #general\" (your rule: Messages)");
+    asks(json!({ "on": field("AXTextArea", "Message Body") }), "press cmd+return", "Send what stands in \"Message Body\" (your rule: Messages)");
+    for (role, name) in [("AXTextArea", "Message Body"), ("AXTextField", "Search messages"), ("AXTextArea", "Notes")] {
+        goes(json!({ "on": field(role, name) }), "press return");
+    }
+    // Return at the end of what is typed.
+    let chat = json!({ "on": field("AXTextArea", "iMessage") });
+    asks(chat.clone(), "type \"hi\\n\"", "Type \"hi\" and send it (your rule: Messages)");
+    goes(chat, "type \"hi\"");
+    asks(json!({ "on": field("AXTextField", "Name"), "return": delete }), "type \"Anna\\n\"", "Type \"Anna\", then press \"Delete account\"");
+    asks(json!({ "return": delete }), "type \"Anna\\n\" into Notes", "Type \"Anna\" into \"Notes\", then press \"Delete account\"");
 }
 
 /// Two harmless lines that press something together are judged when the button goes down, by what lies under the pointer then.

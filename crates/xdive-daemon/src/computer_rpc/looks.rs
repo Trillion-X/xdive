@@ -8,7 +8,7 @@ use super::things::Asking;
 use super::{line::on, text, who, yes, base64_encode, ComputerRpcHub, NO_PICTURE_YET};
 use crate::check_verifier::{diff_frame_bytes, FrameDiff};
 use crate::live_pictures::{Image, Known, Part, Since, Wait, Whole, WAKES_WITHIN};
-use crate::look_up::said;
+use crate::look_up::{said, For};
 use crate::state::{now_epoch_ms, DaemonError, DaemonState};
 use crate::target_resolver::load_target_resolver_policy;
 use serde_json::{json, Map, Value};
@@ -232,7 +232,8 @@ impl ComputerRpcHub {
             return Ok(share.map(|share| Place { at: part_of([0.0, 0.0, w.into(), h.into()], share), called: "that part of the screen".to_string() }));
         };
         let (who, policy) = (who(req), load_target_resolver_policy());
-        let found = self.meant(Asking { state, who: &who, policy: &policy }, &on(words), None).map_err(|no| DaemonError::BadRequest(no.said))?;
+        let want = For::Place { areas_first: true }; // one looks at a whole list, too
+        let found = self.meant(Asking { state, who: &who, policy: &policy }, &on(words), want, None).map_err(|no| DaemonError::BadRequest(no.said))?;
         let (w, h) = (f64::from(found.w.max(1)), f64::from(found.h.max(1)));
         let mut at = [f64::from(found.x) - w / 2.0, f64::from(found.y) - h / 2.0, w, h];
         let mut called = found.thing.as_ref().map_or_else(|| format!("what looks like \"{}\"", found.target_query), |el| said(el, &policy));

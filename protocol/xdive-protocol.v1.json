@@ -2365,6 +2365,19 @@
           "maxItems": 2,
           "description": "Where a press without a place would land, in frame pixels; absent when that is not on this display."
         },
+        "keyboard": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "on": {
+              "$ref": "#/$defs/AXElement"
+            },
+            "return": {
+              "$ref": "#/$defs/AXElement"
+            }
+          },
+          "description": "What a key would press: the thing that has the keyboard, and the button Return presses in its window. Absent when nobody can tell."
+        },
         "truncated": {
           "type": "boolean",
           "description": "True only when something was left out."

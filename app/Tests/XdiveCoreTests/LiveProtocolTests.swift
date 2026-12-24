@@ -31,6 +31,17 @@ import Testing
         #expect(try env.encoded().contains("\"placeholder\":\"Search\""))
         #expect(back.windows == [[900, 500, 420, 340]])
         #expect(try !env.encoded().contains("\"title\""))  // nil fields are omitted
+        #expect(back.keyboard == nil)
+    }
+
+    /// The service judges Return and Space by this.
+    @Test func whatAKeyWouldPressIsToldWithTheScreen() throws {
+        var told = AXResult(queryID: "ax_1", app: "Bank", elements: [], frame: [1280, 831])
+        told.keyboard = AXKeyboard(on: AXElementInfo(role: "AXTextField", title: "Name", x: 10, y: 20, w: 200, h: 24),
+                                   return: AXElementInfo(role: "AXButton", title: "Delete account", x: 300, y: 20, w: 90, h: 24))
+        let sent = try Envelope(type: EventType.axResult, ts: 2, data: JSONValue.from(told)).encoded()
+        #expect(sent.contains("\"keyboard\":{") && sent.contains("\"on\":{") && sent.contains("\"return\":{"))
+        #expect(try Envelope.decode(sent).payload(AXResult.self) == told)
     }
 
     @Test func appNeverStartsTheQwenStubOrTheFake() {

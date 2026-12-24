@@ -66,6 +66,11 @@ impl AxElementRecord {
             .unwrap_or("")
     }
 
+    /// Everything it is called, not what stands in it.
+    pub fn all_names(&self) -> String {
+        [&self.title, &self.label, &self.placeholder, &self.help, &self.ax_id].into_iter().flatten().cloned().collect::<Vec<_>>().join(" ")
+    }
+
     pub fn is_secure(&self, redact_roles: &[String]) -> bool {
         is_secure_role_or_subrole(
             &self.role,
@@ -176,6 +181,11 @@ pub struct AxSnapshotTable {
     /// Where a press without a place would land.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<(i32, i32)>,
+    /// What has the keyboard, and the button Return presses in its window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_keyboard: Option<AxElementRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_presses: Option<AxElementRecord>,
 }
 
 impl AxSnapshotTable {
@@ -457,6 +467,12 @@ impl ElementTableStore {
             el.app = el.app.or_else(|| app.clone());
             elements.push(el);
         }
+        let keyboard = |key: &str| {
+            let raw = data["keyboard"].get(key).filter(|raw| raw.is_object())?;
+            let mut el = parse_ax_element(raw, 0, redact_roles);
+            el.app = el.app.or_else(|| app.clone());
+            Some(el)
+        };
         let numbers = |value: &Value| value.as_array().map(|all| all.iter().filter_map(|n| n.as_f64().map(|n| n as i32)).collect::<Vec<_>>());
 
         let is_kept = explicit_table_id.is_some();
@@ -478,6 +494,8 @@ impl ElementTableStore {
             is_kept,
             front: numbers(&data["windows"][0]).and_then(|rect| rect.try_into().ok()),
             pointer: numbers(&data["pointer"]).and_then(|at| Some((*at.first()?, *at.get(1)?))),
+            has_keyboard: keyboard("on"),
+            return_presses: keyboard("return"),
         };
 
         let delta = compute_delta(prev_table.as_ref(), &new_table, redact_roles);

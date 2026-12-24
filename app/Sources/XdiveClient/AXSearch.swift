@@ -208,6 +208,21 @@ public enum AXSearch {
                                limit: limit, maxNodes: maxNodes, deadline: end)
     }
 
+    /// What Return and Space would press in this program.
+    static func keyboard(of app: NSRunningApplication, mapping: Mapping) -> AXKeyboard? {
+        let root = AXNode.application(pid: app.processIdentifier), view = ScreenView(mapping: mapping)
+        guard let on = root.focused else { return nil }
+        // A sheet has a button of its own, and counts before the window it hangs on.
+        let window = on.node(kAXTopLevelUIElementAttribute) ?? on.node(kAXWindowAttribute) ?? root.node(kAXFocusedWindowAttribute)
+        func info(_ node: AXNode?) -> AXElementInfo? {
+            guard let node else { return nil }
+            let place = ScreenRoot(node: node, own: 0, dialog: ElementContext.inheritedDialogText(node))
+            return ScreenWalk.read([place], app: app.localizedName, view: view, limit: 1, maxNodes: 1, deadline: Date().addingTimeInterval(0.2)).elements.first?.info
+        }
+        let keyboard = AXKeyboard(on: info(on), return: info(window?.node(kAXDefaultButtonAttribute)))
+        return keyboard.on == nil && keyboard.return == nil ? nil : keyboard
+    }
+
     /// Where a program's walk starts: open menus, popovers, sheets and dialogs first, so the node and element caps never cut them for
     /// controls behind them. Then its windows, and with `bar` its menu bar.
     static func startingPlaces(of root: AXNode, view: ScreenView, bar: Int?) -> [ScreenRoot<AXNode>] {

@@ -117,7 +117,29 @@ pub(super) fn read(line: &str) -> Result<Line, String> {
     })
 }
 
+/// A key that does more than write.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Key {
+    /// With cmd or control held, or alone.
+    Return { with_cmd: bool },
+    Space,
+}
+
 impl Line {
+    /// The key it presses, when that key may do something. A text can end with Return too.
+    pub(super) fn return_or_space(&self) -> Option<Key> {
+        if self.verb == "type" {
+            return self.text.as_ref().filter(|text| text.contains('\n')).map(|_| Key::Return { with_cmd: false });
+        }
+        let (key, held) = self.keys.split_last().filter(|_| self.verb == "press" && self.on.is_empty())?;
+        match (key.as_str(), held) {
+            ("return", []) => Some(Key::Return { with_cmd: false }),
+            ("return", [held]) if held == "cmd" || held == "control" => Some(Key::Return { with_cmd: true }),
+            ("space", []) => Some(Key::Space),
+            _ => None,
+        }
+    }
+
     /// It shows or says something and touches nothing.
     pub(super) fn is_harmless(&self) -> bool {
         self.verb == "say" || words().draws.contains(&self.verb)

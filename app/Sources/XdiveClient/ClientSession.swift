@@ -1035,11 +1035,13 @@ public final class ClientSession {
                 if let app {
                     part = AXSearch.collect(of: app, mapping: mapping, limit: 600, maxNodes: 4000, until: Date().addingTimeInterval(1.0))
                     reply.windows = AXSearch.windowRects(of: app, mapping: mapping)
+                    reply.keyboard = AXSearch.keyboard(of: app, mapping: mapping)
                 }
             } else {
                 let whole = AXSearch.screen(mapping: mapping)
                 part = (elements: whole.elements, truncated: whole.truncated)
                 reply.windows = whole.windows
+                reply.keyboard = Apps.frontmost.flatMap { AXSearch.keyboard(of: $0, mapping: mapping) }
             }
             let entries = (part?.elements ?? []).map { item in
                 ElementEntry(info: item.info, actionable: ElementReader.actionable.contains(item.info.role), snapshot: item.snapshot, ref: item.node)

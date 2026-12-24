@@ -2,12 +2,12 @@
 //! (`things.rs`), judged, and only then handed to the app. The first that does not work ends the call, because each step
 //! builds on the one before.
 
-use super::line::{self, Line, On};
+use super::line::{self, Key, Line, On};
 use super::things::{Asking, NoThing, MAY_TAKE};
 use super::{make_rpc_envelope, shown_as, signs, text, who, yes, ComputerRpcHub, FailedStep, NEXT_CMD_SEQ, NOT_OPEN, ONLY_THE_PERSON_ALLOWS_DRIVE};
 use crate::action_ladder::{load_ladder_config, resolve_ladder};
-use crate::element_store::AxElementRecord;
-use crate::look_up::{is_nameless, said, thing_at};
+use crate::element_store::{AxElementRecord, AxSnapshotTable};
+use crate::look_up::{is_nameless, is_written_in, said, takes_a_press, thing_at, For};
 use crate::state::{now_epoch_ms, DaemonError, DaemonState};
 use crate::target_resolver::{load_target_resolver_policy, AttemptReceipt, TargetResolverPolicy};
 use serde_json::{json, Map, Value};
@@ -48,9 +48,34 @@ struct Aim {
     /// `el_press` and the like for a thing, empty for a place.
     action: &'static str,
     on: Vec<AxElementRecord>,
+    /// What its Return or Space does.
+    key: Option<ByKey>,
     /// It presses something, and nobody can tell what.
     is_unknown: bool,
     place: Option<(i32, i32)>,
+}
+
+/// A key does what a click does: it presses the thing that has the keyboard, or the button its window keeps for Return. Or it
+/// sends what stands in a field.
+enum ByKey {
+    Presses(AxElementRecord),
+    Sends(AxElementRecord),
+}
+
+impl ByKey {
+    /// `field`: the one the line itself names. None: the key only writes, or nobody can tell.
+    fn of(line: &Line, field: Option<&AxElementRecord>, list: &AxSnapshotTable, policy: &TargetResolverPolicy) -> Option<Self> {
+        let on = field.or(list.has_keyboard.as_ref());
+        let pressed = on.filter(|el| takes_a_press(el, policy)).cloned().map(Self::Presses);
+        let sends = |with_cmd| on.filter(|el| is_written_in(el, policy) && crate::owner_rules::return_sends(&el.all_names(), with_cmd)).cloned().map(Self::Sends);
+        match line.return_or_space()? {
+            Key::Space => pressed,
+            Key::Return { with_cmd: true } => sends(true),
+            // In a text of many lines Return begins the next one, whatever button the window has.
+            Key::Return { .. } if on.is_some_and(|el| el.role == "AXTextArea") => sends(false),
+            Key::Return { .. } => list.return_presses.clone().map(Self::Presses).or(pressed).or_else(|| sends(false)),
+        }
+    }
 }
 
 struct Call<'a> {
@@ -249,12 +274,17 @@ impl Call<'_> {
         let mut places: Vec<(i32, i32)> = Vec::new();
         let mut on: Vec<AxElementRecord> = Vec::new();
         let mut handle = None;
-        for what in &line.on {
+        for (at, what) in line.on.iter().enumerate() {
             if let On::Place(x, y) = what {
                 places.push((x.round() as i32, y.round() as i32));
                 continue;
             }
-            let found = self.hub.meant(Asking { state: self.state, who: &self.who, policy: &self.policy }, what, None)?;
+            let want = match line.verb.as_str() {
+                "scroll" => For::Place { areas_first: true },
+                "drag" if at > 0 => For::Place { areas_first: false },
+                _ => For::Action,
+            };
+            let found = self.hub.meant(Asking { state: self.state, who: &self.who, policy: &self.policy }, what, want, None)?;
             handle = found.handle();
             self.attempts.extend(found.attempts);
             self.via = found.via;
@@ -276,14 +306,21 @@ impl Call<'_> {
             let (list, _) = self.hub.things(None, MAY_TAKE);
             places.push(list.and_then(|list| list.middle()).unwrap_or((w as i32 / 2, h as i32 / 2)));
         }
-        let is_unknown = presses && on.first().is_none_or(|el| is_nameless(el, &self.policy));
+        let key = line.return_or_space().and_then(|_| {
+            let (list, is_now) = self.hub.things(None, MAY_TAKE);
+            ByKey::of(line, on.first(), &list.filter(|_| is_now)?, &self.policy)
+        });
+        let is_unknown = match &key {
+            Some(ByKey::Presses(el)) => is_nameless(el, &self.policy),
+            _ => presses && on.first().is_none_or(|el| is_nameless(el, &self.policy)),
+        };
         let place = places.first().copied();
         let handle = handle.filter(|_| line.takes_a_thing());
         let (wire, action) = match &handle {
             Some((_, n)) => line.for_thing(*n),
             None => (line.for_places(&places), ""),
         };
-        Ok(Aim { wire, handle, action, on, is_unknown, place })
+        Ok(Aim { wire, handle, action, on, key, is_unknown, place })
     }
 
     /// Whether it may be done: xDive's own check first, then the person's rules, which nothing loosens. None: go ahead.
@@ -295,10 +332,14 @@ impl Call<'_> {
         }
         self.tell("computer.safety.started", started);
 
-        let known: Vec<Value> = aim.on.iter().map(|el| el.to_safe_json(&self.policy.redact_secure_roles)).collect();
+        let pressed = match &aim.key {
+            Some(ByKey::Presses(el)) => Some(el),
+            _ => None,
+        };
+        let known: Vec<Value> = aim.on.iter().chain(pressed).map(|el| el.to_safe_json(&self.policy.redact_secure_roles)).collect();
         let mut check = line.for_the_check(&aim.wire);
-        if let Some(known) = known.first().filter(|_| aim.handle.is_some()) {
-            check["verb"] = json!(aim.action);
+        if let Some(known) = known.last().filter(|_| line.verb == "press" && pressed.is_some()).or(known.first().filter(|_| aim.handle.is_some())) {
+            check["verb"] = json!(if aim.action.is_empty() { "el_press" } else { aim.action });
             check["element"] = known.clone();
             check["has_element"] = json!(true);
         }
@@ -318,7 +359,7 @@ impl Call<'_> {
         let closes = judged["closes_reason"].as_str().is_some_and(|why| !why.is_empty());
 
         // The things of an app say which app that is. A line without one works in the apps xDive works in.
-        let apps: Vec<String> = match aim.on.first().and_then(|el| el.app.clone()) {
+        let apps: Vec<String> = match aim.on.first().or(pressed).and_then(|el| el.app.clone()) {
             Some(app) if self.mode != "drive" => vec![app],
             Some(app) => std::iter::once(app).chain(self.apps.iter().skip(1).cloned()).collect(),
             None => self.apps.iter().cloned().chain(line.text.clone().filter(|_| line.verb == "open")).collect(),
@@ -348,8 +389,13 @@ impl Call<'_> {
         }
 
         // Without a name of its own it is called that, not by the name of the row around it.
-        let name = aim.on.last().filter(|_| !aim.is_unknown).map_or("", |el| el.display_name());
-        let rule = crate::owner_rules::check(self.state, &signs(self.state, self.req), &apps, &line.verb, name);
+        let name = aim.on.last().or(pressed).filter(|_| !aim.is_unknown).map_or("", |el| el.display_name());
+        let (does, called) = match &aim.key {
+            Some(ByKey::Presses(el)) => ("press", el.display_name()),
+            Some(ByKey::Sends(_)) => ("press", "send"),
+            None => (line.verb.as_str(), name),
+        };
+        let rule = crate::owner_rules::check(self.state, &signs(self.state, self.req), &apps, does, called);
         // What nobody can name, nobody can judge: it asks, unless a rule lets this AI or this app be.
         if aim.is_unknown && action == "allow" && rule.as_ref().is_none_or(|(decision, _)| decision != "auto") {
             (action, reason) = ("confirm".to_string(), "xdive can't tell what is there".to_string());
@@ -369,8 +415,12 @@ impl Call<'_> {
             return Ok(Some(Did::not(format!("blocked: {reason}"))));
         }
         if action == "confirm" {
-            let touches = aim.is_unknown || !aim.on.is_empty();
-            let question = question(line, &aim.wire, touches.then_some(name), apps.first(), &reason);
+            // What is typed goes into the field, whatever its Return presses then.
+            let on = match line.verb.as_str() {
+                "type" => aim.on.last().map(|el| el.display_name()),
+                _ => (aim.is_unknown || !aim.on.is_empty() || pressed.is_some()).then_some(name),
+            };
+            let question = question(line, aim, on, apps.first(), &reason);
             let tier = judged["confirmation_tier"].as_str().unwrap_or("standard");
             if self.allowed.as_ref() != Some(&question) && !self.ask(id, &question, tier) {
                 self.tell("computer.safety.finished", finished("block", DECLINED));
@@ -451,14 +501,14 @@ const STOPPED: &str = "stopped by the person";
 
 /// What the person is asked, in their words: `Press "Delete account" in Bank`, `Type "hello" into "Notes"`. `on`: the name of
 /// what it touches. Why it asks is told only where that is something the person knows: a rule of theirs, or that an app closes.
-fn question(line: &Line, wire: &str, on: Option<&str>, app: Option<&String>, why: &str) -> String {
+fn question(line: &Line, aim: &Aim, on: Option<&str>, app: Option<&String>, why: &str) -> String {
     let short = |words: &str| {
         let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
         let cut = words.chars().take(39).collect::<String>();
         if words.chars().count() <= 40 { words } else { format!("{}…", cut.trim_end()) }
     };
-    let on = on.map(|name| if name.trim().is_empty() { "something without a name".to_string() } else { format!("\"{}\"", short(name)) });
-    let does = match (line.verb.as_str(), on, &line.text) {
+    let called = |name: &str| if name.trim().is_empty() { "something without a name".to_string() } else { format!("\"{}\"", short(name)) };
+    let does = match (line.verb.as_str(), on.map(called), &line.text) {
         ("type", Some(field), Some(text)) => format!("Type \"{}\" into {field}", short(text)),
         ("type", None, Some(text)) => format!("Type \"{}\"", short(text)),
         ("open", _, Some(name)) => format!("Open \"{}\"", short(name)),
@@ -468,9 +518,15 @@ fn question(line: &Line, wire: &str, on: Option<&str>, app: Option<&String>, why
         ("drag", Some(thing), _) => format!("Drag something to {thing}"),
         (_, Some(thing), _) => format!("Press {thing}"),
         _ => {
-            let line = short(wire);
+            let line = short(&aim.wire);
             line.chars().take(1).flat_map(char::to_uppercase).chain(line.chars().skip(1)).collect()
         }
+    };
+    let does = match &aim.key {
+        Some(ByKey::Sends(field)) if line.verb == "press" => format!("Send what stands in {}", called(field.display_name())),
+        Some(ByKey::Sends(_)) => format!("{does} and send it"),
+        Some(ByKey::Presses(el)) if line.verb == "type" => format!("{does}, then press {}", called(el.display_name())),
+        _ => does,
     };
     let place = app.filter(|_| line.verb != "open").map(|app| format!(" in {}", short(app))).unwrap_or_default();
     let why = match why.split_once(": ") {

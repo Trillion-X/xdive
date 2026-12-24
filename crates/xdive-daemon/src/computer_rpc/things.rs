@@ -148,15 +148,15 @@ impl ComputerRpcHub {
     }
 
     /// The thing an AI means, on the screen as it is now.
-    pub(super) fn meant(&self, by: Asking, on: &On, app: Option<&str>) -> Result<ResolvedTarget, NoThing> {
+    pub(super) fn meant(&self, by: Asking, on: &On, want: For, app: Option<&str>) -> Result<ResolvedTarget, NoThing> {
         let wanted = self.wanted(by.who, on)?;
         let app = match &wanted {
             Wanted::Place(place) => return Ok(place.clone()),
             Wanted::Shown { thing, .. } => thing.app.as_deref(),
             Wanted::Name(_) => app,
         };
-        let list = self.things_with(app, by.policy, |list| wanted.is_in(list, None, For::Action, by.policy));
-        self.find_in(by, &wanted, None, For::Action, list.as_ref())
+        let list = self.things_with(app, by.policy, |list| wanted.is_in(list, None, want, by.policy));
+        self.find_in(by, &wanted, None, want, list.as_ref())
     }
 
     /// What it stands for, as this AI knows it.
@@ -209,7 +209,7 @@ impl ComputerRpcHub {
         let target = ["target", "query", "text"].iter().find_map(|key| text(req, key));
         let target = target.ok_or_else(|| DaemonError::BadRequest("Say what to find in target, like \"Send\".".to_string()))?;
         let (who, policy) = (who(req), load_target_resolver_policy());
-        Ok(match self.meant(Asking { state, who: &who, policy: &policy }, &on(target), text(req, "app")) {
+        Ok(match self.meant(Asking { state, who: &who, policy: &policy }, &on(target), For::Action, text(req, "app")) {
             Ok(found) => resolved_target_to_json(&self.remember(found)),
             Err(NoThing { said, tried }) => json!({ "ok": false, "found": false, "target_query": target, "error": said, "attempts": tried }),
         })

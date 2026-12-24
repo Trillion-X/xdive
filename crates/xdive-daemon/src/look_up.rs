@@ -58,6 +58,8 @@ pub struct Hit<'a> {
 pub enum For {
     /// To press it or type in it: never a window, and a word on a button means the button.
     Action,
+    /// To go there: something is let go on it, or, with `areas_first`, one looks at it or scrolls in it. A list or a window counts too.
+    Place { areas_first: bool },
     /// To mark it. `words_first`: a text with that name goes before a button with it.
     Mark { words_first: bool },
 }
@@ -100,6 +102,16 @@ pub fn is_nameless(el: &AxElementRecord, policy: &TargetResolverPolicy) -> bool 
     let names = [&el.title, &el.label, &el.placeholder, &el.help, &el.ax_id];
     !kind_of(el, policy).is_some_and(|kind| kind.plain || kind.writes || kind.holds || kind.area)
         && names.into_iter().flatten().all(|name| name.trim().is_empty())
+}
+
+/// A key presses it: a button, a link, a switch.
+pub fn takes_a_press(el: &AxElementRecord, policy: &TargetResolverPolicy) -> bool {
+    kind_of(el, policy).is_some_and(|kind| !(kind.plain || kind.writes || kind.holds || kind.area))
+}
+
+/// One writes in it.
+pub fn is_written_in(el: &AxElementRecord, policy: &TargetResolverPolicy) -> bool {
+    kind_of(el, policy).is_some_and(|kind| kind.writes)
 }
 
 /// It is that kind of thing: `button`, `search field`, `AXCheckBox`.
@@ -250,7 +262,10 @@ impl<'a> Thing<'a> {
     fn rank(&self, want: For, core: &Said) -> u8 {
         let text = self.is(|k| k.plain) || self.only_written(core);
         let rank = if self.is(|k| k.area) { 4 } else if text { 3 } else if self.is(|k| k.holds) { 2 } else { 1 };
-        if rank == 3 && want == (For::Mark { words_first: true }) { 0 } else { rank }
+        match (want, rank) {
+            (For::Mark { words_first: true }, 3) | (For::Place { areas_first: true }, 4) => 0,
+            _ => rank,
+        }
     }
 
     fn has(&self, word: &str) -> bool {
@@ -590,14 +605,19 @@ fn word_for(el: &AxElementRecord, policy: &TargetResolverPolicy) -> String {
     kind_of(el, policy).map_or_else(|| el.role.trim_start_matches("AX").to_lowercase(), |kind| kind.word.clone())
 }
 
-/// `"Send", a button in the dialog`
-pub fn said(el: &AxElementRecord, policy: &TargetResolverPolicy) -> String {
+/// `a button`
+fn a_word_for(el: &AxElementRecord, policy: &TargetResolverPolicy) -> String {
     let word = word_for(el, policy);
-    let kind = match kind_of(el, policy).and_then(|kind| kind.said.clone()) {
+    match kind_of(el, policy).and_then(|kind| kind.said.clone()) {
         Some(said) => said,
         None if word.starts_with(['a', 'e', 'i', 'o', 'u']) => format!("an {word}"),
         None => format!("a {word}"),
-    };
+    }
+}
+
+/// `"Send", a button in the dialog`
+pub fn said(el: &AxElementRecord, policy: &TargetResolverPolicy) -> String {
+    let kind = a_word_for(el, policy);
     let place = el.layer.as_ref().filter(|layer| policy.layers.contains(layer)).map(|layer| format!(" in the {layer}"));
     match el.display_name() {
         "" => format!("{kind} without a name{}", place.unwrap_or_default()),
@@ -663,8 +683,15 @@ pub fn unclear(words: &str, found: &Found, table: &AxSnapshotTable, policy: &Tar
             let how = if named { "are named" } else { "fit" };
             Some(format!("{} things {how} {asked}, from the top: {}.", things.len(), listed(things, table, policy)))
         }
-        Found::Nothing(close) if close.is_empty() => Some(format!("Nothing on the screen is named {asked}.")),
-        Found::Nothing(close) => Some(format!("Nothing on the screen is named {asked}. The closest: {}.", listed(close, table, policy))),
+        Found::Nothing(close) => {
+            // A list or a window has that name: it's there, but nobody can press all of it.
+            let is_it = |el: &&AxElementRecord| kind_of(el, policy).is_some_and(|kind| kind.area) && Said::new(el.display_name()).same_letters(&Said::new(words));
+            let why = match table.elements.iter().find(is_it) {
+                Some(area) => format!("{asked} is {}. Name the thing in it that you mean.", a_word_for(area, policy)),
+                None => format!("Nothing on the screen is named {asked}."),
+            };
+            Some(if close.is_empty() { why } else { format!("{why} The closest: {}.", listed(close, table, policy)) })
+        }
     }
 }
 
@@ -704,6 +731,8 @@ mod tests {
 
     const MARK: For = For::Mark { words_first: false };
     const WORDS: For = For::Mark { words_first: true };
+    const DROP: For = For::Place { areas_first: false };
+    const SCROLL: For = For::Place { areas_first: true };
 
     fn check(table: &AxSnapshotTable, cases: &[(&str, &str, For, &str)]) {
         let wrong: Vec<String> = cases
@@ -854,6 +883,8 @@ mod tests {
             ("AXStaticText", "Use the search field or the toolbar above", json!({})), // 5
             ("AXMenuButton", "Main menu", json!({ "x": 1100, "y": 10 })),            // 6
             ("AXPopUpButton", "Sort", json!({ "x": 300, "y": 100 })),                // 7
+            ("AXTable", "Songs", json!({ "x": 210, "y": 140, "w": 900, "h": 600 })), // 8
+            ("AXGroup", "Now playing", json!({ "x": 210, "y": 760, "w": 900, "h": 80 })), // 9
         ]);
         check(&table, &[
             ("the toolbar", "", MARK, "3"),
@@ -864,7 +895,16 @@ mod tests {
             ("menu", "", MARK, "6 7"),
             ("main menu", "", MARK, "6"),
             ("the window", "", MARK, "none"),
+            // One presses a thing in a list, never the list. One scrolls in the list, and lets go on either.
+            ("Songs", "", For::Action, "4"),
+            ("Songs", "", DROP, "4"),
+            ("Songs", "", SCROLL, "8"),
+            ("Now playing", "", For::Action, "none"),
+            ("Now playing", "", DROP, "9"),
         ]);
+        let policy = TargetResolverPolicy::default();
+        let why = |words: &str| unclear(words, &look_up(words, None, For::Action, &table, &policy), &table, &policy);
+        assert_eq!(why("Now playing").unwrap(), "\"Now playing\" is a group. Name the thing in it that you mean.");
     }
 
     #[test]

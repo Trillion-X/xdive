@@ -415,6 +415,13 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     }
 }
 
+/// What a key would press: the thing that has the keyboard, and the button Return presses in its window.
+public struct AXKeyboard: Codable, Equatable, Sendable {
+    public var on: AXElementInfo?
+    public var `return`: AXElementInfo?
+    public init(on: AXElementInfo?, return: AXElementInfo?) { (self.on, self.return) = (on, `return`) }
+}
+
 public struct AXResult: Codable, Equatable, Sendable {
     public var query_id: String
     public var app: String?
@@ -427,6 +434,8 @@ public struct AXResult: Codable, Equatable, Sendable {
     public var table: String?
     /// Where a press without a place would land, in frame pixels; absent when that is not on this display.
     public var pointer: [Int]?
+    /// Absent when nothing has it, or it isn't on this display.
+    public var keyboard: AXKeyboard?
     /// True only when something was left out.
     public var truncated: Bool?
     /// Instead of a list, why none was read (`accessibility_off`).
