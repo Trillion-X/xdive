@@ -1,10 +1,8 @@
-//! Zero-extra-dependency sub-1ms CPU turn feature extractors, slop lexical linear classifier,
+//! Zero-extra-dependency sub-1ms CPU turn feature extractors,
 //! zero-copy mmap safetensors WordPiece embedder, and Tier-2 escalation payload helpers.
 //!
 //! Full Rust port of `server/sub1ms_classifiers.py`:
-//! - Exact 22-feature `extract_slop_features` + 16-feature `extract_turn_features`.
-//! - Pure-Rust TF-IDF (word 1..3 + char_wb 3..5) + 22 voice-law features `SlopLinearModel`
-//!   loading `read-data/models/slop_lexical_linear.json` (sub-0.3 ms inference!).
+//! - Exact 16-feature `extract_turn_features`.
 //! - Zero-copy `memmap2` `ZeroDepPotion32M` reading `tokenizer.json` + `model.safetensors`
 //!   (F32 and IEEE-754 F16 supported natively!).
 //! - Tier-2 Splash escalation request builder & response parser.
@@ -21,22 +19,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 struct FeatureRegexes {
-    url: Regex,
-    time: Regex,
-    emdash: Regex,
-    list: Regex,
-    colon_reveal: Regex,
-    numbering: Regex,
-    makers_leak: Regex,
-    third_person_jibran: Regex,
-    ai_filler: Regex,
-    hedge: Regex,
-    contraction: Regex,
-    casual_short: Regex,
     word_alnum: Regex,
-    sentence_end: Regex,
-    formal_uncontracted: Regex,
-    period_end: Regex,
     wake_start: Regex,
     wake_any: Regex,
     imperative_start: Regex,
@@ -48,47 +31,13 @@ struct FeatureRegexes {
     i_me: Regex,
     can_you: Regex,
     narrative_stop: Regex,
-    word_token: Regex,
     basic_wordpiece: Regex,
 }
 
 fn regexes() -> &'static FeatureRegexes {
     static RE: OnceLock<FeatureRegexes> = OnceLock::new();
     RE.get_or_init(|| FeatureRegexes {
-        url: Regex::new(r"https?://\S+").unwrap(),
-        time: Regex::new(r"\b\d{1,2}:\d{2}\b").unwrap(),
-        emdash: Regex::new(r"—|\s–\s|\s--\s").unwrap(),
-        list: Regex::new(r"(?m)(^|\n)\s*([-•*]|\d+[.)])\s").unwrap(),
-        colon_reveal: Regex::new(r#"(^|[.!?\n]\s*)[A-Za-z0-9'"(),\-\s]{2,42}:\s"#).unwrap(),
-        numbering: Regex::new(r"(?im)(^|\n)\s*(\d+[.)](\s|$)|#\d+\b|step \d+\b)").unwrap(),
-        makers_leak: Regex::new(
-            r"(?i)\b(this|that|the|a|new|old|earlier|previous|latest|final|updated|revised)\s+(version|draft|render|re-?cut|re-?edit|script|clip|recording|footage|prompt|batch)\b|\b(voice-?over|b-?roll|a-?roll|stock clip)\b",
-        )
-        .unwrap(),
-        third_person_jibran: Regex::new(r"(?i)\bjibran(\s+akhtar)?\b").unwrap(),
-        ai_filler: Regex::new(
-            r"(?i)\b(furthermore|moreover|additionally|in conclusion|delve|tapestry|landscape|leverage|cutting-edge|unlock|seamless|seamlessly|elevate|comprehensive|paradigm|robust|streamline|synergy|it'?s worth noting|i believe it is|quite inexpensive|i will let you know|please let me know if|hope this helps|thank you for reaching out|happy to help|feel free to|certainly|absolutely)\b",
-        )
-        .unwrap(),
-        hedge: Regex::new(
-            r"(?i)\b(perhaps|arguably|potentially|might consider|it seems that|may vary|generally speaking|somewhat|relatively|fairly|could potentially|in many cases)\b",
-        )
-        .unwrap(),
-        contraction: Regex::new(
-            r"(?i)\b(i'm|i'll|don't|can't|won't|it's|that's|we're|you're|didn't|isn't|let's|gonna|wanna|kinda|lyk|tbh|lol|rn|im|dont|cant|ill)\b",
-        )
-        .unwrap(),
-        casual_short: Regex::new(
-            r"(?i)\b(yeah|yep|nah|hey|yo|bro|haha|lol|omg|btw|idk|tbh|gonna|wanna|super|pretty sure|sounds good)\b",
-        )
-        .unwrap(),
         word_alnum: Regex::new(r"[A-Za-z0-9']+").unwrap(),
-        sentence_end: Regex::new(r"[.!?]+").unwrap(),
-        formal_uncontracted: Regex::new(
-            r"(?i)\b(i am|i will|do not|cannot|it is|that is|we are|you are)\b",
-        )
-        .unwrap(),
-        period_end: Regex::new(r"\.\s*$").unwrap(),
         wake_start: Regex::new(r"(?i)^\s*(hey\s+|yo\s+|ok(ay)?\s+)?(xdive|assistant)\b").unwrap(),
         wake_any: Regex::new(r"(?i)\b(xdive|assistant)\b").unwrap(),
         imperative_start: Regex::new(
@@ -115,82 +64,8 @@ fn regexes() -> &'static FeatureRegexes {
         i_me: Regex::new(r"(?i)\b(i|i'm|my|myself)\b").unwrap(),
         can_you: Regex::new(r"(?i)\b(can|could) you\b").unwrap(),
         narrative_stop: Regex::new(r"(?i)\b(to stop|said stop|stopped|stopping)\b").unwrap(),
-        word_token: Regex::new(r"\b\w\w+\b").unwrap(),
         basic_wordpiece: Regex::new(r"[a-z0-9]+|[^\s\w]").unwrap(),
     })
-}
-
-/// Exact 22-element voice-law slop feature vector matching `sub1ms_classifiers.py`.
-pub fn extract_slop_features(text: &str) -> [f32; 22] {
-    let re = regexes();
-    let t = text.trim();
-    let t_no_url_1 = re.url.replace_all(t, "");
-    let t_no_url = re.time.replace_all(&t_no_url_1, "");
-    let words: Vec<&str> = re.word_alnum.find_iter(t).map(|m| m.as_str()).collect();
-    let n_words = words.len().max(1) as f64;
-    let n_chars = t.chars().count().max(1) as f64;
-
-    let caps_start = if t.chars().next().map(|c| c.is_uppercase()).unwrap_or(false) {
-        1.0
-    } else {
-        0.0
-    };
-    let period_end = if re.period_end.is_match(t) { 1.0 } else { 0.0 };
-    let em_dash = re.emdash.find_iter(t).count() as f64;
-    let colon_cnt = t_no_url.matches(':').count() as f64;
-    let colon_reveal = if re.colon_reveal.is_match(&t_no_url) {
-        1.0
-    } else {
-        0.0
-    };
-    let semicolon_cnt = t.matches(';').count() as f64;
-    let excl_cnt = t.matches('!').count() as f64;
-    let newlines = t.matches('\n').count() as f64;
-    let has_list = if re.list.is_match(t) { 1.0 } else { 0.0 };
-    let has_num = if re.numbering.is_match(t) { 1.0 } else { 0.0 };
-    let makers_leak = re.makers_leak.find_iter(t).count() as f64;
-    let third_jibran = re.third_person_jibran.find_iter(t).count() as f64;
-    let ai_filler = re.ai_filler.find_iter(t).count() as f64;
-    let hedge = re.hedge.find_iter(t).count() as f64;
-    let contractions = (re.contraction.find_iter(t).count() as f64) / n_words;
-    let casual = (re.casual_short.find_iter(t).count() as f64) / n_words;
-    let avg_word_len =
-        (words.iter().map(|w| w.chars().count()).sum::<usize>() as f64) / n_words;
-    let upper_ratio = (t.chars().filter(|c| c.is_uppercase()).count() as f64) / n_chars;
-    let punct_ratio = (t
-        .chars()
-        .filter(|c| matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | '—' | '-'))
-        .count() as f64)
-        / n_chars;
-    let log_len = n_chars.ln_1p();
-    let sentences = re.sentence_end.find_iter(t).count().max(1) as f64;
-    let words_per_sent = n_words / sentences;
-    let formal_uncontracted = (re.formal_uncontracted.find_iter(t).count() as f64) / n_words;
-
-    [
-        caps_start as f32,
-        period_end as f32,
-        em_dash as f32,
-        colon_cnt as f32,
-        colon_reveal as f32,
-        semicolon_cnt as f32,
-        excl_cnt as f32,
-        newlines as f32,
-        has_list as f32,
-        has_num as f32,
-        makers_leak as f32,
-        third_jibran as f32,
-        ai_filler as f32,
-        hedge as f32,
-        contractions as f32,
-        casual as f32,
-        avg_word_len as f32,
-        upper_ratio as f32,
-        punct_ratio as f32,
-        log_len as f32,
-        words_per_sent as f32,
-        formal_uncontracted as f32,
-    ]
 }
 
 /// Exact 16-element turn classification feature vector matching `sub1ms_classifiers.py`.
@@ -247,149 +122,6 @@ pub fn extract_turn_features(text: &str) -> [f32; 16] {
         narrative_stop as f32,
         log_words as f32,
     ]
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub struct SlopLinearModel {
-    #[serde(default = "default_word_ngram")]
-    pub word_ngram_range: [usize; 2],
-    #[serde(default = "default_char_ngram")]
-    pub char_ngram_range: [usize; 2],
-    #[serde(default = "default_true")]
-    pub word_sublinear_tf: bool,
-    #[serde(default = "default_true")]
-    pub char_sublinear_tf: bool,
-    pub word_weights: HashMap<String, f64>,
-    pub word_idf: HashMap<String, f64>,
-    pub char_weights: HashMap<String, f64>,
-    pub char_idf: HashMap<String, f64>,
-    pub struct_mean: Vec<f64>,
-    pub struct_scale: Vec<f64>,
-    pub struct_weights: Vec<f64>,
-    pub intercept: f64,
-    #[serde(default = "default_slop_threshold")]
-    pub threshold: f64,
-}
-
-fn default_word_ngram() -> [usize; 2] { [1, 3] }
-fn default_char_ngram() -> [usize; 2] { [3, 5] }
-fn default_true() -> bool { true }
-fn default_slop_threshold() -> f64 { 0.55 }
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SlopScore {
-    pub is_slop: bool,
-    pub prob: f64,
-    pub latency_ms: f64,
-    pub threshold: f64,
-}
-
-fn tfidf_dot(
-    counts: &HashMap<String, usize>,
-    idf: &HashMap<String, f64>,
-    weights: &HashMap<String, f64>,
-    sublinear: bool,
-) -> f64 {
-    if counts.is_empty() {
-        return 0.0;
-    }
-    let mut sq_norm = 0.0f64;
-    let mut dot = 0.0f64;
-    for (tok, &c) in counts {
-        let Some(&iv) = idf.get(tok) else {
-            continue;
-        };
-        let tf = if sublinear {
-            1.0 + (c as f64).ln()
-        } else {
-            c as f64
-        };
-        let val = tf * iv;
-        sq_norm += val * val;
-        if let Some(&w) = weights.get(tok) {
-            dot += val * w;
-        }
-    }
-    if sq_norm <= 0.0 {
-        0.0
-    } else {
-        dot / sq_norm.sqrt()
-    }
-}
-
-impl SlopLinearModel {
-    pub fn load_from_path(path: impl AsRef<Path>) -> Result<Self, VoiceDeskError> {
-        let raw = std::fs::read_to_string(path.as_ref()).map_err(|e| VoiceDeskError::Io {
-            message: format!("failed to read {}: {e}", path.as_ref().display()),
-        })?;
-        serde_json::from_str(&raw).map_err(|e| VoiceDeskError::InvalidJson {
-            message: e.to_string(),
-        })
-    }
-
-    pub fn score(&self, text: &str, threshold_override: Option<f64>) -> SlopScore {
-        let t0 = Instant::now();
-        let re = regexes();
-        let low = text.to_lowercase();
-
-        let wtoks: Vec<&str> = re.word_token.find_iter(&low).map(|m| m.as_str()).collect();
-        let mut w_counts: HashMap<String, usize> = HashMap::new();
-        let [w_min, w_max] = self.word_ngram_range;
-        for n in w_min..=w_max {
-            if n == 0 || wtoks.len() < n {
-                continue;
-            }
-            for i in 0..=(wtoks.len() - n) {
-                let gram = wtoks[i..i + n].join(" ");
-                *w_counts.entry(gram).or_insert(0) += 1;
-            }
-        }
-
-        let mut c_counts: HashMap<String, usize> = HashMap::new();
-        let [c_min, c_max] = self.char_ngram_range;
-        for word in low.split_whitespace() {
-            let padded = format!(" {word} ");
-            let chars: Vec<char> = padded.chars().collect();
-            for n in c_min..=c_max {
-                if n == 0 || chars.len() < n {
-                    continue;
-                }
-                for i in 0..=(chars.len() - n) {
-                    let gram: String = chars[i..i + n].iter().collect();
-                    *c_counts.entry(gram).or_insert(0) += 1;
-                }
-            }
-        }
-
-        let mut z = self.intercept;
-        z += tfidf_dot(&w_counts, &self.word_idf, &self.word_weights, self.word_sublinear_tf);
-        z += tfidf_dot(&c_counts, &self.char_idf, &self.char_weights, self.char_sublinear_tf);
-
-        let sf = extract_slop_features(text);
-        for (i, &val) in sf.iter().enumerate() {
-            if i < self.struct_mean.len()
-                && i < self.struct_scale.len()
-                && i < self.struct_weights.len()
-            {
-                let scale = if self.struct_scale[i] == 0.0 {
-                    1.0
-                } else {
-                    self.struct_scale[i]
-                };
-                let norm_v = ((val as f64) - self.struct_mean[i]) / scale;
-                z += norm_v * self.struct_weights[i];
-            }
-        }
-
-        let prob = 1.0 / (1.0 + (-z.clamp(-30.0, 30.0)).exp());
-        let thr = threshold_override.unwrap_or(self.threshold);
-        SlopScore {
-            is_slop: prob >= thr,
-            prob,
-            latency_ms: t0.elapsed().as_secs_f64() * 1000.0,
-            threshold: thr,
-        }
-    }
 }
 
 /// IEEE-754 binary16 -> f32 conversion (zero extra crates).
