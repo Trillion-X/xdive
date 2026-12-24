@@ -652,22 +652,24 @@ public final class ClientSession {
         let id = desktops.desktop(ownedBy: actorID)?.id ?? desktops.open(
             name: ActiveActors.shortName(for: c.actor_name ?? (actorID == "default" ? "Desktop" : actorID)), ownerID: actorID, ownerName: c.actor_name, width: max(800, min(3840, c.virtual_width ?? 1280)), height: max(600, min(2160, c.virtual_height ?? 800)))
         guard let frame = await desktops.ready(id), let displayID = desktops[id]?.displayID else {
-            report(actorID, surface: "virtual_display", displayID: 0, frame: .zero, error: desktops.canOpen ? "virtual_display_create_failed" : "virtual_display_unavailable")
+            var why = "Your desktop was closed before it was ready."
+            if case .failed(let words)? = desktops[id]?.state { why = words }
+            report(actorID, surface: "virtual_display", displayID: 0, frame: .zero, error: why)
             return
         }
         guard !stopped else { return }
         let app = c.place_app_on_virtual?.trimmingCharacters(in: .whitespacesAndNewlines)
-        var placed: Bool?
+        var why: String?
         if let app, !app.isEmpty {
             if c.create_new_window == true {
                 // Never the person's own window: they were not asked for it.
-                if case .app(let path)? = executor.resolveOpen(app) { placed = await desktops.open(app: URL(fileURLWithPath: path), on: id) == nil } else { placed = false }
-            } else {
-                placed = await desktops.place(app: app, on: id)
+                if case .app(let path)? = executor.resolveOpen(app) { why = await desktops.open(app: URL(fileURLWithPath: path), on: id) } else { why = "There is no app named \"\(app)\" on this computer." }
+            } else if await !desktops.place(app: app, on: id) {
+                why = "\(app) has no window that can move there. Ask for a new one with create_new_window."
             }
         }
         tellDesktops()
-        report(actorID, surface: "virtual_display", displayID: displayID, frame: frame, app: c.place_app_on_virtual, placed: placed)
+        report(actorID, surface: "virtual_display", displayID: displayID, frame: frame, app: app, placed: app?.isEmpty == false ? why == nil : nil, error: why)
     }
 
     // MARK: - The AIs' own desktops

@@ -99,12 +99,12 @@ struct ComputerRpcInner {
     label: String,
     target_app: Option<String>,
     capture_mode: String,
-    virtual_surfaces: BTreeMap<String, Value>,
     tasks: BTreeMap<u64, SessionTaskRecord>,
     pending_cmd_waiters: HashMap<String, mpsc::Sender<Value>>,
     pending_confirm_waiters: HashMap<String, mpsc::Sender<bool>>,
     pending_ax_waiters: HashMap<String, mpsc::Sender<Option<AxSnapshotTable>>>,
-    pending_surface_waiters: Vec<mpsc::Sender<Value>>,
+    /// Who waits to hear about its desktop.
+    pending_surface_waiters: Vec<(String, mpsc::Sender<Value>)>,
     cancelled_epoch: u64,
     escalation_policy: EscalationPolicy,
     strikes: HashMap<String, strikes::Strikes>,
@@ -131,7 +131,6 @@ impl Default for ComputerRpcInner {
             label: "Listening".to_string(),
             target_app: None,
             capture_mode: "screen".to_string(),
-            virtual_surfaces: BTreeMap::new(),
             tasks: BTreeMap::new(),
             pending_cmd_waiters: HashMap::new(),
             pending_confirm_waiters: HashMap::new(),
@@ -226,8 +225,8 @@ impl ComputerRpcHub {
                 for (_, tx) in g.pending_ax_waiters.drain() {
                     let _ = tx.send(None);
                 }
-                for tx in g.pending_surface_waiters.drain(..) {
-                    let _ = tx.send(json!({ "error": "session disconnected" }));
+                for (_, tx) in g.pending_surface_waiters.drain(..) {
+                    let _ = tx.send(json!({ "error": NOT_OPEN }));
                 }
             }
         }
@@ -481,25 +480,9 @@ impl ComputerRpcHub {
 
     /// Deliver `session.surface` report from `/v1/session`.
     pub fn resolve_surface_report(&self, data: &Value) {
-        let mut g = match self.inner.lock() {
-            Ok(g) => g,
-            Err(_) => return,
-        };
-        let actor_id = data
-            .get("actor_id")
-            .and_then(|v| v.as_str())
-            .unwrap_or("default")
-            .to_string();
-        let is_detached = data.get("detached").and_then(|v| v.as_bool()) == Some(true)
-            || data.get("surface").and_then(|v| v.as_str()) == Some("screen");
-        if is_detached {
-            g.virtual_surfaces.remove(&actor_id);
-        } else {
-            g.virtual_surfaces.insert(actor_id, data.clone());
-        }
-        for tx in g.pending_surface_waiters.drain(..) {
-            let _ = tx.send(data.clone());
-        }
+        // Only the one it is about. The others wait for their own.
+        let actor_id = data["actor_id"].as_str().unwrap_or("default");
+        self.lock().pending_surface_waiters.retain(|(who, tx)| who != actor_id || tx.send(data.clone()).is_err());
     }
 
     // ------------------------------------------------------------------ Control-Socket RPCs
@@ -853,15 +836,7 @@ impl ComputerRpcHub {
         let actor_id = me["id"].as_str().map_or_else(|| who(req), |id| format!("present:{id}"));
 
         if action == "status" {
-            let g = self
-                .inner
-                .lock()
-                .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-            return Ok(json!({
-                "surfaces": g.virtual_surfaces,
-                "mode": g.mode,
-                "target_app": g.target_app,
-            }));
+            return Ok(json!(if self.desk_of(state, req).is_some() { "You have a desktop of your own. Look at it with xdive_observe." } else { "You have no desktop of your own. You see the person's screen." }));
         }
 
         if !matches!(action.as_str(), "attach" | "detach" | "place_window") {
@@ -875,25 +850,21 @@ impl ComputerRpcHub {
             self.may_take_window(state, req, app)?;
         }
 
-        let (tx_opt, session_id, rx_opt, frame_seq) = {
+        let (tx_opt, session_id, rx_opt) = {
             let mut g = self
                 .inner
                 .lock()
                 .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-            let fseq = g.latest_frame.as_ref().map(|f| f.seq).unwrap_or(0);
-            if action == "detach" {
-                g.virtual_surfaces.remove(&actor_id);
-            }
             if let Some((out_tx, sid)) = g
                 .active_session
                 .as_ref()
                 .map(|slot| (slot.outbound_tx.clone(), slot.session_id.clone()))
             {
                 let (wtx, wrx) = mpsc::channel();
-                g.pending_surface_waiters.push(wtx);
-                (Some(out_tx), Some(sid), Some(wrx), fseq)
+                g.pending_surface_waiters.push((actor_id.clone(), wtx));
+                (Some(out_tx), Some(sid), Some(wrx))
             } else {
-                (None, None, None, fseq)
+                (None, None, None)
             }
         };
 
@@ -916,23 +887,18 @@ impl ComputerRpcHub {
             };
             let env = make_rpc_envelope("session.configure", session_id.as_deref(), cfg_data);
             let _ = tx.send(env);
-            rx.recv_timeout(Duration::from_secs(8))
-                .unwrap_or_else(|_| json!({ "actor_id": actor_id, "status": action }))
+            // An app may take a while to start.
+            let told = rx.recv_timeout(Duration::from_secs(if app.is_some() { 30 } else { 10 }));
+            self.lock().pending_surface_waiters.retain(|(who, _)| *who != actor_id);
+            told.map_err(|_| DaemonError::BadRequest(NOT_SAID.to_string()))?
         } else {
-            json!({ "actor_id": actor_id, "status": action, "offline": true })
+            return Err(DaemonError::BadRequest(NOT_OPEN.to_string()));
         };
-
-        let surfaces = self
-            .inner
-            .lock()
-            .map(|g| g.virtual_surfaces.clone())
-            .unwrap_or_default();
-        Ok(json!({
-            "action": action,
-            "surface": report,
-            "frame_seq": frame_seq,
-            "surfaces": surfaces,
-        }))
+        match report["error"].as_str().filter(|_| report["width"].as_f64().unwrap_or(0.0) == 0.0) {
+            Some(why) => Err(DaemonError::BadRequest(why.to_string())),
+            None if action == "detach" => Ok(json!("Your desktop is closed, and what stood on it is back where it was. Now you see the person's own screen.")),
+            None => Ok(json!(about_your_desktop(&report))),
+        }
     }
 
     /// `decide`: Answer structured `predicate` / `choice` / `score` questions about the latest
@@ -1240,6 +1206,19 @@ impl ResolverBackend for LiveResolverBackend<'_> {
 }
 
 // ------------------------------------------------------------------ Helpers
+
+const NOT_SAID: &str = "xDive didn't say whether your desktop is ready. Look with xdive_observe before you ask again.";
+
+/// What an AI is told about its own desktop, from what the app said.
+fn about_your_desktop(said: &Value) -> String {
+    let size = format!("{} x {}", said["width"].as_f64().unwrap_or(0.0), said["height"].as_f64().unwrap_or(0.0));
+    let app = match (said["placed_app"].as_str().filter(|app| !app.is_empty()), said["error"].as_str()) {
+        (_, Some(why)) => format!(" But: {why}"),
+        (Some(app), None) => format!(" {app} is on it."),
+        (None, None) => " Nothing is on it yet: open an app with xdive_act.".to_string(),
+    };
+    format!("You have a desktop of your own, {size} pixels.{app}")
+}
 
 /// A word or a sentence somebody sent, when there is one.
 fn text<'a>(req: &'a Map<String, Value>, key: &str) -> Option<&'a str> {

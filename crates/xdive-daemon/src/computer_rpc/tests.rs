@@ -842,26 +842,27 @@ fn every_word_the_app_knows_goes_through_the_check() {
 }
 
 #[test]
-fn resolve_surface_report_evicts_actor_on_screen_detach() {
-    let hub = ComputerRpcHub::new();
-    hub.resolve_surface_report(&json!({
-        "actor_id": "alpha",
-        "surface": "virtual_display",
-        "display_id": 42,
-        "width": 1280,
-        "height": 800
-    }));
-    let state = DaemonState::new(DaemonConfig::default());
-    let st = hub.op_virtual_display(&state, json!({"action": "status"}).as_object().unwrap()).unwrap();
-    assert!(st["surfaces"].get("alpha").is_some());
-
-    hub.resolve_surface_report(&json!({
-        "actor_id": "alpha",
-        "surface": "screen",
-        "display_id": 1
-    }));
-    let st2 = hub.op_virtual_display(&state, json!({"action": "status"}).as_object().unwrap()).unwrap();
-    assert!(st2["surfaces"].get("alpha").is_none());
+fn each_ai_hears_about_its_own_desktop_in_plain_words() {
+    let state = Arc::new(DaemonState::new(DaemonConfig::default()));
+    let (tell, told) = mpsc::channel::<String>();
+    state.computer_rpc().attach_session_owned("person", true, tell);
+    let ask = |who: &'static str| {
+        let state = Arc::clone(&state);
+        thread::spawn(move || {
+            let ask = json!({ "actor": who, "app": "TextEdit", "create_new_window": true });
+            state.computer_rpc().op_virtual_display(&state, ask.as_object().unwrap()).unwrap()
+        })
+    };
+    let (nova, kai) = (ask("nova"), ask("kai"));
+    let asked = |raw: String| serde_json::from_str::<Value>(&raw).unwrap()["data"]["actor_id"].as_str().map(String::from);
+    let ids: Vec<String> = told.iter().filter_map(asked).take(2).collect();
+    assert_eq!(state.computer_rpc().lock().pending_surface_waiters.len(), 2);
+    for id in ids {
+        let why = id.contains("kai").then_some("TextEdit opened, but shows no window.");
+        state.computer_rpc().resolve_surface_report(&json!({ "actor_id": id, "surface": "virtual_display", "width": 1280, "height": 800, "placed_app": "TextEdit", "placed_ok": why.is_none(), "error": why }));
+    }
+    assert_eq!(nova.join().unwrap(), "You have a desktop of your own, 1280 x 800 pixels. TextEdit is on it.");
+    assert_eq!(kai.join().unwrap(), "You have a desktop of your own, 1280 x 800 pixels. But: TextEdit opened, but shows no window.");
 }
 
 #[test]

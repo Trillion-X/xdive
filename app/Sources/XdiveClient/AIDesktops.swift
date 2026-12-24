@@ -57,6 +57,15 @@ public final class AIDesktops: ObservableObject {
     private var handles: [String: VirtualDisplayHandle] = [:]
     private var starts: [String: Task<CGRect?, Never>] = [:]
     private var opening: Task<String?, Never>?
+    private var screens: Set<String> = []
+    private var screensWatch: AnyCancellable?
+    /// Starts an app in the back, and says when it has finished starting. Replaceable in tests.
+    var launch: (URL) async -> (pid: pid_t, isReady: () -> Bool)? = { url in
+        let how = NSWorkspace.OpenConfiguration()
+        how.activates = false
+        guard let app = try? await NSWorkspace.shared.openApplication(at: url, configuration: how) else { return nil }
+        return (app.processIdentifier, { app.isFinishedLaunching })
+    }
     /// The app in front of the person. Replaceable in tests.
     var frontPID: () -> pid_t? = { NSWorkspace.shared.frontmostApplication?.processIdentifier }
 
@@ -117,9 +126,11 @@ public final class AIDesktops: ObservableObject {
         }) else { return fail(id, "macOS didn't allow another desktop. Close one and try again.") }
         handles[id] = handle
         // macOS tells where it is a moment later, and only while the main thread is free: so this waits without holding it.
-        for _ in 0..<60 {
+        for turn in 0..<120 {
             guard self[id] != nil else { return nil }
-            if let frame = places.frame(displayID: handle.displayID), frame.width >= 100 {
+            // Where macOS doesn't let it stand aside, it's still better than none.
+            if let frame = places.frame(displayID: handle.displayID), frame.width >= 100, backend.standsAside(handle) || turn > 80 {
+                keepAside()
                 change(id) { $0.displayID = handle.displayID; $0.state = .live }
                 return frame
             }
@@ -127,6 +138,26 @@ public final class AIDesktops: ObservableObject {
         }
         handles.removeValue(forKey: id).map(backend.destroyDisplay)
         return fail(id, "The new desktop didn't start. Try again.")
+    }
+
+    /// When a screen goes or comes, macOS moves the others together. The desktops then go back to their corner.
+    private func keepAside() {
+        screens = Self.screensNow()
+        guard screensWatch == nil else { return }
+        screensWatch = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification).sink { [weak self] _ in
+            MainActor.assumeIsolated {
+                // Only which screens there are, and how big: moving a desktop is told here too.
+                guard let self, self.screens != Self.screensNow() else { return }
+                self.screens = Self.screensNow()
+                Task {
+                    for _ in 0..<40 where !self.handles.values.allSatisfy(self.backend.standsAside) { try? await Task.sleep(for: .milliseconds(50)) }
+                }
+            }
+        }
+    }
+
+    private static func screensNow() -> Set<String> {
+        Set(NSScreen.screens.map { "\($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] ?? "") \($0.frame.size)" })
     }
 
     private func fail(_ id: String, _ words: String) -> CGRect? {
@@ -252,11 +283,12 @@ public final class AIDesktops: ObservableObject {
             window = await mover.openWindow(pid: running.processIdentifier, places: places)
             if window == nil { return "\(name) has one window, and the person has it. Ask for it: xdive_virtual_display with action place_window and app \"\(name)\"." }
         } else {
-            let how = NSWorkspace.OpenConfiguration()
-            how.activates = false
-            guard let app = try? await NSWorkspace.shared.openApplication(at: url, configuration: how) else { return "\(name) didn't open." }
-            for _ in 0..<100 where window == nil {
-                window = places.windows().first { $0.pid == app.processIdentifier && !before.contains($0.windowID) }
+            guard let app = await launch(url) else { return "\(name) didn't open." }
+            for turn in 1...100 where window == nil {
+                window = places.windows().first { $0.pid == app.pid && !before.contains($0.windowID) }
+                guard window == nil else { break }
+                // An app that starts in the back may open without a window, as TextEdit does. Its own menu makes one.
+                if turn % 15 == 0, app.isReady() { window = await mover.openWindow(pid: app.pid, places: places) }
                 if window == nil { try? await Task.sleep(for: .milliseconds(100)) }
             }
         }

@@ -10,6 +10,11 @@ final class MockVirtualDisplayBackend: VirtualDisplayBackend, @unchecked Sendabl
     var nextDisplayID: CGDirectDisplayID = 9001
     var createdSpecs: [String: VirtualDisplaySpec] = [:]
     var destroyedIDs: [CGDirectDisplayID] = []
+    /// How often macOS still ignores where it should stand.
+    var ignores = 0
+    func standsAside(_ handle: VirtualDisplayHandle) -> Bool {
+        lock.withLock { defer { ignores = max(0, ignores - 1) }; return ignores == 0 }
+    }
     var terminationHandlers: [String: @Sendable () -> Void] = [:]
 
     init(available: Bool = true) {
