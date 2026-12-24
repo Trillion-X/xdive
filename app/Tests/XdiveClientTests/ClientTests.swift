@@ -54,10 +54,10 @@ import Testing
     @Test func elementCommandsAreRefusedOutsideTheTargetApp() {
         let node = AXNode.application(pid: 1)  // launchd: never acted on, only its pid is read
         let snap = ElementSnapshot(role: "AXButton", name: "Send", frame: [0, 0, 10, 10], enabled: true, pid: 1)
-        // No target app: no element command runs, in any mode (Guide refuses it before looking).
+        // No target app: the thing's own program is checked. Launchd's element cannot be read, so nothing runs (Guide refuses first).
         for mode in InputMode.allCases {
             let out = Executor(mode: mode).executeElement(.pressElement(n: 1), node: node, expected: snap, mapping: nil)
-            #expect(!out.ok && out.error == (mode == .guide ? Executor.guideRefusal : "no_target_app") && out.planned.isEmpty)
+            #expect(!out.ok && out.error == (mode == .guide ? Executor.guideRefusal : "stale_target") && out.planned.isEmpty)
         }
         // The element belongs to another process than the target: refused before any AX read or action.
         let finder = Executor(mode: .background, targetApp: "com.apple.finder")
@@ -68,6 +68,13 @@ import Testing
         // Element lines never run through the pixel path.
         let out = Executor(mode: .dryRun).execute(.pressElement(n: 1), mapping: nil)
         #expect(!out.ok && out.error?.hasPrefix("bad_command") == true)
+    }
+
+    @Test func aThingInXdivesOwnProcessIsRefusedWithoutATargetApp() {
+        let me = ProcessInfo.processInfo.processIdentifier
+        let snap = ElementSnapshot(role: "AXButton", name: "Send", frame: [0, 0, 10, 10], enabled: true, pid: me)
+        let out = Executor(mode: .background).executeElement(.pressElement(n: 1), node: AXNode.application(pid: me), expected: snap, mapping: nil)
+        #expect(out.error == "off_target_element" && out.planned.isEmpty)
     }
 
     @Test func driveTypeIntoElementNeverSendsKeysToAnotherApp() {

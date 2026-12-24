@@ -68,15 +68,17 @@ public enum ElementOrdering {
     /// it is on top, and a cap must never cut it for controls behind it.
     /// Then, within each, visible and actionable first (enabled controls,
     /// then disabled ones, then text and images), each group in reading
-    /// order; capped at `limit` and numbered from 1. Returns the entries and
-    /// whether any were cut.
+    /// order; capped at `limit` and numbered from 1. Programs keep the order
+    /// the walk gave them (the one in front first) before any of that.
+    /// Returns the entries and whether any were cut.
     public static func numbered<Ref>(_ items: [ElementEntry<Ref>], limit: Int = defaultLimit) -> ([ElementEntry<Ref>], Bool) {
         func group(_ e: ElementEntry<Ref>) -> Int {
             (e.info.layer == nil ? 3 : 0) + (e.actionable ? (e.snapshot.enabled ? 0 : 1) : 2)
         }
+        let programOrder = Dictionary(items.enumerated().map { ($0.element.info.app ?? "", $0.offset) }, uniquingKeysWith: min)
         let sorted = items.enumerated().sorted { a, b in
-            let ka = (group(a.element), a.element.info.y / 8, a.element.info.x, a.offset)
-            let kb = (group(b.element), b.element.info.y / 8, b.element.info.x, b.offset)
+            let ka = (programOrder[a.element.info.app ?? ""] ?? 0, group(a.element), a.element.info.y / 8, a.element.info.x, a.offset)
+            let kb = (programOrder[b.element.info.app ?? ""] ?? 0, group(b.element), b.element.info.y / 8, b.element.info.x, b.offset)
             return ka < kb
         }.map(\.element)
         var out = Array(sorted.prefix(max(0, limit)))
@@ -101,7 +103,7 @@ public struct ElementTableStore<Ref> {
     var tables: [String: [Int: ElementEntry<Ref>]] = [:]
     var counter = 0
 
-    public init(capacity: Int = 8) { self.capacity = capacity }
+    public init(capacity: Int = 24) { self.capacity = capacity }
 
     /// Store a numbered table; returns its id.
     public mutating func add(_ entries: [ElementEntry<Ref>]) -> String {

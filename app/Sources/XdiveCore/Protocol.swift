@@ -56,6 +56,9 @@ public enum EventType {
     /// A person's mouse or key input is in use, so an act line was refused and nothing was posted (hands win).
     public static let pointerTaken = "pointer.taken"
     public static let commands = "computer.commands"
+    /// Marks an AI draws on the screen, and takes away (MarkMessages.swift).
+    public static let markShow = "mark.show"
+    public static let markClear = "mark.clear"
     public static let safetyStarted = "computer.safety.started"
     public static let safetyFinished = "computer.safety.finished"
     public static let confirmRequest = "confirm.request"
@@ -367,9 +370,16 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var dialog: String?
     /// The open menu, popover, sheet or dialog it sits in (`ElementContext.layer`), on top of the app.
     public var layer: String?
+    /// The program the element is in (its name), on a whole-screen read.
+    public var app: String?
+    /// The nearest thing around it with a name, else its window's title.
+    public var inside: String?
     public init(role: String, title: String? = nil, label: String? = nil, placeholder: String? = nil, id: String? = nil, value: String? = nil,
                 x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil,
-                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil) {
+                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil,
+                app: String? = nil, inside: String? = nil) {
+        self.app = app
+        self.inside = inside
         self.n = n
         self.layer = layer
         self.enabled = enabled
@@ -393,16 +403,29 @@ public struct AXResult: Codable, Equatable, Sendable {
     public var query_id: String
     public var app: String?
     public var elements: [AXElementInfo]
-    /// The app's window rectangles [x, y, w, h] in frame pixels.
+    /// The app's window rectangles [x, y, w, h] in frame pixels, front first.
     public var windows: [[Int]]?
     /// [width, height] of the frame these pixel coordinates belong to.
     public var frame: [Int]?
-    public init(queryID: String, app: String?, elements: [AXElementInfo], windows: [[Int]]? = nil, frame: [Int]? = nil) {
+    /// The id of the numbered table the elements' `n` belong to.
+    public var table: String?
+    /// Where a press without a place would land, in frame pixels; absent when that is not on this display.
+    public var pointer: [Int]?
+    /// True only when something was left out.
+    public var truncated: Bool?
+    /// Instead of a list, why none was read (`accessibility_off`).
+    public var error: String?
+    public init(queryID: String, app: String?, elements: [AXElementInfo], windows: [[Int]]? = nil, frame: [Int]? = nil,
+                table: String? = nil, pointer: [Int]? = nil, truncated: Bool? = nil, error: String? = nil) {
         query_id = queryID
         self.app = app
         self.elements = elements
         self.windows = windows
         self.frame = frame
+        self.table = table
+        self.pointer = pointer
+        self.truncated = truncated
+        self.error = error
     }
 }
 
@@ -1301,6 +1324,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// refuse with `ax_focus_failed` rather than click or type at the
     /// element's centre when AX focus fails.
     public var ax_only: Bool?
+    /// The id of the AI that wrote the command.
+    public var by: String?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
                 axOnly: Bool? = nil) {
         self.cmd_id = cmdID

@@ -1265,6 +1265,8 @@ public struct ActorIdentityStack: View {
     public let lookOverride: CGPoint?
     public let blinkOverride: Double?
     public let mouthOverride: Double?
+    /// Without them it is only the face.
+    public let showsLogos: Bool
 
     public init(
         actorId: String,
@@ -1276,8 +1278,10 @@ public struct ActorIdentityStack: View {
         model: String? = nil,
         lookOverride: CGPoint? = nil,
         blinkOverride: Double? = nil,
-        mouthOverride: Double? = nil
+        mouthOverride: Double? = nil,
+        showsLogos: Bool = true
     ) {
+        self.showsLogos = showsLogos
         self.actorId = actorId
         self.size = size
         self.status = status
@@ -1328,6 +1332,7 @@ public struct ActorIdentityStack: View {
     }
 
     private var resolvedBadges: [ResolvedBadge] {
+        guard showsLogos else { return [] }
         var badges: [ResolvedBadge] = []
         let primaryHarness = resolveBadge(explicit: harness, allowActorIdInference: harness == nil && model == nil)
             ?? resolveBadge(explicit: provider, allowActorIdInference: true)

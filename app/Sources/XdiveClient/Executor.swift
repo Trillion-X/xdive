@@ -1172,7 +1172,15 @@ public final class Executor {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        guard let name = targetApp, let pid = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
+        // Without a target app, the thing's own program is the one it is in, never xDive's own.
+        let pid: pid_t
+        if let name = targetApp {
+            guard let found = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
+            pid = found
+        } else {
+            guard expected.pid != ownPID else { return fail("off_target_element") }
+            pid = expected.pid
+        }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
@@ -1204,6 +1212,8 @@ public final class Executor {
         // The pixel path at the element's centre, for elements without the AX action.
         func atCenter(_ c: Command) -> ExecOutcome {
             if axOnly { return Self.axFocusFailed }
+            // Nothing may lie in front of it there: the click would go to that window.
+            if targetApp == nil, let p = center, Apps.pidAt(p, excluding: [ownPID]) != pid { return fail("covered") }
             guard let p = center, let m = mapping, let shot = m.toShot(Double(p.x), Double(p.y)) else {
                 return fail("no_frame_mapping")
             }

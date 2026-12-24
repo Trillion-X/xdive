@@ -38,33 +38,30 @@ struct PointerShine: Shape {
 }
 
 /// Somebody else's pointer, in their colour. Its frame is `CursorPointerRows.size`; it points at `tip` in that frame,
-/// and everything it does turns around that point. Give `steps` a new value for each thing they really do: one small press.
+/// and everything it does turns around that point.
 public struct CursorPointer: View {
     public var colour: Color
-    public var steps: Int
+    /// What it does now.
+    public var plays: MotionCall?
     /// A new value for each real click on the screen: a ring goes out from the tip.
     public var clicks: Int
-    /// A new value makes it nod: done.
-    public var nods: Int
 
     @Environment(\.macLook) private var look
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.cursorSize) private var size
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(colour: Color, steps: Int = 0, clicks: Int = 0, nods: Int = 0) {
+    public init(colour: Color, plays: MotionCall? = nil, clicks: Int = 0) {
         self.colour = colour
-        self.steps = steps
+        self.plays = plays
         self.clicks = clicks
-        self.nods = nods
     }
 
     public var body: some View {
-        let rows = look.rows(CursorLook.self)
+        let rows = look.rows(CursorLook.self).sized(size)
         let pointer = rows.pointer
-        let motion = rows.motion
         let anchor = UnitPoint(x: PointerShape.tip.x / PointerShape.box.width, y: PointerShape.tip.y / PointerShape.box.height)
         let line = { (width: Double) in StrokeStyle(lineWidth: width * pointer.scale, lineCap: .round, lineJoin: .round) }
-        let still = reduceMotion
 
         ZStack {
             PointerShape().fill(colour)
@@ -73,17 +70,10 @@ public struct CursorPointer: View {
         }
         .frame(width: pointer.size.width, height: pointer.size.height)
         .shadow(color: look.colour(pointer.shadow.colour, scheme: scheme), radius: pointer.shadow.radius, y: pointer.shadow.y)
-        .phaseAnimator([1, still ? 1 : motion.pressScale], trigger: steps) { view, scale in
-            view.scaleEffect(scale, anchor: anchor)
-        } animation: { scale in
-            (scale == 1 ? motion.release : motion.press).animation(reduceMotion: still)
-        }
-        .phaseAnimator([0, still ? 0 : motion.nodDegrees], trigger: nods) { view, degrees in
-            view.rotationEffect(.degrees(degrees), anchor: anchor)
-        } animation: { _ in motion.nod.animation(reduceMotion: still) }
+        .plays(plays, light: colour, around: anchor)
         .background(alignment: .topLeading) {
-            if !still {
-                CursorRing(colour: colour, rows: motion.ring, clicks: clicks).offset(x: pointer.tip.x, y: pointer.tip.y)
+            if !reduceMotion {
+                CursorRing(colour: colour, rows: rows.motion.ring, clicks: clicks).offset(x: pointer.tip.x, y: pointer.tip.y)
             }
         }
         .accessibilityHidden(true)

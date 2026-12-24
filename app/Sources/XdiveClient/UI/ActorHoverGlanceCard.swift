@@ -1660,7 +1660,7 @@ public struct ActorHoverGlanceCard: View {
     public var renamingExpanded: Binding<Bool>?
 
     @ObservedObject private var audioStore: ActorAudioPreferencesStore
-    @ObservedObject private var cursorVisibilityStore: AgentCursorVisibilityStore
+    @ObservedObject private var cursorVisibilityStore: CursorSettings
     @StateObject private var voiceDictation = LosslessVoiceDictationController()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.livingAvatarStatic) private var avatarStatic
@@ -1710,7 +1710,7 @@ public struct ActorHoverGlanceCard: View {
         isDraggingAudioSlider: Binding<Bool>? = nil,
         renamingExpanded: Binding<Bool>? = nil,
         audioStore: ActorAudioPreferencesStore = .shared,
-        cursorVisibilityStore: AgentCursorVisibilityStore = .shared,
+        cursorVisibilityStore: CursorSettings = .shared,
         onLoadHarnesses: (() -> Void)? = nil,
         onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)? = nil,
         onSendMessage: ((ActorSeen, String) async -> Bool)? = nil,
@@ -2095,12 +2095,12 @@ public struct ActorHoverGlanceCard: View {
                 }
 
                 // Per-agent on-screen cursor visibility toggle (`eye` / `eye.slash`, persisted per actor ID).
-                let cursorVisible = cursorVisibilityStore.isCursorVisible(for: actor.id)
-                let actorHidden = cursorVisibilityStore.isActorHidden(actor.id)
+                let cursorVisible = cursorVisibilityStore.isShown(actor.id)
+                let actorHidden = !cursorVisibilityStore.isShown(actor.id)
                 let eyeTooltip = ActorCursorVisibilityCopy.eyeTooltip(
                     shortName: shortName,
                     isActorHidden: actorHidden,
-                    showAllCursors: cursorVisibilityStore.showAllCursors
+                    showAllCursors: cursorVisibilityStore.showsEverybody
                 )
                 ScreenLookTactileButton(
                     symbol: cursorVisible ? "eye" : "eye.slash",
@@ -2110,7 +2110,7 @@ public struct ActorHoverGlanceCard: View {
                     tooltip: eyeTooltip,
                     accessibilityLabelText: cursorVisible ? "Hide \(shortName) cursor" : "Show \(shortName) cursor",
                     action: {
-                        cursorVisibilityStore.toggleCursorVisibility(for: actor.id)
+                        cursorVisibilityStore.toggle(actor.id)
                         onToggleCursorVisibility?(actor)
                     }
                 )
@@ -2741,7 +2741,7 @@ final class ActorHoverGlancePanel: NSPanel {
 private struct ActorHoverGlanceHostView: View {
     @ObservedObject var state: ActorHoverGlanceState
     let registry: ActorSurfaceProviderRegistry
-    let cursorVisibilityStore: AgentCursorVisibilityStore
+    let cursorVisibilityStore: CursorSettings
     let onCardSizeChange: (CGSize) -> Void
     let onCardHoverChanged: (Bool) -> Void
     let onInteractionChanged: (Bool) -> Void
@@ -2838,7 +2838,7 @@ private struct HoverGlanceCardSizeKey: PreferenceKey {
 public final class ActorHoverGlanceController: ObservableObject {
     public let state = ActorHoverGlanceState()
     public let registry: ActorSurfaceProviderRegistry
-    public let cursorVisibilityStore: AgentCursorVisibilityStore
+    public let cursorVisibilityStore: CursorSettings
     public var panelLevel: NSWindow.Level
     public var hoverDelayMs: Int
     public var dismissGraceMs: Int
@@ -2885,7 +2885,7 @@ public final class ActorHoverGlanceController: ObservableObject {
 
     public init(
         registry: ActorSurfaceProviderRegistry = .shared,
-        cursorVisibilityStore: AgentCursorVisibilityStore = .shared,
+        cursorVisibilityStore: CursorSettings = .shared,
         panelLevel: NSWindow.Level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2),
         hoverDelayMs: Int? = nil,
         dismissGraceMs: Int? = nil,

@@ -103,6 +103,22 @@ import Testing
         #expect(one.order == ["ada"] && one.more == 1)
     }
 
+    @Test func whereYouPutItItStandsAlsoWithoutAWindow() {
+        let there = CGPoint(x: 700, y: 400)
+        let three = (0 ..< 3).map { Places.Someone(id: "ai\($0)", since: 99, put: there, home: .init(pid: 10)) }
+        let row = Self.place(three, windows: [])
+        #expect(three.map { row.spots[$0.id]?.tip } == [400, 444, 488].map { CGPoint(x: 700, y: $0) }, "under each other")
+        #expect(row.spots["ai0"]?.reason == .put)
+        // Your own hand may come as near as it likes: you put it there.
+        #expect(Self.place([three[0]], windows: [], pointer: there).spots["ai0"]?.tip == there)
+        // Twice as big stands lower for the next one, and a place beside the screens becomes the nearest on them.
+        let big = [Places.Someone(id: "a", since: 99, put: there, size: 2), .init(id: "b", since: 98, put: CGPoint(x: 5000, y: -900), size: 2), .init(id: "c", since: 97, put: there, size: 2)]
+        let spots = Self.place(big, windows: []).spots
+        #expect(spots["c"]?.tip == CGPoint(x: 700, y: 488) && spots["b"] == .init(tip: CGPoint(x: 1524, y: 25), cardOnLeft: true, reason: .put, size: 2))
+        // What it points at comes first.
+        #expect(Self.place([.init(id: "a", since: 99, pointsAt: CGPoint(x: 5, y: 1000), put: there)], windows: []).spots["a"] == .init(tip: CGPoint(x: 5, y: 1000), cardOnLeft: false, reason: .target))
+    }
+
     @Test func aHandIsExactlyThereAndNobodyMakesRoomForIt() throws {
         let home = Self.window(1, 10, CGRect(x: 100, y: 100, width: 800, height: 600))
         let ais = (0 ..< 5).map { Places.Someone(id: "ai\($0)", since: 99, home: .init(pid: 10)) }
@@ -137,7 +153,8 @@ import Testing
                 Self.window(id, Int32(dice.whole(5)), CGRect(origin: anywhere(), size: CGSize(width: dice.in(200, 1800), height: dice.in(150, 1200))))
             }
             let people = (0 ..< dice.whole(14)).map { id in
-                Places.Someone(id: "ai\(id)", needsYou: dice.whole(6) == 0, since: dice.in(0, 100), pointsAt: dice.whole(7) == 0 ? anywhere() : nil, home: .init(pid: Int32(dice.whole(6))))
+                Places.Someone(id: "ai\(id)", needsYou: dice.whole(6) == 0, since: dice.in(0, 100), pointsAt: dice.whole(7) == 0 ? anywhere() : nil,
+                               put: dice.whole(9) == 0 ? anywhere() : nil, size: dice.whole(4) == 0 ? dice.in(6, 40) / 10 : 1, home: .init(pid: Int32(dice.whole(6))))
             } + (0 ..< dice.whole(8)).map { id in Places.Someone(id: "hand\(id)", since: dice.in(0, 100), pointsAt: anywhere(), isHand: true) }
             let pointer = anywhere()
             let first = Places.place(people, screens: screens, windows: windows, pointer: pointer, before: [:], now: 100, Self.n)
@@ -150,22 +167,24 @@ import Testing
                     #expect(spot.tip == one.pointsAt, "\(round) \(id) is not where the hand is")
                     continue
                 }
-                let body = CGRect(origin: spot.tip, size: Self.n.pointer)
-                #expect(screens.contains { $0.contains(body) }, "\(round) \(id) is off the screens")
+                let n = Self.n.sized(one.size)
+                #expect(spot.size == one.size, "\(round)")
+                #expect(spot.tip == one.pointsAt || screens.contains { $0.contains(CGRect(origin: spot.tip, size: n.pointer)) }, "\(round) \(id) is off the screens")
                 switch spot.reason {
                 case .window(let window, _):
                     let home = windows[window]
                     #expect(home.pid == one.home.pid, "\(round) \(id) stands at a stranger's window")
                     #expect((windows.first { $0.frame.contains(spot.tip) } ?? home).id == home.id, "\(round) \(id) stands on somebody else's window")
                     #expect(hypot(spot.tip.x - pointer.x, spot.tip.y - pointer.y) >= Self.n.clear, "\(round) \(id) is in the way")
-                    let box = Places.box(tip: spot.tip, cardOnLeft: spot.cardOnLeft, Self.n)
+                    let box = Places.box(tip: spot.tip, cardOnLeft: spot.cardOnLeft, n)
                     for (other, there) in first.spots where other != id {
                         if case .window = there.reason {
-                            #expect(!box.intersects(Places.box(tip: there.tip, cardOnLeft: there.cardOnLeft, Self.n)), "\(round) \(id) and \(other) cover each other")
+                            #expect(!box.intersects(Places.box(tip: there.tip, cardOnLeft: there.cardOnLeft, Self.n.sized(there.size))), "\(round) \(id) and \(other) cover each other")
                         }
                     }
                 case .edge, .you: #expect(one.needsYou, "\(round)")
                 case .target: #expect(one.pointsAt != nil, "\(round)")
+                case .put: #expect(one.put != nil && one.pointsAt == nil, "\(round)")
                 }
             }
             // Nothing changed, so nothing changes. And whoever is still there after your pointer moved or somebody came has not moved.
@@ -174,11 +193,11 @@ import Testing
             let later = Places.place(more, screens: screens, windows: windows, pointer: anywhere(), before: first.spots, now: 100, Self.n)
             // From the screen's edge home to its window is the one move somebody makes by themselves, and it can free a place.
             guard !first.spots.values.contains(where: { $0.reason == .edge }) else { continue }
-            let came = later.spots["new"].map { Places.box(tip: $0.tip, cardOnLeft: $0.cardOnLeft, Self.n) }
+            let came = later.spots["new"].map { Places.box(tip: $0.tip, cardOnLeft: $0.cardOnLeft, Self.n.sized($0.size)) }
             for (id, spot) in later.spots {
                 guard let was = first.spots[id], was != spot else { continue }
                 // No room was left, so it gave its place to the one who came and stands at its program's other window.
-                let gave = came?.intersects(Places.box(tip: was.tip, cardOnLeft: was.cardOnLeft, Self.n)) == true
+                let gave = came?.intersects(Places.box(tip: was.tip, cardOnLeft: was.cardOnLeft, Self.n.sized(was.size))) == true
                 #expect(gave, "\(round) \(id) moved without a reason")
             }
         }

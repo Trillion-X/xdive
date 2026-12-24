@@ -11,6 +11,9 @@ public struct CursorLook: LookRows {
     public var motion: CursorMotionRows
     public var place: CursorPlaceRows
     public var seconds: CursorSecondsRows
+    /// What it does when something happens, by the word for that.
+    public var moves: [String: CursorMoveRows]
+    public var sizes: CursorSizeRows
 
     /// Which of `colours` somebody gets: always the same one, unless somebody else on screen has it.
     public func colour(for id: String, taken: Set<Int> = []) -> Int {
@@ -25,9 +28,69 @@ public struct CursorLook: LookRows {
     }
 
     /// A card of this size, from the arrow's tip. On the left it mirrors: its right edge is as near as its left one was.
-    public func card(of size: CGSize, onLeft: Bool) -> CGRect {
-        CGRect(origin: CGPoint(x: onLeft ? arrow.width - card.x - size.width : card.x, y: card.y), size: size)
+    /// Without an arrow the card's own corner stands there.
+    public func card(of size: CGSize, onLeft: Bool, hasArrow: Bool = true) -> CGRect {
+        guard hasArrow else { return CGRect(origin: CGPoint(x: onLeft ? -size.width : 0, y: 0), size: size) }
+        return CGRect(origin: CGPoint(x: onLeft ? arrow.width - card.x - size.width : card.x, y: card.y), size: size)
     }
+
+    /// The look of a cursor this many times as big. Hairlines, times and places stay as they are.
+    public func sized(_ by: Double) -> CursorLook {
+        guard by != 1 else { return self }
+        var big = self
+        big.pointer.width *= by
+        big.pointer.shadow = pointer.shadow.sized(by)
+        big.card = card.sized(by)
+        big.motion.wordTravel *= by
+        big.motion.ring = CursorRingRows(from: motion.ring.from * by, to: motion.ring.to * by, width: motion.ring.width * by, seconds: motion.ring.seconds)
+        return big
+    }
+}
+
+private struct CursorSizeKey: EnvironmentKey {
+    static let defaultValue = 1.0
+}
+
+public extension EnvironmentValues {
+    /// How many times as big as its rows say a cursor is drawn.
+    var cursorSize: Double {
+        get { self[CursorSizeKey.self] }
+        set { self[CursorSizeKey.self] = newValue }
+    }
+}
+
+/// What a cursor does with itself when something happens.
+public struct CursorMoveRows: Codable, Sendable, Equatable {
+    public enum Of: String, Codable, Sendable { case arrow, face, both }
+
+    public init(of: Of, move: String? = nil) {
+        self.of = of
+        self.move = move
+    }
+
+    /// For people who choose what it does: "When it clicks". Left out where there is nothing to choose.
+    public var when: String?
+    /// What its card says meanwhile, in our own words.
+    public var says: String?
+    public var of: Of
+    /// A row of `motions.json`.
+    public var move: String?
+    /// How far the motion goes. Left out: as its row says.
+    public var much: Double?
+    /// A ring goes out from the arrow's tip.
+    public var ring: Bool?
+}
+
+/// How big people may make a cursor, and the sizes they choose from.
+public struct CursorSizeRows: Codable, Sendable, Equatable {
+    public struct Choice: Codable, Sendable, Equatable {
+        public var name: String
+        public var size: Double
+    }
+
+    public var least: Double
+    public var most: Double
+    public var choices: [Choice]
 }
 
 /// The arrow. The two line widths are for a width of 28 and grow with it.
@@ -49,12 +112,16 @@ public struct CursorShadowRows: Codable, Sendable, Equatable {
     public var colour: LookColour
     public var radius: Double
     public var y: Double
+
+    func sized(_ by: Double) -> Self { Self(colour: colour, radius: radius * by, y: y * by) }
 }
 
 public struct CursorTextRows: Codable, Sendable, Equatable {
     public var size: Double
     public var weight: String
     public var colour: LookColour
+
+    func sized(_ by: Double) -> Self { Self(size: size * by, weight: weight, colour: colour) }
 }
 
 /// The card. `x` and `y` run from the arrow's tip to its near corner.
@@ -64,6 +131,8 @@ public struct CursorCardRows: Codable, Sendable, Equatable {
     /// Closed, or open on one line.
     public var height: Double
     public var maxWidth: Double
+    /// No card is wider than this, however big the cursor is.
+    public var widest: Double
     /// The face's height, and the room around it.
     public var face: Double
     public var padding: Double
@@ -82,9 +151,25 @@ public struct CursorCardRows: Codable, Sendable, Equatable {
     /// The outline in the person's own colour, while you talk to them.
     public var chosenBorderWidth: Double
     public var shadows: [CursorShadowRows]
+    /// Under the face while the card is closed: then there is no card, only the face.
+    public var faceShadow: CursorShadowRows
     public var name: CursorTextRows
     public var word: CursorTextRows
     public var line: CursorTextRows
+    /// What it did before.
+    public var past: CursorTextRows
+
+    func sized(_ by: Double) -> Self {
+        var big = self
+        for part: WritableKeyPath<Self, Double> in [\.x, \.y, \.height, \.face, \.padding, \.wordsLeading, \.wordsTrailing, \.gap, \.lineGap, \.lineBottom, \.cornerRadius, \.chosenBorderWidth] {
+            big[keyPath: part] *= by
+        }
+        big.maxWidth = min(maxWidth * by, max(maxWidth, widest))
+        big.shadows = shadows.map { $0.sized(by) }
+        big.faceShadow = faceShadow.sized(by)
+        (big.name, big.word, big.line, big.past) = (name.sized(by), word.sized(by), line.sized(by), past.sized(by))
+        return big
+    }
 }
 
 public struct CursorMotionRows: Codable, Sendable, Equatable {
@@ -93,14 +178,10 @@ public struct CursorMotionRows: Codable, Sendable, Equatable {
     public var word: AnimationLook
     /// How far a new word comes from, and the old one goes to.
     public var wordTravel: Double
-    /// One real step is one small press.
-    public var pressScale: Double
-    public var press: AnimationLook
-    public var release: AnimationLook
     public var appear: AnimationLook
     public var appearScale: Double
-    public var nodDegrees: Double
-    public var nod: AnimationLook
+    /// Another size.
+    public var size: AnimationLook
     /// A real click on the screen leaves this ring.
     public var ring: CursorRingRows
     public var follow: CursorFollowRows
@@ -150,4 +231,8 @@ public struct CursorSecondsRows: Codable, Sendable, Equatable {
     public var yield: Double
     /// How long one that is done stays to say so.
     public var done: Double
+    /// From one thing it did on the screen to showing the next.
+    public var betweenActs: Double
+    /// How long the line stays that takes back what you changed.
+    public var note: Double
 }

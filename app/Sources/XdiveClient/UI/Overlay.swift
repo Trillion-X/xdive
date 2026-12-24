@@ -466,8 +466,9 @@ struct GazeCalibrationOverlayLeaf: View {
 /// Everything drawn on one screen: ink, buddy, bubble, pill, everybody's cursors, eye cursor.
 struct OverlayRootView: View {
     @ObservedObject var model: BuddyModel
-    @ObservedObject var cursors: LiveCursors
-    /// Only passed on to the cursors: following it here drew the whole overlay again with every change of an open card.
+    /// Only passed on to the views that draw them: following them here drew the whole overlay again with every change.
+    let cursors: LiveCursors
+    let marks: LiveMarks
     let hoverGlanceState: ActorHoverGlanceState
     let displayID: CGDirectDisplayID
     /// Quartz origin of this screen (global points, top-left).
@@ -485,6 +486,7 @@ struct OverlayRootView: View {
     init(
         model: BuddyModel,
         cursors: LiveCursors? = nil,
+        marks: LiveMarks? = nil,
         hoverGlanceState: ActorHoverGlanceState = ActorHoverGlanceState(),
         displayID: CGDirectDisplayID = CGMainDisplayID(),
         origin: CGPoint,
@@ -492,7 +494,8 @@ struct OverlayRootView: View {
         visibleFrame: CGRect? = nil
     ) {
         self.model = model
-        self.cursors = cursors ?? LiveCursors(visibility: model.cursorVisibility)
+        self.cursors = cursors ?? LiveCursors(settings: model.cursorSettings)
+        self.marks = marks ?? LiveMarks()
         self.hoverGlanceState = hoverGlanceState
         self.displayID = displayID
         self.origin = origin
@@ -609,6 +612,7 @@ struct OverlayRootView: View {
         let bubbleAnchor = !showOrb ? pillPos : center
         ZStack(alignment: .topLeading) {
             Color.clear
+            CursorTouch(cursors: cursors)
             if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
             if model.visible && onThisScreen {
                 ZStack(alignment: .topLeading) {
@@ -665,6 +669,7 @@ struct OverlayRootView: View {
                     .frame(width: size.width, height: size.height)
             }
 
+            LiveMarksView(marks: marks, screen: CGRect(origin: origin, size: size))
             LiveCursorsView(cursors: cursors, talk: hoverGlanceState, screen: CGRect(origin: origin, size: size))
 
             // Guided 5-point spotlight Eye Gaze Calibration overlay (top layer when active,
@@ -905,12 +910,14 @@ public final class OverlayController {
     public let screenLayer = ScreenLayerHostController()
     /// Everybody's cursors. The companion's switch hides only the companion.
     public let cursors: LiveCursors
+    /// What the AIs mark on the screen, each with its own cursor.
+    public let marks: LiveMarks
     private var _actorHoverGlance: ActorHoverGlanceController?
     /// The card a click on a cursor opens: the same one as in the menu bar.
     @MainActor public var actorHoverGlance: ActorHoverGlanceController {
         if let existing = _actorHoverGlance { return existing }
         let controller = ActorHoverGlanceController(
-            cursorVisibilityStore: model.cursorVisibility,
+            cursorVisibilityStore: model.cursorSettings,
             panelLevel: NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
         )
         _actorHoverGlance = controller
@@ -945,8 +952,11 @@ public final class OverlayController {
 
     @MainActor public init(model: BuddyModel = BuddyModel()) {
         self.model = model
-        cursors = LiveCursors(visibility: model.cursorVisibility)
-        model.onFly = { [weak cursors] point in MainActor.assumeIsolated { cursors?.act(at: point) } }
+        cursors = LiveCursors(settings: model.cursorSettings)
+        marks = LiveMarks()
+        marks.lead = { [cursors] in cursors.lead($0, to: $1) }
+        marks.pen = { [cursors] in cursors.pen($0, at: $1) }
+        marks.who = { [cursors] in cursors.look(of: $0) }
         cursors.talkingTo = { [weak self] in self?._actorHoverGlance.flatMap { $0.isPresented ? $0.state.actor?.id : nil } }
         cursors.onTouch = { [weak self] cursor, touch in
             self?.presentActorHoverGlance(for: cursor.actor, anchorRect: cursor.cardFrame(MacLook.current.rows()), expandMessage: touch == .write)
@@ -1116,15 +1126,18 @@ public final class OverlayController {
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
         }
         let mainH = CGDisplayBounds(CGMainDisplayID()).height
+        var visible: [CGRect] = []
         panels = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
             let b = CGDisplayBounds(id)
             let localVisible = Self.localVisibleFrame(for: screen, displayBounds: b, mainDisplayHeight: mainH)
+            visible.append(localVisible.offsetBy(dx: b.minX, dy: b.minY))
             let hoverState = MainActor.assumeIsolated { actorHoverGlance.state }
             let root = OverlayRootView(
                 model: model,
                 cursors: cursors,
+                marks: marks,
                 hoverGlanceState: hoverState,
                 displayID: id,
                 origin: b.origin,
@@ -1139,6 +1152,7 @@ public final class OverlayController {
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)
             return p
         }
+        MainActor.assumeIsolated { marks.screens = visible }
     }
 
     func step() {
@@ -1146,6 +1160,8 @@ public final class OverlayController {
         model.advance(pointer: pointer)
         let cursor = MainActor.assumeIsolated {
             cursors.step(pointer: pointer, pressed: NSEvent.pressedMouseButtons != 0)
+            marks.pointer = pointer
+            marks.step(now: BuddyModel.now)
             if let glance = _actorHoverGlance, glance.isPresented {
                 glance.keepUp(level: model.micLevel, connected: cursors.connectedNames)
             }

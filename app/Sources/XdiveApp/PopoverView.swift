@@ -361,7 +361,7 @@ struct PopoverView: View {
 
     @ObservedObject var state: AppState
     @ObservedObject private var soundEngine: SoundFeedbackEngine = .shared
-    @ObservedObject private var cursorVisibility: AgentCursorVisibilityStore = .shared
+    @ObservedObject private var cursorVisibility: CursorSettings = .shared
     @ObservedObject private var peerReply: PeerReplyRequest = .shared
     @StateObject private var hoverPopoverGroup = ScreenLookHoverPopoverGroup()
     var openSettings: () -> Void = {}
@@ -1428,14 +1428,14 @@ struct PopoverView: View {
                 }
 
                 ScreenLookTactileButton(
-                    symbol: cursorVisibility.showAllCursors ? "eye" : "eye.slash",
+                    symbol: cursorVisibility.showsEverybody ? "eye" : "eye.slash",
                     variant: .subtle,
-                    isActive: !cursorVisibility.showAllCursors,
-                    tint: cursorVisibility.showAllCursors ? nil : P.cutaway
+                    isActive: !cursorVisibility.showsEverybody,
+                    tint: cursorVisibility.showsEverybody ? nil : P.cutaway
                 ) {
-                    cursorVisibility.toggleShowAllCursors()
+                    cursorVisibility.toggleEverybody()
                 }
-                .iconTooltip(Self.allCursorsTooltip(showAll: cursorVisibility.showAllCursors))
+                .iconTooltip(Self.allCursorsTooltip(showAll: cursorVisibility.showsEverybody))
 
                 if !liveAgents.visible.isEmpty {
                     ScreenLookTactileButton(symbol: "square.grid.2x2", variant: .subtle) {

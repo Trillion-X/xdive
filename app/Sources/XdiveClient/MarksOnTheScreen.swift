@@ -1,0 +1,130 @@
+import AppKit
+import Foundation
+import ScreenLookMacChrome
+import XdiveCore
+
+/// What an AI draws on the screen (`mark.show`, `mark.clear`): each spot is checked, the AI is told what will be seen, then
+/// `LiveMarks` draws it.
+extension ClientSession {
+    /// The answer to a mark command, sent before anything is drawn.
+    func answerMarks(_ cmdID: String, _ result: MarkResult) {
+        let observed = try? JSONValue.from(result)
+        send(EventType.commandResults, CommandResults(results: [CommandResult(cmdID: cmdID, ok: true, at: clock.now(), observed: observed)]))
+    }
+
+    /// `mark.show`: each spot is checked off the main thread, then the answer goes out, then the marks are drawn.
+    func showMarks(_ m: MarkShow) {
+        guard seenCmds.take(m.cmd_id) else {
+            events.log("cmd \(m.cmd_id): delivered again, not run")
+            return
+        }
+        // A program without a screen: every mark is ok, and nothing is drawn.
+        guard let o = overlay else {
+            answerMarks(m.cmd_id, MarkResult(marks: m.marks.map { MarkOutcome(id: $0.id, ok: true) }, cleared: nil))
+            return
+        }
+        if o.screenLayer.isPaused {
+            answerMarks(m.cmd_id, MarkResult(marks: m.marks.map { MarkOutcome(id: $0.id, ok: false, why: "paused") }, cleared: nil))
+            return
+        }
+        let mapping = latest ?? Displays.mapping(for: Self.mainDisplay)
+        let requests = m.marks.map { mark in
+            MarkRequest(mark: mark, by: m.by, at: (mark.at ?? []).map { markSource($0, mapping) }, to: mark.to.map { markSource($0, mapping) })
+        }
+        let sight = MarkSight()
+        axWork.async { [weak self] in
+            guard let self else { return }
+            let checked = requests.map { self.checkMark($0, sight: sight) }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated { () -> Void in
+                    self.answerMarks(m.cmd_id, MarkResult(marks: checked.map { $0.0 }, cleared: nil))
+                    o.marks.show(checked.compactMap { $0.1 }, now: BuddyModel.now)
+                }
+            }
+        }
+    }
+
+    /// `mark.clear`: one AI's marks, or all of them when no id is named.
+    func clearMarks(_ c: MarkClear) {
+        guard seenCmds.take(c.cmd_id) else {
+            events.log("cmd \(c.cmd_id): delivered again, not run")
+            return
+        }
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated { () -> Void in
+                let cleared = self.overlay?.marks.clear(by: c.by, ids: c.ids ?? []) ?? 0
+                self.answerMarks(c.cmd_id, MarkResult(marks: nil, cleared: cleared))
+            }
+        }
+    }
+
+    /// A spot as this app reads it now: its rectangle (picture pixels to points), and the thing it is on, from the table.
+    func markSource(_ spot: MarkSpotWire, _ mapping: Mapping) -> MarkSpotSource {
+        let a = mapping.toGlobal(spot.x, spot.y), b = mapping.toGlobal(spot.x + spot.w, spot.y + spot.h)
+        let rect = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y).standardized
+        guard let table = spot.table, let n = spot.n else { return MarkSpotSource(rect: rect, thing: .none, words: spot.words) }
+        guard let entry = tables.lookup(table: table, n: n), let listed = MarkSight.frame(entry.snapshot.frame) else {
+            return MarkSpotSource(rect: rect, thing: .missing, words: spot.words)
+        }
+        return MarkSpotSource(rect: rect, thing: .node(entry.ref, listed: listed), words: spot.words)
+    }
+
+    /// One mark, checked off the main thread. A refused spot refuses the mark and says which spot and why.
+    func checkMark(_ request: MarkRequest, sight: MarkSight) -> (MarkOutcome, NewMark?) {
+        let id = request.mark.id
+        var spots: [MarkSpot] = []
+        for (index, source) in request.at.enumerated() {
+            switch checkMarkSpot(source, sight: sight) {
+            case .refused(let why): return (MarkOutcome(id: id, ok: false, why: why, spot: index), nil)
+            case .ok(let rect, let look): spots.append(MarkSpot(rect: rect, look: look))
+            }
+        }
+        var to: MarkSpot?
+        if let source = request.to {
+            switch checkMarkSpot(source, sight: sight) {
+            case .refused(let why): return (MarkOutcome(id: id, ok: false, why: why, spot: request.at.count), nil)
+            case .ok(let rect, let look): to = MarkSpot(rect: rect, look: look)
+            }
+        }
+        let look: MarkLook = MacLook.current.rows()
+        if request.mark.kind == .draw, request.mark.draw.flatMap({ MarkShape.path($0, in: MarkSight.whole, look) }) == nil {
+            return (MarkOutcome(id: id, ok: false, why: "unreadable"), nil)
+        }
+        let mark = NewMark(id: id, by: request.by, kind: request.mark.kind, at: spots, to: to, text: request.mark.text,
+                           number: request.mark.number, path: request.mark.draw, seconds: request.mark.seconds, says: request.mark.says)
+        return (MarkOutcome(id: id, ok: true), mark)
+    }
+
+    /// One spot: its thing is there, it is on the screen, no other program's window lies over its middle, and it is not over a
+    /// password field. Where it is now, and how it is looked at again, when it stands on a thing.
+    func checkMarkSpot(_ source: MarkSpotSource, sight: MarkSight) -> MarkSpotCheck {
+        var rect = source.rect
+        var owner: pid_t?
+        var look: (@Sendable () -> MarkPlace)?
+        var thingless = false
+        switch source.thing {
+        case .missing:
+            return .refused("gone")
+        case .none:
+            thingless = true
+        case .node(let node, let listed):
+            guard let snapshot = ElementReader.snapshot(node), let frame = MarkSight.frame(snapshot.frame) else { return .refused("gone") }
+            var share = MarkSight.share(of: source.rect, in: listed)
+            if let words = source.words {
+                // The words are read where the thing is now; none found, or a secure field, means the whole thing.
+                let found = AXSearch.isSecure(role: node.role, subrole: node.subrole) ? nil : MarkSight.wordsRect(of: node, words: words)
+                share = found.map { MarkSight.share(of: $0, in: frame) } ?? MarkSight.whole
+            }
+            rect = MarkSight.rect(share, in: frame)
+            owner = snapshot.pid
+            let thing = MarkThingLook(node: node, share: share, sight: sight)
+            look = { thing.place() }
+        }
+        let middle = CGPoint(x: rect.midX, y: rect.midY)
+        guard sight.onDisplay(middle) else { return .refused("off_screen") }
+        let found = drawLookup(middle, owner, thingless)
+        if SecureFields.covers(rect, fields: found.fields) { return .refused("password") }
+        if sight.covered(middle, owner: owner ?? found.window?.pid) { return .refused("covered") }
+        return .ok(rect, look)
+    }
+}

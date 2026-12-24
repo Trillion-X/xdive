@@ -1,44 +1,70 @@
 import SwiftUI
 
-/// The card that hangs from somebody's pointer. Closed it is only their face. Open it says their name and, in a word or
-/// two, what they do now, with `lines` under it. On the left of its pointer it opens to the left, so the face stays.
+/// What hangs from somebody's pointer. Closed it is only their face: no card, no edge. Open the card is there and says their
+/// name and, in a word or two, what they do now, with `lines` under it and then what they did before. On the left of its
+/// pointer it opens to the left, so the face stays.
 public struct CursorCard<Face: View>: View {
     public var name: String
     public var word: String?
     public var lines: [String]
+    public var past: [String]
     public var open: Bool
+    /// The name is there while the card is closed, too.
+    public var showsName: Bool
+    /// Zero: there is no face.
+    public var faceWidth: Double
     public var onLeft: Bool
     /// Their colour around the card while you talk to them.
     public var chosen: Color?
+    /// What the face does now.
+    public var plays: MotionCall?
+    public var light: Color
     @ViewBuilder public var face: Face
 
     @Environment(\.macLook) private var look
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.cursorSize) private var size
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(name: String, word: String? = nil, lines: [String] = [], open: Bool = false, onLeft: Bool = false,
-                chosen: Color? = nil, @ViewBuilder face: () -> Face) {
+    public init(name: String, word: String? = nil, lines: [String] = [], past: [String] = [], open: Bool = false, showsName: Bool = false,
+                faceWidth: Double, onLeft: Bool = false, chosen: Color? = nil, plays: MotionCall? = nil, light: Color = .white,
+                @ViewBuilder face: () -> Face) {
         self.name = name
         self.word = word
         self.lines = lines
+        self.past = past
         self.open = open
+        self.showsName = showsName
+        self.faceWidth = faceWidth
         self.onLeft = onLeft
         self.chosen = chosen
+        self.plays = plays
+        self.light = light
         self.face = face()
     }
 
     public var body: some View {
-        let rows = look.rows(CursorLook.self)
-        let card = rows.card
+        let rows = look.rows(CursorLook.self).sized(size)
+        let card = rows.card, says = open || showsName, high = card.height - card.padding * 2
         HStack(alignment: .top, spacing: 0) {
-            if open, onLeft { words(rows) }
-            face.frame(height: card.height - card.padding * 2)
-            if open, !onLeft { words(rows) }
+            if says, onLeft { words(rows) }
+            Color.clear.frame(width: faceWidth, height: high)
+            if says, !onLeft { words(rows) }
         }
         .padding(card.padding)
-        .modifier(CursorCardSurface(chosen: chosen))
-        .animation((open ? rows.motion.open : rows.motion.close).animation(reduceMotion: reduceMotion), value: open)
-        .animation(rows.motion.word.animation(reduceMotion: reduceMotion), value: [word ?? ""] + lines)
+        .modifier(CursorCardSurface(rows: card, isThere: says, chosen: chosen))
+        // Over the card, not in it: a face that hops is never cut off.
+        .overlay(alignment: onLeft ? .topTrailing : .topLeading) {
+            if faceWidth > 0 {
+                face
+                    .frame(height: high)
+                    .shadow(color: look.colour(card.faceShadow.colour, scheme: scheme).opacity(says ? 0 : 1), radius: card.faceShadow.radius, y: card.faceShadow.y)
+                    .plays(plays, light: light)
+                    .padding(card.padding)
+            }
+        }
+        .animation((open ? rows.motion.open : rows.motion.close).animation(reduceMotion: reduceMotion), value: says)
+        .animation(rows.motion.word.animation(reduceMotion: reduceMotion), value: [word ?? "", open ? "open" : ""] + lines + past)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(([name] + [word].compactMap { $0 } + lines).joined(separator: ", "))
     }
@@ -49,7 +75,7 @@ public struct CursorCard<Face: View>: View {
         return VStack(alignment: .leading, spacing: card.lineGap) {
             HStack(spacing: card.gap) {
                 text(name, card.name)
-                if let word {
+                if open, let word {
                     text(word, card.word)
                         .layoutPriority(1)
                         .id(word)
@@ -57,9 +83,10 @@ public struct CursorCard<Face: View>: View {
                 }
             }
             .frame(height: card.height - card.padding * 2)
-            if !lines.isEmpty {
+            if open, !lines.isEmpty || !past.isEmpty {
                 VStack(alignment: .leading, spacing: card.lineGap) {
                     ForEach(lines, id: \.self) { text($0, card.line) }
+                    ForEach(past, id: \.self) { text($0, card.past) }
                 }
                 .padding(.bottom, card.lineBottom - card.padding)
                 .transition(.opacity)
@@ -84,32 +111,68 @@ public struct CursorMore: View {
 
     @Environment(\.macLook) private var look
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.cursorSize) private var size
 
     public init(count: Int) {
         self.count = count
     }
 
     public var body: some View {
-        let card = look.rows(CursorLook.self).card
+        let card = look.rows(CursorLook.self).sized(size).card
         Text("+\(count)")
             .font(.system(size: card.name.size, weight: .named(card.name.weight)).monospacedDigit())
             .foregroundStyle(look.colour(card.name.colour, scheme: scheme))
             .padding(.horizontal, card.padding + card.wordsLeading)
             .frame(height: card.height)
-            .modifier(CursorCardSurface())
+            .modifier(CursorCardSurface(rows: card))
             .accessibilityLabel("\(count) more")
     }
 }
 
-/// The face of the card: one surface, one hairline, a soft shadow.
+/// One line that a cursor leaves behind, and what you can do about it: "Juno is hidden", "Undo".
+public struct CursorNote: View {
+    public var words: String
+    public var action: String?
+
+    @Environment(\.macLook) private var look
+    @Environment(\.colorScheme) private var scheme
+
+    public init(_ words: String, action: String? = nil) {
+        self.words = words
+        self.action = action
+    }
+
+    public var body: some View {
+        let card = look.rows(CursorLook.self).card
+        HStack(spacing: card.gap * 2) {
+            Text(words)
+                .font(.system(size: card.word.size, weight: .named(card.word.weight)))
+                .foregroundStyle(look.colour(card.word.colour, scheme: scheme))
+            if let action {
+                Text(action)
+                    .font(.system(size: card.name.size, weight: .named(card.name.weight)))
+                    .foregroundStyle(look.colour(card.name.colour, scheme: scheme))
+            }
+        }
+        .lineLimit(1)
+        .padding(.horizontal, card.padding + card.wordsLeading)
+        .frame(height: card.height)
+        .modifier(CursorCardSurface(rows: card))
+        .fixedSize()
+    }
+}
+
+/// The face of the card: one surface, one hairline, a soft shadow. Its corners run around the face, so closing it leaves a circle.
 struct CursorCardSurface: ViewModifier {
+    var rows: CursorCardRows
+    var isThere = true
     var chosen: Color?
 
     @Environment(\.macLook) private var look
     @Environment(\.colorScheme) private var scheme
 
     func body(content: Content) -> some View {
-        let card = look.rows(CursorLook.self).card
+        let card = rows
         let shape = RoundedRectangle(cornerRadius: card.cornerRadius, style: .continuous)
         // The words are cut to the card while it opens; its shadows are not.
         content
@@ -119,18 +182,23 @@ struct CursorCardSurface: ViewModifier {
                     let shadow = card.shadows[at]
                     shape.fill(look.colour(card.surface, scheme: scheme))
                         .shadow(color: look.colour(shadow.colour, scheme: scheme), radius: shadow.radius, y: shadow.y)
+                        .opacity(isThere ? 1 : 0)
                 }
             }
             .overlay {
                 shape.strokeBorder(chosen ?? look.colour(card.border, scheme: scheme), lineWidth: chosen == nil ? card.borderWidth : card.chosenBorderWidth)
+                    .opacity(isThere ? 1 : 0)
             }
     }
 }
 
 /// A pointer with its card. The view has no size: it draws around its own place, and that place is the arrow's tip.
 public struct CursorWithCard<Face: View>: View {
-    public var pointer: CursorPointer
+    /// None: only the face, and it stands where the arrow would point.
+    public var pointer: CursorPointer?
     public var card: CursorCard<Face>
+    /// How many times as big as its rows say.
+    public var size: Double
     /// False just before it comes and just after it goes: it grows out of its point and shrinks back into it.
     public var here: Bool
     /// Called with the card's size, so an app knows what can be touched (`CursorLook.card(of:onLeft:)`).
@@ -139,16 +207,17 @@ public struct CursorWithCard<Face: View>: View {
     @Environment(\.macLook) private var look
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(pointer: CursorPointer, card: CursorCard<Face>, here: Bool = true, onCardSize: ((CGSize) -> Void)? = nil) {
+    public init(pointer: CursorPointer?, card: CursorCard<Face>, size: Double = 1, here: Bool = true, onCardSize: ((CGSize) -> Void)? = nil) {
         self.pointer = pointer
         self.card = card
+        self.size = size
         self.here = here
         self.onCardSize = onCardSize
     }
 
     public var body: some View {
-        let rows = look.rows(CursorLook.self)
-        let near = rows.card(of: .zero, onLeft: card.onLeft).origin
+        let rows = look.rows(CursorLook.self).sized(size)
+        let near = rows.card(of: .zero, onLeft: card.onLeft, hasArrow: pointer != nil).origin
         Color.clear
             .frame(width: 0, height: 0)
             .overlay(alignment: card.onLeft ? .topTrailing : .topLeading) {
@@ -161,6 +230,8 @@ public struct CursorWithCard<Face: View>: View {
             .overlay(alignment: .topLeading) {
                 pointer.offset(x: -rows.pointer.tip.x, y: -rows.pointer.tip.y)
             }
+            .environment(\.cursorSize, size)
+            .animation(rows.motion.size.animation(reduceMotion: reduceMotion), value: size)
             .scaleEffect(here || reduceMotion ? 1 : rows.motion.appearScale, anchor: .topLeading)
             .opacity(here ? 1 : 0)
             .animation(rows.motion.appear.animation(reduceMotion: reduceMotion), value: here)

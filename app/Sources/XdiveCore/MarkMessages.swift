@@ -1,0 +1,78 @@
+import Foundation
+
+/// A place an AI names for a mark: a rectangle in picture pixels, and the thing it is on, when it is on one.
+public struct MarkSpotWire: Codable, Equatable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var w: Double
+    public var h: Double
+    /// The table and number of the thing the rectangle is on. The rectangle may be only a part of that thing.
+    public var table: String?
+    public var n: Int?
+    /// Only these words of the thing's text are meant.
+    public var words: String?
+}
+
+/// The ten kinds of mark an AI can ask for.
+public enum MarkKind: String, Codable, Equatable, Sendable, CaseIterable {
+    case circle, box, highlight, underline, arrow, line, label, step, cover, draw
+}
+
+/// One mark as an AI asked for it.
+public struct MarkWire: Codable, Equatable, Sendable {
+    public var id: String
+    public var kind: MarkKind
+    /// May be absent: a mark without a thing.
+    public var at: [MarkSpotWire]?
+    public var to: MarkSpotWire?
+    public var text: String?
+    public var number: Int?
+    /// An SVG path, for a drawing.
+    public var draw: String?
+    /// Absent: the mark stays.
+    public var seconds: Double?
+    /// The sentence for somebody who cannot see the mark.
+    public var says: String
+}
+
+/// `mark.show`: the marks one AI draws now.
+public struct MarkShow: Codable, Equatable, Sendable {
+    public var cmd_id: String
+    public var by: String
+    public var marks: [MarkWire]
+}
+
+/// `mark.clear`: the marks of one AI to take away. Without ids, all of its marks.
+public struct MarkClear: Codable, Equatable, Sendable {
+    public var cmd_id: String
+    public var by: String
+    public var ids: [String]?
+}
+
+/// What the app observed: the outcome of each mark of a `mark.show`, or how many a `mark.clear` took away. It goes in the
+/// `observed` of a command result.
+public struct MarkResult: Codable, Equatable, Sendable {
+    public var marks: [MarkOutcome]?
+    public var cleared: Int?
+
+    public init(marks: [MarkOutcome]?, cleared: Int?) {
+        self.marks = marks
+        self.cleared = cleared
+    }
+}
+
+public struct MarkOutcome: Codable, Equatable, Sendable {
+    public var id: String
+    public var ok: Bool
+    /// gone, covered, off_screen, password, paused or unreadable, when it is not ok.
+    public var why: String?
+    /// Which of the mark's spots it was about: counted from 0, `at` first, then `to`.
+    public var spot: Int?
+
+    public init(id: String, ok: Bool, why: String? = nil, spot: Int? = nil) {
+        self.id = id
+        self.ok = ok
+        self.why = why
+        self.spot = spot
+    }
+}

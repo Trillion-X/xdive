@@ -328,6 +328,9 @@ public final class ClientSession {
             overlay?.screenLayer.setInteractive(false)
         }
         overlay?.screenLayer.clear(byUser: true)
+        if let marks = overlay?.marks {
+            DispatchQueue.main.async { MainActor.assumeIsolated { marks.clearAll() } }
+        }
     }
 
     /// What this client tells the brain it can do.
@@ -1196,35 +1199,68 @@ public final class ClientSession {
         voice.flush()
     }
 
+    /// Answers `ax.query`: the things in the program it names, else in the session's target app, else on the whole screen (always
+    /// for "*"). In Private mode only ever the process the capture is bound to. The things are numbered and kept, so a command can
+    /// name a number later. Without permission to read names, it says so and lists nothing.
     func answerAX(_ q: AXQuery) {
-        // A session with a target app answers about that target only (in
-        // Private mode, the process the capture is bound to); the query's own
-        // `app` is ignored.
-        let target = config.targetApp ?? q.app
+        let target = config.isPrivate ? config.targetApp : q.app == "*" ? nil : q.app ?? config.targetApp
         let bound = config.isPrivate ? capturer?.bound : nil
-        let mapping = latest
+        let mapping = latest ?? Displays.mapping(for: Self.mainDisplay)
+        let pointer = axPointer(on: mapping)
+        let trusted = axTrusted
         let t0 = Date()
         axWork.async { [weak self] in
-            let app = AXSearch.app(target: target, bound: bound)
-            let (name, els) = AXSearch.elements(of: app, mapping: mapping)
-            let wins = AXSearch.windowRects(of: app, mapping: mapping)
+            var reply = AXResult(queryID: q.query_id, app: nil, elements: [], frame: [mapping.shotW, mapping.shotH], pointer: pointer)
+            var part: AXSearch.ScreenPart?
+            if !trusted() {
+                reply.error = "accessibility_off"
+            } else if let target {
+                let app = AXSearch.app(target: target, bound: bound)
+                reply.app = app?.localizedName ?? target
+                if let app {
+                    part = AXSearch.collect(of: app, mapping: mapping, limit: 600, maxNodes: 4000, until: Date().addingTimeInterval(1.0))
+                    reply.windows = AXSearch.windowRects(of: app, mapping: mapping)
+                }
+            } else {
+                let whole = AXSearch.screen(mapping: mapping)
+                part = (elements: whole.elements, truncated: whole.truncated)
+                reply.windows = whole.windows
+            }
+            let entries = (part?.elements ?? []).map { item in
+                ElementEntry(info: item.info, actionable: ElementReader.actionable.contains(item.info.role), snapshot: item.snapshot, ref: item.node)
+            }
+            let (numbered, cut) = ElementOrdering.numbered(entries, limit: AXSearch.listed)
+            reply.elements = numbered.map(\.info)
+            reply.truncated = (part?.truncated ?? false) || cut ? true : nil
+            let listed = part != nil
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.send(EventType.axResult, AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
-                                                          frame: mapping.map { [$0.shotW, $0.shotH] }))
-                self.events.axQuery(q, els.count, Date().timeIntervalSince(t0) * 1000)
+                if listed { reply.table = self.tables.add(numbered) }
+                self.send(EventType.axResult, reply)
+                self.events.axQuery(q, reply.elements.count, Date().timeIntervalSince(t0) * 1000)
             }
         }
+    }
+
+    /// Where a press without a place would land, in picture pixels: the real pointer in Drive mode, else where the executor last
+    /// acted. Nil when that is not on this display.
+    func axPointer(on mapping: Mapping) -> [Int]? {
+        let p = executor.mode == .drive ? Displays.pointer : executor.lastPoint
+        guard let p, let s = mapping.toShot(Double(p.x), Double(p.y)) else { return nil }
+        return [s.x, s.y]
+    }
+
+    /// The main display, for a read before any picture exists: its shape only, no pixels. With no active display (screen locked
+    /// and asleep, or a headless machine) it takes a fixed 1440 x 900 point shape instead.
+    static var mainDisplay: DisplayGeometry {
+        Displays.all().first ?? DisplayGeometry(id: CGMainDisplayID(), x: 0, y: 0, widthPt: 1440, heightPt: 900, scale: 2)
     }
 
     var blankTimer: Timer?
 
     /// Gray frames shaped like the main display (no pixels from the screen).
-    /// With no active display (screen locked and asleep, or a headless
-    /// machine) they take a fixed 1440 x 900 point shape instead.
     func startBlankFrames() {
-        let display = Displays.all().first
-            ?? DisplayGeometry(id: CGMainDisplayID(), x: 0, y: 0, widthPt: 1440, heightPt: 900, scale: 2)
+        let display = Self.mainDisplay
         let map = Displays.mapping(for: display)
         guard let jpeg = Self.grayJPEG(width: map.shotW, height: map.shotH) else { return }
         var seq: UInt32 = 0
@@ -1269,6 +1305,8 @@ public final class ClientSession {
     // MARK: element tables (ax.elements)
 
     var tables = ElementTableStore<AXNode>()
+    /// Whether xDive may read names on screen. A seam for tests, like `drawLookup`.
+    var axTrusted: () -> Bool = { AXPermission.trusted }
     var lastTable: (id: String, entries: [ElementEntry<AXNode>], size: [Int])?
     var readingElements = false
     var pendingElements: (seq: UInt32, mapping: Mapping)?
@@ -1522,6 +1560,10 @@ public final class ClientSession {
                 queue += fresh.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
                 pump()
             }
+        case EventType.markShow:
+            if let marks = try? env.payload(MarkShow.self) { showMarks(marks) }
+        case EventType.markClear:
+            if let marks = try? env.payload(MarkClear.self) { clearMarks(marks) }
         case RoomFrames.messageOut:
             if let message = try? env.payload(RoomMessageOutData.self) {
                 // handle runs on the main queue (BrainConnection), so the order the daemon sent them is kept.
@@ -1742,7 +1784,7 @@ public final class ClientSession {
 
     /// Show a point or `clear`. The overlay flies, the real pointer never moves.
     /// Screen-layer ops go through `runScreenLayer`, which checks password fields and pause state.
-    func show(_ c: Command, mapping: Mapping?, outcome out: ExecOutcome) {
+    func show(_ c: Command, by: String?, mapping: Mapping?, outcome out: ExecOutcome) {
         guard let mark = Self.mark(for: c, mapping: mapping, area: out.area, at: out.cursor) else { return }
         events.guide(mark)
         guard let o = overlay else { return }
@@ -1752,7 +1794,7 @@ public final class ClientSession {
             o.screenLayer.clear(byUser: false)
         case "point":
             guard let p = mark.point else { return }
-            o.model.point(to: p)
+            if !shows(by, c, at: p) { o.model.point(to: p) }
             if let r = mark.rect, r.width > 2, r.height > 2 {
                 let padded = r.insetBy(dx: -4, dy: -4)
                 o.screenLayer.pushMarkOperation([
@@ -1892,15 +1934,12 @@ public final class ClientSession {
                 runScreenLayer(cmd, op, mapping: mapping, element: nil, ticket: ticket)
                 return
             }
-            if out.ok { show(command, mapping: mapping, outcome: out) }
+            if out.ok { show(command, by: cmd.by, mapping: mapping, outcome: out) }
             finish(cmd, out)
             return
         }
-        // The action runs now; the Drop flies to the target alongside it.
-        if let pt = command.point, let m = mapping, let o = overlay, config.flyToTargets {
-            let g = m.toGlobal(Double(pt.x), Double(pt.y))
-            o.model.fly(to: CGPoint(x: g.x, y: g.y))
-        }
+        // The action runs now; the cursor goes to the target alongside it.
+        goes(cmd.by, to: (command.end ?? command.point).flatMap { pt in mapping?.toGlobal(Double(pt.x), Double(pt.y)) }.map { CGPoint(x: $0.x, y: $0.y) }, for: command)
         let verifyReq = pendingVerifications.removeValue(forKey: cmd.cmd_id)
         let targetApp = config.targetApp
         let boundTarget = config.isPrivate ? capturer?.bound : nil
@@ -1920,6 +1959,18 @@ public final class ClientSession {
         }
     }
 
+    /// Whoever does something is seen doing it: an AI by its own cursor, everybody else by the companion.
+    private func goes(_ by: String?, to point: CGPoint?, for command: Command) {
+        guard config.flyToTargets, !shows(by, command, at: point), let point else { return }
+        overlay?.model.fly(to: point)
+    }
+
+    /// False: nobody knows an AI by that name.
+    private func shows(_ by: String?, _ command: Command, at point: CGPoint?) -> Bool {
+        guard let by, let overlay, point != nil || command.asAMove != nil else { return false }
+        return MainActor.assumeIsolated { overlay.cursors.act(command.asAMove, at: point, by: by) }
+    }
+
     /// What the brain gets for one command: `error` and `observed` only,
     /// never `localNote`.
     /// `press #N` and friends: resolve N in the table the brain named, then
@@ -1930,10 +1981,8 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
-        let mapping = latest
-        if let o = overlay, let c = entry.snapshot.center, config.flyToTargets, !command.isShow {
-            o.model.fly(to: CGPoint(x: c.x, y: c.y))
-        }
+        let mapping = latest ?? Displays.mapping(for: Self.mainDisplay)
+        if let c = entry.snapshot.center, !command.isShow { goes(cmd.by, to: CGPoint(x: c.x, y: c.y), for: command) }
         let verifyReq = pendingVerifications.removeValue(forKey: cmd.cmd_id)
         let targetApp = config.targetApp
         let boundTarget = config.isPrivate ? capturer?.bound : nil
@@ -1956,7 +2005,7 @@ public final class ClientSession {
                     self.runScreenLayer(cmd, op, mapping: mapping, element: (entry.ref, area), ticket: ticket)
                     return
                 }
-                if out.ok, command.isShow { self.show(command, mapping: mapping, outcome: out) }
+                if out.ok, command.isShow { self.show(command, by: cmd.by, mapping: mapping, outcome: out) }
                 self.finishWhenSettled(cmd, out, verification: verification, ticket: ticket)
             }
         }

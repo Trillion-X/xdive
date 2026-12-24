@@ -10,9 +10,17 @@ import Testing
         let missing = "freefall-no-such-app-\(UUID().uuidString)"
         #expect(AXSearch.app(target: missing) == nil)
         let m = Mapping(shotW: 1280, shotH: 831, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1512, heightPt: 982, scale: 2))
-        let (name, els) = AXSearch.elements(of: AXSearch.app(target: missing), mapping: m)
-        #expect(name == nil && els.isEmpty)
+        let found = AXSearch.collect(of: AXSearch.app(target: missing), mapping: m, limit: 300, maxNodes: 4000)
+        #expect(found.elements.isEmpty && !found.truncated)
         #expect(AXSearch.windowRects(of: AXSearch.app(target: missing), mapping: m).isEmpty)
+    }
+
+    @Test func aProgramIsFoundByAnyLetterCaseOrWithOrWithoutSpaces() {
+        #expect(Apps.sameName("Control Center", "control center"))
+        #expect(Apps.sameName("Control Center", "controlcenter"))
+        #expect(Apps.sameName("Dock", "DOCK"))
+        #expect(!Apps.sameName("Notes", "Note"))
+        #expect(!Apps.sameName(nil, "Dock"))
     }
 
     @Test func boundTargetThatExitedReadsNoApp() throws {

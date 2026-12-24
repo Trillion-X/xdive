@@ -146,9 +146,7 @@ public final class BuddyModel: ObservableObject {
     /// True while voice was actively heard for the current turn (aligned with Menu Bar, Popover, and Settings).
     @Published public var heardVoiceActive: Bool = false
     /// Which AIs' cursors you chose to see.
-    public let cursorVisibility: AgentCursorVisibilityStore
-    /// The companion flies to a point where something is really done. A preview says nothing.
-    public var onFly: ((CGPoint) -> Void)?
+    public let cursorSettings: CursorSettings
     @Published public private(set) var pose = Pose()
     @Published public var bubble: Bubble?
     @Published public var confirm: Confirm?
@@ -236,15 +234,9 @@ public final class BuddyModel: ObservableObject {
     private var updatingAudioMeter = false
     private var companionArmState = StretchyArmSpringState()
 
-    public init(defaults: UserDefaults = .standard, cursorVisibility: AgentCursorVisibilityStore? = nil) {
+    public init(defaults: UserDefaults = .standard, cursorSettings: CursorSettings? = nil) {
         self.defaults = defaults
-        if let explicitStore = cursorVisibility {
-            self.cursorVisibility = explicitStore
-        } else if defaults === UserDefaults.standard {
-            self.cursorVisibility = .shared
-        } else {
-            self.cursorVisibility = AgentCursorVisibilityStore(defaults: defaults)
-        }
+        self.cursorSettings = cursorSettings ?? (defaults === UserDefaults.standard ? .shared : CursorSettings(defaults: defaults))
         self.floatingPillOffset = Self.loadFloatingPillOffset(from: defaults)
         self.pointerStyle = PointerStyle.load(from: defaults)
         let p = Displays.pointer
@@ -523,7 +515,7 @@ public final class BuddyModel: ObservableObject {
     /// feedback only. No press bounce on landing; the line itself, if it comes,
     /// flies again with the normal `fly(to:)`.
     public func preview(to target: CGPoint) {
-        head(to: target)
+        fly(to: target)
         flightTriggersPress = false
         previewing = true
     }
@@ -552,11 +544,6 @@ public final class BuddyModel: ObservableObject {
 
     /// Fly the tip to a global point; `then` runs 50 ms after landing (the click).
     public func fly(to target: CGPoint, then: (() -> Void)? = nil) {
-        onFly?(target)
-        head(to: target, then: then)
-    }
-
-    private func head(to target: CGPoint, then: (() -> Void)? = nil) {
         let t = Self.now
         holdUntil = nil
         previewing = false
