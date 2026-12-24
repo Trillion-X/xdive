@@ -657,33 +657,40 @@ fn an_ai_sees_the_screen_live_then_only_what_changed_and_any_place_sharp() {
 
 #[test]
 fn a_step_after_a_rest_has_its_picture_from_before() {
-    let app = App::open(bank());
-    let (line, _) = line_to(&app.state, None, json!({ "session": "pretended" }));
-    let hub = app.state.computer_rpc();
-    let mut screen = Screen::new(640, 480, 0);
-    screen.paint(0, 0, 640, 480, 100);
-    screen.hand_over(line.get_ref());
-    assert!(hub.live.comes_within(Duration::from_secs(20)));
-    // Nobody looks, so the app took the picture away. It hears that somebody wants to do something, and begins again.
-    drop(screen);
-    while hub.live.is_here() {
-        thread::sleep(Duration::from_millis(1));
-    }
-    assert_eq!(hub.picture_before_a_step(Duration::ZERO), None);
-    let shows = thread::spawn(move || {
-        let mut heard = line.get_ref().try_clone().map(BufReader::new).unwrap().lines();
-        while !heard.next().unwrap().unwrap().contains("120") {}
-        let mut screen = Screen::new(640, 480, 1);
+    // The app may be quick, so that the picture is back before the step asks for it, or slow.
+    for is_quick in [true, false] {
+        let app = App::open(bank());
+        let (line, _) = line_to(&app.state, None, json!({ "session": "pretended" }));
+        let hub = app.state.computer_rpc();
+        let mut screen = Screen::new(640, 480, 0);
         screen.paint(0, 0, 640, 480, 100);
         screen.hand_over(line.get_ref());
-        (screen, line)
-    });
-    assert!(app.look(json!({})).contains("Next"), "asking for the names is enough");
-    assert_eq!(hub.picture_before_a_step(Duration::from_secs(20)), Some(2));
-    let (mut screen, _line) = shows.join().unwrap();
-    assert_eq!(hub.difference().unwrap().changed_fraction, 0.0, "it is known how the screen was before");
-    screen.paint(0, 0, 64, 64, 16);
-    assert!(hub.difference().unwrap().changed_fraction > 0.0);
+        assert!(hub.live.comes_within(Duration::from_secs(20)));
+        // Nobody looks, so the app took the picture away. It hears that somebody wants to do something, and begins again.
+        drop(screen);
+        while hub.live.is_here() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        hub.remember_before(); // as every step does when it begins
+        assert_eq!(hub.picture_before_a_step(Duration::ZERO), None);
+        let shows = thread::spawn(move || {
+            let mut heard = line.get_ref().try_clone().map(BufReader::new).unwrap().lines();
+            while !heard.next().unwrap().unwrap().contains("120") {}
+            thread::sleep(Duration::from_millis(if is_quick { 0 } else { 50 }));
+            let mut screen = Screen::new(640, 480, 1);
+            screen.paint(0, 0, 640, 480, 100);
+            screen.hand_over(line.get_ref());
+            (screen, line)
+        });
+        assert!(app.look(json!({})).contains("Next"), "asking for the names is enough");
+        assert!(!is_quick || hub.live.comes_within(Duration::from_secs(20)));
+        assert_eq!(hub.picture_before_a_step(Duration::from_secs(20)), Some(2));
+        let (mut screen, _line) = shows.join().unwrap();
+        assert_eq!(hub.difference().unwrap().changed_fraction, 0.0, "it is known how the screen was before");
+        screen.paint(0, 0, 64, 64, 16);
+        hub.picture_before_a_step(Duration::ZERO);
+        assert!(hub.difference().unwrap().changed_fraction > 0.0, "the next line of the same step compares with the same picture");
+    }
 }
 
 #[test]
