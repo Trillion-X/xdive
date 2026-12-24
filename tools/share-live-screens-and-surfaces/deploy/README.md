@@ -34,6 +34,8 @@ TURN_SHARED_SECRET="$TURN_SHARED_SECRET" \
 node do-work/signal_server.mjs
 ```
 
+Everyone who can reach your server may open a room on it. To open rooms only for people you vouch for, set `XDIVE_ROOM_PASS_KEYS` and `XDIVE_ROOM_PASS_FROM` (see `do-work/room_pass.mjs`). Joining a room never needs a pass.
+
 ## 4. Start Caddy + eturnal
 
 ```bash

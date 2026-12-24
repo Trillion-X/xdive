@@ -10,7 +10,7 @@
 // - Fragment-only secrets (`/r/<room_id>#t=<cap>&k=<e2ee>`): `?token=` or `?k=` query
 //   parameters are REJECTED fail-closed with HTTP 400 `TOKEN_QUERY_FORBIDDEN`.
 // - Zero-knowledge relay: `#k` never crosses HTTP, never appears in logs, and encrypted
-//   frames / SDP DTLS fingerprint MACs (`sdp_mac`) pass through opaquely.
+//   frames / offer and answer signatures (`sdp_sig`, `conn_id`, `conn_kind`, `offer_sig`) pass through opaquely.
 // - Instant revocation (`DELETE /rooms/:id`): returns 200, emits `room.revoked`, closes
 //   all SSE streams immediately, and tombstones the room (`410 Gone` on every subsequent
 //   read/join/event/ICE request in <500 ms).
@@ -30,6 +30,7 @@ import {
 } from './surface_room.mjs';
 import { DEFAULT_SHARE_TRANSPORTS, classifyOriginReachScope } from './reachability_ladder.mjs';
 import { resolveRoomIceCredentials } from './turn_credentials.mjs';
+import { checkRoomPass, mayOpenRoom, readRoomPassRules } from './room_pass.mjs';
 
 const VIEWER_HTML_PATH = new URL('../show/viewer.html', import.meta.url);
 const VIEWER_JS_PATH = new URL('../show/viewer.js', import.meta.url);
@@ -46,6 +47,8 @@ function readWithFallback(primaryUrl, fallbackUrl) {
 
 const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
+// A reload or a short loss of the network opens the stream again well within this. Longer is somebody who left.
+const LEFT_AFTER_MS = 5000;
 
 const STRICT_CSP = [
   "default-src 'self'",
@@ -254,6 +257,7 @@ export function createSignalServer({
   /** @type {Map<string, Set<{ res: http.ServerResponse, actor_id: string, is_host: boolean, keepalive: NodeJS.Timeout }>>} */
   const sseClients = new Map();
 
+  const passRules = readRoomPassRules(env);
   const maxTombstones = Number(policy?.security?.revocation_tombstone_max_entries ?? 4096);
   const tombstoneTtlMs = Number(policy?.security?.revocation_tombstone_ttl_seconds ?? 86400) * 1000;
 
@@ -342,6 +346,16 @@ export function createSignalServer({
       if (endIfExpired(roomId, nowMs)) ended += 1;
     }
     return ended;
+  }
+
+  // Their last page closed and none came back. Told to everyone, so nobody goes on calling someone who isn't there.
+  // Their invite is still good: opening the page again brings them back.
+  function markLeft(roomId, actorId) {
+    const peer = rooms.get(roomId)?.peers.get(actorId);
+    if (!peer || peer.left) return;
+    for (const client of sseClients.get(roomId) ?? []) if (client.actor_id === actorId) return;
+    peer.left = true;
+    emitRoomEvent(roomId, 'peer.left', { actor_id: actorId, session_id: peer.session_id });
   }
 
   /** Who has an open event stream on this room right now, named as the room shows them (display name, else actor id). */
@@ -472,6 +486,8 @@ export function createSignalServer({
           schema_version: policy.schema_version,
           default_transport_way: policy.default_transport_way,
           rooms: rooms.size,
+          // How many people are in a room right now, over all rooms. 0 means a restart ends nobody's call.
+          people_inside: [...rooms.keys()].reduce((sum, roomId) => sum + insideNow(roomId).count, 0),
           revoked_rooms: revokedRooms.size,
           port: typeof addr === 'object' && addr ? addr.port : null,
         });
@@ -545,6 +561,10 @@ export function createSignalServer({
 
       if (req.method === 'POST' && path === '/rooms') {
         const body = await readJson(req);
+        const pass = checkRoomPass(body.pass, { keys: passRules.keys, host: body.host_actor || 'host', audience: effectiveOrigin(req) });
+        if (!mayOpenRoom(pass, passRules)) {
+          throw new SurfaceAccessError('This server opens rooms only for its members. xDive can open one from your own computer.', 'ROOM_PASS_NEEDED');
+        }
         const created = createRoomRecord(body, effectiveOrigin(req));
         const invites = {};
         if (Array.isArray(body.invites)) {
@@ -572,6 +592,7 @@ export function createSignalServer({
           reach_scope: created.room.reach_scope,
           allow_default_copy_link: created.room.allow_default_copy_link,
           transport: created.room.transport,
+          pass,
           invites,
         });
         logFinish(201);
@@ -648,6 +669,8 @@ export function createSignalServer({
           connection: 'keep-alive',
         });
         const set = sseClients.get(roomId);
+        const back = room.peers.get(claims.actor_id);
+        if (back) back.left = false;
         const client = {
           res,
           actor_id: claims.actor_id,
@@ -672,6 +695,7 @@ export function createSignalServer({
         req.on('close', () => {
           clearInterval(client.keepalive);
           set.delete(client);
+          setTimeout(() => markLeft(roomId, claims.actor_id), LEFT_AFTER_MS).unref();
         });
         logFinish(200);
         return;
@@ -864,7 +888,13 @@ export function createSignalServer({
           to_actor: targetActorId,
           surface_id: body.surface_id || room.active_surface_id,
           sdp: body.sdp,
+          sdp_sig: body.sdp_sig || null,
+          // Released pages (20298e8) check this key-based MAC before they set a remote description.
+          // The server passes it on unchanged; the page that reads it decides what it means.
           sdp_mac: body.sdp_mac || null,
+          conn_id: body.conn_id || null,
+          conn_kind: body.conn_kind || null,
+          offer_sig: body.offer_sig || null,
           e2ee_suite: body.e2ee_suite || null,
           candidate: body.candidate,
           from_session: room.peers.get(claims.actor_id)?.session_id ?? null,
@@ -979,8 +1009,16 @@ export function createSignalServer({
         if (updated.revoked) {
           const ended = { room_id: roomId, revoked: true, reason: 'removed_by_host' };
           emitRoomEvent(roomId, 'room.revoked', ended, { targetActorId: updated.actor_id });
-          for (const client of [...(sseClients.get(roomId) ?? [])]) {
-            if (client.actor_id === updated.actor_id) client.res.end();
+          // Out of the broadcast set at once: nothing sent to the room after this reaches the removed person.
+          const set = sseClients.get(roomId);
+          for (const client of [...(set ?? [])]) {
+            if (client.actor_id !== updated.actor_id) continue;
+            clearInterval(client.keepalive);
+            set.delete(client);
+            try { client.res.end(); } catch {}
+          }
+          for (const surfaceId of updated.surfaces_removed) {
+            emitRoomEvent(roomId, 'surface.removed', { surface_id: surfaceId });
           }
         }
         emitRoomEvent(roomId, 'acl.updated', updated, { excludeActorId: updated.revoked ? updated.actor_id : null });

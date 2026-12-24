@@ -15,7 +15,7 @@ const DAY_S = 86400;
 const START_MS = Date.UTC(2026, 11, 23, 12, 0, 0);
 
 // Ports 8890 to 8894 (each test takes one; servers close before the next test starts).
-const PORT = { day: 8890, sweep: 8891, defaults: 8892, invalid: 8893, presence: 8894, end: 8890, guest: 8891, removal: 8892, times: 8893 };
+const PORT = { day: 8890, sweep: 8891, defaults: 8892, invalid: 8893, presence: 8894, end: 8890, guest: 8891, removal: 8892, times: 8893, silence: 8895, screens: 8897, leaving: 8898 };
 
 async function withClock(run) {
   const realNow = Date.now;
@@ -59,8 +59,9 @@ function openStream(base, roomId, token, streams) {
       `${base}/rooms/${roomId}/events`,
       { headers: { authorization: `Bearer ${token}`, accept: 'text/event-stream' } },
       (res) => {
-        const state = { status: res.statusCode, ended: false, req, socket: res.socket };
-        res.resume();
+        let heard = '';
+        const state = { status: res.statusCode, ended: false, req, socket: res.socket, text: () => heard };
+        res.on('data', (chunk) => (heard += chunk));
         res.on('end', () => (state.ended = true));
         res.on('close', () => (state.ended = true));
         streams.push(state);
@@ -72,8 +73,8 @@ function openStream(base, roomId, token, streams) {
   });
 }
 
-async function waitFor(check, label) {
-  for (let i = 0; i < 200; i += 1) {
+async function waitFor(check, label, ms = 2000) {
+  for (let i = 0; i < ms / 10; i += 1) {
     if (await check()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
@@ -266,8 +267,11 @@ test('inside now: one joins, two join, one leaves, one drops without saying good
       const ben = created.json.invites['guest-ben'].token;
 
       const inside = async () => (await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: host_token })).json.snapshot.inside_now;
+      // The number for all rooms together, which anyone may ask for. It names nobody.
+      const everywhere = async () => (await call(url, 'GET', '/healthz', {})).json.people_inside;
 
       assert.deepEqual(await inside(), { count: 0, names: [] }, 'nobody yet');
+      assert.equal(await everywhere(), 0);
 
       const anaJoin = await call(url, 'POST', `/rooms/${room_id}/join`, { token: ana, body: {} });
       assert.equal(anaJoin.status, 200);
@@ -281,6 +285,7 @@ test('inside now: one joins, two join, one leaves, one drops without saying good
       assert.equal(benStream.status, 200);
       await waitFor(async () => (await inside()).count === 2, 'two joined');
       assert.deepEqual(await inside(), { count: 2, names: ['Ana', 'Ben'] }, 'two join');
+      assert.equal(await everywhere(), 2);
 
       const anaTab2 = await openStream(url, room_id, ana, streams);
       assert.equal(anaTab2.status, 200);
@@ -291,16 +296,46 @@ test('inside now: one joins, two join, one leaves, one drops without saying good
       anaTab2.req.destroy();
       await waitFor(async () => (await inside()).count === 1, 'Ana left');
       assert.deepEqual(await inside(), { count: 1, names: ['Ben'] }, 'one leaves');
+      assert.equal(await everywhere(), 1);
 
       benStream.socket.destroy();
       await waitFor(async () => (await inside()).count === 0, 'Ben dropped');
       assert.deepEqual(await inside(), { count: 0, names: [] }, 'one drops without goodbye');
+      assert.equal(await everywhere(), 0);
 
       const noToken = await call(url, 'GET', `/rooms/${room_id}/snapshot`);
       assert.equal(noToken.status, 403, 'no token, no status');
       assert.equal(noToken.json.snapshot, undefined, 'the presence answer goes only to a caller who may read the status');
     }),
   );
+});
+
+test('someone who closes the room is gone from it for everyone, and a reload is not leaving', async () => {
+  await withServer(PORT.leaving, async ({ url, streams }) => {
+    const created = await call(url, 'POST', '/rooms', {
+      body: { host_actor: 'host', invites: ['ana', 'ben'].map((actor_id) => ({ actor_id, acl_mode: 'draw' })) },
+    });
+    const { room_id, host_token } = created.json;
+    const [ana, ben] = ['ana', 'ben'].map((who) => created.json.invites[who].token);
+    const listed = async () => (await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: host_token })).json.snapshot.peers.map((peer) => peer.actor_id);
+    const host = await openStream(url, room_id, host_token, streams);
+    const told = () => host.text().split('event: ').filter((part) => part.startsWith('peer.left')).length;
+
+    for (const token of [ana, ben]) await call(url, 'POST', `/rooms/${room_id}/join`, { token, body: {} });
+    const anaTab = await openStream(url, room_id, ana, streams);
+    const benTab = await openStream(url, room_id, ben, streams);
+    benTab.req.destroy();
+    await openStream(url, room_id, ben, streams); // Ben reloads
+    anaTab.req.destroy(); // Ana closes the page
+
+    await waitFor(async () => told() === 1, 'the host is told that Ana left', 9000);
+    assert.deepEqual(await listed(), ['host', 'ben']);
+    assert.match(host.text(), /peer\.left\ndata: \{"actor_id":"ana"/);
+
+    await openStream(url, room_id, ana, streams);
+    assert.deepEqual((await listed()).sort(), ['ana', 'ben', 'host'], 'the same link brings her back');
+    assert.equal(told(), 1, 'Ben never left');
+  });
 });
 
 test('a 24-hour host key stops at once when the host stops the share, and every key is refused after that', async () => {
@@ -364,6 +399,107 @@ test('removing a person ends their long-lived key at once; the host key and the 
       assert.equal((await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: host_token })).status, 200, 'host is unaffected');
     }),
   );
+});
+
+/** Opens an event stream and keeps what it is sent, so a test can read the events. */
+function openReadingStream(base, roomId, token, streams) {
+  return new Promise((resolve) => {
+    const req = http.request(
+      `${base}/rooms/${roomId}/events`,
+      { headers: { authorization: `Bearer ${token}`, accept: 'text/event-stream' } },
+      (res) => {
+        const state = { status: res.statusCode, ended: false, text: '', req };
+        res.setEncoding('utf8');
+        res.on('data', (chunk) => (state.text += chunk));
+        res.on('end', () => (state.ended = true));
+        res.on('close', () => (state.ended = true));
+        streams.push(state);
+        resolve(state);
+      },
+    );
+    req.on('error', () => {});
+    req.end();
+  });
+}
+
+// Real time, not the fake clock: these tests measure how fast a removal takes effect.
+async function waitWithin(check, label, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error(`not true within ${ms} ms: ${label}`);
+}
+
+test('a removed person gets nothing after removal, within one second, and the others keep their streams', async () => {
+  await withServer(PORT.silence, async ({ url, streams }) => {
+    const created = await call(url, 'POST', '/rooms', {
+      body: {
+        host_actor: 'host',
+        ttl_seconds: DAY_S,
+        invites: [
+          { actor_id: 'ana', acl_mode: 'draw', display_name: 'Ana' },
+          { actor_id: 'ben', acl_mode: 'draw', display_name: 'Ben' },
+        ],
+      },
+    });
+    const { room_id, host_token } = created.json;
+    const anaStream = await openReadingStream(url, room_id, created.json.invites.ana.token, streams);
+    const benStream = await openReadingStream(url, room_id, created.json.invites.ben.token, streams);
+    await waitWithin(() => anaStream.text.includes('room.snapshot') && benStream.text.includes('room.snapshot'), 'both streams open', 2000);
+
+    const removedAt = Date.now();
+    const removed = await call(url, 'POST', `/rooms/${room_id}/acl`, { token: host_token, body: { actor_id: 'ana', revoke: true } });
+    assert.equal(removed.status, 200);
+    await waitWithin(() => anaStream.ended, 'Ana stream closed by the server', 1000);
+    assert.ok(Date.now() - removedAt < 1000, 'Ana stops within one second');
+
+    const mark = anaStream.text.length;
+    const published = await call(url, 'POST', `/rooms/${room_id}/surfaces`, {
+      token: host_token,
+      body: { surface_id: 'screen-1', kind: 'display', title: 'Screen', width: 1440, height: 900 },
+    });
+    assert.equal(published.status, 201);
+    await waitWithin(() => benStream.text.includes('surface.published'), 'Ben gets the new screen', 2000);
+    assert.equal(anaStream.text.slice(mark).includes('surface.published'), false, 'Ana is sent nothing after removal');
+    assert.equal(benStream.ended, false, 'Ben keeps his stream');
+  });
+});
+
+test('removing a person takes their screens off the room, and everyone else is told', async () => {
+  await withServer(PORT.screens, async ({ url, streams }) => {
+    const created = await call(url, 'POST', '/rooms', {
+      body: {
+        host_actor: 'host',
+        ttl_seconds: DAY_S,
+        invites: [
+          { actor_id: 'ana', acl_mode: 'draw' },
+          { actor_id: 'ben', acl_mode: 'draw' },
+        ],
+      },
+    });
+    const { room_id, host_token } = created.json;
+    const ana = created.json.invites.ana.token;
+    const ben = created.json.invites.ben.token;
+    const benStream = await openReadingStream(url, room_id, ben, streams);
+    await waitWithin(() => benStream.text.includes('room.snapshot'), 'Ben stream open', 2000);
+
+    const shared = await call(url, 'POST', `/rooms/${room_id}/surfaces`, {
+      token: ana,
+      body: { surface_id: 'ana-screen', kind: 'display', title: 'Ana screen', width: 1440, height: 900 },
+    });
+    assert.equal(shared.status, 201);
+    await waitWithin(() => benStream.text.includes('event: surface.published'), 'Ben sees Ana screen', 2000);
+
+    const removed = await call(url, 'POST', `/rooms/${room_id}/acl`, { token: host_token, body: { actor_id: 'ana', revoke: true } });
+    assert.equal(removed.status, 200);
+    await waitWithin(() => benStream.text.includes('event: surface.removed\ndata: {"surface_id":"ana-screen"}'), 'Ben is told the screen is gone', 2000);
+
+    const snap = await call(url, 'GET', `/rooms/${room_id}/snapshot`, { token: host_token });
+    assert.equal(snap.status, 200);
+    assert.equal(snap.json.snapshot.surfaces.some((s) => s.surface_id === 'ana-screen'), false, 'the screen is off the list');
+  });
 });
 
 test('the app end times, one hour and eight hours, end on time, and the one-day cap holds', async () => {

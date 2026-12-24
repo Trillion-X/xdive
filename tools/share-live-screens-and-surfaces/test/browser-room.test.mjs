@@ -17,6 +17,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import fs from 'node:fs';
@@ -43,14 +44,15 @@ const COMPUTER = { width: 1440, height: 900 };
 const SHOTS = process.env.XDIVE_TEST_SHOTS || null;
 const TOLERANCE = 0.03;
 
-function loadChromium() {
+// The Playwright browser type by name ('chromium', 'webkit' or 'firefox'), or null when playwright-core is missing.
+function loadBrowserType(name) {
   const from = process.env.XDIVE_PLAYWRIGHT_FROM;
   const attempts = [];
   if (from) attempts.push(() => createRequire(path.resolve(from))('playwright-core'));
   attempts.push(() => createRequire(import.meta.url)('playwright-core'));
   for (const attempt of attempts) {
     try {
-      return attempt().chromium;
+      return attempt()[name];
     } catch {
       // try the next location
     }
@@ -58,7 +60,7 @@ function loadChromium() {
   return null;
 }
 
-const chromium = loadChromium();
+const chromium = loadBrowserType('chromium');
 const SKIP = chromium ? false : 'playwright-core not found: set XDIVE_PLAYWRIGHT_FROM to a package.json that resolves it';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -107,6 +109,7 @@ async function freePort() {
 
 async function startRelay() {
   const port = await freePort();
+  // A normal name, not 127.0.0.1: a room on a loopback address gets no invite link.
   const origin = `https://${RELAY_HOST}:${port}`;
   const signal = createSignalServer({ publicUrl: origin });
   const tls = makeCert();
@@ -115,10 +118,22 @@ async function startRelay() {
     server.once('error', reject);
     server.listen(port, '127.0.0.1', resolve);
   });
+  // WebKit and Firefox cannot be pointed at a name the way Chromium is: they reach it through this small proxy.
+  const proxy = http.createServer().on('connect', (_req, socket) => {
+    const up = net.connect(port, '127.0.0.1', () => {
+      socket.write('HTTP/1.1 200 OK\r\n\r\n');
+      up.pipe(socket).pipe(up);
+    });
+    up.on('error', () => socket.destroy());
+    socket.on('error', () => up.destroy());
+  });
+  await new Promise((resolve) => { proxy.listen(0, '127.0.0.1', resolve); });
   return {
     origin,
     signal,
+    proxy: `http://127.0.0.1:${proxy.address().port}`,
     async close() {
+      proxy.close();
       for (const set of signal.sseClients.values()) {
         for (const client of set) {
           clearInterval(client.keepalive);
@@ -149,6 +164,13 @@ function spyInit() {
       }
     };
   }
+  // Records what the page hands to the clipboard. WebKit refuses to read the clipboard without a user gesture,
+  // so inviteByHost reads this record (the text the page wrote), for every engine.
+  const clip = navigator.clipboard;
+  if (clip && clip.writeText) {
+    const writeText = clip.writeText.bind(clip);
+    clip.writeText = (text) => { window.__clipLast = String(text); return writeText(text); };
+  }
   const md = navigator.mediaDevices;
   if (md && md.getDisplayMedia) {
     const original = md.getDisplayMedia.bind(md);
@@ -173,14 +195,64 @@ async function openRoom(relay, { hostName = 'Ana Host' } = {}) {
   };
 }
 
+// Every connection a page made and every signal it sent or got, so a failed connect says why.
+async function watchConnections(context) {
+  await context.addInitScript(() => {
+    const at = () => Math.round(performance.now());
+    window.__pcs = [];
+    window.__log = [];
+    const Real = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends Real {
+      constructor(...args) {
+        super(...args);
+        const n = window.__pcs.push(this) - 1;
+        for (const what of ['connectionstatechange', 'signalingstatechange']) {
+          this.addEventListener(what, () => window.__log.push(`${at()} pc${n} ${this.connectionState}/${this.signalingState}`));
+        }
+      }
+      addIceCandidate(...args) {
+        window.__log.push(`${at()} pc${window.__pcs.indexOf(this)} +ice`);
+        return super.addIceCandidate(...args);
+      }
+    };
+    const realWarn = console.warn;
+    console.warn = (...args) => { window.__log.push(`${at()} warn ${args.join(' ').slice(0, 160)}`); realWarn(...args); };
+    const realFetch = window.fetch;
+    window.fetch = async (url, options) => {
+      const kind = String(url).split('?')[0].split('/').pop();
+      const reply = await realFetch(url, options);
+      if (['offer', 'answer', 'ice', 'join'].includes(kind)) window.__log.push(`${at()} sent ${kind} ${reply.status}`);
+      return reply;
+    };
+  });
+}
+
+const connectionsOf = (page) => page.evaluate(async () => ({
+  log: window.__log.slice(-60),
+  pcs: await Promise.all(window.__pcs.map(async (pc) => {
+    const stats = pc.connectionState === 'closed' ? [] : [...(await pc.getStats()).values()];
+    return {
+      state: `${pc.connectionState}/${pc.iceConnectionState}/${pc.signalingState}`,
+      remoteCandidates: stats.filter((s) => s.type === 'remote-candidate').length,
+      video: stats.filter((s) => s.type.endsWith('bound-rtp') && s.kind === 'video').map((s) => `${s.type} ${s.framesDecoded ?? s.framesSent}`),
+      ways: pc.getTransceivers().map((t) => `${t.receiver.track.kind} ${t.currentDirection} sends=${Boolean(t.sender.track)} muted=${t.receiver.track.muted}`),
+    };
+  })).then((all) => all.filter((one) => !one.state.startsWith('closed')).slice(-4)),
+  picture: (() => { const v = document.getElementById('remoteVideo'); return { src: Boolean(v.srcObject), w: v.videoWidth, paused: v.paused, t: v.currentTime }; })(),
+}));
+
 async function newPerson(browser, relay, name, viewport, { mobile = false } = {}) {
   const context = await browser.newContext({
     viewport,
     isMobile: mobile,
     hasTouch: mobile,
     ignoreHTTPSErrors: true,
+    ...(browser.browserType().name() !== 'chromium' && { proxy: { server: relay.proxy } }),
   });
-  await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: relay.origin });
+  // WebKit has no clipboard permission names; its clipboard works without a grant.
+  if (browser.browserType().name() === 'chromium') {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: relay.origin });
+  }
   await context.addInitScript(spyInit);
   const page = await context.newPage();
   const errors = [];
@@ -201,7 +273,7 @@ async function inviteByHost(host, guestName, acl = 'draw') {
     { timeout: 8000 },
   );
   assert.ok(copied, `host copied an invite for ${guestName}`);
-  const link = await host.page.evaluate(() => navigator.clipboard.readText());
+  const link = await host.page.evaluate(() => window.__clipLast || '');
   assert.match(link, /#t=.+&k=/, 'the copied invite carries the join token and the room key');
   return link;
 }
@@ -736,14 +808,15 @@ test('5. the cursor label shows the person\'s display name, not the actor id', {
     people.push(host);
     await host.page.goto(room.hostUrl);
     await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
-    // Invite with an opaque actor id and a display name, as the room server issues them.
-    const minted = room.room.mintToken({ actor_id: 'maya-phone-7c1e', acl_mode: 'draw', display_name: 'Maya Phone' });
+    // The invite carries the room key, as the host copies it. A keyed room drops overlays that are not sealed.
+    const phoneLink = await inviteByHost(host, 'Maya Phone');
+    const phoneId = actorOfLink(phoneLink);
     // The label does not depend on the picture: the host shares, then the phone joins and moves its pointer.
     await shareScreen(host.page);
     await sleep(1000);
     const phone = await newPerson(env.browser, env.relay, 'phone', PHONE, { mobile: true });
     people.push(phone);
-    await phone.page.goto(`${env.relay.origin}/r/${room.roomId}#t=${minted.token}`);
+    await phone.page.goto(phoneLink);
     assert.ok(await waitPeers(host.page, 2), 'host sees the phone join');
     await sleep(1000);
     const box = await phone.page.evaluate(() => ({ w: window.innerWidth, h: window.innerHeight }));
@@ -757,7 +830,7 @@ test('5. the cursor label shows the person\'s display name, not the actor id', {
     }, { timeout: 8000, every: 300 });
     assert.ok(label, 'host shows the cursor label "Maya Phone"');
     const shown = await host.page.evaluate(() => [...document.querySelectorAll('[data-actor-cursor]')].map((g) => g.textContent || ''));
-    assert.equal(shown.some((t) => t.includes('maya-phone-7c1e')), false, 'the actor id is never shown as the label');
+    assert.equal(shown.some((t) => t.includes(phoneId)), false, 'the actor id is never shown as the label');
     assertNoPageErrors(people);
   } finally {
     for (const p of people) await p.context.close().catch(() => {});
@@ -1175,6 +1248,838 @@ test('voice 7. a computer and a phone hear each other, and the computer Voice bu
 
     await computer.page.click('#btnVoiceDesktop');
     await waitVoice(computer.page, false, 'computer Voice button shows muted', 'btnVoiceDesktop');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// R2 and R22: no key sends nothing; a connection that needs the frame lock sends nothing when the
+// lock cannot start, and says so; a removed person stops within one second; and the picture-and-voice
+// flow works in each engine. A changed copy of viewer.js is served where a test page must misbehave.
+// ---------------------------------------------------------------------------------------------
+
+const P2P_LINE = "const LOCAL_CONNECTION_KIND = 'p2p';";
+const FORWARDED_LINE = "const LOCAL_CONNECTION_KIND = 'forwarded';";
+
+// The same file the relay serves (show/viewer.js), read from disk: route.fetch cannot reach the relay's
+// test hostname from Node.
+const VIEWER_JS = new URL('../show/viewer.js', import.meta.url);
+
+async function changedViewer(context, from, to) {
+  const text = fs.readFileSync(VIEWER_JS, 'utf8');
+  if (!text.includes(from)) throw new Error(`viewer.js has no line to change: ${from.slice(0, 60)}`);
+  const body = text.replace(from, to);
+  await context.route('**/assets/viewer.js', (route) => route.fulfill({ status: 200, contentType: 'text/javascript', body }));
+}
+
+async function trackCount(page) {
+  return page.evaluate(() => (window.__pcs || []).reduce((n, pc) => n + pc.getSenders().filter((s) => s.track).length, 0));
+}
+
+async function mediaBytes(page, direction, kind) {
+  return page.evaluate(async ({ direction, kind }) => {
+    let total = 0;
+    for (const pc of window.__pcs || []) {
+      const stats = await pc.getStats();
+      stats.forEach((s) => {
+        if (s.type === `${direction}-rtp` && s.kind === kind) {
+          total += direction === 'inbound' ? s.bytesReceived || 0 : s.bytesSent || 0;
+        }
+      });
+    }
+    return total;
+  }, { direction, kind });
+}
+
+function actorOfLink(link) {
+  const t = new URLSearchParams(link.split('#')[1]).get('t');
+  return JSON.parse(Buffer.from(t.split('.')[1], 'base64url').toString('utf8')).actor_id;
+}
+
+const removePerson = (relay, roomId, hostToken, actorId) => setAccess(relay, roomId, hostToken, { actor_id: actorId, revoke: true });
+
+// Changes what a person may do with the host's key, straight to the relay (its certificate is this test's own).
+function setAccess(relay, roomId, hostToken, change) {
+  const { port } = new URL(relay.origin);
+  const body = JSON.stringify(change);
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      {
+        method: 'POST',
+        hostname: '127.0.0.1',
+        port,
+        path: `/rooms/${roomId}/acl`,
+        servername: RELAY_HOST,
+        rejectUnauthorized: false,
+        headers: {
+          host: `${RELAY_HOST}:${port}`,
+          authorization: `Bearer ${hostToken}`,
+          'content-type': 'application/json',
+          'content-length': Buffer.byteLength(body),
+        },
+      },
+      (res) => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode));
+      },
+    );
+    req.on('error', reject);
+    req.end(body);
+  });
+}
+
+test('R2: a room without a key sends no picture and no sound', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl.replace(/&k=[^&#]*/, ''));
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    await sleep(3000);
+    assert.equal(await trackCount(host.page), 0, 'no track is sent without a key');
+    assert.equal(await mediaBytes(host.page, 'outbound', 'video'), 0, 'no picture bytes leave');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// A connection that the page says a server passes on (forwarded) needs the frame lock.
+for (const [label, init] of [
+  ['no worker can start', () => { delete window.Worker; }],
+  ['the transform cannot start', () => { window.RTCRtpScriptTransform = function () { throw new Error('no transform'); }; }],
+]) {
+  test(`R2: a connection that needs the frame lock sends nothing when ${label}, and says so`, { timeout: 300000, skip: SKIP }, async () => {
+    const env = await setupEnv();
+    const people = [];
+    try {
+      const room = await openRoom(env.relay);
+      const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+      people.push(host);
+      await changedViewer(host.context, P2P_LINE, FORWARDED_LINE);
+      await host.context.addInitScript(init);
+      await host.page.goto(room.hostUrl);
+      await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+      const phone = await newPerson(env.browser, env.relay, 'phone', PHONE, { mobile: true });
+      people.push(phone);
+      await phone.page.goto(await inviteByHost(host, 'Maya Phone'));
+      assert.ok(await waitPeers(host.page, 2), 'host sees the phone join');
+      // Every toast the host shows is kept: a later toast replaces the text, so the last one alone can miss it.
+      await host.page.evaluate(() => {
+        const el = document.getElementById('toast');
+        window.__toasts = [];
+        new MutationObserver(() => window.__toasts.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true });
+      });
+      await shareScreen(host.page);
+      await sleep(3000);
+      assert.equal(await trackCount(host.page), 0, 'no track is sent');
+      assert.equal(await mediaBytes(host.page, 'outbound', 'video'), 0, 'no picture bytes leave');
+      const said = await host.page.evaluate(() => window.__toasts.join('\n'));
+      const links = await host.page.evaluate(() => (window.__pcs || []).map((pc) => `${pc.signalingState}/${pc.connectionState}/senders:${pc.getSenders().filter((s) => s.track).length}`));
+      assert.match(said, /Your screen was not sent/, `the person is told, in plain words; toasts: ${JSON.stringify(said).slice(0, 300)}; connections: ${JSON.stringify(links)}; page errors: ${JSON.stringify(people.flatMap((p) => p.errors)).slice(0, 600)}`);
+      assertNoPageErrors(people);
+    } finally {
+      for (const p of people) await p.context.close().catch(() => {});
+      await env.close();
+    }
+  });
+}
+
+// A direct connection (both people's pages are the same kind) needs no frame lock: the browser's own
+// encryption is enough, so a host whose browser has no Worker still shares.
+test('R2: a direct connection shares with no Worker: the browser\'s own lock is enough, so the picture still arrives', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.context.addInitScript(() => { delete window.Worker; });
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    const phone = await newPerson(env.browser, env.relay, 'phone', PHONE, { mobile: true });
+    people.push(phone);
+    await phone.page.goto(await inviteByHost(host, 'Maya Phone'));
+    assert.ok(await waitPeers(host.page, 2), 'host sees the phone join');
+    await shareScreen(host.page);
+    assert.ok(await waitLive(phone.page, 12000), 'the phone sees the screen, with no Worker on the host');
+    assert.ok((await trackCount(host.page)) > 0, 'the host sends the track');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// A sticker placed right after joining, before any channel is open. The tablet shares nothing. A person
+// who joins later gets it from the phone that made it. Then the phone leaves: a later joiner should still
+// see it, from the people who hold it (the trust rule allows only the opener to replay others' items).
+test('R22: a sticker placed right after joining reaches a tablet that shares nothing; a late joiner gets it', { timeout: 600000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    const phoneLink = await inviteByHost(host, 'Maya Phone');
+    const phoneId = actorOfLink(phoneLink);
+    const phone = await newPerson(env.browser, env.relay, 'phone', PHONE, { mobile: true });
+    people.push(phone);
+    await phone.page.goto(phoneLink);
+    const tablet = await newPerson(env.browser, env.relay, 'tablet', TABLET, { mobile: true });
+    people.push(tablet);
+    await tablet.page.goto(await inviteByHost(host, 'Owen Tablet'));
+    assert.ok(await waitPeers(host.page, 3), 'host sees both');
+
+    const boardOf = (page) => page.evaluate(() => window.xdiveLayerBridge.getState().items.map((i) => ({ id: i.id, made_by: i.made_by })));
+    const hasPhoneSticker = (page) => boardOf(page).then((b) => b.some((i) => i.made_by === phoneId));
+    // Placed at once after the join, with no wait for a channel.
+    await waitBridgeReady(phone.page);
+    await phone.page.evaluate(() => window.xdiveLayerBridge.putItem({
+      kind: 'sticker', width: 120, height: 120, x: 200, y: 200,
+      data: { src: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', transparent: true },
+    }));
+    const gotIt = await until(() => hasPhoneSticker(tablet.page), { timeout: 15000 });
+    if (!gotIt) {
+      const states = async (p) => p.page.evaluate(() => (window.__pcs || []).map((pc) => `${pc.connectionState}/${pc.signalingState}`));
+      const detail = { phone: await states(phone), tablet: await states(tablet), host: await states(host), tabletBoard: await boardItems(tablet.page), phoneBoard: await boardItems(phone.page), phoneId, hostId: actorOfLink(room.hostUrl) };
+      assert.fail(`the tablet, which shares nothing, gets the sticker; ${JSON.stringify(detail).slice(0, 1800)}`);
+    }
+
+    const late = await newPerson(env.browser, env.relay, 'late', DESKTOP);
+    people.push(late);
+    await late.page.goto(await inviteByHost(host, 'Ben Late'));
+    assert.ok(await until(() => hasPhoneSticker(late.page), { timeout: 20000 }), 'a person who joins later gets the sticker');
+
+    // Settled rule (rekey-design.md, trust rule): the maker leaves, and the room's opener replays what its
+    // people placed. So a later joiner still gets it from the host.
+    await phone.context.close().catch(() => {});
+    const cara = await newPerson(env.browser, env.relay, 'cara', DESKTOP);
+    people.push(cara);
+    await cara.page.goto(await inviteByHost(host, 'Cara Later'));
+    assert.ok(await until(() => hasPhoneSticker(cara.page), { timeout: 20000 }), 'after the maker has left, the opener replays the sticker to a later joiner');
+
+    // Settled rule: when the opener is gone too, a later joiner does not get it until D11 (each item signed by its maker).
+    // The invite is minted while the host is still here, then the host leaves.
+    const danLink = await inviteByHost(host, 'Dan Gone');
+    await host.context.close().catch(() => {});
+    const dan = await newPerson(env.browser, env.relay, 'dan', DESKTOP);
+    people.push(dan);
+    await dan.page.goto(danLink);
+    await dan.page.waitForFunction(() => Boolean(window.xdiveLayerBridge?.getState), null, { timeout: 15000 });
+    await sleep(8000);
+    assert.equal(await hasPhoneSticker(dan.page), false, 'with the opener gone, the sticker is not replayed (settled rule; D11 later)');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// Waits until this page has joined and attached its board: the board's actor is this person, not the default.
+// A sticker placed before that is never sent, so the tests place only after this.
+async function waitBridgeReady(page) {
+  // The page sets its access badge when the join is done (aclBadge leaves "Joining"), and the board is attached by then.
+  await page.waitForFunction(() => {
+    const badge = document.getElementById('aclBadge');
+    return Boolean(badge && window.xdiveLayerBridge && badge.textContent && badge.textContent !== 'Joining');
+  }, null, { timeout: 20000 });
+  await page.waitForTimeout(500);
+}
+
+// Everything on a page's board, with who made each item and where it is now.
+const boardItems = (page) => page.evaluate(() => window.xdiveLayerBridge.getState().items.map((i) => ({ id: i.id, made_by: i.made_by, x: i.x, y: i.y, data: i.data })));
+// The bridge names an operation's maker madeBy (camel case) in its own records.
+const boardOps = (page) => page.evaluate(() => (window.xdiveLayerBridge.getState().operations || []).map((o) => ({ id: o.id, made_by: o.made_by ?? o.madeBy })));
+const TINY_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+
+// A changed guest page: the viewer script the guest loads is served with its own maker written as the host's
+// id, in place of the guest's id, on every item and stroke it sends. An honest page cannot send this.
+async function changedGuestScript(context, hostId) {
+  await context.route('**/assets/viewer.js', async (route) => {
+    const text = fs.readFileSync(VIEWER_JS, 'utf8');
+    const from = 'made_by: selfPeer.actor_id } };';
+    const alt = "made_by: selfPeer.actor_id } };";
+    const hits = text.split(from).length - 1;
+    if (hits !== 1 && text.split(alt).length - 1 !== 1) throw new Error('changed guest: the stroke line to alter is not found once');
+    const body = text.replace('item: { ...payload.item, made_by: selfPeer.actor_id }', `item: { ...payload.item, made_by: ${JSON.stringify(hostId)} }`)
+      .replace('made_by: selfPeer.actor_id } , coord_space', `made_by: ${JSON.stringify(hostId)} } , coord_space`)
+      .replace('operation: { ...mapOpToPicture(payload.operation), made_by: selfPeer.actor_id }', `operation: { ...mapOpToPicture(payload.operation), made_by: ${JSON.stringify(hostId)} }`);
+    if (body === text) throw new Error('changed guest: nothing was altered');
+    await route.fulfill({ status: 200, contentType: 'text/javascript', body });
+  });
+}
+
+// (a) A changed guest page writes the host's id as the maker of an item and of a stroke. The rule that protects
+// people: the item is dropped on the tablet and on the host, and the stroke is credited to the guest.
+test('R2: a changed guest page that names the host as maker: the item is dropped, the stroke is credited to the guest', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const hostId = actorOfLink(room.hostUrl);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    const guestLink = await inviteByHost(host, 'Maya Guest');
+    const guestId = actorOfLink(guestLink);
+    const guest = await newPerson(env.browser, env.relay, 'guest', PHONE, { mobile: true });
+    people.push(guest);
+    await changedGuestScript(guest.context, hostId);
+    await guest.page.goto(guestLink);
+    const tablet = await newPerson(env.browser, env.relay, 'tablet', TABLET, { mobile: true });
+    people.push(tablet);
+    await tablet.page.goto(await inviteByHost(host, 'Owen Tablet'));
+    assert.ok(await waitPeers(host.page, 3), 'host sees both');
+
+    await waitBridgeReady(guest.page);
+    await guest.page.evaluate((src) => window.xdiveLayerBridge.putItem({ id: 'claims-host-1', kind: 'sticker', width: 100, height: 100, x: 50, y: 50, data: { src, transparent: true } }), TINY_GIF);
+    const rect = await pictureRect(guest.page);
+    await drawLine(guest.page, { x: rect.x + rect.w * 0.2, y: rect.y + rect.h * 0.3 }, { x: rect.x + rect.w * 0.6, y: rect.y + rect.h * 0.5 });
+
+    assert.ok(await until(async () => (await boardOps(tablet.page)).some((o) => o.made_by === guestId), { timeout: 15000 }), 'the tablet gets the stroke, credited to the guest');
+    await sleep(2000);
+    assert.equal((await boardOps(tablet.page)).some((o) => o.made_by === hostId), false, 'the tablet credits no stroke to the host');
+    assert.equal((await boardItems(tablet.page)).some((i) => i.id === 'claims-host-1'), false, 'the tablet drops the item that names the host');
+    assert.equal((await boardItems(host.page)).some((i) => i.id === 'claims-host-1'), false, 'the host drops it too');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// Direct messages never pass the server, so every page checks for itself whether the sender may draw. This guest may
+// only watch, and changed their own page to send anyway.
+test('R2: a guest who may only watch cannot draw or place anything, even from a changed page', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    const watcherLink = await inviteByHost(host, 'Maya Watcher', 'view');
+    const watcher = await newPerson(env.browser, env.relay, 'watcher', DESKTOP);
+    people.push(watcher);
+    await watcher.context.route('**/assets/viewer.js', async (route) => {
+      const body = fs.readFileSync(VIEWER_JS, 'utf8')
+        .replace(/selfPeer\??\.acl_mode === 'view'/g, 'false')
+        .replace(/selfPeer\??\.acl_mode !== 'view'/g, 'true');
+      await route.fulfill({ status: 200, contentType: 'text/javascript', body });
+    });
+    await watcher.page.goto(watcherLink);
+    const tablet = await newPerson(env.browser, env.relay, 'tablet', TABLET, { mobile: true });
+    people.push(tablet);
+    await tablet.page.goto(await inviteByHost(host, 'Owen Tablet'));
+    assert.ok(await waitPeers(host.page, 3), 'host sees both');
+    await waitBridgeReady(watcher.page);
+    await waitBridgeReady(tablet.page);
+
+    const place = (person, id) => person.page.evaluate(({ src, itemId }) => window.xdiveLayerBridge.putItem({ id: itemId, kind: 'sticker', width: 100, height: 100, x: 50, y: 50, data: { src, transparent: true } }), { src: TINY_GIF, itemId: id });
+    const items = (person) => person.page.evaluate(() => (window.xdiveLayerBridge.getState().items || []).map((item) => item.id));
+    const before = (await boardOps(host.page)).length;
+    await place(watcher, 'from-the-watcher');
+    const rect = await pictureRect(watcher.page);
+    await drawLine(watcher.page, { x: rect.x + rect.w * 0.2, y: rect.y + rect.h * 0.3 }, { x: rect.x + rect.w * 0.6, y: rect.y + rect.h * 0.5 });
+    assert.ok((await boardOps(watcher.page)).length > 0, 'the changed page did draw on its own board');
+    // Someone who may draw places a sticker afterwards: it arrives, so the messages do travel.
+    await place(tablet, 'from-the-tablet');
+    assert.ok(await until(async () => (await items(host)).includes('from-the-tablet'), { timeout: 15000 }), 'the host gets the sticker of someone who may draw');
+    await sleep(2000);
+    for (const person of [host, tablet]) {
+      assert.ok(!(await items(person)).includes('from-the-watcher'), `${person.name} does not show the watcher's sticker`);
+    }
+    assert.equal((await boardOps(host.page)).length, before, "the host does not show the watcher's line");
+
+    // The host lets them draw after all: the same page now gets through, with no new link.
+    assert.equal(await setAccess(env.relay, room.roomId, room.hostToken, { actor_id: actorOfLink(watcherLink), acl_mode: 'draw' }), 200);
+    assert.ok(await until(async () => (await watcher.page.textContent('#aclBadge')).includes('draw'), { timeout: 8000 }), 'their page says so');
+    await place(watcher, 'now-allowed');
+    assert.ok(await until(async () => (await items(host)).includes('now-allowed'), { timeout: 15000 }), 'the host now gets their sticker');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// The page's own too-big check: an item above the room's message size is not sent, the sender is told in the
+// toast, and the item is not left on the sender's board.
+test('R22: a picture above the room\'s message size is not sent; the sender is told, and it is not left on the board', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    const tablet = await newPerson(env.browser, env.relay, 'tablet', TABLET, { mobile: true });
+    people.push(tablet);
+    await tablet.page.goto(await inviteByHost(host, 'Owen Tablet'));
+    assert.ok(await waitPeers(host.page, 2), 'host sees the tablet');
+    await waitBridgeReady(host.page);
+    const huge = `data:image/gif;base64,${'R0lGODlhAQABAIAAAAAAAP///'.repeat(20000)}`;
+    await host.page.evaluate((src) => { window.__toastSeen = []; const el = document.getElementById('toast'); new MutationObserver(() => window.__toastSeen.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true }); window.xdiveLayerBridge.putItem({ id: 'too-big-1', kind: 'sticker', width: 120, height: 120, x: 10, y: 10, data: { src, transparent: true } }); }, huge);
+    assert.ok(await until(async () => (await host.page.evaluate(() => window.__toastSeen.join('\n'))).includes('That picture is too big to send.'), { timeout: 10000 }), 'the sender is told, in plain words');
+    await sleep(1500);
+    assert.equal((await boardItems(host.page)).some((i) => i.id === 'too-big-1'), false, 'the item is not left on the sender\'s board');
+    assert.equal((await boardItems(tablet.page)).some((i) => i.id === 'too-big-1'), false, 'the tablet never gets it');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// The host's own sticker reaches a late joiner once, credited to the host.
+test('R22: the host\'s sticker reaches a late joiner once, credited to the host', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const hostId = actorOfLink(room.hostUrl);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    await waitBridgeReady(host.page);
+    await host.page.evaluate((src) => window.xdiveLayerBridge.putItem({ id: 'host-own-1', kind: 'sticker', width: 120, height: 120, x: 30, y: 30, data: { src, transparent: true } }), TINY_GIF);
+    const late = await newPerson(env.browser, env.relay, 'late', DESKTOP);
+    people.push(late);
+    await late.page.goto(await inviteByHost(host, 'Ben Late'));
+    assert.ok(await until(async () => (await boardItems(late.page)).some((i) => i.id === 'host-own-1'), { timeout: 20000 }), 'the late joiner gets the host\'s sticker');
+    await sleep(2000);
+    const copies = (await boardItems(late.page)).filter((i) => i.id === 'host-own-1');
+    assert.equal(copies.length, 1, 'the late joiner has it once');
+    assert.equal(copies[0].made_by, hostId, 'credited to the host');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+
+// (b) An item moved by a third person, then replayed by the opener, shows at its new place for a late joiner.
+test('R22: an item moved by a third person shows at its new place for a late joiner, replayed by the opener', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    const phoneLink = await inviteByHost(host, 'Maya Phone');
+    const phoneId = actorOfLink(phoneLink);
+    const phone = await newPerson(env.browser, env.relay, 'phone', PHONE, { mobile: true });
+    people.push(phone);
+    await phone.page.goto(phoneLink);
+    const tablet = await newPerson(env.browser, env.relay, 'tablet', TABLET, { mobile: true });
+    people.push(tablet);
+    await tablet.page.goto(await inviteByHost(host, 'Owen Tablet'));
+    assert.ok(await waitPeers(host.page, 3), 'host sees both');
+
+    await waitBridgeReady(phone.page);
+    await phone.page.evaluate((src) => window.xdiveLayerBridge.putItem({ id: 'moved-1', kind: 'sticker', width: 120, height: 120, x: 200, y: 200, data: { src, transparent: true } }), TINY_GIF);
+    assert.ok(await until(async () => (await boardItems(tablet.page)).some((i) => i.id === 'moved-1'), { timeout: 15000 }), 'the tablet gets the sticker');
+    // The third person (the tablet) moves it, then the maker (the phone) leaves.
+    await tablet.page.evaluate(() => window.xdiveLayerBridge.moveItem('moved-1', 420, 310));
+    assert.ok(await until(async () => (await boardItems(host.page)).some((i) => i.id === 'moved-1' && Math.abs(i.x - 420) < 1), { timeout: 15000 }), 'the host sees the move');
+    await phone.context.close().catch(() => {});
+
+    const late = await newPerson(env.browser, env.relay, 'late', DESKTOP);
+    people.push(late);
+    await late.page.goto(await inviteByHost(host, 'Ben Late'));
+    assert.ok(await until(async () => (await boardItems(late.page)).some((i) => i.id === 'moved-1' && Math.abs(i.x - 420) < 1 && Math.abs(i.y - 310) < 1), { timeout: 20000 }), 'the late joiner gets the item at its new place');
+    const item = (await boardItems(late.page)).find((i) => i.id === 'moved-1');
+    assert.equal(item.made_by, phoneId, 'the item keeps its maker');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// (c) A late joiner gets an item bigger than one part (12 KB), whole. About 100 KB: several parts, and still
+// inside the room's one message size (256 KB, ROOM_MESSAGE_BYTES). A bigger item is not sent at all.
+test('R22: a late joiner gets an item bigger than one part, whole', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    const bigSrc = `data:image/gif;base64,${'R0lGODlhAQABAIAAAAAAAP///'.repeat(4000)}`;
+    await waitBridgeReady(host.page);
+    await host.page.evaluate((src) => window.xdiveLayerBridge.putItem({ id: 'big-1', kind: 'sticker', width: 120, height: 120, x: 10, y: 10, data: { src, transparent: true } }), bigSrc);
+    const late = await newPerson(env.browser, env.relay, 'late', DESKTOP);
+    people.push(late);
+    await late.page.goto(await inviteByHost(host, 'Ben Late'));
+    assert.ok(await until(async () => (await boardItems(late.page)).some((i) => i.id === 'big-1' && i.data?.src?.length === bigSrc.length), { timeout: 30000 }), 'the late joiner gets the whole item, every part joined');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+test('R22: a removed person whose page ignores removal stops receiving within 1 s; the others keep theirs',{ timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+
+    const phoneLink = await inviteByHost(host, 'Maya Phone');
+    const phone = await newPerson(env.browser, env.relay, 'phone', PHONE, { mobile: true });
+    people.push(phone);
+    // This copy of the page does not end the room for itself when it is removed.
+    await changedViewer(phone.context, "if (eventName === 'room.revoked') {\n      enterEndedState();", "if (eventName === 'room.revoked') {\n      void 0;");
+    await phone.page.goto(phoneLink);
+    const tablet = await newPerson(env.browser, env.relay, 'tablet', TABLET, { mobile: true });
+    people.push(tablet);
+    await tablet.page.goto(await inviteByHost(host, 'Owen Tablet'));
+    assert.ok(await waitLive(phone.page, 12000), 'phone sees the screen before removal');
+    assert.ok(await waitLive(tablet.page, 12000), 'tablet sees the screen before removal');
+    await host.page.click('#btnVoiceDesktop');
+    assert.ok(await until(async () => (await mediaBytes(phone.page, 'inbound', 'audio')) > 0, { timeout: 12000 }), 'phone hears the host before removal');
+
+    const removedAt = Date.now();
+    assert.equal(await removePerson(env.relay, room.roomId, room.hostToken, actorOfLink(phoneLink)), 200, 'host removes the phone');
+    await sleep(Math.max(0, removedAt + 1000 - Date.now()));
+    const pictureA = (await inboundFrames(phone.page)).reduce((n, x) => n + x.frames, 0);
+    const soundA = await mediaBytes(phone.page, 'inbound', 'audio');
+    await sleep(400);
+    const pictureB = (await inboundFrames(phone.page)).reduce((n, x) => n + x.frames, 0);
+    const soundB = await mediaBytes(phone.page, 'inbound', 'audio');
+    assert.equal(pictureB, pictureA, 'phone gets no more picture 1 s after removal');
+    assert.equal(soundB, soundA, 'phone gets no more sound 1 s after removal');
+    assert.ok(await anyInboundFramesGrowing(tablet.page), 'tablet keeps the picture');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// Synthetic camera, screen and microphone, for the engines that have no fake devices here. Chromium
+// keeps its own fakes. The function is sent to the page as it is, so it must stand alone.
+function syntheticMedia() {
+  window.__standInRan = true;
+  const picture = () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 640;
+    canvas.height = 360;
+    const ctx = canvas.getContext('2d');
+    let n = 0;
+    setInterval(() => {
+      ctx.fillStyle = `hsl(${(n += 4) % 360}, 60%, 50%)`;
+      ctx.fillRect(0, 0, 640, 360);
+    }, 66);
+    return canvas.captureStream(15);
+  };
+  // One context, made when the page starts: WebKit refuses to make an AudioContext inside a getUserMedia call.
+  let audio = null;
+  try { audio = new AudioContext(); } catch {}
+  const voice = () => {
+    const out = audio.createMediaStreamDestination();
+    const osc = audio.createOscillator();
+    osc.frequency.value = 440;
+    osc.connect(out);
+    osc.start();
+    audio.resume?.().catch(() => {});
+    return out.stream;
+  };
+  try {
+    // Replaces the device object itself: in WebKit, assigning to the method on the real object does not hold.
+    const fake = Object.create(navigator.mediaDevices);
+    fake.getUserMedia = async (c = {}) => {
+      const s = new MediaStream();
+      if (c.video) picture().getVideoTracks().forEach((t) => s.addTrack(t));
+      if (c.audio) voice().getAudioTracks().forEach((t) => s.addTrack(t));
+      return s;
+    };
+    fake.getDisplayMedia = async () => picture();
+    Object.defineProperty(navigator, 'mediaDevices', { value: fake, configurable: true });
+  } catch (err) {
+    window.__standInError = String(err && err.name) + ': ' + String(err && err.message).slice(0, 120);
+  }
+}
+
+for (const engineName of ['chromium', 'webkit', 'firefox']) {
+  test(`R2 with ${engineName}: picture and voice both ways, a late joiner, and a second screen shared`, { timeout: 600000, skip: SKIP }, async (t) => {
+    const type = loadBrowserType(engineName);
+    let browser = null;
+    try {
+      // Firefox: the build Playwright 1.63 expects is not installed here; XDIVE_FIREFOX_PATH names the one that is.
+      const launch = { headless: true, args: engineName === 'chromium' ? LAUNCH_ARGS : [] };
+      if (engineName === 'firefox' && process.env.XDIVE_FIREFOX_PATH) launch.executablePath = process.env.XDIVE_FIREFOX_PATH;
+      browser = await type.launch(launch);
+    } catch (err) {
+      t.skip(`${engineName} is not installed here: ${String(err.message).split('\n')[0]}`);
+      return;
+    }
+    const relay = await startRelay();
+    const people = [];
+    const join = async (name, viewport, opts) => {
+      const p = await newPerson(browser, relay, name, viewport, opts);
+      people.push(p);
+      if (engineName !== 'chromium') await p.context.addInitScript(syntheticMedia);
+      return p;
+    };
+    try {
+      const room = await openRoom(relay);
+      const host = await join('host', DESKTOP);
+      await host.page.goto(room.hostUrl);
+      await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+      const guest = await join('phone', PHONE, { mobile: true });
+      await guest.page.goto(await inviteByHost(host, 'Maya Phone'));
+      // WebKit keeps the init-script stand-in from replacing getUserMedia, so it is also put in after load.
+      if (engineName !== 'chromium') {
+        await guest.page.evaluate(syntheticMedia);
+        await host.page.evaluate(syntheticMedia);
+      }
+      assert.ok(await waitPeers(host.page, 2), 'host sees the phone join');
+      await shareScreen(host.page);
+      assert.ok(await waitLive(guest.page, 20000), 'phone sees the picture');
+
+      await host.page.click('#btnVoiceDesktop');
+      await guest.page.tap('#btnDockVoice');
+      const heardBoth = await until(async () => (await mediaBytes(guest.page, 'inbound', 'audio')) > 0 && (await mediaBytes(host.page, 'inbound', 'audio')) > 0, { timeout: 20000 });
+      if (!heardBoth) {
+        const audioStats = (page) => page.evaluate(async () => {
+          const out = [];
+          for (const pc of window.__pcs || []) {
+            const stats = await pc.getStats();
+            stats.forEach((s) => { if (/rtp/.test(s.type) && (s.kind === 'audio' || s.mediaType === 'audio')) out.push({ type: s.type, kind: s.kind || s.mediaType, received: s.bytesReceived ?? null, sent: s.bytesSent ?? null }); });
+          }
+          return out;
+        });
+        const buttons = (page) => page.evaluate(() => ['btnDockVoice', 'btnVoiceDesktop'].map((id) => { const b = document.getElementById(id); return b ? `${id}:${b.getAttribute('aria-pressed') ?? ''}:${b.textContent.trim()}` : `${id}:missing`; }));
+        const gum = await guest.page.evaluate(async () => {
+          const standIn = { ran: window.__standInRan === true, error: window.__standInError || null, secure: window.isSecureContext, source: String(navigator.mediaDevices.getUserMedia).slice(0, 50) };
+          try { await navigator.mediaDevices.getUserMedia({ audio: true, video: false }); return { standIn, result: 'ok' }; } catch (e) { return { standIn, result: e.name, message: String(e.message).slice(0, 120) }; }
+        });
+        assert.fail(`voice reaches both ways; guest getUserMedia ${JSON.stringify(gum)}; guest audio stats ${JSON.stringify(await audioStats(guest.page))}; host audio stats ${JSON.stringify(await audioStats(host.page))}; guest toast ${JSON.stringify(await toastText(guest.page))}; host toast ${JSON.stringify(await toastText(host.page))}; guest buttons ${JSON.stringify(await buttons(guest.page))}; host buttons ${JSON.stringify(await buttons(host.page))}`);
+      }
+      assert.ok(
+        heardBoth,
+        'voice reaches both ways',
+      );
+
+      const late = await join('late', LATE);
+      await late.page.goto(await inviteByHost(host, 'Late Joiner'));
+      assert.ok(await waitLive(late.page, 20000), 'late joiner sees the picture');
+
+      await shareScreen(host.page);
+      assert.ok(
+        await until(async () => (await guest.page.evaluate(() => document.querySelectorAll('#surfaceSwitcher .surface-btn').length)) >= 2, { timeout: 20000 }),
+        'phone sees the second screen',
+      );
+      assert.ok(await waitLive(guest.page, 20000), 'phone picture still live after the second screen');
+      assertNoPageErrors(people);
+    } finally {
+      for (const p of people) await p.context.close().catch(() => {});
+      await browser.close().catch(() => {});
+      await relay.close();
+    }
+  });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Later checks: real Firefox SDP passes the strict fingerprint check; a reload in a call; two people
+// connecting at the same moment, 20 times; and a stickers removed with their maker, on a real item.
+// ---------------------------------------------------------------------------------------------
+
+function argsFor(engineName) {
+  return engineName === 'chromium' ? LAUNCH_ARGS : [];
+}
+
+// Launch options for one engine. Firefox: XDIVE_FIREFOX_PATH names an installed build when Playwright's own is not there.
+function launchFor(engineName) {
+  const options = { headless: true, args: argsFor(engineName) };
+  if (engineName === 'firefox' && process.env.XDIVE_FIREFOX_PATH) options.executablePath = process.env.XDIVE_FIREFOX_PATH;
+  return options;
+}
+
+for (const [hostEngine, guestEngine] of [['firefox', 'chromium'], ['chromium', 'firefox']]) {
+  test(`R2: a real ${hostEngine} page and a real ${guestEngine} page connect, and no signal is refused`, { timeout: 600000, skip: SKIP }, async (t) => {
+    let hostBrowser = null;
+    let guestBrowser = null;
+    try {
+      hostBrowser = await loadBrowserType(hostEngine).launch(launchFor(hostEngine));
+      guestBrowser = await loadBrowserType(guestEngine).launch(launchFor(guestEngine));
+    } catch (err) {
+      // A browser that did start must be closed, or it keeps the test process alive.
+      await hostBrowser?.close().catch(() => {});
+      await guestBrowser?.close().catch(() => {});
+      t.skip(`${hostEngine} or ${guestEngine} is not installed here: ${String(err.message).split('\n')[0]}`);
+      return;
+    }
+    const relay = await startRelay();
+    const people = [];
+    const warnings = [];
+    try {
+      const room = await openRoom(relay);
+      const host = await newPerson(hostBrowser, relay, 'host', DESKTOP);
+      people.push(host);
+      if (hostEngine !== 'chromium') await host.context.addInitScript(syntheticMedia);
+      host.page.on('console', (m) => { if (m.type() === 'warning') warnings.push(`host: ${m.text()}`); });
+      await host.page.goto(room.hostUrl);
+      await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 15000 });
+      const guest = await newPerson(guestBrowser, relay, 'phone', PHONE, { mobile: guestEngine !== 'firefox' });
+      people.push(guest);
+      if (guestEngine !== 'chromium') await guest.context.addInitScript(syntheticMedia);
+      guest.page.on('console', (m) => { if (m.type() === 'warning') warnings.push(`guest: ${m.text()}`); });
+      await guest.page.goto(await inviteByHost(host, 'Maya Phone'));
+      assert.ok(await waitPeers(host.page, 2), 'host sees the phone join');
+      await shareScreen(host.page);
+      assert.ok(await waitLive(guest.page, 25000), 'the guest sees the picture');
+      assert.deepEqual(warnings.filter((w) => /signal refused/.test(w)), [], 'no signal is refused');
+      assertNoPageErrors(people);
+    } finally {
+      for (const p of people) await p.context.close().catch(() => {});
+      await hostBrowser?.close().catch(() => {});
+      await guestBrowser?.close().catch(() => {});
+      await relay.close();
+    }
+  });
+}
+
+test('R2: a guest who reloads in the middle of a call gets the picture back, and the host still sees them', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    const guest = await newPerson(env.browser, env.relay, 'phone', PHONE, { mobile: true });
+    people.push(guest);
+    await guest.page.goto(await inviteByHost(host, 'Maya Phone'));
+    assert.ok(await waitPeers(host.page, 2), 'host sees the phone join');
+    await shareScreen(host.page);
+    assert.ok(await waitLive(guest.page, 15000), 'guest sees the picture before the reload');
+    await guest.page.reload();
+    assert.ok(await waitLive(guest.page, 25000), 'guest sees the picture again after the reload');
+    assert.ok(await waitPeers(host.page, 2, 15000), 'host still sees the guest');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+test('R2: two people connect at the same moment, 20 times, and both get the picture every time', { timeout: 1800000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const room = await openRoom(env.relay);
+  const hostPerson = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+  await watchConnections(hostPerson.context);
+  const roundsMs = [];
+  try {
+    await hostPerson.page.goto(room.hostUrl);
+    await hostPerson.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(hostPerson.page);
+    for (let round = 1; round <= 20; round += 1) {
+      const startedAt = Date.now();
+      const linkA = await inviteByHost(hostPerson, `A${round}`);
+      const linkB = await inviteByHost(hostPerson, `B${round}`);
+      const a = await newPerson(env.browser, env.relay, `a${round}`, PHONE, { mobile: true });
+      const b = await newPerson(env.browser, env.relay, `b${round}`, TABLET, { mobile: true });
+      try {
+        await Promise.all([watchConnections(a.context), watchConnections(b.context)]);
+        await Promise.all([a.page.goto(linkA), b.page.goto(linkB)]);
+        const [liveA, liveB] = await Promise.all([waitLive(a.page, 40000), waitLive(b.page, 40000)]);
+        if (!liveA || !liveB) {
+          const detail = { missed: await connectionsOf(liveA ? b.page : a.page), host: await connectionsOf(hostPerson.page) };
+          assert.fail(`round ${round}: ${liveA ? 'B' : 'A'} never saw the picture: ${JSON.stringify(detail, null, 1)}`);
+        }
+        roundsMs.push(Date.now() - startedAt);
+      } finally {
+        await a.context.close().catch(() => {});
+        await b.context.close().catch(() => {});
+      }
+    }
+    console.log(`simultaneous connects: ${roundsMs.map((ms) => (ms / 1000).toFixed(1)).join(', ')} s; load ${os.loadavg().map((x) => x.toFixed(1)).join(' ')}`);
+    assertNoPageErrors([hostPerson]);
+  } finally {
+    await hostPerson.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+test("R22: a removed person's stickers leave the board, checked on a real board item", { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    // Items and overlays travel on the active screen, so the host shares one first.
+    await shareScreen(host.page);
+    const phoneLink = await inviteByHost(host, 'Maya Phone');
+    const phone = await newPerson(env.browser, env.relay, 'phone', PHONE, { mobile: true });
+    people.push(phone);
+    await phone.page.goto(phoneLink);
+    const tablet = await newPerson(env.browser, env.relay, 'tablet', TABLET, { mobile: true });
+    people.push(tablet);
+    await tablet.page.goto(await inviteByHost(host, 'Owen Tablet'));
+    assert.ok(await waitPeers(host.page, 3), 'host sees both');
+
+    // A sticker the phone places with the bridge's own API (screen-layer-host index.ts putItem).
+    const phoneId = actorOfLink(phoneLink);
+    await phone.page.evaluate(() => window.xdiveLayerBridge.putItem({
+      kind: 'sticker',
+      width: 120,
+      height: 120,
+      x: 200,
+      y: 200,
+      data: { src: 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', transparent: true },
+    }));
+    const boardOf = (page) => page.evaluate(() => window.xdiveLayerBridge.getState().items.map((i) => ({ id: i.id, kind: i.kind, made_by: i.made_by, layer_path: i.layer_path })));
+    const hostHasIt = await until(async () => (await boardOf(host.page)).some((i) => i.made_by === phoneId), { timeout: 12000 });
+    if (!hostHasIt) {
+      const detail = JSON.stringify({ phone: await boardOf(phone.page), host: await boardOf(host.page), phoneId, errors: people.flatMap((p) => p.errors).slice(0, 5) });
+      assert.fail(`the host board has the phone sticker; boards: ${detail.slice(0, 1500)}`);
+    }
+    const real = (await boardOf(host.page)).find((i) => i.made_by === phoneId);
+    assert.equal(real.kind, 'sticker');
+    assert.equal(typeof real.layer_path, 'string', 'a real item carries its layer');
+    assert.ok(await until(async () => (await boardOf(tablet.page)).some((i) => i.made_by === phoneId), { timeout: 12000 }), 'the tablet board has it too');
+
+    assert.equal(await removePerson(env.relay, room.roomId, room.hostToken, phoneId), 200);
+    assert.ok(await until(async () => !(await boardOf(host.page)).some((i) => i.made_by === phoneId), { timeout: 3000 }), 'the host board drops the sticker within 3 s');
+    assert.ok(await until(async () => !(await boardOf(tablet.page)).some((i) => i.made_by === phoneId), { timeout: 3000 }), 'the tablet board drops it within 3 s');
     assertNoPageErrors(people);
   } finally {
     for (const p of people) await p.context.close().catch(() => {});

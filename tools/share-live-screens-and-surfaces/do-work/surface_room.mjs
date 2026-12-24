@@ -547,7 +547,10 @@ export class SurfaceRoom {
     if (this.revoked) {
       throw new SurfaceAccessError('room has been revoked', 'ROOM_REVOKED');
     }
-    this.revoked_actors.delete(actor_id);
+    // A removed person stays removed: a new invite for them is refused, not a way back in.
+    if (this.revoked_actors.has(actor_id)) {
+      throw new SurfaceAccessError('this person was removed from the room', 'ACTOR_REVOKED');
+    }
     const minted = mintCapabilityToken(this.secret, {
       room_id: this.room_id,
       actor_id,
@@ -766,7 +769,19 @@ export class SurfaceRoom {
       for (const layerMap of this.surface_layers.values()) {
         layerMap.delete(target);
       }
-      return { actor_id: target, revoked: true };
+      // Their screens leave the room with them; the others are told one by one (see signal_server).
+      const surfacesRemoved = [];
+      for (const surface of [...this.surfaces.values()]) {
+        if (surface.owner_actor !== target) continue;
+        this.surfaces.delete(surface.surface_id);
+        this.surface_layers.delete(surface.surface_id);
+        this.latest_frames.delete(surface.surface_id);
+        surfacesRemoved.push(surface.surface_id);
+      }
+      if (surfacesRemoved.includes(this.active_surface_id)) {
+        this.active_surface_id = this.surfaces.keys().next().value ?? null;
+      }
+      return { actor_id: target, revoked: true, surfaces_removed: surfacesRemoved };
     }
     if (acl_mode) {
       if (!VALID_ACL_MODES.has(acl_mode)) {
@@ -1207,7 +1222,7 @@ export class SurfaceRoom {
       allow_default_copy_link: this.allow_default_copy_link,
       active_surface_id: this.active_surface_id,
       surfaces,
-      peers: [...this.peers.values()],
+      peers: [...this.peers.values()].filter((peer) => !peer.left),
       last_cursor_handoff: this.last_cursor_handoff,
       transport: this.transport,
       layers: Object.fromEntries(surfaces.map((s) => [s.surface_id, this.getSurfaceLayers(s.surface_id)])),

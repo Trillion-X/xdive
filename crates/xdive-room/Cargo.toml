@@ -1,0 +1,15 @@
+[package]
+name = "xdive-room"
+publish = false
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "The open room rules: who is in, and who may see, say or ask for what, on which thing, until when"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+# raw_value: what people write is carried as the exact text that came in, never read or rewritten.
+serde_json = { version = "1", features = ["raw_value"] }
+
+[dev-dependencies]
+proptest = { version = "1", default-features = false, features = ["std"] }
