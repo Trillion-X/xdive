@@ -1721,6 +1721,7 @@ function initViewer() {
       leftRoom: false,
       notWatching: new Set(),
       small: new Set(),
+      askedLastWay: false,
     };
     const early = earlyIce.get(remoteId);
     if (early?.session === session) {
@@ -2048,6 +2049,18 @@ function initViewer() {
     await entry.pc.addIceCandidate(candidate).catch(() => {});
   }
 
+  // No way through was found. Once per connection this asks for the last way in, which only a network that leaves one port
+  // open needs; the server often has none to give.
+  async function tryAnotherWay(entry) {
+    if (!entry.askedLastWay) {
+      entry.askedLastWay = true;
+      const { ice_servers: more = [] } = await api(`/rooms/${encodeURIComponent(roomId)}/ice-credentials?last_way=1`, null, 'GET').catch(() => ({}));
+      if (entry.pc.connectionState === 'closed') return;
+      if (more.length) entry.pc.setConfiguration({ iceServers: [...iceServers, ...more], iceTransportPolicy });
+    }
+    try { entry.pc.restartIce(); } catch {}
+  }
+
   function onConnectionState(entry) {
     if (ended) return;
     const st = entry.pc.connectionState;
@@ -2069,7 +2082,7 @@ function initViewer() {
       }, 3000);
     } else if (st === 'failed') {
       setStatus('warn', 'Reconnecting');
-      try { entry.pc.restartIce(); } catch {}
+      tryAnotherWay(entry);
       // The connection closed for good if it has not come back: that person's cursor and drawings go.
       // A restart that works in time keeps them.
       clearTimeout(entry.failedTimer);

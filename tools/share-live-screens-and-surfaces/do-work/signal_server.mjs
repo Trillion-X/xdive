@@ -29,7 +29,7 @@ import {
   SurfaceValidationError,
 } from './surface_room.mjs';
 import { DEFAULT_SHARE_TRANSPORTS, classifyOriginReachScope } from './reachability_ladder.mjs';
-import { resolveRoomIceCredentials } from './turn_credentials.mjs';
+import { makeLastWayIn, resolveRoomIceCredentials } from './turn_credentials.mjs';
 import { checkRoomPass, mayOpenRoom, readRoomPassRules } from './room_pass.mjs';
 
 const VIEWER_HTML_PATH = new URL('../show/viewer.html', import.meta.url);
@@ -259,6 +259,7 @@ export function createSignalServer({
   const sseClients = new Map();
 
   const passRules = readRoomPassRules(env);
+  const lastWayIn = makeLastWayIn({ env, fetchImpl });
   const maxTombstones = Number(policy?.security?.revocation_tombstone_max_entries ?? 4096);
   const tombstoneTtlMs = Number(policy?.security?.revocation_tombstone_ttl_seconds ?? 86400) * 1000;
 
@@ -328,6 +329,7 @@ export function createSignalServer({
     }
     room.revoke({ revoked_by: revokedBy, now_ms: nowMs });
     rooms.delete(roomId);
+    lastWayIn.end(roomId);
     revokedRooms.set(roomId, { revoked_at: nowMs, revoked_by: revokedBy });
     pruneTombstones(nowMs);
     return revInfo;
@@ -713,6 +715,12 @@ export function createSignalServer({
       if (req.method === 'GET' && subPath === 'ice-credentials') {
         const token = extractToken(req);
         const claims = room.verifyToken(token);
+        // Only a page whose connection failed asks for this (JOIN-A-ROOM.md).
+        if (url.searchParams.has('last_way')) {
+          sendJson(res, 200, { ok: true, ice_servers: await lastWayIn.ask(roomId) });
+          logFinish(200);
+          return;
+        }
         const creds = await resolveRoomIceCredentials({
           roomId,
           actorId: claims.actor_id,
@@ -722,7 +730,6 @@ export function createSignalServer({
           turnSecret,
           turnUrls,
           extraIceServers,
-          fetchImpl,
         });
         sendJson(res, 200, { ok: true, ...creds });
         logFinish(200);

@@ -946,6 +946,48 @@ test('R5: with three screens from two people, each person sees the one they pick
   }
 });
 
+// Friends on a strict network: when no way through is found, the page asks once for the last way in, and uses what it gets.
+test('R27: a connection that cannot get through asks once for the last way in, and only then', { timeout: 180000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    for (const name of ['host', 'ben']) people.push(await newPerson(env.browser, env.relay, name, DESKTOP));
+    const [host, ben] = people;
+    const asked = [];
+    for (const { context, name } of people) {
+      // The other side's addresses lead nowhere until the page has the last way in.
+      await context.addInitScript(() => {
+        const Real = window.RTCPeerConnection;
+        const open = (pc) => (pc.getConfiguration().iceServers || []).some((s) => [s.urls].flat().includes('turns:last.example:443?transport=tcp'));
+        const lost = (text) => text.replace(/(candidate:\S+ \d+ \S+ \d+ )\S+( \d+ typ)/g, '$1192.0.2.1$2');
+        window.RTCPeerConnection = class extends Real {
+          addIceCandidate(c) { return super.addIceCandidate(c?.candidate && !open(this) ? { ...(c.toJSON?.() ?? c), candidate: lost(c.candidate) } : c); }
+          setRemoteDescription(d) { return super.setRemoteDescription(open(this) ? d : { type: d.type, sdp: lost(d.sdp) }); }
+        };
+      });
+      await context.route('**/ice-credentials?last_way=1', (route) => {
+        asked.push(name);
+        return route.fulfill({ json: { ok: true, ice_servers: [{ urls: ['turns:last.example:443?transport=tcp'], username: 'u', credential: 'c' }] } });
+      });
+    }
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    await ben.page.goto(await inviteByHost(host, 'Ben'));
+    await sleep(3000);
+    assert.deepEqual(asked, [], 'nobody asks while the usual ways are still being tried');
+    assert.ok(await waitLive(ben.page, 90000), 'the picture comes once the last way is there');
+    await sleep(2000);
+    assert.equal(new Set(asked).size, asked.length, `each side asks at most once: ${asked}`);
+    assert.ok(asked.length >= 1);
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
 // ---------------------------------------------------------------------------------------------
 // 5. The name of the person is shown beside their cursor, never the actor id.
 // ---------------------------------------------------------------------------------------------

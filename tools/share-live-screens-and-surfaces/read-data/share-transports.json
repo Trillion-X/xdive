@@ -47,7 +47,7 @@
   "ice_server_profiles": {
     "managed_goxdive_ice": {
       "id": "managed_goxdive_ice",
-      "label": "Managed STUN + TURN/TLS-443",
+      "label": "Managed STUN + TURN/TLS",
       "stun_urls": [
         "stun:stun.l.google.com:19302",
         "stun:stun1.l.google.com:19302",
@@ -55,7 +55,7 @@
         "stun:turn.goxdive.com:3478"
       ],
       "turn_urls": [
-        "turns:turn.goxdive.com:443?transport=tcp",
+        "turns:turn.goxdive.com:5349?transport=tcp",
         "turn:turn.goxdive.com:3478?transport=udp",
         "turn:turn.goxdive.com:3478?transport=tcp"
       ],
@@ -78,20 +78,6 @@
       "credential_ttl_seconds": 600,
       "credential_endpoint": "/rooms/{room_id}/ice-credentials",
       "secret_env": "TURN_SHARED_SECRET",
-      "ice_transport_policy": "all"
-    },
-    "cloudflare_realtime_turn_optional": {
-      "id": "cloudflare_realtime_turn_optional",
-      "label": "Optional Cloudflare Realtime anycast TURN",
-      "enabled": false,
-      "stun_urls": [
-        "stun:stun.cloudflare.com:3478"
-      ],
-      "turn_urls": [],
-      "credential_mode": "cloudflare_realtime_api",
-      "credential_ttl_seconds": 600,
-      "key_id_env": "CF_TURN_KEY_ID",
-      "api_token_env": "CF_TURN_API_TOKEN",
       "ice_transport_policy": "all"
     },
     "lan_host_only_ice": {
