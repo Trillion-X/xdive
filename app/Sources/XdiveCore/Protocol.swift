@@ -36,6 +36,10 @@ public enum EventType {
     public static let clockSync = "clock.sync"
     /// Virtual display / surface status report (client -> brain).
     public static let sessionSurface = "session.surface"
+    /// A room this Mac shares (room-messages.md): a friend's sealed message, someone left, and what the owner's screen shows.
+    public static let roomMessageIn = "room.message.in"
+    public static let roomPersonLeft = "room.person.left"
+    public static let roomItemLocal = "room.item.local"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -78,6 +82,10 @@ public enum EventType {
     public static let surfacePlacement = "surface.placement"
     /// Live runtime update of mode, target app, capture mode, or drive consent (brain -> client).
     public static let sessionConfigure = "session.configure"
+    /// For a room this Mac shares: a sealed message for the friends, and a friend's cursor to show here or take away.
+    public static let roomMessageOut = "room.message.out"
+    public static let roomCursorShow = "room.cursor.show"
+    public static let roomCursorForget = "room.cursor.forget"
     public static let error = "error"
 }
 

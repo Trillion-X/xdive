@@ -37,9 +37,6 @@ private func outbound(_ json: String) throws -> RoomMessageOutData {
     let data = try JSONEncoder().encode(RoomMessageInData(room_id: "room-1", from_actor: "maya", payload: "sealed"))
     let json = try JSONSerialization.jsonObject(with: data) as? [String: String]
     #expect(json == ["room_id": "room-1", "from_actor": "maya", "payload": "sealed"])
-    #expect(RoomFrames.messageIn == "room.message.in")
-    #expect(RoomFrames.personLeft == "room.person.left")
-    #expect(RoomFrames.messageOut == "room.message.out")
 }
 
 @Test func aMessageWithoutFromActorIsStillDecodedAndNotDropped() throws {

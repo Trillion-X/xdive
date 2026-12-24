@@ -1110,6 +1110,7 @@
             }
           },
           "then": {
+            "$ref": "#/$defs/BrainEnvelope",
             "properties": {
               "data": {
                 "$ref": "#/$defs/RoomMessageOut"
@@ -1126,6 +1127,7 @@
             }
           },
           "then": {
+            "$ref": "#/$defs/BrainEnvelope",
             "properties": {
               "data": {
                 "$ref": "#/$defs/RoomCursorShow"
@@ -1142,6 +1144,7 @@
             }
           },
           "then": {
+            "$ref": "#/$defs/BrainEnvelope",
             "properties": {
               "data": {
                 "$ref": "#/$defs/RoomCursorForget"
