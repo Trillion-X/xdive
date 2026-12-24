@@ -1504,7 +1504,7 @@
       "daemon_op": "party_set_mode",
       "mcp_exposed": true,
       "tier": 1,
-      "description": "Set PartyRoom posture (open, knock, dnd, lock) for an actor.",
+      "description": "Set who can come into a room: open, knock (they ask first), dnd or lock. Only the person can set their own room to open.",
       "tags": [
         "party",
         "posture",
@@ -1588,7 +1588,7 @@
       "daemon_op": "party_respond",
       "mcp_exposed": true,
       "tier": 1,
-      "description": "Accept or decline a pending PartyRoom knock.",
+      "description": "Answer somebody who asks to come into a room. For the person's own room you can only turn them away: letting them in is the person's answer.",
       "tags": [
         "party",
         "respond",

@@ -497,10 +497,16 @@ fn wave_b2_computer_use_session_rpcs_over_live_ws_and_socket() {
     while !ws_ready.load(Ordering::Acquire) {
         thread::sleep(Duration::from_millis(10));
     }
-    thread::sleep(Duration::from_millis(40));
 
-    // 1. `observe`
-    let obs = send_socket(&sock, &json!({ "op": "observe" }));
+    // 1. `observe`, once the picture that was sent has arrived
+    let mut obs = json!(null);
+    for _ in 0..500 {
+        obs = send_socket(&sock, &json!({ "op": "observe" }));
+        if obs["value"]["seq"] == 42 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
     assert_eq!(obs["value"]["seq"], 42, "observe failed: {obs}");
     assert_eq!(obs["value"]["width"], 320);
     assert_eq!(obs["value"]["height"], 240);

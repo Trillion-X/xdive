@@ -2930,6 +2930,9 @@ impl SurfacesPartyStore {
             .lock()
             .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
         let configured = normalize_posture_token(&g.party_policies, raw_posture);
+        if configured == "open" && actor_id == OWNER && is_an_ai(client) {
+            return Err(DaemonError::Forbidden(ONLY_THE_OWNER_OPENS.to_string()));
+        }
         let sched = req.get("schedule_availability").cloned();
         let ts = req
             .get("now")
@@ -3136,6 +3139,9 @@ impl SurfacesPartyStore {
         let knocker = [Some(from_actor.as_str()), knock["asked_by"].as_str()];
         if knocker.contains(&Some(responder.as_str())) || (client.is_some() && knocker.contains(&client)) {
             return Err(DaemonError::Forbidden("a knock is answered by the one it was for".to_string()));
+        }
+        if accept && to_actor == OWNER && is_an_ai(client) {
+            return Err(DaemonError::Forbidden(ONLY_THE_OWNER_OPENS.to_string()));
         }
 
         if let Some(obj) = knock.as_object_mut() {
@@ -4118,6 +4124,14 @@ const MAX_SHARE_SECONDS: u64 = 86_400;
 /// The person whose Mac this is.
 const OWNER: &str = "actor:local";
 
+const ONLY_THE_OWNER_OPENS: &str =
+    "Only the person can let somebody into their room. Their card is waiting in xDive. You can turn somebody away, or lock the room.";
+
+/// An AI's connection, as `McpStdioConfig` and the service's own MCP address name it.
+pub(crate) fn is_an_ai(client: Option<&str>) -> bool {
+    client.is_some_and(|name| name.starts_with("mcp_"))
+}
+
 /// Weekday (0 is Sunday) and minutes after midnight, on this Mac's clock.
 fn local_now() -> (usize, i64) {
     #[repr(C)]
@@ -4947,6 +4961,16 @@ mod tests {
         let own = ask("party_respond", json!({ "knock_id": id, "accept": true, "responded_by": OWNER }), Some("guest"));
         assert!(matches!(own, Err(DaemonError::Forbidden(_))), "answered its own knock");
         assert_eq!(status(&id), "pending");
+
+        // An AI on this Mac may turn somebody away for the owner. Letting them in is the owner's own answer.
+        let by_ai = ask("party_respond", json!({ "knock_id": id, "accept": true, "responded_by": OWNER }), Some("mcp_rust_1a_501"));
+        assert!(matches!(by_ai, Err(DaemonError::Forbidden(_))), "an AI let somebody in");
+        assert_eq!((status(&id), waiting().len()), (json!("pending"), 1));
+        for (mode, may) in [("open", false), ("lock", true), ("knock", true)] {
+            let set = ask("party_set_mode", json!({ "actor_id": OWNER, "mode": mode }), Some("mcp_rust_1a_501"));
+            assert_eq!(set.is_ok(), may, "an AI sets the owner's room to {mode}");
+        }
+        assert!(ask("party_set_mode", json!({ "mode": "open" }), Some("mcp_rust_1a_501")).is_ok(), "its own room is its own");
 
         let done = state.decision_respond(&id, "accept", None, None, None, None).unwrap();
         assert_eq!(done["execution"]["ok"], true, "{done}");
