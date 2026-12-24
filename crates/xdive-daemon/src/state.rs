@@ -2134,6 +2134,7 @@ pub struct DaemonState {
     peer_streams: crate::voice::session_ws::PeerStreamsMap,
     rules_io_lock: Mutex<()>,
     pub(crate) lists: Mutex<Option<crate::lists::Open>>,
+    web_ais: crate::mcp_web::WebAis,
     ws_subscribers: Mutex<Vec<(u64, mpsc::Sender<String>)>>,
     screen_items: RwLock<crate::screen_items_ops::ItemsMarksStore>,
     screen_drafts: RwLock<crate::screen_drafts::DraftsPatchesStore>,
@@ -2313,6 +2314,7 @@ impl DaemonState {
             peer_streams: Arc::new(Mutex::new(BTreeMap::new())),
             rules_io_lock: Mutex::new(()),
             lists: Mutex::default(),
+            web_ais: Default::default(),
             ws_subscribers: Mutex::new(Vec::new()),
             screen_items: RwLock::new(crate::screen_items_ops::ItemsMarksStore::default()),
             screen_drafts: RwLock::new(crate::screen_drafts::DraftsPatchesStore::default()),
@@ -3111,6 +3113,13 @@ impl DaemonState {
         }
     }
 
+    /// One without an open connection goes out of the list at once. For the others a row stays a while, because their program may
+    /// just be starting again.
+    pub(crate) fn leave_the_list(&self, client: &str) {
+        self.inner.write().unwrap_or_else(|e| e.into_inner()).listeners.remove(client);
+        self.release_present(client);
+    }
+
     pub fn whoami(&self, client: &str) -> Value {
         self.touch_client(client, None, None);
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
@@ -3145,6 +3154,7 @@ impl DaemonState {
     }
 
     pub fn list_actors(&self, req: Option<&Map<String, Value>>) -> Value {
+        self.web_ais.tidy(self);
         let now_s = self.monotonic_s();
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
 
@@ -3460,6 +3470,10 @@ impl DaemonState {
 
     pub(crate) fn chats(&self) -> &crate::chats::Chats {
         &self.chats
+    }
+
+    pub(crate) fn web_ais(&self) -> &crate::mcp_web::WebAis {
+        &self.web_ais
     }
 
     pub fn title_resolver(&self) -> &Arc<crate::title_resolver::TitleResolver> {

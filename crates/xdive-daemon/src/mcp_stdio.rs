@@ -55,6 +55,7 @@ impl McpStdioConfig {
     }
 }
 
+#[derive(Clone)]
 pub struct McpSessionContext {
     pub config: McpStdioConfig,
     pub client_kind: Option<String>,

@@ -894,6 +894,14 @@ impl IdentityStore {
         look().unwrap_or_default()
     }
 
+    pub fn forget_alias(&self, alias_key: &str) {
+        let Ok(conn) = self.conn.lock() else { return };
+        let _ = conn.prepare("DELETE FROM peer_identity_aliases WHERE alias_key = ?1").and_then(|stmt| {
+            stmt.bind_text(1, alias_key)?;
+            stmt.step().map(drop)
+        });
+    }
+
     /// Link `alias_key` to `canonical_key`. If BOTH already exist as separate identity rows,
     /// deterministically merges them into ONE identity (keeping any `name_locked=1` row).
     pub fn register_alias(

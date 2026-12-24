@@ -365,54 +365,31 @@ fn handle_desk_sse(
     state.unsubscribe_ws(sub_id);
 }
 
-fn handle_mcp_http_post(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Option<Value>) {
-    if let Some(expected_tok) = state.config().token.as_deref() {
-        let auth_vals: Vec<String> = req
-            .headers
-            .get("authorization")
-            .cloned()
-            .into_iter()
-            .collect();
-        let expected_header = format!("Bearer {expected_tok}");
-        if !crate::mcp_ops::check_bearer_auth(&auth_vals, &expected_header) {
-            return (
-                401,
-                Some(json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": { "code": -32001, "message": "Unauthorized" },
-                })),
-            );
-        }
-    }
-    let msg: Value = match serde_json::from_slice(&req.body) {
-        Ok(v) => v,
-        Err(e) => {
-            return (
-                400,
-                Some(json!({
-                    "jsonrpc": "2.0",
-                    "id": Value::Null,
-                    "error": { "code": -32700, "message": format!("Parse error: {e}") },
-                })),
-            );
+/// An AI at the web address (`mcp_web.rs`): a call, or its goodbye.
+fn answer_web_ai(state: &DaemonState, req: &HttpRequest) -> crate::screen_pages::RawHttpResponse {
+    let failed = |status: u16, code: i64, why: &str| (status, Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": code, "message": why } })), None);
+    let header = |name: &str| req.headers.get(name).map(String::as_str);
+    let may_come = state.config().token.as_deref().is_none_or(|token| {
+        crate::mcp_ops::check_bearer_auth(&header("authorization").map(String::from).into_iter().collect::<Vec<_>>(), &format!("Bearer {token}"))
+    });
+    let its_id = header("mcp-session-id");
+    let (status, said, new_id) = if !may_come {
+        failed(401, -32001, "Unauthorized")
+    } else if req.method == "DELETE" {
+        (if crate::mcp_web::end(state, its_id) { 204 } else { 404 }, None, None)
+    } else {
+        match serde_json::from_slice(&req.body) {
+            Ok(msg) => crate::mcp_web::answer(state, its_id, header("user-agent"), &msg),
+            Err(e) => failed(400, -32700, &format!("Parse error: {e}")),
         }
     };
-    let mcp_cfg = crate::mcp_stdio::McpStdioConfig {
-        socket_path: state.socket_path().to_path_buf(),
-        token: state.config().token.clone(),
-        client_id: format!(
-            "mcp_http_{:x}_{}",
-            crate::state::now_epoch_ms(),
-            std::process::id()
-        ),
-        hold_present: false,
-        where_map: json!({}),
-    };
-    let mut ctx = crate::mcp_stdio::McpSessionContext::new(mcp_cfg);
-    match crate::mcp_stdio::handle_jsonrpc_message(&msg, &mut ctx) {
-        Some(resp) => (200, Some(resp)),
-        None => (202, None),
+    let mut headers = vec![("Cache-Control".to_string(), "no-store".to_string())];
+    headers.extend(new_id.map(|id| (crate::mcp_web::ITS_ID.to_string(), id)));
+    crate::screen_pages::RawHttpResponse {
+        status,
+        content_type: "application/json; charset=utf-8".to_string(),
+        headers,
+        body: said.map(|said| said.to_string().into_bytes()).unwrap_or_default(),
     }
 }
 
@@ -571,12 +548,8 @@ fn handle_http_connection(mut stream: TcpStream, state: Arc<DaemonState>, shutdo
         }
     }
 
-    if req.method == "POST" && req.path == "/mcp" {
-        let (status, maybe_payload) = handle_mcp_http_post(&state, &req);
-        match maybe_payload {
-            Some(payload) => write_json_response(&mut stream, status, &payload),
-            None => write_raw_response(&mut stream, status, "application/json; charset=utf-8", b""),
-        }
+    if matches!(req.method.as_str(), "POST" | "DELETE") && req.path == "/mcp" {
+        write_custom_raw_response(&mut stream, &answer_web_ai(&state, &req), false);
         return;
     }
 
@@ -1771,10 +1744,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 Ok(v) => (200, v),
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
-        }
-        ("POST", "/mcp") => {
-            let (status, maybe_payload) = handle_mcp_http_post(state, req);
-            (status, maybe_payload.unwrap_or_else(|| json!({})))
         }
         ("POST", "/v1/mcp/validate-token") | ("POST", "/api/mcp/validate-token") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {

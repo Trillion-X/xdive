@@ -54,7 +54,7 @@ fn random_bytes(bytes_len: usize) -> Vec<u8> {
     buf
 }
 
-fn random_hex(bytes_len: usize) -> String {
+pub(crate) fn random_hex(bytes_len: usize) -> String {
     hex_encode(&random_bytes(bytes_len))
 }
 

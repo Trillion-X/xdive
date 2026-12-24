@@ -29,6 +29,7 @@ pub mod live_pictures;
 pub mod look_up;
 pub mod mcp_ops;
 pub mod mcp_stdio;
+pub mod mcp_web;
 pub mod memory_store;
 pub mod moment_tours;
 pub mod owner_rules;

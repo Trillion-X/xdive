@@ -459,6 +459,17 @@ impl DaemonState {
         self.seat_chat_at(client, before, said.clone(), place, &rows, chosen)
     }
 
+    /// Nobody says goodbye over the web address, so somebody new can sit where this connection sat. Then it gets a seat of its own.
+    pub(crate) fn leave_a_taken_seat(&self, client: &str) {
+        let this = format!("client:{client}");
+        let Some(seat) = self.identities().resolve_alias(&this).filter(|key| key.starts_with("seat:")) else { return };
+        let mut seats = held(&self.chats().seats);
+        if seats.iter().any(|(id, one)| id != client && one.left.is_none() && one.who.canonical_key == seat) {
+            seats.remove(client);
+            self.identities().forget_alias(&this);
+        }
+    }
+
     /// An app can write down after a chat connected that the chat is one of its own.
     pub(crate) fn find_the_apps_they_are_in(&self) {
         let titles = self.title_resolver();
@@ -490,7 +501,7 @@ impl DaemonState {
             // A connection lives on while xdive starts again, and is who it was.
             if let Some(key) = self.identities().resolve_alias(&this) {
                 own.push(key);
-            } else if crate::at_work::pid_of_client(client).is_some() {
+            } else if crate::at_work::pid_of_client(client).is_some() || crate::mcp_web::is_one(client) {
                 let name = id(program).or_else(|| place.program.clone()).unwrap_or_else(|| "ai".to_string());
                 let kind = format!("seat:{name}:{}:", crate::identities::avatar_seed_for(place.folder.as_deref().unwrap_or("")));
                 own.push(self.chats().free_seat(client, &place, &kind, tells, &self.identities().connections_at(&kind)));
