@@ -3546,6 +3546,8 @@ export class ScreenLayerHostApp {
     if (typeof snap.activeLayerPath === 'string') {
       this.state.activeLayerPath = snap.activeLayerPath;
     }
+    // Which picture is under the layer: only the marks made on that one show.
+    if (snap.target && typeof snap.target === 'object') this.state.target = snap.target as MarkTarget;
     if (Array.isArray(snap.selectedLayerPaths)) {
       const set = new Set((snap.selectedLayerPaths as unknown[]).filter((p): p is string => typeof p === 'string'));
       this.state.selectedLayerPaths = [...set];
