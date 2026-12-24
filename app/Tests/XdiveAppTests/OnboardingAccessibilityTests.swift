@@ -162,7 +162,7 @@ let expectedLabels: [OnboardingStep: [String]] = [
     let outcomes = HarnessMCPInstaller.connectAll(
         harnessIDs: ids,
         home: tmpHome.path,
-        commandOverride: ("/Applications/xdive.app/Contents/MacOS/xdive-daemon", ["mcp"])
+        commandOverride: ("/bin/echo", ["mcp"])
     )
     #expect(outcomes.allSatisfy { $0.connected })
     for id in ids {

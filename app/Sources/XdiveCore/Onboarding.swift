@@ -750,11 +750,7 @@ public enum ExpressOnboardingEngine {
             if let override = daemonBinaryOverride, !override.isEmpty, fm.isExecutableFile(atPath: override) {
                 return override
             }
-            let (cmd, _) = HarnessMCPInstaller.defaultMCPCommand(bundlePath: bundlePath, home: home)
-            if cmd.hasPrefix("/"), fm.isExecutableFile(atPath: cmd) {
-                return cmd
-            }
-            return nil
+            return HarnessMCPInstaller.defaultMCPCommand(bundlePath: bundlePath, home: home)?.command
         }()
 
         if let daemon = resolvedDaemon {
