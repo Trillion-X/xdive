@@ -27,6 +27,23 @@ clean_settings() {
 }
 trap clean_settings EXIT
 
+# A run that stands still never writes its last lines, so its log can't say where. With STUCK_AFTER=300 (CI sets it), tests
+# that take longer than that many seconds are ended, and the log shows what each of their threads was doing.
+end_a_stuck_run() {
+  waited=0
+  while sleep 5 && kill -0 $$ 2>/dev/null; do
+    tests=$(pgrep -P "$(pgrep -P $$ | paste -sd, -)" -f 'xctest|testing-helper' | head -1)   # only what this run started
+    [ -n "$tests" ] || continue
+    waited=$((waited + 5))
+    [ "$waited" -ge "$STUCK_AFTER" ] || continue
+    echo "The tests stand still. What each thread did after $waited seconds:"
+    sample "$tests" 1 -mayDie -file /dev/stdout | sed -n '/^Call graph/,/^Total number/p' || true
+    kill -9 "$tests"
+    return
+  done
+}
+if [ -n "${STUCK_AFTER:-}" ]; then end_a_stuck_run & fi
+
 CLT_FW=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
 CLT_LIB=/Library/Developer/CommandLineTools/Library/Developer/usr/lib
 if [ -d "$CLT_FW/Testing.framework" ] && ! xcrun --show-sdk-platform-path >/dev/null 2>&1; then
