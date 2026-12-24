@@ -155,6 +155,15 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         .trim()
         .to_string();
 
+    if op == "live_picture" {
+        crate::live_pictures::take(stream, &state, &shutdown, client.as_deref(), &req);
+        return;
+    }
+    if op == "observe" {
+        crate::live_pictures::somebody_waits();
+        crate::live_pictures::give_room(&stream);
+    }
+
     if op == "present" {
         if let Some(ref k) = kind {
             req.entry("kind".to_string())
@@ -850,7 +859,7 @@ pub fn dispatch_op(
             asked.insert("client".to_string(), json!(client));
             let screen = state.computer_rpc().screen_of(state, &asked)?;
             match op {
-                "observe" => screen.op_observe(&asked),
+                "observe" => screen.op_observe(state, &asked),
                 "find" => screen.op_find(state, &asked),
                 "elements" => screen.op_elements(&asked),
                 "mark" => screen.op_mark(state, &asked),

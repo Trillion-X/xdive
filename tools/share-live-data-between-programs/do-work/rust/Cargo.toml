@@ -1,0 +1,22 @@
+[package]
+name = "share-live-data"
+publish = false
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.82"
+license = "Apache-2.0"
+description = "One program writes, any number read the same memory live: the newest look is always there, only what changed is read, nothing is copied, nobody waits"
+
+[lib]
+name = "share_live_data"
+path = "src/lib.rs"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

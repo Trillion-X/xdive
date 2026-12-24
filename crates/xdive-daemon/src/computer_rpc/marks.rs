@@ -193,11 +193,17 @@ pub(super) fn things(value: Option<&Value>) -> Result<Vec<Where>, String> {
 }
 
 /// `[50, 0, 50, 100]` is the right half: percent. With a number above 100 they are pixels, and none above 1 means parts of 1.
-fn part(value: &Value) -> Result<[f64; 4], String> {
+pub(super) fn part(value: &Value) -> Result<[f64; 4], String> {
     let numbers: Option<Vec<f64>> = value.as_array().and_then(|all| all.iter().map(Value::as_f64).collect());
     let part: Option<[f64; 4]> = numbers.and_then(|all| all.try_into().ok()).filter(|part: &[f64; 4]| part[2] > 0.0 && part[3] > 0.0);
     let part = part.ok_or("Give box as left, top, width and height in percent, like [50, 0, 50, 100] for the right half.")?;
     Ok(if part.iter().all(|n| *n <= 1.0) { part.map(|n| n * 100.0) } else { part })
+}
+
+/// That part of a place. Pixels are pixels of the picture, whatever they are a part of.
+pub(super) fn part_of([x, y, w, h]: [f64; 4], part: [f64; 4]) -> [f64; 4] {
+    let [left, top, wide, high] = part.map(|n| n / 100.0);
+    if part.iter().any(|n| *n > 100.0) { part } else { [x + left * w, y + top * h, wide * w, high * h] }
 }
 
 /// Where a mark goes, as the app gets it, and what the answer calls it.
@@ -393,10 +399,7 @@ impl Drawing<'_> {
             return Err(filled(&rows().refusals["password"], |_| called.clone()));
         }
         if let Some(part) = mark.part.filter(|_| is_last) {
-            // Pixels are pixels of the picture, whatever they are a part of.
-            let [x, y, w, h] = part.map(|n| n.round() as i32);
-            let of = |n: f64, size: i32| (n * f64::from(size) / 100.0).round() as i32;
-            rect = if part.iter().any(|n| *n > 100.0) { [x, y, w, h] } else { [rect[0] + of(part[0], rect[2]), rect[1] + of(part[1], rect[3]), of(part[2], rect[2]), of(part[3], rect[3])] };
+            rect = part_of(rect.map(f64::from), part).map(|n| n.round() as i32);
             called = format!("that part of {called}");
         }
         let [x, y, w, h] = rect;

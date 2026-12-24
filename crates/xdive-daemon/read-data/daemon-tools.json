@@ -17,13 +17,32 @@
       "always": {
         "in_words": true
       },
-      "description": "Gives you a picture of the screen as it is now, with its size. To use something you see there, name it in xdive_act.",
+      "description": "Gives you a picture of the screen as it is now, with its size. With changed it waits until something is different from what you saw last, and shows you only that. With settled it also waits until the change is over, like a menu that opens or a page that loads. So after a step, or while you wait for a page or a person, ask with one of these instead of asking again and again. What moves by itself, like a film or a cursor that blinks, does not count until it stops. at and box show one place as sharp as the screen itself, for small text. To use something you see there, name it in xdive_act.",
       "inputSchema": {
         "type": "object",
         "properties": {
+          "changed": {
+            "type": "boolean",
+            "description": "true shows only what is different since you last looked, and waits for it. With at or box, only what changes there."
+          },
+          "settled": {
+            "type": "boolean",
+            "description": "true does what changed does, but answers once the change is over, not while it goes on."
+          },
+          "at": {
+            "type": "string",
+            "description": "Only this thing: the words on it, like \"Send\", or a number like \"#7\"."
+          },
+          "box": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "description": "Only a part of at, or of the screen: left, top, width, height in percent. [50, 0, 50, 100] is the right half."
+          },
           "timeout_s": {
             "type": "number",
-            "description": "Seconds to wait when there is no picture yet, from 0 to 15. Half a second without it."
+            "description": "Seconds to wait for a change, from 0 to 60. 10 without it."
           }
         }
       }

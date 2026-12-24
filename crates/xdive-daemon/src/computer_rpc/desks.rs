@@ -118,10 +118,20 @@ impl ComputerRpcHub {
         }
     }
 
+    /// The hubs of the desktops the app looks at now.
+    fn desk_hubs(&self) -> Vec<Arc<ComputerRpcHub>> {
+        self.desks().iter().filter_map(|desk| desk.hub.clone()).collect()
+    }
+
+    /// The screen one session of the app shows: the person's, or an AI's own desktop.
+    pub(crate) fn shown_by(self: &Arc<Self>, session: &str) -> Option<Arc<ComputerRpcHub>> {
+        let shows = |hub: &Arc<ComputerRpcHub>| hub.lock().active_session.as_ref().is_some_and(|its| its.session_id == session);
+        std::iter::once(Arc::clone(self)).chain(self.desk_hubs()).find(shows)
+    }
+
     /// Stops what every AI does on its own desktop.
     pub(super) fn cancel_desks(&self) {
-        let hubs: Vec<Arc<ComputerRpcHub>> = self.desks().iter().filter_map(|desk| desk.hub.clone()).collect();
-        for hub in hubs {
+        for hub in self.desk_hubs() {
             let _ = hub.op_cancel(&Map::new());
         }
     }
@@ -216,7 +226,7 @@ mod tests {
         let ask = json!({ "client": client });
         let ask = ask.as_object().unwrap();
         let screen = state.computer_rpc().screen_of(state, ask).map_err(|e| e.message().to_string())?;
-        screen.op_observe(ask).map(|seen| seen["seq"].as_u64().unwrap()).map_err(|e| e.message().to_string())
+        screen.op_observe(state, ask).map(|seen| seen["seq"].as_u64().unwrap()).map_err(|e| e.message().to_string())
     }
 
     #[test]

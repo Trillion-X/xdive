@@ -1,10 +1,15 @@
 //! What an AI gets when it looks, finds and acts, tried on an app that is only pretended.
 
 use super::*;
+use crate::live_pictures::{take, tests::App as Screen};
 use crate::owner_rules::RULES_FILE;
 use crate::state::DaemonConfig;
 use std::collections::VecDeque;
+use std::io::{BufRead, BufReader};
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::AtomicBool;
 use std::thread;
+use std::time::Instant;
 
 /// An app as the service sees it: it says what is on its screen, gives the person's answer to every question, and does what it
 /// is told. Everything that reached it is in `seen`, a question with a ? behind it.
@@ -587,11 +592,91 @@ fn a_line_draws_only_where_marks_have_no_tool() {
 fn a_picture_comes_with_its_size_and_how_old_it_is() {
     let app = App::open(bank());
     let hub = app.state.computer_rpc();
-    let words = |ask: Value| hub.op_observe(ask.as_object().unwrap()).unwrap()["words"].clone();
+    let words = |ask: Value| hub.op_observe(&app.state, ask.as_object().unwrap()).unwrap()["words"].clone();
     hub.record_jpeg_frame(1, vec![1; 64]);
     hub.update_frame_meta(1, Some(1728), Some(1117));
     assert_eq!(words(json!({})), Value::Null);
     assert_eq!(words(json!({ "in_words": true })), json!("This is the screen, 1728 x 1117 pixels, as it is now. Name what you see in xdive_act or xdive_mark."));
+}
+
+/// The line over which the app shows its screen in memory, as the service's own socket takes it, and what it is told first.
+fn line_to(state: &Arc<DaemonState>, client: Option<&'static str>, asked: Value) -> (BufReader<UnixStream>, Value) {
+    let (app, service) = UnixStream::pair().unwrap();
+    let state = Arc::clone(state);
+    thread::spawn(move || take(service, &state, &AtomicBool::new(false), client, asked.as_object().unwrap()));
+    let (mut app, mut first) = (BufReader::new(app), String::new());
+    app.read_line(&mut first).unwrap();
+    (app, serde_json::from_str(&first).unwrap())
+}
+
+#[test]
+fn an_ai_sees_the_screen_live_then_only_what_changed_and_any_place_sharp() {
+    let app = App::open(bank());
+    let (line, _) = line_to(&app.state, None, json!({ "session": "pretended" }));
+    let mut screen = Screen::new(1280, 800, 0);
+    screen.paint(0, 0, 1280, 800, 235);
+    screen.hand_over(line.get_ref());
+    let see = |who: &str, mut ask: Value| {
+        (ask["client"], ask["in_words"]) = (json!(who), json!(true));
+        let seen = app.state.computer_rpc().op_observe(&app.state, ask.as_object().unwrap()).unwrap();
+        let places: Vec<String> = seen["parts"].as_array().into_iter().flatten().map(|part| part["said"].as_str().unwrap().to_string()).collect();
+        (seen["words"].as_str().unwrap().to_string(), seen["jpeg"].is_string(), places)
+    };
+    let now = || json!({ "changed": true, "timeout_s": 0 });
+
+    let (words, whole, _) = see("a", json!({}));
+    assert!(whole && words.starts_with("This is the screen, 1280 x 800 pixels, as it is now."), "{words}");
+    assert_eq!(see("a", now()), ("Nothing changed on the screen since you last looked.".to_string(), false, vec![]));
+    screen.paint(300, 300, 40, 20, 16);
+    let changed = see("a", now());
+    assert_eq!((changed.1, &changed.2), (false, &vec!["256 256 to 384 320".to_string()]), "the pieces it is in, and not the whole screen");
+    assert_eq!(changed.0, "One place changed on the screen since you last looked. The numbers are pixels of the whole picture, 1280 x 800. xdive_act takes the same.");
+    assert_eq!(see("a", now()).2.len(), 0, "it was told");
+    assert!(see("b", now()).1, "another AI has not seen anything yet");
+
+    // A thing by its name, with a little around it.
+    let (words, whole, places) = see("a", json!({ "at": "Notes" }));
+    assert_eq!((words.split('.').next(), whole, places), (Some("This is \"Notes\", a field, as sharp as the screen is"), false, vec!["88 288 to 312 342".to_string()]));
+    assert_eq!(see("a", json!({ "box": [50, 0, 50, 100] })).2, ["640 0 to 1280 800"]);
+    assert!(app.state.computer_rpc().op_observe(&app.state, json!({ "at": "Zebra" }).as_object().unwrap()).is_err());
+
+    // Somebody waits for that thing to change, and hears of nothing else.
+    thread::scope(|all| {
+        let waits = all.spawn(|| see("a", json!({ "changed": true, "at": "Notes", "timeout_s": 20 })));
+        for n in 0..10 {
+            screen.paint(700, 10 * n, 8, 8, 16);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!waits.is_finished());
+        screen.paint(120, 300, 8, 8, 16);
+        let (words, _, places) = waits.join().unwrap();
+        assert!(words.starts_with("One place changed in \"Notes\", a field since you last looked."), "{words}");
+        assert_eq!(places, ["88 288 to 128 320"], "the piece it is in, as far as it belongs to that thing");
+    });
+}
+
+#[test]
+fn only_the_persons_own_app_may_show_a_screen() {
+    let app = App::open(bank());
+    let refused = |state: &Arc<DaemonState>, client, asked| line_to(state, client, asked).1["error"].as_str().map(String::from);
+    let its = json!({ "session": "pretended" });
+    assert_eq!(refused(&app.state, Some("mcp_1"), its.clone()).as_deref(), Some("Only the xDive app shows the screen."));
+    assert_eq!(refused(&app.state, None, json!({ "session": "another" })).as_deref(), Some("There is no such session."));
+    assert_eq!(refused(&app.state, None, its), None);
+
+    // A service that an app started belongs to that app, and both prove it.
+    let token = "f".repeat(64);
+    let state = Arc::new(DaemonState::new(DaemonConfig { owner_token: Some(token.clone()), ..DaemonConfig::default() }));
+    state.computer_rpc().attach_session_owned("pretended", true, mpsc::channel().0);
+    let asks = |nonce: &str, token: &str| {
+        let proof = crate::ws::owner_proof(token, crate::hub_ops::OWNER_APP_ROLE, nonce);
+        line_to(&state, None, json!({ "session": "pretended", "owner_nonce": nonce, "owner_proof": proof })).1
+    };
+    let (nonce, not_its) = (format!("{}livepicture", "a".repeat(32)), Some("That is not the app this service belongs to."));
+    assert_eq!(asks(&nonce, &"0".repeat(64))["error"].as_str(), not_its);
+    assert_eq!(asks(&"a".repeat(43), &token)["error"].as_str(), not_its, "a proof for something else opens nothing here");
+    assert_eq!(refused(&state, None, json!({ "session": "pretended" })).as_deref(), not_its);
+    assert_eq!(asks(&nonce, &token)["value"]["owner_proof"], json!(crate::ws::owner_proof(&token, crate::hub_ops::OWNER_BRAIN_ROLE, &nonce)));
 }
 
 #[test]

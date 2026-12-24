@@ -1,30 +1,31 @@
 //! The screen, for whoever helps on this computer. An AI asks the service, and the service asks the app that shows the screen,
 //! over the connection the app keeps open (`/v1/session`): what is there (`things`), to do something (`act`), to show the
-//! person something (`marks`). Here are the connection itself, the newest picture, the tasks and the mode.
+//! person something (`marks`), how it looks (`looks`). Here are the connection itself, the tasks and the mode.
 
 mod act;
 mod cursors;
 mod desks;
 mod line;
+mod looks;
 mod marks;
 mod strikes;
 mod things;
 
 use crate::action_ladder::{load_ladder_config, resolve_ladder, LadderResolution};
-use crate::check_verifier::{
-    diff_frame_bytes, fast_roi_hash64, load_check_policy, load_multimodal_endpoints,
-    run_decide_native, verify_check, CheckRequest, NativeHttpCheckClient,
-};
+use crate::check_verifier::{load_check_policy, load_multimodal_endpoints, run_decide_native, verify_check, CheckRequest, NativeHttpCheckClient};
 use crate::element_store::{AxSnapshotTable, ElementTableStore};
+use crate::live_pictures::LivePicture;
 use crate::state::{now_epoch_ms, DaemonError, DaemonState};
 use crate::target_resolver::{
     load_target_resolver_policy, parse_grounder_response, DisambiguateChoice, GrounderHit, ResolvedTarget, ResolverBackend,
 };
+pub use looks::FrameSnapshot;
+use crate::voice::session_ws::realtime::base64_encode;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Weak};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use strikes::{load_escalation_policy, EscalationPolicy, FailedStep};
 
 pub(crate) const ONLY_THE_PERSON_ALLOWS_DRIVE: &str =
@@ -38,15 +39,6 @@ static NEXT_TASK_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_CMD_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_CONFIRM_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_QUERY_SEQ: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Debug, Clone)]
-pub struct FrameSnapshot {
-    pub seq: u32,
-    pub jpeg_bytes: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-    pub ts_ms: i64,
-}
 
 #[derive(Debug, Clone)]
 pub struct SessionTaskRecord {
@@ -87,10 +79,12 @@ const MAX_RESOLVED_REFS: usize = 64;
 
 struct ComputerRpcInner {
     active_session: Option<ActiveSessionSlot>,
+    /// The newest picture an app on another computer sent, and the one before it. One on this computer shows the screen in
+    /// `ComputerRpcHub::live`.
     latest_frame: Option<FrameSnapshot>,
     prev_frame: Option<FrameSnapshot>,
-    pre_act_frame_jpeg: Option<Vec<u8>>,
-    latest_frame_hash: Option<u64>,
+    before_act: Option<looks::Before>,
+    held_back: Option<String>,
     last_act_ts_ms: Option<i64>,
     element_store: ElementTableStore,
     resolved_refs: BTreeMap<String, ResolvedTarget>,
@@ -122,8 +116,8 @@ impl Default for ComputerRpcInner {
             active_session: None,
             latest_frame: None,
             prev_frame: None,
-            pre_act_frame_jpeg: None,
-            latest_frame_hash: None,
+            before_act: None,
+            held_back: None,
             last_act_ts_ms: None,
             element_store: ElementTableStore::new(8),
             resolved_refs: BTreeMap::new(),
@@ -152,6 +146,9 @@ impl Default for ComputerRpcInner {
 
 pub struct ComputerRpcHub {
     inner: Mutex<ComputerRpcInner>,
+    /// This screen as it is now, shown by the app in memory both look at.
+    pub(crate) live: LivePicture,
+    /// Rings when a picture was sent, or a live one begins.
     frame_cv: Condvar,
     /// The desktops the AIs have. Only the hub of the person's own screen knows them.
     desks: Mutex<Vec<desks::Desk>>,
@@ -170,6 +167,7 @@ impl ComputerRpcHub {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(ComputerRpcInner::default()),
+            live: LivePicture::default(),
             frame_cv: Condvar::new(),
             desks: Mutex::new(Vec::new()),
             desk_cv: Condvar::new(),
@@ -251,32 +249,21 @@ impl ComputerRpcHub {
             .unwrap_or(false)
     }
 
-    pub fn latest_frame_dims(&self) -> (u32, u32) {
-        self.inner
-            .lock()
-            .ok()
-            .and_then(|g| g.latest_frame.as_ref().map(|f| (f.width, f.height)))
-            .filter(|&(w, h)| w > 0 && h > 0)
-            .unwrap_or((1728, 1117))
-    }
-
     /// Store a newly received JPEG screenshot frame from `/v1/session` binary frames.
     pub fn record_jpeg_frame(&self, seq: u32, jpeg_bytes: Vec<u8>) {
         if jpeg_bytes.is_empty() {
             return;
         }
         let (width, height) = parse_jpeg_dimensions(&jpeg_bytes).unwrap_or((0, 0));
-        let fhash = fast_roi_hash64(&jpeg_bytes);
         if let Ok(mut g) = self.inner.lock() {
             let prev_w = g.latest_frame.as_ref().map(|f| f.width).unwrap_or(0);
             let prev_h = g.latest_frame.as_ref().map(|f| f.height).unwrap_or(0);
             if let Some(old) = g.latest_frame.take() {
                 g.prev_frame = Some(old);
             }
-            g.latest_frame_hash = Some(fhash);
             g.latest_frame = Some(FrameSnapshot {
                 seq,
-                jpeg_bytes,
+                jpeg_bytes: jpeg_bytes.into(),
                 width: if width > 0 { width } else { prev_w },
                 height: if height > 0 { height } else { prev_h },
                 ts_ms: now_epoch_ms(),
@@ -477,11 +464,7 @@ impl ComputerRpcHub {
         found
     }
 
-    fn build_live_backend(
-        &self,
-        state: &DaemonState,
-        frame_opt: Option<FrameSnapshot>,
-    ) -> LiveResolverBackend {
+    fn build_live_backend(&self, state: &DaemonState) -> LiveResolverBackend<'_> {
         let data_dir = state.data_dir_resolved();
         let ep = crate::endpoint_cfg::resolve_active_endpoint(Some(&data_dir));
         let api_key = crate::endpoint_cfg::current_api_key(Some(&data_dir));
@@ -491,7 +474,7 @@ impl ComputerRpcHub {
             active_model: ep.as_ref().map(|e| e.model.clone()),
             active_api_key: api_key,
             active_supports_vision: true,
-            frame: frame_opt,
+            hub: self,
             litert_coreai: Arc::clone(state.litert_coreai()),
         }
     }
@@ -520,68 +503,6 @@ impl ComputerRpcHub {
     }
 
     // ------------------------------------------------------------------ Control-Socket RPCs
-
-    /// `observe`: the newest picture of the screen, with what belongs to it. With `in_words`, also said as an AI reads it.
-    pub fn op_observe(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        let wait_ms = req
-            .get("timeout_ms")
-            .and_then(|v| v.as_u64())
-            .or_else(|| {
-                req.get("timeout_s")
-                    .and_then(|v| v.as_f64())
-                    .map(|s| (s.clamp(0.0, 15.0) * 1000.0) as u64)
-            })
-            .unwrap_or(500);
-        let deadline = Instant::now() + Duration::from_millis(wait_ms);
-
-        let mut g = self
-            .inner
-            .lock()
-            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-
-        while g.latest_frame.is_none() && g.active_session.is_some() {
-            let rem = deadline.saturating_duration_since(Instant::now());
-            if rem.is_zero() {
-                break;
-            }
-            let (next_g, _) = self
-                .frame_cv
-                .wait_timeout(g, rem)
-                .map_err(|_| DaemonError::Internal("computer_rpc condvar poisoned".to_string()))?;
-            g = next_g;
-        }
-
-        let Some(frame) = g.latest_frame.clone() else {
-            return Err(DaemonError::BadRequest(NO_PICTURE_YET.to_string()));
-        };
-
-        let tasks: Vec<Value> = g.tasks.values().map(|t| t.to_mcp_json()).collect();
-        let session_id = g
-            .active_session
-            .as_ref()
-            .map(|s| s.session_id.clone());
-        let latest_table_id = g.element_store.latest_table_id().map(String::from);
-        let frame_age_ms = (now_epoch_ms() - frame.ts_ms).max(0);
-
-        let mut seen = json!({
-            "jpeg": base64_encode(&frame.jpeg_bytes),
-            "seq": frame.seq,
-            "width": frame.width,
-            "height": frame.height,
-            "ts_ms": frame.ts_ms,
-            "frame_age_ms": frame_age_ms,
-            "latest_table_id": latest_table_id,
-            "label": g.label,
-            "mode": g.mode,
-            "target_app": g.target_app,
-            "tasks": tasks,
-            "session_id": session_id,
-        });
-        if yes(req, "in_words") {
-            seen["words"] = json!(in_words(&frame, frame_age_ms, &g.mode, g.target_app.as_deref().filter(|_| g.capture_mode == "app")));
-        }
-        Ok(seen)
-    }
 
     /// `check`: Fast Pattern 113 non-vision-safe yes/no verifier (`ax_exact_delta -> roi_xxh3_diff -> ax_predicate_text -> vision_predicate`).
     pub fn op_check(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
@@ -613,30 +534,9 @@ impl ComputerRpcHub {
             .and_then(|v| v.as_i64())
             .or_else(|| self.inner.lock().ok().and_then(|g| g.last_act_ts_ms));
 
-        if let (Some(pre_seq), Some(act_ts)) = (pre_frame_seq, after_act_ts_ms) {
+        if let (Some(before), Some(acted_ms)) = (pre_frame_seq, after_act_ts_ms) {
             if self.has_active_session() {
-                let target_ts = act_ts.saturating_add(policy.post_action_settle_ms as i64);
-                let deadline = Instant::now() + Duration::from_millis(policy.post_action_wait_ms.min(2000));
-                if let Ok(mut g) = self.inner.lock() {
-                    while Instant::now() < deadline {
-                        let ready = g
-                            .latest_frame
-                            .as_ref()
-                            .map(|f| f.seq > pre_seq && f.ts_ms >= target_ts)
-                            .unwrap_or(false);
-                        if ready {
-                            break;
-                        }
-                        let rem = deadline.saturating_duration_since(Instant::now());
-                        if rem.is_zero() {
-                            break;
-                        }
-                        let Ok((next_g, _)) = self.frame_cv.wait_timeout(g, rem) else {
-                            break;
-                        };
-                        g = next_g;
-                    }
-                }
+                self.let_it_show(before, acted_ms, Duration::from_millis(policy.post_action_settle_ms), Duration::from_millis(policy.post_action_wait_ms.min(2000)));
             }
         }
 
@@ -648,28 +548,11 @@ impl ComputerRpcHub {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
-        let (post_frame_b64, post_frame_seq, frame_diff, store_snap, delta_snap) = {
-            let g = self
-                .inner
-                .lock()
-                .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-            let post_b64 = g.latest_frame.as_ref().map(|f| base64_encode(&f.jpeg_bytes));
-            let post_seq = g.latest_frame.as_ref().map(|f| f.seq);
-            let prior_bytes = g
-                .pre_act_frame_jpeg
-                .as_deref()
-                .or_else(|| g.prev_frame.as_ref().map(|f| f.jpeg_bytes.as_slice()));
-            let diff = match (prior_bytes, g.latest_frame.as_ref()) {
-                (Some(prev), Some(curr)) => Some(diff_frame_bytes(prev, &curr.jpeg_bytes)),
-                _ => None,
-            };
-            (
-                post_b64,
-                post_seq,
-                diff,
-                g.element_store.clone(),
-                g.element_store.latest_delta().cloned(),
-            )
+        let frame_diff = self.difference();
+        let now = self.picture(Duration::ZERO);
+        let (store_snap, delta_snap) = {
+            let g = self.lock();
+            (g.element_store.clone(), g.element_store.latest_delta().cloned())
         };
         let creq = CheckRequest {
             question: question.to_string(),
@@ -678,9 +561,9 @@ impl ComputerRpcHub {
             after_act_ts_ms,
             pre_table_id: req.get("pre_table_id").and_then(|v| v.as_str()).map(String::from),
             pre_frame_seq,
-            post_frame_seq,
+            post_frame_seq: now.as_ref().map(|now| now.seq),
             frame_diff,
-            post_frame_jpeg_b64: post_frame_b64,
+            post_frame_jpeg_b64: now.map(|now| base64_encode(&now.jpeg_bytes)),
         };
         // Mutex released before calling verify_check (which may invoke NativeHttpCheckClient).
         let outcome = verify_check(
@@ -918,6 +801,7 @@ impl ComputerRpcHub {
 
     /// `set_target`: Configure target app capture without stealing focus.
     pub fn op_set_target(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let frame_seq = self.picture_number().unwrap_or(0);
         let mut g = self
             .inner
             .lock()
@@ -937,7 +821,6 @@ impl ComputerRpcHub {
             .unwrap_or_else(|| if app_name.is_some() { "app".to_string() } else { "screen".to_string() });
         g.target_app = app_name.clone();
         g.capture_mode = capture_mode.clone();
-        let frame_seq = g.latest_frame.as_ref().map(|f| f.seq).unwrap_or(0);
         if let Some(ref slot) = g.active_session {
             let mut cfg_data = json!({
                 "capture_mode": capture_mode,
@@ -1089,21 +972,8 @@ impl ComputerRpcHub {
             }
         }
 
-        let (frame, session_slot) = {
-            let g = self
-                .inner
-                .lock()
-                .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-            (
-                g.latest_frame.clone(),
-                g.active_session
-                    .as_ref()
-                    .map(|s| (s.session_id.clone(), s.outbound_tx.clone())),
-            )
-        };
-        let Some(frame) = frame else {
-            return Err(DaemonError::BadRequest(NO_PICTURE_YET.to_string()));
-        };
+        let frame = self.picture(Duration::ZERO).ok_or_else(|| DaemonError::BadRequest(NO_PICTURE_YET.to_string()))?;
+        let session_slot = self.lock().active_session.as_ref().map(|s| (s.session_id.clone(), s.outbound_tx.clone()));
 
         if let Some((ref sid, ref tx)) = session_slot {
             let _ = tx.send(make_rpc_envelope(
@@ -1170,17 +1040,18 @@ impl ComputerRpcHub {
     }
 }
 
-struct LiveResolverBackend {
+struct LiveResolverBackend<'a> {
     endpoints: crate::check_verifier::MultimodalEndpointsConfig,
     active_base_url: Option<String>,
     active_model: Option<String>,
     active_api_key: Option<String>,
     active_supports_vision: bool,
-    frame: Option<FrameSnapshot>,
+    /// Whose screen it is. A picture of it is made only when nothing else finds the thing.
+    hub: &'a ComputerRpcHub,
     litert_coreai: Arc<crate::litert_coreai::LiteRtHandle>,
 }
 
-impl ResolverBackend for LiveResolverBackend {
+impl ResolverBackend for LiveResolverBackend<'_> {
     fn choose_ax_candidate(
         &self,
         query: &str,
@@ -1264,7 +1135,7 @@ impl ResolverBackend for LiveResolverBackend {
     }
 
     fn ground_visually(&self, query: &str) -> Result<Option<GrounderHit>, String> {
-        let Some(ref frame) = self.frame else {
+        let Some(frame) = self.hub.picture(Duration::ZERO) else {
             return Ok(None);
         };
         let (w, h) = (frame.width.max(1), frame.height.max(1));
@@ -1370,19 +1241,6 @@ impl ResolverBackend for LiveResolverBackend {
 
 // ------------------------------------------------------------------ Helpers
 
-/// What an AI is told with a picture.
-fn in_words(frame: &FrameSnapshot, age_ms: i64, mode: &str, app: Option<&str>) -> String {
-    let of = app.map_or_else(|| "the screen".to_string(), |app| format!("{app}, the app you work in"));
-    let when = if age_ms < 2_000 { "is now".to_string() } else { format!("was {} seconds ago", age_ms / 1_000) };
-    let how = match mode {
-        "background" => "",
-        "guide" => " You may only show, not touch (guide mode).",
-        "dry-run" => " Nothing you do here happens for real (dry-run mode).",
-        _ => " You move the person's own pointer (drive mode).",
-    };
-    format!("This is {of}, {} x {} pixels, as it {when}. Name what you see in xdive_act or xdive_mark.{how}", frame.width, frame.height)
-}
-
 /// A word or a sentence somebody sent, when there is one.
 fn text<'a>(req: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     req.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty())
@@ -1462,30 +1320,6 @@ fn parse_jpeg_dimensions(data: &[u8]) -> Option<(u32, u32)> {
         i += seg_len;
     }
     None
-}
-
-fn base64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(n & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-    }
-    out
 }
 
 #[cfg(test)]

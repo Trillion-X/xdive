@@ -31,6 +31,18 @@ pub use ws_client::{
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The values the standard itself gives (RFC 4648, part 10).
+    #[test]
+    fn bytes_become_base64_as_the_standard_says() {
+        let all = [("", ""), ("f", "Zg=="), ("fo", "Zm8="), ("foo", "Zm9v"), ("foob", "Zm9vYg=="), ("fooba", "Zm9vYmE="), ("foobar", "Zm9vYmFy")];
+        for (bytes, text) in all {
+            assert_eq!(base64_encode(bytes.as_bytes()), text);
+            assert_eq!(base64_decode(text).unwrap(), bytes.as_bytes());
+        }
+        let every: Vec<u8> = (0..=255).collect();
+        assert_eq!(base64_decode(&base64_encode(&every)).unwrap(), every);
+    }
     use crate::ws::ws_accept_key;
     use crate::voice::clause_fsm::TurnCancelToken;
     use serde_json::{json, Value};

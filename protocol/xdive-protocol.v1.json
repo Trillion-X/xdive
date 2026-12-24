@@ -2536,6 +2536,10 @@
           "pattern": "^[0-9a-f]{64}$",
           "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"xdive owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."
         },
+        "live_picture": {
+          "type": "string",
+          "description": "Only when the brain runs on the same computer as the app: the path of its control socket. There the app asks {\"op\": \"live_picture\", \"session\", \"owner_nonce\" (ending in livepicture), \"owner_proof\"} and keeps the connection open. It then hears {\"value\": {\"pictures_a_second\": n}} whenever that changes, and hands over the memory its pictures are in, beside the line {\"board\": \"live\"}. No media frames are sent then."
+        },
         "voice_transport_mode": {
           "type": [
             "string",

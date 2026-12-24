@@ -163,8 +163,10 @@ impl ComputerRpcHub {
     }
 
     fn begin<'a>(&'a self, state: &'a DaemonState, req: &'a Map<String, Value>, is_harmless: bool) -> Result<Call<'a>, DaemonError> {
-        let mut g = self.lock();
-        g.pre_act_frame_jpeg = g.latest_frame.as_ref().map(|frame| frame.jpeg_bytes.clone()); // what `check` compares with
+        self.remember_before(); // what `check` compares with
+        self.live.look(); // whoever does something looks at what it does
+        let frame_seq = self.picture_number();
+        let g = self.lock();
         let session = g.active_session.as_ref().ok_or_else(|| DaemonError::BadRequest(NOT_OPEN.to_string()))?;
         if g.mode == "drive" && !g.drive_consent && !is_harmless {
             return Err(DaemonError::Forbidden(ONLY_THE_PERSON_ALLOWS_DRIVE.to_string()));
@@ -182,7 +184,7 @@ impl ComputerRpcHub {
             confirmations: g.confirmations,
             apps: apps.cloned().collect(),
             held: g.held_keys.clone(),
-            frame_seq: g.latest_frame.as_ref().map(|frame| frame.seq),
+            frame_seq,
             stops: g.cancelled_epoch,
             policy: load_target_resolver_policy(),
             allowed: None,

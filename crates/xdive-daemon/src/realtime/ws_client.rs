@@ -29,26 +29,21 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(n & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
+    let four = |three: [u8; 3]| {
+        let n = u32::from_be_bytes([0, three[0], three[1], three[2]]);
+        [18, 12, 6, 0].map(|by| TABLE[(n >> by & 0x3F) as usize])
+    };
+    let mut out = Vec::with_capacity(bytes.len().div_ceil(3) * 4);
+    let threes = bytes.chunks_exact(3);
+    let rest = threes.remainder();
+    for three in threes {
+        out.extend_from_slice(&four([three[0], three[1], three[2]]));
     }
-    out
+    if let Some(&first) = rest.first() {
+        let last = four([first, rest.get(1).copied().unwrap_or(0), 0]);
+        out.extend_from_slice(&[last[0], last[1], if rest.len() > 1 { last[2] } else { b'=' }, b'=']);
+    }
+    String::from_utf8(out).unwrap_or_default() // always only signs of TABLE
 }
 
 pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {

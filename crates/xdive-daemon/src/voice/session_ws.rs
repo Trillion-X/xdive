@@ -20,7 +20,7 @@ use crate::ws::{owner_proof, read_ws_frame_ex, send_ws_close, write_ws_frame, Ws
 use crate::voice::clause_fsm::TurnCancelToken;
 use realtime::{
     default_transport_registry, resolve_active_stt_engine_id, AudioChunk, AudioRing,
-    EnvCredentialProvider, LatestFrameMailbox, LiveToolSpec, RealtimeEvent, RealtimeTransport,
+    EnvCredentialProvider, LiveToolSpec, RealtimeEvent, RealtimeTransport,
     ToolWorkerPool, TransportCatalog, TxWakeup, VideoFrame,
 };
 use serde_json::{json, Map, Value};
@@ -1020,12 +1020,10 @@ struct SessionRuntimeState {
     live_adapter_id: Option<String>,
     peer_streams: PeerStreamsMap,
     tool_pool: Arc<ToolWorkerPool>,
-    frame_mailbox: Arc<LatestFrameMailbox>,
     audio_seq: u64,
     mode: String,
     target_app: Option<String>,
     frontmost_app: Option<String>,
-    last_frame_seq: u32,
     voice_override: Option<String>,
     synthesize_only_tts: bool,
     clock_offset_s: Option<f64>,
@@ -1192,7 +1190,6 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         vec!["act".to_string(), "draw".to_string()],
         session_cancel.clone(),
     ));
-    let frame_mailbox = Arc::new(LatestFrameMailbox::new(Arc::new(TxWakeup::new())));
 
     let mut sess = SessionRuntimeState {
         session_id: format!("rust-sess-{}", now_epoch_ms()),
@@ -1207,12 +1204,10 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         live_adapter_id: None,
         peer_streams: Arc::clone(&peer_streams),
         tool_pool,
-        frame_mailbox,
         audio_seq: 0,
         mode: "background".to_string(),
         target_app: None,
         frontmost_app: None,
-        last_frame_seq: 0,
         voice_override: None,
         synthesize_only_tts: std::env::var("XDIVE_VOICE_MUTE_LOCAL_TTS").as_deref() == Ok("1"),
         clock_offset_s: None,
@@ -1286,6 +1281,11 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
             }
         });
 
+    let voices_see = {
+        let (state, voices, paused, over) = (Arc::clone(&state), Arc::clone(&peer_streams), Arc::clone(&mic_paused), Arc::clone(&stop_actors_poll));
+        thread::Builder::new().name("xdive-voices-see".to_string()).spawn(move || show_voices_the_screen(&state, &voices, &paused, &over))
+    };
+
     loop {
         match read_ws_frame_ex(&mut stream) {
             Ok(Some(WsFrameEx::Ping(data))) => {
@@ -1354,7 +1354,6 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     let close_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
     let _ = rollback_active_speculative_epochs(&sess.spec_ledger, close_epoch, "session_closed");
     sess.tool_pool.cancel_all("session_closed");
-    sess.frame_mailbox.close();
     for t in closed_transports {
         t.close(1000, "session_closed");
     }
@@ -1371,6 +1370,9 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     if let Ok(h) = turn_worker_handle {
         let _ = h.join();
     }
+    if let Ok(h) = voices_see {
+        let _ = h.join();
+    }
     if let Ok(h) = actors_poll_handle {
         let _ = h.join();
     }
@@ -1379,6 +1381,29 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     }
     if let Ok(h) = writer_handle {
         let _ = h.join();
+    }
+}
+
+/// Gives every live voice the person's screen with their pointer in it: at most four pictures a second, only when something
+/// is different, and none while the person has paused.
+fn show_voices_the_screen(state: &DaemonState, voices: &PeerStreamsMap, paused: &AtomicBool, over: &AtomicBool) {
+    let (mut last, mut to) = (None, Vec::new());
+    while !over.load(Ordering::Acquire) {
+        thread::sleep(Duration::from_millis(250));
+        let voices = all_live_peer_transports(voices);
+        let now: Vec<*const ()> = voices.iter().map(|voice| Arc::as_ptr(voice).cast()).collect();
+        if now != to {
+            (last, to) = (None, now); // a new one has seen nothing yet
+        }
+        if voices.is_empty() || paused.load(Ordering::Acquire) {
+            continue;
+        }
+        let Some(seen) = state.computer_rpc().live.for_a_voice(last) else { continue };
+        last = Some((seen.number, seen.pointer));
+        let frame = VideoFrame::from_jpeg(seen.image.bytes, seen.image.width, seen.image.height, seen.number as u32);
+        for voice in voices {
+            let _ = voice.offer_frame(frame.clone());
+        }
     }
 }
 
@@ -1399,16 +1424,11 @@ fn handle_binary_frame(
     let (pcm_payload, is_pcm) = match MediaFrame::decode(bytes) {
         Ok(mf) => match mf.kind {
             MediaKind::Jpeg => {
-                sess.last_frame_seq = mf.seq;
                 let frame = VideoFrame::from_jpeg(mf.payload.clone(), 0, 0, mf.seq);
-                sess.frame_mailbox.publish(frame.clone());
                 for transport in all_live_peer_transports(&sess.peer_streams) {
                     let _ = transport.offer_frame(frame.clone());
                 }
                 sess.screen.record_jpeg_frame(mf.seq, mf.payload);
-                if sess.is_desk {
-                    state.computer_rpc().rest_desks();
-                }
                 (Vec::new(), false)
             }
             MediaKind::Pcm16 => (mf.payload, true),
@@ -1831,7 +1851,7 @@ fn handle_text_frame(
                 sess.is_desk = true;
                 state.voice_runtime().unregister_session(&sess.session_id); // nobody is spoken to there
                 sess.session_open = true;
-                let mut created = json!({ "session": sess.session_id, "session_id": sess.session_id });
+                let mut created = json!({ "session": sess.session_id, "session_id": sess.session_id, "live_picture": state.socket_path() });
                 if let Some(proof) = brain_proof {
                     created["owner_proof"] = Value::String(proof);
                 }
@@ -1872,6 +1892,7 @@ fn handle_text_frame(
             let mut created_data = json!({
                 "session": sess.session_id,
                 "session_id": sess.session_id,
+                "live_picture": state.socket_path(),
                 "brain": format!("{DAEMON_NAME}/{DAEMON_VERSION}"),
                 "provider": state.config().app_provider.clone().unwrap_or_else(|| "local:splash".to_string()),
                 "stt": if readiness["parakeet_stt_ready"].as_bool().unwrap_or(false) { active_stt_id } else { "local".to_string() },
@@ -2486,7 +2507,6 @@ fn handle_text_frame(
 
         "media.frame.meta" => {
             if let Some(seq) = data.get("seq").and_then(|v| v.as_u64()) {
-                sess.last_frame_seq = seq as u32;
                 let w = data.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
                 let h = data.get("height").and_then(|v| v.as_u64()).map(|n| n as u32);
                 sess.screen.update_frame_meta(seq as u32, w, h);
@@ -2504,6 +2524,7 @@ fn handle_text_frame(
                     .collect::<Vec<_>>()
             });
             sess.screen.sync_client_state(app, held);
+            sess.screen.sync_held_back(data.get("frames_held").and_then(|v| v.as_str()));
             if let Some(vqe) = data
                 .get("vqe_backend")
                 .and_then(|v| v.as_str())
@@ -4241,7 +4262,7 @@ fn dispatch_live_tool(
     match tool_name {
         "observe" => state
             .computer_rpc()
-            .op_observe(map)
+            .op_observe(state, map)
             .map_err(|e| (e.message().to_string(), false)),
         "find" => state
             .computer_rpc()

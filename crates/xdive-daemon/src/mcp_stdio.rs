@@ -104,6 +104,8 @@ pub fn call_unix_control_socket(
                 .clamp(1.0, 60.0);
             Duration::from_secs_f64(req_s + 5.0)
         }
+        // It may wait a minute for something to change.
+        "observe" => Duration::from_secs(75),
         // The person has a minute for each question. One who hears "no answer" before that would do it all twice.
         "act" | "mark" => Duration::from_secs(600),
         _ => Duration::from_secs(30),
@@ -128,6 +130,7 @@ pub fn call_unix_control_socket(
 
 /// Entrypoint for `xdive-daemon mcp` CLI subcommand.
 pub fn run_stdio_server(config: McpStdioConfig) -> io::Result<()> {
+    crate::live_pictures::somebody_waits(); // all this program does is hand answers to an AI
     let stop_flag = Arc::new(AtomicBool::new(false));
     let present_handle = if config.hold_present {
         let sock = config.socket_path.clone();
@@ -374,7 +377,8 @@ fn decisions(ctx: &McpSessionContext, ask: &Map<String, Value>) -> Result<Value,
 
 /// An answer as an AI reads it: words as they are, lines one under the other, a picture as a picture, the rest as JSON.
 fn tool_answer(mut answer: Value) -> Value {
-    let picture = answer.as_object_mut().and_then(|answer| answer.remove("jpeg")).filter(Value::is_string);
+    let mut take = |key: &str| answer.as_object_mut().and_then(|answer| answer.remove(key));
+    let (whole, parts) = (take("jpeg").filter(Value::is_string), take("parts"));
     let said = answer.get("words").unwrap_or(&answer);
     let text = match said {
         Value::String(words) => words.clone(),
@@ -383,8 +387,11 @@ fn tool_answer(mut answer: Value) -> Value {
         }
         other => other.to_string(),
     };
-    let picture = picture.map(|jpeg| json!({ "type": "image", "data": jpeg, "mimeType": "image/jpeg" }));
-    let content: Vec<Value> = std::iter::once(json!({ "type": "text", "text": text })).chain(picture).collect();
+    let words = |text: &Value| json!({ "type": "text", "text": text });
+    let picture = |data: &Value, kind: &Value| json!({ "type": "image", "data": data, "mimeType": kind });
+    let parts = parts.iter().filter_map(Value::as_array).flatten().flat_map(|part| [words(&part["said"]), picture(&part["data"], &part["type"])]);
+    let whole = whole.iter().map(|jpeg| picture(jpeg, &json!("image/jpeg")));
+    let content: Vec<Value> = std::iter::once(words(&json!(text))).chain(whole).chain(parts).collect();
     json!({ "content": content, "isError": false })
 }
 
@@ -470,6 +477,18 @@ mod tests {
         ] {
             assert!(names.contains(required), "missing MCP tool definition: {required}");
         }
+    }
+
+    #[test]
+    fn a_picture_comes_after_the_words_about_it() {
+        let whole = tool_answer(json!({ "words": "This is the screen.", "jpeg": "AAAA", "seq": 3 }));
+        assert_eq!(whole["content"], json!([{ "type": "text", "text": "This is the screen." }, { "type": "image", "data": "AAAA", "mimeType": "image/jpeg" }]));
+        let part = |said: &str| json!({ "place": [1, 2, 3, 4], "said": said, "width": 6, "height": 8, "type": "image/png", "data": "BBBB" });
+        let parts = tool_answer(json!({ "words": "2 places changed.", "parts": [part("1 2 to 4 6"), part("9 9 to 12 13")] }));
+        let picture = json!({ "type": "image", "data": "BBBB", "mimeType": "image/png" });
+        let text = |text: &str| json!({ "type": "text", "text": text });
+        assert_eq!(parts["content"], json!([text("2 places changed."), text("1 2 to 4 6"), picture, text("9 9 to 12 13"), picture]));
+        assert_eq!(tool_answer(json!({ "words": "Nothing changed.", "parts": [] }))["content"], json!([text("Nothing changed.")]));
     }
 
     #[test]

@@ -22,6 +22,7 @@ pub mod hub_lifecycle;
 pub mod hub_ops;
 pub mod identities;
 pub mod litert_coreai;
+pub mod live_pictures;
 pub mod look_up;
 pub mod mcp_ops;
 pub mod mcp_stdio;

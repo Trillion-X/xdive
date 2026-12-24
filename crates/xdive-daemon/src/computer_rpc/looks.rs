@@ -1,0 +1,290 @@
+//! `observe`: what an AI sees. The app on this computer shows the screen in memory both can look at
+//! ([`crate::live_pictures`]), so the newest picture is always there, an AI gets only what changed since it last looked, and
+//! one place as sharp as the screen itself. An app on another computer sends a picture a few times a second instead.
+//! Whatever else needs a picture gets it here too.
+
+use super::marks::{part, part_of};
+use super::things::Asking;
+use super::{line::on, text, who, yes, base64_encode, ComputerRpcHub, NO_PICTURE_YET};
+use crate::check_verifier::{diff_frame_bytes, FrameDiff};
+use crate::live_pictures::{Image, Known, Part, Since, Wait, Whole, WAKES_WITHIN};
+use crate::look_up::said;
+use crate::state::{now_epoch_ms, DaemonError, DaemonState};
+use crate::target_resolver::load_target_resolver_policy;
+use serde_json::{json, Map, Value};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// How long an AI waits for the first picture, and for a change, when it doesn't say. And how long at most.
+const FIRST: Duration = Duration::from_millis(500);
+const CHANGE: Duration = Duration::from_secs(10);
+const LONGEST: Duration = Duration::from_secs(60);
+/// A thing is shown with this much around it, in pixels of the whole picture.
+const AROUND: f64 = 12.0;
+
+/// One picture of all of the screen.
+#[derive(Debug, Clone)]
+pub struct FrameSnapshot {
+    /// The number of the look it shows. The app counts the same.
+    pub seq: u32,
+    pub jpeg_bytes: Arc<[u8]>,
+    pub width: u32,
+    pub height: u32,
+    pub ts_ms: i64,
+}
+
+impl From<Whole> for FrameSnapshot {
+    fn from(now: Whole) -> Self {
+        Self { seq: now.number as u32, jpeg_bytes: now.image.bytes, width: now.image.width, height: now.image.height, ts_ms: now_epoch_ms() - now.age_ms as i64 }
+    }
+}
+
+/// How the screen was before an AI last did something on it.
+#[derive(Clone)]
+pub(super) enum Before {
+    Look(u64),
+    Sent(Arc<[u8]>),
+}
+
+/// A place somebody asked for, in pixels of the whole picture, and what the answer calls it.
+struct Place {
+    at: [f64; 4],
+    called: String,
+}
+
+/// What an AI gets.
+enum Seen {
+    All(FrameSnapshot),
+    /// Some parts of the look it knows now, so many milliseconds old, and what is said about them.
+    Only { knows: Known, age_ms: u64, parts: Vec<Part>, words: String },
+}
+
+impl ComputerRpcHub {
+    /// Whether there is a picture of the screen, waiting at most `most` for the first one.
+    fn has_picture(&self, most: Duration) -> bool {
+        // The app takes no pictures while nobody looks. It begins again when somebody does.
+        let wakes = self.live.can_show() && !self.live.is_here();
+        if wakes {
+            self.live.look();
+        }
+        let end = Instant::now() + if wakes { most.max(WAKES_WITHIN) } else { most };
+        loop {
+            if self.live.is_here() {
+                return true;
+            }
+            let g = self.lock();
+            let left = end.saturating_duration_since(Instant::now());
+            if g.latest_frame.is_some() || g.active_session.is_none() || left.is_zero() {
+                return g.latest_frame.is_some();
+            }
+            // Either road wakes this. A live picture may begin a moment after the app says it will come.
+            drop(self.frame_cv.wait_timeout(g, left.min(Duration::from_millis(20))));
+        }
+    }
+
+    /// The newest picture of all of the screen, waiting at most `most` for the first one.
+    pub(super) fn picture(&self, most: Duration) -> Option<FrameSnapshot> {
+        self.has_picture(most).then(|| self.live.whole(Duration::ZERO).map(Into::into).or_else(|| self.lock().latest_frame.clone()))?
+    }
+
+    /// The number of the newest picture, without making one.
+    pub(super) fn picture_number(&self) -> Option<u32> {
+        self.live.number().map(|n| n as u32).or_else(|| self.lock().latest_frame.as_ref().map(|sent| sent.seq))
+    }
+
+    /// The size of the picture an AI gets of all of the screen.
+    pub fn latest_frame_dims(&self) -> (u32, u32) {
+        let sent = || self.lock().latest_frame.as_ref().map(|sent| (sent.width, sent.height));
+        self.live.size().or_else(sent).filter(|&(w, h)| w > 0 && h > 0).unwrap_or((1728, 1117))
+    }
+
+    /// The app shows this screen live from now on, so what it sent before is no picture of it any more.
+    pub(crate) fn picture_came(&self) {
+        let mut g = self.lock();
+        (g.latest_frame, g.prev_frame, g.before_act) = (None, None, None);
+        drop(g);
+        self.frame_cv.notify_all();
+    }
+
+    /// Why the app shows no new picture now, when it can't tell whether a password shows in it.
+    pub fn sync_held_back(&self, why: Option<&str>) {
+        self.lock().held_back = why.map(|why| why.trim_start_matches("frame held: ").to_string());
+    }
+
+    /// Remembers how the screen is, for telling afterwards what an AI's step changed.
+    pub(super) fn remember_before(&self) {
+        let look = self.live.number().map(Before::Look);
+        let mut g = self.lock();
+        g.before_act = look.or_else(|| g.latest_frame.as_ref().map(|sent| Before::Sent(Arc::clone(&sent.jpeg_bytes))));
+    }
+
+    /// Waits until the screen has had `settle` to show what was done at `acted_ms`, at most `most` long.
+    pub(super) fn let_it_show(&self, before: u32, acted_ms: i64, settle: Duration, most: Duration) {
+        let (from, end) = (acted_ms + settle.as_millis() as i64, Instant::now() + most);
+        if self.live.can_show() {
+            // It is never more than a moment old, so only the time has to pass.
+            thread::sleep(Duration::from_millis((from - now_epoch_ms()).max(0) as u64).min(most));
+            return;
+        }
+        let mut g = self.lock();
+        while g.active_session.is_some() && !g.latest_frame.as_ref().is_some_and(|sent| sent.seq > before && sent.ts_ms >= from) {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return;
+            }
+            g = self.frame_cv.wait_timeout(g, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    /// How much of the screen changed since an AI last did something, or since the picture before.
+    pub(super) fn difference(&self) -> Option<FrameDiff> {
+        let (before, last, sent) = {
+            let g = self.lock();
+            (g.before_act.clone(), g.prev_frame.clone(), g.latest_frame.clone())
+        };
+        if let Some(now) = self.live.number() {
+            let Some(Before::Look(then)) = before else { return None };
+            return Some(FrameDiff { pre_hash: then, post_hash: now, changed_fraction: self.live.share_changed_since(then)?, bbox: None });
+        }
+        let then = if let Some(Before::Sent(then)) = before { then } else { last?.jpeg_bytes };
+        Some(diff_frame_bytes(&then, &sent?.jpeg_bytes))
+    }
+
+    /// `observe`: `{changed?, settled?, at?, box?, timeout_s?}`. With `in_words`, also said as an AI reads it.
+    pub fn op_observe(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        let none = || {
+            let held = self.lock().held_back.as_ref().map(|why| format!("The picture of the screen is held back now: {why}. Try again in a moment, or ask the person to click somewhere else."));
+            DaemonError::BadRequest(held.unwrap_or_else(|| NO_PICTURE_YET.to_string()))
+        };
+        let seconds = req.get("timeout_ms").and_then(Value::as_f64).map(|ms| ms / 1000.0).or_else(|| req.get("timeout_s").and_then(Value::as_f64));
+        let waits = |or: Duration| seconds.filter(|s| s.is_finite()).map_or(or, |s| Duration::from_secs_f64(s.clamp(0.0, LONGEST.as_secs_f64())));
+        let settled = yes(req, "settled");
+        let changed = yes(req, "changed") || settled;
+        // The first picture may still be on its way. Everything else here is about one that is there.
+        if !self.has_picture(if changed { FIRST } else { waits(FIRST) }) {
+            return Err(none());
+        }
+        let (who, place) = (who(req), self.place(state, req)?);
+        if !self.live.is_here() || (!changed && place.is_none()) {
+            let all = self.picture(FIRST).ok_or_else(none)?;
+            self.live.gave(&who, u64::from(all.seq).into());
+            return Ok(self.seen(req, Seen::All(all)));
+        }
+
+        let asks = place.as_ref().map_or_else(|| who.clone(), |place| format!("{who} {:.0?}", place.at));
+        let (at, called) = place.map_or((None, None), |place| (Some(place.at), Some(place.called)));
+        let seen = if changed {
+            let most = waits(CHANGE);
+            let known = [&who, &asks].map(|whom| self.live.given(whom)).into_iter().max_by_key(|known| known.number).unwrap_or_default();
+            let of = called.map_or_else(|| "on the screen".to_string(), |called| format!("in {called}"));
+            match self.live.changed_since(Wait { known, place: at, over: settled, most }) {
+                Since::Gone => return Err(none()),
+                Since::Whole(now) => Seen::All(now.into()),
+                Since::Told { knows, age_ms, parts, moves } => {
+                    let mut words = match parts.len() {
+                        0 if most.is_zero() => format!("Nothing changed {of} since you last looked."),
+                        0 => format!("Nothing changed {of} in the last {} seconds.", (most.as_secs_f64() * 10.0).round() / 10.0),
+                        1 => format!("One place changed {of} since you last looked."),
+                        count => format!("{count} places changed {of} since you last looked."),
+                    };
+                    if !moves.is_empty() {
+                        let places: Vec<String> = moves.iter().map(|place| from_to(*place)).collect();
+                        words += &format!(" Left out is what moves by itself, at {}.", places.join(" and at "));
+                    }
+                    Seen::Only { knows, age_ms, parts, words }
+                }
+            }
+        } else {
+            let (number, age_ms, part) = self.live.part(at.unwrap_or_default(), FIRST).ok_or_else(none)?;
+            Seen::Only { knows: number.into(), age_ms, parts: vec![part], words: format!("This is {}, as sharp as the screen is.", called.unwrap_or_default()) }
+        };
+        self.live.gave(&asks, match &seen {
+            Seen::All(all) => u64::from(all.seq).into(),
+            Seen::Only { knows, .. } => knows.clone(),
+        });
+        Ok(self.seen(req, seen))
+    }
+
+    /// The place an AI asks for: a thing by its name or number, and with `box` only a part of that, or of the screen.
+    fn place(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Option<Place>, DaemonError> {
+        let share = req.get("box").filter(|share| !share.is_null()).map(part).transpose().map_err(DaemonError::BadRequest)?;
+        let Some(words) = text(req, "at") else {
+            let (w, h) = self.latest_frame_dims();
+            return Ok(share.map(|share| Place { at: part_of([0.0, 0.0, w.into(), h.into()], share), called: "that part of the screen".to_string() }));
+        };
+        let (who, policy) = (who(req), load_target_resolver_policy());
+        let found = self.meant(Asking { state, who: &who, policy: &policy }, &on(words), None).map_err(|no| DaemonError::BadRequest(no.said))?;
+        let (w, h) = (f64::from(found.w.max(1)), f64::from(found.h.max(1)));
+        let mut at = [f64::from(found.x) - w / 2.0, f64::from(found.y) - h / 2.0, w, h];
+        let mut called = found.thing.as_ref().map_or_else(|| format!("what looks like \"{}\"", found.target_query), |el| said(el, &policy));
+        if let Some(share) = share {
+            at = part_of(at, share);
+            called = format!("that part of {called}");
+        } else {
+            at = [at[0] - AROUND, at[1] - AROUND, at[2] + 2.0 * AROUND, at[3] + 2.0 * AROUND];
+        }
+        Ok(Some(Place { at, called }))
+    }
+
+    /// The answer, with what else belongs to it.
+    fn seen(&self, req: &Map<String, Value>, seen: Seen) -> Value {
+        let (width, height) = if let Seen::All(all) = &seen { (all.width, all.height) } else { self.latest_frame_dims() };
+        let (number, age_ms) = match &seen {
+            Seen::All(all) => (all.seq, (now_epoch_ms() - all.ts_ms).max(0)),
+            Seen::Only { knows, age_ms, .. } => (knows.number as u32, *age_ms as i64),
+        };
+        let g = self.lock();
+        let mut answer = json!({
+            "seq": number,
+            "width": width,
+            "height": height,
+            "ts_ms": now_epoch_ms() - age_ms,
+            "frame_age_ms": age_ms,
+            "pointer": self.live.pointer(),
+            "latest_table_id": g.element_store.latest_table_id(),
+            "label": g.label,
+            "mode": g.mode,
+            "target_app": g.target_app,
+            "tasks": g.tasks.values().map(|task| task.to_mcp_json()).collect::<Vec<_>>(),
+            "session_id": g.active_session.as_ref().map(|session| &session.session_id),
+        });
+        let words = match seen {
+            Seen::All(all) => {
+                answer["jpeg"] = json!(base64_encode(&all.jpeg_bytes));
+                in_words(&all, age_ms, &g.mode, g.target_app.as_deref().filter(|_| g.capture_mode == "app"), self.live.pointer())
+            }
+            Seen::Only { parts, words, .. } => {
+                answer["parts"] = parts.iter().map(shown).collect();
+                if parts.is_empty() { words } else { format!("{words} The numbers are pixels of the whole picture, {width} x {height}. xdive_act takes the same.") }
+            }
+        };
+        if yes(req, "in_words") {
+            answer["words"] = json!(words);
+        }
+        answer
+    }
+}
+
+/// A place as an AI says it: from its top left to its bottom right.
+fn from_to([x, y, w, h]: [u32; 4]) -> String {
+    format!("{x} {y} to {} {}", x + w, y + h)
+}
+
+fn shown(Part { place, image: Image { width, height, kind, bytes } }: &Part) -> Value {
+    json!({ "place": place, "said": from_to(*place), "width": width, "height": height, "type": kind, "data": base64_encode(bytes) })
+}
+
+/// What an AI is told with a picture. The pointer is not in a live one.
+fn in_words(frame: &FrameSnapshot, age_ms: i64, mode: &str, app: Option<&str>, pointer: Option<[u32; 2]>) -> String {
+    let of = app.map_or_else(|| "the screen".to_string(), |app| format!("{app}, the app you work in"));
+    let when = if age_ms < 2_000 { "is now".to_string() } else { format!("was {} seconds ago", age_ms / 1_000) };
+    let how = match mode {
+        "background" => "",
+        "guide" => " You may only show, not touch (guide mode).",
+        "dry-run" => " Nothing you do here happens for real (dry-run mode).",
+        _ => " You move the person's own pointer (drive mode).",
+    };
+    let pointer = pointer.map(|[x, y]| format!(" The person's pointer is at {x} {y}.")).unwrap_or_default();
+    format!("This is {of}, {} x {} pixels, as it {when}.{pointer} Name what you see in xdive_act or xdive_mark.{how}", frame.width, frame.height)
+}

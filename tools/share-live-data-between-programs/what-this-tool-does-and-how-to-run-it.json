@@ -1,0 +1,14 @@
+{
+  "kind": "tool-card",
+  "id": "tool:share-live-data-between-programs",
+  "label": "Share live data between programs: one writes, any number read the same memory",
+  "job": "Let one program show a picture, or any set of small things that change, to any number of other programs on the same computer. Readers always get the newest whole version, can ask what changed since they last looked, copy nothing and wait for nobody. Memory has a fixed limit, never becomes a file, and is wiped at the end.",
+  "status": "active",
+  "how_to_run": "A Rust crate at do-work/rust (share-live-data), with a C header at do-work/rust/include/share_live_data.h, and a Swift package at do-work/share-live-data-swift. See README.md. Tests: cargo test --release in do-work/rust and in test/memory-order, then swift test in do-work/share-live-data-swift.",
+  "needs": [
+    "macOS 14 or later, or Linux",
+    "A Unix socket between the two programs, to hand over the right to read"
+  ],
+  "placements": ["placement:your-computer"],
+  "records": []
+}
