@@ -89,6 +89,38 @@ public final class PicturePlace: ObservableObject {
     public init() {}
 }
 
+/// A screen about one thing: what it looks like, and the words and keys that go with it. They stand in the middle, one under
+/// the other, or side by side while the phone lies on its side, and scroll when there is no room for them.
+public struct RoomMiddle<Thing: View, Words: View>: View {
+    let thing: Thing
+    let words: Words
+    public init(@ViewBuilder thing: () -> Thing, @ViewBuilder words: () -> Words) {
+        self.thing = thing()
+        self.words = words()
+    }
+
+    public var body: some View {
+        // Measured from outside: a scroll view asked for its own width from within never comes to rest while the phone turns.
+        GeometryReader { place in
+            let layout = place.isSideways ? AnyLayout(HStackLayout(spacing: 40)) : AnyLayout(VStackLayout(spacing: 32))
+            ScrollView {
+                layout { thing; words.frame(maxWidth: 360) }
+                    .padding(.horizontal, 32)
+                    .padding(.vertical, 24)
+                    .frame(maxWidth: .infinity, minHeight: place.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+}
+
+public extension GeometryProxy {
+    /// The phone lies on its side. The edges that are kept clear count too, so a keyboard changes nothing.
+    var isSideways: Bool {
+        size.width + safeAreaInsets.leading + safeAreaInsets.trailing > size.height + safeAreaInsets.top + safeAreaInsets.bottom
+    }
+}
+
 public extension View {
     /// Stands above the keyboard, also in an app whose own screens stay still behind it.
     func aboveKeyboard() -> some View { modifier(AboveKeyboard()) }
@@ -205,8 +237,16 @@ public struct SharedScreen: View {
         .animation(.easeInOut(duration: isStill ? 0.12 : 0.6), value: isLost)
         .ignoresSafeArea()
         // Somebody who watches touches nothing for a long time. The display stays on for them while there is a picture.
-        .onChange(of: picture != nil && !isLost, initial: true) { _, isWatched in UIApplication.shared.isIdleTimerDisabled = isWatched }
-        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
+        .onChange(of: picture != nil && !isLost, initial: true) { _, isWatched in stayOn(isWatched) }
+        .onDisappear { stayOn(false) }
+    }
+
+    /// The pictures that are watched now: a room and the person's own computer can both be open, and one may go first.
+    private static var watched: Set<ObjectIdentifier> = []
+
+    private func stayOn(_ isWatched: Bool) {
+        if isWatched { Self.watched.insert(ObjectIdentifier(place)) } else { Self.watched.remove(ObjectIdentifier(place)) }
+        UIApplication.shared.isIdleTimerDisabled = !Self.watched.isEmpty
     }
 
     private struct Following: View {

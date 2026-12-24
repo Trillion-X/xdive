@@ -25,24 +25,18 @@ struct RoomDoor: View {
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        let layout = isSideways ? AnyLayout(HStackLayout(spacing: 40)) : AnyLayout(VStackLayout(spacing: 32))
-        ScrollView {
-            layout {
-                if !isTyping { window.transition(.scale(scale: 0.7).combined(with: .opacity)) }
-                VStack(spacing: 24) {
-                    Text(problem ?? title).font(look.font(.display)).foregroundStyle(look.inkColor).multilineTextAlignment(.center)
-                        .fixedSize(horizontal: false, vertical: true).contentTransition(.opacity).id(problem ?? title).transition(.blurReplace)
-                    if isTyping { CodeField(code: $code, wrongs: wrongs, isBusy: isBusy).onChange(of: code) { if code.count == 6 { Task { await enter() } } } }
-                    main
-                }
-                .frame(maxWidth: 360)
+        RoomMiddle {
+            if !isTyping { window.transition(.scale(scale: 0.7).combined(with: .opacity)) }
+        } words: {
+            VStack(spacing: 24) {
+                Text(problem ?? title).font(look.font(.display)).foregroundStyle(look.inkColor).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true).contentTransition(.opacity).id(problem ?? title).transition(.blurReplace)
+                if isTyping { CodeField(code: $code, wrongs: wrongs, isBusy: isBusy).onChange(of: code) { if code.count == 6 { Task { await enter() } } } }
+                main
+                if isSideways { others }
             }
-            .padding(.horizontal, 32)
-            .padding(.vertical, 24)
-            .containerRelativeFrame([.horizontal, .vertical])
         }
-        .scrollBounceBehavior(.basedOnSize)
-        .safeAreaInset(edge: .bottom) { others }
+        .safeAreaInset(edge: .bottom) { if !isSideways { others.padding(.horizontal, 16).padding(.bottom, 12) } }
         .aboveKeyboard()
         .overlay(alignment: .topTrailing) {
             if let leave {
@@ -117,8 +111,6 @@ struct RoomDoor: View {
             }
         }
         .frame(maxWidth: 400)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 12)
     }
 
     private func quiet(_ title: String, _ act: @escaping () -> Void) -> some View {

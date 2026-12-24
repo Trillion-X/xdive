@@ -60,7 +60,7 @@ private struct RoomScene: View {
 
     var body: some View {
         GeometryReader { proxy in
-            let isSideways = proxy.size.width > proxy.size.height
+            let isSideways = proxy.isSideways
             ZStack {
                 if bringsLight { RoomLight().ignoresSafeArea() }
                 switch scene {

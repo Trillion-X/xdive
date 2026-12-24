@@ -1,4 +1,5 @@
 import Foundation
+import JavaScriptCore
 import Network
 import XCTest
 @testable import XdiveRoomKit
@@ -117,6 +118,27 @@ final class RoomFactsTests: XCTestCase {
         XCTAssertEqual(app.pageURL.scheme, "https")
         XCTAssertEqual(app.pageURL.path, "/r/r1")
         XCTAssertNil(app.pageURL.query)
+    }
+
+    /// The page hides a stroke by the name it knows it by: its own first name, else the drawing's id and its place in it.
+    func testADrawingFromThePhoneCanBeTakenBack() throws {
+        let page = try XCTUnwrap(JSContext())
+        page.exceptionHandler = { _, fault in XCTFail(fault?.toString() ?? "The script stopped") }
+        page.evaluateScript("""
+        var window = globalThis, navigator = {}, put = [], getComputedStyle = () => ({ display: 'none' });
+        const piece = () => ({ classList: { add() {}, contains: () => false }, append() {}, getBoundingClientRect: () => ({ left: 0, top: 0, width: 400, height: 250 }) });
+        var document = { readyState: 'loading', addEventListener() {}, createElement: piece, getElementById: piece, querySelectorAll: () => [], documentElement: piece() };
+        """)
+        page.evaluateScript(RoomPageScript.source)
+        page.evaluateScript("""
+        window.xdiveLayerBridge = { onEvent() {}, setState() {}, getState: () => ({ actor: 'phone' }), pushOperation: (operation) => put.push(operation) };
+        window.xdiveLayerBridge.onEvent(() => {});
+        window.__xdiveRoom.draw('mark:one', [[0.1, 0.1], [0.5, 0.5]], 'gold', 4, null);
+        window.__xdiveRoom.erase('mark:two', ['mark:one']);
+        const names = put[0].body.coordinate_sets.map((set, at) => set.refs?.[0] ?? `${put[0].id}:set:${at}`);
+        """)
+        XCTAssertEqual(page.evaluateScript("names.length")?.toInt32(), 1)
+        XCTAssertEqual(page.evaluateScript("names.every((name) => put[1].body.effects.hide_refs.includes(name))")?.toBool(), true)
     }
 
     func testAnswersTravelOnlyToWhoeverAsked() async throws {

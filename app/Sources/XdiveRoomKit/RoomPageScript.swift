@@ -162,7 +162,7 @@ enum RoomPageScript {
           const camera = layer.getCamera?.() || {}, zoom = camera.zoom || 1;
           const values = points.map(([u, v]) => { const [x, y] = place(u, v); return { values: [(x - (camera.pan_x || 0)) / zoom, (y - (camera.pan_y || 0)) / zoom] }; });
           const drawn = put({ ...base(id), tool_ref: 'tool:draw', style_ref: 'style:ink-accent', ...(fades ? { fade_policy: fades } : {}),
-            body: { coordinate_sets: [{ id: 'path:0', closed: false, points: values }], style: { stroke: colour, stroke_width: width, glow: false }, effects: {} } });
+            body: { coordinate_sets: [{ id: 'path:0', refs: [id], closed: false, points: values }], style: { stroke: colour, stroke_width: width, glow: false }, effects: {} } });
           // Its layer looks for marks that fade only when it is told something about fading.
           if (fades) layer.setState({ defaultMarkFade: null });
           return drawn;
