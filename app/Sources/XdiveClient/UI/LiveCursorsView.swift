@@ -18,11 +18,12 @@ struct LiveCursorsView: View {
     private var cursorsHere: some View {
         ZStack(alignment: .topLeading) {
             Color.clear
-            ForEach(cursors.shown.filter { $0.screen == screen }) { cursor in
+            ForEach(cursors.all.filter { $0.screen == screen }) { cursor in
                 LiveCursorView(cursor: cursor, place: cursor.place, screen: screen, chosen: talk.isPresented && talk.actor?.id == cursor.actor.id)
                     .accessibilityElement(children: .combine)
                     .accessibilityAction(named: "Write to \(cursor.name)") { cursors.onTouch?(cursor, .write) }
                     .accessibilityAction(named: "Everything about \(cursor.name)") { cursors.onTouch?(cursor, .everything) }
+                    .accessibilityHidden(cursor === cursors.you)
             }
             if let more = cursors.more, screen.contains(more.spot.tip) {
                 CursorMore(count: more.count)

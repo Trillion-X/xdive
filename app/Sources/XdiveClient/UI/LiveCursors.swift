@@ -204,6 +204,23 @@ public final class LiveCursors: ObservableObject {
     public static let noMotion = "none"
 
     @Published public private(set) var shown: [LiveCursor] = []
+    /// What your own pointer goes by while something gives it a cursor (`you`). That one is exactly on your pointer and only an
+    /// arrow, unless something is chosen for this name. It takes no place and no click, and no friend sees it. Nil: none.
+    public var yours: String? {
+        didSet {
+            guard yours != oldValue else { return }
+            guard let yours else {
+                you?.goodbye = .since(lastStep)
+                return
+            }
+            let actor = ActorSeen(id: yours, name: yours, voice: nil, working_on: nil, speaking: false)
+            you = LiveCursor(AIAtWork(id: "you", say: ""), actor: actor, friend: nil, colour: look.colour(for: yours, taken: Set(shown.map(\.colour))), at: pointer, onLeft: false, now: lastStep)
+            nextLook = 0
+        }
+    }
+    @Published public private(set) var you: LiveCursor?
+    /// Everybody's, and yours on top.
+    var all: [LiveCursor] { shown + [you].compactMap { $0 } }
     /// The screen you stepped back from. Its cursors are on its picture in the room meanwhile, and don't take your clicks.
     @Published public var away: CGRect?
     /// How many more there are, and where to say so.
@@ -380,7 +397,7 @@ public final class LiveCursors: ObservableObject {
     /// Plays a motion on somebody's cursor once: what a moment, or somebody who chooses a motion, asks for.
     public func play(_ motion: String, on who: String, as what: String? = nil) {
         let key = CursorSettings.key(who), move = what.flatMap { look.moves[$0] } ?? CursorMoveRows(of: .both)
-        for cursor in shown where names(of: cursor).contains(key) { cursor.play(move, motion) }
+        for cursor in all where names(of: cursor).contains(key) { cursor.play(move, motion) }
     }
 
     /// A cursor from a friend's computer as it is now: their own, or their AI's. `gone` takes it away.
@@ -418,6 +435,7 @@ public final class LiveCursors: ObservableObject {
         lookAround(now: now)
         if now >= nextArrange { arrange(now: now) }
         for cursor in shown { move(cursor, by: passed, now: now) }
+        moveYours(by: passed, now: now)
         rest(isStill: isStill, pressed: pressed, now: now)
         if let share { tellFriends(share) }
     }
@@ -504,7 +522,7 @@ public final class LiveCursors: ObservableObject {
         [actor.id, ActiveActors.shortName(for: actor.name)].map(CursorSettings.key) + (groups?(actor) ?? []).map(CursorSettings.group)
             + [app, actor.provider].compactMap { $0.map(CursorSettings.app) } + [CursorSettings.everybody]
     }
-    func names(of cursor: LiveCursor) -> [String] { names(cursor.actor, app: cursor.app) }
+    func names(of cursor: LiveCursor) -> [String] { cursor === you ? [CursorSettings.key(cursor.actor.name)] : names(cursor.actor, app: cursor.app) }
     func names(of actor: ActorSeen) -> [String] { names(actor, app: app(of: actor)) }
     func app(of actor: ActorSeen) -> String? { rows.first { $0.isWork(of: actor) }?.windows?.first }
 
@@ -675,10 +693,21 @@ public final class LiveCursors: ObservableObject {
             cursor.screen = screen
             objectWillChange.send()  // another screen draws it now
         }
-        if arms, let screen {
+        if arms, let screen, cursor !== you {
             let arm = place.spring.advance(target: place.tip, in: screen, dt: passed)
             if place.arm != arm { place.arm = arm }
         }
+    }
+
+    private func moveYours(by passed: Double, now: Double) {
+        guard let you else { return }
+        if case .since(let left) = you.goodbye, now - left >= Self.goodbyeSeconds { return self.you = nil }
+        let choice = settings.now(for: names(of: you))
+        you.set(\.parts, choice.parts ?? [.arrow])
+        you.set(\.size, size(choice))
+        you.set(\.here, you.screen != nil && you.goodbye == nil)
+        you.place.glide.follow(to: pointer, behind: 0)
+        move(you, by: passed, now: now)
     }
 
     // MARK: Yours to move
@@ -805,7 +834,7 @@ public final class LiveCursors: ObservableObject {
         guard let see, !isLooking else { return }
         let near = pointsNearYou()
         guard now >= nextLook || !near.isEmpty && near != asked && now >= lookedAt + Self.askEvery else { return }
-        guard !shown.isEmpty || !friends.isEmpty || !early.isEmpty || rows.contains(where: { seen.contains(where: $0.isWork) }) || seen.contains(where: \.speaking) else {
+        guard !all.isEmpty || !friends.isEmpty || !early.isEmpty || rows.contains(where: { seen.contains(where: $0.isWork) }) || seen.contains(where: \.speaking) else {
             nextLook = now + Self.lookEvery
             return
         }
