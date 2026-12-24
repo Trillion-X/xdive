@@ -7513,11 +7513,19 @@ impl DaemonState {
             })
         };
 
-        if let Some(res) = self.dispatch_policy_dylib(&eval_req) {
-            return res.map_err(|e| DaemonError::Internal(format!("action_gate ffi error: {e}")));
+        let ask = |asked: &Value| self.dispatch_policy_dylib(asked).and_then(Result::ok).filter(|answer| answer["ok"] == true);
+        // The compiled rules can be gone for a moment, while new ones are saved. The rules themselves say the same.
+        let by_the_rules = || ask(&json!({ "op": "evaluate", "rules": self.list_auto_approve_rules(), "action": action }));
+        if let Some(answer) = ask(&eval_req).or_else(by_the_rules) {
+            return Ok(answer);
         }
 
-        // Minimal fail-closed fallback only when no compiled policy dylib is loaded
+        // Nobody could judge it. What came from somewhere untrusted then asks, as if it had been judged so.
+        let said_untrusted = |key: &str| {
+            let said = action.get(key).or_else(|| action["attributes"].get(key));
+            said.is_some_and(|said| !said.is_null() && said != &json!("") && said != &json!("trusted") && said != &json!([]))
+        };
+        let is_untrusted = said_untrusted("taint") || said_untrusted("taint_sources");
         Ok(json!({
             "ok": true,
             "verdict": "needs_person",
@@ -7525,7 +7533,7 @@ impl DaemonState {
             "needs_person": true,
             "matched": false,
             "rule_id": Value::Null,
-            "reason": "native_policy_engine_unavailable",
+            "reason": if is_untrusted { "taint_firewall:nobody_could_judge_it" } else { "native_policy_engine_unavailable" },
         }))
     }
 
