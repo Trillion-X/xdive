@@ -19,8 +19,7 @@
     "ax": "do-work/operate_a_computer_screen/ax.py",
     "interrupt": "do-work/operate_a_computer_screen/interrupt.py",
     "interrupt_win": "do-work/operate_a_computer_screen/interrupt_win.py",
-    "win32": "do-work/operate_a_computer_screen/_win32.py",
-    "native_provenance": "do-work/native/PROVENANCE.json"
+    "win32": "do-work/operate_a_computer_screen/_win32.py"
   },
   "composes": [
     "tool:capture-the-screen",
