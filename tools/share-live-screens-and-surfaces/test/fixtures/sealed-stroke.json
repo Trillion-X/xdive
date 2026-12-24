@@ -1,0 +1,15 @@
+{
+  "room_id": "room-swift-fixture",
+  "root_key": "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI",
+  "envelope": {
+    "v": 1,
+    "alg": "A256GCM",
+    "room_id": "room-swift-fixture",
+    "surface_id": "screen-1",
+    "actor_id": "maya-phone",
+    "seq": 7,
+    "content_type": "application/json",
+    "iv_b64": "jh4VHQAAAAAAAAAH",
+    "ct_b64": "Q8W4i4HQ6hgZ911bW3WKkI73RApnmfBT5KLPN_3WVHyxM51gnuH-FRAlqyWehVj_zKBgWW1LiAFOHYzGCLx7ecUkIszWRFRH8N0BdM0_b9whHePdQ7LTG8xgYJxNwVBawSMdX30dw6SKsHMdLm0SElQ6jREnidsv1EcPva4o9QUrZhfA76OIuGvqBlAYattH5IdgX7PBy1Snk5bULyv8RQ0LdX_UClarvX-KM5Y7c2x119d_1LZ7jYu31IUZZJV0NaLNazwcQkMFC2dsWp4aoUC6PaiZcTSXQozAMspNuNvFWhhCsHwA2Ei8bMwTF-iTlt_pyZ7reWo"
+  }
+}

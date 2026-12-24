@@ -19,8 +19,8 @@ import {
   parseJoinFragment,
   sframeDecryptFrame,
   sframeEncryptFrame,
-  signSdpOfferOrAnswer,
-  verifySdpOfferOrAnswer,
+  signSdpMessage,
+  verifySdpMessage,
 } from '../do-work/e2ee_crypto.mjs';
 import { createSignalServer } from '../do-work/signal_server.mjs';
 import { SurfaceRoom } from '../do-work/surface_room.mjs';
@@ -226,7 +226,7 @@ test('H5: HKDF-SHA256 subkeys, RFC 9605 SFrame media E2EE, AES-256-GCM fallback 
 
   // Domain separation: all derived subkeys must be distinct
   assert.notDeepEqual(keys.k_media_raw, keys.k_data_raw.subarray(0, 16));
-  assert.notDeepEqual(keys.k_data_raw, keys.k_sdp_mac_raw);
+  assert.notDeepEqual(keys.k_data_raw, keys.k_sdp_sign_raw);
 
   // 1. RFC 9605 SFrame round-trip + tamper/wrong-key rejection
   const fakeH264Nalu = new Uint8Array([0x00, 0x00, 0x00, 0x01, 0x67, 0x64, 0x00, 0x28, 0xac, 0xd9, 0x40]);
@@ -280,35 +280,18 @@ test('H5: HKDF-SHA256 subkeys, RFC 9605 SFrame media E2EE, AES-256-GCM fallback 
     (err) => err instanceof E2eeSecurityError && err.code === 'E2EE_DECRYPT_FAILED',
   );
 
-  // 3. SDP DTLS fingerprint HMAC binding: mutating 1 single hex byte triggers SDP_FINGERPRINT_MAC_MISMATCH
-  const signed = await signSdpOfferOrAnswer({
-    keys,
-    roomId,
-    fromActor: 'host-mac',
-    sdp: { type: 'offer', sdp: SAMPLE_SDP_OFFER },
-  });
-  const okVerify = await verifySdpOfferOrAnswer({
-    keys,
-    roomId,
-    fromActor: 'host-mac',
-    sdp: { type: 'offer', sdp: SAMPLE_SDP_OFFER },
-    sdpMac: signed.sdp_mac,
-  });
+  // 3. Offer signature binding: mutating 1 single hex byte of the fingerprint triggers SDP_SIGNATURE_MISMATCH
+  const offerArgs = { keys, direction: 'offer', fromActor: 'host-mac', toActor: 'guest', kind: 'p2p', connId: 'conn-h5' };
+  const signed = await signSdpMessage({ ...offerArgs, sdp: SAMPLE_SDP_OFFER });
+  const okVerify = await verifySdpMessage({ ...offerArgs, selfActor: 'guest', sdp: SAMPLE_SDP_OFFER, sdpSig: signed.sdp_sig });
   assert.equal(okVerify.verified, true);
 
   // Hostile relay flips 1 hex byte in `a=fingerprint:sha-256 AA:...` -> `AB:...`
   const mitmSdp = SAMPLE_SDP_OFFER.replace('AA:BB:CC', 'AB:BB:CC');
   assert.notEqual(mitmSdp, SAMPLE_SDP_OFFER);
   await assert.rejects(
-    () =>
-      verifySdpOfferOrAnswer({
-        keys,
-        roomId,
-        fromActor: 'host-mac',
-        sdp: { type: 'offer', sdp: mitmSdp },
-        sdpMac: signed.sdp_mac,
-      }),
-    (err) => err instanceof E2eeSecurityError && err.code === 'SDP_FINGERPRINT_MAC_MISMATCH',
+    () => verifySdpMessage({ ...offerArgs, selfActor: 'guest', sdp: mitmSdp, sdpSig: signed.sdp_sig }),
+    (err) => err instanceof E2eeSecurityError && err.code === 'SDP_SIGNATURE_MISMATCH',
   );
 });
 
@@ -596,7 +579,7 @@ test('RFC 8489 ephemeral TURN credential expiry & tamper checks', () => {
   );
 });
 
-test('removing one person closes their stream, and their old link stays dead after a new invite', async () => {
+test('removing one person closes their stream; a new invite cannot bring them back, and their old link stays dead', async () => {
   const signal = createSignalServer();
   const { url } = await signal.listen({ host: '127.0.0.1' });
   assert.match(url, /127\.0\.0\.1/, 'this test stays on this computer');
@@ -627,8 +610,8 @@ test('removing one person closes their stream, and their old link stays dead aft
     assert.equal((await call('/rooms/r-remove/snapshot', invites.maya.token)).status, 403);
 
     const again = await call('/rooms/r-remove/invite', host, { actor_id: 'maya' });
-    assert.equal((await call('/rooms/r-remove/snapshot', again.body.token)).status, 200);
-    assert.equal((await call('/rooms/r-remove/snapshot', invites.maya.token)).status, 403, 'the old link works again');
+    assert.equal(again.status, 403, 'a new invite cannot undo a removal');
+    assert.equal((await call('/rooms/r-remove/snapshot', invites.maya.token)).status, 403, 'the old link stays dead');
     sam.abort();
   } finally {
     await signal.close();

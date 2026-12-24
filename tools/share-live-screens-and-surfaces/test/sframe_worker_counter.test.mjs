@@ -69,12 +69,22 @@ async function serveDoWork() {
 
 // Page-side helpers. Frames cross the worker boundary as plain number arrays.
 const PAGE_HELPERS = () => {
+  // Every wait has its own limit, and says what it waited for. A worker error is kept for the message.
+  const within = (promise, ms, what) => Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`${what}: no answer in ${ms / 1000} s; worker errors: ${JSON.stringify(window.sf.errors)}`)), ms)),
+  ]);
   window.sf = {
+    errors: [],
+    within,
     makeWorker() {
-      return new Worker('/sframe_worker.mjs', { type: 'module' });
+      const w = new Worker('/sframe_worker.mjs', { type: 'module' });
+      w.addEventListener('error', (e) => window.sf.errors.push(String(e.message || e)));
+      w.addEventListener('messageerror', () => window.sf.errors.push('messageerror'));
+      return w;
     },
     configure(w, roomId, rootKey) {
-      return new Promise((resolve, reject) => {
+      return within(new Promise((resolve, reject) => {
         const onMsg = (e) => {
           if (e.data?.type !== 'sframe.configured') return;
           w.removeEventListener('message', onMsg);
@@ -83,7 +93,7 @@ const PAGE_HELPERS = () => {
         };
         w.addEventListener('message', onMsg);
         w.postMessage({ type: 'configure', room_id: roomId, root_key: rootKey, key_id: 0 });
-      });
+      }), 15000, 'configure the worker');
     },
     revoke(w) {
       w.postMessage({ type: 'revoke' });
@@ -104,9 +114,11 @@ const PAGE_HELPERS = () => {
           got.push(Array.from(new Uint8Array(value.data)));
         }
       })();
-      for (const arr of inputs) await writer.write({ data: new Uint8Array(arr).buffer });
-      await writer.close();
-      await reading;
+      await window.sf.within((async () => {
+        for (const arr of inputs) await writer.write({ data: new Uint8Array(arr).buffer });
+        await writer.close();
+      })(), 20000, `pipe ${operation}: the worker did not take every frame`);
+      await window.sf.within(reading, 20000, `pipe ${operation}: the worker did not close its output`);
       return got;
     },
     plainFrames(n, size) {

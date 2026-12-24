@@ -1,0 +1,26 @@
+[
+  {
+    "made_by": "page",
+    "public_key": "BN6mT3dPtnbAv3kwliyiGiuxy7BUuADyxoUgbKjcDEmzNfpW5ypG4ZsJk0A_7s_5C0vqT-hcY2VfZjj5xQ-XF5A",
+    "fingerprint": "EzB7iS9YA-oP4ZohenEPB_a3Luym5js6caJg8dPvVCA",
+    "purpose": "words",
+    "about": [
+      "room/\"1\"",
+      "Zoë 🎈\n",
+      ""
+    ],
+    "signature": "6or-RXUKAS1DciSV02Gzds2aR68daTbnmXgfV0w2wegxNX4Ynarn06NQzbU_uKC9xDc75ALQjfrpWyabv-8uHQ"
+  },
+  {
+    "about": [
+      "room/\"1\"",
+      "Zoë 🎈\n",
+      ""
+    ],
+    "fingerprint": "6NhLkxfody97KVBfYArl0rVPZ6Kupm1g6c5uT8mWgW0",
+    "made_by": "mac",
+    "public_key": "BHA0NL-rvnIJva460jxfS9cegQX5fwgie8hHP-t71w2xVeY4V3EKN8rQ8WL-j-HtX7S5drHHUSWrUN7g0CuvyWA",
+    "purpose": "words",
+    "signature": "jx2_3zvZwUcsLlYE35ygR84txfn5huPV0t9JTUoTMZG6E_qXaKlp3R6elEhtLlJDPLCEIT1RoNEiUe5bKOnClg"
+  }
+]

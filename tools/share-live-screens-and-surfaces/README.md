@@ -13,7 +13,7 @@ Zero external npm/pip dependencies. Zero mandatory vendor lock-in. 100% Tier-1 p
 2. **Zero-Knowledge Fragment E2EE & Anti-Leak (`do-work/e2ee_crypto.mjs` + `do-work/sframe_worker.mjs`):**
    - Join URL format: `https://<relay>/r/<room_id>#t=<cap_token>&k=<256bit_e2ee_key>`.
    - Viewer strips `#...` synchronously via `history.replaceState` on tick 0 and sends `#t` exclusively in `Authorization: Bearer` headers over `fetch()` streaming SSE. `?token=` and `?k=` query parameters are rejected fail-closed with `HTTP 400 TOKEN_QUERY_FORBIDDEN`.
-   - Domain-separated HKDF-SHA256 subkeys (`salt = room_id`): `k_media` (RFC 9605 SFrame via `RTCRtpScriptTransform`), `k_data` (AES-256-GCM for DataChannels and encrypted fallback frames), and `k_sdp_mac` (HMAC-SHA256 binding WebRTC DTLS fingerprints to block relay MitM).
+   - Domain-separated HKDF-SHA256 subkeys (`salt = room_id`): `k_media` (RFC 9605 SFrame via `RTCRtpScriptTransform`), `k_data` (AES-256-GCM for DataChannels and encrypted fallback frames), and `k_sdp_sign` (HMAC-SHA256 signing every offer and answer: room, both actors, direction, connection kind, connection id, the offer answered and the exact SDP, so a relay cannot change any of them).
 3. **Stateless Zero-Knowledge Signaling Room (`do-work/signal_server.mjs` + `do-work/surface_room.mjs`):**
    - Defaults to `PORT=0` locally (ephemeral OS port — never collides with `:8788`), or explicit `XDIVE_SIGNAL_PORT=8791` for managed systemd deployments.
    - Instant revocation via `DELETE /rooms/:id`: broadcasts `room.revoked`, closes all SSE streams immediately, and tombstones the room (`410 Gone` on all subsequent joins/reads/events).

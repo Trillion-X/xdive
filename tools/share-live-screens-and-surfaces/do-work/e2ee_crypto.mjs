@@ -8,9 +8,10 @@
 // - Domain-separated HKDF-SHA256 subkeys (salt = UTF-8(room_id)):
 //     * k_media   ("xdive-sframe-media-v1",   128-bit AES-GCM) + sframe_salt ("xdive-sframe-salt-v1", 96-bit)
 //     * k_data    ("xdive-data-aead-v1",      256-bit AES-GCM) for DataChannels & fallback frames
-//     * k_sdp_mac ("xdive-sdp-dtls-bind-v1",  256-bit HMAC-SHA256) binding WebRTC DTLS fingerprints
+//     * k_sdp_sign ("xdive-sdp-sign-v2",      256-bit HMAC-SHA256) signing every offer and answer
 // - RFC 9605 SFrame frame encrypt/decrypt
-// - SDP DTLS fingerprint extraction & constant-time HMAC verification (blocks relay MitM — Gate H5)
+// - Offer/answer signatures over the room, both actors, direction, connection kind, connection id,
+//   the offer being answered and the exact SDP text; strict DTLS fingerprint lines; replay ledger
 // - AES-256-GCM authenticated envelopes with room/surface/actor/seq AAD
 
 const encoder = new TextEncoder();
@@ -20,7 +21,11 @@ export const E2EE_SUITE = 'sframe_aes_gcm_fragment_v1';
 export const INFO_MEDIA = 'xdive-sframe-media-v1';
 export const INFO_MEDIA_SALT = 'xdive-sframe-salt-v1';
 export const INFO_DATA = 'xdive-data-aead-v1';
-export const INFO_SDP_MAC = 'xdive-sdp-dtls-bind-v1';
+export const INFO_SDP_SIGN = 'xdive-sdp-sign-v2';
+
+// How a connection reaches the other side. "p2p" is a direct link, a TURN relay included, where only
+// the two ends hold the media keys. "forwarded" is a connection a server passes media on.
+export const CONNECTION_KINDS = Object.freeze(['p2p', 'forwarded']);
 
 export class E2eeSecurityError extends Error {
   constructor(message, code = 'E2EE_ERROR') {
@@ -67,6 +72,15 @@ export function generateE2eeRootKey() {
   return bytesToB64Url(raw);
 }
 
+/**
+ * A random id for one connection (one RTCPeerConnection), shared by both of its ends.
+ */
+export function newConnectionId() {
+  const raw = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(raw);
+  return bytesToB64Url(raw);
+}
+
 export function decodeE2eeRootKey(rootKeyB64Url) {
   const bytes = b64UrlToBytes(rootKeyB64Url);
   if (bytes.length !== 32) {
@@ -100,17 +114,17 @@ export async function deriveRoomKeys(rootKeyB64Url, roomId) {
   const saltBytes = encoder.encode(roomId.trim());
   const hkdfKey = await globalThis.crypto.subtle.importKey('raw', rootBytes, 'HKDF', false, ['deriveBits']);
 
-  const [kMediaRaw, sframeSaltRaw, kDataRaw, kSdpMacRaw] = await Promise.all([
+  const [kMediaRaw, sframeSaltRaw, kDataRaw, kSdpSignRaw] = await Promise.all([
     hkdfBits(hkdfKey, saltBytes, INFO_MEDIA, 128),
     hkdfBits(hkdfKey, saltBytes, INFO_MEDIA_SALT, 96),
     hkdfBits(hkdfKey, saltBytes, INFO_DATA, 256),
-    hkdfBits(hkdfKey, saltBytes, INFO_SDP_MAC, 256),
+    hkdfBits(hkdfKey, saltBytes, INFO_SDP_SIGN, 256),
   ]);
 
-  const [kMediaKey, kDataKey, kSdpMacKey] = await Promise.all([
+  const [kMediaKey, kDataKey, kSdpSignKey] = await Promise.all([
     globalThis.crypto.subtle.importKey('raw', kMediaRaw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']),
     globalThis.crypto.subtle.importKey('raw', kDataRaw, { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']),
-    globalThis.crypto.subtle.importKey('raw', kSdpMacRaw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']),
+    globalThis.crypto.subtle.importKey('raw', kSdpSignRaw, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']),
   ]);
 
   return {
@@ -119,26 +133,30 @@ export async function deriveRoomKeys(rootKeyB64Url, roomId) {
     k_media_raw: kMediaRaw,
     sframe_salt_raw: sframeSaltRaw,
     k_data_raw: kDataRaw,
-    k_sdp_mac_raw: kSdpMacRaw,
+    k_sdp_sign_raw: kSdpSignRaw,
     k_media_key: kMediaKey,
     k_data_key: kDataKey,
-    k_sdp_mac_key: kSdpMacKey,
+    k_sdp_sign_key: kSdpSignKey,
   };
 }
 
+// Any line that is a DTLS fingerprint attribute, in any letter case or spacing, must be in the one
+// standard form. A browser can accept a line the signed text would not read the same way, so it is refused.
+const FINGERPRINT_LINE = /^\s*a\s*=\s*fingerprint/i;
+const FINGERPRINT_STANDARD = /^a=fingerprint:(sha-256|sha-384|sha-512) ([0-9A-F]{2}(?::[0-9A-F]{2})+)$/;
+
 /**
- * Extract all normalized `a=fingerprint:` lines from an SDP string or RTCSessionDescriptionInit.
+ * The sorted DTLS fingerprints of an SDP string. Throws when a fingerprint line is not standard or none is there.
  */
-export function extractSdpFingerprints(sdpInput) {
-  const sdpStr = typeof sdpInput === 'string' ? sdpInput : String(sdpInput?.sdp || '');
-  const lines = sdpStr.split(/\r?\n/);
+export function extractSdpFingerprints(sdp) {
   const fps = [];
-  for (const line of lines) {
-    const trimmed = line.trim();
-    const m = trimmed.match(/^a=fingerprint:([A-Za-z0-9-]+)\s+([0-9A-Fa-f:]+)$/);
-    if (m) {
-      fps.push(`${m[1].toLowerCase()} ${m[2].toLowerCase()}`);
+  for (const line of String(sdp || '').split(/\r?\n/)) {
+    if (!FINGERPRINT_LINE.test(line)) continue;
+    const m = line.match(FINGERPRINT_STANDARD);
+    if (!m) {
+      throw new E2eeSecurityError('SDP has a DTLS fingerprint line that is not in the standard form', 'SDP_FINGERPRINT_MALFORMED');
     }
+    fps.push(`${m[1]} ${m[2]}`);
   }
   const unique = [...new Set(fps)].sort();
   if (unique.length === 0) {
@@ -147,49 +165,183 @@ export function extractSdpFingerprints(sdpInput) {
   return unique;
 }
 
-/**
- * Compute HMAC-SHA256 binding `(room_id || from_actor || dtls_fingerprints)` using `k_sdp_mac`.
- */
-export async function signSdpOfferOrAnswer({ rootKey, keys = null, roomId, fromActor, sdp }) {
-  if (typeof fromActor !== 'string' || !fromActor.trim()) {
-    throw new E2eeSecurityError('fromActor is required to sign SDP', 'SDP_INVALID_ACTOR');
+const nonEmpty = (value) => typeof value === 'string' && value.trim() !== '';
+
+function checkSigningFields({ direction, fromActor, toActor, kind, connId, offerSig }) {
+  if (direction !== 'offer' && direction !== 'answer') {
+    throw new E2eeSecurityError('direction must be offer or answer', 'SDP_DIRECTION_INVALID');
   }
-  const derived = keys || (await deriveRoomKeys(rootKey, roomId));
-  const fingerprints = extractSdpFingerprints(sdp);
-  const transcript = `${derived.room_id}|${fromActor.trim()}|${fingerprints.join(',')}`;
-  const sigBuf = await globalThis.crypto.subtle.sign('HMAC', derived.k_sdp_mac_key, encoder.encode(transcript));
-  return {
-    sdp_mac: bytesToB64Url(new Uint8Array(sigBuf)),
-    fingerprints,
-    suite: E2EE_SUITE,
-  };
+  checkKind(kind);
+  if (!nonEmpty(fromActor) || !nonEmpty(toActor)) throw new E2eeSecurityError('both actors are required to sign SDP', 'SDP_INVALID_ACTOR');
+  if (!nonEmpty(connId)) throw new E2eeSecurityError('a connection id is required to sign SDP', 'SDP_INVALID_CONNECTION');
+  if (direction === 'answer' && !nonEmpty(offerSig)) {
+    throw new E2eeSecurityError('an answer must name the offer it answers', 'SDP_ANSWER_WITHOUT_OFFER');
+  }
+}
+
+function checkKind(kind) {
+  if (!CONNECTION_KINDS.includes(kind)) {
+    throw new E2eeSecurityError(`connection kind must be one of ${CONNECTION_KINDS.join(', ')}`, 'SDP_KIND_UNKNOWN');
+  }
+}
+
+// The exact text that is signed. JSON keeps every field's edges unambiguous.
+function signedTranscript({ roomId, fromActor, toActor, direction, kind, connId, offerSig, sdp }) {
+  return JSON.stringify([roomId, fromActor, toActor, direction, kind, connId, offerSig, sdp]);
+}
+
+// The one signature of an offer or answer, used both to sign and to check.
+async function sdpSignature(keys, { direction, fromActor, toActor, kind, connId, offerSig, sdp }) {
+  const sdpText = String(sdp || '');
+  extractSdpFingerprints(sdpText);
+  const transcript = signedTranscript({
+    roomId: keys.room_id,
+    fromActor,
+    toActor,
+    direction,
+    kind,
+    connId,
+    offerSig,
+    sdp: sdpText,
+  });
+  const sigBuf = await globalThis.crypto.subtle.sign('HMAC', keys.k_sdp_sign_key, encoder.encode(transcript));
+  return bytesToB64Url(new Uint8Array(sigBuf));
 }
 
 /**
- * Verify `sdp_mac` BEFORE calling `pc.setRemoteDescription()`.
- * Throws `E2eeSecurityError('SDP_FINGERPRINT_MAC_MISMATCH')` if a hostile relay mutated
- * even a single hex byte of `a=fingerprint:` or omitted `sdp_mac`.
+ * Sign one offer or answer. An answer names the offer it answers by that offer's `sdp_sig`.
+ * Returns `{ sdp_sig }` (base64url HMAC-SHA256).
  */
-export async function verifySdpOfferOrAnswer({ rootKey, keys = null, roomId, fromActor, sdp, sdpMac }) {
-  if (typeof sdpMac !== 'string' || !sdpMac.trim()) {
-    throw new E2eeSecurityError('missing SDP DTLS fingerprint MAC', 'SDP_FINGERPRINT_MAC_MISMATCH');
+export async function signSdpMessage({ keys, direction, fromActor, toActor, kind, connId, offerSig = null, sdp }) {
+  const sig = direction === 'answer' ? offerSig : null;
+  checkSigningFields({ direction, fromActor, toActor, kind, connId, offerSig: sig });
+  return { sdp_sig: await sdpSignature(keys, { direction, fromActor, toActor, kind, connId, offerSig: sig, sdp }) };
+}
+
+/**
+ * Check an offer or answer BEFORE setRemoteDescription. `selfActor` is this page's actor id; `expectOfferSig`
+ * is the `sdp_sig` of the offer this page sent and still waits on (answers only).
+ * Throws an E2eeSecurityError with a code saying what was wrong. Returns `{ verified, kind, fingerprints }`.
+ */
+export async function verifySdpMessage({
+  keys,
+  direction,
+  fromActor,
+  toActor,
+  selfActor,
+  kind,
+  connId,
+  offerSig = null,
+  expectOfferSig = null,
+  sdp,
+  sdpSig,
+}) {
+  if (!nonEmpty(sdpSig)) throw new E2eeSecurityError('missing SDP signature', 'SDP_SIGNATURE_MISSING');
+  if (fromActor === selfActor) throw new E2eeSecurityError('an offer or answer came back to its sender', 'SDP_REFLECTED');
+  if (toActor !== selfActor) throw new E2eeSecurityError('this offer or answer is for someone else', 'SDP_NOT_FOR_ME');
+  checkKind(kind);
+  const sig = direction === 'answer' ? offerSig : null;
+  if (direction === 'answer' && sig !== expectOfferSig) {
+    throw new E2eeSecurityError('this answer is for an offer this page did not send', 'SDP_ANSWER_TO_OTHER_OFFER');
   }
-  const expected = await signSdpOfferOrAnswer({ rootKey, keys, roomId, fromActor, sdp });
+  const expected = await sdpSignature(keys, { direction, fromActor, toActor, kind, connId, offerSig: sig, sdp });
   let presentedBytes;
   let expectedBytes;
   try {
-    presentedBytes = b64UrlToBytes(sdpMac.trim());
-    expectedBytes = b64UrlToBytes(expected.sdp_mac);
+    presentedBytes = b64UrlToBytes(sdpSig.trim());
+    expectedBytes = b64UrlToBytes(expected);
   } catch {
-    throw new E2eeSecurityError('malformed SDP DTLS fingerprint MAC', 'SDP_FINGERPRINT_MAC_MISMATCH');
+    throw new E2eeSecurityError('malformed SDP signature', 'SDP_SIGNATURE_MISMATCH');
   }
   if (!constantTimeEqual(presentedBytes, expectedBytes)) {
-    throw new E2eeSecurityError(
-      'SDP DTLS fingerprint MAC mismatch — possible signaling MitM attack',
-      'SDP_FINGERPRINT_MAC_MISMATCH',
-    );
+    throw new E2eeSecurityError('SDP signature mismatch: the offer or answer was changed or forged', 'SDP_SIGNATURE_MISMATCH');
   }
-  return { verified: true, fingerprints: expected.fingerprints };
+  return { verified: true, kind, fingerprints: extractSdpFingerprints(String(sdp || '')) };
+}
+
+/**
+ * Whether the extra frame lock (SFrame) is needed on a connection. Only a direct connection that both
+ * sides say is direct skips it. Either side claiming a forwarded connection turns the lock on.
+ */
+export function sframeNeeded(localKind, remoteKind) {
+  return !(localKind === 'p2p' && remoteKind === 'p2p');
+}
+
+/**
+ * What this page has taken from each connection's offers. An offer counts as used only once its answer
+ * exists, so an offer that was ignored or failed can still be processed when it comes again.
+ *   admitOffer -> 'process' (act on it now; the caller then calls finishOffer or abandonOffer),
+ *                 'resend' (already answered: send answerFor() again), 'busy' (being answered now: ignore).
+ *   Throws SDP_OFFER_REPLAYED for an offer superseded by a newer one, SDP_CONNECTION_CLOSED after close.
+ */
+export class SdpOfferLedger {
+  constructor() {
+    /** @type {Map<string, { current: string | null, answer: unknown, inFlight: boolean, earlier: Set<string>, closed: boolean }>} */
+    this.connections = new Map();
+  }
+
+  #conn(connId) {
+    let conn = this.connections.get(connId);
+    if (!conn) {
+      conn = { current: null, answer: null, inFlight: false, earlier: new Set(), closed: false };
+      this.connections.set(connId, conn);
+    }
+    return conn;
+  }
+
+  admitOffer(connId, offerSig) {
+    const conn = this.#conn(connId);
+    if (conn.closed) throw new E2eeSecurityError('this connection has ended', 'SDP_CONNECTION_CLOSED');
+    if (offerSig === conn.current) {
+      if (conn.answer !== null) return 'resend';
+      if (conn.inFlight) return 'busy';
+      conn.inFlight = true;
+      return 'process';
+    }
+    if (conn.earlier.has(offerSig)) throw new E2eeSecurityError('an offer that was already replaced came back', 'SDP_OFFER_REPLAYED');
+    if (conn.current !== null) conn.earlier.add(conn.current);
+    conn.current = offerSig;
+    conn.answer = null;
+    conn.inFlight = true;
+    return 'process';
+  }
+
+  answerFor(connId, offerSig) {
+    const conn = this.connections.get(connId);
+    return conn && conn.current === offerSig ? conn.answer : null;
+  }
+
+  finishOffer(connId, offerSig, answer) {
+    const conn = this.#conn(connId);
+    if (conn.current !== offerSig) return;
+    conn.answer = answer;
+    conn.inFlight = false;
+  }
+
+  abandonOffer(connId, offerSig) {
+    const conn = this.#conn(connId);
+    if (conn.current === offerSig) conn.inFlight = false;
+  }
+
+  closeConnection(connId) {
+    const conn = this.#conn(connId);
+    conn.closed = true;
+    conn.earlier.clear();
+    conn.answer = null;
+  }
+}
+
+/**
+ * Which connection an incoming offer belongs to, given the connection this page has with that person.
+ * An offer for another connection never ends a working one from the same page session. It replaces the
+ * connection only when the person has a new session, or when ours is no longer connected.
+ *   'open' (none yet), 'use' (the same connection), 'refuse' (a working connection stays), 'replace'.
+ */
+export function offerConnectionAction({ current, sessionId, connId, connected }) {
+  if (!current) return 'open';
+  if (current.connId === connId && current.session === sessionId) return 'use';
+  if (current.session === sessionId && connected) return 'refuse';
+  return 'replace';
 }
 
 /**
@@ -339,14 +491,12 @@ export function encodeSframeHeader(keyId = 0, counter = 0) {
   }
   const kBits = x ? (kidBytes.length - 1) & 0x07 : Number(kid) & 0x07;
   const cBits = y ? (ctrBytes.length - 1) & 0x07 : Number(ctr) & 0x07;
-  const firstByte = (x << 6) | (kBits << 3) | (y << 2) | (cBits & 0x03);
-  // Wait: RFC 9605 bit layout for 1-byte config header is:
+  // RFC 9605 bit layout for the 1-byte config header:
   // bit 7: X (extended KID flag)
   // bits 6..4: K (3 bits: KID if X=0, else (KID_len - 1))
   // bit 3: Y (extended CTR flag)
   // bits 2..0: C (3 bits: CTR if Y=0, else (CTR_len - 1))
   const cfg = (x << 7) | (kBits << 4) | (y << 3) | cBits;
-  void firstByte;
   const header = new Uint8Array(1 + kidBytes.length + ctrBytes.length);
   header[0] = cfg;
   header.set(kidBytes, 1);
@@ -466,4 +616,20 @@ export function buildJoinFragment({ token, e2eeKey = null, mode = 'viewer' }) {
   if (e2eeKey) params.set('k', e2eeKey);
   if (mode && mode !== 'viewer') params.set('m', mode);
   return `#${params.toString()}`;
+}
+
+/**
+ * Whether a room message may be used. In a room with a key, only a sealed message is.
+ * Applies to the event stream, DataChannels and snapshots alike.
+ */
+export function overlayWireAccepted({ keyed, sealed }) {
+  return !keyed || Boolean(sealed);
+}
+
+/**
+ * The board items a person placed. `made_by` is the owner. `layer_path` is the active layer when the
+ * item was placed (screen-layer-host index.ts putItem), so it does not say who made the item.
+ */
+export function itemsMadeBy(items, actorId) {
+  return (items || []).filter((item) => item.made_by === actorId);
 }

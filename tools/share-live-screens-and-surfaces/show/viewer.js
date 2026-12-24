@@ -7,10 +7,10 @@
 //   on tick 0 and IMMEDIATELY strips the fragment via `history.replaceState` (Gate H4).
 // - Sends `#t` exclusively in `Authorization: Bearer` headers over `fetch()` and
 //   `fetch()` ReadableStream SSE (NEVER in `?token=` query parameters).
-// - Verifies SDP DTLS fingerprint MAC (`k_sdp_mac`) before `setRemoteDescription()` (Gate H5).
-// - Attaches RFC 9605 SFrame transform (`sframe_worker.mjs`) via `RTCRtpScriptTransform`
-//   (with legacy `createEncodedStreams()` fallback) and AES-256-GCM (`k_data`) on
-//   DataChannels, encrypted fallback frames, and relayed `screen-layer-host` events.
+// - Verifies every offer and answer (`k_sdp_sign`) before `setRemoteDescription()` (Gate H5), and
+//   sends no media in a room without a key. Media gets the RFC 9605 SFrame lock (`sframe_worker.mjs`)
+//   unless both sides say the connection is direct ("p2p"); AES-256-GCM (`k_data`) covers DataChannels,
+//   encrypted fallback frames, and relayed `screen-layer-host` events.
 // - Syncs `screen-layer-host` events bidirectionally over encrypted DataChannels +
 //   `POST /rooms/:id/draw` + `GET /rooms/:id/events` SSE + `POST /rooms/:id/input`.
 // - Stops immediately on `room.revoked` / HTTP `410 Gone` and shows "This share has ended" (Gate H7).
@@ -21,10 +21,19 @@ import {
   decryptDataEnvelope,
   encryptDataEnvelope,
   generateE2eeRootKey,
+  itemsMadeBy,
+  newConnectionId,
+  offerConnectionAction,
+  overlayWireAccepted,
   parseJoinFragment,
-  signSdpOfferOrAnswer,
-  verifySdpOfferOrAnswer,
+  sframeNeeded,
+  SdpOfferLedger,
+  signSdpMessage,
+  verifySdpMessage,
 } from '/assets/e2ee_crypto.mjs';
+
+// The kind this page opens every connection as. Direct links (a TURN relay included) are "p2p".
+const LOCAL_CONNECTION_KIND = 'p2p';
 
 const SYNC_BRIDGE_EVENTS = new Set([
   'mark:operation',
@@ -50,6 +59,85 @@ const SYNC_BRIDGE_EVENTS = new Set([
 ]);
 
 const PICTURE_SPACE = 'picture-norm-v1';
+// The one room message size, the same message_bytes as starting-rows.json. A test fails if they differ.
+const ROOM_MESSAGE_BYTES = 262144;
+// <room-parts>
+// A sealed room message can be larger than one safe data-channel message (16 KB on the wire), so it goes
+// out as ordered chunks: {chunk: {id, i, n}, data}. The receiver joins them. Limits, so nobody can fill
+// this side's memory with halves: at most ROOM_JOIN_MAX_UNFINISHED unfinished messages per connection,
+// at most ROOM_JOIN_MAX_BYTES of their pieces, a message at most ROOM_MAX_WIRE_CHARS, and an unfinished
+// message is dropped after ROOM_JOIN_TIMEOUT_MS.
+const ROOM_CHANNEL_SAFE_BYTES = 12000;
+const ROOM_MAX_WIRE_CHARS = 4 * Math.ceil((ROOM_MESSAGE_BYTES + 16) / 3) + 1024;
+const ROOM_PART_MAX_COUNT = 64;
+const ROOM_JOIN_MAX_UNFINISHED = 4;
+const ROOM_JOIN_MAX_BYTES = 1500000;
+const ROOM_JOIN_TIMEOUT_MS = 10000;
+function roomUtf8Length(text) { return new TextEncoder().encode(text).length; }
+function roomPartId() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 10); }
+// Frames to send for one sealed wire string: the string itself when it fits, else ordered chunks.
+// Chunks never split a character (code points stay whole), so joining gives back exactly the same string.
+function splitRoomWire(wire, id = roomPartId()) {
+  if (roomUtf8Length(wire) <= ROOM_CHANNEL_SAFE_BYTES) return [wire];
+  const pieces = [];
+  let cur = '';
+  let bytes = 0;
+  for (const ch of wire) {
+    const b = roomUtf8Length(ch);
+    if (bytes + b > ROOM_CHANNEL_SAFE_BYTES) { pieces.push(cur); cur = ''; bytes = 0; }
+    cur += ch;
+    bytes += b;
+  }
+  if (cur) pieces.push(cur);
+  return pieces.map((data, i) => JSON.stringify({ chunk: { id, i, n: pieces.length }, data }));
+}
+// Joins chunks from one connection. onWhole gets each complete wire string. Anything that breaks a limit
+// or a rule is dropped without a reply.
+function makeRoomJoiner(onWhole, setTimer = setTimeout, clearTimer = clearTimeout) {
+  const open = new Map();
+  let pendingBytes = 0;
+  const drop = (id) => {
+    const e = open.get(id);
+    if (!e) return;
+    clearTimer(e.timer);
+    pendingBytes -= e.bytes;
+    open.delete(id);
+  };
+  return {
+    accept(raw) {
+      let frame = null;
+      try { frame = JSON.parse(raw); } catch { return onWhole(raw); }
+      if (!frame || typeof frame !== 'object' || !frame.chunk) return onWhole(raw);
+      const { id, i, n } = frame.chunk;
+      const data = frame.data;
+      if (typeof id !== 'string' || id.length > 64 || !Number.isInteger(i) || !Number.isInteger(n)) return;
+      if (n < 2 || n > ROOM_PART_MAX_COUNT || i < 0 || i >= n || typeof data !== 'string') return;
+      let e = open.get(id);
+      if (!e) {
+        if (open.size >= ROOM_JOIN_MAX_UNFINISHED) return;
+        e = { parts: new Array(n), got: 0, n, chars: 0, bytes: 0, timer: null };
+        e.timer = setTimer(() => drop(id), ROOM_JOIN_TIMEOUT_MS);
+        open.set(id, e);
+      }
+      if (e.n !== n || e.parts[i] !== undefined) return;
+      const b = roomUtf8Length(data);
+      if (pendingBytes + b > ROOM_JOIN_MAX_BYTES || e.chars + data.length > ROOM_MAX_WIRE_CHARS) { drop(id); return; }
+      e.parts[i] = data;
+      e.got += 1;
+      e.chars += data.length;
+      e.bytes += b;
+      pendingBytes += b;
+      if (e.got === e.n) {
+        const whole = e.parts.join('');
+        drop(id);
+        onWhole(whole);
+      }
+    },
+    pending: () => open.size,
+    pendingBytes: () => pendingBytes,
+  };
+}
+// </room-parts>
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // The signed room token carries the actor id in its payload. The viewer reads that id to pick the
@@ -189,6 +277,9 @@ function initViewer() {
   let selfPeer = null;
   let roomKeys = null;
   let sframeWorker = null;
+  // People removed from this room: their connections are closed and nothing they send is taken.
+  const removedPeople = new Set();
+  const offerLedger = new SdpOfferLedger();
   let sseAbort = null;
   let ended = false;
   let surfaces = new Map();
@@ -200,6 +291,9 @@ function initViewer() {
     control: { label: 'xdive-control', ordered: true },
   };
   let lastCursorSentMs = 0;
+  let cursorShownInside = false;
+  let cursorLastU = 0.5;
+  let cursorLastV = 0.5;
   let dataSeq = 0;
   let lastFallbackBlobUrl = null;
   let aiTokenRevealed = false;
@@ -214,6 +308,8 @@ function initViewer() {
   let activeHandoffAnimations = [];
   const seenHandoffIds = new Set();
   const roomPeers = new Map();
+  // Network addresses that arrived before their connection, by person: { session, candidates }.
+  const earlyIce = new Map();
 
   const peerConnections = new Map();
   const localStreams = new Map();
@@ -527,7 +623,7 @@ function initViewer() {
       const wire = await sealChannelMessage({ type: 'cursor_handoff', handoff: payload });
       for (const conn of peerConnections.values()) {
         if (conn.controlDc && conn.controlDc.readyState === 'open') {
-          try { conn.controlDc.send(wire); } catch {}
+          try { for (const frame of splitRoomWire(wire)) conn.controlDc.send(frame); } catch {}
         }
       }
       try {
@@ -965,8 +1061,10 @@ function initViewer() {
     return JSON.stringify({ encrypted: true, envelope: env });
   }
 
+  // A message on a DataChannel that is not sealed is dropped in a room with a key (null).
   async function openChannelMessage(rawData) {
     const parsed = JSON.parse(rawData);
+    if (!overlayWireAccepted({ keyed: Boolean(e2eeKey), sealed: Boolean(parsed.encrypted && parsed.envelope) })) return null;
     if (parsed.encrypted && parsed.envelope) {
       if (!roomKeys) throw new Error('Missing encryption key');
       return decryptDataEnvelope({
@@ -983,9 +1081,14 @@ function initViewer() {
     if (ended || !activeSurfaceId || !token || !selfPeer) return;
     if (selfPeer.acl_mode === 'view') return;
 
-    const outPayload = eventType === 'mark:operation' && payload?.operation
-      ? { ...payload, operation: mapOpToPicture(payload.operation), coord_space: PICTURE_SPACE }
-      : payload;
+    // The screen layer's own maker is not this person's id (its state keeps no actor), so this person names
+    // itself on every item and stroke it sends. Receivers credit the sender (rekey-design.md, trust rule).
+    let outPayload = payload;
+    if ((eventType === 'item:put' || eventType === 'sticker:placed') && payload?.item) {
+      outPayload = { ...payload, item: { ...payload.item, made_by: selfPeer.actor_id } };
+    } else if (eventType === 'mark:operation' && payload?.operation) {
+      outPayload = { ...payload, operation: { ...mapOpToPicture(payload.operation), made_by: selfPeer.actor_id }, coord_space: PICTURE_SPACE };
+    }
     const msg = {
       channel: 'sl',
       event_type: eventType,
@@ -995,59 +1098,29 @@ function initViewer() {
       ts: Date.now(),
     };
 
+    // Only the data channels carry these events. No web request does (room-messages.md).
     const wire = await sealChannelMessage(msg);
-    let sentViaDirect = false;
-    for (const conn of peerConnections.values()) {
-      const dc = conn.controlDc;
-      if (dc && dc.readyState === 'open') {
-        dc.send(wire);
-        sentViaDirect = true;
-      }
+    // A message the other side would throw away (over the room's message size) is not sent. The sender is told,
+    // and the item is taken off its own board, so it does not look as if it arrived.
+    if (wire.length > ROOM_MAX_WIRE_CHARS) {
+      const itemId = payload?.item?.id;
+      toast(itemId ? 'That picture is too big to send.' : 'That is too big to send.');
+      if (itemId) withRemoteGuard(() => bridge?.removeItem(itemId));
+      return;
     }
-
-    if (roomKeys) {
-      dataSeq += 1;
-      const env = await encryptDataEnvelope({
-        keys: roomKeys,
-        roomId,
-        surfaceId: activeSurfaceId,
-        actorId: selfPeer.actor_id,
-        seq: dataSeq,
-        plaintext: msg,
-      });
-      api(`/rooms/${encodeURIComponent(roomId)}/draw`, {
-        surface_id: activeSurfaceId,
-        kind: 'sl_event',
-        e2ee_envelope: env,
-      }).catch((err) => {
-        if (!sentViaDirect) toast(err.message);
-      });
-    } else if (!sentViaDirect && eventType === 'mark:operation' && payload?.operation) {
-      const op = payload.operation;
-      const hideRefs = op?.body?.effects?.hide_refs;
-      if (Array.isArray(hideRefs) && hideRefs.length > 0) {
-        api(`/rooms/${encodeURIComponent(roomId)}/draw`, {
-          surface_id: activeSurfaceId,
-          kind: 'erase',
-          item_id: String(hideRefs[0]),
-        }).catch(() => {});
-      }
-    }
+    rememberOwnSl(wire);
+    for (const conn of peerConnections.values()) if (conn.controlDc) sendOn(conn.controlDc, wire);
   }
 
-  async function sendCursorEvent(u, v) {
+  async function sendCursorEvent(u, v, gone = false) {
     if (ended || !activeSurfaceId || !token || !selfPeer || selfPeer.acl_mode === 'view') return;
     const payload = { kind: 'cursor', u, v, surface_id: activeSurfaceId, actor_id: selfPeer.actor_id };
-    let sentViaDirect = false;
+    // The pointer has left the shared picture: friends' screens take this cursor away.
+    if (gone) payload.gone = true;
     const wire = await sealChannelMessage({ type: 'overlay.event', event: payload });
+    // A cursor goes only over an open data channel. Without one it is not sent (room-messages.md).
     for (const conn of peerConnections.values()) {
-      if (conn.cursorDc && conn.cursorDc.readyState === 'open') {
-        conn.cursorDc.send(wire);
-        sentViaDirect = true;
-      }
-    }
-    if (!sentViaDirect) {
-      api(`/rooms/${encodeURIComponent(roomId)}/draw`, payload).catch(() => {});
+      if (conn.cursorDc) sendOn(conn.cursorDc, wire);
     }
   }
 
@@ -1062,7 +1135,7 @@ function initViewer() {
 
   function applyRemoteSlEvent(msg) {
     if (!msg || msg.channel !== 'sl') return;
-    if (selfId && msg.actor_id === selfId) return;
+    if ((selfId && msg.actor_id === selfId) || removedPeople.has(msg.actor_id)) return;
     if (!bridge) {
       pendingRemote.push({ sl: msg });
       return;
@@ -1076,7 +1149,8 @@ function initViewer() {
         if (appliedOpIds.has(op.id)) return;
         appliedOpIds.add(op.id);
       }
-      payload = { ...payload, operation: op };
+      // A stroke is credited to the checked sender, whatever maker the message names.
+      payload = { ...payload, operation: { ...op, made_by: msg.actor_id } };
     }
     withRemoteGuard(() => {
       if (type === 'mark:operation' && payload.operation) {
@@ -1086,7 +1160,12 @@ function initViewer() {
       } else if (type === 'mark:tool' && payload.tool) {
         bridge.pushTool(payload.tool);
       } else if ((type === 'item:put' || type === 'sticker:placed') && payload.item) {
-        bridge.putItem(payload.item);
+        // An item names its maker. A sender may name only itself; the room's opener may replay what its
+        // people placed (trust rule: rekey-design.md). Any other claim of a different maker is dropped.
+        const maker = payload.item.made_by;
+        if (maker && maker !== msg.actor_id && !isOpenerPeer(msg.actor_id)) return;
+        const item = { ...payload.item, made_by: maker || msg.actor_id };
+        bridge.putItem(item);
       } else if (type === 'item:move' && payload.id) {
         bridge.moveItem(payload.id, payload.x, payload.y);
       } else if (type === 'item:resize' && payload.id) {
@@ -1112,7 +1191,7 @@ function initViewer() {
   }
 
   function applyStandardOverlayToBridge(ev) {
-    if (!ev || !ev.actor_id) return;
+    if (!ev || !ev.actor_id || removedPeople.has(ev.actor_id)) return;
     if (!bridge) {
       pendingRemote.push({ ov: ev });
       return;
@@ -1223,6 +1302,8 @@ function initViewer() {
 
   async function handleIncomingOverlay(ev) {
     if (!ev) return;
+    // In a room with a key, an overlay that is not sealed is dropped: from the stream and the snapshot alike.
+    if (!overlayWireAccepted({ keyed: Boolean(e2eeKey), sealed: Boolean(ev.encrypted && ev.e2ee_envelope) })) return;
     if (ev.encrypted && ev.e2ee_envelope) {
       if (!roomKeys) return;
       try {
@@ -1233,7 +1314,7 @@ function initViewer() {
           asJson: true,
         });
         if (decrypted?.channel === 'sl') {
-          applyRemoteSlEvent(decrypted);
+          applyRemoteSlEvent({ ...decrypted, actor_id: ev.actor_id });
         } else if (decrypted?.type === 'overlay.event' && decrypted.event) {
           applyStandardOverlayToBridge({ ...decrypted.event, actor_id: ev.actor_id });
         }
@@ -1247,6 +1328,8 @@ function initViewer() {
     if (bridge) return true;
     if (!window.xdiveLayerBridge) return false;
     bridge = window.xdiveLayerBridge;
+    // The bridge may attach after the join: then its items carry this person's id from here on.
+    if (selfPeer) bridge.setState({ actor: selfPeer.actor_id });
 
     // Restore clean URL once screen-layer-host has consumed ?offline=1
     if (injectedOfflineFlag) {
@@ -1330,8 +1413,9 @@ function initViewer() {
   function reattachMediaTransforms() {
     if (ended || !ensureMediaWorker()) return;
     for (const entry of peerConnections.values()) {
+      if (entry.sframe !== true) continue;
       for (const sender of entry.pc.getSenders()) {
-        if (sender.track) attachMediaTransform(sender, 'encrypt');
+        if (sender.track && !attachMediaTransform(sender, 'encrypt')) dropUnlockedSender(sender);
       }
       for (const receiver of entry.pc.getReceivers()) {
         if (receiver.track) attachMediaTransform(receiver, 'decrypt');
@@ -1339,44 +1423,107 @@ function initViewer() {
     }
   }
 
+  // False when the frame lock cannot be set on this sender or receiver. The caller then sends nothing.
   function attachMediaTransform(target, operation) {
-    if (!e2eeKey || !target) return;
-    const worker = ensureMediaWorker();
-    if (!worker) return;
+    const worker = e2eeKey && target ? ensureMediaWorker() : null;
+    if (!worker) return false;
     if (typeof RTCRtpScriptTransform !== 'undefined' && 'transform' in target) {
-      target.transform = new RTCRtpScriptTransform(worker, {
-        operation,
-        room_id: roomId,
-        root_key: e2eeKey,
-        key_id: 0,
-      });
-      return;
+      try {
+        target.transform = new RTCRtpScriptTransform(worker, {
+          operation,
+          room_id: roomId,
+          root_key: e2eeKey,
+          key_id: 0,
+        });
+        return true;
+      } catch {
+        return false;
+      }
     }
     if (typeof target.createEncodedStreams === 'function') {
       try {
         const { readable, writable } = target.createEncodedStreams();
         worker.postMessage({ type: 'pipe', operation, readable, writable }, [readable, writable]);
-        return;
+        return true;
       } catch {
-        // Honest status fallback below
+        return false;
       }
     }
-    if (securityBadge) securityBadge.textContent = 'Encrypted frames only';
+    return false;
+  }
+
+  function dropUnlockedSender(sender) {
+    const track = sender.track;
+    sender.replaceTrack(null).catch(() => {});
+    reportNotSent(track);
+  }
+
+  function reportNotSent(track) {
+    toast(track?.kind === 'audio'
+      ? 'Your voice was not sent. This browser cannot lock it for the room.'
+      : 'Your screen was not sent. This browser cannot lock it for the room.');
+  }
+
+  // Our own board events, kept so that a channel which opens later, or a person who joins later, gets
+  // what is already on the board. Bounded: the oldest go first. Cursors are not kept; only the newest is useful.
+  const OWN_SL_LOG_BYTES = 512 * 1024;
+  const ownSlLog = [];
+  let ownSlBytes = 0;
+  function rememberOwnSl(wire) {
+    ownSlLog.push(wire);
+    ownSlBytes += wire.length;
+    while (ownSlBytes > OWN_SL_LOG_BYTES && ownSlLog.length > 1) ownSlBytes -= ownSlLog.shift().length;
+  }
+  function replayOwnSl(dc) {
+    for (const wire of ownSlLog) sendOn(dc, wire);
+  }
+  // One message on one channel, in as many parts as it needs.
+  function sendOn(dc, wire) {
+    if (dc.readyState === 'open') for (const frame of splitRoomWire(wire)) dc.send(frame);
+  }
+
+  // Whether a peer is the room's opener. Our own flag, or the flag the server gave us for them.
+  function isOpenerPeer(actorId) {
+    return actorId === selfId ? Boolean(selfPeer?.is_host) : Boolean(roomPeers.get(actorId)?.is_host);
+  }
+  // The room's opener also sends what the others placed, as it stands on the board now, so someone who comes in after
+  // its maker left still gets it. Nobody else may: a guest's word about who made an item is not taken.
+  async function replayOthersItems(dc) {
+    const { items = [], actor } = bridge?.getState() || {};
+    for (const item of items) {
+      // Our own are in our log already. The board files them under its own name for whoever sits here, not our id.
+      if (!item.made_by || item.made_by === selfId || item.made_by === actor) continue;
+      sendOn(dc, await sealChannelMessage({ channel: 'sl', event_type: 'item:put', payload: { item }, actor_id: selfPeer.actor_id, surface_id: activeSurfaceId, ts: Date.now() }));
+    }
+  }
+  function onControlOpen(dc) {
+    replayOwnSl(dc);
+    if (selfPeer?.is_host) replayOthersItems(dc).catch(() => {});
   }
 
   function wireDataChannel(dc, peerId) {
-    dc.onmessage = async (msg) => {
-      try {
-        const parsed = await openChannelMessage(msg.data);
+    if (dc.label === dataChannelCfg.control.label) {
+      if (dc.readyState === 'open') onControlOpen(dc);
+      else dc.addEventListener('open', () => onControlOpen(dc));
+    }
+    const joiner = makeRoomJoiner((whole) => {
+      openChannelMessage(whole).then((parsed) => {
+        // These messages never pass the server, so each page checks the sender itself. Someone who may only watch, or
+        // who is not in the room, puts nothing on this screen, whatever their own page lets them send.
+        if ((roomPeers.get(peerId)?.acl_mode || 'view') === 'view') return;
         if (parsed?.channel === 'sl') {
-          applyRemoteSlEvent(parsed);
+          // Who said it is the person this connection was checked for, never a name in the message.
+          applyRemoteSlEvent({ ...parsed, actor_id: peerId });
         } else if (parsed?.type === 'cursor_handoff' && parsed.handoff) {
           playCursorHandoff(parsed.handoff);
         } else if (parsed?.type === 'overlay.event' && parsed.event) {
-          applyStandardOverlayToBridge({ ...parsed.event, actor_id: parsed.event.actor_id || peerId });
+          // A person's AI may be named here; another person in the room may not.
+          const named = parsed.event.actor_id;
+          applyStandardOverlayToBridge({ ...parsed.event, actor_id: named && named !== selfId && !roomPeers.has(named) ? named : peerId });
         }
-      } catch {}
-    };
+      }).catch(() => {});
+    });
+    dc.onmessage = (msg) => joiner.accept(msg.data);
   }
 
   // One RTCPeerConnection per remote page. For each pair of pages, the one with the lower actor id
@@ -1385,15 +1532,21 @@ function initViewer() {
   // never has two offers in flight (a rollback of an offer that carries the DataChannel transport
   // cannot be completed). Later renegotiations (a screen added or stopped, a reconnect) use perfect
   // negotiation: the polite side rolls back its own offer when they collide.
-  function makeEntry(remoteId, session) {
+  function makeEntry(remoteId, session, connId = null) {
     const pc = new RTCPeerConnection({ iceServers, iceTransportPolicy });
     const initiator = selfId < remoteId;
+    // sframe stays null until a signed offer or answer names this connection's kind (agreeKind).
     const entry = {
       remoteId,
       session,
       pc,
       initiator,
       polite: !initiator,
+      connId: connId || newConnectionId(),
+      kind: LOCAL_CONNECTION_KIND,
+      remoteKind: null,
+      sframe: null,
+      pendingOfferSig: null,
       makingOffer: false,
       answering: false,
       ignoreOffer: false,
@@ -1402,7 +1555,14 @@ function initViewer() {
       controlDc: null,
       disconnectTimer: null,
       offerWatch: null,
+      unheard: false,
+      leftRoom: false,
     };
+    const early = earlyIce.get(remoteId);
+    if (early?.session === session) {
+      entry.pendingIce = early.candidates;
+      earlyIce.delete(remoteId);
+    }
     peerConnections.set(remoteId, entry);
     if (initiator) {
       entry.cursorDc = pc.createDataChannel(dataChannelCfg.cursors.label, {
@@ -1426,15 +1586,16 @@ function initViewer() {
     pc.onnegotiationneeded = () => {
       if (!entry.answering) negotiate(entry);
     };
-    pc.ontrack = (e) => onRemoteTrack(e);
+    pc.ontrack = (e) => onRemoteTrack(e, entry);
     pc.onconnectionstatechange = () => onConnectionState(entry);
-    if (initiator) syncTracks(entry);
     return entry;
   }
 
   function closeEntry(entry) {
     clearTimeout(entry.disconnectTimer);
+    clearTimeout(entry.failedTimer);
     clearTimeout(entry.offerWatch);
+    offerLedger.closeConnection(entry.connId);
     try { entry.cursorDc?.close(); } catch {}
     try { entry.controlDc?.close(); } catch {}
     for (const r of entry.pc.getReceivers()) {
@@ -1444,22 +1605,33 @@ function initViewer() {
     if (peerConnections.get(entry.remoteId) === entry) peerConnections.delete(entry.remoteId);
   }
 
-  // The connection for this remote page. A page that reloaded has a new session id, so its old
-  // connection is closed and replaced rather than renegotiated.
-  function entryFor(remoteId, session) {
+  // The connection for this remote page. A page that reloaded has a new session id, and the other side
+  // starts a new connection with a new connection id: the old one is closed and replaced, not renegotiated.
+  function entryFor(remoteId, session, connId = null) {
     const sid = session ?? null;
     const cur = peerConnections.get(remoteId);
-    if (cur && cur.session === sid && cur.pc.connectionState !== 'closed') return cur;
+    if (cur && cur.session === sid && cur.pc.connectionState !== 'closed' && (!connId || cur.connId === connId)) return cur;
     if (cur) closeEntry(cur);
-    return makeEntry(remoteId, sid);
+    return makeEntry(remoteId, sid, connId);
   }
 
-  // Make the RTCRtpSenders of this connection match the local streams: every live track is sent
-  // (encrypted with the room key), and every track that was stopped is removed.
+  // The kind of a connection is fixed by the first signed offer or answer that names it. The frame
+  // lock (entry.sframe) follows from it and never changes on that connection.
+  function agreeKind(entry, remoteKind) {
+    if (entry.remoteKind !== null && entry.remoteKind !== remoteKind) {
+      throw new Error('a connection cannot change its kind');
+    }
+    entry.remoteKind = remoteKind;
+    entry.sframe = sframeNeeded(entry.kind, remoteKind);
+  }
+
+  // Make the RTCRtpSenders of this connection match the local streams: every live track is sent,
+  // and every track that was stopped is removed. Nothing is sent before there is a room key and the
+  // connection's kind is agreed. A track that needs the frame lock and cannot get it is not sent.
   // Reads the connection's own senders each time: a rolled-back offer removes its transceivers, so a
   // cached list would keep a track that is no longer sent.
   function syncTracks(entry) {
-    if (ended) return;
+    if (ended || !roomKeys || entry.sframe === null) return;
     const wanted = new Set();
     for (const stream of localStreams.values()) {
       for (const track of stream.getTracks()) wanted.add(track);
@@ -1475,9 +1647,16 @@ function initViewer() {
     for (const stream of localStreams.values()) {
       for (const track of stream.getTracks()) {
         if (sending.has(track)) continue;
+        if (entry.sframe && !ensureMediaWorker()) {
+          reportNotSent(track);
+          continue;
+        }
         try {
           const sender = entry.pc.addTrack(track, stream);
-          attachMediaTransform(sender, 'encrypt');
+          if (entry.sframe && !attachMediaTransform(sender, 'encrypt')) {
+            entry.pc.removeTrack(sender);
+            reportNotSent(track);
+          }
         } catch {}
       }
     }
@@ -1495,17 +1674,23 @@ function initViewer() {
       entry.makingOffer = true;
       await entry.pc.setLocalDescription();
       const desc = entry.pc.localDescription;
-      const mac = roomKeys
-        ? (await signSdpOfferOrAnswer({ keys: roomKeys, roomId, fromActor: selfId, sdp: desc })).sdp_mac
+      const signed = roomKeys
+        ? await signSdpMessage({ keys: roomKeys, direction: 'offer', fromActor: selfId, toActor: entry.remoteId, kind: entry.kind, connId: entry.connId, sdp: desc.sdp })
         : null;
-      await api(`/rooms/${encodeURIComponent(roomId)}/offer`, {
+      entry.pendingOfferSig = signed?.sdp_sig ?? null;
+      const sent = await api(`/rooms/${encodeURIComponent(roomId)}/offer`, {
         to_actor: entry.remoteId,
         surface_id: activeSurfaceId,
         sdp: desc,
-        sdp_mac: mac,
+        sdp_sig: entry.pendingOfferSig,
+        conn_id: entry.connId,
+        conn_kind: entry.kind,
+        offer_sig: null,
         e2ee_suite: roomKeys ? E2EE_SUITE : null,
       });
-      armOfferWatch(entry, 6000);
+      // Nobody was there to hear it: offered again when they come back (announcePeer), not over and over until then.
+      entry.unheard = sent.delivered === 0;
+      if (!entry.unheard) armOfferWatch(entry, 6000);
     } catch (err) {
       console.warn('xdive offer not sent', err?.message || err);
       armOfferWatch(entry, 1500);
@@ -1530,20 +1715,49 @@ function initViewer() {
     }
   }
 
+  // Checked before anything is applied: who sent it and to whom, the kind, the connection and the exact
+  // SDP. An offer already answered gets the same answer again; any other old offer is refused.
   async function onRemoteOffer(data) {
+    const remoteId = data.from_actor;
+    if (removedPeople.has(remoteId)) return;
+    let verified = null;
     if (roomKeys) {
-      // Gate H5: the DTLS fingerprint MAC is checked before setRemoteDescription, as before.
-      await verifySdpOfferOrAnswer({
+      verified = await verifySdpMessage({
         keys: roomKeys,
-        roomId,
-        fromActor: data.from_actor,
-        sdp: data.sdp,
-        sdpMac: data.sdp_mac,
+        direction: 'offer',
+        fromActor: remoteId,
+        toActor: data.to_actor,
+        selfActor: selfId,
+        kind: data.conn_kind,
+        connId: data.conn_id,
+        sdp: data.sdp?.sdp,
+        sdpSig: data.sdp_sig,
       });
     }
-    const entry = entryFor(data.from_actor, data.from_session);
+    // An offer from another connection of the same page session never ends a working one (a replayed
+    // offer from an earlier session has no place here). See offerConnectionAction.
+    const cur = peerConnections.get(remoteId);
+    const action = offerConnectionAction({
+      current: cur,
+      sessionId: data.from_session ?? null,
+      connId: data.conn_id,
+      connected: cur?.pc.connectionState === 'connected',
+    });
+    if (action === 'refuse') return;
+    if (roomKeys) {
+      const verdict = offerLedger.admitOffer(data.conn_id, data.sdp_sig);
+      if (verdict === 'resend') {
+        const answer = offerLedger.answerFor(data.conn_id, data.sdp_sig);
+        if (answer) await sendAnswer(answer);
+        return;
+      }
+      if (verdict === 'busy') return;
+    }
+    const entry = entryFor(remoteId, data.from_session, data.conn_id);
     entry.answering = true;
+    let answered = false;
     try {
+      if (verified) agreeKind(entry, verified.kind);
       const collision = entry.makingOffer || entry.pc.signalingState !== 'stable';
       entry.ignoreOffer = !entry.polite && collision;
       if (entry.ignoreOffer) return;
@@ -1552,21 +1766,25 @@ function initViewer() {
       await flushIce(entry);
       await entry.pc.setLocalDescription();
       const desc = entry.pc.localDescription;
-      const mac = roomKeys
-        ? (await signSdpOfferOrAnswer({ keys: roomKeys, roomId, fromActor: selfId, sdp: desc })).sdp_mac
+      const signed = roomKeys
+        ? await signSdpMessage({ keys: roomKeys, direction: 'answer', fromActor: selfId, toActor: remoteId, kind: entry.kind, connId: entry.connId, offerSig: data.sdp_sig, sdp: desc.sdp })
         : null;
-      try {
-        await api(`/rooms/${encodeURIComponent(roomId)}/answer`, {
-          to_actor: data.from_actor,
-          sdp: desc,
-          sdp_mac: mac,
-          e2ee_suite: roomKeys ? E2EE_SUITE : null,
-        });
-      } catch {
-        // The offering side's watch rolls its offer back and sends it again.
-      }
+      const body = {
+        to_actor: remoteId,
+        sdp: desc,
+        sdp_sig: signed?.sdp_sig ?? null,
+        conn_id: entry.connId,
+        conn_kind: entry.kind,
+        offer_sig: data.sdp_sig ?? null,
+        e2ee_suite: roomKeys ? E2EE_SUITE : null,
+      };
+      // The offer counts as used only now that its answer exists.
+      if (roomKeys) offerLedger.finishOffer(data.conn_id, data.sdp_sig, body);
+      answered = true;
+      await sendAnswer(body);
     } finally {
       entry.answering = false;
+      if (roomKeys && !answered) offerLedger.abandonOffer(data.conn_id, data.sdp_sig);
     }
     // Tracks this side adds now are not in the answer just sent; they need their own offer. A track
     // whose sending direction did not survive a collision (the polite side's offer was rolled back)
@@ -1587,28 +1805,59 @@ function initViewer() {
     return false;
   }
 
-  async function onRemoteAnswer(data) {
-    if (roomKeys) {
-      await verifySdpOfferOrAnswer({
-        keys: roomKeys,
-        roomId,
-        fromActor: data.from_actor,
-        sdp: data.sdp,
-        sdpMac: data.sdp_mac,
-      });
+  async function sendAnswer(body) {
+    try {
+      await api(`/rooms/${encodeURIComponent(roomId)}/answer`, body);
+    } catch {
+      // The offering side's watch sends its offer again, and the answer goes out again with it.
     }
-    const entry = peerConnections.get(data.from_actor);
-    if (!entry || entry.session !== (data.from_session ?? null)) return;
-    if (entry.pc.signalingState !== 'have-local-offer') return;
+  }
+
+  // Only an answer to the offer this page still waits on is applied.
+  async function onRemoteAnswer(data) {
+    const remoteId = data.from_actor;
+    const entry = peerConnections.get(remoteId);
+    if (removedPeople.has(remoteId) || !entry || entry.session !== (data.from_session ?? null)) return;
+    if (data.conn_id !== entry.connId || entry.pc.signalingState !== 'have-local-offer') return;
+    if (roomKeys) {
+      const verified = await verifySdpMessage({
+        keys: roomKeys,
+        direction: 'answer',
+        fromActor: remoteId,
+        toActor: data.to_actor,
+        selfActor: selfId,
+        kind: data.conn_kind,
+        connId: data.conn_id,
+        offerSig: data.offer_sig,
+        expectOfferSig: entry.pendingOfferSig,
+        sdp: data.sdp?.sdp,
+        sdpSig: data.sdp_sig,
+      });
+      agreeKind(entry, verified.kind);
+    }
+    entry.pendingOfferSig = null;
     clearTimeout(entry.offerWatch);
     await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
     await flushIce(entry);
+    // The kind is agreed now, so this side's own tracks can go out, in an offer of their own.
+    syncTracks(entry);
   }
 
   async function onRemoteIce(data) {
-    const entry = peerConnections.get(data.from_actor);
-    if (!entry || !data.candidate || entry.session !== (data.from_session ?? null)) return;
+    const from = data.from_actor;
+    if (removedPeople.has(from) || !data.candidate) return;
+    const entry = peerConnections.get(from);
+    const session = data.from_session ?? null;
     const candidate = new RTCIceCandidate(data.candidate);
+    if (!entry || entry.session !== session) {
+      // An address can overtake the offer it belongs to. Thrown away, two people behind home routers may never find
+      // each other, so it is kept for that connection. Only the newest visit counts, and there is a limit.
+      if (earlyIce.get(from)?.session !== session) earlyIce.set(from, { session, candidates: [] });
+      const { candidates } = earlyIce.get(from);
+      if (candidates.length < 64) candidates.push(candidate);
+      if (earlyIce.size > 32) earlyIce.delete(earlyIce.keys().next().value);
+      return;
+    }
     if (!entry.pc.remoteDescription) {
       entry.pendingIce.push(candidate);
       return;
@@ -1619,8 +1868,13 @@ function initViewer() {
   function onConnectionState(entry) {
     if (ended) return;
     const st = entry.pc.connectionState;
+    if (entry.leftRoom && (st === 'disconnected' || st === 'failed')) {
+      forgetPerson(entry.remoteId);
+      return;
+    }
     if (st === 'connected') {
       clearTimeout(entry.disconnectTimer);
+      clearTimeout(entry.failedTimer);
       setStatus('live', 'Live');
     } else if (st === 'disconnected') {
       setStatus('warn', 'Reconnecting');
@@ -1633,6 +1887,14 @@ function initViewer() {
     } else if (st === 'failed') {
       setStatus('warn', 'Reconnecting');
       try { entry.pc.restartIce(); } catch {}
+      // The connection closed for good if it has not come back: that person's cursor and drawings go.
+      // A restart that works in time keeps them.
+      clearTimeout(entry.failedTimer);
+      entry.failedTimer = setTimeout(() => {
+        if (entry.pc.connectionState === 'failed' && peerConnections.get(entry.remoteId) === entry) {
+          dropPersonInk(entry.remoteId);
+        }
+      }, 10000);
     }
   }
 
@@ -1765,8 +2027,11 @@ function initViewer() {
     el.remove();
   }
 
-  function onRemoteTrack(e) {
-    if (e.receiver) attachMediaTransform(e.receiver, 'decrypt');
+  function onRemoteTrack(e, entry) {
+    if (entry.sframe === true && !attachMediaTransform(e.receiver, 'decrypt')) {
+      toast('This browser cannot open a screen or voice from someone in the room.');
+      return;
+    }
     if (e.track.kind === 'audio') {
       playRemoteVoice(e.track);
       return;
@@ -1810,14 +2075,15 @@ function initViewer() {
   // Someone else is in the room (or came back). Connect to a new page; for a known page, only
   // restart a connection that has failed.
   function announcePeer(peer) {
-    if (!peer || !peer.actor_id || peer.actor_id === selfId || ended) return;
+    if (!peer || !peer.actor_id || peer.actor_id === selfId || removedPeople.has(peer.actor_id) || ended) return;
     const sid = peer.session_id ?? null;
     const initiator = selfId < peer.actor_id;
     const cur = peerConnections.get(peer.actor_id);
     if (cur && cur.session === sid && cur.pc.connectionState !== 'closed') {
+      cur.leftRoom = false;
       if (cur.pc.connectionState === 'failed' || cur.pc.connectionState === 'disconnected') {
         try { cur.pc.restartIce(); } catch {}
-      } else if (cur.initiator && cur.pc.signalingState === 'have-local-offer') {
+      } else if (cur.unheard || (cur.initiator && cur.pc.signalingState === 'have-local-offer')) {
         // The other page announced itself again, so it may have missed our offer: offer again now.
         armOfferWatch(cur, 300);
       }
@@ -1854,6 +2120,8 @@ function initViewer() {
         return;
       }
     } else {
+      // In a room with a key, a picture that is not encrypted is not shown.
+      if (roomKeys) return;
       blob = await res.blob();
     }
     if (lastFallbackBlobUrl) URL.revokeObjectURL(lastFallbackBlobUrl);
@@ -1914,16 +2182,37 @@ function initViewer() {
     }
   }
 
+  // The pointer has left the browser, or the tab is hidden, while it was on the shared picture: the last place
+  // inside goes out once as gone, so a friend's screen does not keep the cursor on the picture.
+  function cursorLeftPicture() {
+    if (!cursorShownInside) return;
+    cursorShownInside = false;
+    sendCursorEvent(cursorLastU, cursorLastV, true).catch(() => {});
+  }
+  document.documentElement.addEventListener('pointerleave', cursorLeftPicture);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) cursorLeftPicture(); });
+
   // Broadcast throttled pointer presence across the room (normalized to active stream)
   window.addEventListener('pointermove', (e) => {
     if (ended || !activeSurfaceId || !selfPeer || selfPeer.acl_mode === 'view') return;
+    const pos = viewportToNormalized(e.clientX, e.clientY);
+    // Leaving the shared picture is sent once, before the throttle below, so it is never dropped.
+    if (!pos.inside) {
+      if (cursorShownInside) {
+        cursorShownInside = false;
+        const u = Math.min(1, Math.max(0, pos.u));
+        const v = Math.min(1, Math.max(0, pos.v));
+        sendCursorEvent(u, v, true).catch(() => {});
+      }
+      return;
+    }
+    cursorLastU = pos.u;
+    cursorLastV = pos.v;
     const now = performance.now();
     if (now - lastCursorSentMs < 48) return;
     lastCursorSentMs = now;
-    const pos = viewportToNormalized(e.clientX, e.clientY);
-    if (pos.inside) {
-      sendCursorEvent(pos.u, pos.v).catch(() => {});
-    }
+    cursorShownInside = true;
+    sendCursorEvent(pos.u, pos.v).catch(() => {});
   }, { passive: true });
 
   if (btnPlayVideo) {
@@ -2035,9 +2324,11 @@ function initViewer() {
       showPicture(stream);
       renderSurfaceSwitcher();
       if (aiModal && !aiModal.hidden) renderAiPanel();
+      // The share message goes first: a track that could not be sent reports itself during the sync, and
+      // that message must be the one left on screen.
+      toast(`Sharing ${pub.surface.title}`);
       syncTracksAll();
       for (const peer of roomPeers.values()) announcePeer(peer);
-      toast(`Sharing ${pub.surface.title}`);
     } catch (err) {
       toast(err.message);
     }
@@ -2134,9 +2425,16 @@ function initViewer() {
   // Used on join and after every reconnect, so a page catches up without anyone doing anything.
   function applySnapshot(snap) {
     if (!snap || ended) return;
+    const known = new Map(roomPeers);
     roomPeers.clear();
     for (const p of snap.peers || []) {
       if (p && p.actor_id) roomPeers.set(p.actor_id, p);
+    }
+    // Whoever left while this page's own line was down is not on the list, and was announced to no one here.
+    for (const entry of [...peerConnections.values()]) {
+      if (roomPeers.has(entry.remoteId)) continue;
+      if (known.has(entry.remoteId)) roomPeers.set(entry.remoteId, known.get(entry.remoteId));
+      personLeft({ actor_id: entry.remoteId, session_id: entry.session });
     }
     if (selfPeer?.actor_id) roomPeers.set(selfPeer.actor_id, selfPeer);
     renderPeerPresenceStrip();
@@ -2155,6 +2453,75 @@ function initViewer() {
     }
     for (const p of snap.peers || []) announcePeer(p);
     refreshPicture();
+  }
+
+  // Someone closed the room. If the two of us are still connected, only their line to the server is gone: the call
+  // goes on until our own connection ends too.
+  function personLeft({ actor_id: actorId, session_id: session }) {
+    const entry = peerConnections.get(actorId);
+    if (entry && entry.session !== (session ?? null)) return;
+    if (entry?.pc.connectionState === 'connected') entry.leftRoom = true;
+    else forgetPerson(actorId);
+  }
+
+  function forgetPerson(actorId) {
+    roomPeers.delete(actorId);
+    earlyIce.delete(actorId);
+    const entry = peerConnections.get(actorId);
+    if (entry) closeEntry(entry);
+    dropPersonInk(actorId);
+    refreshPicture();
+    renderPeerPresenceStrip();
+  }
+
+  // A removed person: their connection is closed, their picture, voice, cursor and drawings go, and
+  // nothing they send is taken again.
+  function dropRemovedPerson(actorId) {
+    removedPeople.add(actorId);
+    forgetPerson(actorId);
+  }
+
+  // Cursor, drawings, and the stickers and items they placed on the board.
+  function dropPersonInk(actorId) {
+    if (!bridge) return;
+    const st = bridge.getState();
+    const cursors = { ...(st.cursors || {}) };
+    delete cursors[actorId];
+    const refs = (st.operations || []).filter((op) => op.made_by === actorId).map((op) => op.id);
+    const items = itemsMadeBy(st.items, actorId);
+    withRemoteGuard(() => {
+      for (const item of items) bridge.removeItem(item.id);
+      bridge.setState({ cursors });
+      if (refs.length > 0) {
+        bridge.pushOperation({
+          id: `removed:${actorId}:${Date.now()}`,
+          target: st.target || { address: 'screen:primary' },
+          made_by: actorId,
+          layer_path: `/actors/${actorId}`,
+          created_at: new Date().toISOString(),
+          tool_ref: 'tool:erase',
+          body: { coordinate_sets: [], effects: { hide_refs: refs } },
+        });
+      }
+    });
+  }
+
+  // A signal that fails its checks is dropped. The reason goes to the page's console only.
+  async function handleSignal(run) {
+    try {
+      await run();
+    } catch (err) {
+      console.warn('xdive signal refused', err?.code || err?.message);
+    }
+  }
+
+  // At the start, and again when the host changes what this person may do.
+  function showWhatIMayDo() {
+    const mayDraw = selfPeer.acl_mode !== 'view';
+    bridge?.setInteractive(mayDraw);
+    for (const button of [btnDockDraw, btnDockPullCursor, btnPullCursorDesktop]) if (button) button.disabled = !mayDraw;
+    btnShareSurface.style.display = mayDraw ? '' : 'none';
+    aclBadge.textContent = `${selfPeer.display_name || selfPeer.actor_id} · ${selfPeer.acl_mode}`;
   }
 
   async function handleRoomEvent(eventName, data) {
@@ -2182,23 +2549,29 @@ function initViewer() {
         renderPeerPresenceStrip();
         announcePeer(data.peer);
       }
+    } else if (eventName === 'peer.left') {
+      if (data?.actor_id && data.actor_id !== selfId) personLeft(data);
     } else if (eventName === 'acl.updated') {
       if (data?.actor_id) {
         if (data.revoked) {
-          roomPeers.delete(data.actor_id);
+          dropRemovedPerson(data.actor_id);
         } else if (roomPeers.has(data.actor_id) && data.acl_mode) {
           roomPeers.set(data.actor_id, { ...roomPeers.get(data.actor_id), acl_mode: data.acl_mode });
+          if (data.actor_id === selfId && selfPeer) {
+            selfPeer = roomPeers.get(selfId);
+            showWhatIMayDo();
+          }
         }
         renderPeerPresenceStrip();
       }
     } else if (eventName === 'cursor_handoff') {
       playCursorHandoff(data);
     } else if (eventName === 'webrtc.offer') {
-      await onRemoteOffer(data);
+      await handleSignal(() => onRemoteOffer(data));
     } else if (eventName === 'webrtc.answer') {
-      await onRemoteAnswer(data);
+      await handleSignal(() => onRemoteAnswer(data));
     } else if (eventName === 'webrtc.ice') {
-      await onRemoteIce(data);
+      await handleSignal(() => onRemoteIce(data));
     } else if (eventName === 'overlay.event') {
       await handleIncomingOverlay(data);
     } else if (eventName === 'frame.updated') {
@@ -2259,19 +2632,10 @@ function initViewer() {
     }
     resolveIceReady();
 
-    if (bridge) {
-      bridge.setState({ actor: selfPeer.actor_id });
-      const canInteract = selfPeer.acl_mode !== 'view';
-      bridge.setInteractive(canInteract);
-      if (btnDockDraw) btnDockDraw.disabled = !canInteract;
-      if (btnDockPullCursor) btnDockPullCursor.disabled = !canInteract;
-      if (btnPullCursorDesktop) btnPullCursorDesktop.disabled = !canInteract;
-    }
-
+    bridge?.setState({ actor: selfPeer.actor_id });
     setStatus('live', 'Live');
-    aclBadge.textContent = `${selfPeer.display_name || selfPeer.actor_id} · ${selfPeer.acl_mode}`;
+    showWhatIMayDo();
     const isHost = Boolean(selfPeer.is_host || mode === 'host');
-    btnShareSurface.style.display = selfPeer.acl_mode !== 'view' ? '' : 'none';
     if (btnVoiceDesktop) btnVoiceDesktop.style.display = '';
     if (isHost) {
       btnCopyDrawLink.style.display = '';

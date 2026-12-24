@@ -1,1367 +1,317 @@
-import SwiftUI
 #if os(iOS)
-import UIKit
-#endif
+import SwiftUI
 
-/// Open-DATA avatar strip capped at `maxVisible` circles plus `+N` overflow badge.
-public struct PeerPresenceStrip: View {
-    @Environment(\.xdiveLook) private var look
-
-    public var peers: [RoomPeer]
-    public var maxVisible: Int
-    public var onTap: () -> Void
-
-    public init(peers: [RoomPeer], maxVisible: Int = 3, onTap: @escaping () -> Void) {
-        self.peers = peers
-        self.maxVisible = max(1, maxVisible)
-        self.onTap = onTap
-    }
-
-    public var body: some View {
-        Button(action: onTap) {
-            HStack(spacing: -6) {
-                ForEach(Array(peers.prefix(maxVisible))) { peer in
-                    let peerColor = look.color(fromCSS: peer.accentCSS)
-                    ZStack {
-                        Circle()
-                            .fill(peerColor.opacity(0.22))
-                            .frame(width: 24, height: 24)
-                        Circle()
-                            .stroke(
-                                peer.presence == .speaking ? peerColor : look.hairlineColor,
-                                lineWidth: peer.presence == .speaking ? 1.8 : 1.0
-                            )
-                            .frame(width: 24, height: 24)
-                        Text(peer.monogram)
-                            .font(look.font(.micro))
-                            .foregroundStyle(look.inkColor)
-                    }
-                }
-                if peers.count > maxVisible {
-                    Text("+\(peers.count - maxVisible)")
-                        .font(look.font(.micro))
-                        .foregroundStyle(look.inkColor)
-                        .padding(.horizontal, 6)
-                        .frame(height: 24)
-                        .background(look.surfaceRaisedColor, in: Capsule())
-                        .overlay(Capsule().stroke(look.hairlineColor, lineWidth: 1))
-                }
-            }
-            .padding(.horizontal, 2)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(peers.count) participants in room")
-    }
-}
-
-/// Full-text 4-line approval card with 48 pt `Pause` and `Allow` buttons.
-public struct RoomConfirmCard: View {
-    @Environment(\.xdiveLook) private var look
-
-    public var item: ConfirmActionItem
-    public var onPause: () -> Void
-    public var onAllow: () -> Void
-
-    public init(item: ConfirmActionItem, onPause: @escaping () -> Void, onAllow: @escaping () -> Void) {
-        self.item = item
-        self.onPause = onPause
-        self.onAllow = onAllow
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: look.spacingMD) {
-            HStack(spacing: look.spacingSM) {
-                Circle()
-                    .fill(item.isDestructive ? look.dangerColor : look.warningColor)
-                    .frame(width: 8, height: 8)
-                Text(item.actorLabel)
-                    .font(look.font(.caption, weight: .semibold))
-                    .foregroundStyle(look.inkSecondaryColor)
-                Spacer()
-                if item.isDestructive {
-                    Text("Explicit tap")
-                        .font(look.font(.micro))
-                        .foregroundStyle(look.dangerColor)
-                }
-            }
-
-            Text(item.summary)
-                .font(look.font(.body, weight: .medium))
-                .foregroundStyle(look.inkColor)
-                .lineLimit(4)
-                .fixedSize(horizontal: false, vertical: true)
-
-            HStack(spacing: look.spacingSM) {
-                Button(action: onPause) {
-                    Text("Pause")
-                        .font(look.font(.headline))
-                        .foregroundStyle(look.inkColor)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(look.surfaceRaisedColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous)
-                                .stroke(look.hairlineColor, lineWidth: 1)
-                        )
-                }
-                .buttonStyle(.plain)
-
-                Button(action: onAllow) {
-                    Text("Allow")
-                        .font(look.font(.headline))
-                        .foregroundStyle(look.inkOnAccentColor)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(
-                            item.isDestructive ? look.dangerColor : look.successColor,
-                            in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous)
-                        )
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(look.spacingLG)
-        .background(look.surfaceColor, in: RoundedRectangle(cornerRadius: look.radiusOuter, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: look.radiusOuter, style: .continuous)
-                .stroke(look.hairlineColor, lineWidth: 1)
-        )
-    }
-}
-
-/// L083 1-screen full-bleed mobile room & standalone phone control stage.
-/// Built strictly with custom `Button` + `ScrollView` + `VStack`/`HStack` sheets and `XdiveLookTokens`.
+/// A live room on the phone: the shared screen edge to edge, and the people in it. Before a room there is its door, and after
+/// it one line that says it is over.
 public struct LiveRoomStageView: View {
-    public enum StageMode: String, Sendable {
-        case thisPhone
-        case macRoom
+    @StateObject private var room: LiveRoom
+    private let phoneControl: PhoneControlSession?
+    private let showsKeys: Bool
+    private let bringsLight: Bool
+    private let leave: (() -> Void)?
+
+    /// `phoneControl` puts a small way to that screen on the door, for an app that has no list of its own places.
+    public init(transport: RoomTransportClient, phoneControl: PhoneControlSession? = nil) {
+        self.init(room: LiveRoom(transport: transport), phoneControl: phoneControl)
     }
 
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.xdiveHostConfig) private var hostConfig
-
-    @ObservedObject public var transport: RoomTransportClient
-    @ObservedObject public var phoneControl: PhoneControlSession
-    public var customRemoteSurface: AnyView?
-
-    @StateObject private var voiceCapture = VoiceCaptureEngine()
-    @ViewState private var stageMode: StageMode = .thisPhone
-    @ViewState private var isDrawingEnabled = false
-    @ViewState private var isInkPinned = false
-    @ViewState private var showMoreSheet = false
-    @ViewState private var showJoinSheet = false
-    @ViewState private var showPeersSheet = false
-    @ViewState private var showQRScanner = false
-    @ViewState private var showPhoneSetupSheet = false
-    @ViewState private var activeHandoff: CursorHandoffEvent?
-    @ViewState private var activeHandoffStart: Date?
-    @ViewState private var joinLinkInput = ""
-    @ViewState private var pairCodeInput = ""
-    @ViewState private var joinErrorText: String?
-    @ViewState private var localNotice: String?
-    @ViewState private var voiceSteerDraft = ""
-    @ViewState private var mintedPairCode: String?
-
-    public init(
-        transport: RoomTransportClient,
-        phoneControl: PhoneControlSession? = nil,
-        customRemoteSurface: AnyView? = nil
-    ) {
-        self.transport = transport
-        self.phoneControl = phoneControl ?? PhoneControlSession()
-        self.customRemoteSurface = customRemoteSurface
-    }
-
-    private var look: XdiveLookTokens {
-        hostConfig.tokens(for: colorScheme)
+    /// `showsKeys` off: the app stands `RoomKeys` in its own bar. `bringsLight` off: the app has its own light behind it.
+    /// `leave`: a way out, for a place that has none.
+    public init(room: @autoclosure @escaping () -> LiveRoom, phoneControl: PhoneControlSession? = nil, showsKeys: Bool = true, bringsLight: Bool = true, leave: (() -> Void)? = nil) {
+        _room = StateObject(wrappedValue: room())
+        self.phoneControl = phoneControl
+        self.showsKeys = showsKeys
+        self.bringsLight = bringsLight
+        self.leave = leave
     }
 
     public var body: some View {
-        ZStack {
-            look.backgroundColor.ignoresSafeArea()
+        RoomScene(room: room, transport: room.transport, page: room.page, phoneControl: phoneControl, showsKeys: showsKeys, bringsLight: bringsLight, leave: leave)
+    }
+}
 
-            // Full-bleed stage surface
-            stageViewport
-                .ignoresSafeArea()
+private struct RoomScene: View {
+    @ObservedObject var room: LiveRoom
+    let transport: RoomTransportClient
+    @ObservedObject var page: RoomPage
+    let phoneControl: PhoneControlSession?
+    let showsKeys: Bool
+    let bringsLight: Bool
+    let leave: (() -> Void)?
+    @ViewState private var place = PicturePlace()
+    @ViewState private var isLarge = false
+    @StateObject private var hand = RestingHand()
+    @ViewState private var isLost = false
+    @ViewState private var controlsPhone = false
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.xdiveHostConfig) private var config
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var isStill
+    @Environment(\.accessibilityVoiceOverEnabled) private var isSpoken
 
-            // Normalized spatial ink & laser ping layer ONLY over a live connected Mac room
-            // (never intercepting taps on This iPhone controls or Mac onboarding buttons!)
-            if stageMode == .macRoom && transport.phase == .connected {
-                SpatialInkOverlay(
-                    strokes: transport.strokes,
-                    pings: transport.pings,
-                    isDrawingEnabled: isDrawingEnabled,
-                    isPinned: isInkPinned,
-                    localActorID: transport.deviceID,
-                    activeSurfaceID: transport.snapshot?.activeSurfaceID,
-                    onCommitStroke: { stroke in
-                        WatchFeelCatalog.shared.trigger(id: "xdive-peer-arrived")
-                        Task { await transport.sendStroke(stroke) }
-                    },
-                    onPing: { ping in
-                        WatchFeelCatalog.shared.trigger(id: "xdive-peer-arrived")
-                        Task { await transport.sendPing(ping) }
-                    }
-                )
-                .ignoresSafeArea()
+    private var look: XdiveLookTokens { config.tokens(for: scheme) }
+    private enum Scene: Equatable { case door, room, over(RoomEnd) }
+    private var scene: Scene {
+        if let end = transport.end { return .over(end) }
+        if transport.phase == .idle { return .door }
+        if case .over = page.line, transport.phase != .connected { return .over(.gone) }
+        return .room
+    }
+
+    var body: some View {
+        GeometryReader { proxy in
+            let isSideways = proxy.isSideways
+            ZStack {
+                if bringsLight { RoomLight().ignoresSafeArea() }
+                switch scene {
+                case .door:
+                    RoomDoor(room: room, isSideways: isSideways, controlPhone: phoneControl == nil ? nil : { controlsPhone = true }, leave: leave)
+                        .transition(isStill ? .opacity : .scale(scale: 1.3).combined(with: .opacity))
+                case .room:
+                    stage(isSideways, proxy.safeAreaInsets).transition(isStill ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
+                case let .over(end):
+                    RoomOver(room: room, end: end).transition(isStill ? .opacity : .scale(scale: 0.94).combined(with: .opacity))
+                }
             }
-
-            // Signature Mac <-> phone cursor handoff choreography overlay
-            CursorHandoffOverlay(
-                event: activeHandoff,
-                startedAt: activeHandoffStart,
-                onComplete: {
-                    activeHandoff = nil
-                    activeHandoffStart = nil
-                }
-            )
-            .ignoresSafeArea()
-
-            // Floating HUD chrome (36 pt top bar + optional confirm card + live caption pill + thumb-zone bottom dock)
-            VStack(spacing: look.spacingSM) {
-                topBar
-                Spacer()
-                if let confirm = transport.snapshot?.pendingConfirm {
-                    RoomConfirmCard(
-                        item: confirm,
-                        onPause: {
-                            WatchFeelCatalog.shared.trigger(id: "xdive-barge-in-paused")
-                            Task { await transport.respondToConfirm(item: confirm, allow: false) }
-                        },
-                        onAllow: {
-                            WatchFeelCatalog.shared.trigger(id: "xdive-confirm-pill-ok")
-                            Task { await transport.respondToConfirm(item: confirm, allow: true) }
-                        }
-                    )
-                    .padding(.horizontal, look.spacingMD)
-                }
-                if let caption = activeCaptionBanner {
-                    captionPill(text: caption.text, isError: caption.isError)
-                        .padding(.horizontal, look.spacingSM)
-                }
-                bottomDock
-            }
-            .padding(.horizontal, look.spacingMD)
-            .padding(.top, look.spacingSM)
-            .padding(.bottom, look.spacingSM)
+            .frame(width: proxy.size.width, height: proxy.size.height)
         }
+        .animation(.room(isStill, 0.5, 0.86), value: scene)
         .xdiveLook(look)
-        .onAppear {
-            if transport.phase != .idle || transport.activeRoomURL != nil {
-                stageMode = .macRoom
-            }
-            transport.onHandoffReceived = { event in
-                triggerHandoffVisual(event)
-            }
-            Task { await phoneControl.refreshStatus() }
+        .tint(look.brandAccentColor)
+        .onChange(of: scenePhase) { _, now in if now == .active { Task { await transport.reconnectAndFlush() } } }
+        .task(id: transport.phase == .connected && page.line != .lost) {
+            // A short hiccup is nobody's business.
+            let isWell = transport.phase == .connected && page.line != .lost
+            if !isWell { try? await Task.sleep(nanoseconds: 700_000_000) }
+            if !Task.isCancelled { isLost = !isWell && transport.phase != .connecting }
         }
-        .onChange(of: transport.phase) { _, newPhase in
-            if newPhase == .connected || newPhase == .connecting {
-                stageMode = .macRoom
-            }
-        }
-        .onChange(of: voiceCapture.isListening) { _, listening in
-            transport.setMicLive(listening)
-        }
-        .onDisappear {
-            if voiceCapture.isListening && !phoneControl.isSessionActive {
-                voiceCapture.cancelListening()
-                transport.setMicLive(false)
-            }
-        }
-        .sheet(isPresented: $showMoreSheet) {
-            moreSheet
-                .xdiveLook(look)
-        }
-        .sheet(isPresented: $showJoinSheet) {
-            joinSheet
-                .xdiveLook(look)
-        }
-        .sheet(isPresented: $showPeersSheet) {
-            peersSheet
-                .xdiveLook(look)
-        }
-        .sheet(isPresented: $showQRScanner) {
-            QRScannerView(
-                onScanned: { scanned in
-                    handleScannedRoomLink(scanned)
-                }
-            )
-            .xdiveLook(look)
-        }
-        .sheet(isPresented: $showPhoneSetupSheet) {
-            PhoneControlSetupSheet(session: phoneControl) {
-                showPhoneSetupSheet = false
-            }
-            .xdiveLook(look)
+        .onChange(of: isLost) { if isLost { room.feel(.lost) } }
+        .fullScreenCover(isPresented: $controlsPhone) {
+            if let phoneControl { PhoneControlScreen(session: phoneControl, leave: { controlsPhone = false }).xdiveLook(look).background { RoomLight().ignoresSafeArea() } }
         }
     }
 
-    private var stageViewport: some View {
-        Group {
-            if stageMode == .thisPhone && customRemoteSurface == nil {
-                thisPhoneControlStage
-            } else if transport.phase == .revoked {
-                VStack(spacing: look.spacingMD) {
-                    XDiveMarkShape()
-                        .fill(look.inkSecondaryColor)
-                        .frame(width: 48, height: 48)
-                    Text("This share has ended")
-                        .font(look.font(.title))
-                        .foregroundStyle(look.inkColor)
-                    Button {
-                        transport.disconnect()
-                    } label: {
-                        Text("Connect again")
-                            .font(look.font(.headline))
-                            .foregroundStyle(look.inkOnAccentColor)
-                            .padding(.horizontal, 20)
-                            .frame(minHeight: look.minTapTarget)
-                            .background(look.brandAccentColor, in: Capsule())
-                    }
-                    .buttonStyle(.plain)
-                }
-            } else if let customRemoteSurface {
-                customRemoteSurface
-            } else if let roomURL = transport.activeRoomURL {
-                RoomWebStageView(url: roomURL)
-            } else if transport.phase == .idle {
-                connectOnboardingCard
-            } else {
-                interactiveRoomBackdrop
+    // MARK: The room
+
+    private func stage(_ isSideways: Bool, _ safe: EdgeInsets) -> some View {
+        let ask = transport.snapshot?.pendingConfirm
+        // On its side the picture has the whole display: what stands on it goes when nobody touches it.
+        let isAway = isSideways && hand.isResting && ask == nil && room.opened == nil && room.held == nil && !isLost && !isSpoken && page.picture != nil
+        return ZStack {
+            picture
+            if isLarge, !isAway { TopShade() }
+            if isLost || page.picture == nil && !page.keepsOwnKeys && !RoomTransportClient.isDemo { waiting.transition(.opacity) }
+            CrossingCursor(room: room, place: place).ignoresSafeArea()
+            if room.opened != nil {
+                Color.clear.contentShape(Rectangle()).ignoresSafeArea().onTapGesture { room.opened = nil }.accessibilityHidden(true)
             }
+            VStack(spacing: 8) {
+                if !page.keepsOwnKeys {
+                    RoomPeople(room: room, people: room.people, isAsleep: isLost, isSmall: isSideways || isLarge, asks: ask?.actorID)
+                    if page.screens.count > 1 { screens }
+                }
+                if let peer = room.people.first(where: { $0.id == room.opened }) {
+                    PersonCard(room: room, peer: peer, leave: leave.map { leave in { room.opened = nil; leave() } })
+                        .padding(.horizontal, 16)
+                        .transition(isStill ? .opacity : .scale(scale: 0.6, anchor: .top).combined(with: .opacity))
+                }
+                Spacer(minLength: 0)
+                if let word = room.word { RoomLine(word) }
+                if let ask { RoomAsk(room: room, ask: ask).padding(.horizontal, 16).transition(isStill ? .opacity : .move(edge: .bottom).combined(with: .scale(scale: 0.8)).combined(with: .opacity)) }
+                else if showsKeys, !isSideways, !page.keepsOwnKeys { RoomKeys(room: room) }
+            }
+            .padding(.top, 8)
+            .padding(.bottom, 12)
+            .opacity(isAway ? 0 : 1)
+            .allowsHitTesting(!isAway)
+            if showsKeys, isSideways, ask == nil, !page.keepsOwnKeys {
+                RoomKeys(room: room, isUpright: true).frame(maxWidth: .infinity, alignment: .trailing).padding(.trailing, 12)
+                    .opacity(isAway ? 0 : 1).allowsHitTesting(!isAway)
+            }
+        }
+        .animation(.room(isStill), value: ask)
+        .animation(.room(isStill), value: room.opened)
+        .animation(.room(isStill), value: room.word)
+        .animation(.room(isStill), value: room.fresh)
+        .animation(.easeInOut(duration: isStill ? 0.12 : 0.35), value: isAway)
+        .animation(.room(isStill), value: isLarge)
+        .onReceive(place.$isLarge) { isLarge = $0 }
+        .preference(key: WholeDisplay.self, value: isAway)
+        // Turned over, everything shows where it stands now before it leaves.
+        .onChange(of: isSideways, initial: true) { hand.touched() }
+    }
+
+    @ViewBuilder
+    private var picture: some View {
+        let isMadeUp = RoomTransportClient.isDemo && transport.activeRoomURL == nil
+        SharedScreen(content: isMadeUp ? MadeUpScreen.view : page.view, picture: isMadeUp ? MadeUpScreen.size : page.picture, light: isMadeUp ? MadeUpScreen.light : page.light,
+                     isLost: isLost, isDrawing: room.isDrawing, colour: look.own(room.me).color, name: "Shared screen", place: place, hands: hands)
+            .opacity(isMadeUp || page.picture != nil || page.keepsOwnKeys ? 1 : 0)
+            .id(isMadeUp)
+    }
+
+    private var hands: RoomStage.Hands {
+        var hands = RoomStage.Hands()
+        let colour = look.own(room.me).cssHex
+        hands.tap = { room.ping(at: $0) }
+        hands.point = room.mayAct ? { room.point(at: $0) } : nil
+        hands.stroke = { await room.draw($0, width: $1, colour: colour) }
+        hands.touched = { finger in
+            room.gaze.finger = finger
+            hand.touched()
+            if finger != nil, room.held != nil { room.held = nil }
+        }
+        return hands
+    }
+
+    private var screens: some View {
+        HStack(spacing: 4) {
+            ForEach(page.screens) { screen in
+                Button { page.show(screen) } label: {
+                    Text(screen.name).font(look.font(.callout, weight: screen.isShown ? .semibold : .regular)).lineLimit(1)
+                        .foregroundStyle(screen.isShown ? look.inkColor : look.inkSecondaryColor)
+                        .padding(.horizontal, 12).frame(minHeight: 44)
+                }
+                .buttonStyle(RoomPress()).accessibilityAddTraits(screen.isShown ? .isSelected : [])
+            }
+        }
+        .padding(.horizontal, 16)
+    }
+
+    private var waiting: some View {
+        VStack(spacing: 8) {
+            RoomWaiting(colours: room.people.map { look.own($0).color }).frame(width: 200, height: 200)
+            LateWords(words: waitsFor, isOverPicture: page.picture != nil).padding(.horizontal, 32)
         }
     }
 
-    private var thisPhoneControlStage: some View {
-        ZStack {
-            LinearGradient(
-                colors: [look.backgroundColor, look.surfaceColor, look.backgroundColor],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            VStack(spacing: look.spacingLG) {
-                XDiveMarkShape()
-                    .fill(phoneControl.isSessionActive ? look.brandAccentColor : look.inkColor.opacity(0.22))
-                    .frame(width: 52, height: 52)
-
-                VStack(spacing: 6) {
-                    Text(thisPhoneHeadline)
-                        .font(look.font(.display))
-                        .foregroundStyle(look.inkColor)
-                        .multilineTextAlignment(.center)
-
-                    Text(thisPhoneSubtitle)
-                        .font(look.font(.callout))
-                        .foregroundStyle(look.inkSecondaryColor)
-                        .multilineTextAlignment(.center)
-                }
-
-                // Live 6-digit one-time permission code card
-                if phoneControl.isPairingDeviceHub {
-                    VStack(spacing: look.spacingMD) {
-                        if let code = phoneControl.activePairingCode, !code.isEmpty {
-                            Text(code)
-                                .font(look.font(.display))
-                                .foregroundStyle(look.inkColor)
-                                .padding(.vertical, 4)
-                        } else {
-                            Text("Preparing code...")
-                                .font(look.font(.headline))
-                                .foregroundStyle(look.inkColor)
-                        }
-
-                        Text("Open Settings > Privacy & Security > Developer Mode, tap Trillion under Other Devices, enter your iPhone passcode first, then enter this 6-digit code.")
-                            .font(look.font(.caption))
-                            .foregroundStyle(look.inkSecondaryColor)
-                            .multilineTextAlignment(.center)
-
-                        if let status = phoneControl.pairingStatusText, !status.isEmpty {
-                            Text(status)
-                                .font(look.font(.micro))
-                                .foregroundStyle(look.successColor)
-                                .multilineTextAlignment(.center)
-                        }
-
-                        HStack(spacing: look.spacingSM) {
-                            #if os(iOS)
-                            if let code = phoneControl.activePairingCode, !code.isEmpty {
-                                Button {
-                                    UIPasteboard.general.string = code.replacingOccurrences(of: " ", with: "")
-                                    localNotice = "Copied \(code). Enter your iPhone passcode first, then this code."
-                                } label: {
-                                    Text("Copy Code")
-                                        .font(look.font(.headline))
-                                        .foregroundStyle(look.inkOnAccentColor)
-                                        .frame(maxWidth: .infinity, minHeight: 46)
-                                        .background(look.brandAccentColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-                                }
-                                .buttonStyle(.plain)
-                            }
-
-                            Button {
-                                if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
-                                    UIApplication.shared.open(settingsURL)
-                                }
-                            } label: {
-                                Text("Settings")
-                                    .font(look.font(.callout, weight: .semibold))
-                                    .foregroundStyle(look.inkColor)
-                                    .frame(maxWidth: .infinity, minHeight: 46)
-                                    .background(look.surfaceRaisedColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous)
-                                            .stroke(look.hairlineColor, lineWidth: 1)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                            #endif
-
-                            Button {
-                                phoneControl.cancelZeroOverlayPairing()
-                            } label: {
-                                Text("Cancel")
-                                    .font(look.font(.callout, weight: .semibold))
-                                    .foregroundStyle(look.inkColor)
-                                    .padding(.horizontal, 14)
-                                    .frame(minHeight: 46)
-                                    .background(look.surfaceRaisedColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous)
-                                            .stroke(look.hairlineColor, lineWidth: 1)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    .padding(look.spacingMD)
-                    .frame(maxWidth: .infinity)
-                    .background(look.surfaceColor, in: RoundedRectangle(cornerRadius: look.radiusInner, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: look.radiusInner, style: .continuous)
-                            .stroke(look.brandAccentColor.opacity(0.65), lineWidth: 1)
-                    )
-                }
-
-                // Risky-action countdown cancel card
-                if phoneControl.phase == .confirming, let seconds = phoneControl.countdownSeconds {
-                    Button {
-                        Task { await phoneControl.cancelPendingConfirmation() }
-                    } label: {
-                        Text("Cancel (\(seconds)s)")
-                            .font(look.font(.headline))
-                            .foregroundStyle(look.inkOnAccentColor)
-                            .frame(maxWidth: .infinity, minHeight: 48)
-                            .background(look.dangerColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                // Primary human CTA
-                if !phoneControl.isPairingDeviceHub {
-                    if !phoneControl.isDeviceHubPaired && phoneControl.isDeviceHubAvailable {
-                        Button {
-                            localNotice = nil
-                            Task { await phoneControl.startZeroOverlayPairing() }
-                        } label: {
-                            Text("Turn On Phone Control")
-                                .font(look.font(.headline))
-                                .foregroundStyle(look.inkOnAccentColor)
-                                .frame(maxWidth: .infinity, minHeight: 50)
-                                .background(look.brandAccentColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    } else {
-                        Button {
-                            toggleStandaloneHandsFree()
-                        } label: {
-                            HStack(spacing: look.spacingSM) {
-                                Image(systemName: phoneControl.isSessionActive ? "stop.circle.fill" : "waveform.circle.fill")
-                                    .font(look.font(.symbol(17)))
-                                Text(phoneControl.isSessionActive ? "Stop Listening" : "Start Listening")
-                                    .font(look.font(.headline))
-                            }
-                            .foregroundStyle(look.inkOnAccentColor)
-                            .frame(maxWidth: .infinity, minHeight: 50)
-                            .background(
-                                phoneControl.isSessionActive ? look.dangerColor : look.brandAccentColor,
-                                in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous)
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    Button {
-                        showPhoneSetupSheet = true
-                    } label: {
-                        Text(phoneControl.isModelReady ? phoneControl.activeModelSummary : "Download Local Model (Free)")
-                            .font(look.font(.callout, weight: .medium))
-                            .foregroundStyle(phoneControl.isModelReady ? look.inkSecondaryColor : look.brandAccentColor)
-                            .frame(maxWidth: .infinity, minHeight: 36)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(look.spacingLG + 4)
-            .frame(maxWidth: 344)
-            .background(look.surfaceOverlayColor, in: RoundedRectangle(cornerRadius: look.radiusOuter, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: look.radiusOuter, style: .continuous)
-                    .stroke(look.hairlineColor, lineWidth: 1)
-            )
-            .padding(.horizontal, look.spacingLG)
-        }
+    private var waitsFor: String {
+        if isLost { return transport.phase == .offline ? "No internet. The room comes back with it." : "Finding the room again" }
+        guard transport.phase == .connected else { return "Joining" }
+        let others = room.people.filter { $0.id != room.me }
+        guard let host = others.first(where: { $0.permission == .host }) ?? others.first else { return "Nobody else is here yet" }
+        return "\(host.displayName) isn't showing a screen yet"
     }
+}
 
-    private var thisPhoneHeadline: String {
-        if phoneControl.isSessionActive {
-            return phoneControl.statusLabel.isEmpty ? "Listening" : phoneControl.statusLabel
-        }
-        if phoneControl.isPairingDeviceHub {
-            return "One-Time Permission"
-        }
-        if phoneControl.isDeviceHubPaired {
-            return "Ready"
-        }
-        return "Control Your iPhone"
+/// Says what is waited for, once the wait is long enough to wonder.
+public struct LateWords: View {
+    let words: String
+    let isOverPicture: Bool
+    public init(words: String, isOverPicture: Bool = false) {
+        self.words = words
+        self.isOverPicture = isOverPicture
     }
+    @Environment(\.xdiveLook) private var look
+    @ViewState private var isLate = false
 
-    private var thisPhoneSubtitle: String {
-        if let problem = phoneControl.problemText, !problem.isEmpty {
-            return problem
-        }
-        if phoneControl.isPairingDeviceHub {
-            return "Allows xDive on this iPhone to tap, scroll, and open apps for you."
-        }
-        if !phoneControl.lastActionText.isEmpty {
-            return phoneControl.lastActionText
-        }
-        if phoneControl.isDeviceHubPaired {
-            return "Tap the X orb and tell xDive what to do on your phone."
-        }
-        return "Let xDive open apps and tap your screen by voice, anywhere on cellular."
+    public var body: some View {
+        let said = Text(words).font(look.font(.headline)).foregroundStyle(look.inkColor).multilineTextAlignment(.center).contentTransition(.opacity)
+        // Over a picture it stands on glass, or a bright one would swallow it.
+        Group { if isOverPicture { said.padding(.horizontal, 16).padding(.vertical, 12).modifier(RoomGlass()) } else { said } }
+            .opacity(isLate ? 1 : 0).blur(radius: isLate ? 0 : 6)
+            .animation(.smooth(duration: 0.4), value: isLate).animation(.smooth(duration: 0.3), value: words)
+            .task { try? await Task.sleep(nanoseconds: 1_200_000_000); isLate = true }
     }
+}
 
-    private var connectOnboardingCard: some View {
-        ZStack {
-            LinearGradient(
-                colors: [look.backgroundColor, look.surfaceColor, look.backgroundColor],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            VStack(spacing: look.spacingLG) {
-                XDiveMarkShape()
-                    .fill(look.inkColor.opacity(0.18))
-                    .frame(width: 56, height: 56)
+/// The cursor on its way over the edge, to where it lands on the picture.
+private struct CrossingCursor: View {
+    @ObservedObject var room: LiveRoom
+    @ObservedObject var place: PicturePlace
 
-                VStack(spacing: look.spacingSM) {
-                    Text("Connect to your Mac")
-                        .font(look.font(.display))
-                        .foregroundStyle(look.inkColor)
-                        .multilineTextAlignment(.center)
-
-                    Text("Open xdive on your Mac, click Share, then scan the QR code or paste your room link.")
-                        .font(look.font(.callout))
-                        .foregroundStyle(look.inkSecondaryColor)
-                        .multilineTextAlignment(.center)
-                }
-
-                VStack(spacing: look.spacingSM) {
-                    Button {
-                        localNotice = nil
-                        showQRScanner = true
-                    } label: {
-                        HStack(spacing: look.spacingSM) {
-                            Image(systemName: "qrcode.viewfinder")
-                                .font(look.font(.symbol(17)))
-                            Text("Scan Mac QR")
-                                .font(look.font(.headline))
-                        }
-                        .foregroundStyle(look.inkOnAccentColor)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(look.brandAccentColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-
-                    Button {
-                        pasteAndJoinFromClipboard()
-                    } label: {
-                        HStack(spacing: look.spacingSM) {
-                            Image(systemName: "doc.on.clipboard")
-                                .font(look.font(.symbol(16)))
-                            Text("Paste Room Link")
-                                .font(look.font(.headline))
-                        }
-                        .foregroundStyle(look.inkColor)
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .background(look.surfaceRaisedColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous)
-                                .stroke(look.hairlineColor, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(look.spacingLG + 4)
-            .frame(maxWidth: 340)
-            .background(look.surfaceOverlayColor, in: RoundedRectangle(cornerRadius: look.radiusOuter, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: look.radiusOuter, style: .continuous)
-                    .stroke(look.hairlineColor, lineWidth: 1)
-            )
-            .padding(.horizontal, look.spacingLG)
-        }
+    var body: some View {
+        let event = room.crossing?.event, frame = place.frame
+        CursorHandoffOverlay(event: event, startedAt: room.crossing?.at,
+                             targetAnchor: event.flatMap { frame.isEmpty ? nil : CGPoint(x: frame.minX + frame.width * $0.targetXNorm, y: frame.minY + frame.height * $0.targetYNorm) },
+                             onComplete: { room.crossed() })
+            .accessibilityHidden(true)
     }
+}
 
-    private func captionPill(text: String, isError: Bool) -> some View {
-        Text(text)
-            .font(look.font(.callout))
-            .foregroundStyle(isError ? look.dangerColor : look.inkColor)
-            .multilineTextAlignment(.center)
-            .lineLimit(3)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .background(look.surfaceOverlayColor, in: Capsule())
-            .overlay(
-                Capsule()
-                    .stroke(isError ? look.dangerColor.opacity(0.6) : look.hairlineColor, lineWidth: 1)
-            )
-    }
+/// The room is over: one line, one button.
+private struct RoomOver: View {
+    @ObservedObject var room: LiveRoom
+    let end: RoomEnd
+    @Environment(\.xdiveLook) private var look
 
-    private var interactiveRoomBackdrop: some View {
-        ZStack {
-            LinearGradient(
-                colors: [look.backgroundColor, look.surfaceColor, look.backgroundColor],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            VStack(spacing: look.spacingMD) {
-                XDiveMarkShape()
-                    .fill(look.inkColor.opacity(0.08))
-                    .frame(width: 96, height: 96)
-                Text(transport.snapshot?.title ?? "Waiting for screen")
-                    .font(look.font(.title))
-                    .foregroundStyle(look.inkColor.opacity(0.85))
-                Text(transport.snapshot?.activeCaption ?? "Tap anywhere to ping or toggle Draw to sketch live.")
-                    .font(look.font(.callout))
-                    .foregroundStyle(look.inkSecondaryColor)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 36)
-                if !transport.actionQueue.isEmpty {
-                    Text("\(transport.actionQueue.count) action(s) queued offline")
-                        .font(look.font(.caption))
-                        .foregroundStyle(look.warningColor)
-                }
-            }
-        }
-    }
-
-    private var topBar: some View {
-        HStack(spacing: look.spacingSM) {
-            // Custom 2-mode pill: This iPhone (standalone) <-> Mac / Room
-            HStack(spacing: 2) {
-                modeSegmentButton(mode: .thisPhone, label: "iPhone")
-                modeSegmentButton(mode: .macRoom, label: "Mac")
-            }
-            .padding(3)
-            .frame(height: look.topBarHeight)
-            .background(look.surfaceOverlayColor, in: Capsule())
-            .overlay(Capsule().stroke(look.hairlineColor, lineWidth: 1))
-
-            Button {
-                if stageMode == .thisPhone {
-                    showPhoneSetupSheet = true
-                } else {
-                    showJoinSheet = true
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(wakeStatusColor)
-                        .frame(width: 7, height: 7)
-                    Text(wakeStatusLabel)
-                        .font(look.font(.caption, weight: .semibold))
-                        .foregroundStyle(look.inkColor)
-                        .lineLimit(1)
-                }
-                .padding(.horizontal, 10)
-                .frame(height: look.topBarHeight)
-                .background(look.surfaceOverlayColor, in: Capsule())
-                .overlay(Capsule().stroke(look.hairlineColor, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-
-            if stageMode == .macRoom && !activePeers.isEmpty {
-                PeerPresenceStrip(peers: activePeers, maxVisible: 3) {
-                    showPeersSheet = true
-                }
-                .padding(.horizontal, 6)
-                .frame(height: look.topBarHeight)
-                .background(look.surfaceOverlayColor, in: Capsule())
-                .overlay(Capsule().stroke(look.hairlineColor, lineWidth: 1))
-            }
-
+    var body: some View {
+        VStack(spacing: 32) {
             Spacer()
-
-            Button {
-                if stageMode == .thisPhone {
-                    showPhoneSetupSheet = true
-                } else {
-                    showMoreSheet = true
-                }
-            } label: {
-                Image(systemName: stageMode == .thisPhone ? "slider.horizontal.3" : "ellipsis")
-                    .font(look.font(.symbol(14)))
-                    .foregroundStyle(look.inkColor)
-                    .frame(width: look.topBarHeight, height: look.topBarHeight)
-                    .background(look.surfaceOverlayColor, in: Circle())
-                    .overlay(Circle().stroke(look.hairlineColor, lineWidth: 1))
+            HStack(spacing: 12) {
+                ForEach(room.people.prefix(4)) { RingedFace(room: room, peer: $0, mood: .asleep, size: 56) }
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(stageMode == .thisPhone ? "Phone control setup" : "More room controls")
+            .accessibilityHidden(true)
+            Text(line).font(look.font(.display)).foregroundStyle(look.inkColor).multilineTextAlignment(.center).padding(.horizontal, 32)
+            Spacer()
+            RoomButton("Done") { room.transport.disconnect() }.frame(maxWidth: 360).padding(.horizontal, 32).padding(.bottom, 24)
         }
     }
 
-    private func modeSegmentButton(mode: StageMode, label: String) -> some View {
-        let selected = stageMode == mode
-        return Button {
-            stageMode = mode
-        } label: {
-            Text(label)
-                .font(look.font(.caption, weight: .semibold))
-                .foregroundStyle(selected ? look.inkOnAccentColor : look.inkSecondaryColor)
-                .padding(.horizontal, 10)
-                .frame(height: look.topBarHeight - 6)
-                .background(selected ? look.brandAccentColor : Color.clear, in: Capsule())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var bottomDock: some View {
-        HStack(spacing: look.spacingSM) {
-            if stageMode == .thisPhone {
-                dockButton(
-                    symbol: "house",
-                    label: "Home",
-                    isActive: false
-                ) {
-                    Task { await phoneControl.handleUtterance("Go Home") }
-                }
-
-                Button {
-                    toggleVoiceCapture()
-                } label: {
-                    XDiveOrbView(
-                        state: currentOrbState,
-                        voiceLevel: voiceCapture.isListening ? voiceCapture.voiceLevel : 0.0,
-                        diameter: 56,
-                        showWaveformRing: true
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(voiceCapture.isListening ? "Stop voice" : "Talk live")
-
-                dockButton(
-                    symbol: "slider.horizontal.3",
-                    label: "Settings",
-                    isActive: false
-                ) {
-                    showPhoneSetupSheet = true
-                }
-            } else {
-                dockButton(
-                    symbol: isDrawingEnabled ? "pencil.tip.crop.circle.fill" : "pencil.tip.crop.circle",
-                    label: "Draw",
-                    isActive: isDrawingEnabled
-                ) {
-                    isDrawingEnabled.toggle()
-                }
-
-                dockButton(
-                    symbol: "cursorarrow.motionlines",
-                    label: "Pull Cursor",
-                    isActive: activeHandoff != nil
-                ) {
-                    Task {
-                        await transport.emitCursorHandoff(
-                            toDeviceID: transport.deviceID,
-                            fromEdge: .right,
-                            toEdge: .left,
-                            normalizedY: 0.48,
-                            targetXNorm: 0.50,
-                            targetYNorm: 0.52,
-                            velocityPtS: 1520.0
-                        )
-                    }
-                }
-
-                Button {
-                    toggleVoiceCapture()
-                } label: {
-                    XDiveOrbView(
-                        state: currentOrbState,
-                        voiceLevel: voiceCapture.isListening ? voiceCapture.voiceLevel : 0.0,
-                        diameter: 56,
-                        showWaveformRing: true
-                    )
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(voiceCapture.isListening ? "Stop voice" : "Talk live")
-
-                dockButton(
-                    symbol: transport.talkAndReadEnabled ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                    label: "Read",
-                    isActive: transport.talkAndReadEnabled
-                ) {
-                    transport.toggleTalkAndRead()
-                }
-
-                dockButton(
-                    symbol: "link.badge.plus",
-                    label: "Join",
-                    isActive: false
-                ) {
-                    showJoinSheet = true
-                }
-            }
-        }
-        .padding(.horizontal, look.spacingSM)
-        .padding(.vertical, 6)
-        .background(look.surfaceOverlayColor, in: RoundedRectangle(cornerRadius: look.radiusOuter + 6, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: look.radiusOuter + 6, style: .continuous)
-                .stroke(look.hairlineColor, lineWidth: 1)
-        )
-    }
-
-    private func dockButton(symbol: String, label: String, isActive: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 2) {
-                Image(systemName: symbol)
-                    .font(look.font(.symbol(16)))
-                    .foregroundStyle(isActive ? look.brandAccentColor : look.inkColor)
-                Text(label)
-                    .font(look.font(.micro))
-                    .foregroundStyle(isActive ? look.brandAccentColor : look.inkSecondaryColor)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, minHeight: look.minTapTarget)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-    }
-
-    private var moreSheet: some View {
-        sheetContainer(title: "Room Controls") {
-            VStack(spacing: look.spacingSM) {
-                sheetRow(
-                    symbol: transport.talkAndReadEnabled ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                    title: "Talk & Read",
-                    subtitle: transport.talkAndReadEnabled ? "Replies muted, mic & screen stay live" : "Spoken replies active"
-                ) {
-                    transport.toggleTalkAndRead()
-                }
-                sheetRow(
-                    symbol: isInkPinned ? "pin.fill" : "pin",
-                    title: isInkPinned ? "Pinned ink" : "Ephemeral ink (4.5s fade)",
-                    subtitle: "Choose whether sketches stay visible on the shared screen"
-                ) {
-                    isInkPinned.toggle()
-                }
-                sheetRow(
-                    symbol: "arrow.right.to.line",
-                    title: "Send Cursor to Host",
-                    subtitle: "Triggers the reverse 520 ms bezel handoff"
-                ) {
-                    showMoreSheet = false
-                    Task {
-                        await transport.emitCursorHandoff(
-                            toDeviceID: "host",
-                            fromEdge: .left,
-                            toEdge: .right,
-                            normalizedY: 0.42,
-                            targetXNorm: 0.88,
-                            targetYNorm: 0.42,
-                            velocityPtS: 1640.0
-                        )
-                    }
-                }
-                sheetRow(
-                    symbol: "applewatch.radiowaves.left.and.right",
-                    title: "Mint 6-char Watch Pair Code",
-                    subtitle: mintedPairCode.map { "Code: \($0)" } ?? "Pair a standalone watch without account login"
-                ) {
-                    Task {
-                        if let minted = try? await transport.mintWatchPairCode() {
-                            mintedPairCode = minted.code
-                        } else {
-                            mintedPairCode = "Offline"
-                        }
-                    }
-                }
-                sheetRow(
-                    symbol: "checkmark.shield",
-                    title: "Test Confirm Card",
-                    subtitle: "Preview the full-text approval card"
-                ) {
-                    showMoreSheet = false
-                    if var snap = transport.snapshot {
-                        snap.pendingConfirm = ConfirmActionItem(
-                            id: UUID().uuidString,
-                            actorID: activePeers.first?.id ?? "peer-1",
-                            actorLabel: activePeers.first?.displayName ?? "Room Peer",
-                            summary: "Publish the updated room layout to your shared workspace link for everyone currently joined?",
-                            risk: "low"
-                        )
-                        transport.loadSnapshot(snap)
-                    }
-                }
-                if !transport.actionQueue.isEmpty {
-                    sheetRow(
-                        symbol: "trash",
-                        title: "Clear Queued Actions (\(transport.actionQueue.count))",
-                        subtitle: "Removes unsent offline actions from this device"
-                    ) {
-                        transport.clearOfflineQueue()
-                    }
-                }
-                sheetRow(
-                    symbol: "xmark.circle",
-                    title: "End Share",
-                    subtitle: "Revokes room links and clears live frames immediately",
-                    isDanger: true
-                ) {
-                    showMoreSheet = false
-                    Task { await transport.revokeAndLeave() }
-                }
-            }
-        }
-    }
-
-    private var peersSheet: some View {
-        sheetContainer(title: "In This Room (\(activePeers.count))") {
-            VStack(spacing: look.spacingSM) {
-                ForEach(activePeers) { peer in
-                    let accent = look.color(fromCSS: peer.accentCSS)
-                    HStack(spacing: look.spacingMD) {
-                        ZStack {
-                            Circle()
-                                .fill(accent.opacity(0.20))
-                                .frame(width: 36, height: 36)
-                            Text(peer.monogram)
-                                .font(look.font(.caption, weight: .bold))
-                                .foregroundStyle(look.inkColor)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(peer.displayName)
-                                .font(look.font(.headline))
-                                .foregroundStyle(look.inkColor)
-                            let meta = [peer.harnessLabel, peer.modelLabel].compactMap { $0 }.joined(separator: " · ")
-                            Text(meta.isEmpty ? peer.kind.rawValue : meta)
-                                .font(look.font(.caption))
-                                .foregroundStyle(look.inkSecondaryColor)
-                        }
-                        Spacer()
-                        Text(peer.permission.rawValue.capitalized)
-                            .font(look.font(.micro))
-                            .foregroundStyle(look.inkSecondaryColor)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .background(look.surfaceRaisedColor, in: Capsule())
-                    }
-                    .padding(look.spacingMD)
-                    .background(look.surfaceColor, in: RoundedRectangle(cornerRadius: look.radiusInner, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: look.radiusInner, style: .continuous)
-                            .stroke(look.hairlineColor, lineWidth: 1)
-                    )
-                }
-
-                VStack(alignment: .leading, spacing: look.spacingSM) {
-                    Text("Send a quick steer")
-                        .font(look.font(.caption, weight: .semibold))
-                        .foregroundStyle(look.inkSecondaryColor)
-                    HStack(spacing: look.spacingSM) {
-                        TextField("Tell peers what to do", text: $voiceSteerDraft)
-                            .font(look.font(.body))
-                            .foregroundStyle(look.inkColor)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: look.minTapTarget)
-                            .background(look.surfaceRaisedColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-                        Button {
-                            let text = voiceSteerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-                            guard !text.isEmpty else { return }
-                            voiceSteerDraft = ""
-                            Task { await transport.sendActorSteer(targetIDs: nil, text: text, modality: "text") }
-                        } label: {
-                            Text("Send")
-                                .font(look.font(.headline))
-                                .foregroundStyle(look.inkOnAccentColor)
-                                .padding(.horizontal, 16)
-                                .frame(minHeight: look.minTapTarget)
-                                .background(look.brandAccentColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.top, look.spacingSM)
-            }
-        }
-    }
-
-    private var joinSheet: some View {
-        sheetContainer(title: "Join or Pair") {
-            VStack(alignment: .leading, spacing: look.spacingMD) {
-                Button {
-                    showJoinSheet = false
-                    localNotice = nil
-                    showQRScanner = true
-                } label: {
-                    HStack(spacing: look.spacingSM) {
-                        Image(systemName: "qrcode.viewfinder")
-                            .font(look.font(.symbol(17)))
-                        Text("Scan Mac QR")
-                            .font(look.font(.headline))
-                    }
-                    .foregroundStyle(look.inkOnAccentColor)
-                    .frame(maxWidth: .infinity, minHeight: 48)
-                    .background(look.brandAccentColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
-                Text("Paste a fragment room link (#t= and #k= only) or enter a 6-character pair code.")
-                    .font(look.font(.callout))
-                    .foregroundStyle(look.inkSecondaryColor)
-
-                TextField("https://join.goxdive.com/r/...#t=...&k=...", text: $joinLinkInput)
-                    .font(look.font(.mono))
-                    .foregroundStyle(look.inkColor)
-                    .padding(.horizontal, 12)
-                    .frame(minHeight: look.minTapTarget)
-                    .background(look.surfaceRaisedColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-
-                Button {
-                    joinErrorText = nil
-                    let raw = joinLinkInput
-                    Task {
-                        do {
-                            try await transport.join(linkString: raw)
-                            showJoinSheet = false
-                        } catch {
-                            joinErrorText = error.localizedDescription
-                        }
-                    }
-                } label: {
-                    Text("Join Room Link")
-                        .font(look.font(.headline))
-                        .foregroundStyle(look.inkOnAccentColor)
-                        .frame(maxWidth: .infinity, minHeight: look.minTapTarget)
-                        .background(look.brandAccentColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-                }
-                .buttonStyle(.plain)
-
-                Text("6-character pair code")
-                    .font(look.font(.caption, weight: .semibold))
-                    .foregroundStyle(look.inkSecondaryColor)
-                    .padding(.top, look.spacingSM)
-
-                HStack(spacing: look.spacingSM) {
-                    TextField("ABC123", text: $pairCodeInput)
-                        .font(look.font(.mono))
-                        .foregroundStyle(look.inkColor)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: look.minTapTarget)
-                        .background(look.surfaceRaisedColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-
-                    Button {
-                        joinErrorText = nil
-                        let code = pairCodeInput
-                        Task {
-                            do {
-                                let redeemed = try await transport.redeemWatchPairCode(code, origin: hostConfig.defaultJoinOrigin)
-                                if let url = URL(string: redeemed.originURL) {
-                                    await transport.connect(roomID: redeemed.roomID, origin: url, bearerToken: redeemed.watchRoomToken)
-                                }
-                                showJoinSheet = false
-                            } catch {
-                                joinErrorText = error.localizedDescription
-                            }
-                        }
-                    } label: {
-                        Text("Pair")
-                            .font(look.font(.headline))
-                            .foregroundStyle(look.inkColor)
-                            .padding(.horizontal, 18)
-                            .frame(minHeight: look.minTapTarget)
-                            .background(look.surfaceRaisedColor, in: RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: look.radiusControl, style: .continuous)
-                                    .stroke(look.hairlineColor, lineWidth: 1)
-                            )
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if let joinErrorText {
-                    Text(joinErrorText)
-                        .font(look.font(.caption))
-                        .foregroundStyle(look.dangerColor)
-                }
-
-                Text("Active route: \(transport.activeRoute?.label ?? "Not connected") · \(transport.lastPathSignature)")
-                    .font(look.font(.caption))
-                    .foregroundStyle(look.inkSecondaryColor)
-            }
-        }
-    }
-
-    private func sheetContainer<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: look.spacingMD) {
-            HStack {
-                Text(title)
-                    .font(look.font(.title))
-                    .foregroundStyle(look.inkColor)
-                Spacer()
-                Button {
-                    showMoreSheet = false
-                    showJoinSheet = false
-                    showPeersSheet = false
-                } label: {
-                    Text("Done")
-                        .font(look.font(.callout, weight: .semibold))
-                        .foregroundStyle(look.inkColor)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 34)
-                        .background(look.surfaceRaisedColor, in: Capsule())
-                }
-                .buttonStyle(.plain)
-            }
-            ScrollView {
-                content()
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-        }
-        .padding(look.spacingLG)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .background(look.backgroundColor.ignoresSafeArea())
-    }
-
-    private func sheetRow(symbol: String, title: String, subtitle: String, isDanger: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: look.spacingMD) {
-                Image(systemName: symbol)
-                    .font(look.font(.symbol(17)))
-                    .foregroundStyle(isDanger ? look.dangerColor : look.inkColor)
-                    .frame(width: 28)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(look.font(.headline))
-                        .foregroundStyle(isDanger ? look.dangerColor : look.inkColor)
-                    Text(subtitle)
-                        .font(look.font(.caption))
-                        .foregroundStyle(look.inkSecondaryColor)
-                }
-                Spacer()
-            }
-            .padding(look.spacingMD)
-            .frame(maxWidth: .infinity, minHeight: look.minTapTarget, alignment: .leading)
-            .background(look.surfaceColor, in: RoundedRectangle(cornerRadius: look.radiusInner, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: look.radiusInner, style: .continuous)
-                    .stroke(look.hairlineColor, lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func triggerHandoffVisual(_ event: CursorHandoffEvent) {
-        activeHandoff = event
-        activeHandoffStart = Date()
-        CursorHandoffHaptics.shared.playHandoff(reduceMotion: reduceMotion)
-    }
-
-    private func toggleStandaloneHandsFree() {
-        localNotice = nil
-        voiceCapture.clearError()
-        if phoneControl.isSessionActive || voiceCapture.isListening {
-            voiceCapture.cancelListening()
-            transport.setMicLive(false)
-            WatchFeelCatalog.shared.trigger(id: "xdive-barge-in-paused")
-            Task { await phoneControl.stopSession() }
-            return
-        }
-        WatchFeelCatalog.shared.trigger(id: "xdive-peer-arrived")
-        Task {
-            await phoneControl.startSession()
-            guard phoneControl.isSessionActive else { return }
-            voiceCapture.startContinuousListening(
-                onPartial: { partial in
-                    Task { await phoneControl.handlePartial(partial) }
-                },
-                onUtterance: { utterance in
-                    Task { await phoneControl.handleUtterance(utterance) }
-                }
-            )
-        }
-    }
-
-    private func toggleVoiceCapture() {
-        if stageMode == .thisPhone {
-            toggleStandaloneHandsFree()
-            return
-        }
-        localNotice = nil
-        voiceCapture.clearError()
-        if voiceCapture.isListening {
-            voiceCapture.stopListening()
-            transport.setMicLive(false)
-            WatchFeelCatalog.shared.trigger(id: "xdive-barge-in-paused")
-            return
-        }
-        WatchFeelCatalog.shared.trigger(id: "xdive-peer-arrived")
-        if transport.phase == .connected {
-            Task { await transport.claimAttentionHere() }
-        }
-        voiceCapture.startListening { finalText in
-            transport.setMicLive(false)
-            Task {
-                await transport.sendActorSteer(targetIDs: nil, text: finalText, modality: "voice")
-            }
-        }
-    }
-
-    private func handleScannedRoomLink(_ raw: String) {
-        localNotice = nil
-        joinErrorText = nil
-        Task {
-            do {
-                try await transport.join(linkString: raw)
-            } catch {
-                localNotice = error.localizedDescription
-                joinErrorText = error.localizedDescription
-                joinLinkInput = raw
-                showJoinSheet = true
-            }
-        }
-    }
-
-    private func pasteAndJoinFromClipboard() {
-        localNotice = nil
-        #if os(iOS)
-        guard let raw = UIPasteboard.general.string?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else {
-            localNotice = "Copy a room link from your Mac first."
-            showJoinSheet = true
-            return
-        }
-        joinLinkInput = raw
-        Task {
-            do {
-                try await transport.join(linkString: raw)
-            } catch {
-                joinErrorText = error.localizedDescription
-                showJoinSheet = true
-            }
-        }
-        #else
-        showJoinSheet = true
-        #endif
-    }
-
-    private var activeCaptionBanner: (text: String, isError: Bool)? {
-        if let err = voiceCapture.permissionError, !err.isEmpty {
-            return (err, true)
-        }
-        if stageMode == .thisPhone {
-            if let problem = phoneControl.problemText, !problem.isEmpty {
-                return (problem, true)
-            }
-            if voiceCapture.isListening {
-                let live = voiceCapture.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !live.isEmpty {
-                    return (live, false)
-                }
-                if !phoneControl.statusLabel.isEmpty {
-                    return ("\(phoneControl.statusLabel)...", false)
-                }
-                return ("Listening hands-free...", false)
-            }
-            if !phoneControl.heardText.isEmpty {
-                return ("Heard: '\(phoneControl.heardText)'", false)
-            }
-        }
-        if voiceCapture.isListening {
-            let live = voiceCapture.liveTranscript.trimmingCharacters(in: .whitespacesAndNewlines)
-            return (live.isEmpty ? "Listening..." : live, false)
-        }
-        if let localNotice, !localNotice.isEmpty {
-            return (localNotice, false)
-        }
-        if let notice = transport.lastDeliveryNotice, !notice.isEmpty {
-            return (notice, false)
-        }
-        return nil
-    }
-
-    private var activePeers: [RoomPeer] {
-        let roomPeers = transport.snapshot?.peers ?? []
-        return roomPeers.isEmpty ? transport.catalogPeers : roomPeers
-    }
-
-    private var currentOrbState: XDiveOrbState {
-        if activeHandoff != nil { return .handoff }
-        if stageMode == .thisPhone {
-            if phoneControl.phase == .confirming { return .confirming }
-            if voiceCapture.isListening || phoneControl.isSessionActive { return .speaking }
-            return .idle
-        }
-        if transport.snapshot?.pendingConfirm != nil { return .confirming }
-        if voiceCapture.isListening || transport.isMicLive { return .speaking }
-        if activePeers.contains(where: { $0.presence == .speaking }) { return .listening }
-        return .idle
-    }
-
-    private var wakeStatusLabel: String {
-        if stageMode == .thisPhone {
-            if phoneControl.isSessionActive {
-                return phoneControl.statusLabel.isEmpty ? "Listening" : phoneControl.statusLabel
-            }
-            if phoneControl.isPairingDeviceHub {
-                return "Pairing"
-            }
-            if phoneControl.isDeviceHubPaired {
-                return phoneControl.isDeviceHubConnected ? "Live" : "Ready"
-            }
-            return "Set up"
-        }
-        switch transport.phase {
-        case .idle: return "Not connected"
-        case .connecting: return "Connecting"
-        case .reconnecting: return "Reconnecting"
-        case .offline: return "Offline"
-        case .revoked: return "Ended"
-        case .connected: return transport.snapshot?.wakeState.label ?? "Live"
-        }
-    }
-
-    private var wakeStatusColor: Color {
-        if stageMode == .thisPhone {
-            if phoneControl.isSessionActive || phoneControl.isDeviceHubPaired { return look.successColor }
-            if phoneControl.isPairingDeviceHub { return look.warningColor }
-            if phoneControl.runnerReachable && phoneControl.isRunnerPaired { return look.successColor }
-            return look.warningColor
-        }
-        switch transport.phase {
-        case .idle: return look.inkSecondaryColor
-        case .connecting, .reconnecting: return look.warningColor
-        case .offline, .revoked: return look.dangerColor
-        case .connected:
-            switch transport.snapshot?.wakeState {
-            case .awakeUnlocked: return look.successColor
-            case .awakeLocked, .waking: return look.warningColor
-            case .sleeping, .offline: return look.dangerColor
-            case .none: return look.successColor
-            }
+    private var line: String {
+        switch end {
+        case .closed: "The room has ended"
+        case .removed: "The host took you out of this room"
+        case .gone: "This link doesn't open a room any more"
         }
     }
 }
+
+/// A calm light of the kit's own, for an app that has none behind its screens.
+struct RoomLight: View {
+    @Environment(\.xdiveLook) private var look
+    @Environment(\.accessibilityReduceMotion) private var isStill
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 20, paused: isStill)) { time in
+            light(at: isStill ? 0 : time.date.timeIntervalSinceReferenceDate * 0.16)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func light(at now: Double) -> some View {
+        func sway(_ by: Double) -> Float { 0.5 + Float(0.11 * sin(now + by)) }
+        let ground = look.backgroundColor, warm = look.warning.withOpacity(look.isDark ? 0.3 : 0.26), cool = look.info.withOpacity(look.isDark ? 0.5 : 0.3)
+        return ground.overlay {
+            MeshGradient(width: 3, height: 3, points: [[0, 0], [sway(0), 0], [1, 0], [0, sway(1.4)], [sway(2.2), sway(3.1)], [1, sway(4)], [0, 1], [sway(5.2), 1], [1, 1]],
+                         colors: [ground, cool, ground, warm, ground, cool, ground, warm, ground])
+        }
+    }
+}
+
+/// The screen of a made-up room: only for an app started to be shown.
+@MainActor
+enum MadeUpScreen {
+    static let size = CGSize(width: 1600, height: 1000)
+    static let light = SharedLight.colours(of: view.image)
+    static let view: UIImageView = {
+        let ink = XdiveLookTokens.warmPaper
+        let picture = UIGraphicsImageRenderer(size: size).image { renderer in
+            let context = renderer.cgContext
+            let paper = ink.backgroundColor, sky = [ink.info.color.mix(with: paper, by: 0.25), ink.portalGlow.color.mix(with: paper, by: 0.5), ink.warning.color.mix(with: paper, by: 0.6)]
+            let ground = CGGradient(colorsSpace: nil, colors: sky.map { UIColor($0).cgColor } as CFArray, locations: [0, 0.6, 1])!
+            context.drawLinearGradient(ground, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
+            func window(_ frame: CGRect, _ lines: Int) {
+                context.setShadow(offset: CGSize(width: 0, height: 24), blur: 60, color: UIColor(ink.shadeColor.opacity(0.35)).cgColor)
+                UIColor(ink.surfaceColor).setFill()
+                UIBezierPath(roundedRect: frame, cornerRadius: 24).fill()
+                context.setShadow(offset: .zero, blur: 0)
+                for (index, colour) in [ink.danger, ink.warning, ink.success].enumerated() {
+                    UIColor(colour.color).setFill()
+                    UIBezierPath(ovalIn: CGRect(x: frame.minX + 28 + CGFloat(index) * 34, y: frame.minY + 26, width: 20, height: 20)).fill()
+                }
+                UIColor(ink.inkColor.opacity(0.16)).setFill()
+                for line in 0..<lines {
+                    let width = (frame.width - 88) * [1, 0.82, 0.94, 0.6][line % 4]
+                    UIBezierPath(roundedRect: CGRect(x: frame.minX + 44, y: frame.minY + 100 + CGFloat(line) * 52, width: width, height: 20), cornerRadius: 10).fill()
+                }
+            }
+            window(CGRect(x: 130, y: 120, width: 860, height: 720), 11)
+            window(CGRect(x: 880, y: 340, width: 600, height: 520), 7)
+        }
+        let view = UIImageView(image: picture)
+        view.contentMode = .scaleAspectFill
+        return view
+    }()
+}
+#endif

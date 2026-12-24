@@ -1,0 +1,49 @@
+{
+  "_what": "Rows a caller reads, never code. invites: what today's view, draw and control links become, as the fields of an invite. yes_lasts_ms: how long the yes for one action lasts when the owner picks that row for someone (null: no yes is given). limits: what one person may send; a caller passes these to Room::open. kept_bytes: a three-second pen stroke from today's browser page, sealed, is 13,429 bytes (180 points, one per pointer event), and today keeps 256 a person on a screen: 3.4 MB, so 4 MB holds a full screen of them. things_bytes: a shared screen today is 421 bytes, and all but the largest of the 206 tool descriptions on the owner's Mac are 3.5 MB together, so 4 MB holds someone offering every tool in full. invite_bytes: about 100 bytes for an invite with a name, so some 2,600 open at once. watch_bytes: 60 bytes for a thing and its size, 1,000 things, four devices.",
+  "invites": {
+    "view": {
+      "see": true,
+      "say": false,
+      "room": [],
+      "yes_lasts_ms": null
+    },
+    "draw": {
+      "see": true,
+      "say": true,
+      "room": [
+        "offer"
+      ],
+      "yes_lasts_ms": null
+    },
+    "control": {
+      "see": true,
+      "say": true,
+      "room": [
+        "offer"
+      ],
+      "yes_lasts_ms": 900000
+    }
+  },
+  "limits": {
+    "message_bytes": 262144,
+    "messages": 1200,
+    "operations": 100,
+    "take_backs": 100,
+    "per_ms": 1000,
+    "kept_per_thing": 256,
+    "kept_bytes": 4194304,
+    "things_bytes": 4194304,
+    "invite_bytes": 262144,
+    "watch_bytes": 262144,
+    "open_asks": 64,
+    "forget_after_ms": 86400000
+  },
+  "parts": {
+    "channel_safe_bytes": 12000,
+    "part_max_count": 64,
+    "join_max_unfinished": 4,
+    "join_max_bytes": 1500000,
+    "join_timeout_ms": 10000,
+    "_what": "How a sealed room message that is too big for one safe data-channel message is split into ordered parts and joined again. Read by the page's test and by the app's test, so they can't drift apart."
+  }
+}
