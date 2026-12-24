@@ -466,37 +466,16 @@ public final class AvatarStyleRegistry: @unchecked Sendable {
     }
 
     public static func loadBundledStylesJSON(from bundle: Bundle? = nil) -> Data? {
-        let bundles: [Bundle] = bundle.map { [$0] } ?? ProviderLogoAssets.candidateBundles
-        for resolved in bundles {
-            let candidates: [URL?] = [
-                resolved.url(forResource: "styles", withExtension: "json", subdirectory: "AvatarStyles"),
-                resolved.url(forResource: "styles", withExtension: "json"),
-            ]
-            for url in candidates.compactMap({ $0 }) {
-                if let data = try? Data(contentsOf: url) {
-                    return data
-                }
-            }
-        }
-        return nil
+        (bundle ?? .xdiveClient).file("styles.json", in: "AvatarStyles").flatMap { try? Data(contentsOf: $0) }
     }
 
     /// Resolves a bundled image pack directory (`AvatarPacks/<slug>/`) from SwiftPM resources.
     public static func resolveBundledPackDirectory(slug: String, from bundle: Bundle? = nil) -> URL? {
         let safeSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !safeSlug.isEmpty else { return nil }
-        let fm = FileManager.default
-        let bundles: [Bundle] = bundle.map { [$0] } ?? ProviderLogoAssets.candidateBundles
-        for resolved in bundles {
-            if let base = resolved.resourceURL {
-                let candidate = base.appendingPathComponent("AvatarPacks/\(safeSlug)", isDirectory: true)
-                var isDir: ObjCBool = false
-                if fm.fileExists(atPath: candidate.path, isDirectory: &isDir), isDir.boolValue {
-                    return candidate
-                }
-            }
-        }
-        return nil
+        guard let folder = (bundle ?? .xdiveClient).resourceURL?.appendingPathComponent("AvatarPacks/\(safeSlug)", isDirectory: true) else { return nil }
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: folder.path, isDirectory: &isDir) && isDir.boolValue ? folder : nil
     }
 
     private struct DiscoveredUserPack {

@@ -226,13 +226,9 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     // MARK: - Asset & Daemon URL Resolution
 
-    /// Local compiled `screen-layer-host.html` bundled in `XdiveClient` (`Bundle.module`) for instant offline fallback.
-    public static func bundledFallbackURL(bundle: Bundle? = nil) -> URL? {
-        let target = bundle ?? .module
-        if let url = target.url(forResource: "screen-layer-host", withExtension: "html", subdirectory: "ScreenLayer") {
-            return url
-        }
-        return target.url(forResource: "screen-layer-host", withExtension: "html")
+    /// The `screen-layer-host.html` that ships with the app, for when its service does not answer.
+    public static func bundledFallbackURL(bundle: Bundle = .xdiveClient) -> URL? {
+        bundle.file("screen-layer-host.html", in: "ScreenLayer")
     }
 
     /// Resolves the live screen-layer daemon URL from `XDIVE_SCREEN_LAYER_URL`, `~/.xdive/screen-layer-url`,

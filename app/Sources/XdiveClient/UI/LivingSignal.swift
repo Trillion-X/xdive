@@ -148,7 +148,7 @@ public struct LivingSignalTokenSpec: Codable, Equatable, Sendable {
 public enum LivingSignalTokens {
     private static let bootstrap = LivingSignalTokenSpec.load()
 
-    /// Decoded `sound-signal-tokens.json` loaded at startup from `Bundle.module`.
+    /// Decoded `sound-signal-tokens.json` loaded at startup from the files that ship with the app.
     public static var spec: LivingSignalTokenSpec { bootstrap.spec }
     /// True when `sound-signal-tokens.json` was loaded from the app bundle at runtime.
     public static var loadedFromBundle: Bool { bootstrap.loadedFromBundle }
