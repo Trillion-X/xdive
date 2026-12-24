@@ -1278,11 +1278,8 @@ pub fn dispatch_op(
             let sessions: Vec<Value> = if let Some(explicit) = req.get("sessions").and_then(|v| v.as_array()) {
                 explicit.clone()
             } else {
-                let raw_actors = state.list_actors(None)["actors"]
-                    .as_array()
-                    .cloned()
-                    .unwrap_or_default();
-                let normalized_listeners: Vec<Value> = raw_actors
+                let normalized_listeners: Vec<Value> = state
+                    .listening_actors(None)
                     .into_iter()
                     .map(|mut row| {
                         if let Some(obj) = row.as_object_mut() {
@@ -1796,6 +1793,43 @@ mod tests {
             .unwrap();
         assert_eq!(state.collect_broadcast_actor_targets(None), ["bot-other", "mcp_rust_1a_2"]);
         assert_eq!(state.list_rooms_payload()["rooms"][0]["peer_count"], 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn words_for_everybody_never_reach_an_ai_that_was_only_seen() {
+        let (state, dir) = temp_state("only-seen");
+        state.register_present("bot-here", json!({ "name": "Here" }).as_object().unwrap()).unwrap();
+        state.see_actors(vec![json!({ "id": "session:chat-9", "client": "session:chat-9", "name": "Nova", "provider": "codex",
+            "session_id": "chat-9", "status": "working", "lifecycle": "active", "on_call": true, "where": { "CODEX_SESSION_ID": "chat-9" } })]);
+        assert!(state.list_actors(None)["actors"].as_array().unwrap().iter().any(|a| a["id"] == "session:chat-9"), "it is there to be seen");
+
+        let steer = |ask: Value| dispatch_op(&state, "actor_steer", ask.as_object().unwrap(), Some("person"), None).unwrap()["targets"].clone();
+        assert_eq!(steer(json!({ "text": "hello", "invoke_bridge": false })), json!(["bot-here"]));
+        assert_eq!(state.collect_broadcast_actor_targets(None), ["bot-here"]);
+        assert_eq!(state.list_rooms_payload()["rooms"][0]["peer_count"], 1);
+        assert!(state.voice_runtime().pop_heard_line(Some("session:chat-9")).is_none());
+
+        // Picked by the person, by its name or its cursor, it does get the words.
+        assert_eq!(state.resolve_actor_where("Nova").0, "session:chat-9");
+        assert_eq!(steer(json!({ "actor_id": "session:chat-9", "text": "hi", "invoke_bridge": false })), json!(["session:chat-9"]));
+        assert!(state.voice_runtime().pop_heard_line(Some("session:chat-9")).is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_names_no_layer_lands_on_the_one_in_use() {
+        let (state, dir) = temp_state("no-layer");
+        let put = |layer: Option<&str>| {
+            let mut ask = json!({ "item_kind": "note", "space": "screen", "made_by": "actor:me", "text": "hi" });
+            if let Some(layer) = layer {
+                ask["layer"] = json!(layer);
+            }
+            dispatch_op(&state, "put", ask.as_object().unwrap(), Some("person"), None).unwrap()["placed"]["layer"].clone()
+        };
+        assert_eq!(put(None), json!(state.active_layer_path()));
+        assert_eq!(put(Some(" ")), json!(state.active_layer_path()));
+        assert_eq!(put(Some("layer:mine")), "layer:mine");
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -4875,6 +4875,12 @@ impl DaemonState {
         }
     }
 
+    /// What a look at this computer would find, for as long as a test runs.
+    #[cfg(test)]
+    pub(crate) fn see_actors(&self, rows: Vec<Value>) {
+        *self.discovered_actors_cache.lock().unwrap() = (Some(Instant::now() + std::time::Duration::from_secs(600)), rows);
+    }
+
     pub fn set_actor_muted(&self, actor_id: &str, muted: bool) -> Value {
         let trimmed = actor_id.trim();
         if trimmed.is_empty() {
@@ -6640,7 +6646,7 @@ impl DaemonState {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("overlay");
+            .unwrap_or(DEFAULT_ACTIVE_LAYER);
         let item_id = arg
             .get("item_id")
             .and_then(|v| v.as_str())
@@ -6692,6 +6698,10 @@ impl DaemonState {
                 "made_by".to_string(),
                 Value::String(fallback_actor.trim().to_string()),
             );
+        }
+        // Without a layer it lands on the one in use.
+        if opt_trimmed_string(arg.get("layer")).is_none() {
+            arg.insert("layer".to_string(), Value::String(self.active_layer_path()));
         }
 
         let (placed, count) = {
@@ -6922,7 +6932,7 @@ impl DaemonState {
             .get("layer")
             .or_else(|| placed.get("layer_path"))
             .and_then(|v| v.as_str())
-            .unwrap_or("overlay");
+            .unwrap_or(DEFAULT_ACTIVE_LAYER);
         let made_by = placed
             .get("made_by")
             .and_then(|v| v.as_str())
@@ -7217,13 +7227,7 @@ impl DaemonState {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .unwrap_or("screen");
-        let layer = req
-            .get("layer")
-            .or_else(|| req.get("layer_path"))
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("overlay");
+        let layer = opt_trimmed_string(req.get("layer").or_else(|| req.get("layer_path")));
         let persistence = req
             .get("persistence")
             .and_then(|v| v.as_str())
@@ -7244,7 +7248,9 @@ impl DaemonState {
         put_req.insert("space".to_string(), Value::String(space.to_string()));
         put_req.insert("item_kind".to_string(), Value::String("sticker".to_string()));
         put_req.insert("kind".to_string(), Value::String("sticker".to_string()));
-        put_req.insert("layer".to_string(), Value::String(layer.to_string()));
+        if let Some(layer) = layer {
+            put_req.insert("layer".to_string(), Value::String(layer));
+        }
         put_req.insert("persistence".to_string(), Value::String(persistence.to_string()));
         if let Some(made_by) = req
             .get("made_by")
