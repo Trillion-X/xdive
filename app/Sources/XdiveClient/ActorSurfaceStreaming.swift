@@ -1895,7 +1895,7 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
 
     /// What `onStopped` hears when macOS gives no pictures of the screen any more.
     public static let noPicture = "no picture"
-    var retryGap = 1.0
+    public var retryGap = 1.0
 
     private func startDisplay(_ target: PublishTarget, _ run: UUID, _ onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
                               _ onStopped: (@Sendable (String) -> Void)?) async -> ActorSurfaceStreamToken? {
