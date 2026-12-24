@@ -7,9 +7,23 @@ import Testing
 import XdiveCore
 @testable import XdiveClient
 
+/// Holds Reduce Motion still while a test runs, whatever this Mac is set to.
+struct HeldMotion: SuiteTrait, TestTrait, TestScoping {
+    let isReduced: Bool
+    var isRecursive: Bool { true }
+
+    func provideScope(for test: Test, testCase: Test.Case?, performing run: @Sendable () async throws -> Void) async throws {
+        try await Theme.Motion.$reduceInTest.withValue(isReduced) { try await run() }
+    }
+}
+
+extension Trait where Self == HeldMotion {
+    static func motion(reduced: Bool) -> Self { HeldMotion(isReduced: reduced) }
+}
+
 /// A made-up day: work starts, windows move, somebody needs you, a helper comes and goes. Time only passes when a test says so.
 @MainActor
-@Suite struct LiveCursorsTests {
+@Suite(.motion(reduced: false)) struct LiveCursorsTests {
     static let screen = CursorDesk.Screen(bounds: CGRect(x: 0, y: 0, width: 1600, height: 1000), free: CGRect(x: 0, y: 25, width: 1600, height: 975))
     static let look = MacLook.current.rows(CursorLook.self)
 
@@ -174,6 +188,45 @@ import XdiveCore
         day.cursors.act(at: CGPoint(x: 700, y: 700), now: day.now)
         day.pass(4)
         #expect(day.cursors.shown.allSatisfy { $0.place.tip.x == 1008 })
+    }
+
+    @Test func theSameSpotClickedTwiceIsPressedTwice() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada", "Using the screen", kind: "screen"))
+        day.pass(1)
+        for clicks in 1 ... 2 {
+            day.cursors.act(at: CGPoint(x: 400, y: 300), now: day.now)
+            day.pass(1.5)
+            #expect(day["Ada"]?.place.tip == CGPoint(x: 400, y: 300) && day["Ada"]?.clicks == clicks)
+        }
+    }
+
+    /// With Reduce Motion nothing flies: everybody is at their place in the next frame, and a click still counts.
+    @Test(.motion(reduced: true)) func withReduceMotionEverybodyIsThereAtOnce() throws {
+        let day = try Day()
+        let frame = 1.0 / 60
+        day.hear(Day.row("Ada", "Using the screen", kind: "screen"))
+        day.pass(0.3)
+        day.hear(Day.row("Ada", "Using the screen", kind: "screen"), Day.row("Neon", "Reading", parent: "chat-Ada"))
+        day.pass(frame)
+        let ada = try #require(day["Ada"]), helper = try #require(day["Neon"])
+        #expect(ada.place.tip == CGPoint(x: 1008, y: 188) && helper.place.tip == CGPoint(x: 1008, y: 238))
+        day.open(CGRect(x: 300, y: 150, width: 900, height: 700))
+        day.pass(frame)
+        #expect(ada.place.tip == CGPoint(x: 1208, y: 238), "with its window")
+        day.cursors.act(at: CGPoint(x: 400, y: 300), now: day.now)
+        day.pass(frame)
+        #expect(ada.place.tip == CGPoint(x: 400, y: 300) && ada.clicks == 1)
+        var sam = SharedCursor(id: "hand", name: "Sam", whose: "sam", isPerson: true, tip: CGPoint(x: 500, y: 8))
+        day.cursors.show(sam, now: day.now)
+        day.pass(0.3)
+        sam.tip = CGPoint(x: 900, y: 400)
+        day.cursors.show(sam, now: day.now)
+        day.pass(frame)
+        #expect(day.cursors.shown.first { $0.whose == "sam" }?.place.tip == sam.tip, "where their hand is")
+        day.hear(Day.row("Ada", "Using the screen", kind: "screen"), Day.row("Neon", "Done", state: "finished", parent: "chat-Ada", step: 1))
+        day.pass(4)
+        #expect(day["Neon"] == nil && day["Ada"] != nil)
     }
 
     @Test func itTakesYourClickOnlyAfterYouRestOnIt() async throws {

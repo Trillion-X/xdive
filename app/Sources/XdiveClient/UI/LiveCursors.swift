@@ -179,7 +179,9 @@ public final class LiveCursors: ObservableObject {
     private var desk = CursorDesk()
     private var programs: [Int32: Int32?] = [:]
     private var spots: [String: CursorPlaces.Spot] = [:]
-    private var targets: [String: (point: CGPoint, at: Double)] = [:]
+    /// What each AI just clicked, and whether its cursor has been there.
+    private struct Target { var point: CGPoint, at: Double, isReached = false }
+    private var targets: [String: Target] = [:]
     /// The cursors that come from friends' computers, and when each last changed.
     private var friends: [String: (cursor: SharedCursor, at: Double)] = [:]
     private lazy var hexes = MacLook.current.cursorHexes
@@ -408,7 +410,7 @@ public final class LiveCursors: ObservableObject {
 
     private func aim(_ id: String, at point: CGPoint, now: Double) {
         unclaimed = nil
-        targets[id] = (point, now)
+        targets[id] = Target(point: point, at: now)
     }
 
     private func send(_ cursor: LiveCursor, to spot: CursorPlaces.Spot, held: Bool, now: Double) {
@@ -424,14 +426,14 @@ public final class LiveCursors: ObservableObject {
 
     private func move(_ cursor: LiveCursor, by passed: Double, now: Double) {
         let place = cursor.place
-        if place.glide.isMoving {
-            place.glide.advance(dt: passed, now: now)
-            place.tip = place.glide.current
-            if !place.glide.isMoving, let target = targets[cursor.id], target.point == place.tip {
-                cursor.steps += 1
-                cursor.clicks += 1
-                place.spring.triggerPoke()
-            }
+        if place.glide.isMoving { place.glide.advance(dt: passed, now: now) }
+        // With Reduce Motion it is there at once, without having moved.
+        if place.tip != place.glide.current { place.tip = place.glide.current }
+        if !place.glide.isMoving, let target = targets[cursor.id], !target.isReached, target.point == place.tip {
+            targets[cursor.id]?.isReached = true
+            cursor.steps += 1
+            cursor.clicks += 1
+            place.spring.triggerPoke()
         }
         let screen = desk.screens.first { $0.bounds.contains(place.tip) }?.bounds ?? cursor.screen
         if screen != cursor.screen {

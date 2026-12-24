@@ -150,8 +150,8 @@ struct LayeredSpacesArt: View {
 
     var body: some View {
         let paused = reduceMotion || isStatic || focusedPlane != nil
-        return TimelineView(.animation(minimumInterval: 1.0 / 60, paused: paused)) { ctx in
-            let t = phase(at: ctx.date)
+        return TimelineWhileSeen(framesPerSecond: 60, paused: paused) { date in
+            let t = phase(at: date)
             content(at: t)
         }
         .accessibilityElement(children: .ignore)
@@ -542,8 +542,8 @@ struct LightspeedProofView: View {
 
     var body: some View {
         let paused = reduceMotion || isStatic
-        return TimelineView(.animation(minimumInterval: 1.0 / 60, paused: paused)) { ctx in
-            let t = elapsed(at: ctx.date)
+        return TimelineWhileSeen(framesPerSecond: 60, paused: paused) { date in
+            let t = elapsed(at: date)
             proofCard(at: t)
         }
     }
@@ -948,8 +948,8 @@ struct PermissionsArt: View {
         let active = GuidedPermissionLayout.activeTarget(for: granted)
         let paused = reduceMotion || isStatic || active == nil
 
-        return TimelineView(.animation(minimumInterval: 1.0 / 60, paused: paused)) { ctx in
-            let t = phase(at: ctx.date)
+        return TimelineWhileSeen(framesPerSecond: 60, paused: paused) { date in
+            let t = phase(at: date)
             stage(active: active, t: t)
         }
         .onChange(of: granted) { _, _ in
