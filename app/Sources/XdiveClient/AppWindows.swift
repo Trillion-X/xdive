@@ -48,7 +48,7 @@ public struct AXWindowMover: WindowMover {
     }
 
     public func giveKeys(to window: PlacedWindow) async {
-        await Task.detached(priority: .userInitiated) { _ = Self.find(window)?.set(kAXMainAttribute, kCFBooleanTrue) }.value
+        await Self.alone(in: window.pid) { _ = Self.find(window)?.set(kAXMainAttribute, kCFBooleanTrue) }
     }
 
     /// An app sends its keys to one of its windows, whatever an event says, and a click changes which one (measured Dec 24 2026).
@@ -91,14 +91,25 @@ public struct AXWindowMover: WindowMover {
         if let boxed = AXValueCreate(type, &value) { AXUIElementSetAttributeValue(node.element, name as CFString, boxed) }
     }
 
-    public func openWindow(pid: pid_t, places: any SurfacePlaces) async -> NewWindow {
+    /// A new window takes the keys of its app, so nobody else acts there meanwhile. Nil when somebody goes on for ten seconds.
+    @discardableResult
+    private static func alone<T: Sendable>(in pid: pid_t, _ act: @escaping @Sendable () async -> T) async -> T? {
         await Task.detached(priority: .userInitiated) {
+            let me = NSObject()
+            guard await AppKeys.shared.take(pid, for: me, within: 10) else { return nil }
+            defer { AppKeys.shared.leave(pid, for: me) }
+            return await act()
+        }.value
+    }
+
+    public func openWindow(pid: pid_t, places: any SurfacePlaces) async -> NewWindow {
+        await Self.alone(in: pid) {
             // What the person types next still goes to the window they had.
             nonisolated(unsafe) let had = AXNode.application(pid: pid).node(kAXMainWindowAttribute)
             defer { _ = had?.set(kAXMainAttribute, kCFBooleanTrue) }
             // The app's own menu works while the app is in the back.
             return await Self.theNewOne(of: pid, places: places) { Self.triggerNewWindowViaMenuBar(pid: pid) }
-        }.value
+        } ?? .none
     }
 
     /// The window that came after asking. An app that just started may still bring back what the person had open, in the same

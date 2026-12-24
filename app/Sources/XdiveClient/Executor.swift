@@ -74,6 +74,10 @@ public final class Executor {
         [CGEventType.keyDown, .leftMouseDown].map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? .infinity
     }
     static let personIsThere = "the person is using this app right now. Try again in a moment, or work in another app"
+    static let anotherIsThere = "another AI is doing something in this app right now. Try again in a moment"
+    /// Who acts in which app, and how long to wait for them. Replaceable in tests.
+    var appKeys = AppKeys.shared
+    var waitsForOthers: Double = 4
     static let personSteppedBack = "the person stepped back from their screen to look at everybody. Try again in a moment"
     /// Whether the room they look at them in lies over one of these points, and how long an action waits for that. Replaceable in tests.
     var roomLies: ([CGPoint]) -> Bool = { OwnWindows.roomLies(over: $0) }
@@ -586,21 +590,30 @@ public final class Executor {
         return true
     }
 
-    /// On an AI's own desktop: the app listens to its window there while it acts, and to the person's again right after. While the
-    /// person types in that same app it waits a little. Nil when they go on: nothing is done then.
-    private func takeKeys(_ pid: pid_t, at point: CGPoint?) -> (() -> Void)? {
-        guard let window = desktop?().first(where: { w in w.pid == pid && point.map(w.frame.contains) ?? true }) else { return {} }
+    private enum KeysOfAnApp { case ours(giveBack: () -> Void), theirs(String) }
+
+    /// Nobody else acts in this app until it's given back. On an AI's own desktop, the app listens to its window there meanwhile, and
+    /// to the person's again right after. While somebody else acts there, or the person types in it, it waits a little. When they go
+    /// on, nothing is done.
+    private func takeKeys(_ pid: pid_t, at point: CGPoint?) -> KeysOfAnApp {
+        guard appKeys.take(pid, for: self, within: waitsForOthers) else { return .theirs(appKeys.isPersons(pid) ? Self.personIsThere : Self.anotherIsThere) }
+        let leave = { self.appKeys.leave(pid, for: self) }
+        guard let window = desktop?().first(where: { w in w.pid == pid && point.map(w.frame.contains) ?? true }) else { return .ours(giveBack: leave) }
         if frontmostPID() == pid {
-            let end = Date().addingTimeInterval(4)
+            let end = Date().addingTimeInterval(waitsForOthers)
             while personPause() < 1.5 {
-                guard Date() < end else { return nil }
+                guard Date() < end else {
+                    leave()
+                    return .theirs(Self.personIsThere)
+                }
                 usleep(100_000)
             }
         }
-        guard let giveBack = borrowKeys(window) else { return {} }
-        return {
+        let giveBack = borrowKeys(window)
+        return .ours {
             usleep(120_000)  // an app in the back reads its keys a moment later
-            giveBack()
+            giveBack?()
+            leave()
         }
     }
 
@@ -627,7 +640,11 @@ public final class Executor {
             return fail("target_changed")
         }
         lastPID = pid
-        guard let giveBack = takeKeys(pid, at: cursor) else { return fail(Self.personIsThere) }
+        let giveBack: () -> Void
+        switch takeKeys(pid, at: cursor) {
+        case .theirs(let why): return fail(why)
+        case .ours(let back): giveBack = back
+        }
         defer { giveBack() }
         (poster as? CGEventPoster)?.aimKeys(pid: pid, at: cursor)
         if let selection, case .type(let text) = cmd {
@@ -1121,7 +1138,11 @@ public final class Executor {
         if case .pressElement = cmd, !node.isText, node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {
             return ExecOutcome(ok: true, via: "ax-press", postedAt: clock.now(), observed: node.summary, cursor: center)
         }
-        guard let giveBack = takeKeys(pid, at: center) else { return fail(Self.personIsThere) }
+        let giveBack: () -> Void
+        switch takeKeys(pid, at: center) {
+        case .theirs(let why): return fail(why)
+        case .ours(let back): giveBack = back
+        }
         defer { giveBack() }
         let app = AXNode.application(pid: pid)
         let t = clock.now()

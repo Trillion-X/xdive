@@ -405,6 +405,8 @@ public enum SurfaceInputAccessError: Error, Equatable, CustomStringConvertible, 
     case missingKeyOrText(kind: String)
     /// No app's window is at that spot of the picture.
     case nothingThere
+    /// An AI is doing something in that app, and didn't finish in time.
+    case somebodyActsThere
 
     public var description: String {
         switch self {
@@ -418,6 +420,8 @@ public enum SurfaceInputAccessError: Error, Equatable, CustomStringConvertible, 
             return "keyboard event '\(kind)' requires non-empty key or text"
         case .nothingThere:
             return "no app's window is at that spot"
+        case .somebodyActsThere:
+            return "an AI is doing something in that app"
         }
     }
 }
@@ -441,24 +445,32 @@ public final class SurfaceInputRouter: @unchecked Sendable {
     /// The apps the person works in from a picture, and how each goes back to the window it listened to before.
     private var borrowed: [pid_t: @Sendable () -> Void] = [:]
     private let borrowKeys: @Sendable (PlacedWindow) -> (@Sendable () -> Void)?
+    private let appKeys: AppKeys
 
-    public init(poster: any EventPoster, places: any SurfacePlaces = ScreenPlaces(),
+    public init(poster: any EventPoster, places: any SurfacePlaces = ScreenPlaces(), appKeys: AppKeys = .shared,
                 borrowKeys: @escaping @Sendable (PlacedWindow) -> (@Sendable () -> Void)? = { AXWindowMover.borrowKeys(for: $0) }) {
         self.poster = poster
         self.places = places
         self.borrowKeys = borrowKeys
+        self.appKeys = appKeys
     }
+
+    deinit { giveKeysBack() }
 
     /// Each app listens to its own window again. For when the person leaves the picture.
     public func giveKeysBack() {
-        let all = lock.withLock { defer { borrowed = [:] }; return Array(borrowed.values) }
-        all.forEach { $0() }
+        let all = lock.withLock { defer { borrowed = [:] }; return borrowed }
+        for (pid, giveBack) in all {
+            giveBack()
+            appKeys.leave(pid, for: self)
+        }
     }
 
-    /// Before the first press or key in an app: from then on it listens to its window in the picture.
-    private func takeKeys(for routed: SurfaceRoutedInput) {
+    /// Before the first press or key in an app: from then on it listens to its window in the picture, and no AI acts in it.
+    private func takeKeys(for routed: SurfaceRoutedInput) async throws {
         guard routed.osEvents.contains(where: { $0.kind != .mouseMove && $0.kind != .scroll }),
               lock.withLock({ borrowed[routed.pid] == nil }), let window = places.windows().first(where: { $0.windowID == routed.window }) else { return }
+        guard await appKeys.take(routed.pid, for: self, isPerson: true, within: 5) else { throw SurfaceInputAccessError.somebodyActsThere }
         let giveBack = borrowKeys(window) ?? {}
         lock.withLock { borrowed[routed.pid] = giveBack }
     }
@@ -554,7 +566,7 @@ public final class SurfaceInputRouter: @unchecked Sendable {
     @discardableResult
     public func send(_ event: SurfaceInputEvent, to tile: SurfaceTile) async throws -> SurfaceRoutedInput {
         let routed = try translate(event, tile: tile)
-        takeKeys(for: routed)
+        try await takeKeys(for: routed)
         for one in routed.osEvents { try poster.post(one, to: .process(routed.pid)) }
         return routed
     }

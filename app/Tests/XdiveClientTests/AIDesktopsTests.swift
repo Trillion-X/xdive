@@ -216,6 +216,23 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
         #expect(desktops[id]?.ownerID == "present:8")
     }
 
+    /// A chat has two connections and the room shows the newest. Its desktop has its face and its name, over either.
+    @Test func aDesktopBelongsToTheChatAndIsCalledWhatTheChatIsCalled() {
+        let (desktops, _, _) = make()
+        func chat(_ id: String, _ title: String) -> ActorSeen {
+            ActorSeen(id: id, name: title, voice: nil, working_on: nil, speaking: false, sessionTitle: title, sessionId: "chat-1")
+        }
+        desktops.follow([chat("mcp_2", "Fix the menu")])
+        let id = desktops.open(name: nil, ownerID: "present:mcp_1", session: "chat-1")
+        #expect(desktops[id]?.name == "Fix the menu" && desktops.desktop(ownedBy: "mcp_2")?.id == id)
+        #expect(desktops.desktop(ownedBy: "present:mcp_3", session: "chat-1")?.id == id && desktops.desktop(ownedBy: "mcp_3", session: "chat-2") == nil)
+        desktops.follow([chat("mcp_4", "Fix the whole menu")])
+        #expect(desktops[id]?.name == "Fix the whole menu" && desktops[id]?.shownAs == "mcp_4")
+        #expect(desktops[id]?.ownerID == "present:mcp_1", "the service knows it by the connection that asked")
+        let named = desktops.open(name: "Inbox", ownerID: "present:mcp_4", session: "chat-1")
+        #expect(desktops[named]?.name == "Inbox", "a name the person gave stays")
+    }
+
     @Test func aBigWindowIsMadeToFitUnderTheMenuBar() {
         #expect(AIDesktops.fit(CGSize(width: 2560, height: 1400), in: screen) == CGRect(x: -1280, y: 32, width: 1280, height: 768))
     }

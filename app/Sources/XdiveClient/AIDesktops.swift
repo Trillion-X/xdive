@@ -18,8 +18,14 @@ public struct AIDesktop: Identifiable, Equatable, Sendable {
 
     public let id: String
     public var name: String
+    /// The person gave it this name. Else it is called what its AI is called now.
+    public var isNamed = true
     /// The AI it belongs to, by the id or name that AI goes by. Nil while it waits for one.
     public var ownerID: String?
+    /// The chat of that AI. It may have several connections, and the room shows only the newest.
+    public var ownerSession: String?
+    /// The connection the room shows it by.
+    public var shownAs: String?
     /// Its full name, so the AI's own tool finds this desktop whichever way it says who it is.
     public var ownerName: String?
     public var computerID = AIDesktop.thisComputer
@@ -35,7 +41,7 @@ public struct AIDesktop: Identifiable, Equatable, Sendable {
     public func belongs(to who: String) -> Bool {
         // "present:x" and "x" are the same connection.
         func bare(_ id: String) -> Substring { id.hasPrefix("present:") ? id.dropFirst(8) : id[...] }
-        if let ownerID, bare(ownerID) == bare(who) { return true }
+        if [ownerID, shownAs].contains(where: { $0.map(bare) == bare(who) }) { return true }
         guard let ownerName else { return false }
         return [ownerName, ActiveActors.shortName(for: ownerName)].contains { $0.caseInsensitiveCompare(who) == .orderedSame }
     }
@@ -57,6 +63,7 @@ public final class AIDesktops: ObservableObject {
     private var handles: [String: VirtualDisplayHandle] = [:]
     private var starts: [String: Task<CGRect?, Never>] = [:]
     private var opening: Task<String?, Never>?
+    private var actors: [ActorSeen] = []
     private var screens: Set<String> = []
     private var screensWatch: AnyCancellable?
     /// Starts an app in the back, and says when it has finished starting. Replaceable in tests.
@@ -84,15 +91,30 @@ public final class AIDesktops: ObservableObject {
     public subscript(id: String) -> AIDesktop? { all.first { $0.id == id } }
 
     /// The desktop this AI works on, when it has one.
-    public func desktop(ownedBy ownerID: String) -> AIDesktop? { all.first { $0.belongs(to: ownerID) } }
+    public func desktop(ownedBy ownerID: String, session: String? = nil) -> AIDesktop? {
+        all.first { $0.belongs(to: ownerID) || (session != nil && $0.ownerSession == session) }
+    }
 
-    /// A chat that starts again comes back over a new connection. Its desktop stays its own, as long as nobody else has its name.
+    /// Who is in the room now.
     public func follow(_ actors: [ActorSeen]) {
-        for desktop in all {
-            guard let name = desktop.ownerName, let owner = desktop.ownerID, !actors.contains(where: { $0.id == owner }) else { continue }
+        self.actors = actors
+        for desktop in all { recognise(desktop) }
+    }
+
+    /// Finds its AI in the room. A chat that says who it is stays the same chat over any connection. Another one that starts again
+    /// is known by its name, as long as nobody else has it.
+    private func recognise(_ desktop: AIDesktop) {
+        guard let owner = desktop.ownerID else { return }
+        var now = desktop
+        if let actor = actors.first(where: { $0.id == owner }) ?? actors.first(where: { $0.sessionId != nil && $0.sessionId == desktop.ownerSession }) {
+            now.shownAs = actor.id
+            if now.ownerSession == nil { now.ownerSession = actor.sessionId }
+            if !now.isNamed { now.name = ActiveActors.shortName(for: actor.name) }
+        } else if desktop.ownerSession == nil, let name = desktop.ownerName {
             let same = actors.filter { $0.name == name }
-            if same.count == 1 { change(desktop.id) { $0.ownerID = same[0].id } }
+            if same.count == 1 { now.ownerID = same[0].id }
         }
+        if now != desktop { change(desktop.id) { $0 = now } }
     }
 
     /// What stands on it now, front to back. Read from the screen, never remembered.
@@ -102,9 +124,11 @@ public final class AIDesktops: ObservableObject {
 
     /// Takes its place in the list at once, as starting. `ready` waits until it can be used.
     @discardableResult
-    public func open(name: String, ownerID: String? = nil, ownerName: String? = nil, width: Int = 1280, height: Int = 800) -> String {
-        let desktop = AIDesktop(id: "desktop:\(UUID().uuidString)", name: name, ownerID: ownerID, ownerName: ownerName)
+    public func open(name: String?, ownerID: String? = nil, ownerName: String? = nil, session: String? = nil, width: Int = 1280, height: Int = 800) -> String {
+        let desktop = AIDesktop(id: "desktop:\(UUID().uuidString)", name: name ?? ownerName.map(ActiveActors.shortName) ?? "Desktop", isNamed: name != nil,
+                                ownerID: ownerID, ownerSession: session, ownerName: ownerName)
         all.append(desktop)
+        recognise(desktop)
         starts[desktop.id] = Task { await start(desktop, width: width, height: height) }
         return desktop.id
     }

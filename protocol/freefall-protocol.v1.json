@@ -4261,6 +4261,12 @@
             "null"
           ]
         },
+        "actor_session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "actor_id": {
           "type": [
             "string",

@@ -649,9 +649,9 @@ public final class ClientSession {
     @MainActor
     private func useOwnDesktop(_ actorID: String, _ c: SessionConfigure) async {
         let desktops = AIDesktops.shared
-        if let old = desktops.desktop(ownedBy: actorID), case .failed = old.state { desktops.close(old.id) }
-        let id = desktops.desktop(ownedBy: actorID)?.id ?? desktops.open(
-            name: ActiveActors.shortName(for: c.actor_name ?? (actorID == "default" ? "Desktop" : actorID)), ownerID: actorID, ownerName: c.actor_name, width: max(800, min(3840, c.virtual_width ?? 1280)), height: max(600, min(2160, c.virtual_height ?? 800)))
+        if let old = desktops.desktop(ownedBy: actorID, session: c.actor_session), case .failed = old.state { desktops.close(old.id) }
+        let id = desktops.desktop(ownedBy: actorID, session: c.actor_session)?.id ?? desktops.open(
+            name: nil, ownerID: actorID, ownerName: c.actor_name, session: c.actor_session, width: max(800, min(3840, c.virtual_width ?? 1280)), height: max(600, min(2160, c.virtual_height ?? 800)))
         guard let frame = await desktops.ready(id), let displayID = desktops[id]?.displayID else {
             var why = "Your desktop was closed before it was ready."
             if case .failed(let words)? = desktops[id]?.state { why = words }
@@ -679,28 +679,28 @@ public final class ClientSession {
     /// with the person's screen, and nothing an AI does on its desktop can land there.
     private var desktopSessions: [String: ClientSession] = [:]
     private var desktopsWatch: AnyCancellable?
-    private var toldDesktops: [String: String] = [:]
+    private var toldDesktops: [String: [String]] = [:]
 
     /// Tells the service which desktops there are and whose, whenever that changes.
     private func watchDesktops() {
         guard config.desktopID == nil else { return }
         MainActor.assumeIsolated {
-            toldDesktops = ["": ""]  // a new service knows nothing yet
+            toldDesktops = ["": []]  // a new service knows nothing yet
             desktopsWatch = AIDesktops.shared.$all.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.tellDesktops() }
         }
     }
 
     private func tellDesktops() {
-        let now: [String: String] = MainActor.assumeIsolated {
+        let now: [String: [String]] = MainActor.assumeIsolated {
             Dictionary(uniqueKeysWithValues: AIDesktops.shared.all.compactMap { desktop in
                 if case .failed = desktop.state { return nil }
-                return desktop.ownerID.map { (desktop.id, $0) }
+                return desktop.ownerID.map { (desktop.id, [$0] + (desktop.ownerSession.map { [$0] } ?? [])) }
             })
         }
         guard now != toldDesktops, !stopped else { return }
         toldDesktops = now
         for gone in Array(desktopSessions.keys) where now[gone] == nil { rest(gone) }
-        let rows: [JSONValue] = now.map { .object(["id": .string($0.key), "of": .array([.string($0.value)])]) }
+        let rows: [JSONValue] = now.map { .object(["id": .string($0.key), "of": .array($0.value.map(JSONValue.string))]) }
         connection.send(Envelope(type: EventType.desktops, session: sessionID, ts: clock.now(), data: .object(["desktops": .array(rows)])))
     }
 
@@ -761,7 +761,7 @@ public final class ClientSession {
 
         if c.detach_virtual == true {
             MainActor.assumeIsolated {
-                guard let desktop = AIDesktops.shared.desktop(ownedBy: actorID) else { return }
+                guard let desktop = AIDesktops.shared.desktop(ownedBy: actorID, session: c.actor_session) else { return }
                 AIDesktops.shared.close(desktop.id)
             }
             report(actorID, surface: "screen", displayID: CGMainDisplayID(), frame: CGDisplayBounds(CGMainDisplayID()))

@@ -19,7 +19,7 @@ const DID_NOT_OPEN: &str = "Your own desktop didn't answer. Try again in a momen
 
 pub(super) struct Desk {
     id: String,
-    /// The connection of its AI, in every spelling. Never its name: two chats can have the same one.
+    /// The connection of its AI and the chat that is, in every spelling. Never its name: two chats can have the same one.
     of: Vec<String>,
     /// There while the app looks at it.
     hub: Option<Arc<ComputerRpcHub>>,
@@ -74,8 +74,8 @@ impl ComputerRpcHub {
         // Who really calls comes first: nobody gets another AI's desktop by naming it.
         let names = match text(req, "client") {
             Some(client) => {
-                let me = state.whoami(client);
-                spellings([Some(client), me["id"].as_str()].into_iter().flatten())
+                let (me, chat) = (state.whoami(client), state.session_of(client));
+                spellings([Some(client), me["id"].as_str(), chat.as_deref()].into_iter().flatten())
             }
             None => spellings([who(req).as_str()].into_iter()),
         };
@@ -257,6 +257,16 @@ mod tests {
         let ask = json!({ "client": "mcp_ada", "actor_id": "present:mcp_nova" });
         let screen = state.computer_rpc().screen_of(&state, ask.as_object().unwrap()).unwrap();
         assert!(Arc::ptr_eq(&screen, state.computer_rpc()));
+    }
+
+    #[test]
+    fn a_chat_has_its_desktop_over_every_connection_and_another_chat_does_not() {
+        let (state, _seen) = app(false);
+        for (client, chat) in [("mcp_first", "chat-1"), ("mcp_second", "chat-1"), ("mcp_other", "chat-2")] {
+            state.register_present(client, json!({ "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": chat } }).as_object().unwrap()).unwrap();
+        }
+        state.computer_rpc().know_desks(&json!({ "desktops": [{ "id": "d1", "of": ["present:mcp_first", "chat-1"] }] }));
+        assert_eq!([sees(&state, "mcp_first"), sees(&state, "mcp_second"), sees(&state, "mcp_other")], [Ok(11), Ok(11), Ok(1)]);
     }
 
     #[test]

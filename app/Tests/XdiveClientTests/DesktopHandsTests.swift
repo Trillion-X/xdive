@@ -16,6 +16,7 @@ import XdiveCore
         let executor = Executor(mode: .background, poster: poster)
         let window = mail
         executor.preferAX = false
+        executor.appKeys = AppKeys()  // tests run side by side
         executor.desktop = { [window] }
         executor.frontmostPID = { front }
         executor.personPause = { pause }
@@ -64,6 +65,47 @@ import XdiveCore
         let (executor, poster, log) = hands(front: mail.pid, pause: 5)
         #expect(executor.execute(.type(text: "hi"), mapping: mapping).ok)
         #expect(!poster.log.isEmpty && log.said.count == 2)
+    }
+
+    /// Three AIs in one app for half an hour: words of one landed at another, because each took the keys while another still typed.
+    @Test func twoAIsInOneAppNeverActAtTheSameTime() async {
+        let keys = AppKeys(), log = Log(), lock = NSLock()
+        await withTaskGroup(of: Void.self) { all in
+            for name in ["a", "b", "c"] {
+                let (executor, _, _) = hands(front: 1, pause: 9)
+                executor.appKeys = keys
+                executor.borrowKeys = { _ in
+                    lock.withLock { log.said.append("take \(name)") }
+                    return { lock.withLock { log.said.append("back \(name)") } }
+                }
+                nonisolated(unsafe) let its = executor
+                all.addTask { [mapping] in for _ in 0..<3 { #expect(its.execute(.type(text: name), mapping: mapping).ok) } }
+            }
+        }
+        #expect(log.said.count == 18)
+        for turn in stride(from: 0, to: log.said.count, by: 2) {
+            #expect(log.said[turn].hasPrefix("take") && log.said[turn + 1] == "back" + log.said[turn].dropFirst(4), "\(log.said)")
+        }
+    }
+
+    @Test func whileThePersonIsInAPictureOfAnAppNoAIActsInIt() async throws {
+        let keys = AppKeys(), poster = RecordingPoster(), (executor, _, log) = hands(front: 1, pause: 9)
+        (executor.appKeys, executor.waitsForOthers) = (keys, 0.05)
+        let router = SurfaceInputRouter(poster: poster, places: FakePlaces(screens: [7: CGRect(x: -1280, y: 1117, width: 1280, height: 800)], listed: [mail]), appKeys: keys) { _ in nil }
+        let tile = SurfaceTile(
+            id: "t", actor: ActorSeen(id: "a", name: "Nova", voice: nil, working_on: nil, speaking: false), providerID: "virtual_display", locality: "local", title: "", displayID: 7,
+            feedState: ActorSurfaceFeedState(actorID: "a", providerID: "virtual_display", tierID: "live", status: .dormant), bounds: SurfaceCoordBounds(widthPt: 640, heightPt: 400)
+        )
+        #expect(keys.tryTake(mail.pid, for: log))
+        let typing = Task { try await router.send(SurfaceInputEvent(kind: .text, text: "hello"), to: tile) }
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(poster.log.isEmpty, "an AI is still in the middle of something")
+        keys.leave(mail.pid, for: log)
+        _ = try await typing.value
+        #expect(!poster.log.isEmpty)
+        #expect(executor.execute(.type(text: "hi"), mapping: mapping).error == Executor.personIsThere)
+        router.giveKeysBack()
+        #expect(executor.execute(.type(text: "hi"), mapping: mapping).ok)
     }
 
     @Test func whenItsDesktopIsGoneItNeverSeesThePersonsScreenInstead() {

@@ -210,6 +210,8 @@ public struct SessionConfigure: Codable, Equatable, Sendable {
     public var surface: String? = nil
     public var actor_id: String? = nil
     public var actor_name: String? = nil
+    /// The chat it is: one chat can have several connections.
+    public var actor_session: String? = nil
     public var virtual_width: Int? = nil
     public var virtual_height: Int? = nil
     public var detach_virtual: Bool? = nil

@@ -834,6 +834,7 @@ impl ComputerRpcHub {
         // Its own connection says whose the desktop is. Only xDive's workers, which have none, are named.
         let me = text(req, "client").map(|client| state.whoami(client)).unwrap_or_default();
         let actor_id = me["id"].as_str().map_or_else(|| who(req), |id| format!("present:{id}"));
+        let chat = text(req, "client").and_then(|client| state.session_of(client));
 
         if action == "status" {
             return Ok(json!(if self.desk_of(state, req).is_some() { "You have a desktop of your own. Look at it with xdive_observe." } else { "You have no desktop of your own. You see the person's screen." }));
@@ -870,12 +871,13 @@ impl ComputerRpcHub {
 
         let report = if let (Some(tx), Some(rx)) = (tx_opt, rx_opt) {
             let cfg_data = if action == "detach" {
-                json!({ "detach_virtual": true, "actor_id": actor_id })
+                json!({ "detach_virtual": true, "actor_id": actor_id, "actor_session": chat })
             } else {
                 let mut d = json!({
                     "surface": "virtual_display",
                     "actor_id": actor_id,
                     "actor_name": me["name"],
+                    "actor_session": chat,
                     "virtual_width": req.get("width").and_then(|v| v.as_u64()).unwrap_or(1280),
                     "virtual_height": req.get("height").and_then(|v| v.as_u64()).unwrap_or(800),
                 });

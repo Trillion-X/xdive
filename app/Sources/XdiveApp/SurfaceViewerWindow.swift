@@ -322,7 +322,7 @@ final class SurfaceViewerController: ObservableObject {
 
     private func owner(of desktop: AIDesktop) -> ActorSeen? {
         guard let id = desktop.ownerID, let actors = appState?.actors else { return nil }
-        return actors.first { $0.id == id } ?? actors.first { $0.name == id || ActiveActors.shortName(for: $0.name) == id }
+        return actors.first { $0.id == id || $0.id == desktop.shownAs } ?? actors.first { $0.name == id || ActiveActors.shortName(for: $0.name) == id }
     }
 
     func status(of actor: ActorSeen) -> ActorAvatarStatus { ActiveActors.status(for: actor, needsAttention: false) }
@@ -440,7 +440,7 @@ final class SurfaceViewerController: ObservableObject {
     @discardableResult
     func newDesktop(name: String, owner: ActorSeen?) -> String {
         makingNew = false
-        return surfaceHub.desktops.open(name: name, ownerID: owner?.id, ownerName: owner?.name)
+        return surfaceHub.desktops.open(name: name, ownerID: owner?.id, ownerName: owner?.name, session: owner?.sessionId)
     }
 
     /// The first AI here that has no desktop yet.
@@ -559,7 +559,11 @@ final class SurfaceViewerController: ObservableObject {
             return routed
         } catch {
             if kind != .mouseMove {
-                lastInputStatus = error as? SurfaceInputAccessError == .nothingThere ? "Not sent: there's no app at that spot" : "Not sent: this screen can't take that"
+                switch error as? SurfaceInputAccessError {
+                case .nothingThere: lastInputStatus = "Not sent: there's no app at that spot"
+                case .somebodyActsThere: lastInputStatus = "Not sent: an AI is using that app. Try again"
+                default: lastInputStatus = "Not sent: this screen can't take that"
+                }
             }
             return nil
         }
