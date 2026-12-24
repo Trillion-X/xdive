@@ -197,6 +197,8 @@ struct TitleCacheState {
     refreshed_at: Option<Instant>,
     titles_by_key: HashMap<String, ResolvedTitle>,
     alias_pairs: Vec<(String, String)>,
+    /// Which chat was started by which other one.
+    started_in: HashMap<String, String>,
     not_fully_idle_ids: HashSet<String>,
     active_lock_ids: HashSet<String>,
 }
@@ -391,6 +393,7 @@ impl TitleResolver {
 
         let mut titles_by_key: HashMap<String, ResolvedTitle> = HashMap::new();
         let mut alias_pairs: Vec<(String, String)> = Vec::new();
+        let mut started_in: HashMap<String, String> = HashMap::new();
         let mut not_fully_idle_ids: HashSet<String> = HashSet::new();
         let mut active_lock_ids: HashSet<String> = HashSet::new();
 
@@ -459,6 +462,11 @@ impl TitleResolver {
                                 not_fully_idle_ids.insert(cid.to_ascii_lowercase());
                                 not_fully_idle_ids.insert(format!("agy:{}", cid.to_ascii_lowercase()));
                             }
+                        }
+
+                        let own_key = thread_id.map(|id| ("t3", id)).or(conv_id.map(|id| ("agy", id)));
+                        if let (Some((app, id)), Some(parent)) = (own_key, row.get("parent_id").map(|s| s.trim()).filter(|s| !s.is_empty())) {
+                            started_in.insert(format!("{app}:{id}"), format!("{app}:{parent}"));
                         }
 
                         if let (Some(tid), Some(ptid)) = (thread_id, provider_tid) {
@@ -547,6 +555,7 @@ impl TitleResolver {
 
         guard.titles_by_key = titles_by_key;
         guard.alias_pairs = alias_pairs;
+        guard.started_in = started_in;
         guard.not_fully_idle_ids = not_fully_idle_ids;
         guard.active_lock_ids = active_lock_ids;
         guard.refreshed_at = Some(Instant::now());
@@ -593,14 +602,6 @@ impl TitleResolver {
         best
     }
 
-    pub fn alias_pairs(&self) -> Vec<(String, String)> {
-        self.refresh_if_stale();
-        self.cache
-            .lock()
-            .map(|g| g.alias_pairs.clone())
-            .unwrap_or_default()
-    }
-
     /// Resolves the hosting T3 Code thread ID (bare UUID, without `t3:` prefix) for a native
     /// provider conversation/session ID (e.g. `agy:42050316-...` or `42050316-...`) when the
     /// session is owned by a T3 Code thread.
@@ -636,6 +637,12 @@ impl TitleResolver {
             }
         }
         None
+    }
+
+    /// The chat that started this one (`t3:<id>`, `agy:<id>`), from the app's own store.
+    pub fn started_in(&self, key: &str) -> Option<String> {
+        self.refresh_if_stale();
+        self.cache.lock().ok()?.started_in.get(key).cloned()
     }
 
     pub fn is_open_in_host(&self, id: &str) -> bool {
@@ -715,7 +722,7 @@ mod tests {
                 attempt_id TEXT PRIMARY KEY, thread_id TEXT, status TEXT, payload_json TEXT
             );
             INSERT INTO orchestration_v2_projection_threads VALUES
-                ('5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d', 'neon lead for lots of stuff', '2026-12-22T20:00:00Z', NULL, NULL, 'antigravity', '{"modelSelection":{"model":"gemini-4-neon"}}');
+                ('5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d', 'neon lead for lots of stuff', '2026-12-22T20:00:00Z', NULL, NULL, 'antigravity', '{"modelSelection":{"model":"gemini-4-neon"},"lineage":{"parentThreadId":"thread-0"}}');
             INSERT INTO orchestration_v2_projection_run_attempts VALUES
                 ('att-1', '5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d', 'idle', '{"nativeThreadId":"native-thread:7540c7ed-33d6-49d5-afe5-806169cb5839"}');
             "#,
@@ -763,11 +770,6 @@ mod tests {
         assert_eq!(t_agy.title, "neon lead for lots of stuff");
         assert!(resolver.is_open_in_host("agy:7540c7ed-33d6-49d5-afe5-806169cb5839"));
 
-        let pairs = resolver.alias_pairs();
-        assert!(pairs.contains(&(
-            "t3:5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d".into(),
-            "agy:7540c7ed-33d6-49d5-afe5-806169cb5839".into()
-        )));
         assert_eq!(
             resolver.t3_thread_id_for("agy:7540c7ed-33d6-49d5-afe5-806169cb5839").as_deref(),
             Some("5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d")
@@ -777,6 +779,8 @@ mod tests {
             Some("5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d")
         );
         assert_eq!(resolver.t3_thread_id_for("agy:unknown-id"), None);
+        assert_eq!(resolver.started_in("t3:5bab9ceb-dec0-49e4-a93e-5c4e1a7ece1d").as_deref(), Some("t3:thread-0"));
+        assert_eq!(resolver.started_in("agy:7540c7ed-33d6-49d5-afe5-806169cb5839"), None);
 
         let t_claude = resolver
             .lookup_title(Some("2a751e34-1111-2222-3333-444444444444"), None, None)

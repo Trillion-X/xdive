@@ -141,6 +141,14 @@ fn status_hello_and_http_health() {
 }
 
 #[test]
+fn nobody_speaks_for_another_ai() {
+    let h = TempHarness::start(false);
+    let ask = |client: String| send_socket(h.sock(), &json!({ "op": "whoami", "client": client, "chat": { "CODEX_SESSION_ID": "chat-1" } }));
+    assert!(ask(format!("mcp_rust_1_{}", std::process::id()))["value"].is_object());
+    assert_eq!(ask("mcp_rust_1_1".to_string())["error"], "That is the connection of another AI.");
+}
+
+#[test]
 fn present_whoami_and_actors_lifecycle() {
     let h = TempHarness::start(true);
 
@@ -180,7 +188,10 @@ fn present_whoami_and_actors_lifecycle() {
     let actors = send_socket(h.sock(), &json!({"op": "actors"}));
     assert_eq!(actors["value"]["ok"], true);
     let arr = actors["value"]["actors"].as_array().unwrap();
-    assert!(arr.iter().any(|a| a["id"] == "cli-alpha#alpha" && a["on_call"] == true));
+    // The connection and the name it chose are one row.
+    let alpha: Vec<&Value> = arr.iter().filter(|a| a["name"] == "Alpha").collect();
+    assert_eq!(alpha.len(), 1);
+    assert_eq!((alpha[0]["on_call"].clone(), alpha[0]["connections"].as_array().map(Vec::len)), (json!(true), Some(2)));
     assert!(actors["value"]["on_call_count"].as_u64().unwrap() >= 1);
 
     let status_live = send_socket(h.sock(), &json!({"op": "status"}));

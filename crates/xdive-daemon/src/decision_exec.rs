@@ -620,8 +620,8 @@ mod tests {
 
         state.decision_respond(id, "Friday", None, Some("user"), None).unwrap();
         assert_eq!((listed("pending"), listed("resolved")), (0, 1));
-        assert_eq!(state.pop_heard_line_for_actor(None, Some("mcp_1")).unwrap().text, "Answer to \"Which day?\": Friday");
-        assert!(state.pop_heard_line_for_actor(None, Some("mcp_2")).is_none());
+        let hears = |client: &str| state.hear_line(None, Some(client), std::time::Duration::ZERO).map(|line| line.text);
+        assert_eq!((hears("mcp_2"), hears("mcp_1").as_deref()), (None, Some("Answer to \"Which day?\": Friday")));
     }
 
     /// Guests in a shared room and AIs place cards. The person sees their words, so words are all an answer can carry.

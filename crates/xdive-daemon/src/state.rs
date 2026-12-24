@@ -2100,6 +2100,7 @@ pub struct DaemonState {
     voice_runtime: Arc<crate::voice::VoiceRuntime>,
     memory_store: Arc<crate::memory_store::MemoryStore>,
     identities: Arc<crate::identities::IdentityStore>,
+    chats: crate::chats::Chats,
     title_resolver: Arc<crate::title_resolver::TitleResolver>,
     computer_rpc: Arc<crate::computer_rpc::ComputerRpcHub>,
     surfaces_party: Arc<crate::surfaces_party::SurfacesPartyStore>,
@@ -2276,6 +2277,7 @@ impl DaemonState {
             )),
             memory_store,
             identities,
+            chats: crate::chats::Chats::new(),
             title_resolver,
             computer_rpc: Arc::new(crate::computer_rpc::ComputerRpcHub::new()),
             surfaces_party,
@@ -2524,46 +2526,9 @@ impl DaemonState {
         json!({ "ok": true, "harnesses": [] })
     }
 
-    pub fn pop_heard_line_for_actor(
-        &self,
-        actor: Option<&str>,
-        client: Option<&str>,
-    ) -> Option<crate::voice::HeardUtterance> {
-        let mut seeds: Vec<String> = Vec::new();
-        for s in [actor, client].into_iter().flatten() {
-            let t = s.trim();
-            if !t.is_empty() && !seeds.iter().any(|x| x == t) {
-                seeds.push(t.to_string());
-            }
-        }
-        // Expand canonical aliases (`id`, `client`, `name`, `session_id`) from live actors
-        // so steering by `actor.id` ALWAYS delivers to MCP `xdive_listen(client_id)`.
-        let mut aliases = seeds.clone();
-        if !seeds.is_empty() {
-            if let Some(arr) = self.list_actors(None).get("actors").and_then(|v| v.as_array()) {
-                for row in arr {
-                    let mut row_keys: Vec<String> = Vec::new();
-                    for k in ["id", "client", "name", "session_id"] {
-                        if let Some(s) = row.get(k).and_then(|v| v.as_str()).map(str::trim) {
-                            if !s.is_empty() && !row_keys.iter().any(|x| x == s) {
-                                row_keys.push(s.to_string());
-                            }
-                        }
-                    }
-                    let matches = row_keys
-                        .iter()
-                        .any(|rk| seeds.iter().any(|sd| rk == sd || rk.eq_ignore_ascii_case(sd)));
-                    if matches {
-                        for rk in row_keys {
-                            if !aliases.iter().any(|a| a == &rk) {
-                                aliases.push(rk);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        self.voice_runtime.pop_heard_line_with_aliases(&aliases)
+    /// What was said for this AI, waiting up to `most` for it. `called` is what it calls itself, for one that xdive doesn't know.
+    pub fn hear_line(&self, called: Option<&str>, client: Option<&str>, most: std::time::Duration) -> Option<crate::voice::HeardUtterance> {
+        self.voice_runtime.hear(&self.chats().names_of_listener(called, client), most)
     }
 
     pub fn configure_voice_stack(&self, patch: &Map<String, Value>) -> Result<Value, String> {
@@ -2750,7 +2715,7 @@ impl DaemonState {
 
     // ---------------------------------------------------------------- hearing / presence / actors
 
-    fn listener_kick_keys(l: &Listener) -> Vec<String> {
+    fn listener_kick_keys(&self, l: &Listener) -> Vec<String> {
         let mut set: HashSet<String> = HashSet::new();
         let mut add = |raw: &str| {
             for k in crate::hub_ops::normalize_kick_key(raw) {
@@ -2762,8 +2727,9 @@ impl DaemonState {
         if let Some(ref c) = l.chosen {
             add(c);
         }
-        if let Some(ref g) = l.given {
-            add(g);
+        // The chat stays out, however it connects. A seat isn't a chat: somebody else sits there next.
+        if let Some(chat) = self.chats.key_of(&l.client).filter(|key| !key.starts_with("seat:")) {
+            add(&chat);
         }
         for field in ["thread_id", "session_id", "client", "id"] {
             if let Some(s) = l.where_map.get(field).and_then(|v| v.as_str()) {
@@ -2782,7 +2748,7 @@ impl DaemonState {
                 set.insert(k);
             }
         };
-        for field in ["id", "client", "name", "thread_id", "session_id"] {
+        for field in ["id", "client", "canonical_key", "name", "thread_id", "session_id"] {
             if let Some(s) = row.get(field).and_then(|v| v.as_str()) {
                 add(s);
             }
@@ -2881,7 +2847,7 @@ impl DaemonState {
         let base_norm = crate::hub_ops::normalize_kick_key(client);
         let base_set: HashSet<String> = base_norm.into_iter().collect();
         for l in guard.listeners.values() {
-            let lkeys = Self::listener_kick_keys(l);
+            let lkeys = self.listener_kick_keys(l);
             if lkeys.iter().any(|k| base_set.contains(k) || keys.contains(k)) {
                 keys.extend(lkeys);
             }
@@ -2965,6 +2931,20 @@ impl DaemonState {
                 }
             }
         }
+        let said = entry.where_map.clone();
+        drop(guard);
+        self.chats.calls(client);
+        if self.chats.key_of(client).is_some() {
+            self.seat_chat(client, kind, Some(&said), None);
+        }
+    }
+
+    /// Every connection goes by the lasting name of its chat.
+    pub(crate) fn call_them_by_name(&self) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        for l in guard.listeners.values_mut() {
+            l.given = self.chats.name_of(&l.client).or(l.given.take());
+        }
     }
 
     pub fn register_present(
@@ -2975,6 +2955,7 @@ impl DaemonState {
         let now_s = self.monotonic_s();
         let chosen_name = clean_name(req.get("name"))?;
         let candidate_keys = crate::hub_ops::kicked_req_keys(req, Some(client));
+        let coming = self.chats.coming(client);
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         if crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &candidate_keys) {
             return Err(DaemonError::Forbidden(
@@ -3071,13 +3052,27 @@ impl DaemonState {
                 }
             }
         }
+        drop(guard);
+        self.chats.came(client);
+        self.seat_chat(client, req.get("kind").and_then(Value::as_str), Some(&conn_where), chosen_name.as_deref());
+        // One that called before xdive started again, or just now, doesn't have to call once more to be in the list.
+        if req.get("called") == Some(&Value::Bool(true)) || coming.called() {
+            let said = self.inner.read().unwrap_or_else(|e| e.into_inner()).listeners.get(client).map(|l| l.where_map.clone());
+            self.seat_chat(client, None, said.as_ref(), None);
+        }
         Ok(())
     }
 
     pub fn release_present(&self, client: &str) {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(conn) = guard.listeners.get_mut(client) {
+        let conn = guard.listeners.get_mut(client);
+        // One that was removed has no row any more, and is gone too.
+        let still_here = conn.map_or(0, |conn| {
             conn.present = conn.present.saturating_sub(1);
+            conn.present
+        });
+        if still_here == 0 {
+            self.chats.left(client);
         }
     }
 
@@ -3131,8 +3126,8 @@ impl DaemonState {
             })
             .collect();
 
-        let alive_ids: Vec<String> = if snapshots.is_empty() {
-            Vec::new()
+        let can_hear: HashSet<String> = if snapshots.is_empty() {
+            HashSet::new()
         } else if let Some(wake) = &self.engines.wake_hearing {
             match wake.hearing_op(&json!({
                 "op": "active_listeners",
@@ -3168,59 +3163,27 @@ impl DaemonState {
             .map(String::from);
 
         let mut actors = Vec::new();
-        let mut providers = BTreeSet::new();
-        let mut on_call_count = 0usize;
-
         let mut seen_ids: HashSet<String> = HashSet::new();
-        for cid in alive_ids {
-            let Some(l) = guard.listeners.get(&cid) else {
-                continue;
-            };
-            if !guard.kicked_actors.is_empty() {
-                let lkeys = Self::listener_kick_keys(l);
-                if crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &lkeys) {
-                    continue;
-                }
-            }
-            let held = guard
-                .listeners
-                .get(l.base_client())
-                .map(|base| base.present > 0)
-                .unwrap_or(false);
-            let prov = l
-                .provider
-                .as_deref()
-                .or(l.kind.as_deref())
-                .unwrap_or("mcp")
-                .to_string();
-            let idle_s = (now_s - l.active_s).max(0.0);
-            // Hide anonymous unnamed `mcp_<hex>` internal bridge listeners (never show blank chips).
-            let has_name = l
-                .chosen
-                .as_deref()
-                .or(l.given.as_deref())
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false);
-            if !has_name && prov == "mcp" && cid.starts_with("mcp_") {
+        for (cid, l) in &guard.listeners {
+            // An AI that is connected is here, even when nothing can wake it.
+            if l.present == 0 && !can_hear.contains(cid) {
                 continue;
             }
-            let _ = idle_s;
-            if let Some(ref pf) = provider_filter {
-                if prov.to_lowercase() != *pf {
-                    continue;
-                }
+            if !guard.kicked_actors.is_empty()
+                && crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &self.listener_kick_keys(l))
+            {
+                continue;
             }
-            if let Some(ef) = ephemeral_filter {
-                if l.ephemeral != ef {
-                    continue;
-                }
-            }
-            providers.insert(prov);
-            if l.present > 0 || held || l.waiting > 0 {
-                on_call_count += 1;
+            let held = guard.listeners.get(l.base_client()).is_some_and(|base| base.present > 0);
+            // Our own passing calls are nobody.
+            let has_name = l.effective_name().is_some_and(|name| !name.trim().is_empty());
+            if !has_name && l.provider.as_deref().or(l.kind.as_deref()).unwrap_or("mcp") == "mcp" && cid.starts_with("mcp_") {
+                continue;
             }
             seen_ids.insert(cid.clone());
-            actors.push(l.to_actor_row(held, now_s));
+            let mut row = l.to_actor_row(held, now_s);
+            row["can_hear"] = Value::Bool(can_hear.contains(cid));
+            actors.push(row);
         }
         drop(guard);
 
@@ -3244,34 +3207,6 @@ impl DaemonState {
                 if crate::hub_ops::is_kicked_by_keys(&kicked_snapshot, &rkeys) {
                     continue;
                 }
-            }
-            let prov = row
-                .get("provider")
-                .and_then(|v| v.as_str())
-                .unwrap_or("antigravity")
-                .to_string();
-            let ephemeral = row.get("ephemeral").and_then(|v| v.as_bool()).unwrap_or(false);
-            if let Some(ref pf) = provider_filter {
-                if prov.to_lowercase() != *pf {
-                    continue;
-                }
-            }
-            if let Some(ef) = ephemeral_filter {
-                if ephemeral != ef {
-                    continue;
-                }
-            }
-            providers.insert(prov);
-            let lifecycle = row
-                .get("lifecycle")
-                .and_then(|v| v.as_str())
-                .unwrap_or("idle_ready");
-            let is_on_call = row
-                .get("on_call")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(matches!(lifecycle, "active" | "idle_ready"));
-            if is_on_call {
-                on_call_count += 1;
             }
             seen_ids.insert(id);
             actors.push(row);
@@ -3352,60 +3287,31 @@ impl DaemonState {
             }
         }
 
-        // Apply optional room_id filter to existing rows before appending spawned peers.
-        if let Some(ref rf) = room_filter {
-            actors.retain(|row| row.get("room_id").and_then(|v| v.as_str()) == Some(rf.as_str()));
-            on_call_count = actors
-                .iter()
-                .filter(|r| r.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false))
-                .count();
-        }
-
         // Append all spawned equal peers (zero hardcoded harness_kind/vendor filtering).
         let stream_ids: HashSet<String> = self.peer_stream_ids().into_iter().collect();
         for peer in spawned_snapshot {
             if seen_ids.contains(&peer.id) {
                 continue;
             }
-            if let Some(ref pf) = provider_filter {
-                if peer.provider.to_lowercase() != *pf {
-                    continue;
-                }
-            }
-            if let Some(ef) = ephemeral_filter {
-                if peer.ephemeral_role.is_some() != ef {
-                    continue;
-                }
-            }
-            if let Some(ref rf) = room_filter {
-                if peer.room_id != *rf {
-                    continue;
-                }
-            }
-            providers.insert(peer.provider.clone());
-            on_call_count += 1;
             seen_ids.insert(peer.id.clone());
             let has_stream_slot = stream_ids.contains(&peer.id);
             actors.push(peer.to_actor_row(has_stream_slot));
         }
 
-        let count = actors.len();
+        let mut actors = self.one_row_for_each_chat(actors);
+        let provider = |row: &Value| row["provider"].as_str().unwrap_or("mcp").to_string();
+        actors.retain(|row| {
+            provider_filter.as_ref().is_none_or(|wanted| provider(row).to_lowercase() == *wanted)
+                && ephemeral_filter.is_none_or(|wanted| (row["ephemeral"] == true) == wanted)
+                && room_filter.as_ref().is_none_or(|wanted| row["room_id"] == wanted.as_str())
+        });
         json!({
             "ok": true,
+            "count": actors.len(),
+            "on_call_count": actors.iter().filter(|row| row["on_call"] == true).count(),
+            "providers": actors.iter().map(provider).collect::<BTreeSet<_>>(),
             "actors": actors,
-            "count": count,
-            "on_call_count": on_call_count,
-            "providers": providers.into_iter().collect::<Vec<_>>(),
         })
-    }
-
-    /// One chat can hold several connections, because some hosts start this server twice. They are
-    /// one peer, so they are counted once and hear a room message once.
-    fn peer_key(row: &Value, id: &str) -> String {
-        match row.get("session_id").and_then(|v| v.as_str()).map(str::trim) {
-            Some(session) if !session.is_empty() && id.starts_with("mcp_rust_") => format!("session:{session}"),
-            _ => id.split('#').next().unwrap_or(id).to_string(),
-        }
     }
 
     /// Who hears words that name nobody: the AIs that connected to xdive, and the ones it started. One that was only seen
@@ -3413,13 +3319,12 @@ impl DaemonState {
     pub(crate) fn listening_actors(&self, req: Option<&Map<String, Value>>) -> Vec<Value> {
         let mut listed = self.list_actors(req);
         let Value::Array(mut rows) = listed["actors"].take() else { return Vec::new() };
-        rows.retain(|row| row["only_seen"] != true);
+        rows.retain(|row| row["only_seen"] != true && row["can_hear"] != false);
         rows
     }
 
     /// Resolve broadcast target actor IDs for the active (or specified) room,
     /// prioritizing `on_call == true` peers and falling back to all connected peers.
-    /// Deduplicates `base#alias` listener rows so each logical peer receives once.
     pub(crate) fn collect_broadcast_actor_targets(&self, room_id: Option<&str>) -> Vec<String> {
         let active_room = room_id
             .map(str::trim)
@@ -3433,53 +3338,9 @@ impl DaemonState {
             rows = self.listening_actors(None);
         }
 
-        fn push_unique_base(
-            out: &mut Vec<String>,
-            base_to_idx: &mut std::collections::HashMap<String, usize>,
-            key: &str,
-            id: &str,
-        ) {
-            if let Some(&idx) = base_to_idx.get(key) {
-                // Prefer a connection's own ID over its `#alias`, and a chat's newest connection over
-                // an older one: that is the one its host keeps using.
-                let same_connection = out[idx].split('#').next() == id.split('#').next();
-                if (same_connection && !id.contains('#')) || (!same_connection && key.starts_with("session:")) {
-                    out[idx] = id.to_string();
-                }
-            } else {
-                base_to_idx.insert(key.to_string(), out.len());
-                out.push(id.to_string());
-            }
-        }
-
-        let mut on_call_ids: Vec<String> = Vec::new();
-        let mut on_call_bases: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
-        let mut all_ids: Vec<String> = Vec::new();
-        let mut all_bases: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
-
-        for row in &rows {
-            let Some(id) = row
-                .get("id")
-                .or_else(|| row.get("client"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            let key = Self::peer_key(row, id);
-            push_unique_base(&mut all_ids, &mut all_bases, &key, id);
-            if row.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false) {
-                push_unique_base(&mut on_call_ids, &mut on_call_bases, &key, id);
-            }
-        }
-        if !on_call_ids.is_empty() {
-            on_call_ids
-        } else {
-            all_ids
-        }
+        let ids = |rows: &[Value]| rows.iter().filter_map(|row| Some(row["id"].as_str()?.to_string())).collect::<Vec<_>>();
+        let on_call: Vec<Value> = rows.iter().filter(|row| row["on_call"] == true).cloned().collect();
+        ids(if on_call.is_empty() { &rows } else { &on_call })
     }
 
     // ------------------------------------------------------------------ Open-DATA Equal Peers & Multi-Room
@@ -3559,6 +3420,10 @@ impl DaemonState {
 
     pub fn identities(&self) -> &Arc<crate::identities::IdentityStore> {
         &self.identities
+    }
+
+    pub(crate) fn chats(&self) -> &crate::chats::Chats {
+        &self.chats
     }
 
     pub fn title_resolver(&self) -> &Arc<crate::title_resolver::TitleResolver> {
@@ -3655,13 +3520,7 @@ impl DaemonState {
         }
         let actors = self.list_actors(None);
         if let Some(arr) = actors.get("actors").and_then(|v| v.as_array()) {
-            if let Some(found) = arr.iter().find(|a| {
-                a.get("id").and_then(|v| v.as_str()) == Some(trimmed)
-                    || a.get("name")
-                        .and_then(|v| v.as_str())
-                        .map(|n| n.eq_ignore_ascii_case(trimmed))
-                        .unwrap_or(false)
-            }) {
+            if let Some(found) = crate::chats::who_is(arr, trimmed) {
                 return matches_actor(found);
             }
         }
@@ -3789,12 +3648,14 @@ impl DaemonState {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
+        let chat = self.chats.key_of(trimmed);
         let ident = self
             .identities
-            .rename_identity(trimmed, new_name, new_voice, pinned, provider, lock_as_user)
+            .rename_identity(chat.as_deref().unwrap_or(trimmed), new_name, new_voice, pinned, provider, lock_as_user)
             .map_err(DaemonError::BadRequest)?;
 
-        // Also update in-memory spawned_peers / listeners if matching
+        self.chats.changed(&ident);
+        self.call_them_by_name();
         {
             let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
             if let Some(sp) = g.spawned_peers.get_mut(trimmed) {
@@ -3802,9 +3663,6 @@ impl DaemonState {
                 if let Ok(val) = serde_json::to_value(&*sp) {
                     let _ = self.identities.save_spawned_peer(&sp.id, &val);
                 }
-            }
-            if let Some(l) = g.listeners.get_mut(trimmed) {
-                l.chosen = Some(ident.call_name.clone());
             }
         }
         self.invalidate_discovered_actors_cache();
@@ -4818,7 +4676,7 @@ impl DaemonState {
 
     pub fn list_rooms_payload(&self) -> Value {
         let (active_room_id, mut rooms) = self.surfaces_party().list_rooms();
-        let mut peers: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+        let mut peers: BTreeMap<String, usize> = BTreeMap::new();
         for a in &self.listening_actors(None) {
             let lifecycle = a.get("lifecycle").and_then(|v| v.as_str()).unwrap_or("");
             let is_archived = lifecycle == "archived" || lifecycle == "dormant";
@@ -4833,8 +4691,7 @@ impl DaemonState {
                 .and_then(|v| v.as_str())
                 .unwrap_or("main")
                 .to_string();
-            let id = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            peers.entry(rid).or_default().insert(Self::peer_key(a, id));
+            *peers.entry(rid).or_default() += 1;
         }
         for room in &mut rooms {
             if let Some(obj) = room.as_object_mut() {
@@ -4843,7 +4700,7 @@ impl DaemonState {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let count = peers.get(&rid).map_or(0, HashSet::len);
+                let count = peers.get(&rid).copied().unwrap_or(0);
                 obj.insert("peer_count".to_string(), Value::Number(count.into()));
             }
         }
@@ -5000,9 +4857,15 @@ impl DaemonState {
                     if evicted_listeners.contains(lid) {
                         continue;
                     }
-                    let lkeys = Self::listener_kick_keys(l);
-                    if lkeys.iter().any(|k| all_keys.contains(k)) {
+                    let lkeys = self.listener_kick_keys(l);
+                    let called = l.given.as_ref().is_some_and(|name| all_keys.contains(&name.to_ascii_lowercase()));
+                    let chat = self.chats.key_of(&l.client);
+                    if called || chat.as_ref().is_some_and(|key| all_keys.contains(key)) || lkeys.iter().any(|k| all_keys.contains(k)) {
                         evicted_listeners.push(lid.clone());
+                        // All its connections go, not only this one.
+                        if chat.is_some_and(|key| all_keys.insert(key)) {
+                            changed = true;
+                        }
                         for k in lkeys {
                             if all_keys.insert(k) {
                                 changed = true;
@@ -5059,10 +4922,11 @@ impl DaemonState {
                     retained_entries.push(existing);
                 }
             }
-            let mut sorted_keys: Vec<String> = all_keys.into_iter().collect();
+            let is_chat = |key: &String| !key.starts_with("seat:");
+            let mut sorted_keys: Vec<String> = all_keys.into_iter().filter(is_chat).collect();
             sorted_keys.sort();
             retained_entries.push(json!({
-                "actor_id": primary_id,
+                "actor_id": Some(&primary_id).filter(|id| is_chat(id)).or(evicted_listeners.first()),
                 "keys": sorted_keys,
                 "kicked_at": now_iso_utc(),
             }));
@@ -5322,6 +5186,61 @@ impl DaemonState {
         !cfg!(test) && std::env::var("XDIVE_DISABLE_HOST_DISCOVERY").as_deref() != Ok("1")
     }
 
+    /// The names the person likes best for AIs (`~/.xdive/seat-names.json`), and the voices there are.
+    pub(crate) fn names_and_voices(&self) -> crate::chats::NamesAndVoices {
+        self.chats.names_and_voices(|| self.look_up_names_and_voices())
+    }
+
+    fn look_up_names_and_voices(&self) -> (Vec<crate::identities::FavoriteName>, Vec<crate::identities::VoiceChoice>) {
+        let favorite_names: Vec<crate::identities::FavoriteName> = fs::read_to_string(self.data_dir_resolved().join("seat-names.json"))
+            .ok()
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.get("names").and_then(|n| n.as_array()).cloned())
+            .map(|arr| {
+                arr.into_iter()
+                    .filter_map(|item| {
+                        if let Some(s) = item.as_str() {
+                            Some(crate::identities::FavoriteName {
+                                name: s.trim().to_string(),
+                                sex: None,
+                            })
+                        } else {
+                            let name = item.get("name")?.as_str()?.trim().to_string();
+                            let sex = item
+                                .get("sex")
+                                .and_then(|x| x.as_str())
+                                .map(|s| s.trim().to_ascii_lowercase())
+                                .filter(|s| !s.is_empty());
+                            Some(crate::identities::FavoriteName { name, sex })
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let voice_choices: Vec<crate::identities::VoiceChoice> = self
+            .voice_runtime()
+            .fast_reply()
+            .fetch_voices()
+            .into_iter()
+            .filter_map(|v| {
+                let id = v.get("id").and_then(|x| x.as_str())?;
+                let lower = id.to_lowercase();
+                let sex = if lower.contains("af_") || lower.contains("bf_") || lower.contains("female") {
+                    Some("female".to_string())
+                } else if lower.contains("am_") || lower.contains("bm_") || lower.contains("male") {
+                    Some("male".to_string())
+                } else {
+                    None
+                };
+                Some(crate::identities::VoiceChoice {
+                    id: id.to_string(),
+                    sex,
+                })
+            })
+            .collect();
+        (favorite_names, voice_choices)
+    }
+
     fn discover_local_actors_cached(&self) -> Vec<Value> {
         if let Ok(cache) = self.discovered_actors_cache.lock() {
             if let Some(ts) = cache.0 {
@@ -5366,10 +5285,7 @@ impl DaemonState {
             .unwrap_or(0.0);
         let mono_now = self.monotonic_s();
 
-        // Sync T3 <-> Antigravity alias pairs from read-only SQLite title resolver into identities.sqlite
-        for (t3_key, agy_key) in self.title_resolver.alias_pairs() {
-            let _ = self.identities.register_alias(&t3_key, &agy_key, "t3_agy_pair");
-        }
+        self.find_the_apps_they_are_in();
 
         // Collect raw discovered rows from BOTH Antigravity brain dirs AND live host CLI/IDE processes
         // (Claude Code, Codex, Cursor, OpenCode, Windsurf, T3 Code, Aider, Gemini) via State-2 libactor_discovery.dylib!
@@ -5512,57 +5428,7 @@ impl DaemonState {
             }));
         }
 
-        // Single canonical identity resolution via WAL `~/.xdive/identities.sqlite` (`identities.rs`)
-        // with user favorites from `~/.xdive/seat-names.json` and live Kokoro voices (sex-first parity).
-        let data_dir = self.data_dir_resolved();
-        let names_path = data_dir.join("seat-names.json");
-        let favorite_names: Vec<crate::identities::FavoriteName> = fs::read_to_string(&names_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.get("names").and_then(|n| n.as_array()).cloned())
-            .map(|arr| {
-                arr.into_iter()
-                    .filter_map(|item| {
-                        if let Some(s) = item.as_str() {
-                            Some(crate::identities::FavoriteName {
-                                name: s.trim().to_string(),
-                                sex: None,
-                            })
-                        } else {
-                            let name = item.get("name")?.as_str()?.trim().to_string();
-                            let sex = item
-                                .get("sex")
-                                .and_then(|x| x.as_str())
-                                .map(|s| s.trim().to_ascii_lowercase())
-                                .filter(|s| !s.is_empty());
-                            Some(crate::identities::FavoriteName { name, sex })
-                        }
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        let voice_choices: Vec<crate::identities::VoiceChoice> = self
-            .voice_runtime()
-            .fast_reply()
-            .fetch_voices()
-            .into_iter()
-            .filter_map(|v| {
-                let id = v.get("id").and_then(|x| x.as_str())?;
-                let lower = id.to_lowercase();
-                let sex = if lower.contains("af_") || lower.contains("bf_") || lower.contains("female") {
-                    Some("female".to_string())
-                } else if lower.contains("am_") || lower.contains("bm_") || lower.contains("male") {
-                    Some("male".to_string())
-                } else {
-                    None
-                };
-                Some(crate::identities::VoiceChoice {
-                    id: id.to_string(),
-                    sex,
-                })
-            })
-            .collect();
-
+        let likes = self.names_and_voices();
         let live_keys: Vec<String> = raw_rows
             .iter()
             .filter_map(|r| {
@@ -5608,35 +5474,24 @@ impl DaemonState {
                 })
                 .unwrap_or_default();
 
-            let primary_key = if let Some(sid) = session_id_str {
-                if id.starts_with("agy:") || id.starts_with("t3:") || id.starts_with("claude:") || id.starts_with("codex:") {
-                    id.clone()
-                } else {
-                    format!("session:{sid}")
-                }
-            } else {
-                id.clone()
-            };
-            let mut aliases = vec![id.clone()];
-            if let Some(sid) = session_id_str {
-                aliases.push(format!("session:{sid}"));
-            }
+            let thread = [Some(id.as_str()), session_id_str].into_iter().flatten().find_map(|name| self.title_resolver.t3_thread_id_for(name));
+            let names = crate::chats::names_of_seen(&id, session_id_str, thread);
             let resolved_title = self
                 .title_resolver
                 .lookup_title(session_id_str, Some(id.as_str()), Some(&where_hash))
                 .map(|rt| rt.title);
 
-            let ident = self.identities.resolve_or_assign(
+            let ident = self.identities.identity_of_chat(
+                &names,
+                None,
                 crate::identities::ResolveIdentityReq {
-                    canonical_key: primary_key.clone(),
-                    aliases,
                     provider: Some(provider.clone()),
                     explicit_name: None,
                     session_title: resolved_title.clone(),
-                    favorites: favorite_names.clone(),
-                    voices: voice_choices.clone(),
+                    favorites: likes.0.clone(),
+                    voices: likes.1.clone(),
                     live_keys: live_keys.clone(),
-                    now_ms: None,
+                    ..Default::default()
                 },
             );
 
@@ -5649,7 +5504,7 @@ impl DaemonState {
                     i.pinned,
                 ),
                 Err(_) => (
-                    primary_key.clone(),
+                    names[0].clone(),
                     obj.get("name").and_then(|v| v.as_str()).unwrap_or(&provider).to_string(),
                     None,
                     None,
@@ -5748,8 +5603,8 @@ impl DaemonState {
 
 impl DaemonState {
 
-    fn pure_active_listener_ids(&self, listeners: &BTreeMap<String, Listener>, now_s: f64) -> Vec<String> {
-        let mut out = Vec::new();
+    fn pure_active_listener_ids(&self, listeners: &BTreeMap<String, Listener>, now_s: f64) -> HashSet<String> {
+        let mut out = HashSet::new();
         for l in listeners.values() {
             let held = listeners
                 .get(l.base_client())
@@ -5757,7 +5612,7 @@ impl DaemonState {
                 .unwrap_or(false);
             let alive = (now_s - l.active_s) <= self.config.listener_ttl_s || l.waiting > 0 || held;
             if alive {
-                out.push(l.client.clone());
+                out.insert(l.client.clone());
             }
         }
         out
@@ -5973,33 +5828,25 @@ impl DaemonState {
     /// connected MCP listeners AND discovered local CLI/IDE actors.
     pub fn resolve_actor_where(&self, target: &str) -> (String, String, Map<String, Value>) {
         let wanted = target.trim();
-        let wanted_lc = wanted.to_ascii_lowercase();
         let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
         let actors_val = self.list_actors(None);
         if let Some(arr) = actors_val.get("actors").and_then(|v| v.as_array()) {
-            for row in arr {
+            if let Some(row) = crate::chats::who_is(arr, wanted) {
                 let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let name = row.get("name").and_then(|v| v.as_str()).unwrap_or(id);
-                let client = row.get("client").and_then(|v| v.as_str()).unwrap_or("");
-                if id == wanted
-                    || client == wanted
-                    || id.eq_ignore_ascii_case(&wanted_lc)
-                    || name.eq_ignore_ascii_case(&wanted_lc)
-                {
-                    let sid = row.get("session_id").and_then(|v| v.as_str());
-                    let mut where_map = crate::wake::where_for_actor(
-                        row.get("where"),
-                        sid,
-                        row.get("harness_id")
-                            .or_else(|| row.get("kind"))
-                            .and_then(|v| v.as_str()),
-                        row.get("provider").and_then(|v| v.as_str()),
-                        &rules,
-                        &catalog,
-                    );
-                    self.enrich_where_with_t3_thread(&mut where_map, id, sid);
-                    return (id.to_string(), name.to_string(), where_map);
-                }
+                let sid = row.get("session_id").and_then(|v| v.as_str());
+                let mut where_map = crate::wake::where_for_actor(
+                    row.get("where"),
+                    sid,
+                    row.get("harness_id")
+                        .or_else(|| row.get("kind"))
+                        .and_then(|v| v.as_str()),
+                    row.get("provider").and_then(|v| v.as_str()),
+                    &rules,
+                    &catalog,
+                );
+                self.enrich_where_with_t3_thread(&mut where_map, id, sid);
+                return (id.to_string(), name.to_string(), where_map);
             }
         }
         (wanted.to_string(), wanted.to_string(), Map::new())
@@ -6017,10 +5864,24 @@ impl DaemonState {
         self.app_notes().block_for(&self.computer_rpc().apps_in_use())
     }
 
-    /// Queues what the person said for the peers listening on it.
+    /// Queues what the person said for the AIs that listen. Whom it is for is decided here and once, by the lasting key of
+    /// their chat: by the time somebody listens, a name or a connection can be another's.
     pub fn enqueue_heard_line(&self, text: &str, targets: &[String]) {
         let text = format!("{text}{}", self.app_notes_block());
-        self.voice_runtime().enqueue_heard_line(&text, targets);
+        let mut listed: Option<Value> = None;
+        let mut keys: Vec<String> = Vec::with_capacity(targets.len());
+        for who in targets {
+            let key = self.chats().key_of(who).or_else(|| {
+                let rows = listed.get_or_insert_with(|| self.list_actors(None))["actors"].as_array()?;
+                Some(crate::chats::who_is(rows, who)?["canonical_key"].as_str()?.to_string())
+            });
+            let known = || [who.clone(), format!("client:{who}")].iter().find_map(|name| self.identities().resolve_alias(name));
+            let key = key.or_else(known).unwrap_or_else(|| crate::chats::only_a_name(who));
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+        self.voice_runtime().enqueue_heard_line(&text, &keys);
     }
 
     pub fn dispatch_wake_or_steer(

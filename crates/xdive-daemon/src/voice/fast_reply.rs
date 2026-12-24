@@ -906,10 +906,7 @@ fn resolve_local_cascade_peer(
         return (None, None, None);
     };
     for target in actors_woken {
-        if let Some(a) = actors.iter().find(|row| {
-            row.get("id").and_then(|v| v.as_str()) == Some(target.as_str())
-                || row.get("name").and_then(|v| v.as_str()) == Some(target.as_str())
-        }) {
+        if let Some(a) = crate::chats::who_is(actors, target) {
             let adapter_id = a
                 .get("adapter_id")
                 .and_then(|v| v.as_str())

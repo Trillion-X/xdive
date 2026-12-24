@@ -16,7 +16,7 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
 
@@ -58,17 +58,40 @@ impl McpStdioConfig {
 pub struct McpSessionContext {
     pub config: McpStdioConfig,
     pub client_kind: Option<String>,
+    /// How a program that holds many chats says in each call which one is asking: `("CODEX_SESSION_ID", "threadId")`.
+    call_keys: Vec<(String, String)>,
+    /// What the calls said so far. Said again when xdive starts anew.
+    chat: Arc<Mutex<Map<String, Value>>>,
+    /// It has called xdive, so it is in the list, also when xdive starts anew.
+    called: Arc<AtomicBool>,
 }
 
 impl McpSessionContext {
     pub fn new(config: McpStdioConfig) -> Self {
+        let (_, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
+        let keys = catalog.iter().filter_map(|row| row["session_call_keys"].as_object()).flatten();
         Self {
             config,
             client_kind: None,
+            call_keys: keys.filter_map(|(word, key)| Some((word.clone(), key.as_str()?.to_string()))).collect(),
+            chat: Arc::default(),
+            called: Arc::default(),
+        }
+    }
+
+    /// Tells xdive which chat this is, as soon as a call says so.
+    fn tell_its_chat(&self, meta: &Value) {
+        let chat: Map<String, Value> = self.call_keys.iter().filter_map(|(word, key)| Some((word.clone(), Value::from(meta[key].as_str()?)))).collect();
+        if chat.is_empty() || *self.chat.lock().unwrap_or_else(|e| e.into_inner()) == chat {
+            return;
+        }
+        if self.call_control("whoami", &Map::from_iter([("chat".to_string(), Value::Object(chat.clone()))])).is_ok() {
+            *self.chat.lock().unwrap_or_else(|e| e.into_inner()) = chat;
         }
     }
 
     pub fn call_control(&self, op: &str, extra: &Map<String, Value>) -> Result<Value, String> {
+        self.called.store(true, Ordering::Release);
         call_unix_control_socket(
             &self.config.socket_path,
             op,
@@ -128,59 +151,65 @@ pub fn call_unix_control_socket(
     }
 }
 
+/// Tells xdive that this AI is here, for as long as it is.
+fn stay_present(ctx: &McpSessionContext, stop: &Arc<AtomicBool>) -> Option<thread::JoinHandle<()>> {
+    let sock = ctx.config.socket_path.clone();
+    let client_id = ctx.config.client_id.clone();
+    let kind = ctx.client_kind.clone();
+    let tok = ctx.config.token.clone();
+    let where_bg = ctx.config.where_map.clone();
+    let (chat, called) = (Arc::clone(&ctx.chat), Arc::clone(&ctx.called));
+    let stop = Arc::clone(stop);
+    thread::Builder::new()
+        .name("xdive-mcp-present".to_string())
+        .spawn(move || {
+            while !stop.load(Ordering::Acquire) {
+                if let Ok(mut s) = UnixStream::connect(&sock) {
+                    let said = Map::from_iter([
+                        ("chat".to_string(), Value::Object(chat.lock().unwrap_or_else(|e| e.into_inner()).clone())),
+                        ("called".to_string(), Value::Bool(called.load(Ordering::Acquire))),
+                    ]);
+                    let req = build_control_request(
+                        "present",
+                        &client_id,
+                        kind.as_deref().or(Some("mcp-stdio")),
+                        &where_bg,
+                        Some(&said),
+                        tok.as_deref(),
+                    );
+                    if s.write_all(req.as_bytes()).is_ok() && s.flush().is_ok() {
+                        let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
+                        let mut buf = [0u8; 256];
+                        while !stop.load(Ordering::Acquire) {
+                            use std::io::Read;
+                            match s.read(&mut buf) {
+                                Ok(0) => break,
+                                Ok(_) => continue,
+                                Err(ref e)
+                                    if e.kind() == io::ErrorKind::WouldBlock
+                                        || e.kind() == io::ErrorKind::TimedOut =>
+                                {
+                                    continue;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                }
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(250));
+            }
+        })
+        .ok()
+}
+
 /// Entrypoint for `xdive-daemon mcp` CLI subcommand.
 pub fn run_stdio_server(config: McpStdioConfig) -> io::Result<()> {
     crate::live_pictures::somebody_waits(); // all this program does is hand answers to an AI
     let stop_flag = Arc::new(AtomicBool::new(false));
-    let present_handle = if config.hold_present {
-        let sock = config.socket_path.clone();
-        let client_id = config.client_id.clone();
-        let tok = config.token.clone();
-        let where_bg = config.where_map.clone();
-        let stop = Arc::clone(&stop_flag);
-        thread::Builder::new()
-            .name("xdive-mcp-present".to_string())
-            .spawn(move || {
-                while !stop.load(Ordering::Acquire) {
-                    if let Ok(mut s) = UnixStream::connect(&sock) {
-                        let req = build_control_request(
-                            "present",
-                            &client_id,
-                            Some("mcp-stdio"),
-                            &where_bg,
-                            None,
-                            tok.as_deref(),
-                        );
-                        if s.write_all(req.as_bytes()).is_ok() && s.flush().is_ok() {
-                            let _ = s.set_read_timeout(Some(Duration::from_millis(200)));
-                            let mut buf = [0u8; 256];
-                            while !stop.load(Ordering::Acquire) {
-                                use std::io::Read;
-                                match s.read(&mut buf) {
-                                    Ok(0) => break,
-                                    Ok(_) => continue,
-                                    Err(ref e)
-                                        if e.kind() == io::ErrorKind::WouldBlock
-                                            || e.kind() == io::ErrorKind::TimedOut =>
-                                    {
-                                        continue;
-                                    }
-                                    Err(_) => break,
-                                }
-                            }
-                        }
-                    }
-                    if stop.load(Ordering::Acquire) {
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(250));
-                }
-            })
-            .ok()
-    } else {
-        None
-    };
-
+    let mut present_handle = None;
     let mut ctx = McpSessionContext::new(config);
     let stdin = io::stdin();
     let stdout = io::stdout();
@@ -205,6 +234,10 @@ pub fn run_stdio_server(config: McpStdioConfig) -> io::Result<()> {
         };
         if let Some(resp) = handle_jsonrpc_message(&parsed, &mut ctx) {
             write_jsonrpc_line(&mut out_lock, &resp)?;
+        }
+        // Its first message says which program it is.
+        if ctx.config.hold_present && present_handle.is_none() && parsed["method"] == "initialize" {
+            present_handle = stay_present(&ctx, &stop_flag);
         }
     }
 
@@ -332,6 +365,7 @@ pub fn handle_jsonrpc_message(msg: &Value, ctx: &mut McpSessionContext) -> Optio
                 .and_then(|v| v.as_object())
                 .cloned()
                 .unwrap_or_default();
+            ctx.tell_its_chat(&params["_meta"]);
             let result = dispatch_tool_call(ctx, tool_name, &args);
             Some(jsonrpc_ok(req_id, result))
         }
@@ -510,12 +544,10 @@ mod tests {
         assert_eq!((&refused["isError"], &refused["content"][0]["text"]), (&json!(true), &json!(NOT_OPEN)));
     }
 
-    #[test]
-    fn an_ai_can_ask_the_person_but_never_answer_for_them() {
+    /// An AI's connection to a service that says yes to everything, and all that the service was told.
+    fn connected(name: &str) -> (McpSessionContext, std::sync::mpsc::Receiver<Value>) {
         use std::io::{BufRead, BufReader, Write};
-        let folder = std::env::temp_dir().join(format!("xdive-ask-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let socket_path = folder.join("control.sock");
+        let socket_path = std::env::temp_dir().join(format!("xdive-{name}-{}.sock", std::process::id()));
         let _ = std::fs::remove_file(&socket_path);
         let service = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
         let (tell, told) = std::sync::mpsc::channel::<Value>();
@@ -527,7 +559,26 @@ mod tests {
                 let _ = (&stream).write_all(b"{\"ok\":true,\"value\":{}}\n");
             }
         });
-        let mut ctx = McpSessionContext::new(McpStdioConfig { socket_path, hold_present: false, ..McpStdioConfig::default_from_env() });
+        (McpSessionContext::new(McpStdioConfig { socket_path, hold_present: false, ..McpStdioConfig::default_from_env() }), told)
+    }
+
+    #[test]
+    fn a_program_with_many_chats_says_once_which_one_is_asking() {
+        let (mut ctx, told) = connected("chat");
+        let mut call = |chat: Value| {
+            let params = json!({ "name": "xdive_actors", "arguments": {}, "_meta": { "threadId": chat, "progressToken": 1 } });
+            handle_jsonrpc_message(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params }), &mut ctx).unwrap();
+            told.try_iter().filter_map(|m| m["chat"]["CODEX_SESSION_ID"].as_str().map(String::from)).collect::<Vec<_>>()
+        };
+        assert_eq!(call(json!("chat-1")), ["chat-1"]);
+        assert!(call(json!("chat-1")).is_empty(), "it was told already");
+        assert_eq!(call(json!("chat-2")), ["chat-2"]);
+        assert!(call(Value::Null).is_empty() && call(json!(7)).is_empty());
+    }
+
+    #[test]
+    fn an_ai_can_ask_the_person_but_never_answer_for_them() {
+        let (mut ctx, told) = connected("ask");
         let mut call = |arguments: Value| {
             let params = json!({ "name": "xdive_decisions", "arguments": arguments });
             handle_jsonrpc_message(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params }), &mut ctx).unwrap()["result"].clone()
@@ -551,7 +602,6 @@ mod tests {
         assert_eq!((&asked["op"], &asked["title"]), (&json!("decision_put"), &json!("Send it?")));
         assert_eq!(asked["choices"], json!(["Later", { "id": "yes", "label": "Yes" }]));
         assert!(!asked.to_string().contains("touch") && asked.get("rule_pattern").is_none(), "{asked}");
-        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]

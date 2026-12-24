@@ -224,7 +224,7 @@
       "db_path": "{home}/.t3/userdata/statev2.sqlite",
       "priority": 100,
       "harness_id": "t3-code",
-      "query": "SELECT json_extract(a.payload_json, '$.nativeThreadId') AS provider_thread_id, t.thread_id AS thread_id, t.title AS title, t.updated_at AS updated_at, a.status AS status, 't3-code' AS harness_id, COALESCE(json_extract(t.payload_json, '$.modelSelection.model'), t.default_provider) AS model FROM orchestration_v2_projection_run_attempts a JOIN orchestration_v2_projection_threads t ON t.thread_id = a.thread_id WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL GROUP BY json_extract(a.payload_json, '$.nativeThreadId') ORDER BY t.updated_at DESC LIMIT 250"
+      "query": "SELECT json_extract(a.payload_json, '$.nativeThreadId') AS provider_thread_id, t.thread_id AS thread_id, t.title AS title, t.updated_at AS updated_at, a.status AS status, 't3-code' AS harness_id, COALESCE(json_extract(t.payload_json, '$.modelSelection.model'), t.default_provider) AS model, json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent_id FROM orchestration_v2_projection_run_attempts a JOIN orchestration_v2_projection_threads t ON t.thread_id = a.thread_id WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND json_extract(a.payload_json, '$.nativeThreadId') IS NOT NULL GROUP BY json_extract(a.payload_json, '$.nativeThreadId') ORDER BY t.updated_at DESC LIMIT 250"
     },
     {
       "id": "antigravity-summaries-sqlite",
@@ -232,7 +232,7 @@
       "db_glob": "{home}/.t3/userdata/providers/antigravity/*/antigravity-acp/conversation_summaries.db",
       "fallback_glob": "{home}/.gemini/antigravity/conversation_summaries.db",
       "priority": 80,
-      "query": "SELECT conversation_id, title, status, not_fully_idle, killed, parent_conversation_id, last_modified_time FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT 200"
+      "query": "SELECT conversation_id, title, status, not_fully_idle, killed, parent_conversation_id, parent_conversation_id AS parent_id, last_modified_time FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT 200"
     },
     {
       "id": "claude-jsonl-tail",
@@ -543,6 +543,9 @@
       "session_env_keys": [
         "CODEX_SESSION_ID"
       ],
+      "session_call_keys": {
+        "CODEX_SESSION_ID": "threadId"
+      },
       "send_cmd": [
         "codex",
         "exec",
@@ -955,6 +958,8 @@
       "session_env_keys": [
         "T3CODE_THREAD_ID"
       ],
+      "chat_key": "t3",
+      "keeps_chats_of_other_programs": true,
       "send_cmd": [
         "t3",
         "thread",
@@ -1904,6 +1909,9 @@
       "default_socket_env": "CLAUDE_DESKTOP_SOCKET",
       "session_env_keys": [
         "CLAUDE_DESKTOP_SESSION_ID"
+      ],
+      "calls_itself": [
+        "claude-ai"
       ],
       "send_cmd": null,
       "spawn_cmd": null,

@@ -140,13 +140,25 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
     let client = req
         .remove("client")
         .and_then(|v| v.as_str().map(String::from));
+    // The number of its program is in an AI's own name for its connection, and this computer knows who calls.
+    let named = client.as_deref().and_then(crate::at_work::pid_of_client);
+    if let (Some(named), Some(caller)) = (named, crate::programs::at_the_other_end(&stream)) {
+        if named != caller {
+            write_json_line(&mut stream, &json!({ "error": "That is the connection of another AI." }));
+            return;
+        }
+    }
     let kind = req.remove("kind").and_then(|v| v.as_str().map(String::from));
     if let Some(asked) = req.remove("asked_kind") {
         req.insert("kind".to_string(), asked);
     }
-    let where_map = req
+    let mut where_map = req
         .remove("where")
         .and_then(|v| v.as_object().cloned());
+    // Some programs name their chat around the connection, and some in their calls.
+    if let Some(chat) = req.get("chat").and_then(Value::as_object) {
+        where_map.get_or_insert_with(Map::new).extend(chat.clone());
+    }
 
     let op = req
         .get("op")
@@ -321,7 +333,14 @@ pub fn dispatch_op(
             };
             Ok(state.whoami(c))
         }
-        "actors" | "actors_live" => Ok(state.list_actors(Some(req))),
+        "actors" | "actors_live" => {
+            let mut listed = state.list_actors(Some(req));
+            // An AI hears who is here, not which folders the others work in.
+            if crate::surfaces_party::is_an_ai(client) {
+                listed["actors"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut).for_each(|row| drop(row.remove("cwd")));
+            }
+            Ok(listed)
+        }
         "peer_catalog" => Ok(state.peer_catalog_payload()),
         "peer_spawn" => state.spawn_peer(req),
         "peer_set_role" => {
@@ -522,7 +541,7 @@ pub fn dispatch_op(
                     if let Some(found) = actors_payload
                         .get("actors")
                         .and_then(|v| v.as_array())
-                        .and_then(|arr| arr.iter().find(|a| a.get("id").and_then(|v| v.as_str()) == Some(aid)))
+                        .and_then(|arr| crate::chats::who_is(arr, aid))
                     {
                         enriched.insert("actor".to_string(), found.clone());
                     }
@@ -550,7 +569,7 @@ pub fn dispatch_op(
                     if let Some(found) = actors_payload
                         .get("actors")
                         .and_then(|v| v.as_array())
-                        .and_then(|arr| arr.iter().find(|a| a.get("id").and_then(|v| v.as_str()) == Some(aid)))
+                        .and_then(|arr| crate::chats::who_is(arr, aid))
                     {
                         enriched.insert("actor".to_string(), found.clone());
                     } else {
@@ -1035,14 +1054,6 @@ pub fn dispatch_op(
                 .get("name")
                 .and_then(|v| v.as_str())
                 .or(client);
-            if state.is_kicked_request(actor, req) || state.is_kicked_request(client, req) {
-                return Ok(json!({
-                    "ok": false,
-                    "kicked": true,
-                    "heard": false,
-                    "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
-                }));
-            }
             let deadline = std::time::Instant::now() + Duration::from_secs_f64(timeout_s);
             loop {
                 if state.is_kicked_request(actor, req) || state.is_kicked_request(client, req) {
@@ -1053,7 +1064,9 @@ pub fn dispatch_op(
                         "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
                     }));
                 }
-                if let Some(heard) = state.pop_heard_line_for_actor(actor, client) {
+                // A line is heard at once. Somebody who is removed meanwhile learns it this soon.
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                if let Some(heard) = state.hear_line(actor, client, left.min(Duration::from_millis(250))) {
                     return Ok(json!({
                         "heard": true,
                         "text": heard.text,
@@ -1061,10 +1074,9 @@ pub fn dispatch_op(
                         "ts_ms": heard.ts_ms,
                     }));
                 }
-                if std::time::Instant::now() >= deadline {
+                if left.is_zero() {
                     return Ok(Value::Null);
                 }
-                thread::sleep(Duration::from_millis(25));
             }
         }
         "say" => {
@@ -1272,7 +1284,7 @@ pub fn dispatch_op(
                 let names = state.list_actors(None);
                 let who = names["actors"]
                     .as_array()
-                    .and_then(|rows| rows.iter().find(|a| a["id"] == r["actor_id"])?["name"].as_str())
+                    .and_then(|rows| crate::chats::who_is(rows, r["actor_id"].as_str().unwrap_or(""))?["name"].as_str())
                     .unwrap_or("This AI");
                 match r["reason"].as_str() {
                     Some("binary_not_found") => format!("{who} didn't get this: its command isn't on this computer."),
@@ -1676,7 +1688,7 @@ mod tests {
         assert_eq!(steer_only_bad["ok"], false);
         assert_eq!(steer_only_bad["kicked"], true);
         assert_eq!(steer_only_bad["delivered"], false);
-        assert!(state.voice_runtime().pop_heard_line(Some("bot-good")).is_none());
+        assert!(heard(&state, "bot-good").is_none());
 
         // actor_steer to BOTH delivers only to bot-good and skips bot-bad
         let steer_both = dispatch_op(
@@ -1752,7 +1764,7 @@ mod tests {
             .unwrap();
         assert_eq!(desk_only_bad["target_actor_ids"], json!([]));
         assert_eq!(desk_only_bad["skipped_kicked"], json!(["bot-bad"]));
-        assert!(state.voice_runtime().pop_heard_line(Some("bot-good")).is_none());
+        assert!(heard(&state, "bot-good").is_none());
 
         // dispatch_wake_or_steer skips kicked actor cleanly
         let receipts = state.dispatch_wake_or_steer(&["bot-bad".to_string()], "hi", "voice");
@@ -1839,6 +1851,10 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn heard(state: &DaemonState, client: &str) -> Option<String> {
+        state.hear_line(None, Some(client), Duration::ZERO).map(|line| line.text)
+    }
+
     #[test]
     fn words_for_everybody_never_reach_an_ai_that_was_only_seen() {
         let (state, dir) = temp_state("only-seen");
@@ -1851,12 +1867,12 @@ mod tests {
         assert_eq!(steer(json!({ "text": "hello", "invoke_bridge": false })), json!(["bot-here"]));
         assert_eq!(state.collect_broadcast_actor_targets(None), ["bot-here"]);
         assert_eq!(state.list_rooms_payload()["rooms"][0]["peer_count"], 1);
-        assert!(state.voice_runtime().pop_heard_line(Some("session:chat-9")).is_none());
+        assert!(heard(&state, "session:chat-9").is_none());
 
         // Picked by the person, by its name or its cursor, it does get the words.
         assert_eq!(state.resolve_actor_where("Nova").0, "session:chat-9");
         assert_eq!(steer(json!({ "actor_id": "session:chat-9", "text": "hi", "invoke_bridge": false })), json!(["session:chat-9"]));
-        assert!(state.voice_runtime().pop_heard_line(Some("session:chat-9")).is_some());
+        assert!(heard(&state, "session:chat-9").is_some());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1937,9 +1953,10 @@ mod tests {
         assert!(!targets.contains(&json!("bot-kicked")));
         assert_eq!(res["target_count"], 2);
 
-        let heard_one = state.voice_runtime().pop_heard_line(Some("bot-one"));
+        let heard_one = heard(&state, "bot-one");
         assert!(heard_one.is_some(), "bot-one should receive broadcast line");
-        assert!(state.voice_runtime().pop_heard_line(Some("bot-kicked")).is_none());
+        assert!(heard(&state, "bot-two").is_some(), "and so does everybody else it was for");
+        assert!(heard(&state, "bot-kicked").is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

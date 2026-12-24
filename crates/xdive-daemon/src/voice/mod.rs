@@ -48,7 +48,8 @@ use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::time::Duration;
 
 static ORT_INIT_RESULT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 
@@ -162,7 +163,10 @@ pub fn discover_silero_onnx() -> Option<PathBuf> {
 #[derive(Debug, Clone)]
 pub struct HeardUtterance {
     pub text: String,
+    /// Whom it is for. Nobody named: the first one who listens.
     pub target_actors: Vec<String>,
+    /// Those of them who have not heard it yet.
+    waits_for: Vec<String>,
     pub ts_ms: i64,
 }
 
@@ -332,6 +336,8 @@ pub struct VoiceRuntime {
     speaker_gate: OnceLock<Arc<SpeakerGateEngine>>,
     active_sessions: Mutex<HashSet<String>>,
     heard_queue: Mutex<VecDeque<HeardUtterance>>,
+    /// Rings when a line comes, for those who listen.
+    heard_bell: Condvar,
 }
 
 impl VoiceRuntime {
@@ -442,6 +448,7 @@ impl VoiceRuntime {
             speaker_gate: OnceLock::new(),
             active_sessions: Mutex::new(HashSet::new()),
             heard_queue: Mutex::new(VecDeque::with_capacity(64)),
+            heard_bell: Condvar::new(),
         }
     }
 
@@ -1180,34 +1187,29 @@ impl VoiceRuntime {
             q.push_back(HeardUtterance {
                 text: text.to_string(),
                 target_actors: targets.to_vec(),
+                waits_for: targets.to_vec(),
                 ts_ms: crate::state::now_epoch_ms(),
             });
+            self.heard_bell.notify_all();
         }
     }
 
-    pub fn pop_heard_line(&self, actor_id: Option<&str>) -> Option<HeardUtterance> {
-        let aliases: Vec<String> = actor_id
-            .into_iter()
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-            .collect();
-        self.pop_heard_line_with_aliases(&aliases)
-    }
-
-    pub fn pop_heard_line_with_aliases(&self, aliases: &[String]) -> Option<HeardUtterance> {
-        let mut q = self.heard_queue.lock().ok()?;
-        if !aliases.is_empty() {
-            if let Some(pos) = q.iter().position(|u| {
-                u.target_actors.is_empty()
-                    || u.target_actors
-                        .iter()
-                        .any(|t| aliases.iter().any(|a| a == t || a.eq_ignore_ascii_case(t)))
-            }) {
-                return q.remove(pos);
+    /// The oldest line for somebody with one of these names. It waits up to `most` for one to come.
+    pub fn hear(&self, names: &[String], most: Duration) -> Option<HeardUtterance> {
+        let is_me = |who: &String| names.iter().any(|name| name.eq_ignore_ascii_case(who));
+        let until = std::time::Instant::now() + most;
+        let mut lines = self.heard_queue.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(at) = lines.iter().position(|line| line.target_actors.is_empty() || line.waits_for.iter().any(is_me)) {
+                lines[at].waits_for.retain(|who| !is_me(who));
+                return if lines[at].waits_for.is_empty() { lines.remove(at) } else { Some(lines[at].clone()) };
             }
-            return None;
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return None;
+            }
+            lines = self.heard_bell.wait_timeout(lines, left).unwrap_or_else(|e| e.into_inner()).0;
         }
-        q.pop_front()
     }
 
     /// Pure voice I/O settings persisted in `~/.xdive/voice-config.json`
@@ -1619,33 +1621,33 @@ mod voice_stack_tests {
     }
 
     #[test]
-    fn pop_heard_line_with_aliases_matches_actor_id_client_name_and_session() {
-        let tmp = std::env::temp_dir().join(format!(
-            "xdive-alias-listen-test-{}",
-            std::process::id()
-        ));
+    fn everybody_a_line_is_for_hears_it_once_and_nobody_else() {
+        let tmp = std::env::temp_dir().join(format!("xdive-hear-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
         let echo = Arc::new(TtsEchoTracker::from_roots(&[tmp.clone()]));
-        let rt = VoiceRuntime::new_with_config_path(vec![tmp.clone()], echo, tmp.join("voice-config.json"));
+        let rt = Arc::new(VoiceRuntime::new_with_config_path(vec![tmp.clone()], echo, tmp.join("voice-config.json")));
+        let hear = |names: &[&str]| rt.hear(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>(), Duration::ZERO).map(|line| line.text);
 
-        // Steer by canonical actor.id
-        rt.enqueue_heard_line("hello from popover", &["agy:b6196ed3".to_string()]);
+        rt.enqueue_heard_line("for two", &["t3:one".to_string(), "t3:two".to_string()]);
+        assert_eq!(hear(&["t3:three", "Three"]), None);
+        assert_eq!(hear(&[]), None, "somebody without a name doesn't get what was meant for others");
+        assert_eq!(hear(&["t3:one", "One"]).as_deref(), Some("for two"));
+        assert_eq!(hear(&["t3:one", "One"]), None, "once is enough");
+        assert_eq!(hear(&["T3:TWO"]).as_deref(), Some("for two"));
 
-        // Unrelated peer does NOT receive it
-        assert!(rt
-            .pop_heard_line_with_aliases(&["mcp_other".to_string(), "Other".to_string()])
-            .is_none());
+        rt.enqueue_heard_line("for whoever listens", &[]);
+        assert_eq!(hear(&["t3:three"]).as_deref(), Some("for whoever listens"));
+        assert_eq!(hear(&["t3:one"]), None);
 
-        // MCP listener presenting client_id + name + canonical actor.id DOES receive it
-        let heard = rt
-            .pop_heard_line_with_aliases(&[
-                "mcp_rust_12345".to_string(),
-                "Facet Xdive".to_string(),
-                "agy:b6196ed3".to_string(),
-            ])
-            .expect("alias set containing canonical actor.id must pop steered utterance");
-        assert_eq!(heard.text, "hello from popover");
+        // It is heard when it comes, not at the next look.
+        let listens = { let rt = Arc::clone(&rt); std::thread::spawn(move || (rt.hear(&["t3:one".to_string()], Duration::from_secs(20)), std::time::Instant::now())) };
+        std::thread::sleep(Duration::from_millis(50));
+        let said = std::time::Instant::now();
+        rt.enqueue_heard_line("now", &["t3:one".to_string()]);
+        let (line, heard) = listens.join().unwrap();
+        assert_eq!(line.unwrap().text, "now");
+        assert!(heard.saturating_duration_since(said) < Duration::from_secs(5));
         let _ = fs::remove_dir_all(&tmp);
     }
 }

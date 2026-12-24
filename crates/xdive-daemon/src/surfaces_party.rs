@@ -4237,7 +4237,7 @@ fn ask_owner(state: &DaemonState, knock: &Value) -> Result<(), DaemonError> {
     }
     let from = knock["from_actor_id"].as_str().unwrap_or_default();
     let actors = state.list_actors(None);
-    let known = actors["actors"].as_array().and_then(|rows| rows.iter().find(|a| a["id"] == from));
+    let known = actors["actors"].as_array().and_then(|rows| crate::chats::who_is(rows, from));
     let name = ["name", "session_title"]
         .iter()
         .find_map(|key| known?[key].as_str().filter(|n| !n.trim().is_empty()))
