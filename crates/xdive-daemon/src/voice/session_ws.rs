@@ -24,7 +24,7 @@ use realtime::{
     ToolWorkerPool, TransportCatalog, TxWakeup, VideoFrame,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::net::TcpStream;

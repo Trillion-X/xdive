@@ -593,7 +593,7 @@ impl<'a> Screen<'a> {
 
 // ------------------------------------------------------------------ Things in words
 
-fn quoted(name: &str) -> String {
+pub fn quoted(name: &str) -> String {
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ").replace('"', "'");
     if name.chars().count() <= NAME_SHOWN {
         return format!("\"{name}\"");

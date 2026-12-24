@@ -7,7 +7,7 @@ use super::things::{Asking, NoThing, MAY_TAKE};
 use super::{client, make_rpc_envelope, shown_as, signs, text, who, yes, ComputerRpcHub, FailedStep, NEXT_CMD_SEQ, NOT_OPEN, ONLY_THE_PERSON_ALLOWS_DRIVE};
 use crate::action_ladder::{load_ladder_config, resolve_ladder};
 use crate::element_store::{AxElementRecord, AxSnapshotTable};
-use crate::look_up::{is_nameless, is_written_in, said, takes_a_press, thing_at, For};
+use crate::look_up::{is_nameless, is_written_in, quoted, said, takes_a_press, thing_at, For};
 use crate::state::{now_epoch_ms, DaemonError, DaemonState};
 use crate::target_resolver::{load_target_resolver_policy, AttemptReceipt, TargetResolverPolicy};
 use serde_json::{json, Map, Value};
@@ -476,7 +476,8 @@ impl Call<'_> {
             self.seen = json!({ "verified": of("verified") == true, "matched_text": of("matched_text"), "verify_ms": of("verify_ms") });
         }
         self.landed = answer["landed"] != false;
-        let on = aim.on.first().map_or_else(|| went_to(line, &answer["observed"], &self.policy), |el| format!(", {}", said(el, &self.policy)));
+        let is_sent = !matches!(self.mode.as_str(), "dry-run" | "guide");
+        let on = went_to(line, aim.on.first(), &answer["observed"], is_sent, &self.policy);
         if let Some(why) = self.stopped.get().filter(|_| answer["ok"] != true) {
             return Did::not(why.to_string());
         }
@@ -513,18 +514,33 @@ fn not_allowed(question: &str, answer: Option<bool>) -> String {
     }
 }
 
-/// Where keys went that name no field, as the app saw it: `, into "Message", a text field in Notes`. So an AI notices when its words
-/// went somewhere else.
-fn went_to(line: &Line, observed: &Value, policy: &TargetResolverPolicy) -> String {
-    let Some(app) = observed["app"].as_str().filter(|app| !app.is_empty()) else { return String::new() };
-    let Some(role) = observed["role"].as_str().filter(|_| line.verb == "type") else { return format!(", in {app}") };
-    let own = |key: &str| observed[key].as_str().map(String::from);
-    let field = AxElementRecord { role: role.to_string(), title: own("title"), label: own("label"), ..AxElementRecord::default() };
-    if is_written_in(&field, policy) {
-        format!(", into {} in {app}", said(&field, policy))
-    } else {
-        format!(", in {app}, but no field there has the cursor. Look whether it arrived, or name the field")
+/// Where it went, as the app saw it: `, into "To", a field in the window "Dear Anna" of Mail`. So an AI notices when its words
+/// went somewhere else, and is never told a plain ok about keys nobody can say where they went.
+fn went_to(line: &Line, on: Option<&AxElementRecord>, observed: &Value, is_sent: bool, policy: &TargetResolverPolicy) -> String {
+    let own = |key: &str| observed[key].as_str().map(str::trim).filter(|words| !words.is_empty());
+    let (app, window, named) = (own("app"), own("window"), on.map(|el| format!(", {}", said(el, policy))));
+    let place = app.map(|app| window.map_or_else(|| app.to_string(), |window| format!("the window {} of {app}", quoted(window))));
+    if let Some(named) = named {
+        return place.filter(|_| window.is_some()).map_or_else(|| named.clone(), |place| format!("{named}, in {place}"));
     }
+    if !is_sent || !matches!(line.verb.as_str(), "type" | "press") {
+        return String::new();
+    }
+    let field = own("role").filter(|_| line.verb == "type").map(|role| {
+        let own = |key: &str| own(key).map(String::from);
+        AxElementRecord { role: role.to_string(), title: own("title"), label: own("label"), ..AxElementRecord::default() }
+    });
+    let is_no_field = field.as_ref().is_some_and(|field| !is_written_in(field, policy));
+    let into = field.filter(|_| !is_no_field).map(|field| format!("into {} ", said(&field, policy))).unwrap_or_default();
+    let place = place.map_or_else(String::new, |place| format!(", {into}in {place}"));
+    let doubts = match (app, window, is_no_field) {
+        (None, ..) => "where it went isn't known. Look whether it arrived",
+        (_, None, true) => "which window isn't known, and no field there has the cursor. Look whether it arrived, or name the field",
+        (_, None, false) => "which window isn't known. Look whether it arrived",
+        (.., true) => "no field there has the cursor. Look whether it arrived, or name the field",
+        _ => return place,
+    };
+    format!("{place}, but {doubts}")
 }
 
 /// What the person is asked, in their words: `Press "Delete account" in Bank`, `Type "hello" into "Notes"`. `on`: the name of

@@ -7,7 +7,7 @@ use crate::state::DaemonConfig;
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Instant;
 
@@ -60,6 +60,9 @@ fn drawn(mark: &Value) -> String {
     let keeps = if mark.get("seconds").is_none() { " keep" } else { "" };
     format!("{} {at}{to}{}{keeps}", mark["kind"].as_str().unwrap(), more.concat()).replace("  ", " ")
 }
+
+/// What an AI hears about keys that name no thing.
+const SENT: &str = "(ok, in the window \"Home\" of Bank)";
 
 /// What an AI hears when the person said no to this.
 fn declined(question: &str) -> String {
@@ -197,7 +200,9 @@ impl Pretended {
                 self.by = command["by"].as_str().unwrap().to_string();
                 let list = command["element"]["table"].as_str().map(|list| format!(" of {list}")).unwrap_or_default();
                 self.seen.push(format!("{}{list}", command["line"].as_str().unwrap()));
-                let mut answer = self.answers.pop_front().unwrap_or(json!({ "ok": true }));
+                let is_keys = list.is_empty() && command["line"].as_str().is_some_and(|line| line.starts_with("type ") || line.starts_with("press "));
+                let went = if is_keys { json!({ "app": "Bank", "window": "Home" }) } else { Value::Null };
+                let mut answer = self.answers.pop_front().unwrap_or(json!({ "ok": true, "observed": went }));
                 answer["cmd_id"] = command["cmd_id"].clone();
                 if let Some(then) = self.then.take() {
                     self.things = then;
@@ -246,14 +251,14 @@ fn a_thing_is_pressed_by_its_name_its_number_or_its_place() {
         ("focus Notes", "(ok, \"Notes\", a field)", "focus #3 of e9"),
         ("scroll down in Notes", "(ok, \"Notes\", a field)", "scroll 200 315 0 500"),
         ("scroll down", "(ok)", "scroll 500 400 0 500"),
-        ("press cmd+l", "(ok)", "press cmd+l"),
+        ("press cmd+l", SENT, "press cmd+l"),
         ("say \"hi\"", "(ok)", "say"),
     ] {
         assert_eq!((app.act(line), app.seen()), (answer.to_string(), vec![reached.to_string()]), "{line}");
     }
     // A line break can send what is typed, so that is asked first.
     app.is().allows = Some(true);
-    assert_eq!(app.act("type \"one\ntwo\""), "(ok)");
+    assert_eq!(app.act("type \"one\ntwo\""), SENT);
     assert_eq!(app.seen(), ["Type \"one two\"?", "type \"one\\ntwo\""]);
 }
 
@@ -338,7 +343,7 @@ fn what_only_the_picture_shows_is_clicked_and_then_typed_into() {
     let app = App::open(bank());
     let seen = ResolvedTarget { table_id: None, thing: None, x: 110, y: 310, ..ResolvedTarget::of("the notes", &AxSnapshotTable::default(), &Default::default(), "grounder:eyes", 0.9) };
     app.state.computer_rpc().remember(seen);
-    assert_eq!(app.act("type \"hello\" into @t1"), "(ok)");
+    assert_eq!(app.act("type \"hello\" into @t1"), SENT);
     assert_eq!(app.seen(), ["click 110 310", "type \"hello\""]);
 }
 
@@ -429,15 +434,29 @@ fn a_risky_button_asks_however_it_is_pressed_and_so_does_what_has_no_name() {
 #[test]
 fn an_ai_hears_where_its_keys_went() {
     let app = App::open(bank());
-    let mut act = |line: &str, observed: Value| {
+    let act = |line: &str, observed: Value| {
         app.is().answers = [json!({ "ok": true, "observed": observed })].into();
         app.act(line)
     };
-    assert_eq!(act("press cmd+n", json!({ "app": "Notes", "role": "AXTextArea" })), "(ok, in Notes)");
-    assert_eq!(act("type \"hi\"", json!({ "app": "Notes", "role": "AXTextField", "title": "Message", "value": "Dear" })), "(ok, into \"Message\", a text field in Notes)");
-    assert_eq!(act("type \"hi\"", json!({ "app": "Notes", "role": "AXWebArea" })), "(ok, in Notes, but no field there has the cursor. Look whether it arrived, or name the field)");
-    assert_eq!(act("type \"hi\"", json!({ "app": "Notes" })), "(ok, in Notes)", "it could not see what has the cursor");
-    assert_eq!(act("type \"hi\" into Notes", json!({ "app": "Bank" })), "(ok, \"Notes\", a text field)");
+    let field = |name: &str| json!({ "app": "Mail", "window": "Dear Anna", "role": "AXTextField", "title": name, "value": "x" });
+    for (line, observed, said) in [
+        ("press cmd+n", json!({ "app": "Notes", "window": "Groceries", "role": "AXTextArea" }), "(ok, in the window \"Groceries\" of Notes)"),
+        ("type \"hi\"", field("To"), "(ok, into \"To\", a field in the window \"Dear Anna\" of Mail)"),
+        ("type \"hi\" into Notes", field("Notes"), "(ok, \"Notes\", a field, in the window \"Dear Anna\" of Mail)"),
+        ("type \"hi\"", json!({ "app": "Mail", "window": "Dear Anna" }), "(ok, in the window \"Dear Anna\" of Mail)"),
+        // What nobody can say is said, never a plain ok.
+        ("type \"hi\"", json!({ "app": "Mail", "window": "Dear Anna", "role": "AXWebArea" }), "(ok, in the window \"Dear Anna\" of Mail, but no field there has the cursor. Look whether it arrived, or name the field)"),
+        ("type \"hi\"", json!({ "app": "Mail", "window": "", "role": "AXTextField", "title": "To" }), "(ok, into \"To\", a field in Mail, but which window isn't known. Look whether it arrived)"),
+        ("press cmd+n", json!({ "app": "Notes" }), "(ok, in Notes, but which window isn't known. Look whether it arrived)"),
+        ("press cmd+n", Value::Null, "(ok, but where it went isn't known. Look whether it arrived)"),
+        // No keys, or a thing that is known by itself.
+        ("scroll down", Value::Null, "(ok)"),
+        ("type \"hi\" into Notes", json!({ "app": "Mail" }), "(ok, \"Notes\", a field)"),
+    ] {
+        assert_eq!(act(line, observed), said, "{line}");
+    }
+    app.state.computer_rpc().lock().mode = "dry-run".to_string();
+    assert_eq!(act("press cmd+n", Value::Null), "(ok)", "nothing was sent");
 }
 
 /// The app takes more spellings than one. None of them gets past the check.
@@ -468,7 +487,7 @@ fn a_key_is_judged_by_what_it_presses() {
         (said, app.seen().into_iter().filter(|seen| seen.ends_with('?')).collect::<Vec<_>>())
     };
     let asks = |keyboard: Value, line: &str, question: &str| assert_eq!(press(keyboard, line), (declined(question), vec![format!("{question}?")]), "{line}");
-    let goes = |keyboard: Value, line: &str| assert_eq!(press(keyboard, line), ("(ok)".to_string(), vec![]), "{line}");
+    let goes = |keyboard: Value, line: &str| assert_eq!(press(keyboard, line), (SENT.to_string(), vec![]), "{line}");
     let (delete, next, nameless) = (thing("AXButton", "Delete account", 100, 100, 120, 30), thing("AXButton", "Next", 100, 200, 80, 30), thing("AXButton", "", 300, 400, 30, 30));
 
     // The button a window keeps for Return, or the thing that has the keyboard.
@@ -529,7 +548,7 @@ fn a_rule_holds_for_the_app_that_is_worked_in() {
     works_in("background", "Bank", "Safari", None);
     assert_eq!(app.act("click Next"), "(blocked: your rule: No Bank)");
     works_in("background", "Safari", "Bank", None);
-    assert_eq!(app.act("press return"), "(ok)");
+    assert_eq!(app.act("press return"), SENT);
     works_in("drive", "Safari", "Bank", None);
     assert_eq!(app.act("type \"hi\""), "(blocked: your rule: No Bank)", "typing goes to the app in front");
     works_in("background", "Safari", "Safari", Some("Bank"));

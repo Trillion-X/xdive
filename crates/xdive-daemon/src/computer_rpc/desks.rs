@@ -287,7 +287,7 @@ mod tests {
         let ask = json!({ "client": "mcp_nova", "lines": ["press cmd+q"], "confirm_timeout_ms": 2000 });
         let ask = ask.as_object().unwrap();
         let answer = state.computer_rpc().screen_of(&state, ask).unwrap().op_act(&state, ask).unwrap();
-        assert!(answer[0].as_str().unwrap().ends_with("(ok)"), "{answer}");
+        assert!(answer[0].as_str().unwrap().starts_with("press cmd+q (ok"), "{answer}");
         let seen: Vec<String> = seen.try_iter().collect();
         assert!(seen.iter().any(|said| said.starts_with("confirm.request")), "{seen:?}");
         assert!(!seen.iter().any(|said| said.starts_with("computer.commands")), "nothing is done on the person's screen: {seen:?}");
