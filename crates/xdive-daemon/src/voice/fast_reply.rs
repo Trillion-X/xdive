@@ -1,4 +1,4 @@
-//! Direct Voice Turn Router -> Parallel Peer Delivery (`enqueue_heard_line` + `dispatch_wake_or_steer`)
+//! Direct Voice Turn Router -> Parallel Peer Delivery (`DaemonState::tell`)
 //! + pure Kokoro/system-say TTS playback.
 //!
 //! Zero embedded LLM harness, zero local model middleman, zero fake `"Got it."` drops.
@@ -1171,11 +1171,8 @@ pub fn dispatch_to_actors_parallel_with_context(
             focus.insert("actor".to_string(), Value::String("user".to_string()));
             let _ = state_bg.update_speech_focus(&focus);
 
-            if !targets_bg.is_empty() {
-                state_bg.enqueue_heard_line(&text, &targets_bg);
-            }
             let dispatched = if !targets_bg.is_empty() {
-                state_bg.dispatch_wake_or_steer(&targets_bg, &text, "voice")
+                state_bg.tell(&text, &targets_bg, Some("voice"))
             } else {
                 Vec::new()
             };

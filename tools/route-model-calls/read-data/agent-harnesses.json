@@ -541,7 +541,8 @@
       "connect_hint": "Connect via MCP or Codex CLI session.",
       "default_socket_env": "CODEX_SOCKET",
       "session_env_keys": [
-        "CODEX_SESSION_ID"
+        "CODEX_SESSION_ID",
+        "CODEX_THREAD_ID"
       ],
       "session_call_keys": {
         "CODEX_SESSION_ID": "threadId"

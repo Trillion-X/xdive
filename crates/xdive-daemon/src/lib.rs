@@ -5,6 +5,7 @@ pub mod actors;
 pub mod app_notes;
 pub mod app_status;
 pub mod at_work;
+pub mod by_hand;
 pub mod change_ai;
 pub mod chats;
 pub mod check_verifier;

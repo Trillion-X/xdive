@@ -7,7 +7,7 @@
 
 use crate::identities::{FavoriteName, PeerIdentity, ResolveIdentityReq, VoiceChoice};
 use crate::programs::{self, Program};
-use crate::state::{now_epoch_ms, DaemonState};
+use crate::state::{now_epoch_ms, DaemonState, DAEMON_NAME};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -50,7 +50,7 @@ impl Place {
             self.names.entry(word).or_insert(name);
         }
         self.folder = folder;
-        self.inside = family.into_iter().skip(1).collect();
+        self.inside = family.into_iter().skip_while(is_ours).collect();
         self
     }
 
@@ -65,17 +65,39 @@ impl Place {
     }
 }
 
-/// The folder a connection works in, and its programs: our own, the one that started it, and so on up.
+/// Is this the program that connects an AI?
+fn is_ours(program: &Program) -> bool {
+    program.names[1] == DAEMON_NAME
+}
+
+/// The folder a connection works in, and its programs: our own, the one that started it, and so on up. An AI that calls from its
+/// shell holds its connection itself (`by_hand.rs`).
 fn around(client: &str, words: &[&str]) -> Option<(Option<String>, Vec<Program>)> {
     #[cfg(test)]
     if let Some(told) = held(&tests::TOLD).get(client) {
         return Some(told.clone());
     }
     let family = programs::family(crate::at_work::pid_of_client(client)?, words);
-    let ours = std::env::current_exe().ok().and_then(|path| Some(path.file_name()?.to_str()?.to_string()));
     // Another program can have the number of one that ended.
-    let holder = family.first().filter(|holder| Some(&holder.names[1]) == ours.as_ref())?;
+    let holder = family.first().filter(|holder| is_ours(holder) || still_runs(client))?;
     Some((programs::folder(holder.pid), family))
+}
+
+/// The AI that runs a command: the nearest program around it that has a row, else the nearest that is no shell.
+pub(crate) fn ai_around(command: u32) -> Option<Program> {
+    let (_, rows) = crate::wake::load_runtime_rules_and_catalog(None);
+    let around: Vec<Program> = programs::family(command, &[]).into_iter().skip(1).collect();
+    let has_a_row = around.iter().position(|program| known(program, &rows).is_some());
+    let at = has_a_row.or_else(|| around.iter().position(|program| !programs::is_shell(program)))?;
+    around.into_iter().nth(at)
+}
+
+/// The connection of the AI that runs this command. Its own program holds it, so it is the same with every command of its chat,
+/// and there is one for each chat of a program that holds many.
+pub(crate) fn connection_of_the_ai_around(command: u32, chat: &Value) -> Option<String> {
+    let ai = ai_around(command)?;
+    let chat = &crate::state::sha256_hex(chat.to_string().as_bytes())[..8];
+    Some(format!("mcp_rust_{:x}_{chat}_{}", programs::started_at(ai.pid)?, ai.pid))
 }
 
 /// An app that keeps the chats of other programs, such as T3 Code.
@@ -134,16 +156,20 @@ fn is_app(program: &Program, row: &Value, rows: &[Value]) -> bool {
     app_of(program, rows).is_some_and(|app| is_named(app, row))
 }
 
+/// The row of the AI that this program is, by its file or by its app.
+fn known<'a>(program: &Program, rows: &'a [Value]) -> Option<&'a Value> {
+    ai_of(program, rows).or_else(|| rows.iter().find(|row| !is_host(row) && is_app(program, row, rows)))
+}
+
 /// The row of the AI that talks here: the program that holds the connection, by its file, by what it calls itself or by its
 /// app. One with a name that no row knows is none of the AIs around it. One that hasn't said its name yet is the nearest.
 fn program_of<'a>(place: &Place, rows: &'a [Value]) -> Option<&'a Value> {
-    let known = |program: &Program| ai_of(program, rows).or_else(|| rows.iter().find(|row| !is_host(row) && is_app(program, row, rows)));
     let holder = place.inside.first();
     let named = place.program.as_deref();
     holder
         .and_then(|program| ai_of(program, rows))
         .or_else(|| row_of(named?, rows).filter(|row| !is_host(row)))
-        .or_else(|| place.inside.iter().take(if named.is_some() { 1 } else { usize::MAX }).find_map(known))
+        .or_else(|| place.inside.iter().take(if named.is_some() { 1 } else { usize::MAX }).find_map(|program| known(program, rows)))
 }
 
 /// The lasting names of one chat, the one that lasts longest first, and the chat that started it, if one did.
@@ -266,6 +292,11 @@ fn still_runs(client: &str) -> bool {
     let named_at = || i64::from_str_radix(client.strip_prefix("mcp_rust_")?.split('_').next()?, 16).ok();
     let started = crate::at_work::pid_of_client(client).and_then(programs::started_at);
     started.zip(named_at()).is_some_and(|(started, named)| (-1_000..120_000).contains(&(named - started)))
+}
+
+/// Is this the connection of an AI that calls from its shell (`connection_of_the_ai_around`), and does its program still run?
+pub(crate) fn holds_itself(client: &str) -> bool {
+    client.strip_prefix("mcp_rust_").is_some_and(|parts| parts.split('_').count() == 3) && still_runs(client)
 }
 
 fn text<'a>(row: &'a Value, key: &str) -> &'a str {
@@ -838,8 +869,8 @@ mod tests {
         assert!(said.as_str().is_some_and(|said| said.starts_with("You are ") && said.contains(&format!("\n{name}, in T3 Code"))), "{said}");
         assert!(ask("actors", json!({}))["actors"].is_array(), "a program still gets the whole list");
         ask("actor_steer", json!({ "text": "hello there", "targeted_actor_ids": [name], "invoke_bridge": false }));
-        assert!(state.hear_line(None, Some("mcp_rust_1a_900501"), Duration::ZERO).is_none(), "not for the one that said it");
-        let heard = state.hear_line(None, Some("mcp_rust_1c_900503"), Duration::ZERO);
+        assert!(state.hear_line(None, Some("mcp_rust_1a_900501"), Duration::ZERO, || false).is_none(), "not for the one that said it");
+        let heard = state.hear_line(None, Some("mcp_rust_1c_900503"), Duration::ZERO, || false);
         assert!(heard.is_some_and(|heard| heard.text.starts_with("hello there")), "the name in the line is enough to reach it");
     }
 
@@ -974,7 +1005,7 @@ mod tests {
     }
 
     fn runs(client: &str, kind: &str, holder: u32) {
-        let mut inside = place(json!({}), kind, &["our own", "something"]).inside;
+        let mut inside = place(json!({}), kind, &[DAEMON_NAME, "something"]).inside;
         inside[1].pid = holder;
         held(&TOLD).insert(client.to_string(), (Some("/a".into()), inside));
     }
@@ -1164,7 +1195,7 @@ mod tests {
         connect(&state, one, t3("thread-1", "s1"));
         connect(&state, two, t3("thread-2", "s2"));
         let say = |to: &[&str]| state.enqueue_heard_line("hello", &to.iter().map(|who| who.to_string()).collect::<Vec<_>>());
-        let hears = |client: &str| state.hear_line(None, Some(client), Duration::ZERO).is_some();
+        let hears = |client: &str| state.hear_line(None, Some(client), Duration::ZERO, || false).is_some();
         // By its connection, by its lasting key and by its name.
         let name = state.chats().name_of(one).unwrap();
         for who in [one, "t3:thread-1", &name] {

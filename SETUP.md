@@ -168,6 +168,14 @@ Target specific harnesses only:
 
 Undo it with `"$XDIVE" bootstrap --rollback`.
 
+A chat gets the tools when it starts. In one that runs already, use them at once as commands. Come to the person's screen, say hi, and hear what they answer:
+
+```bash
+"$XDIVE" say "Hi" --wait_s 60
+"$XDIVE" tools                  # everything you can do here
+"$XDIVE" mark --at "Send"       # xdive_mark, as a command
+```
+
 Run the MCP server directly over stdio (what each harness launches):
 
 ```bash

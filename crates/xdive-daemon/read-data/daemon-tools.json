@@ -1,5 +1,5 @@
 {
-  "_what": "Every tool an AI gets from xDive, in the words it reads (mcp_stdio.rs). daemon_op: what the service is asked to do. always: goes with every call, whatever the AI says. Write to the AI as you, in plain words, and say what to do next.",
+  "_what": "Every tool an AI gets from xDive, in the words it reads (mcp_stdio.rs). daemon_op: what the service is asked to do. always: goes with every call, whatever the AI says. by_hand: said after the answer to an AI that calls from a shell (by_hand.rs). Write to the AI as you, in plain words, and say what to do next.",
   "version": 1,
   "instructions": [
     "You are on the person's screen as a cursor with your name. It follows your work by itself: there is nothing to turn on and nothing to report. When the person asks to hide, move or change cursors, yours or anybody's, call xdive_cursor.",
@@ -319,7 +319,11 @@
       "id": "xdive_say",
       "daemon_op": "say",
       "mcp_exposed": true,
-      "description": "Says something out loud in your voice. One or two short sentences. The person hears it and sees who speaks.",
+      "always": {
+        "in_words": true
+      },
+      "by_hand": "To show, click or ask something on their screen: {xdive} tools",
+      "description": "Says something out loud in your voice, and your words stand beside your cursor. One or two short sentences. With wait_s you also hear what the person answers.",
       "inputSchema": {
         "type": "object",
         "required": [
@@ -329,6 +333,10 @@
           "text": {
             "type": "string",
             "description": "The words to say out loud. One or two short sentences."
+          },
+          "wait_s": {
+            "type": "number",
+            "description": "Seconds to wait for an answer, up to 60. Leave it out when you expect none."
           },
           "voice": {
             "type": "string",

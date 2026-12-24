@@ -2557,8 +2557,8 @@ impl DaemonState {
     }
 
     /// What was said for this AI, waiting up to `most` for it. `called` is what it calls itself, for one that xdive doesn't know.
-    pub fn hear_line(&self, called: Option<&str>, client: Option<&str>, most: std::time::Duration) -> Option<crate::voice::HeardUtterance> {
-        self.voice_runtime.hear(&self.chats().names_of_listener(called, client), most)
+    pub fn hear_line(&self, called: Option<&str>, client: Option<&str>, most: std::time::Duration, stop: impl Fn() -> bool) -> Option<crate::voice::HeardUtterance> {
+        self.voice_runtime.hear(&self.chats().names_of_listener(called, client), most, stop)
     }
 
     pub fn configure_voice_stack(&self, patch: &Map<String, Value>) -> Result<Value, String> {
@@ -3095,6 +3095,10 @@ impl DaemonState {
             self.seat_chat(client, None, said.as_ref(), None);
         }
         Ok(())
+    }
+
+    pub(crate) fn is_only_connection(&self, client: &str) -> bool {
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).listeners.get(client).is_some_and(|l| l.present == 1)
     }
 
     pub fn release_present(&self, client: &str) {
@@ -5835,24 +5839,38 @@ impl DaemonState {
         self.app_notes().block_for(&self.computer_rpc().apps_in_use())
     }
 
+    /// Says a line to these AIs, once to each: who listens hears it now, the others get it as a message, or, without a
+    /// `modality`, when they listen next.
+    pub fn tell(&self, text: &str, targets: &[String], modality: Option<&str>) -> Vec<Value> {
+        let have_it = self.enqueue_heard_line(text, targets);
+        let Some(modality) = modality else { return Vec::new() };
+        let (heard, others): (Vec<String>, Vec<String>) = targets.iter().cloned().partition(|who| have_it.contains(who));
+        let mut told: Vec<Value> = heard.iter().map(|who| json!({ "actor_id": who, "mode": "heard" })).collect();
+        told.extend(self.dispatch_wake_or_steer(&others, text, modality));
+        told
+    }
+
     /// Queues what the person said for the AIs that listen. Whom it is for is decided here and once, by the lasting key of
-    /// their chat: by the time somebody listens, a name or a connection can be another's.
-    pub fn enqueue_heard_line(&self, text: &str, targets: &[String]) {
+    /// their chat: by the time somebody listens, a name or a connection can be another's. Back come those that listen now.
+    pub fn enqueue_heard_line(&self, text: &str, targets: &[String]) -> Vec<String> {
         let text = format!("{text}{}", self.app_notes_block());
         let mut listed: Option<Value> = None;
-        let mut keys: Vec<String> = Vec::with_capacity(targets.len());
-        for who in targets {
-            let key = self.chats().key_of(who).or_else(|| {
-                let rows = listed.get_or_insert_with(|| self.list_actors(None))["actors"].as_array()?;
-                Some(crate::chats::who_is(rows, who)?["canonical_key"].as_str()?.to_string())
-            });
-            let known = || [who.clone(), format!("client:{who}")].iter().find_map(|name| self.identities().resolve_alias(name));
-            let key = key.or_else(known).unwrap_or_else(|| crate::chats::only_a_name(who));
-            if !keys.contains(&key) {
-                keys.push(key);
-            }
-        }
-        self.voice_runtime().enqueue_heard_line(&text, &keys);
+        let keys: Vec<String> = targets.iter().map(|who| self.line_key(who, &mut listed)).collect();
+        let mut each = keys.clone();
+        each.sort();
+        each.dedup();
+        let have_it = self.voice_runtime().enqueue_heard_line(&text, &each);
+        targets.iter().zip(keys).filter(|(_, key)| have_it.contains(key)).map(|(who, _)| who.clone()).collect()
+    }
+
+    /// What stands on a line for this AI: the lasting key of its chat.
+    fn line_key(&self, who: &str, listed: &mut Option<Value>) -> String {
+        let key = self.chats().key_of(who).or_else(|| {
+            let rows = listed.get_or_insert_with(|| self.list_actors(None))["actors"].as_array()?;
+            Some(crate::chats::who_is(rows, who)?["canonical_key"].as_str()?.to_string())
+        });
+        let known = || [who.to_string(), format!("client:{who}")].iter().find_map(|name| self.identities().resolve_alias(name));
+        key.or_else(known).unwrap_or_else(|| crate::chats::only_a_name(who))
     }
 
     pub fn dispatch_wake_or_steer(
@@ -6127,7 +6145,6 @@ impl DaemonState {
                                     "text": reply_text,
                                     "modality": "voice",
                                     "partial": false,
-                                    "emit_toast": true,
                                 });
                                 if let Ok(body) = serde_json::to_string(&payload) {
                                     if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", http_port)) {
@@ -6254,6 +6271,8 @@ impl DaemonState {
                 .to_string();
 
             let wake_bg = self.engines.wake_hearing.clone();
+            let voice_bg = Arc::clone(&self.voice_runtime);
+            let key_bg = self.line_key(&actor_id, &mut None);
             let scoped_bg = scoped.clone();
             let sp_bg = sp.clone();
             let is_steer = action == "steer";
@@ -6264,6 +6283,7 @@ impl DaemonState {
                     let mut todo_argv = launch_argv;
                     let mut todo_words = Some(launch_words);
                     while let Some(w) = todo_words.take() {
+                        let sent_ms = now_epoch_ms();
                         let res = crate::wake::run_subprocess_once(
                             &todo_argv,
                             Some(&w),
@@ -6281,6 +6301,7 @@ impl DaemonState {
                                 Some(&res.stdout),
                             ))
                         } else {
+                            voice_bg.has_read(&key_bg, sent_ms);
                             None
                         };
                         if is_steer {
@@ -8081,22 +8102,6 @@ impl DaemonState {
             "updated": updated,
         }));
 
-        if raw.get("emit_toast").and_then(|v| v.as_bool()) == Some(true)
-            && !stored.mine
-            && !stored.partial
-            && !stored.text.trim().is_empty()
-        {
-            let toast_clip: String = stored.text.chars().take(420).collect();
-            self.broadcast_ws(&json!({
-                "type": "room:toast",
-                "id": stored.id,
-                "speaker_id": stored.speaker_id.clone().unwrap_or_else(|| stored.actor_id.clone()),
-                "speaker_name": stored.speaker_name.clone().unwrap_or_else(|| stored.actor_name.clone()),
-                "text": toast_clip,
-                "modality": stored.modality,
-            }));
-        }
-
         Ok(json!({
             "ok": true,
             "event": stored,
@@ -8193,7 +8198,7 @@ impl DaemonState {
             .unwrap_or(true);
         let all_targets_kicked = had_explicit_targets && target_actor_ids.is_empty();
         if should_forward && !all_targets_kicked {
-            self.enqueue_heard_line(&text, &target_actor_ids);
+            self.tell(&text, &target_actor_ids, Some("text"));
         }
 
         let mut resp = json!({
@@ -8990,14 +8995,6 @@ impl DaemonState {
             "timestamp": ts,
         });
         self.broadcast_ws(&json!({ "type": "desk:event", "event": ev }));
-        self.broadcast_ws(&json!({
-            "type": "room:toast",
-            "id": item_id,
-            "speaker_id": sid,
-            "speaker_name": display,
-            "text": clean_text,
-            "modality": "voice",
-        }));
         Ok(json!({
             "ok": true,
             "item": item,

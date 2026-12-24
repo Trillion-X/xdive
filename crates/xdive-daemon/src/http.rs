@@ -1027,30 +1027,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 );
             };
             match state.send_desk_message(obj) {
-                Ok(v) => {
-                    let text = v
-                        .get("event")
-                        .and_then(|ev| ev.get("text"))
-                        .and_then(|t| t.as_str())
-                        .unwrap_or("")
-                        .trim();
-                    let targets: Vec<String> = v
-                        .get("target_actor_ids")
-                        .and_then(|a| a.as_array())
-                        .map(|arr| {
-                            arr.iter()
-                                .filter_map(|x| x.as_str().map(String::from))
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    if !text.is_empty() {
-                        state.enqueue_heard_line(text, &targets);
-                        if !targets.is_empty() {
-                            let _ = state.dispatch_wake_or_steer(&targets, text, "text");
-                        }
-                    }
-                    (200, v)
-                }
+                Ok(v) => (200, v),
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }

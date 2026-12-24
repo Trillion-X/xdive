@@ -376,28 +376,6 @@ fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                                 .unwrap_or(obj);
                             match state.send_desk_message(send_map) {
                                 Ok(res) => {
-                                    let targets: Vec<String> = res
-                                        .get("target_actor_ids")
-                                        .and_then(|a| a.as_array())
-                                        .map(|arr| {
-                                            arr.iter()
-                                                .filter_map(|x| x.as_str().map(String::from))
-                                                .collect()
-                                        })
-                                        .unwrap_or_default();
-                                    if let Some(ev) = res.get("event") {
-                                        let text = ev
-                                            .get("text")
-                                            .and_then(|t| t.as_str())
-                                            .unwrap_or("")
-                                            .trim();
-                                        if !text.is_empty() {
-                                            state.enqueue_heard_line(text, &targets);
-                                            if !targets.is_empty() {
-                                                let _ = state.dispatch_wake_or_steer(&targets, text, "text");
-                                            }
-                                        }
-                                    }
                                     let _ = send_ws_json(
                                         &mut stream,
                                         &json!({ "type": "desk:sent", "ok": true, "value": res }),

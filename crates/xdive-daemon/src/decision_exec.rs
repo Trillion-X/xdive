@@ -576,10 +576,7 @@ fn execute_http_callback(
 }
 
 fn forward_actor_steer(state: &DaemonState, targets: &[String], text: &str) -> bool {
-    state.enqueue_heard_line(text, targets);
-    if !targets.is_empty() {
-        let _ = state.dispatch_wake_or_steer(targets, text, "decision");
-    }
+    state.tell(text, targets, Some("decision"));
     true
 }
 
@@ -620,7 +617,7 @@ mod tests {
 
         state.decision_respond(id, "Friday", None, Some("user"), None).unwrap();
         assert_eq!((listed("pending"), listed("resolved")), (0, 1));
-        let hears = |client: &str| state.hear_line(None, Some(client), std::time::Duration::ZERO).map(|line| line.text);
+        let hears = |client: &str| state.hear_line(None, Some(client), std::time::Duration::ZERO, || false).map(|line| line.text);
         assert_eq!((hears("mcp_2"), hears("mcp_1").as_deref()), (None, Some("Answer to \"Which day?\": Friday")));
     }
 

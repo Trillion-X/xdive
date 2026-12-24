@@ -30,6 +30,11 @@ pub fn family(pid: u32, words: &[&str]) -> Vec<Program> {
 
 pub use system::{at_the_other_end, folder, started_at};
 
+/// Does this program only run others? This computer keeps the list.
+pub fn is_shell(program: &Program) -> bool {
+    std::fs::read_to_string("/etc/shells").is_ok_and(|shells| shells.lines().any(|shell| shell.starts_with('/') && shell.rsplit('/').next() == Some(program.names[1].as_str())))
+}
+
 /// Takes apart what a program was started with: how many words, its file, those words, then its environment.
 fn read(pid: u32, raw: &[u8], words: &[&str]) -> Program {
     let (count, rest) = raw.split_at(raw.len().min(4));

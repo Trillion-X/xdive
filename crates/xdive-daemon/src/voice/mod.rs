@@ -170,6 +170,18 @@ pub struct HeardUtterance {
     pub ts_ms: i64,
 }
 
+#[derive(Default)]
+struct HeardLines {
+    lines: VecDeque<HeardUtterance>,
+    /// Everybody who listens now, by their names. Each gets one line.
+    listening: Vec<(u64, Vec<String>)>,
+    count: u64,
+}
+
+fn is_one_of(names: &[String], who: &str) -> bool {
+    names.iter().any(|name| name.eq_ignore_ascii_case(who))
+}
+
 /// Embedded `tts-engines.json` loaded directly from Open-DATA source of truth (zero inline copy).
 pub const EMBEDDED_FALLBACK_TTS_ENGINES_JSON: &str =
     include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/tts-engines.json");
@@ -335,7 +347,7 @@ pub struct VoiceRuntime {
     potion: OnceLock<Option<Arc<PotionTurnClassifier>>>,
     speaker_gate: OnceLock<Arc<SpeakerGateEngine>>,
     active_sessions: Mutex<HashSet<String>>,
-    heard_queue: Mutex<VecDeque<HeardUtterance>>,
+    heard: Mutex<HeardLines>,
     /// Rings when a line comes, for those who listen.
     heard_bell: Condvar,
 }
@@ -447,7 +459,7 @@ impl VoiceRuntime {
             potion: OnceLock::new(),
             speaker_gate: OnceLock::new(),
             active_sessions: Mutex::new(HashSet::new()),
-            heard_queue: Mutex::new(VecDeque::with_capacity(64)),
+            heard: Mutex::default(),
             heard_bell: Condvar::new(),
         }
     }
@@ -1179,37 +1191,61 @@ impl VoiceRuntime {
         self.active_sessions.lock().map(|g| g.len()).unwrap_or(0)
     }
 
-    pub fn enqueue_heard_line(&self, text: &str, targets: &[String]) {
-        if let Ok(mut q) = self.heard_queue.lock() {
-            if q.len() >= 64 {
-                q.pop_front();
-            }
-            q.push_back(HeardUtterance {
-                text: text.to_string(),
-                target_actors: targets.to_vec(),
-                waits_for: targets.to_vec(),
-                ts_ms: crate::state::now_epoch_ms(),
-            });
-            self.heard_bell.notify_all();
+    /// Keeps a line until those it is for have heard it. Back come the ones that listen now: they have it.
+    pub fn enqueue_heard_line(&self, text: &str, targets: &[String]) -> Vec<String> {
+        let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
+        if heard.lines.len() >= 64 {
+            heard.lines.pop_front();
         }
+        heard.lines.push_back(HeardUtterance {
+            text: text.to_string(),
+            target_actors: targets.to_vec(),
+            waits_for: targets.to_vec(),
+            ts_ms: crate::state::now_epoch_ms(),
+        });
+        let has_it = |who: &&String| {
+            let at = heard.listening.iter().position(|(_, names)| is_one_of(names, who));
+            at.map(|at| heard.listening.remove(at)).is_some()
+        };
+        let have_it = targets.iter().filter(has_it).cloned().collect();
+        self.heard_bell.notify_all();
+        have_it
     }
 
-    /// The oldest line for somebody with one of these names. It waits up to `most` for one to come.
-    pub fn hear(&self, names: &[String], most: Duration) -> Option<HeardUtterance> {
-        let is_me = |who: &String| names.iter().any(|name| name.eq_ignore_ascii_case(who));
+    /// The oldest line for somebody with one of these names. It waits up to `most` for one to come, unless `stop` says otherwise.
+    pub fn hear(&self, names: &[String], most: Duration, stop: impl Fn() -> bool) -> Option<HeardUtterance> {
         let until = std::time::Instant::now() + most;
-        let mut lines = self.heard_queue.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            if let Some(at) = lines.iter().position(|line| line.target_actors.is_empty() || line.waits_for.iter().any(is_me)) {
-                lines[at].waits_for.retain(|who| !is_me(who));
-                return if lines[at].waits_for.is_empty() { lines.remove(at) } else { Some(lines[at].clone()) };
+        let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
+        heard.count += 1;
+        let me = heard.count;
+        let line = loop {
+            if let Some(at) = heard.lines.iter().position(|line| line.target_actors.is_empty() || line.waits_for.iter().any(|who| is_one_of(names, who))) {
+                heard.lines[at].waits_for.retain(|who| !is_one_of(names, who));
+                break if heard.lines[at].waits_for.is_empty() { heard.lines.remove(at) } else { Some(heard.lines[at].clone()) };
             }
             let left = until.saturating_duration_since(std::time::Instant::now());
-            if left.is_zero() {
-                return None;
+            if left.is_zero() || stop() {
+                break None;
             }
-            lines = self.heard_bell.wait_timeout(lines, left).unwrap_or_else(|e| e.into_inner()).0;
-        }
+            if !heard.listening.iter().any(|(who, _)| *who == me) {
+                heard.listening.push((me, names.to_vec()));
+            }
+            heard = self.heard_bell.wait_timeout(heard, left.min(Duration::from_millis(250))).unwrap_or_else(|e| e.into_inner()).0;
+        };
+        heard.listening.retain(|(who, _)| *who != me);
+        line
+    }
+
+    #[cfg(test)]
+    pub(crate) fn somebody_listens(&self) -> bool {
+        !self.heard.lock().unwrap().listening.is_empty()
+    }
+
+    /// Everything up to then reached them as a message, so they don't hear it again when they listen.
+    pub fn has_read(&self, who: &str, until_ms: i64) {
+        let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
+        heard.lines.iter_mut().filter(|line| line.ts_ms <= until_ms).for_each(|line| line.waits_for.retain(|other| !other.eq_ignore_ascii_case(who)));
+        heard.lines.retain(|line| line.target_actors.is_empty() || !line.waits_for.is_empty());
     }
 
     /// Pure voice I/O settings persisted in `~/.xdive/voice-config.json`
@@ -1627,7 +1663,7 @@ mod voice_stack_tests {
         fs::create_dir_all(&tmp).unwrap();
         let echo = Arc::new(TtsEchoTracker::from_roots(&[tmp.clone()]));
         let rt = Arc::new(VoiceRuntime::new_with_config_path(vec![tmp.clone()], echo, tmp.join("voice-config.json")));
-        let hear = |names: &[&str]| rt.hear(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>(), Duration::ZERO).map(|line| line.text);
+        let hear = |names: &[&str]| rt.hear(&names.iter().map(|name| name.to_string()).collect::<Vec<_>>(), Duration::ZERO, || false).map(|line| line.text);
 
         rt.enqueue_heard_line("for two", &["t3:one".to_string(), "t3:two".to_string()]);
         assert_eq!(hear(&["t3:three", "Three"]), None);
@@ -1641,13 +1677,25 @@ mod voice_stack_tests {
         assert_eq!(hear(&["t3:one"]), None);
 
         // It is heard when it comes, not at the next look.
-        let listens = { let rt = Arc::clone(&rt); std::thread::spawn(move || (rt.hear(&["t3:one".to_string()], Duration::from_secs(20)), std::time::Instant::now())) };
-        std::thread::sleep(Duration::from_millis(50));
+        let listens = { let rt = Arc::clone(&rt); std::thread::spawn(move || (rt.hear(&["t3:one".to_string()], Duration::from_secs(20), || false), std::time::Instant::now())) };
+        while !rt.somebody_listens() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         let said = std::time::Instant::now();
-        rt.enqueue_heard_line("now", &["t3:one".to_string()]);
+        let both = ["t3:one".to_string(), "t3:two".to_string()];
+        assert_eq!(rt.enqueue_heard_line("now", &both), ["t3:one"], "who listens has it, and needs no message");
+        assert!(rt.enqueue_heard_line("and this", &both).is_empty(), "it listened for one line");
         let (line, heard) = listens.join().unwrap();
         assert_eq!(line.unwrap().text, "now");
         assert!(heard.saturating_duration_since(said) < Duration::from_secs(5));
+
+        // What came as a message is not heard again. What comes after it is.
+        rt.has_read("T3:one", crate::state::now_epoch_ms());
+        assert_eq!((hear(&["t3:one"]), hear(&["t3:two"]).as_deref(), hear(&["t3:two"]).as_deref()), (None, Some("now"), Some("and this")));
+        rt.enqueue_heard_line("later", &both);
+        rt.has_read("t3:one", 0);
+        assert_eq!(hear(&["t3:one"]).as_deref(), Some("later"));
+        assert!(rt.hear(&["t3:one".to_string()], Duration::from_secs(20), || true).is_none(), "it stops when it is told to");
         let _ = fs::remove_dir_all(&tmp);
     }
 }

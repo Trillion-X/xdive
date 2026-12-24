@@ -141,10 +141,11 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
     let client = req
         .remove("client")
         .and_then(|v| v.as_str().map(String::from));
-    // The number of its program is in an AI's own name for its connection, and this computer knows who calls.
+    // The number of its program is in an AI's own name for its connection, and this computer knows who calls: that program, or a
+    // command that this AI runs in its shell.
     let named = client.as_deref().and_then(crate::at_work::pid_of_client);
     if let (Some(named), Some(caller)) = (named, crate::programs::at_the_other_end(&stream)) {
-        if named != caller {
+        if named != caller && !crate::chats::ai_around(caller).is_some_and(|ai| ai.pid == named) {
             write_json_line(&mut stream, &json!({ "error": "That is the connection of another AI." }));
             return;
         }
@@ -276,7 +277,7 @@ fn handle_present(
     let cloned_stream = stream.try_clone().ok();
     let (handle_id, kicked_flag) =
         state.register_present_handle(&client_id, req, cloned_stream);
-    let _guard = PresentGuard {
+    let guard = PresentGuard {
         state: Arc::clone(&state),
         client: client_id,
         handle_id,
@@ -300,6 +301,8 @@ fn handle_present(
     let mut buf = [0u8; 256];
     while !shutdown.load(Ordering::Acquire) && !kicked_flag.load(Ordering::Acquire) {
         match stream.read(&mut buf) {
+            // Its command is over. An AI that calls from its shell is here for as long as its own program runs.
+            Ok(0) if state.is_only_connection(&guard.client) && crate::chats::holds_itself(&guard.client) => thread::sleep(PRESENT_POLL_TIMEOUT),
             Ok(0) => break, // client closed its socket
             Ok(_) => continue,
             Err(ref e)
@@ -1062,30 +1065,24 @@ pub fn dispatch_op(
                 .get("name")
                 .and_then(|v| v.as_str())
                 .or(client);
-            let deadline = std::time::Instant::now() + Duration::from_secs_f64(timeout_s);
-            loop {
-                if state.is_kicked_request(actor, req) || state.is_kicked_request(client, req) {
-                    return Ok(json!({
-                        "ok": false,
-                        "kicked": true,
-                        "heard": false,
-                        "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
-                    }));
-                }
-                // A line is heard at once. Somebody who is removed meanwhile learns it this soon.
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                if let Some(heard) = state.hear_line(actor, client, left.min(Duration::from_millis(250))) {
-                    return Ok(json!({
-                        "heard": true,
-                        "text": heard.text,
-                        "targets": heard.target_actors,
-                        "ts_ms": heard.ts_ms,
-                    }));
-                }
-                if left.is_zero() {
-                    return Ok(Value::Null);
-                }
-            }
+            // Somebody who is removed while they listen hears nothing more.
+            let is_out = || state.is_kicked_request(actor, req) || state.is_kicked_request(client, req);
+            let heard = if is_out() { None } else { state.hear_line(actor, client, Duration::from_secs_f64(timeout_s), is_out) };
+            Ok(match heard {
+                Some(heard) => json!({
+                    "heard": true,
+                    "text": heard.text,
+                    "targets": heard.target_actors,
+                    "ts_ms": heard.ts_ms,
+                }),
+                None if is_out() => json!({
+                    "ok": false,
+                    "kicked": true,
+                    "heard": false,
+                    "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
+                }),
+                None => Value::Null,
+            })
         }
         "say" => {
             let text = req
@@ -1103,6 +1100,7 @@ pub fn dispatch_op(
                     "spoken": false,
                     "kicked": true,
                     "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
+                    "words": crate::hub_ops::KICKED_REFUSAL_ERROR,
                     "engine": "rust:kokoro",
                 }));
             }
@@ -1111,6 +1109,7 @@ pub fn dispatch_op(
                     "ok": true,
                     "spoken": false,
                     "muted": true,
+                    "words": "The person has muted you, so nobody heard that.",
                     "engine": "rust:kokoro",
                 }));
             }
@@ -1120,44 +1119,16 @@ pub fn dispatch_op(
                 .get("synthesize_only")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let (ok, latency_ms, bytes) =
-                state
-                    .voice_runtime()
-                    .fast_reply()
-                    .speak_kokoro(text, resolved_voice.as_deref(), state.voice_volume(client), synthesize_only);
-            if ok && !synthesize_only {
-                let speaker_id = req
-                    .get("actor_id")
-                    .or_else(|| req.get("speaker_id"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .or(client)
-                    .unwrap_or("");
-                let speaker_name = req
-                    .get("speaker")
-                    .or_else(|| req.get("speaker_name"))
-                    .or_else(|| req.get("name"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .unwrap_or_else(|| {
-                        if speaker_id.is_empty() || speaker_id == "client" {
-                            "Peer".to_string()
-                        } else {
-                            speaker_id.to_string()
-                        }
-                    });
-                let msg_id = format!(
-                    "say:{}",
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0)
-                );
-                let ev = json!({
-                    "id": msg_id,
+            let said = |keys: &[&str]| keys.iter().find_map(|key| req.get(*key)?.as_str()).map(str::trim).filter(|said| !said.is_empty());
+            // Who speaks is who is connected: nobody puts words beside somebody else's cursor.
+            let name = client.and_then(|client| state.chats().name_of(client)).or_else(|| said(&["speaker", "speaker_name", "name"]).map(String::from));
+            // The words are there when the voice begins, and also when there is no voice.
+            if !synthesize_only {
+                let speaker_id = client.or_else(|| said(&["actor_id", "speaker_id"])).unwrap_or("");
+                let speaker_name = name.as_deref().unwrap_or(if matches!(speaker_id, "" | "client") { "Peer" } else { speaker_id });
+                let id = format!("say:{}", crate::state::now_epoch_ms());
+                state.broadcast_ws(&json!({ "type": "desk:event", "event": {
+                    "id": id,
                     "mine": false,
                     "actor_id": speaker_id,
                     "speaker_id": speaker_id,
@@ -1165,17 +1136,19 @@ pub fn dispatch_op(
                     "text": text,
                     "modality": "voice",
                     "partial": false,
-                });
-                state.broadcast_ws(&json!({ "type": "desk:event", "event": ev }));
-                state.broadcast_ws(&json!({
-                    "type": "room:toast",
-                    "id": msg_id,
-                    "speaker_id": speaker_id,
-                    "speaker_name": speaker_name,
-                    "text": text,
-                    "modality": "voice",
-                }));
+                } }));
             }
+            let (ok, latency_ms, bytes) =
+                state
+                    .voice_runtime()
+                    .fast_reply()
+                    .speak_kokoro(text, resolved_voice.as_deref(), state.voice_volume(client), synthesize_only);
+            let you = name.map(|name| format!(" You are {name} here.")).unwrap_or_default();
+            let words = match (synthesize_only, ok) {
+                (true, _) => json!({ "ok": ok, "bytes": bytes }).to_string(),
+                (_, true) => format!("They heard you, and saw your words beside your cursor.{you}"),
+                _ => format!("They see your words beside your cursor. Nobody heard them, because this computer has no voice yet.{you}"),
+            };
             Ok(json!({
                 "ok": ok,
                 "spoken": ok,
@@ -1183,6 +1156,7 @@ pub fn dispatch_op(
                 "latency_ms": latency_ms,
                 "bytes": bytes,
                 "engine": "rust:kokoro",
+                "words": words,
             }))
         }
         "voice_volume_set" => state.set_voice_volume(req).map_err(DaemonError::BadRequest),
@@ -1269,10 +1243,6 @@ pub fn dispatch_op(
                 .get("invoke_bridge")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            if !allowed_targets.is_empty() {
-                state
-                    .enqueue_heard_line(text, &allowed_targets);
-            }
             let mut ev = Map::new();
             ev.insert("actor_id".to_string(), Value::String(client.unwrap_or("actor:person").to_string()));
             ev.insert("actor_name".to_string(), Value::String("You".to_string()));
@@ -1281,11 +1251,7 @@ pub fn dispatch_op(
             ev.insert("text".to_string(), Value::String(text.to_string()));
             ev.insert("partial".to_string(), Value::Bool(false));
             let _ = state.append_or_update_desk_event(&ev);
-            let dispatched = if invoke_bridge && !allowed_targets.is_empty() {
-                state.dispatch_wake_or_steer(&allowed_targets, text, modality)
-            } else {
-                Vec::new()
-            };
+            let dispatched = if allowed_targets.is_empty() { Vec::new() } else { state.tell(text, &allowed_targets, invoke_bridge.then_some(modality)) };
             let unreachable: Vec<&Value> = dispatched.iter().filter(|r| r["mode"] == "setup_required").collect();
             let delivered = unreachable.len() < allowed_targets.len();
             let problem = unreachable.first().map(|r| {
@@ -1860,7 +1826,28 @@ mod tests {
     }
 
     fn heard(state: &DaemonState, client: &str) -> Option<String> {
-        state.hear_line(None, Some(client), Duration::ZERO).map(|line| line.text)
+        state.hear_line(None, Some(client), Duration::ZERO, || false).map(|line| line.text)
+    }
+
+    #[test]
+    fn a_line_reaches_an_ai_once() {
+        let (state, dir) = temp_state("once");
+        state.register_present("bot-here", json!({ "name": "Here" }).as_object().unwrap()).unwrap();
+        // Written on its cursor, it waits there until the AI listens.
+        state.send_desk_message(json!({ "text": "hi", "target_actor_ids": ["bot-here"] }).as_object().unwrap()).unwrap();
+        assert_eq!((heard(&state, "bot-here").as_deref(), heard(&state, "bot-here")), (Some("hi"), None));
+        // While the AI listens it hears a line at once, and gets no message too.
+        let listens = {
+            let state = Arc::clone(&state);
+            thread::spawn(move || state.hear_line(None, Some("bot-here"), Duration::from_secs(20), || false).map(|line| line.text))
+        };
+        while !state.voice_runtime().somebody_listens() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let told = dispatch_op(&state, "actor_steer", json!({ "text": "now", "targeted_actor_ids": ["bot-here"] }).as_object().unwrap(), Some("person"), None).unwrap();
+        assert_eq!((&told["dispatched"], &told["delivered"]), (&json!([{ "actor_id": "bot-here", "mode": "heard" }]), &json!(true)));
+        assert_eq!((listens.join().unwrap().as_deref(), heard(&state, "bot-here")), (Some("now"), None));
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

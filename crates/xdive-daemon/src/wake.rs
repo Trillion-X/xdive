@@ -827,8 +827,10 @@ pub fn needs_keys(rules: &Value, catalog: &[Value]) -> Vec<String> {
     seen
 }
 
+/// What a program's environment says about the chat it runs in: every word that a route needs or that an AI's row names.
 pub fn where_of(env_map: &Map<String, Value>, rules: &Value, catalog: &[Value]) -> Map<String, Value> {
     let mut names = needs_keys(rules, catalog);
+    names.extend(catalog.iter().flat_map(|row| string_list(row.get("session_env_keys"), false)));
     names.sort();
     names.dedup();
     let mut out = Map::new();
@@ -837,6 +839,13 @@ pub fn where_of(env_map: &Map<String, Value>, rules: &Value, catalog: &[Value]) 
             if is_safe_id(val) {
                 out.insert(n, Value::String(val.to_string()));
             }
+        }
+    }
+    // A program can call its chat by more than one word. The first in its row is the one it goes by here.
+    for words in catalog.iter().filter_map(|row| row["session_env_keys"].as_array()) {
+        let said = words.iter().find_map(|word| out.get(word.as_str()?).cloned());
+        if let (Some(first), Some(said)) = (words.first().and_then(Value::as_str), said) {
+            out.insert(first.to_string(), said);
         }
     }
     out
@@ -2444,6 +2453,15 @@ mod tests {
         })));
         assert_eq!(cleaned.len(), 1);
         assert_eq!(cleaned["CLAUDE_CODE_SESSION_ID"], "ca36-1");
+    }
+
+    #[test]
+    fn a_chat_goes_by_the_first_word_of_its_program() {
+        let (rules, rows) = load_runtime_rules_and_catalog(None);
+        let says = |said: Value| Value::Object(where_of(said.as_object().unwrap(), &rules, &rows));
+        assert_eq!(says(json!({ "CODEX_THREAD_ID": "a" }))["CODEX_SESSION_ID"], "a");
+        assert_eq!(says(json!({ "CODEX_THREAD_ID": "a", "CODEX_SESSION_ID": "b" }))["CODEX_SESSION_ID"], "b");
+        assert_eq!(says(json!({ "OTHER": "a" })), json!({}));
     }
 
     #[test]

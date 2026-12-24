@@ -36,8 +36,12 @@ fn temp_dir(label: &str) -> PathBuf {
 }
 
 fn start_daemon(dir: &Path) -> DaemonHandle {
+    start_daemon_at(dir, dir.join("control.sock"))
+}
+
+fn start_daemon_at(dir: &Path, socket_path: PathBuf) -> DaemonHandle {
     let mut cfg = DaemonConfig::default();
-    cfg.socket_path = dir.join("control.sock");
+    cfg.socket_path = socket_path;
     cfg.http_host = "127.0.0.1".to_string();
     cfg.http_port = 0;
     cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
@@ -1021,6 +1025,97 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
     let status = child.wait().expect("wait mcp child");
     assert!(status.success(), "xdive-daemon mcp exited non-zero: {status}");
 
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ================================================================== TEST 6: The same AI from its shell
+
+/// Stands in for the voice of this computer. It makes no sound, and says no from when it is told to.
+fn a_voice(dir: &Path) -> Arc<AtomicBool> {
+    let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(dir.join("voice-config.json"), json!({ "tts_url": format!("http://{}/v1", door.local_addr().unwrap()) }).to_string()).unwrap();
+    let is_gone = Arc::new(AtomicBool::new(false));
+    let gone = Arc::clone(&is_gone);
+    thread::spawn(move || {
+        for call in door.incoming() {
+            let Ok(mut call) = call else { return };
+            let _ = call.set_read_timeout(Some(Duration::from_millis(300)));
+            let _ = call.read(&mut [0u8; 4096]);
+            let says = if gone.load(Ordering::Acquire) { "500 No" } else { "200 OK" };
+            let _ = write!(call, "HTTP/1.1 {says}\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{{\"ok\":true}}");
+        }
+    });
+    is_gone
+}
+
+/// A chat that runs already has none of our tools, so its AI runs a command. That makes it the AI it is with them, and it is here
+/// for as long as its own program runs, not only while the command does.
+#[test]
+fn an_ai_of_a_chat_that_runs_already_comes_by_a_command_and_stays() {
+    let dir = temp_dir("hand");
+    let own = dir.join(".xdive");
+    fs::create_dir_all(&own).unwrap();
+    let voice_is_gone = a_voice(&own);
+    let mut handle = start_daemon_at(&own, own.join("control-8765.sock"));
+    let sock = handle.socket_path().to_path_buf();
+    let xdive = env!("CARGO_BIN_EXE_xdive-daemon");
+
+    // A shell that goes by an AI's name stands in for the AI's program.
+    std::os::unix::fs::symlink("/bin/zsh", dir.join("codex")).unwrap();
+    let mut ai = Command::new(dir.join("codex"));
+    ai.args(["-f", "-s"]).env_clear().env("HOME", &dir).env("PATH", "/usr/bin:/bin").env("CODEX_THREAD_ID", "thread-1");
+    let mut ai = ai.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+    let (mut types, mut reads) = (ai.stdin.take().unwrap(), BufReader::new(ai.stdout.take().unwrap()));
+    let mut runs = |command: &str| -> String {
+        writeln!(types, "{command} 2>&1; echo \"exit $?\"").unwrap();
+        let mut said = String::new();
+        while !said.lines().last().is_some_and(|line| line.starts_with("exit ")) {
+            assert_ne!(reads.read_line(&mut said).unwrap(), 0, "{said}");
+        }
+        said
+    };
+    let is_here = |name: &str| {
+        let all = send_socket(&sock, &json!({ "op": "actors" }));
+        let mine = all["value"]["actors"].as_array().unwrap().iter().filter(|actor| actor["name"] == name && actor["on_call"] == true).count();
+        assert!(mine < 2, "{all}");
+        mine == 1
+    };
+
+    let hi = runs(&format!("{xdive} say 'Hi there'"));
+    let name = hi.split("You are ").nth(1).and_then(|rest| rest.split(" here.").next()).unwrap_or_else(|| panic!("{hi}")).to_string();
+    assert_eq!(hi, format!("They heard you, and saw your words beside your cursor. You are {name} here.\nTo show, click or ask something on their screen: {xdive} tools\nexit 0\n"));
+
+    // The command is over, and the AI is here.
+    thread::sleep(Duration::from_millis(2500));
+    assert!(is_here(&name));
+
+    // What the person answers reaches it. It is somebody the person can write to, and still the same one.
+    let steer = send_socket(&sock, &json!({ "op": "actor_steer", "text": "Hi yourself", "targeted_actor_ids": [name], "invoke_bridge": false }));
+    assert_eq!(steer["value"]["target_count"], 1, "{steer}");
+    voice_is_gone.store(true, Ordering::Release);
+    let answer = runs(&format!("{xdive} say 'How are you?' --wait_s 20"));
+    assert!(answer.starts_with(&format!("They see your words beside your cursor. Nobody heard them, because this computer has no voice yet. You are {name} here.\nThey say: Hi yourself")), "{answer}");
+
+    // With the tools of its next start it is no second AI.
+    let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2024-11-05", "clientInfo": { "name": "codex-mcp-client" }, "capabilities": {} } });
+    let say = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "xdive_say", "arguments": { "text": "Me again" } } });
+    let again = runs(&format!("printf '%s\\n' '{hello}' '{say}' | {xdive} mcp"));
+    assert!(again.contains(&format!("You are {name} here.")), "{again}");
+
+    // What it asks wrongly it hears at once, and nothing happens.
+    let wrong = runs(&format!("{xdive} say 'Hi' --loud"));
+    assert!(wrong.starts_with("say has no --loud.") && wrong.ends_with("exit 1\n"), "{wrong}");
+
+    // Its program ends, and it goes.
+    drop(runs);
+    drop(types);
+    ai.wait().unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while is_here(&name) {
+        assert!(std::time::Instant::now() < until, "{name} is still here");
+        thread::sleep(Duration::from_millis(200));
+    }
     handle.stop();
     let _ = fs::remove_dir_all(&dir);
 }
