@@ -76,6 +76,8 @@ struct OnboardingView: View {
     @ViewState var connectedAgentIDs: Set<String> = []
     @ViewState var connectingAgentIDs: Set<String> = []
     @ViewState var isConnectingAllAgents: Bool = false
+    /// Why the last Connect did not work.
+    @ViewState var connectProblem: String?
     @ViewState var copiedConnectPrompt: Bool = false
     @ViewState var openedPermissionPane: String?
     @ViewState var permissionProgressNote: String?
