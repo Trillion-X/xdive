@@ -875,6 +875,36 @@ extension Trait where Self == HeldMotion {
         #expect(!out.isEmpty && out.allSatisfy { $0.id == "chat-Ada" && $0.whose == nil })
     }
 
+    /// Something gives your own pointer a cursor for a while: exactly on it, and only for you.
+    @Test func yourPointerHasACursorOnlyWhileSomethingWantsOne() throws {
+        let day = try Day()
+        var out: [SharedCursor] = []
+        day.cursors.share = { out.append($0) }
+        day.cursors.settings.toggleEverybody()
+        #expect(day.cursors.you == nil)
+        day.cursors.yours = "me"
+        day.pass(0.1)
+        let you = try #require(day.cursors.you)
+        #expect(you.here && you.screen == Self.screen.bounds && you.parts == [.arrow] && you.size == 1, "it is there though nobody works and all others are hidden")
+        for step in 1 ... 20 {
+            day.pointer = CGPoint(x: 20 + Double(step) * 31, y: 980 - Double(step) * 17)
+            day.pass(1.0 / 60)
+            #expect(you.place.tip == day.pointer)
+        }
+        day.cursors.settings.lay(["me": .init(parts: [.arrow, .face], size: 2), "all": .init(size: 0.7)], by: "a moment")
+        day.cursors.play("hop", on: "me")
+        day.cursors.play("shake", on: "all")
+        day.pass(0.5)
+        #expect(you.size == 2 && you.parts == [.arrow, .face] && you.arrow?.motion == "hop")
+        #expect(day.cursors.takesClicks == nil && day.cursors.shown.isEmpty && out.isEmpty, "nothing under your pointer, no place taken, no friend told")
+        day.cursors.settings.lift("a moment")
+        day.cursors.yours = nil
+        day.pass(0.1)
+        #expect(!you.here && you.size == 1)
+        day.pass(0.5)
+        #expect(day.cursors.you == nil)
+    }
+
     /// Its cursor is the hand that draws: it goes to where the ink begins, holds the pen exactly, and goes home after.
     @Test func theHandThatDrawsIsItsOwnCursor() throws {
         let day = try Day()
