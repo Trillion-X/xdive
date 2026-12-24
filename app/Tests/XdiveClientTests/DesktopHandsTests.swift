@@ -34,6 +34,19 @@ import XdiveCore
         #expect(log.said == ["take", "back after \(poster.log.count)"], "the person is in another app, so nothing waits")
     }
 
+    /// Seen in the real app: the words were gone, and the AI heard "ok".
+    @Test func anAppWithoutAWindowIsNotTypedInButStillHearsAShortcut() {
+        let (executor, poster, _) = hands(front: 1, pause: 9)
+        executor.desktop = nil
+        executor.targetApp = "com.apple.finder"  // always runs
+        executor.hasWindow = { _ in false }
+        let out = executor.execute(.type(text: "hi"), mapping: mapping)
+        #expect(!out.ok && out.error == Executor.noWindow && poster.log.isEmpty)
+        #expect(executor.execute(.press(keys: ["cmd", "n"]), mapping: mapping).ok && !poster.log.isEmpty, "that is how it gets a window")
+        executor.hasWindow = { _ in true }
+        #expect(executor.execute(.type(text: "hi"), mapping: mapping).ok)
+    }
+
     /// The person stepped back to look at everybody: a real click would land on what they look at.
     @Test func aRealClickWaitsUntilThePersonIsHomeAgain() {
         let screen = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 800, scale: 1), left = CGRect(x: 0, y: 0, width: 500, height: 800)
