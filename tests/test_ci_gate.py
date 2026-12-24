@@ -92,7 +92,7 @@ def test_leak_patterns(gate):
     assert not gate.MACHINE_PATH.search("/" + "Users/" + "Shared/x")
     mail = "someone" + "@" + "mail.test"
     assert gate.EMAIL.search(mail) and not gate.EMAIL_OK.search(mail)
-    for ok in ("a" + "@" + "example.com", "1+a" + "@" + "users.noreply.github.com"):
+    for ok in ("a" + "@" + "example.com", "1+a" + "@" + "users.noreply.github.com", "1" + "@" + "friend.invalid"):
         assert gate.EMAIL_OK.search(gate.EMAIL.search(ok).group(0))
     assert not gate.EMAIL.search("cargo-deny" + "@" + "0.22.1")  # a version, not an address
 

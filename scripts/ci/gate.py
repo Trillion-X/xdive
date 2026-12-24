@@ -28,7 +28,7 @@ MACHINE_PATH = re.compile(
     r"/Users/(?!Shared\b)[A-Za-z0-9._-]+|/home/[a-z][a-z0-9._-]+|[A-Z]:\\{1,2}Users\\{1,2}(?!runneradmin\b)\w+"
 )
 EMAIL = re.compile(r"[\w.+-]+@[\w-]+\.[A-Za-z][\w.-]*")
-EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com)$")
+EMAIL_OK = re.compile(r"@(example\.(com|org|net)|users\.noreply\.github\.com|[\w.-]+\.invalid)$")  # .invalid is nobody's, ever (RFC 2606)
 LICENCES = ("app/licences/",)  # other people's licence texts name their authors, and must stay as they are
 SKIP_DIRS = ("docs/",)  # the website: generated from a template the export already scanned
 
