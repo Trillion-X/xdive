@@ -13,8 +13,6 @@ pub struct SurfaceBridgeConfig {
     pub control_port: u16,
     #[serde(default = "default_socket_timeout_ms")]
     pub socket_timeout_ms: u64,
-    #[serde(default = "default_max_stroke_points")]
-    pub max_stroke_points: usize,
     #[serde(default = "default_max_draw_id_len")]
     pub max_draw_id_len: usize,
     #[serde(default = "default_max_label_len")]
@@ -37,7 +35,6 @@ pub struct SurfaceBridgeConfig {
 
 fn default_control_port() -> u16 { DEFAULT_CONTROL_PORT }
 fn default_socket_timeout_ms() -> u64 { 2000 }
-fn default_max_stroke_points() -> usize { 48 }
 fn default_max_draw_id_len() -> usize { 24 }
 fn default_max_label_len() -> usize { 120 }
 fn default_width_min() -> i64 { 1 }
@@ -69,7 +66,6 @@ impl Default for SurfaceBridgeConfig {
         Self {
             control_port: default_control_port(),
             socket_timeout_ms: default_socket_timeout_ms(),
-            max_stroke_points: default_max_stroke_points(),
             max_draw_id_len: default_max_draw_id_len(),
             max_label_len: default_max_label_len(),
             stroke_width_min: default_width_min(),
@@ -98,16 +94,6 @@ impl SurfaceBridgeConfig {
                 format!(
                     "socket_timeout_ms={} must be in [1..=120000]",
                     self.socket_timeout_ms
-                ),
-            ));
-        }
-        if self.max_stroke_points < 2 || self.max_stroke_points > 4096 {
-            return Err(SurfaceBridgeError::new(
-                SurfaceBridgeErrorCode::InvalidConfig,
-                "INVALID_CONFIG",
-                format!(
-                    "max_stroke_points={} must be in [2..=4096]",
-                    self.max_stroke_points
                 ),
             ));
         }

@@ -7,6 +7,7 @@ pub mod capture_bridge;
 pub mod config;
 pub mod errors;
 pub mod invite_link;
+pub mod room_crypto;
 pub mod surface_coords;
 
 use serde::Deserialize;
@@ -285,51 +286,6 @@ pub unsafe extern "C" fn surface_bridge_translate_json(req_ptr: *const c_char) -
             Ok(out) => into_c_string(serde_json::to_string(&out).unwrap_or_default()),
             Err(e) => into_c_string(e.to_json_value().to_string()),
         }
-    })
-}
-
-/// C-ABI JSON-in/JSON-out: Feed raw SSE chunks through `BridgeSessionStateMachine`.
-#[no_mangle]
-pub unsafe extern "C" fn surface_bridge_sse_feed_json(req_ptr: *const c_char) -> *mut c_char {
-    ffi_guard(|| {
-        #[derive(Deserialize)]
-        struct SseReq {
-            room_id: String,
-            chunks: Vec<String>,
-            #[serde(default)]
-            now_ms: Option<f64>,
-        }
-        let raw = match read_c_str(req_ptr) {
-            Ok(s) => s,
-            Err(e) => return json_err(&e),
-        };
-        let req: SseReq = match serde_json::from_str(&raw) {
-            Ok(r) => r,
-            Err(e) => return json_err(&format!("invalid request: {e}")),
-        };
-        let mut sm = match capture_bridge::BridgeSessionStateMachine::new(
-            req.room_id,
-            config::SurfaceBridgeConfig::default(),
-        ) {
-            Ok(s) => s,
-            Err(e) => return into_c_string(e.to_json_value().to_string()),
-        };
-        let mut all_outputs = Vec::new();
-        for ch in &req.chunks {
-            match sm.feed_sse_chunk(ch, req.now_ms) {
-                Ok(mut outs) => all_outputs.append(&mut outs),
-                Err(e) => return into_c_string(e.to_json_value().to_string()),
-            }
-        }
-        into_c_string(
-            json!({
-                "ok": true,
-                "state": sm.state,
-                "events_processed": sm.events_processed,
-                "outputs": all_outputs,
-            })
-            .to_string(),
-        )
     })
 }
 
@@ -737,65 +693,148 @@ mod tests {
         assert_eq!(erase.draw_lines, vec!["erase @s1"]);
     }
 
+    const FIXTURE_ROOT: &str = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8";
+    const FIXTURE_ROOM: &str = "room-fixture";
+
+    fn fixture_path(name: &str) -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests").join("data").join(name)
+    }
+
+    fn fixture_translator() -> OverlayEventTranslator {
+        let mut t = OverlayEventTranslator::new(FIXTURE_ROOM, SurfaceBridgeConfig::default()).unwrap();
+        t.host_actor = "host".into();
+        t.roster.insert("friend".into(), "draw".into());
+        t.roster.insert("guest".into(), "view".into());
+        t.room_key = Some(crate::room_crypto::RoomDataKey::derive(FIXTURE_ROOT, FIXTURE_ROOM).unwrap());
+        t.register_surface_json(&json!({"surface_id": "surf-1", "width": 1000, "height": 500, "acl_mode": "draw"})).unwrap();
+        t
+    }
+
+    /// Items the browser sealed (made by node with e2ee_crypto.mjs) open here and mean what they say.
     #[test]
-    fn sse_state_machine_and_real_unix_socket_dispatch() {
-        let mut sm = BridgeSessionStateMachine::new("room-e2e", SurfaceBridgeConfig::default()).unwrap();
-        assert_eq!(sm.state, BridgeLifecycleState::Connecting);
+    fn browser_sealed_items_open_in_rust_and_mean_the_same() {
+        let raw = std::fs::read_to_string(fixture_path("room-e2ee-browser.json"))
+            .expect("run: node tests/make_browser_fixtures.mjs");
+        let fixture: Value = serde_json::from_str(&raw).unwrap();
+        let t = fixture_translator();
+        let by_name = |name: &str| {
+            let case = fixture["cases"].as_array().unwrap().iter().find(|c| c["name"] == name).unwrap();
+            (case["from_actor"].as_str().unwrap().to_string(), case["wire"].as_str().unwrap().to_string())
+        };
+        let (who, wire) = by_name("cursor from a friend");
+        let shown = t.accept_room_message(&who, &wire, None).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].socket_payloads.iter().any(|p| p["op"] == "put"));
 
-        let sse = concat!(
-            ": keepalive comment\n",
-            "event: room.snapshot\n",
-            "data: {\"surfaces\":[{\"surface_id\":\"surf-1\",\"kind\":\"display\",\"width\":2560,\"height\":1440,\"acl_mode\":\"draw\"}]}\n\n",
-            "event: overlay.event\n",
-            "data: {\"surface_id\":\"surf-1\",\"actor_id\":\"guest\",\"kind\":\"circle\",\"u\":0.5,\"v\":0.4,\"radius_norm\":0.05,\"item_id\":\"e1\"}\n\n",
-            "event: room.revoked\n",
-            "data: {}\n\n"
+        let (who, wire) = by_name("stroke from a friend (mark:operation)");
+        let shown = t.accept_room_message(&who, &wire, None).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert!(shown[0].draw_lines[0].starts_with("stroke "), "{:?}", shown[0].draw_lines);
+        assert!(shown[0].draw_lines[0].ends_with("@friend-op-1"), "{:?}", shown[0].draw_lines);
+
+        let (who, wire) = by_name("erase of that stroke (mark:operation, hide_refs)");
+        let shown = t.accept_room_message(&who, &wire, None).unwrap();
+        assert_eq!(shown[0].draw_lines, vec!["erase @friend-op-1"]);
+
+        let (who, wire) = by_name("style change (not a drawing, must be ignored)");
+        assert!(t.accept_room_message(&who, &wire, None).unwrap().is_empty());
+    }
+
+    /// Rust seals items the same way; node opens them (tests/check_rust_fixture.mjs).
+    /// Set XDIVE_WRITE_RUST_FIXTURE=1 to write tests/data/room-e2ee-rust.json.
+    #[test]
+    fn rust_sealed_items_round_trip_and_can_be_written_for_node() {
+        let key = crate::room_crypto::RoomDataKey::derive(FIXTURE_ROOT, FIXTURE_ROOM).unwrap();
+        let mut sealer = crate::room_crypto::EnvelopeSealer::new(key);
+        let t = fixture_translator();
+        let cases = vec![
+            ("cursor from a friend", json!({"type": "overlay.event", "event": {"kind": "cursor", "u": 0.25, "v": 0.5, "surface_id": "surf-1", "actor_id": "friend"}})),
+            ("stroke from a friend (mark:operation)", json!({"channel": "sl", "event_type": "mark:operation", "payload": {"operation": {"id": "rs-1", "tool_ref": "tool:draw", "made_by": "friend", "body": {"coordinate_sets": [{"points": [{"values": [0.1, 0.1]}, {"values": [0.2, 0.3]}]}], "effects": {}}}, "coord_space": "picture-norm-v1"}, "actor_id": "friend", "surface_id": "surf-1", "ts": 2})),
+            ("60-second line from a friend (rust)", json!({"type": "overlay.event", "event": {"kind": "stroke", "surface_id": "surf-1", "actor_id": "friend", "item_id": "rust-60s", "points": (0..3600).map(|i| json!({"u": 0.1 + 0.8 * (i as f64) / 3599.0, "v": 0.5})).collect::<Vec<Value>>()}})),
+        ];
+        let mut written = Vec::new();
+        for (name, plain) in &cases {
+            let wire = sealer.seal_text("surf-1", "friend", plain).unwrap();
+            let shown = t.accept_room_message("friend", &wire, None).unwrap();
+            assert_eq!(shown.len(), 1, "{name}");
+            written.push(json!({ "name": name, "from_actor": "friend", "wire": wire, "plaintext": plain }));
+        }
+        // A sealed item made by someone else than the connection that sent it is refused.
+        let wire = sealer.seal_text("surf-1", "guest", &cases[0].1).unwrap();
+        assert_eq!(t.accept_room_message("friend", &wire, None).unwrap_err().acl_code, "ROOM_ITEM_MISMATCH");
+        // Plain JSON in a keyed room is refused.
+        assert_eq!(
+            t.accept_room_message("friend", &cases[0].1.to_string(), None).unwrap_err().acl_code,
+            "ROOM_ENCRYPTION_REQUIRED"
         );
-        // Feed in split chunks to prove incremental framing
-        let mut outs = sm.feed_sse_chunk(&sse[..40], Some(1000.0)).unwrap();
-        outs.extend(sm.feed_sse_chunk(&sse[40..], Some(1000.0)).unwrap());
-        assert_eq!(outs.len(), 3);
-        assert_eq!(outs[0].state, BridgeLifecycleState::Connected);
-        let translated = outs[1].translated.as_ref().unwrap();
-        assert_eq!(translated.draw_lines, vec!["circle 1280 576 72 color=#00E5FF @e1"]);
-        assert!(outs[2].revoked);
-        assert_eq!(sm.state, BridgeLifecycleState::Revoked);
-
-        // Real Unix domain socket round-trip test
-        #[cfg(unix)]
-        {
-            use std::io::{BufRead, BufReader, Write};
-            use std::os::unix::net::UnixListener;
-            let dir = tempfile::tempdir().unwrap();
-            let sock_path = dir.path().join("control-8765.sock");
-            let listener = UnixListener::bind(&sock_path).unwrap();
-            let handle = std::thread::spawn(move || {
-                let mut seen = Vec::new();
-                for _ in 0..2 {
-                    let (mut conn, _) = listener.accept().unwrap();
-                    let mut reader = BufReader::new(conn.try_clone().unwrap());
-                    let mut line = String::new();
-                    reader.read_line(&mut line).unwrap();
-                    let v: Value = serde_json::from_str(line.trim()).unwrap();
-                    let op = v["op"].as_str().unwrap_or("").to_string();
-                    seen.push(v);
-                    let reply = format!("{{\"value\":\"ok\",\"op\":\"{op}\"}}\n");
-                    conn.write_all(reply.as_bytes()).unwrap();
-                }
-                seen
-            });
-
-            let client = XdiveOverlaySocketClient::new(Some(sock_path), 2000);
-            let res = client.dispatch_translated(translated).unwrap();
-            assert_eq!(res.len(), 2);
-            assert_eq!(res[0]["op"], "act");
-            assert_eq!(res[1]["op"], "space_layer_publish");
-
-            let seen = handle.join().unwrap();
-            assert_eq!(seen.len(), 2);
-            assert_eq!(seen[0]["lines"][0], "circle 1280 576 72 color=#00E5FF @e1");
+        if std::env::var("XDIVE_WRITE_RUST_FIXTURE").is_ok() {
+            let out = json!({ "room_id": FIXTURE_ROOM, "root_key": FIXTURE_ROOT, "cases": written });
+            std::fs::write(fixture_path("room-e2ee-rust.json"), serde_json::to_string_pretty(&out).unwrap()).unwrap();
         }
     }
+
+    #[test]
+    fn a_view_only_guest_and_strangers_cannot_draw_and_the_host_echo_is_ignored() {
+        let t = fixture_translator();
+        let key = crate::room_crypto::RoomDataKey::derive(FIXTURE_ROOT, FIXTURE_ROOM).unwrap();
+        let mut sealer = crate::room_crypto::EnvelopeSealer::new(key);
+        let circle = json!({"type": "overlay.event", "event": {"kind": "circle", "u": 0.5, "v": 0.5, "radius_norm": 0.05, "surface_id": "surf-1", "actor_id": "guest"}});
+        let wire = sealer.seal_text("surf-1", "guest", &circle).unwrap();
+        assert_eq!(t.accept_room_message("guest", &wire, None).unwrap_err().acl_code, "ACL_DRAW_REFUSED");
+        assert_eq!(t.accept_room_message("stranger", &wire, None).unwrap_err().acl_code, "ROOM_PEER_UNKNOWN");
+        assert!(t.accept_room_message("host", &wire, None).unwrap().is_empty());
+        let clear = json!({"type": "overlay.event", "event": {"kind": "clear", "surface_id": "surf-1", "actor_id": "friend"}});
+        let wire = sealer.seal_text("surf-1", "friend", &clear).unwrap();
+        assert_eq!(t.accept_room_message("friend", &wire, None).unwrap_err().acl_code, "ROOM_CLEAR_REFUSED");
+    }
+
+    #[test]
+    fn erase_undo_and_hide_all_name_the_senders_own_items() {
+        let erase = json!({"id": "erase:x", "tool_ref": "tool:erase", "body": {"coordinate_sets": [], "effects": {"hide_refs": ["a", "b"]}}});
+        let events = mark_events(&erase, "friend", "surf-1");
+        let items: Vec<&str> = events.iter().map(|e| e["item_id"].as_str().unwrap()).collect();
+        assert_eq!(items, vec!["friend:a", "friend:b"]);
+        assert!(events.iter().all(|e| e["kind"] == "erase"));
+        let undo = json!({"id": "removed:friend:1", "tool_ref": "tool:erase", "body": {"effects": {"hide_refs": ["a"]}}});
+        assert_eq!(mark_events(&undo, "friend", "surf-1")[0]["item_id"], "friend:a");
+        let moved = json!({"id": "m1", "tool_ref": "tool:select-move", "body": {"coordinate_sets": [{"points": [{"values": [0.1, 0.1]}, {"values": [0.2, 0.2]}]}]}});
+        assert!(mark_events(&moved, "friend", "surf-1").is_empty());
+        // A new mark tool with a path draws as a stroke; one point is not a stroke; select and move draw nothing.
+        let sparkle = json!({"id": "s1", "tool_ref": "tool:sparkle", "body": {"coordinate_sets": [{"points": [{"values": [0.1, 0.1]}, {"values": [0.2, 0.3]}]}]}});
+        let drawn = mark_events(&sparkle, "friend", "surf-1");
+        assert_eq!(drawn.len(), 1);
+        assert_eq!(drawn[0]["kind"], "stroke");
+        assert_eq!(drawn[0]["item_id"], "friend:s1");
+        let dot = json!({"id": "d1", "tool_ref": "tool:sparkle", "body": {"coordinate_sets": [{"points": [{"values": [0.1, 0.1]}]}]}});
+        assert!(mark_events(&dot, "friend", "surf-1").is_empty());
+        let pan = json!({"id": "p1", "tool_ref": "tool:pan", "body": {"coordinate_sets": [{"points": [{"values": [0.1, 0.1]}, {"values": [0.2, 0.2]}]}]}});
+        assert!(mark_events(&pan, "friend", "surf-1").is_empty());
+    }
+
+    #[test]
+    fn point_lands_on_the_right_screen_for_a_second_display_and_retina() {
+        let mut t = OverlayEventTranslator::new("room-e2e", SurfaceBridgeConfig::default()).unwrap();
+        t.roster.insert("friend".into(), "draw".into());
+        t.room_key = Some(crate::room_crypto::RoomDataKey::derive(FIXTURE_ROOT, "room-e2e").unwrap());
+        t.register_surface_json(&json!({
+            "surface_id": "surf-2",
+            "acl_mode": "draw",
+            "bounds": {
+                "origin_x": 2560.0, "origin_y": -200.0, "width_pt": 1280.0, "height_pt": 800.0,
+                "backing_scale": 2.0, "stream_w": 2560.0, "stream_h": 1600.0
+            }
+        }))
+        .unwrap();
+        let plain = json!({"type": "overlay.event", "event": {"surface_id": "surf-2", "actor_id": "friend", "display_name": "Maya", "kind": "cursor", "u": 0.5, "v": 0.25}});
+        let key = crate::room_crypto::RoomDataKey::derive(FIXTURE_ROOT, "room-e2e").unwrap();
+        let wire = crate::room_crypto::EnvelopeSealer::new(key).seal_text("surf-2", "friend", &plain).unwrap();
+        let shown = t.accept_room_message("friend", &wire, None).unwrap();
+        let put = shown[0].socket_payloads.iter().find(|p| p["op"] == "put").unwrap();
+        assert_eq!(put["x"], 3200.0);
+        assert_eq!(put["y"], 0.0);
+        assert_eq!(put["title"], "Maya");
+    }
+
 
     #[test]
     fn c_abi_surface_bridge_round_trip() {
@@ -857,65 +896,6 @@ mod tests {
         // 3. clamp_int guards lo > hi without panic
         assert_eq!(clamp_int(5.0, 20, 10), 10);
 
-        // 4. Accumulated SSE data overflow guard
-        let mut small_cfg = SurfaceBridgeConfig::default();
-        small_cfg.max_sse_line_bytes = 256;
-        let mut sm = BridgeSessionStateMachine::new("room-cap", small_cfg).unwrap();
-        let big_data = format!("data: {}\ndata: {}\n", "a".repeat(180), "b".repeat(180));
-        assert_eq!(
-            sm.feed_sse_chunk(&big_data, None).unwrap_err().code,
-            SurfaceBridgeErrorCode::FrameBufferOverflow
-        );
-
-        // 5. Real pure-std HTTP/1.1 JSON + streaming SSE round-trip over loopback TcpListener
-        use std::io::Write;
-        use std::net::TcpListener;
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let srv = std::thread::spawn(move || {
-            // Serve 1 JSON request + 1 SSE stream
-            for _ in 0..2 {
-                let (mut sock, _) = listener.accept().unwrap();
-                let mut req_buf = [0u8; 2048];
-                let n = std::io::Read::read(&mut sock, &mut req_buf).unwrap_or(0);
-                let req_str = String::from_utf8_lossy(&req_buf[..n]);
-                if req_str.starts_with("GET /events ") {
-                    let body = "event: room.snapshot\ndata: {\"surfaces\":[]}\n\n";
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    );
-                    let _ = sock.write_all(resp.as_bytes());
-                } else {
-                    let body = "{\"ok\":true,\"echo\":42}";
-                    let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-                        body.len(),
-                        body
-                    );
-                    let _ = sock.write_all(resp.as_bytes());
-                }
-            }
-        });
-
-        let j = http_json(&format!("http://127.0.0.1:{port}/ping"), "GET", None, Some("tok123")).unwrap();
-        assert_eq!(j["echo"], 42);
-
-        let mut seen = Vec::new();
-        let cnt = stream_sse_events(
-            &format!("http://127.0.0.1:{port}/events"),
-            Some("tok123"),
-            Some(1),
-            |ev, data| {
-                seen.push((ev.to_string(), data.clone()));
-                true
-            },
-        )
-        .unwrap();
-        srv.join().unwrap();
-        assert_eq!(cnt, 1);
-        assert_eq!(seen[0].0, "room.snapshot");
     }
 
     #[test]
@@ -954,5 +934,155 @@ mod tests {
             );
             assert_eq!(v["redacted_url"], "https://join.goxdive.com/r/room_1");
         }
+    }
+
+    /// A 60-second freehand line (3,600 points) seals within one message and a friend's line is accepted.
+    #[test]
+    fn a_sixty_second_line_seals_in_one_message_and_is_accepted() {
+        let t = fixture_translator();
+        let mut sealer = crate::room_crypto::EnvelopeSealer::new(
+            crate::room_crypto::RoomDataKey::derive(FIXTURE_ROOT, FIXTURE_ROOM).unwrap(),
+        );
+        let points: Vec<Value> = (0..3600)
+            .map(|i| {
+                let f = i as f64 / 3600.0;
+                json!({ "u": 0.1 + 0.8 * f, "v": 0.5 + 0.3 * (f * std::f64::consts::TAU * 3.0).sin() })
+            })
+            .collect();
+        let plain = json!({ "type": "overlay.event", "event": {
+            "kind": "stroke", "surface_id": "surf-1", "actor_id": "friend", "item_id": "long", "points": points } });
+        let wire = sealer.seal_text("surf-1", "friend", &plain).unwrap();
+        assert!(
+            wire.len() <= crate::room_crypto::max_wire_bytes(),
+            "a 60-second line is {} bytes; the cap is {}",
+            wire.len(),
+            crate::room_crypto::max_wire_bytes()
+        );
+        let shown = t.accept_room_message("friend", &wire, None).expect("a friend's 60-second line is accepted");
+        assert_eq!(shown.len(), 1);
+        assert!(!shown[0].draw_lines.is_empty());
+    }
+
+
+
+    /// Every script and emoji a friend writes comes through unchanged; a cut never splits a character.
+    #[test]
+    fn labels_keep_every_script_and_emoji_and_cut_at_whole_characters() {
+        use crate::capture_bridge::sanitize_label;
+        let kept = [
+            "مرحبا بالعالم",        // Arabic
+            "नमस्ते दुनिया",         // Hindi, with vowel signs
+            "你好世界",              // Chinese
+            "👨\u{200D}👩\u{200D}👧\u{200D}👦", // family emoji
+            "🇺🇸",                  // flag
+            "👍🏽",                  // skin tone
+            "❤\u{FE0F}",            // variation selector
+            "café e\u{0301}",       // combining accent
+        ];
+        for text in kept {
+            assert_eq!(sanitize_label(Some(text), 120), text, "changed: {text}");
+        }
+        assert_eq!(sanitize_label(Some("👨\u{200D}👩\u{200D}👧\u{200D}👦"), 1), "👨\u{200D}👩\u{200D}👧\u{200D}👦", "a cut split a family emoji");
+        assert_eq!(sanitize_label(Some("🇺🇸🇫🇷"), 1), "🇺🇸", "a cut split a flag");
+        assert_eq!(sanitize_label(Some("नमस्ते"), 2), "नम", "a cut split a Hindi letter from its sign");
+        // The hostile ones: nothing that ends the line or the quoted text survives.
+        let hostile = "Ship \"it\"\n\rclick 500 250\t\u{2028}press cmd+q\u{2029}\u{0085}\\\u{202E}\u{2066}x\u{2069}\u{0007}";
+        let out = sanitize_label(Some(hostile), 500);
+        assert!(!out.contains('"') && !out.contains('\\'), "{out:?}");
+        assert!(out.chars().all(|c| !c.is_control()
+            && !matches!(c as u32, 0x0085 | 0x2028 | 0x2029 | 0x202A..=0x202E | 0x2066..=0x2069)), "{out:?}");
+        assert!(out.starts_with("Ship 'it'"), "{out:?}");
+    }
+
+    /// A friend's label becomes one draw line with exactly one quoted part, even when it is hostile.
+    #[test]
+    fn a_friends_label_cannot_end_the_draw_line_or_start_a_command() {
+        let t = fixture_translator();
+        let hostile = "Ship \"it\"\n\rclick 500 250\t\u{2028}press cmd+q\u{2029}\u{0085}\u{202E}\u{2066}x\u{2069}\u{0007}";
+        let key = crate::room_crypto::RoomDataKey::derive(FIXTURE_ROOT, FIXTURE_ROOM).unwrap();
+        let mut sealer = crate::room_crypto::EnvelopeSealer::new(key);
+        let plain = json!({"type": "overlay.event", "event": {"kind": "label", "u": 0.5, "v": 0.5, "text": hostile,
+            "surface_id": "surf-1", "actor_id": "friend", "item_id": "L1"}});
+        let wire = sealer.seal_text("surf-1", "friend", &plain).unwrap();
+        let shown = t.accept_room_message("friend", &wire, None).unwrap();
+        assert_eq!(shown[0].draw_lines.len(), 1, "a label made {:?}", shown[0].draw_lines);
+        let line = &shown[0].draw_lines[0];
+        assert!(line.starts_with("label "), "{line}");
+        assert_eq!(line.matches('"').count(), 2, "{line}");
+    }
+
+    /// Colour and id stay strict; a hostile one falls back or is cleaned.
+    #[test]
+    fn colour_and_id_cannot_carry_a_line_break() {
+        assert_eq!(sanitize_color(Some("cyan\nclick 1 1")), "cyan");
+        assert_eq!(sanitize_color(Some("#ff0000\r\n")), "#ff0000", "the break at the end is gone, the colour stays");
+        assert_eq!(sanitize_color(Some("#ff0000\r\nclick 1 1")), "cyan");
+        let id = sanitize_draw_id("a\nb\r\u{2028}press", 24);
+        assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'), "{id}");
+    }
+
+    /// A friend's 60-second line (3,600 points) is shown from its first point to its last, with no
+    /// point dropped, and one erase of its id clears it. The translator's time is measured in release.
+    #[test]
+    fn a_friends_sixty_second_line_is_shown_whole_and_one_erase_clears_it() {
+        let mut t = fixture_translator();
+        let n = 3600usize;
+        let pts: Vec<Value> = (0..n)
+            .map(|i| {
+                let f = i as f64 / (n - 1) as f64;
+                json!({ "u": 0.1 + 0.8 * f, "v": 0.5 + 0.3 * (f * std::f64::consts::TAU * 3.0).sin() })
+            })
+            .collect();
+        let line = json!({ "type": "overlay.event", "event": {
+            "kind": "stroke", "surface_id": "surf-1", "actor_id": "friend", "item_id": "long", "points": pts } });
+        let key = crate::room_crypto::RoomDataKey::derive(FIXTURE_ROOT, FIXTURE_ROOM).unwrap();
+        let mut sealer = crate::room_crypto::EnvelopeSealer::new(key);
+        let wire = sealer.seal_text("surf-1", "friend", &line).unwrap();
+        let started = std::time::Instant::now();
+        let shown = t.accept_room_message("friend", &wire, None).unwrap();
+        let took = started.elapsed();
+        eprintln!("translator: 3600-point line decided in {took:?}");
+        assert_eq!(shown.len(), 1);
+        let draw = &shown[0].draw_lines[0];
+        let coords: Vec<i64> = draw.split_whitespace().skip(1)
+            .take_while(|tok| tok.parse::<i64>().is_ok())
+            .map(|tok| tok.parse::<i64>().unwrap())
+            .collect();
+        assert_eq!(coords.len(), 2 * n, "points were dropped or thinned");
+        let last = (coords[coords.len() - 2], coords[coords.len() - 1]);
+        let first = (coords[0], coords[1]);
+        assert!((first.0, last.0) == (100, 900), "the line must run from its first point to its last: {first:?} {last:?}");
+        // One erase of the same id removes all of it.
+        let erase = json!({ "type": "overlay.event", "event": {
+            "kind": "erase", "surface_id": "surf-1", "actor_id": "friend", "item_id": "long" } });
+        let wire = sealer.seal_text("surf-1", "friend", &erase).unwrap();
+        let gone = t.accept_room_message("friend", &wire, None).unwrap();
+        assert!(gone[0].draw_lines.iter().any(|l| l == "erase @friend-long"), "{:?}", gone[0].draw_lines);
+    }
+
+    /// The 60-second line the browser sealed (Node, room-e2ee-browser.json) opens in Rust with every point.
+    #[test]
+    fn node_sixty_second_line_opens_in_rust_whole() {
+        let raw = std::fs::read_to_string(fixture_path("room-e2ee-browser.json"))
+            .expect("run: node tests/make_browser_fixtures.mjs");
+        let fixture: Value = serde_json::from_str(&raw).unwrap();
+        let case = fixture["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"] == "60-second line from a friend (node)")
+            .unwrap();
+        let t = fixture_translator();
+        let shown = t
+            .accept_room_message(case["from_actor"].as_str().unwrap(), case["wire"].as_str().unwrap(), None)
+            .expect("the browser's 60-second line opens in Rust");
+        assert_eq!(shown.len(), 1);
+        let coords: Vec<i64> = shown[0].draw_lines[0]
+            .split_whitespace()
+            .skip(1)
+            .take_while(|tok| tok.parse::<i64>().is_ok())
+            .map(|tok| tok.parse::<i64>().unwrap())
+            .collect();
+        assert_eq!(coords.len(), 2 * 3600, "the browser's line lost points in Rust");
     }
 }

@@ -186,7 +186,13 @@
             "session.surface",
             "session.configure",
             "trigger.operation",
-            "surface.placement"
+            "surface.placement",
+            "room.message.in",
+            "room.person.left",
+            "room.item.local",
+            "room.message.out",
+            "room.cursor.show",
+            "room.cursor.forget"
           ]
         },
         "id": {
@@ -1043,6 +1049,102 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/TriggerOperationEvent"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room.message.in"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/RoomMessageIn"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room.person.left"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/RoomPersonLeft"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room.item.local"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/RoomItemLocal"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room.message.out"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/RoomMessageOut"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room.cursor.show"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/RoomCursorShow"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room.cursor.forget"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/RoomCursorForget"
               }
             }
           }
@@ -3966,6 +4068,232 @@
           }
         }
       ]
+    },
+    "RoomMessageIn": {
+      "description": "A friend's message in the room, handed over by the owner's app. `payload` is the text exactly as it arrived on the friend's connection (a sealed envelope, as viewer.js writes it). `from_actor` is the person whose verified connection carried it; the daemon never takes the sender from the payload. Only the owner's app may send it.",
+      "x-direction": "client-to-brain",
+      "x-events": [
+        "room.message.in"
+      ],
+      "type": "object",
+      "required": [
+        "room_id",
+        "from_actor",
+        "payload"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "from_actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "payload": {
+          "type": "string",
+          "maxLength": 350572
+        }
+      }
+    },
+    "RoomPersonLeft": {
+      "description": "A person left the room (removed false), or the owner removed them (removed true). Their cursor and drawings leave the owner's screen; a removal also takes away their invite. Only the owner's app may send it.",
+      "x-direction": "client-to-brain",
+      "x-events": [
+        "room.person.left"
+      ],
+      "type": "object",
+      "required": [
+        "room_id",
+        "actor_id",
+        "removed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "actor_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "removed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "RoomItemLocal": {
+      "description": "A point, drawing, sticker or erase the owner's overlay shows on the shared screen, for the daemon to seal and send to the friends (room.message.out). origin must be owner: a friend's item is refused. A cursor event carries its position only.",
+      "x-direction": "client-to-brain",
+      "x-events": [
+        "room.item.local"
+      ],
+      "type": "object",
+      "required": [
+        "room_id",
+        "origin",
+        "event"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "origin": {
+          "const": "owner"
+        },
+        "event": {
+          "type": "object",
+          "required": [
+            "kind",
+            "surface_id",
+            "actor_id"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "cursor",
+                "stroke",
+                "circle",
+                "box",
+                "label",
+                "erase",
+                "clear"
+              ]
+            },
+            "surface_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "actor_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "actor_kind": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "item_id": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "color": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 4000
+            }
+          }
+        }
+      }
+    },
+    "RoomCursorShow": {
+      "description": "A friend's cursor, for the owner's app to draw (LiveCursors.show). whose is the friend whose connection the daemon checked, never a value from the message. name is an AI's name from the message; for a person it is null, and the app takes the person's display name from the room's peer list (none: Guest). tip is in the points all screens of this computer share, Y down. state is an AI's state; say is what an AI does, in few words. Sent when the cursor moves, changes, or goes (gone true).",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "room.cursor.show"
+      ],
+      "type": "object",
+      "required": [
+        "room_id",
+        "whose",
+        "id",
+        "is_person",
+        "colour",
+        "tip",
+        "state",
+        "say",
+        "gone"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "whose": {"type": "string", "minLength": 1, "maxLength": 128},
+        "id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "name": {"type": ["string", "null"], "maxLength": 200},
+        "is_person": {"type": "boolean"},
+        "colour": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}$"},
+        "tip": {
+          "type": "object",
+          "required": ["x", "y"],
+          "additionalProperties": false,
+          "properties": {"x": {"type": "number"}, "y": {"type": "number"}}
+        },
+        "state": {"enum": ["idle", "working", "needsYou", "speaking"]},
+        "say": {"type": "string", "maxLength": 400},
+        "gone": {"type": "boolean"}
+      }
+    },
+    "RoomCursorForget": {
+      "description": "A friend and their AIs left the room, were removed, or the share ended: the app forgets their cursors (LiveCursors.forget). whose is the friend the daemon checked.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "room.cursor.forget"
+      ],
+      "type": "object",
+      "required": ["room_id", "whose"],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {"type": "string", "minLength": 1, "maxLength": 128},
+        "whose": {"type": "string", "minLength": 1, "maxLength": 128}
+      }
+    },
+    "RoomMessageOut": {
+      "description": "A cursor or drawing of the owner or the owner's AIs, sealed, for the owner's app to send to the friends. to_actor null means everyone. lane cursor: newest wins, may drop; lane control: in order, never dropped.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "room.message.out"
+      ],
+      "type": "object",
+      "required": [
+        "room_id",
+        "to_actor",
+        "from_actor",
+        "lane",
+        "payload"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "to_actor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "from_actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "lane": {
+          "enum": [
+            "cursor",
+            "control"
+          ]
+        },
+        "payload": {
+          "type": "string",
+          "maxLength": 350572
+        }
+      }
     }
   }
 }

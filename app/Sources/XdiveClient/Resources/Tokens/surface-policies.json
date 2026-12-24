@@ -154,7 +154,6 @@
     "max_ttl_seconds": 86400,
     "clock_skew_seconds": 60,
     "max_surfaces_per_room": 64,
-    "max_stroke_points": 48,
     "max_overlay_items_per_actor_per_surface": 256
   }
 }

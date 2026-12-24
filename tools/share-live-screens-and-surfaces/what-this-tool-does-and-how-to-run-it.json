@@ -1,7 +1,7 @@
 {
   "kind": "package-set-records",
   "record_set": "share-live-screens-and-surfaces-tool-rows",
-  "what_this_is": "Global zero-config, zero-knowledge end-to-end encrypted live screen and multi-surface sharing over direct WebRTC P2P (STUN/ICE UDP + ephemeral RFC 8489 TURN/TLS-443 fallback) with open-DATA reachability ladder, fail-closed loopback refusal, fragment-only #t=&k= E2EE (HKDF-SHA256 -> RFC 9605 SFrame + AES-256-GCM + SDP DTLS fingerprint MAC), <500ms instant revocation (410 Gone tombstone), universal human/AI actor parity (/snapshot, /input, /draw), and turnkey Apache-2.0 self-hosting.",
+  "what_this_is": "Global zero-config, zero-knowledge end-to-end encrypted live screen and multi-surface sharing over direct WebRTC P2P (STUN/ICE UDP + ephemeral RFC 8489 TURN/TLS-443 fallback) with open-DATA reachability ladder, fail-closed loopback refusal, fragment-only #t=&k= E2EE (HKDF-SHA256 -> RFC 9605 SFrame + AES-256-GCM + signed SDP offers and answers that name the connection kind, <500ms instant revocation (410 Gone tombstone), universal human/AI actor parity (/snapshot, /input, /draw), and turnkey Apache-2.0 self-hosting.",
   "records": [
     {
       "payload": {
@@ -29,11 +29,11 @@
       "payload": {
         "kind": "ai-tool-descriptor",
         "id": "tool:bridge-remote-surface-overlay-to-xdive",
-        "label": "Bridge remote pixel-locked cursors and drawings onto the host macOS xdive overlay",
-        "job": "Subscribe to a live shared-surface room over Bearer-authenticated SSE, enforce fail-closed ACLs, map normalized (u, v) coordinates to host display/window pixels via surface_coords.py, and dispatch live draw lines, cursor pins, and toggleable per-actor SpaceLayer rows to ~/.xdive/control-8765.sock.",
-        "command": "python3 do-work/capture_bridge.py --signal-url URL --room-id ROOM --token HOST_TOKEN [--socket ~/.xdive/control-8765.sock]",
-        "reads": "signaling room SSE events, read-data/surface-policies.json",
-        "writes": "xdive control socket (~/.xdive/control-8765.sock)"
+        "label": "Show friends' cursors and drawings on the owner's Mac screen, and send the owner's to the room",
+        "job": "Inside xdive-daemon (crates/xdive-daemon/src/room_bridge.rs): decide friends' messages that the owner's app hands over sealed (room.message.in) with the ACL from the host's invites, and show them as named cursors and drawings through the daemon's own cursor and drawing paths; seal the owner's and the owner's AIs' cursors and drawings on the shared screen and return them for the app to send (room.message.out). Erase, undo and hide from friends are erase lines.",
+        "command": "cargo test --manifest-path crates/xdive-daemon/Cargo.toml room_bridge",
+        "reads": "room.message.in and room.person.left from the owner's app on /v1/session; the host's invites",
+        "writes": "owner's screen (placed items and act lines); room.message.out on /v1/session"
       }
     },
     {

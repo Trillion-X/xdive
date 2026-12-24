@@ -13,6 +13,7 @@
 //!   `tools/share-live-screens-and-surfaces/read-data/*.json` (plus app bundle Resources) with safe
 //!   built-in defaults. Zero closed transport enums, zero hardcoded `127.0.0.1:8765/surface-signal`.
 
+use crate::room_bridge::{RoomBridge, RoomLink};
 use crate::state::{now_epoch_ms, sha256_hex, DaemonError, DaemonState};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -23,7 +24,8 @@ use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 static RAND_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -56,30 +58,8 @@ fn random_hex(bytes_len: usize) -> String {
     hex_encode(&random_bytes(bytes_len))
 }
 
-fn base64url_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
-    let mut out = String::with_capacity((bytes.len() * 4 + 2) / 3);
-    let mut i = 0;
-    while i < bytes.len() {
-        let b0 = bytes[i] as u32;
-        let b1 = if i + 1 < bytes.len() { bytes[i + 1] as u32 } else { 0 };
-        let b2 = if i + 2 < bytes.len() { bytes[i + 2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        if i + 1 < bytes.len() {
-            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
-        }
-        if i + 2 < bytes.len() {
-            out.push(TABLE[(triple & 0x3f) as usize] as char);
-        }
-        i += 3;
-    }
-    out
-}
-
 fn random_e2ee_root_key() -> String {
-    base64url_encode(&random_bytes(32))
+    surface_bridge_engine::room_crypto::b64url_encode(&random_bytes(32))
 }
 
 fn build_fragment_join_url(origin: &str, room_id: &str, token: &str, e2ee_key: &str, mode: Option<&str>) -> String {
@@ -455,7 +435,7 @@ fn write_ephemeral_curl_config(bearer_token: Option<&str>) -> Option<TempFileGua
     None
 }
 
-fn http_json_request(
+pub(crate) fn http_json_request(
     method: &str,
     url: &str,
     bearer_token: Option<&str>,
@@ -763,6 +743,8 @@ struct SharedSurfaceRoom {
     ends_at_ms: i64,
     invites: BTreeMap<String, SurfaceInvite>,
     surfaces: BTreeMap<String, PublishedSurface>,
+    /// The room's live overlay on this Mac. Set when the room is opened.
+    bridge: Option<RoomBridge>,
 }
 
 #[derive(Debug, Clone)]
@@ -863,11 +845,160 @@ impl Drop for SurfacesPartyInner {
     }
 }
 
+/// The `room.message.out` data for one message the app sends to the friends.
+fn room_message_out(room_id: &str, out: &crate::room_bridge::OutMessage) -> Value {
+    json!({ "room_id": room_id, "to_actor": Value::Null, "from_actor": out.from_actor, "lane": out.lane, "payload": out.payload })
+}
+
+/// The app's connection on /v1/session. Room messages go out on it, and only the owner's app has one.
+struct AppLink {
+    session_id: String,
+    tx: mpsc::Sender<String>,
+}
+
 pub struct SurfacesPartyStore {
     inner: Mutex<SurfacesPartyInner>,
+    /// The daemon itself, so room items can be shown on the owner's screen. Set once at start.
+    owner: OnceLock<Weak<DaemonState>>,
+    app_link: Mutex<Option<AppLink>>,
 }
 
 impl SurfacesPartyStore {
+    pub fn attach_owner(&self, owner: Weak<DaemonState>) {
+        let _ = self.owner.set(owner);
+    }
+
+    /// The owner's app connected. The newest connection is the one room messages go to. Anything
+    /// that was lost while it was away is sent again: every drawing still on screen, and each
+    /// person's newest cursor. The locks are released before anything is sent.
+    pub fn attach_app_link(&self, session_id: &str, tx: mpsc::Sender<String>) {
+        if let Ok(mut link) = self.app_link.lock() {
+            *link = Some(AppLink { session_id: session_id.to_string(), tx });
+        }
+        let rooms: Vec<(String, RoomBridge)> = match self.inner.lock() {
+            Ok(g) => g.rooms.iter().filter_map(|(id, r)| r.bridge.clone().map(|b| (id.clone(), b))).collect(),
+            Err(_) => Vec::new(),
+        };
+        for (room_id, bridge) in rooms {
+            for out in bridge.replay() {
+                self.send_to_app("room.message.out", room_message_out(&room_id, &out));
+            }
+        }
+    }
+
+    pub fn detach_app_link(&self, session_id: &str) {
+        if let Ok(mut link) = self.app_link.lock() {
+            if link.as_ref().is_some_and(|l| l.session_id == session_id) {
+                *link = None;
+            }
+        }
+    }
+
+    /// Sends one event on the app's connection. False when no app is connected. The lock is only
+    /// held to copy the sender out, never while sending.
+    fn send_to_app(&self, kind: &str, data: Value) -> bool {
+        let (session, tx) = {
+            let Ok(link) = self.app_link.lock() else { return false };
+            let Some(link) = link.as_ref() else { return false };
+            (link.session_id.clone(), link.tx.clone())
+        };
+        let frame = json!({
+            "type": kind,
+            "id": format!("room-{}", random_hex(6)),
+            "session": session,
+            "ts": now_epoch_ms() as f64 / 1000.0,
+            "data": data,
+        });
+        tx.send(frame.to_string()).is_ok()
+    }
+
+    fn room_bridge(&self, room_id: &str) -> Result<RoomBridge, DaemonError> {
+        let g = self
+            .inner
+            .lock()
+            .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
+        g.rooms
+            .get(room_id)
+            .and_then(|r| r.bridge.clone())
+            .ok_or_else(|| DaemonError::NotFound(format!("no live room '{room_id}'")))
+    }
+
+    /// `room.message.in` from the owner's app: a friend's sealed message, with the person whose
+    /// connection carried it. Only the owner's own app may send it.
+    pub fn room_message_in(&self, state: &DaemonState, data: &Value) -> Result<Value, DaemonError> {
+        let room_id = data.get("room_id").and_then(Value::as_str).unwrap_or("");
+        let from_actor = data.get("from_actor").and_then(Value::as_str).unwrap_or("");
+        let payload = data.get("payload").and_then(Value::as_str).unwrap_or("");
+        let bridge = self.room_bridge(room_id)?;
+        let shown = bridge.receive(state, from_actor, payload).map_err(|e| {
+            if e.acl_code.starts_with("ACL_") {
+                DaemonError::Forbidden(e.message)
+            } else {
+                DaemonError::BadRequest(e.message)
+            }
+        })?;
+        // A friend's cursor goes to the app as its own frame: whose is the checked sender.
+        for frame in crate::room_bridge::cursor_frames(room_id, &shown) {
+            self.send_to_app("room.cursor.show", frame);
+        }
+        Ok(json!({ "ok": true, "room_id": room_id, "shown": shown.len() }))
+    }
+
+    /// `room.item.local` from the owner's app: a point, drawing, sticker or erase that the owner's
+    /// overlay shows on the shared screen. `origin` must say `owner`, so a friend's item is never sent
+    /// out. With no share on, nothing is sent.
+    pub fn room_item_local(&self, data: &Value) -> Result<Value, DaemonError> {
+        let room_id = data.get("room_id").and_then(Value::as_str).unwrap_or("").to_string();
+        if data.get("origin").and_then(Value::as_str) != Some("owner") {
+            return Err(DaemonError::Forbidden("only an item the owner's screen shows as the owner's can be shared".to_string()));
+        }
+        let Some(event) = data.get("event").and_then(Value::as_object) else {
+            return Err(DaemonError::BadRequest("room.item.local requires event".to_string()));
+        };
+        let actor = event.get("actor_id").and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if actor.is_empty() {
+            return Err(DaemonError::BadRequest("room.item.local event needs actor_id".to_string()));
+        }
+        let bridge = match self.room_bridge(&room_id) {
+            Ok(b) => b,
+            Err(_) => return Ok(json!({ "ok": true, "room_id": room_id, "sent": false, "reason": "no share" })),
+        };
+        if bridge.is_friend(&actor) {
+            return Err(DaemonError::Forbidden(format!("'{actor}' is a friend: a friend's item is never sent out")));
+        }
+        // A point or a click carries only its position. Words belong to drawings and stickers only.
+        let mut ev = event.clone();
+        if ev.get("kind").and_then(Value::as_str) == Some("cursor") {
+            ev.retain(|k, _| matches!(k.as_str(), "kind" | "surface_id" | "actor_id" | "actor_kind" | "u" | "v" | "item_id" | "name" | "color" | "state" | "say" | "gone"));
+        }
+        let out = bridge
+            .share_local(&Value::Object(ev))
+            .map_err(|e| DaemonError::BadRequest(e.message))?;
+        let sent = match out {
+            Some(out) => self.send_to_app("room.message.out", room_message_out(&room_id, &out)),
+            None => false,
+        };
+        Ok(json!({ "ok": true, "room_id": room_id, "sent": sent }))
+    }
+
+    /// `room.person.left` from the owner's app: a person left the room (`removed` false) or was removed.
+    pub fn room_person_left(&self, data: &Value) -> Result<Value, DaemonError> {
+        let room_id = data.get("room_id").and_then(Value::as_str).unwrap_or("");
+        let actor = data.get("actor_id").and_then(Value::as_str).map(str::trim).unwrap_or("");
+        let removed = data.get("removed").and_then(Value::as_bool).unwrap_or(false);
+        if actor.is_empty() {
+            return Err(DaemonError::BadRequest("room.person.left requires actor_id".to_string()));
+        }
+        let bridge = self.room_bridge(room_id)?;
+        if removed {
+            bridge.remove_actor(actor);
+        } else {
+            bridge.forget_actor(actor);
+        }
+        self.send_to_app("room.cursor.forget", json!({ "room_id": room_id, "whose": actor }));
+        Ok(json!({ "ok": true, "room_id": room_id, "actor_id": actor, "removed": removed }))
+    }
+
     pub fn new(data_dir: &Path, discovery_roots: &[PathBuf]) -> Self {
         let grants_path = data_dir.join("share-grants.json");
         let party_path = data_dir.join("party-state.json");
@@ -926,6 +1057,8 @@ impl SurfacesPartyStore {
                 probe_override: None,
                 cursor_handoffs: BTreeMap::new(),
             }),
+            owner: OnceLock::new(),
+            app_link: Mutex::new(None),
         }
     }
 
@@ -1608,6 +1741,12 @@ impl SurfacesPartyStore {
                 },
             );
 
+            let roster: BTreeMap<String, String> =
+                invites.iter().map(|(actor, invite)| (actor.clone(), invite.acl_mode.clone())).collect();
+            let link = RoomLink { room_id: room_id.clone(), host_actor: host_actor.clone(), e2ee_key: e2ee_key.clone() };
+            let bridge = RoomBridge::open(link, roster, self.owner.get().cloned().unwrap_or_default())
+                .map_err(DaemonError::Internal)?;
+
             g.rooms.insert(
                 room_id.clone(),
                 SharedSurfaceRoom {
@@ -1627,6 +1766,7 @@ impl SurfacesPartyStore {
                     ends_at_ms,
                     invites,
                     surfaces: BTreeMap::new(),
+                    bridge: Some(bridge),
                 },
             );
             g.active_room_id = Some(room_id.clone());
@@ -1841,14 +1981,18 @@ impl SurfacesPartyStore {
     }
 
     fn op_surface_stop(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        let (stopped_room, spawned_child) = {
+        let (stopped_room, spawned_child, stopped_bridge) = {
             let mut g = self
                 .inner
                 .lock()
                 .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
             let target_id = resolve_room_id_locked(&g, req);
+            let mut stopped_bridge = None;
             let taken = if let Some(tid) = target_id {
                 if let Some(room) = g.rooms.remove(&tid) {
+                    // The bridge leaves the lock here and is stopped after it is released: stopping
+                    // calls into the owner's screen, which must never run under this lock.
+                    stopped_bridge = room.bridge.clone().map(|b| (room.room_id.clone(), b));
                     if g.active_room_id.as_deref() == Some(tid.as_str()) {
                         g.active_room_id = g.rooms.keys().next().cloned();
                     }
@@ -1871,8 +2015,13 @@ impl SurfacesPartyStore {
             } else {
                 None
             };
-            (taken, child)
+            (taken, child, stopped_bridge)
         };
+        if let Some((stopped_room_id, bridge)) = stopped_bridge {
+            for whose in bridge.stop() {
+                self.send_to_app("room.cursor.forget", json!({ "room_id": stopped_room_id, "whose": whose }));
+            }
+        }
 
         let mut relay_revoked = false;
         let mut relay_status: Option<u16> = None;
@@ -2144,6 +2293,9 @@ impl SurfacesPartyStore {
         };
         self.tell_relay(&room_id, json!({ "actor_id": actor_id, "acl_mode": acl_mode }))?;
         let mut g = lock()?;
+        if let Some(bridge) = g.rooms.get(&room_id).and_then(|r| r.bridge.clone()) {
+            bridge.set_peer_acl(actor_id, acl_mode);
+        }
         let caps = resolve_preset_caps(&g.surface_policies, acl_mode);
         upsert_grant_locked(
             &mut g, "surface-room", &room_id, &[actor_id.to_string()], &[], Some(acl_mode), Some(&caps), None, None, None, false,
@@ -2260,6 +2412,10 @@ impl SurfacesPartyStore {
             created_at: now_iso_utc(),
         };
         if let Some(ref mut r) = g.rooms.get_mut(&room_id) {
+            // The bridge's roster is copied at open, so a later invite must reach it here too.
+            if let Some(bridge) = r.bridge.clone() {
+                bridge.set_peer_acl(actor_id.as_str(), invite.acl_mode.as_str());
+            }
             r.invites.insert(actor_id.clone(), invite);
         }
 
@@ -2304,12 +2460,7 @@ impl SurfacesPartyStore {
         }))
     }
 
-    fn op_surface_draw(
-        &self,
-        state: &DaemonState,
-        req: &Map<String, Value>,
-        client: Option<&str>,
-    ) -> Result<Value, DaemonError> {
+    fn op_surface_draw(&self, state: &DaemonState, req: &Map<String, Value>, client: Option<&str>) -> Result<Value, DaemonError> {
         let actor_id = req
             .get("actor_id")
             .and_then(|v| v.as_str())
@@ -2331,7 +2482,7 @@ impl SurfacesPartyStore {
             .unwrap_or("circle")
             .to_ascii_lowercase();
 
-        let (surface, room_id, can_draw, can_cursor) = {
+        let (surface, room_id, bridge) = {
             let g = self
                 .inner
                 .lock()
@@ -2342,22 +2493,6 @@ impl SurfacesPartyStore {
                     "no active shared surface room; call surface_share first".to_string(),
                 ));
             };
-
-            let acl_row = g
-                .surface_policies
-                .get("acl_modes")
-                .and_then(|m| m.get(&acl_mode));
-            let can_draw = is_owner
-                || acl_row
-                    .and_then(|r| r.get("can_draw_own_layer"))
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-            let can_cursor = is_owner
-                || acl_row
-                    .and_then(|r| r.get("can_send_cursor"))
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-
             let sid = req
                 .get("surface_id")
                 .and_then(|v| v.as_str())
@@ -2372,110 +2507,79 @@ impl SurfacesPartyStore {
                     "surface_draw requires a published surface_id".to_string(),
                 ));
             };
-            (surf, room.room_id.clone(), can_draw, can_cursor)
+            (surf, room.room_id.clone(), room.bridge.clone())
+        };
+        let Some(bridge) = bridge else {
+            return Err(DaemonError::BadRequest(
+                "no active shared surface room; call surface_share first".to_string(),
+            ));
         };
 
-        // Fail-closed ACL check
-        if draw_kind == "cursor" {
-            if !can_cursor {
-                return Err(DaemonError::Forbidden(format!(
-                    "acl_mode '{acl_mode}' does not permit cursor projection"
-                )));
-            }
-        } else if !can_draw {
-            return Err(DaemonError::Forbidden(format!(
-                "acl_mode '{acl_mode}' does not permit drawing on surface '{}'",
-                surface.surface_id
-            )));
-        }
+        // Normalized (u, v) on the shared screen. Not clamped for the room: a point off the screen is never sent.
+        let raw_u = req.get("u").or_else(|| req.get("x_norm")).and_then(|v| v.as_f64()).unwrap_or(0.5);
+        let raw_v = req.get("v").or_else(|| req.get("y_norm")).and_then(|v| v.as_f64()).unwrap_or(0.5);
+        let u = raw_u.clamp(0.0, 1.0);
+        let v = raw_v.clamp(0.0, 1.0);
+        let px = req.get("x").and_then(|val| val.as_f64()).unwrap_or_else(|| (u * surface.width).round());
+        let py = req.get("y").and_then(|val| val.as_f64()).unwrap_or_else(|| (v * surface.height).round());
+        let num = |key: &str, default: f64| req.get(key).and_then(|x| x.as_f64()).unwrap_or(default);
 
-        // Pixel-locked normalized (u, v) -> surface pixel (x, y) mapping
-        let u = req
-            .get("u")
-            .or_else(|| req.get("x_norm"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.5)
-            .clamp(0.0, 1.0);
-        let v = req
-            .get("v")
-            .or_else(|| req.get("y_norm"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.5)
-            .clamp(0.0, 1.0);
-        let px = req
-            .get("x")
-            .and_then(|val| val.as_f64())
-            .unwrap_or_else(|| (u * surface.width).round());
-        let py = req
-            .get("y")
-            .and_then(|val| val.as_f64())
-            .unwrap_or_else(|| (v * surface.height).round());
-
-        let mut draw_lines: Vec<String> = Vec::new();
-        match draw_kind.as_str() {
-            "circle" => {
-                let r = req.get("radius").and_then(|v| v.as_f64()).unwrap_or(28.0);
-                draw_lines.push(format!("circle {} {} {}", px as i64, py as i64, r as i64));
-            }
-            "box" | "rect" => {
-                let w = req.get("width").and_then(|v| v.as_f64()).unwrap_or(120.0);
-                let h = req.get("height").and_then(|v| v.as_f64()).unwrap_or(80.0);
-                draw_lines.push(format!(
-                    "box {} {} {} {}",
-                    px as i64, py as i64, w as i64, h as i64
-                ));
-            }
-            "arrow" => {
-                let u2 = req.get("u2").and_then(|v| v.as_f64()).unwrap_or((u + 0.1).min(1.0));
-                let v2 = req.get("v2").and_then(|v| v.as_f64()).unwrap_or((v + 0.1).min(1.0));
-                let x2 = req.get("x2").and_then(|v| v.as_f64()).unwrap_or((u2 * surface.width).round());
-                let y2 = req.get("y2").and_then(|v| v.as_f64()).unwrap_or((v2 * surface.height).round());
-                draw_lines.push(format!(
-                    "arrow {} {} {} {}",
-                    px as i64, py as i64, x2 as i64, y2 as i64
-                ));
-            }
-            "label" | "text" => {
-                let text = req
-                    .get("text")
-                    .or_else(|| req.get("label"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("note")
-                    .replace('"', "\\\"");
-                draw_lines.push(format!("label {} {} \"{text}\"", px as i64, py as i64));
-            }
-            "clear" => {
-                draw_lines.push("clear".to_string());
-            }
-            _ => {
-                draw_lines.push(format!("mark {} {}", px as i64, py as i64));
+        let mut event = json!({
+            "kind": draw_kind,
+            "surface_id": surface.surface_id,
+            "actor_id": actor_id,
+            "actor_kind": if is_owner { "person" } else { "ai" },
+            "display_name": actor_id,
+            "u": raw_u,
+            "v": raw_v,
+        });
+        if let Some(obj) = event.as_object_mut() {
+            match draw_kind.as_str() {
+                "circle" | "mark" => {
+                    obj.insert("radius_norm".into(), json!(num("radius", 28.0) / surface.width.min(surface.height).max(1.0)));
+                }
+                "box" | "rect" => {
+                    obj.insert("w_norm".into(), json!(num("width", 120.0) / surface.width.max(1.0)));
+                    obj.insert("h_norm".into(), json!(num("height", 80.0) / surface.height.max(1.0)));
+                }
+                "arrow" | "line" => {
+                    obj.insert("u1".into(), json!(raw_u));
+                    obj.insert("v1".into(), json!(raw_v));
+                    obj.insert("u2".into(), json!(num("u2", (raw_u + 0.1).min(1.0))));
+                    obj.insert("v2".into(), json!(num("v2", (raw_v + 0.1).min(1.0))));
+                }
+                "label" | "text" => {
+                    let text = req.get("text").or_else(|| req.get("label")).and_then(|v| v.as_str()).unwrap_or("note");
+                    obj.insert("text".into(), json!(text));
+                }
+                _ => {}
             }
         }
 
-        // Dispatch onto connected `/v1/session` if live
-        let mut dispatched_act = false;
-        if !draw_lines.is_empty() && state.computer_rpc().has_active_session() {
-            let mut act_req = Map::new();
-            act_req.insert(
-                "lines".to_string(),
-                Value::Array(draw_lines.iter().cloned().map(Value::String).collect()),
-            );
-            act_req.insert("by".to_string(), Value::String(actor_id.clone()));
-            if state.computer_rpc().op_act(state, &act_req).is_ok() {
-                dispatched_act = true;
-            }
+        // A caller may name its drawing, so that erase can take that one drawing away later.
+        if let (Some(id), Some(obj)) = (req.get("item_id").and_then(|v| v.as_str()), event.as_object_mut()) {
+            obj.insert("item_id".into(), json!(id));
         }
-
+        let item = bridge.local_item(state, &event, &acl_mode, is_owner).map_err(|e| {
+            if e.acl_code.starts_with("ACL_") {
+                DaemonError::Forbidden(e.message)
+            } else {
+                DaemonError::BadRequest(e.message)
+            }
+        })?;
+        // Nothing is sent from here: the owner's overlay reports what it shows, and `room.item.local` sends it.
+        let _ = item.outbound;
+        let dispatched_act = !item.translated.draw_lines.is_empty() && state.computer_rpc().has_active_session();
         Ok(json!({
             "ok": true,
             "room_id": room_id,
             "surface_id": surface.surface_id,
             "actor_id": actor_id,
             "acl_mode": acl_mode,
-            "kind": draw_kind,
+            "kind": item.translated.kind,
             "layer_path": format!("/surfaces/{}/{}", surface.surface_id, actor_id),
             "pixel_coords": { "x": px, "y": py, "u": u, "v": v },
-            "draw_lines": draw_lines,
+            "draw_lines": item.translated.draw_lines,
             "dispatched_act": dispatched_act,
         }))
     }
@@ -2588,10 +2692,16 @@ impl SurfacesPartyStore {
                 named.map(String::from).or(resolve_room_id_locked(&*lock()?, req))
             };
             if let Some(room_id) = room_id {
-                self.tell_relay(&room_id, json!({ "actor_id": person, "revoke": true }))?;
-                if let Some(room) = lock()?.rooms.get_mut(&room_id) {
+                let bridge = lock()?.rooms.get_mut(&room_id).and_then(|room| {
                     room.invites.remove(person);
+                    room.bridge.clone()
+                });
+                // The person's items leave this Mac even if the relay cannot be told.
+                if let Some(bridge) = bridge {
+                    bridge.remove_actor(person);
+                    self.send_to_app("room.cursor.forget", json!({ "room_id": room_id, "whose": person }));
                 }
+                self.tell_relay(&room_id, json!({ "actor_id": person, "revoke": true }))?;
             }
         }
 
@@ -3861,6 +3971,18 @@ fn publish_surface_locked(
         layer_path,
         provider_id,
     };
+    if let Some(bridge) = room.bridge.as_ref() {
+        bridge.register_surface(&json!({
+            "surface_id": surf.surface_id,
+            "kind": surf.kind,
+            "owner_actor": surf.owner_actor,
+            "title": surf.title,
+            "acl_mode": surf.acl_mode,
+            "width": surf.width,
+            "height": surf.height,
+            "bounds": spec.get("bounds").cloned().unwrap_or(Value::Null),
+        }));
+    }
     room.surfaces.insert(surface_id, surf.clone());
     Ok(surf)
 }
@@ -4974,6 +5096,241 @@ mod tests {
     }
 
     /// Against the real relay code, started on this computer.
+    /// The owner's overlay reports what it shows, and the daemon seals and sends it. Each kind is opened
+    /// with the room key and checked. A friend's item, a view-only item, and anything with no share go nowhere.
+    #[test]
+    fn room_item_local_goes_out_once_with_the_right_event_and_friends_never() {
+        use surface_bridge_engine::room_crypto::{open_envelope, RoomDataKey};
+        let dir = temp_test_dir("item-local");
+        let state = test_state(&dir);
+        let store = SurfacesPartyStore::new(&dir, &[repo_root()]);
+        let (mut relay, origin) = spawn_ephemeral_signal_server(&[repo_root()]).unwrap();
+        let ask = |op: &str, req: Value| store.dispatch_surface_op(&state, op, req.as_object().unwrap(), None);
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        store.attach_app_link("sess-1", tx);
+
+        // No share on: nothing is sent.
+        let none = store.room_item_local(&json!({ "room_id": "room-none", "origin": "owner", "event": {
+            "kind": "circle", "surface_id": "s1", "actor_id": "actor:ai-1", "u": 0.3, "v": 0.3, "radius_norm": 0.02, "item_id": "X" } })).unwrap();
+        assert_eq!(none["sent"], false);
+        assert!(rx.try_iter().next().is_none(), "with no share on, nothing may be sent");
+
+        let share = ask("surface_share", json!({
+            "signal_url": origin, "peer_actor": "link", "ttl_seconds": 3600,
+            "surfaces": [{ "surface_id": "s1", "kind": "display", "title": "Screen", "width": 1440, "height": 900 }],
+        })).unwrap();
+        let room_id = share["room_id"].as_str().unwrap().to_string();
+        ask("surface_join", json!({ "actor_id": "actor:friend", "acl_mode": "draw" })).unwrap();
+        let key = RoomDataKey::derive(&store.inner.lock().unwrap().rooms[&room_id].e2ee_key, &room_id).unwrap();
+        let send = |event: Value| store.room_item_local(&json!({ "room_id": room_id, "origin": "owner", "event": event }));
+        let frames = || -> Vec<Value> {
+            rx.try_iter().map(|raw| serde_json::from_str::<Value>(&raw).unwrap())
+                .filter(|f| f["type"] == "room.message.out").collect()
+        };
+        let opened = |frame: &Value| -> Value {
+            let wire: Value = serde_json::from_str(frame["data"]["payload"].as_str().unwrap()).unwrap();
+            open_envelope(&key, &wire["envelope"]).unwrap()
+        };
+
+        // Drawing, sticker (words are kept), erase, clear, and a point that carries a label it must not send.
+        let drawing = send(json!({ "kind": "circle", "surface_id": "s1", "actor_id": "actor:ai-1", "u": 0.3, "v": 0.3, "radius_norm": 0.02, "item_id": "D" })).unwrap();
+        assert_eq!(drawing["sent"], true);
+        let f = frames();
+        assert_eq!(f.len(), 1, "one drawing, one frame: {f:?}");
+        assert_eq!(f[0]["data"]["from_actor"], "actor:ai-1");
+        assert_eq!(opened(&f[0])["event"]["kind"], "circle");
+
+        send(json!({ "kind": "label", "surface_id": "s1", "actor_id": "actor:ai-1", "u": 0.5, "v": 0.5, "text": "Ship it", "item_id": "S" })).unwrap();
+        let f = frames();
+        assert_eq!(f.len(), 1);
+        assert_eq!(opened(&f[0])["event"]["text"], "Ship it", "a sticker's words go out");
+
+        send(json!({ "kind": "erase", "surface_id": "s1", "actor_id": "actor:ai-1", "u": 0.3, "v": 0.3, "item_id": "D" })).unwrap();
+        let f = frames();
+        assert_eq!(f.len(), 1);
+        assert_eq!(opened(&f[0])["event"]["kind"], "erase");
+
+        send(json!({ "kind": "clear", "surface_id": "s1", "actor_id": "actor:ai-1", "u": 0.5, "v": 0.5 })).unwrap();
+        assert_eq!(frames().len(), 1, "clear goes out once");
+
+        send(json!({ "kind": "cursor", "surface_id": "s1", "actor_id": "actor:ai-1", "u": 0.6, "v": 0.4,
+            "label": "Send", "text": "hunter2", "title": "Mail" })).unwrap();
+        let f = frames();
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0]["data"]["lane"], "cursor");
+        let plain = opened(&f[0]);
+        assert!(plain["event"].get("label").is_none() && plain["event"].get("text").is_none() && plain["event"].get("title").is_none(),
+            "a click sends its position only: {plain}");
+
+        // A friend's item never goes out, whatever id it carries.
+        let friend = send(json!({ "kind": "circle", "surface_id": "s1", "actor_id": "actor:friend", "u": 0.3, "v": 0.3, "radius_norm": 0.02, "item_id": "F" }));
+        assert!(matches!(friend, Err(DaemonError::Forbidden(_))), "a friend's item must be refused: {friend:?}");
+        let not_owner = store.room_item_local(&json!({ "room_id": room_id, "origin": "friend", "event": {
+            "kind": "circle", "surface_id": "s1", "actor_id": "actor:ai-1", "u": 0.3, "v": 0.3, "radius_norm": 0.02, "item_id": "G" } }));
+        assert!(matches!(not_owner, Err(DaemonError::Forbidden(_))));
+        assert!(frames().is_empty(), "a friend's item produced a frame");
+
+        // op_surface_draw no longer sends by itself: the overlay's report is the only send.
+        ask("surface_draw", json!({ "surface_id": "s1", "actor_id": "actor:ai-1", "acl_mode": "draw",
+            "draw_kind": "circle", "u": 0.5, "v": 0.5, "radius": 10, "item_id": "P" })).unwrap();
+        assert!(frames().is_empty(), "op_surface_draw sent a frame by itself");
+
+        let _ = relay.kill();
+        let _ = relay.wait();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A friend's cursor reaches the owner's app as `room.cursor.show` (checked sender, not a placed item),
+    /// nothing a friend sends goes back out, a friend cannot move the owner's AI by using its id, and leaving,
+    /// removal or the share ending forgets the cursor.
+    #[test]
+    fn a_friends_cursor_is_a_frame_and_nothing_a_friend_sends_goes_back_out() {
+        use surface_bridge_engine::room_crypto::{EnvelopeSealer, RoomDataKey};
+        let dir = temp_test_dir("friend-cursor");
+        let state = test_state(&dir);
+        let store = SurfacesPartyStore::new(&dir, &[repo_root()]);
+        let (mut relay, origin) = spawn_ephemeral_signal_server(&[repo_root()]).unwrap();
+        let ask = |op: &str, req: Value| store.dispatch_surface_op(&state, op, req.as_object().unwrap(), None);
+        let share = ask("surface_share", json!({
+            "signal_url": origin, "peer_actor": "link", "ttl_seconds": 3600,
+            "surfaces": [{ "surface_id": "s1", "kind": "display", "title": "Screen", "width": 1440, "height": 900 }],
+        })).unwrap();
+        let room_id = share["room_id"].as_str().unwrap().to_string();
+        ask("surface_join", json!({ "actor_id": "actor:friend", "acl_mode": "draw" })).unwrap();
+        let e2ee_key = store.inner.lock().unwrap().rooms[&room_id].e2ee_key.clone();
+        let mut sealer = EnvelopeSealer::new(RoomDataKey::derive(&e2ee_key, &room_id).unwrap());
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        store.attach_app_link("sess-1", tx);
+        let frames = || -> Vec<Value> {
+            rx.try_iter().map(|raw| serde_json::from_str::<Value>(&raw).unwrap()).collect()
+        };
+        let send = |sealer: &mut EnvelopeSealer, actor: &str, event: Value| {
+            let plain = json!({ "type": "overlay.event", "event": event });
+            let payload = sealer.seal_text("s1", actor, &plain).unwrap();
+            store.room_message_in(&state, &json!({ "room_id": room_id, "from_actor": "actor:friend", "payload": payload }))
+        };
+
+        // The friend's cursor: one frame, to the app, naming the checked sender.
+        send(&mut sealer, "actor:friend", json!({ "kind": "cursor", "u": 0.5, "v": 0.25, "surface_id": "s1",
+            "actor_id": "actor:friend", "display_name": "Sam", "color": "#FF0000" })).unwrap();
+        let f = frames();
+        let shows: Vec<&Value> = f.iter().filter(|x| x["type"] == "room.cursor.show").collect();
+        assert_eq!(shows.len(), 1, "one cursor frame: {f:?}");
+        assert_eq!(shows[0]["data"]["whose"], "actor:friend");
+        assert_eq!(shows[0]["data"]["is_person"], true);
+        assert_eq!(shows[0]["data"]["gone"], false);
+        assert_eq!(shows[0]["data"]["colour"], "#FF0000");
+        assert!(f.iter().all(|x| x["type"] != "room.message.out"), "a friend's cursor went back out: {f:?}");
+
+        // A friend cannot move the owner's AI by using its id: the sealed item's actor must be the sender.
+        let spoof = send(&mut sealer, "actor:friend", json!({ "kind": "cursor", "u": 0.1, "v": 0.1, "surface_id": "s1",
+            "actor_id": "ai-claude", "display_name": "Claude" }));
+        assert!(spoof.is_err(), "a friend used the owner's AI id");
+        assert!(frames().iter().all(|x| x["type"] != "room.cursor.show" || x["data"]["whose"] == "actor:friend"));
+
+        // The pointer leaves the shared picture: the friend's cursor is told it is gone.
+        send(&mut sealer, "actor:friend", json!({ "kind": "cursor", "u": 0.5, "v": 0.25, "surface_id": "s1",
+            "actor_id": "actor:friend", "gone": true })).unwrap();
+        let f = frames();
+        assert!(f.iter().any(|x| x["type"] == "room.cursor.show" && x["data"]["gone"] == true), "{f:?}");
+
+        // Leaving forgets the friend.
+        store.room_person_left(&json!({ "room_id": room_id, "actor_id": "actor:friend", "removed": false })).unwrap();
+        let f = frames();
+        assert!(f.iter().any(|x| x["type"] == "room.cursor.forget" && x["data"]["whose"] == "actor:friend"), "{f:?}");
+
+        // The share ends: every friend whose cursor is shown is forgotten.
+        send(&mut sealer, "actor:friend", json!({ "kind": "cursor", "u": 0.4, "v": 0.4, "surface_id": "s1",
+            "actor_id": "actor:friend" })).unwrap();
+        frames();
+        ask("surface_stop", json!({ "room_id": room_id })).unwrap();
+        let f = frames();
+        assert!(f.iter().any(|x| x["type"] == "room.cursor.forget" && x["data"]["whose"] == "actor:friend"), "{f:?}");
+
+        let _ = relay.kill();
+        let _ = relay.wait();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The app drops and comes back: it is sent each drawing still on screen, and no erased one.
+    /// Two drawings are made while the app is away, then one is erased: exactly one arrives on attach.
+    #[test]
+    fn a_reconnecting_app_is_sent_the_drawings_still_on_screen_and_only_those() {
+        let dir = temp_test_dir("reattach");
+        let state = test_state(&dir);
+        let store = SurfacesPartyStore::new(&dir, &[repo_root()]);
+        let (mut relay, origin) = spawn_ephemeral_signal_server(&[repo_root()]).unwrap();
+        let ask = |op: &str, req: Value| store.dispatch_surface_op(&state, op, req.as_object().unwrap(), None);
+        ask("surface_share", json!({
+            "signal_url": origin, "peer_actor": "link", "ttl_seconds": 3600,
+            "surfaces": [{ "surface_id": "s1", "kind": "display", "title": "Screen", "width": 1440, "height": 900 }],
+        })).unwrap();
+
+        // No app is attached: the drawings are still remembered for the app's return.
+        let room_id = store.inner.lock().unwrap().rooms.keys().next().unwrap().clone();
+        let draw = |item: &str, kind: &str| store.room_item_local(&json!({
+            "room_id": room_id, "origin": "owner", "event": {
+                "kind": kind, "surface_id": "s1", "actor_id": "actor:ai-1", "u": 0.3, "v": 0.3,
+                "radius_norm": 0.02, "item_id": item } }));
+        draw("A", "circle").unwrap();
+        draw("B", "circle").unwrap();
+        draw("A", "erase").unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        store.attach_app_link("sess-1", tx);
+        let sent: Vec<Value> = rx.try_iter().map(|raw| serde_json::from_str(&raw).unwrap()).collect();
+        let outs: Vec<&Value> = sent.iter().filter(|f| f["type"] == "room.message.out").collect();
+        assert_eq!(outs.len(), 1, "exactly one drawing still on screen should arrive: {sent:?}");
+        assert_eq!(outs[0]["data"]["lane"], "control");
+        assert_eq!(outs[0]["data"]["from_actor"], "actor:ai-1");
+        assert!(outs[0]["data"]["to_actor"].is_null());
+
+        let _ = relay.kill();
+        let _ = relay.wait();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Someone invited after the room opened is in its roster, and a changed permission reaches the
+    /// bridge. Both go through the real operations: `surface_join`, `surface_acl`, and `room.message.in`.
+    #[test]
+    fn a_person_invited_later_can_draw_and_a_changed_permission_arrives() {
+        use surface_bridge_engine::room_crypto::{EnvelopeSealer, RoomDataKey};
+        let dir = temp_test_dir("late-invite");
+        let state = test_state(&dir);
+        let store = SurfacesPartyStore::new(&dir, &[repo_root()]);
+        let (mut relay, origin) = spawn_ephemeral_signal_server(&[repo_root()]).unwrap();
+        let ask = |op: &str, req: Value| store.dispatch_surface_op(&state, op, req.as_object().unwrap(), None);
+        let share = ask("surface_share", json!({
+            "signal_url": origin, "peer_actor": "link", "ttl_seconds": 3600,
+            "surfaces": [{ "surface_id": "s1", "kind": "display", "title": "Screen", "width": 1440, "height": 900 }],
+        })).unwrap();
+        let room_id = share["room_id"].as_str().unwrap().to_string();
+
+        // Invited after the room opened, through the same operation the share sheet uses.
+        ask("surface_join", json!({ "actor_id": "actor:late", "acl_mode": "draw" })).unwrap();
+        let e2ee_key = store.inner.lock().unwrap().rooms[&room_id].e2ee_key.clone();
+        let mut sealer = EnvelopeSealer::new(RoomDataKey::derive(&e2ee_key, &room_id).unwrap());
+        let sealed = |sealer: &mut EnvelopeSealer| {
+            let plain = json!({ "type": "overlay.event", "event": {
+                "kind": "circle", "u": 0.5, "v": 0.5, "radius_norm": 0.05,
+                "surface_id": "s1", "actor_id": "actor:late", "item_id": "late-1" } });
+            sealer.seal_text("s1", "actor:late", &plain).unwrap()
+        };
+        let message = |payload: String| store.room_message_in(&state, &json!({
+            "room_id": room_id, "from_actor": "actor:late", "payload": payload,
+        }));
+        assert!(message(sealed(&mut sealer)).is_ok(), "a person invited after the room opened must be let in");
+
+        // Permission changed to view: the same kind of item is refused at once.
+        ask("surface_acl", json!({ "actor_id": "actor:late", "acl_mode": "view" })).unwrap();
+        let refused = message(sealed(&mut sealer));
+        assert!(matches!(refused, Err(DaemonError::Forbidden(_))), "a view-only person drew: {refused:?}");
+
+        let _ = relay.kill();
+        let _ = relay.wait();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn stopping_one_person_ends_their_access_and_a_share_ends_on_time() {
         let dir = temp_test_dir("remove-one");
@@ -5036,7 +5393,8 @@ mod tests {
         let _ = relay.kill();
         let _ = relay.wait();
         assert!(ask("share_revoke", gone).is_err(), "said stopped while the relay never heard");
-        assert!(ask("surface_list", json!({})).unwrap()["invites"].get("actor:maya").is_some());
+        // The relay was never told, so the caller hears an error, but Maya's access is already gone here.
+        assert!(ask("surface_list", json!({})).unwrap()["invites"].get("actor:maya").is_none());
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -9,9 +9,8 @@ import XdiveCore
 
 // MARK: - Hermetic Test Doubles for Live Media Producer
 
-private final class MockCaptureBackend: ActorSurfaceCaptureBackend, @unchecked Sendable {
+private final class MockCaptureBackend: ActorSurfaceCaptureBackend, ActorSurfaceBufferCaptureBackend, @unchecked Sendable {
     var hasScreenRecordingAccess: Bool = true
-    var shouldReturnNilStream: Bool = false
     private let lock = NSLock()
     private var _startedDisplayCalls = 0
     private var _stoppedCalls = 0
@@ -54,7 +53,6 @@ private final class MockCaptureBackend: ActorSurfaceCaptureBackend, @unchecked S
         onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
-        if shouldReturnNilStream { return nil }
         lock.lock()
         _startedDisplayCalls += 1
         lock.unlock()
@@ -78,6 +76,41 @@ private final class MockCaptureBackend: ActorSurfaceCaptureBackend, @unchecked S
         }
     }
 
+    func startDisplayBufferStream(
+        actorID: String,
+        displayID: CGDirectDisplayID,
+        label: String,
+        maxEdgePx: Int,
+        maxFPS: Int,
+        keepOut: ScreenKeepOutInputs,
+        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onEnded: @escaping @Sendable (String) -> Void
+    ) async -> ActorSurfaceStreamToken? {
+        lock.lock()
+        _startedDisplayCalls += 1
+        lock.unlock()
+        var buffer: CVPixelBuffer?
+        if CVPixelBufferCreate(nil, 64, 48, kCVPixelFormatType_32BGRA, nil, &buffer) == kCVReturnSuccess, let buffer {
+            onBuffer(buffer)
+        }
+        return ActorSurfaceStreamToken { [weak self] in
+            self?.lock.lock()
+            self?._stoppedCalls += 1
+            self?.lock.unlock()
+        }
+    }
+
+    func startWindowBufferStream(
+        actorID: String,
+        candidate: ActorSurfaceWindowCandidate,
+        maxEdgePx: Int,
+        maxFPS: Int,
+        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onEnded: @escaping @Sendable (String) -> Void
+    ) async -> ActorSurfaceStreamToken? {
+        await startWindowStream(actorID: actorID, candidate: candidate, maxEdgePx: maxEdgePx, maxFPS: maxFPS, onFrame: { _ in }, onEnded: onEnded)
+    }
+
     static func makeSolidCGImage(width: Int, height: Int) -> CGImage? {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
@@ -97,42 +130,26 @@ private final class MockCaptureBackend: ActorSurfaceCaptureBackend, @unchecked S
     }
 }
 
-private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked Sendable {
-    struct Upload: Sendable {
-        let signalOrigin: URL
-        let roomID: String
-        let surfaceID: String
-        let hostToken: String
-        let payloadJSON: Data
+/// A room that opens and never sends anything: the share is live, and nobody is in it.
+private final class QuietRoom: RoomVideoRoomTransport, @unchecked Sendable {
+    func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
+        [:]
     }
 
-    private let lock = NSLock()
-    private var _uploads: [Upload] = []
-
-    var uploads: [Upload] {
-        lock.lock()
-        defer { lock.unlock() }
-        return _uploads
-    }
-
-    func uploadEncryptedFrame(
-        signalOrigin: URL,
+    func readEvents(
+        origin: URL,
         roomID: String,
-        surfaceID: String,
-        hostToken: String,
-        payloadJSON: Data
+        token: String,
+        onOpen: @escaping @Sendable () -> Void,
+        onEvent: @escaping @Sendable (String, [String: Any]) -> Void
     ) async throws {
-        lock.lock()
-        _uploads.append(Upload(
-            signalOrigin: signalOrigin,
-            roomID: roomID,
-            surfaceID: surfaceID,
-            hostToken: hostToken,
-            payloadJSON: payloadJSON
-        ))
-        lock.unlock()
+        onOpen()
+        try await Task.sleep(for: .seconds(3600))
     }
 }
+
+/// 32 bytes, base64url: a room's key.
+private let roomKey = String(repeating: "A", count: 43)
 
 // MARK: - Phase 4D-3 Hostile Verification Suite (H1, H2, H3, Producer Lifecycle + E2EE)
 
@@ -329,18 +346,28 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
     /// The sharing server restarted, and the app sent the screen to a room that was gone for as long as it ran.
     @MainActor
     @Test func aShareStopsWhenItsRoomIsGone() async throws {
-        final class GoneRoom: LiveShareFrameUploader, @unchecked Sendable {
-            func uploadEncryptedFrame(signalOrigin: URL, roomID: String, surfaceID: String, hostToken: String, payloadJSON: Data) async throws {
-                throw LiveShareRoomClosed()
+        final class GoneRoom: RoomVideoRoomTransport, @unchecked Sendable {
+            func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
+                throw RoomVideoRoomGone()
+            }
+
+            func readEvents(
+                origin: URL,
+                roomID: String,
+                token: String,
+                onOpen: @escaping @Sendable () -> Void,
+                onEvent: @escaping @Sendable (String, [String: Any]) -> Void
+            ) async throws {
+                throw RoomVideoRoomGone()
             }
         }
         let screen = MockCaptureBackend()
         let share = LiveSurfaceShareController(
-            frameProducer: LiveShareFrameProducer(captureBackend: screen, uploader: GoneRoom(), fallbackCapture: { _ in nil }),
+            videoSender: RoomVideoSender(captureBackend: screen, room: GoneRoom()),
             transport: { _ in
                 ["ok": true, "room_id": "room-1", "signal_url": "https://join.example", "host_token": "h",
                  "public_url": "https://join.example/r/room-1#t=p", "reach_scope": "global",
-                 "e2ee_key": LiveShareE2EECrypto.generateRootKey()]
+                 "e2ee_key": roomKey]
             }
         )
         #expect(await share.startSharing())
@@ -354,16 +381,15 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
     @MainActor
     @Test func aLinkMadeAheadSendsNothingUntilItIsHandedOut() async throws {
         let screen = MockCaptureBackend()
-        let uploader = RecordingFrameUploader()
         var rooms = 0
         var stopped: [String] = []
-        let key = LiveShareE2EECrypto.generateRootKey()
+        let key = roomKey
         var room: [String: Any] {
             ["ok": true, "active": true, "room_id": "room-\(rooms)", "signal_url": "https://join.example", "host_token": "h",
              "public_url": "https://join.example/r/room-\(rooms)#t=p", "reach_scope": "global", "e2ee_key": key]
         }
         let share = LiveSurfaceShareController(
-            frameProducer: LiveShareFrameProducer(captureBackend: screen, uploader: uploader, fallbackCapture: { _ in nil }),
+            videoSender: RoomVideoSender(captureBackend: screen, room: QuietRoom()),
             transport: { payload in
                 switch payload["op"] as? String {
                 case "surface_share":
@@ -379,7 +405,7 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
         )
         func sending() async throws -> Bool {
             for _ in 0..<10 where !share.isStreamingMedia { try await Task.sleep(for: .milliseconds(50)) }
-            return share.isStreamingMedia || screen.startedDisplayCalls > 0 || !uploader.uploads.isEmpty
+            return share.isStreamingMedia || screen.startedDisplayCalls > 0
         }
 
         #expect(await share.ensureShareLink())
@@ -402,20 +428,14 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
     }
 
     @MainActor
-    @Test func screenCaptureKitProducerPublishesAES256GCMFramesAndStopsCleanly() async throws {
+    @Test func aShareStartsTheRoomSenderAndStopsItsCapture() async throws {
         let mockBackend = MockCaptureBackend()
-        let uploader = RecordingFrameUploader()
-        let producer = LiveShareFrameProducer(
-            captureBackend: mockBackend,
-            uploader: uploader,
-            fallbackCapture: { _ in MockCaptureBackend.makeSolidCGImage(width: 64, height: 48) }
-        )
 
-        let rootKey = LiveShareE2EECrypto.generateRootKey()
+        let rootKey = roomKey
         var stopCalled = false
 
         let controller = LiveSurfaceShareController(
-            frameProducer: producer,
+            videoSender: RoomVideoSender(captureBackend: mockBackend, room: QuietRoom()),
             transport: { payload in
                 let op = (payload["op"] as? String) ?? ""
                 switch op {
@@ -451,126 +471,48 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
         let started = await controller.startSharing()
         #expect(started)
 
-        // The link comes back first; access rules sync and capture starts after it.
-        // Wait up to 1.5s for that and the async JPEG encode + AES-256-GCM encrypt + upload.
+        // Capture starts with the share; pictures go to each person in the room, not through the server.
         for _ in 0..<30 {
-            if controller.isStreamingMedia, !uploader.uploads.isEmpty { break }
+            if controller.isStreamingMedia { break }
             try await Task.sleep(for: .milliseconds(50))
         }
         #expect(controller.isStreamingMedia)
-        #expect(producer.isRunning)
+        #expect(controller.videoSender.isRunning)
         #expect(mockBackend.startedDisplayCalls == 1)
-
-        let firstUpload = try #require(uploader.uploads.first, "Expected at least one encrypted frame upload")
-        #expect(firstUpload.roomID == "room-e2ee-live")
-        #expect(firstUpload.surfaceID == "surf-main-display")
-        #expect(firstUpload.hostToken == "htok_secret_host")
-
-        let jsonObj = try #require(try JSONSerialization.jsonObject(with: firstUpload.payloadJSON) as? [String: Any])
-        #expect(jsonObj["encrypted"] as? Bool == true)
-        let envelope = try #require(jsonObj["envelope"] as? [String: Any])
-        #expect(envelope["alg"] as? String == "A256GCM")
-
-        // Decrypt with k_data and verify valid JPEG SOI magic bytes (0xFF 0xD8 0xFF)
-        let decryptedJPEG = try LiveShareE2EECrypto.decryptFrameEnvelope(
-            rootKeyB64Url: rootKey,
-            roomID: "room-e2ee-live",
-            envelope: envelope
-        )
-        #expect(decryptedJPEG.count > 100)
-        #expect(decryptedJPEG[0] == 0xFF && decryptedJPEG[1] == 0xD8 && decryptedJPEG[2] == 0xFF)
-
-        // Wrong key MUST fail closed
-        let wrongKey = LiveShareE2EECrypto.generateRootKey()
-        #expect(throws: LiveShareE2EEError.self) {
-            _ = try LiveShareE2EECrypto.decryptFrameEnvelope(
-                rootKeyB64Url: wrongKey,
-                roomID: "room-e2ee-live",
-                envelope: envelope
-            )
-        }
 
         // Stop sharing tears down capture and calls surface_stop
         let stopped = await controller.stopSharing()
         #expect(stopped)
         #expect(stopCalled)
-        #expect(!producer.isRunning)
+        #expect(!controller.videoSender.isRunning)
         #expect(!controller.isStreamingMedia)
         #expect(mockBackend.stoppedCalls == 1)
     }
 
-    @Test func producerFallsBackToCGDisplayImageWhenScreenCaptureKitUnavailable() async throws {
-        let mockBackend = MockCaptureBackend()
-        mockBackend.shouldReturnNilStream = true
-        let uploader = RecordingFrameUploader()
-        let producer = LiveShareFrameProducer(
-            captureBackend: mockBackend,
-            uploader: uploader,
-            fallbackCapture: { _ in MockCaptureBackend.makeSolidCGImage(width: 48, height: 32) }
-        )
-
-        let rootKey = LiveShareE2EECrypto.generateRootKey()
-        let target = LiveShareFrameProducer.PublishTarget(
-            signalOrigin: try #require(URL(string: "https://join.goxdive.com")),
-            roomID: "room-fallback-1",
-            surfaceID: "surf-main-display",
-            actorID: "host",
-            hostToken: "htok_fb",
-            e2eeRootKey: rootKey
-        )
-
-        let started = await producer.start(target: target)
-        #expect(started)
-        #expect(producer.usingFallbackCapture)
-
-        for _ in 0..<30 {
-            if !uploader.uploads.isEmpty { break }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(!uploader.uploads.isEmpty)
-        producer.stop()
-        #expect(!producer.isRunning)
-    }
-
-    /// Choosing one app never sends anything else: not when it is closed, and not when its window closes.
-    @Test func sharingOneAppNeverSendsTheWholeScreen() async throws {
+    /// Choosing one window never sends anything else: not when it is gone, and not when it closes.
+    @MainActor
+    @Test func sharingOneWindowNeverSendsTheWholeScreen() async throws {
         let screen = MockCaptureBackend()
-        let uploader = RecordingFrameUploader()
-        let producer = LiveShareFrameProducer(
-            captureBackend: screen,
-            uploader: uploader,
-            fallbackCapture: { _ in MockCaptureBackend.makeSolidCGImage(width: 48, height: 32) }
-        )
-        func target(_ scope: String, _ name: String?) throws -> LiveShareFrameProducer.PublishTarget {
-            LiveShareFrameProducer.PublishTarget(
+        let sender = RoomVideoSender(captureBackend: screen, room: QuietRoom())
+        var ended: String?
+        func start(_ scope: String, _ chosen: String?) async throws -> Bool {
+            let target = RoomVideoSender.Target(
                 signalOrigin: try #require(URL(string: "https://join.example")),
                 roomID: "room", surfaceID: "s", actorID: "host", hostToken: "h",
-                e2eeRootKey: LiveShareE2EECrypto.generateRootKey(),
-                scopeID: scope, scopeTarget: name
+                e2eeKey: roomKey, scopeID: scope, scopeTarget: chosen
             )
-        }
-        func nothingSent() async throws -> Bool {
-            try await Task.sleep(for: .milliseconds(400))
-            return screen.startedDisplayCalls == 0 && uploader.uploads.isEmpty && !producer.isRunning
+            return await sender.start(target: target) { why in Task { @MainActor in ended = why } }
         }
         screen.openWindows = [.init(windowID: 7, appName: "Mail", title: "Notes from the meeting", bounds: CGRect(x: 0, y: 0, width: 800, height: 600))]
-        #expect(try await !producer.start(target: target("window", "Notes")), "Mail is not Notes")
-        #expect(try await nothingSent())
-        #expect(try await !producer.start(target: target("window", nil)), "no app was picked")
-        #expect(try await nothingSent())
-        for scope in ["layer", "custom"] {
-            #expect(try await !producer.start(target: target(scope, "Notes")))
-            #expect(try await nothingSent())
+        for (scope, chosen) in [("window", "8"), ("window", "Mail"), ("window", nil), ("layer", "7"), ("custom", "7"), ("display", "A display that was unplugged")] {
+            #expect(try await !start(scope, chosen), "\(scope) \(chosen ?? "nothing")")
+            #expect(screen.startedDisplayCalls == 0 && !sender.isRunning)
         }
-        #expect(try await !producer.start(target: target("display", "A display that was unplugged")))
-        #expect(try await nothingSent())
-
-        final class Why: @unchecked Sendable { var text: String? }
-        let ended = Why()
-        #expect(try await producer.start(target: target("window", "mail"), onStopped: { ended.text = $0 }))
-        #expect(producer.isRunning)
+        #expect(try await start("window", "7"))
+        #expect(sender.isRunning)
         screen.windowEnded?("window closed")
-        #expect(try await nothingSent(), "the screen was sent after the window closed")
-        #expect(ended.text != nil)
+        for _ in 0..<40 where ended == nil { try await Task.sleep(for: .milliseconds(25)) }
+        #expect(ended == "window closed")
+        #expect(screen.startedDisplayCalls == 0 && !sender.isRunning, "the screen was sent after the window closed")
     }
 }

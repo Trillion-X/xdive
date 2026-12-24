@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import XdiveCore
+import struct XdiveRoomKit.RoomCursorFrame // by name: the room kit has its own JSONValue
 
 public struct SessionConfig {
     public var brainURL = URL(string: Xdive.defaultBrainURL)!
@@ -465,6 +466,7 @@ public final class ClientSession {
             }
         }
         brainVerified = true
+        ClientSession.current = self
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
@@ -1004,6 +1006,37 @@ public final class ClientSession {
         send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
     }
 
+    /// Receives each room.message.out on the main actor, in the order the daemon sent them.
+    public static var roomMessageOut: (@MainActor (RoomMessageOutData) -> Void)?
+    /// A friend's cursor (room.cursor.show), and a friend's cursors leaving (room.cursor.forget: room, whose).
+    public static var roomCursorShow: (@MainActor (RoomCursorFrame) -> Void)?
+    public static var roomCursorForget: (@MainActor (_ roomID: String, _ whose: String) -> Void)?
+
+    /// The room.cursor.show body as a RoomCursorFrame; nil when a field is missing or wrong.
+    static func roomCursorFrame(_ value: JSONValue) -> RoomCursorFrame? {
+        guard let data = try? JSONEncoder().encode(value),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        return RoomCursorFrame(dict)
+    }
+
+    /// The owner's own item on the shared screen (room.item.local). The daemon seals it for the friends.
+    public func sendRoomItem(_ body: [String: Any]) {
+        guard let data = try? JSONSerialization.data(withJSONObject: body),
+              let value = try? JSONDecoder().decode(JSONValue.self, from: data) else { return }
+        send(RoomFrames.itemLocal, value, whilePaused: true)
+    }
+
+    /// Room frames (room.message.in, room.person.left) on this web socket. They go out while the mic is paused:
+    /// pausing sets only `micPaused` (applyMicPaused), never `brainVerified`, so `mayReach` stays true.
+    public func sendRoomFrame(_ frame: RoomFrame) {
+        switch frame {
+        case let .messageIn(roomID, fromActor, payload):
+            send(RoomFrames.messageIn, RoomMessageInData(room_id: roomID, from_actor: fromActor, payload: payload), whilePaused: true)
+        case let .personLeft(roomID, actorID, removed):
+            send(RoomFrames.personLeft, RoomPersonLeftData(room_id: roomID, actor_id: actorID, removed: removed), whilePaused: true)
+        }
+    }
+
     public func sendAudio(_ chunk: Data, seq: UInt32) {
         if micPaused { spotter.feed(chunk); return }  // paused: on this device only, never to the brain
         guard mayTalk else { return }
@@ -1488,6 +1521,19 @@ public final class ClientSession {
                 }
                 queue += fresh.map { var w = $0; if w.frame_seq == nil { w.frame_seq = c.frame_seq }; return w }
                 pump()
+            }
+        case RoomFrames.messageOut:
+            if let message = try? env.payload(RoomMessageOutData.self) {
+                // handle runs on the main queue (BrainConnection), so the order the daemon sent them is kept.
+                MainActor.assumeIsolated { ClientSession.roomMessageOut?(message) }
+            }
+        case RoomFrames.cursorShow:
+            if let frame = Self.roomCursorFrame(env.data) {
+                MainActor.assumeIsolated { ClientSession.roomCursorShow?(frame) }
+            }
+        case RoomFrames.cursorForget:
+            if let room = env.data["room_id"]?.string, let whose = env.data["whose"]?.string {
+                MainActor.assumeIsolated { ClientSession.roomCursorForget?(room, whose) }
             }
         case "computer.escalated":
             if case .object(let map) = env.data {
@@ -2093,5 +2139,6 @@ public final class ClientSession {
         }
     }
 
-    nonisolated(unsafe) static weak var current: ClientSession?
+    /// The owner's session, set when the brain verifies it. Room frames go out on it (see sendRoomFrame).
+    public nonisolated(unsafe) static weak var current: ClientSession?
 }

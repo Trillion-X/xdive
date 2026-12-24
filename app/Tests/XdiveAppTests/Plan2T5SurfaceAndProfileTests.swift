@@ -610,7 +610,6 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
             let descriptors: [RemoteWebRTCSurfaceDescriptor]
             init(descriptors: [RemoteWebRTCSurfaceDescriptor]) { self.descriptors = descriptors }
             func joinRoom(signalURL: URL, roomID: String, token: String) async throws -> [RemoteWebRTCSurfaceDescriptor] { descriptors }
-            func fetchFrameData(signalURL: URL, roomID: String, surfaceID: String, token: String) async throws -> (data: Data, seq: Int)? { nil }
             func sendOffer(signalURL: URL, roomID: String, token: String, sdp: String, surfaceID: String?) async throws {}
             func sendAnswer(signalURL: URL, roomID: String, token: String, sdp: String, surfaceID: String?) async throws {}
             func sendICECandidate(signalURL: URL, roomID: String, token: String, candidateJSON: String, surfaceID: String?) async throws {}

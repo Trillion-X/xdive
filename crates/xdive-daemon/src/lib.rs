@@ -40,6 +40,7 @@ pub mod socket;
 pub mod sound_gestures;
 pub mod state;
 pub mod stickers_media;
+pub mod room_bridge;
 pub mod surfaces_party;
 pub mod target_resolver;
 pub mod title_resolver;
@@ -78,6 +79,7 @@ impl DaemonHandle {
         let url_file = config.screen_layer_url_file.clone();
 
         let state = Arc::new(DaemonState::new(config));
+        state.surfaces_party().attach_owner(Arc::downgrade(&state));
         let shutdown = Arc::new(AtomicBool::new(false));
 
         let http_server = HttpServer::bind(&http_host, http_port)?;

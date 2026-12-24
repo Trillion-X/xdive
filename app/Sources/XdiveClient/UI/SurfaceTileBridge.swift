@@ -2,7 +2,6 @@ import AppKit
 import Combine
 import CoreGraphics
 import Foundation
-import ImageIO
 import XdiveCore
 
 // MARK: - Unified Surface Tile Contract (Local + Remote WebRTC = Same Actor)
@@ -784,7 +783,6 @@ public struct RemoteWebRTCSurfaceDescriptor: Equatable, Sendable {
 /// Injectable transport for connecting `RemoteWebRTCSurfaceBridge` to `signal_server.mjs` or a mock in tests.
 public protocol RemoteSurfaceSignalingTransport: Sendable {
     func joinRoom(signalURL: URL, roomID: String, token: String) async throws -> [RemoteWebRTCSurfaceDescriptor]
-    func fetchFrameData(signalURL: URL, roomID: String, surfaceID: String, token: String) async throws -> (data: Data, seq: Int)?
     func sendOffer(signalURL: URL, roomID: String, token: String, sdp: String, surfaceID: String?) async throws
     func sendAnswer(signalURL: URL, roomID: String, token: String, sdp: String, surfaceID: String?) async throws
     func sendICECandidate(signalURL: URL, roomID: String, token: String, candidateJSON: String, surfaceID: String?) async throws
@@ -808,23 +806,6 @@ public final class URLSessionRemoteSurfaceSignalingTransport: RemoteSurfaceSigna
         req.httpBody = Data("{}".utf8)
         let (data, _) = try await session.data(for: req)
         return Self.parseSurfaces(from: data, roomID: roomID)
-    }
-
-    public func fetchFrameData(signalURL: URL, roomID: String, surfaceID: String, token: String) async throws -> (data: Data, seq: Int)? {
-        let url = signalURL
-            .appendingPathComponent("rooms")
-            .appendingPathComponent(roomID)
-            .appendingPathComponent("frames")
-            .appendingPathComponent(surfaceID)
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await session.data(for: req)
-        guard let http = response as? HTTPURLResponse, http.statusCode == 200, !data.isEmpty else {
-            return nil
-        }
-        let seq = Int(http.value(forHTTPHeaderField: "x-surface-seq") ?? "1") ?? 1
-        return (data, seq)
     }
 
     public func sendOffer(signalURL: URL, roomID: String, token: String, sdp: String, surfaceID: String?) async throws {
@@ -945,13 +926,6 @@ public final class RemoteWebRTCSurfaceBridge: ObservableObject {
         }
     }
 
-    /// Ingest a raw JPEG/PNG frame payload pushed by WebRTC or HTTP frame-relay fallback.
-    @discardableResult
-    public func ingestEncodedFrame(data: Data, surfaceID: String, seq: Int? = nil) -> ActorSurfaceFrame? {
-        guard let cgImage = Self.decodeCGImage(from: data) else { return nil }
-        return ingestFrameImage(cgImage, surfaceID: surfaceID, seq: seq)
-    }
-
     /// Bind an already-decoded `CGImage` from a remote WebRTC video track directly into the tile feed.
     @discardableResult
     public func ingestFrameImage(_ image: CGImage, surfaceID: String, seq: Int? = nil) -> ActorSurfaceFrame? {
@@ -989,21 +963,6 @@ public final class RemoteWebRTCSurfaceBridge: ObservableObject {
         return frame
     }
 
-    /// Poll one fresh frame over the room's `/frames/:surfaceId` endpoint (fallback when direct WebRTC media track is absent).
-    @discardableResult
-    public func refreshFrame(surfaceID: String) async throws -> ActorSurfaceFrame? {
-        guard let room = activeRoom else { return nil }
-        guard let fetched = try await transport.fetchFrameData(
-            signalURL: room.signalURL,
-            roomID: room.roomID,
-            surfaceID: surfaceID,
-            token: room.token
-        ) else {
-            return nil
-        }
-        return ingestEncodedFrame(data: fetched.data, surfaceID: surfaceID, seq: fetched.seq)
-    }
-
     /// Forward an ACL-checked interactive input envelope over signaling `/input` to the remote peer's host.
     public func forwardInput(_ routed: SurfaceRoutedInput) async throws {
         guard let room = activeRoom else { return }
@@ -1031,10 +990,5 @@ public final class RemoteWebRTCSurfaceBridge: ObservableObject {
                     frame: frames[desc.surfaceID]
                 )
             }
-    }
-
-    public static func decodeCGImage(from data: Data) -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
     }
 }

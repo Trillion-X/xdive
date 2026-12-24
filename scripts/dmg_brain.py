@@ -112,7 +112,6 @@ NATIVE_ENGINE_DYLIBS = (
     ("tools/read-what-is-on-screen/do-work/rust", "libread_what_is_on_screen.dylib"),
     ("tools/route-model-calls/do-work/rust", "libmodel_router.dylib"),
     ("tools/serve-a-page-on-this-computer-with-a-token/do-work/rust", "libtoken_gated_room.dylib"),
-    ("tools/share-live-screens-and-surfaces/do-work/rust", "libsurface_bridge_engine.dylib"),
     ("tools/show-an-ai-as-a-living-face/do-work/rust", "libliving_face_catalog.dylib"),
     ("tools/stop-everything-an-ai-is-doing/do-work/rust", "libstop_ai_engine.dylib"),
     ("tools/voice-local-server/do-work/rust", "libvoice_local_client.dylib"),

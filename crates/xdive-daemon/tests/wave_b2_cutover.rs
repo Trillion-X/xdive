@@ -648,7 +648,8 @@ fn wave_b2_shared_surfaces_and_grants_control_ops() {
     assert_eq!(drawn["value"]["ok"], true, "surface_draw failed: {drawn}");
     assert_eq!(drawn["value"]["pixel_coords"]["x"], 960.0);
     assert_eq!(drawn["value"]["pixel_coords"]["y"], 270.0);
-    assert_eq!(drawn["value"]["draw_lines"], json!(["circle 960 270 28"]));
+    // The item id and colour are on the line so the owner's own drawing can be erased or undone later.
+    assert_eq!(drawn["value"]["draw_lines"], json!(["circle 960 270 28 color=#00E5FF @actor-alice-circle"]));
 
     // 6. share_grant, share_access, share_list, share_revoke
     let granted = send_socket(

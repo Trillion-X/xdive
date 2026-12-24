@@ -69,6 +69,8 @@ let package = Package(
         .package(name: "SharedCameraBus", path: "../tools/act-on-what-any-device-sees/do-work/act-on-what-any-device-sees-swift"),
         // Canonical shared macOS menu-bar popover chrome, lossless dictation, and delivery receipts (synced from tool-registry tools/screen-look/do-work/swift; unique dir name avoids SwiftPM 6 identity clash with capture-the-screen/do-work/swift).
         .package(name: "ScreenLookMacChrome", path: "../tools/screen-look/do-work/screen-look-swift"),
+        // Google's WebRTC for the Mac app's live video to each person in a room. Pinned; macOS only.
+        .package(url: "https://github.com/stasel/WebRTC.git", exact: "159.0.0"),
     ] + phonePackages,
     targets: [
         // Pure Foundation + LocalAuthentication biometric gate: protocol, parser, mapping, event planning, kill switch.
@@ -82,10 +84,12 @@ let package = Package(
             name: "XdiveClient",
             dependencies: [
                 "XdiveCore",
+                "XdiveRoomKit",
                 .product(name: "CaptureTheScreen", package: "CaptureTheScreen"),
                 .product(name: "SharedCameraBus", package: "SharedCameraBus"),
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
                 .product(name: "TrillionScreens", package: "ScreenLookMacChrome"),
+                .product(name: "WebRTC", package: "WebRTC", condition: .when(platforms: [.macOS])),
             ],
             resources: [.process("Resources"), .copy("AvatarPacks"), .copy("mac-look"), .copy("mac-look-app")],
             swiftSettings: v5,
@@ -107,7 +111,7 @@ let package = Package(
         ),
         .target(
             name: "XdiveRoomKit",
-            dependencies: phoneLibraries,
+            dependencies: ["XdiveCore"] + phoneLibraries,
             path: "Sources/XdiveRoomKit",
             swiftSettings: v5
         ),
@@ -116,6 +120,7 @@ let package = Package(
             dependencies: [
                 "XdiveCore",
                 "XdiveClient",
+                "XdiveRoomKit",
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
                 .product(name: "TrillionScreens", package: "ScreenLookMacChrome"),
             ],
@@ -149,6 +154,7 @@ let package = Package(
             dependencies: [
                 "XdiveCore",
                 "XdiveClient",
+                "XdiveRoomKit",
                 .product(name: "CaptureTheScreen", package: "CaptureTheScreen"),
                 .product(name: "SharedCameraBus", package: "SharedCameraBus"),
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),

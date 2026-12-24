@@ -156,6 +156,9 @@ public final class RoomTransportClient: ObservableObject {
 
     private var activeLink: RoomFragmentLink?
     private var bearerToken: String?
+    // The room key from the invite's fragment, held in memory only, for sealing ink and pings.
+    private var roomKeyData: Data?
+    private var overlaySeq = 0
     private var customRoutes: [ReachabilityRoute] = []
     private var seenHandoffIDs: [String] = []
     private var seenHandoffSet: Set<String> = []
@@ -294,6 +297,7 @@ public final class RoomTransportClient: ObservableObject {
     public func join(link: RoomFragmentLink, lanOrigin: URL? = nil) async throws {
         activeLink = link
         bearerToken = link.token
+        roomKeyData = link.keyData
         activeRoomURL = link.buildURL()
         customRoutes = Self.defaultRoutes(hostConfig: hostConfig, lanOrigin: lanOrigin, roomOrigin: link.origin)
         phase = .connecting
@@ -310,6 +314,7 @@ public final class RoomTransportClient: ObservableObject {
         let syntheticKey = RoomEnvelopeCrypto.generateRoomKey(byteCount: 32)
         activeLink = try? RoomFragmentLink(roomID: roomID, token: bearerToken, keyData: syntheticKey, origin: origin)
         self.bearerToken = bearerToken
+        roomKeyData = nil
         activeRoomURL = nil
         customRoutes = Self.defaultRoutes(hostConfig: hostConfig, lanOrigin: lanOrigin, roomOrigin: origin)
         phase = .connecting
@@ -326,6 +331,7 @@ public final class RoomTransportClient: ObservableObject {
         pollTask = nil
         activeLink = nil
         bearerToken = nil
+        roomKeyData = nil
         activeRoomURL = nil
         activeRoute = nil
         phase = .idle
@@ -383,6 +389,7 @@ public final class RoomTransportClient: ObservableObject {
         }
         activeLink = nil
         bearerToken = nil
+        roomKeyData = nil
         activeRoomURL = nil
         lastDeliveryNotice = "This share has ended."
     }
@@ -844,6 +851,11 @@ public final class RoomTransportClient: ObservableObject {
             }
         case .spatialStroke, .pointPing:
             url = route.origin.appendingPathComponent("rooms").appendingPathComponent(action.roomID).appendingPathComponent("draw")
+            if let keyData = roomKeyData {
+                // In a room with a key nothing goes out in the clear. A payload that cannot be sealed is not sent.
+                guard let sealed = sealedOverlayBody(action, keyData: keyData) else { return }
+                bodyData = sealed
+            }
         case .voiceSteer:
             struct IncomingSteer: Decodable { let text: String }
             let spokenText = (try? JSONDecoder().decode(IncomingSteer.self, from: action.payloadJSON).text)
@@ -885,6 +897,36 @@ public final class RoomTransportClient: ObservableObject {
         guard (200..<300).contains(http.statusCode) else {
             throw RoomTransportError.httpStatus(http.statusCode, String(data: data, encoding: .utf8) ?? "")
         }
+    }
+
+    private func sealedOverlayBody(_ action: SurfaceAction, keyData: Data) -> Data? {
+        guard let roomID = activeLink?.roomID,
+              let token = bearerToken,
+              let actorID = RoomOverlaySeal.actorID(fromBearerToken: token) else { return nil }
+        let decoder = JSONDecoder()
+        let event: [String: Any]
+        let surfaceID: String
+        switch action.kind {
+        case .spatialStroke:
+            guard let stroke = try? decoder.decode(SpatialStroke.self, from: action.payloadJSON) else { return nil }
+            event = RoomOverlaySeal.strokeEvent(stroke, actorID: actorID)
+            surfaceID = stroke.surfaceID ?? ""
+        case .pointPing:
+            guard let ping = try? decoder.decode(PointPing.self, from: action.payloadJSON) else { return nil }
+            event = RoomOverlaySeal.pingEvent(ping, actorID: actorID)
+            surfaceID = ping.surfaceID ?? ""
+        default:
+            return nil
+        }
+        overlaySeq += 1
+        return try? RoomOverlaySeal.sealedBody(
+            event: event,
+            surfaceID: surfaceID,
+            actorID: actorID,
+            keyData: keyData,
+            roomID: roomID,
+            seq: overlaySeq
+        )
     }
 
     private func applyAuthHeader(to request: inout URLRequest) {

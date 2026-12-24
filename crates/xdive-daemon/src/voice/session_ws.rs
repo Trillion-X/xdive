@@ -787,6 +787,13 @@ impl SessionOutboundTx {
         res
     }
 
+    /// Like `send`, but waits while the writer is behind instead of failing on a full queue.
+    fn send_waiting(&self, msg: OutboundWs) -> Result<(), ()> {
+        let res = self.control.send(msg).map_err(|_| ());
+        self.wakeup.notify();
+        res
+    }
+
     fn push_audio_out(&self, pcm16_le: Vec<u8>, sample_rate_hz: u32, seq: u64) {
         if self.closed.load(Ordering::Acquire) {
             return;
@@ -1052,7 +1059,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         .name("xdive-session-rpc-bridge".to_string())
         .spawn(move || {
             while let Ok(frame_json) = rpc_rx.recv() {
-                if tx_rpc_bridge.send(OutboundWs::Text(frame_json)).is_err() {
+                if tx_rpc_bridge.send_waiting(OutboundWs::Text(frame_json)).is_err() {
                     break;
                 }
             }
@@ -1349,6 +1356,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     tx.bump_playback_gen();
     turn_queue.close();
     stop_actors_poll.store(true, Ordering::Release);
+    state.surfaces_party().detach_app_link(&sess.session_id);
     state.computer_rpc().detach_session(&sess.session_id);
     voice_rt.unregister_session(&sess.session_id);
     drop(rpc_tx);
@@ -1803,6 +1811,9 @@ fn handle_text_frame(
             state
                 .computer_rpc()
                 .attach_session_owned(&sess.session_id, sess.is_owner, rpc_tx.clone());
+            if sess.is_owner {
+                state.surfaces_party().attach_app_link(&sess.session_id, rpc_tx.clone());
+            }
             if sess.is_owner || !state.computer_rpc().has_active_session() {
                 let _ = state.computer_rpc().sync_session_config(
                     Some(&sess.mode),
@@ -2644,6 +2655,22 @@ fn handle_text_frame(
             let reply = match state.route_turn(val) {
                 Ok(res) => json!({ "type": "turn.routed", "ok": true, "value": res }),
                 Err(e) => json!({ "type": "turn.routed", "ok": false, "error": e.message() }),
+            };
+            send_raw_json(tx, &reply);
+        }
+        "room.message.in" | "room.person.left" | "room.item.local" => {
+            let result = if !sess.is_owner {
+                Err(crate::state::DaemonError::Forbidden("only the owner's app may send room messages".to_string()))
+            } else if msg_type == "room.message.in" {
+                state.surfaces_party().room_message_in(state, data)
+            } else if msg_type == "room.item.local" {
+                state.surfaces_party().room_item_local(data)
+            } else {
+                state.surfaces_party().room_person_left(data)
+            };
+            let reply = match result {
+                Ok(value) => json!({ "type": msg_type, "ok": true, "value": value }),
+                Err(e) => json!({ "type": msg_type, "ok": false, "error": e.message() }),
             };
             send_raw_json(tx, &reply);
         }
