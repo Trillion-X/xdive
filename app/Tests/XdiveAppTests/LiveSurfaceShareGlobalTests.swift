@@ -3,6 +3,7 @@ import CoreGraphics
 import Foundation
 import SwiftUI
 import Testing
+import WebRTC
 @testable import XdiveApp
 import XdiveClient
 import XdiveCore
@@ -375,6 +376,58 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(!share.isSharing && !share.isStreamingMedia && share.shareLink == nil)
         #expect(screen.stoppedCalls == 1, "the screen is still captured")
         #expect(share.statusNote == "Sharing stopped because the room closed. Start again for a new link.")
+    }
+
+    @MainActor
+    @Test func aRoomLinkOpensHereAndAnyOtherLinkInTheBrowser() async throws {
+        var opened: [URL] = []
+        let room = RoomVideoSender(room: QuietRoom())
+        let share = LiveSurfaceShareController(guestRoom: room, transport: { _ in [:] }, openURL: { opened.append($0); return true })
+        share.joinLinkDraft = "https://join.example/r/room-1#t=pass&k=\(roomKey)"
+        #expect(share.joinSharedScreen())
+        #expect(share.isInFriendsRoom && room.isRunning && opened.isEmpty)
+        share.leaveRoom()
+        #expect(!share.isInFriendsRoom && !room.isRunning)
+
+        share.joinLinkDraft = "https://meet.example/abc"
+        #expect(share.joinSharedScreen())
+        #expect(!share.isInFriendsRoom && opened.map(\.host) == ["meet.example"])
+
+        share.joinLinkDraft = "https://join.example/r/room-1#t=pass&k=\(roomKey)"
+        #expect(share.joinSharedScreen())
+        room.onWrongHost?()
+        #expect(!share.isInFriendsRoom && !room.isRunning)
+        #expect(share.joinError == "This isn't the person your link came from. Ask them for a new link.")
+    }
+
+    @MainActor
+    @Test func aFriendsScreenOpensTheViewerOnceAndIsGoneAfterLeaving() {
+        let own = FileManager.default.temporaryDirectory.appendingPathComponent("friends-screen-\(UUID())")
+        let store = UserDefaults(suiteName: own.lastPathComponent)!
+        defer {
+            try? FileManager.default.removeItem(at: own)
+            store.removePersistentDomain(forName: own.lastPathComponent)
+        }
+        let state = AppState(store: store, memory: MemoryStore(directory: own))
+        state.actorSurfaceHub = ActorSurfaceStreamHub()
+        var opened = 0
+        state.onOpenSurfaceViewer = { _ in opened += 1 }
+        let room = RoomVideoSender(room: QuietRoom())
+        let share = LiveSurfaceShareController(appState: state, guestRoom: room, transport: { _ in [:] }, openURL: { _ in false })
+        share.joinLinkDraft = "https://join.example/r/room-1#t=pass&k=\(roomKey)"
+        #expect(share.joinSharedScreen() && opened == 0)
+
+        let factory = RTCPeerConnectionFactory()
+        let track = factory.videoTrack(with: factory.videoSource(), trackId: "t")
+        let wide = CGSize(width: 1920, height: 1080)
+        for size in [nil, wide] {
+            room.onScreens?([RoomScreen(from: "ana", name: "Ana", surfaceID: "s", size: size, track: track)])
+        }
+        #expect(state.actorSurfaceHub.shared.map(\.name) == ["Ana"] && state.actorSurfaceHub.shared.first?.size == wide)
+        #expect(opened == 1 && share.joinLinkDraft.isEmpty && share.joinNote == "You're in the room.")
+
+        share.leaveRoom()
+        #expect(state.actorSurfaceHub.shared.isEmpty && !share.isInFriendsRoom && share.joinNote == nil)
     }
 
     /// The mouse passing over Invite once sent the whole screen for an hour.

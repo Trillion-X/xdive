@@ -1652,6 +1652,10 @@ public struct RoomScreen: Identifiable {
     public let size: CGSize?
     public let track: RTCVideoTrack
     public var id: String { "\(from)/\(surfaceID)" }
+
+    public init(from: String, name: String?, surfaceID: String, size: CGSize?, track: RTCVideoTrack) {
+        (self.from, self.name, self.surfaceID, self.size, self.track) = (from, name, surfaceID, size, track)
+    }
 }
 
 // MARK: - One connection

@@ -5,6 +5,7 @@ import SwiftUI
 import TrillionScreens
 import XdiveClient
 import XdiveCore
+import struct XdiveRoomKit.RoomFragmentLink
 import class XdiveRoomKit.RoomItemReporter
 import struct XdiveRoomKit.SharedSurface
 
@@ -122,6 +123,11 @@ final class LiveSurfaceShareController: ObservableObject {
     }
     @Published var statusNote: String?
     @Published var joinError: String?
+    /// This Mac is in somebody else's room.
+    @Published private(set) var isInFriendsRoom = false
+    /// Where joining stands, beside the box the link was pasted in.
+    @Published private(set) var joinNote: String?
+    private let guestRoom: RoomVideoSender
 
     func clearJoinError() {
         if joinError != nil {
@@ -152,11 +158,13 @@ final class LiveSurfaceShareController: ObservableObject {
         appState: AppState? = nil,
         policyRegistry: SharingPolicyRegistry = .shared,
         videoSender: RoomVideoSender? = nil,
+        guestRoom: RoomVideoSender? = nil,
         transport: Transport? = nil,
         openURL: @escaping URLOpener = { NSWorkspace.shared.open($0) }
     ) {
         self.appState = appState
         self.policyRegistry = policyRegistry
+        self.guestRoom = guestRoom ?? RoomVideoSender()
         self.videoSender = videoSender ?? RoomVideoSender(
             personKeyFile: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/room-person-key.json"))
         // Every sender gets the room's bitrate ceiling, so nothing runs at WebRTC's default.
@@ -817,6 +825,11 @@ final class LiveSurfaceShareController: ObservableObject {
             return false
         }
         joinError = nil
+        // A room opens right here. Any other link opens where links open.
+        if let link = try? RoomFragmentLink.parse(url) {
+            joinRoom(link)
+            return true
+        }
         let opened = openURL(url)
         if opened {
             statusNote = "Opened shared screen in your browser."
@@ -824,6 +837,42 @@ final class LiveSurfaceShareController: ObservableObject {
             joinError = "Could not open that link."
         }
         return opened
+    }
+
+    private func joinRoom(_ link: RoomFragmentLink) {
+        var hasShown = false
+        guestRoom.onScreens = { [weak self] screens in
+            guard let self, let appState else { return }
+            appState.actorSurfaceHub.shared = screens.map { screen in
+                let name = screen.name ?? "Your friend"
+                guard let size = screen.size else { return SharedScreen(id: screen.id, name: name) { RoomScreenView(screen) } }
+                return SharedScreen(id: screen.id, name: name, size: size) { RoomScreenView(screen) }
+            }
+            guard !hasShown, !screens.isEmpty else { return }
+            hasShown = true
+            joinNote = "You're in the room."
+            appState.onOpenSurfaceViewer?([])
+        }
+        guestRoom.onWrongHost = { [weak self] in
+            self?.leaveRoom()
+            self?.joinError = "This isn't the person your link came from. Ask them for a new link."
+        }
+        guestRoom.join(link) { [weak self] _ in
+            Task { @MainActor in
+                self?.leaveRoom()
+                self?.joinError = "That room is closed. Ask for a new link."
+            }
+        }
+        isInFriendsRoom = true
+        joinLinkDraft = ""
+        joinNote = "Joining. The screen opens as soon as somebody shares one."
+    }
+
+    func leaveRoom() {
+        guestRoom.stop()
+        appState?.actorSurfaceHub.shared = []
+        isInFriendsRoom = false
+        joinNote = nil
     }
 
     static func validatedShareURL(from raw: String) -> URL? {
@@ -1117,7 +1166,7 @@ private enum LiveShareHelp {
     static let joinShared = SettingHelpContent(
         id: "sharing.join-shared",
         title: "Join a shared screen",
-        summary: "Paste any live share link to open that shared screen in your default browser."
+        summary: "Paste a link somebody sent you. Their screen opens here, in xDive."
     )
 }
 
@@ -1524,16 +1573,27 @@ struct LiveSurfaceShareView: View {
 
                     SettingHelpButton(LiveShareHelp.joinShared)
 
-                    ScreenLookTactileButton(
-                        title: "Join",
-                        variant: .secondary,
-                        accessibilityLabelText: "Join shared screen"
-                    ) {
-                        controller.joinSharedScreen()
+                    if controller.isInFriendsRoom {
+                        ScreenLookTactileButton(title: "Leave", variant: .secondary, accessibilityLabelText: "Leave the room") {
+                            controller.leaveRoom()
+                        }
+                    } else {
+                        ScreenLookTactileButton(
+                            title: "Join",
+                            variant: .secondary,
+                            accessibilityLabelText: "Join shared screen"
+                        ) {
+                            controller.joinSharedScreen()
+                        }
+                        .disabled(controller.joinLinkDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    .disabled(controller.joinLinkDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
+                if let note = controller.joinNote {
+                    Text(note)
+                        .font(T.caption)
+                        .foregroundStyle(P.ink2)
+                }
                 if let err = controller.joinError {
                     Text(err)
                         .font(T.caption)
