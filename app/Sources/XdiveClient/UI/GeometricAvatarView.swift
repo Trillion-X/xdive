@@ -93,26 +93,11 @@ public struct AgentShapeCatalog: Sendable, Equatable {
     public static let shared: AgentShapeCatalog = load(from: nil)
 
     public static func load(from bundle: Bundle? = nil) -> AgentShapeCatalog {
-        let bundles: [Bundle] = bundle.map { [$0] } ?? ProviderLogoAssets.candidateBundles
-        for resolved in bundles {
-            let urls: [URL?] = [
-                resolved.url(forResource: "agent-shapes", withExtension: "json", subdirectory: "AvatarStyles"),
-                resolved.url(forResource: "agent-shapes", withExtension: "json"),
-            ]
-            for url in urls.compactMap({ $0 }) {
-                if let data = try? Data(contentsOf: url),
-                   let parsed = try? JSONDecoder().decode(RawTable.self, from: data),
-                   !parsed.shapes.isEmpty, !parsed.palette.isEmpty {
-                    return AgentShapeCatalog(
-                        shapes: parsed.shapes,
-                        palette: parsed.palette,
-                        stateSets: parsed.stateSets,
-                        states: parsed.states
-                    )
-                }
-            }
-        }
-        return fallback
+        guard let file = (bundle ?? .xdiveClient).file("agent-shapes.json", in: "AvatarStyles"),
+              let data = try? Data(contentsOf: file),
+              let parsed = try? JSONDecoder().decode(RawTable.self, from: data),
+              !parsed.shapes.isEmpty, !parsed.palette.isEmpty else { return fallback }
+        return AgentShapeCatalog(shapes: parsed.shapes, palette: parsed.palette, stateSets: parsed.stateSets, states: parsed.states)
     }
 
     public static let fallback = AgentShapeCatalog(

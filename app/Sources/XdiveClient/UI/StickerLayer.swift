@@ -203,7 +203,7 @@ public enum StickerCatalog {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         currentDirectory: String = FileManager.default.currentDirectoryPath
     ) -> URL? {
-        let resolvedBundle = bundle ?? .module
+        let resolvedBundle = bundle ?? .xdiveClient
         let fm = FileManager.default
         func isValidReadDataDir(_ dir: URL) -> Bool {
             fm.fileExists(atPath: dir.appendingPathComponent("sticker-catalog.json").path)
@@ -263,7 +263,7 @@ public enum StickerCatalog {
         }
         lock.unlock()
 
-        let loaded = load(from: .module)
+        let loaded = load(from: .xdiveClient)
         lock.lock()
         cachedEntries = loaded
         lock.unlock()
@@ -304,7 +304,7 @@ public enum StickerCatalog {
 
     /// Resolves raw image bytes synchronously from bundle resources, local file path, or data URI.
     public static func rawImageData(for src: String, bundle: Bundle? = nil) -> Data? {
-        let resolvedBundle = bundle ?? .module
+        let resolvedBundle = bundle ?? .xdiveClient
         let key = src.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return nil }
 
@@ -429,7 +429,7 @@ public enum StickerCatalog {
     }
 
     public static func image(for entry: StickerCatalogEntry) -> NSImage? {
-        if let file = entry.file, let data = bundledFileData(relFile: file, bundle: .module), let img = NSImage(data: data) {
+        if let file = entry.file, let data = bundledFileData(relFile: file, bundle: .xdiveClient), let img = NSImage(data: data) {
             return img
         }
         if !entry.dataURI.isEmpty {
