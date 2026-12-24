@@ -272,6 +272,20 @@ fn text<'a>(row: &'a Value, key: &str) -> &'a str {
     row[key].as_str().unwrap_or("")
 }
 
+/// The program an AI is in and the title of its chat, as words; empty when nobody knows.
+pub(crate) fn program_and_chat(row: &Value, programs: &[Value]) -> (String, String) {
+    let program = row_of(text(row, "harness_id"), programs).map(|row| text(row, "name").to_string()).unwrap_or_default();
+    let title: String = text(row, "session_title").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+    (program, title)
+}
+
+/// "Juno, in T3 Code, in the chat “Fix the menu”": enough to tell one AI from every other.
+pub(crate) fn introduced(name: &str, program: &str, chat: &str) -> String {
+    let program = if program.is_empty() { String::new() } else { format!(", in {program}") };
+    let chat = if chat.is_empty() { String::new() } else { format!(", in the chat “{chat}”") };
+    format!("{name}{program}{chat}")
+}
+
 /// What stands on a line for a name that nobody has yet. An AI may call itself what it likes, also like another's lasting key.
 pub fn only_a_name(name: &str) -> String {
     format!("name:{name}")
@@ -301,10 +315,8 @@ fn in_words(rows: &[Value], doing: &[Value], programs: &[Value], asks: Option<&s
         doing.iter().find(|ai| ["id", "session"].iter().any(|name| is(&ai[*name], &row["thread_id"]) || is(&ai[*name], &row["session_id"])) || pids.contains(&ai["pid"]))
     };
     let who = |row: &Value| {
-        let program = row_of(text(row, "harness_id"), programs).map(|row| format!(", in {}", text(row, "name"))).unwrap_or_default();
-        let title: String = text(row, "session_title").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
-        let title = if title.is_empty() { title } else { format!(", in the chat “{title}”") };
-        format!("{}{program}{title}", text(row, "name"))
+        let (program, chat) = program_and_chat(row, programs);
+        introduced(text(row, "name"), &program, &chat)
     };
     let me = asks.and_then(|client| who_is(rows, client)).filter(|row| !text(row, "name").is_empty());
     let mut others: Vec<(bool, bool, String)> = Vec::new();
@@ -554,6 +566,9 @@ impl DaemonState {
             is_new
         };
         drop(choosing);
+        if let Some(seat) = before.as_ref().map(|seat| &seat.who.canonical_key).filter(|was| was.starts_with("seat:") && **was != key) {
+            self.lists_follow(seat, &key);
+        }
         self.call_them_by_name();
         if is_new_here && Instant::now() > *held(&self.chats().quiet_until) {
             let mut listed = self.list_actors(None);

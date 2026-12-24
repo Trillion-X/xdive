@@ -816,6 +816,13 @@ impl IdentityStore {
         Self::resolve_key_locked(&conn, key).ok().flatten()
     }
 
+    /// Differs after two names became one, so that what holds keys knows when to ask `resolve_alias` again.
+    pub fn alias_stamp(&self) -> Option<(i64, i64)> {
+        let conn = self.conn.lock().ok()?;
+        let stmt = conn.prepare("SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM peer_identity_aliases").ok()?;
+        stmt.step().ok()?.then(|| (stmt.col_i64(0), stmt.col_i64(1)))
+    }
+
     pub fn get_identity(&self, id_or_alias: &str) -> Option<PeerIdentity> {
         let conn = self.conn.lock().ok()?;
         let ck = Self::resolve_key_locked(&conn, id_or_alias).ok()??;

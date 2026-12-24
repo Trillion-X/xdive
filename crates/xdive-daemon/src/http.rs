@@ -2556,7 +2556,7 @@ mod context_http_tests {
         assert_eq!(list_code, 200);
         let list_val: Value = serde_json::from_str(&list_body).unwrap();
         let tools = list_val["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 39);
+        assert_eq!(tools.len(), crate::mcp_stdio::tool_definitions().len());
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t["name"].as_str())

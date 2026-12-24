@@ -1,0 +1,1213 @@
+//! A person's lists on one computer: the AIs in a room, favourite moments, packs, friends. Nothing here knows any of them.
+//!
+//! A list has a label, a place among the lists, and maybe a colour, an icon and a room. A row has its own id, maybe a key
+//! saying what it stands for (`ai:<canonical key>`, `friend:<id>`, `moment:<id>`; a group has none), a parent row, an
+//! order, and maybe a name, colour, icon, `folded`, `pinned`. Lists are kept as Trillion's list records and rows as their
+//! `values` (`order` is the same fractional key), so Trillion can read them as they are.
+//!
+//! Who is there is the caller's to say (`present`, keys in the order the screen had them). Whoever nobody placed shows
+//! after the placed ones in that order and has no row. Giving such a one a name or a colour makes a row without an order,
+//! so it stays where it was.
+//!
+//! One `change` is one step: all of it or none, with who did it and one sentence, and `undo` takes it back. `together` makes
+//! one step of several.
+
+pub mod order;
+mod sqlite;
+
+use serde_json::{json, Map, Value};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+pub const STEPS_KEPT: usize = 50;
+const VERSION: i64 = 1;
+const NAME_CHARS: usize = 200;
+const SCHEMA: [&str; 6] = [
+    "BEGIN IMMEDIATE",
+    "CREATE TABLE IF NOT EXISTS lists (id TEXT PRIMARY KEY, record TEXT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS rows (list TEXT NOT NULL, id TEXT NOT NULL, record TEXT NOT NULL, PRIMARY KEY (list, id)) WITHOUT ROWID",
+    "CREATE TABLE IF NOT EXISTS steps (n INTEGER PRIMARY KEY AUTOINCREMENT, who TEXT NOT NULL, whose TEXT NOT NULL, says TEXT NOT NULL, at_ms INTEGER NOT NULL, lists TEXT NOT NULL, changes TEXT NOT NULL)",
+    "PRAGMA user_version = 1",
+    "COMMIT",
+];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Row {
+    key: Option<String>,
+    parent: Option<String>,
+    order: Option<String>,
+    name: Option<String>,
+    colour: Option<String>,
+    icon: Option<String>,
+    folded: bool,
+    pinned: bool,
+    /// Fields somebody else added to the record. They stay.
+    more: Map<String, Value>,
+}
+
+fn take(from: &mut Map<String, Value>, field: &str) -> Option<String> {
+    from.remove(field).and_then(|value| value.as_str().map(String::from))
+}
+
+fn put_text(into: &mut Map<String, Value>, field: &str, text: &Option<String>) {
+    if let Some(text) = text {
+        into.insert(field.into(), json!(text));
+    }
+}
+
+impl Row {
+    /// The `values` of its Trillion record: a link is a list of row ids, and there is no yes-or-no kind.
+    fn values(&self) -> Value {
+        let mut out = self.more.clone();
+        for (field, text) in [("name", &self.name), ("key", &self.key), ("order", &self.order), ("colour", &self.colour), ("icon", &self.icon)] {
+            put_text(&mut out, field, text);
+        }
+        if let Some(parent) = &self.parent {
+            out.insert("parent".into(), json!([parent]));
+        }
+        for (field, yes) in [("folded", self.folded), ("pinned", self.pinned)] {
+            if yes {
+                out.insert(field.into(), json!(1));
+            }
+        }
+        Value::Object(out)
+    }
+
+    fn read(values: &Value) -> Option<Row> {
+        let mut more = values.as_object()?.clone();
+        let parent = more.remove("parent").and_then(|value| value.get(0).and_then(Value::as_str).map(String::from));
+        Some(Row {
+            parent,
+            key: take(&mut more, "key"),
+            order: take(&mut more, "order"),
+            name: take(&mut more, "name"),
+            colour: take(&mut more, "colour"),
+            icon: take(&mut more, "icon"),
+            folded: more.remove("folded").is_some_and(|value| value == 1),
+            pinned: more.remove("pinned").is_some_and(|value| value == 1),
+            more,
+        })
+    }
+
+    /// Says nothing but what it stands for, which is the same as not being there.
+    fn plain(&self) -> bool {
+        *self == Row { key: self.key.clone(), ..Row::default() }
+    }
+
+    /// How screens and AIs read it.
+    fn shown(&self, id: &str) -> Map<String, Value> {
+        let mut out = Map::from_iter([("id".to_string(), json!(id)), ("folded".to_string(), json!(self.folded)), ("pinned".to_string(), json!(self.pinned))]);
+        for (field, text) in [("key", &self.key), ("parent", &self.parent), ("order", &self.order), ("name", &self.name), ("colour", &self.colour), ("icon", &self.icon)] {
+            put_text(&mut out, field, text);
+        }
+        out
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Head {
+    label: String,
+    order: Option<String>,
+    colour: Option<String>,
+    icon: Option<String>,
+    room: Option<String>,
+}
+
+impl Head {
+    /// Its Trillion list record.
+    fn record(&self, id: &str) -> Value {
+        let field = |name: &str, label: &str, kind: &str| json!({ "id": name, "label": label, "kind": kind });
+        let mut out = json!({
+            "label": self.label,
+            "row_type": id,
+            "title_field": "name",
+            "fields": [
+                field("name", "Name", "text"), field("key", "Key", "text"),
+                { "id": "parent", "label": "Inside", "kind": "link", "links_to": id, "max_links": 1 },
+                field("order", "Order", "text"), field("colour", "Colour", "text"), field("icon", "Icon", "text"),
+                field("folded", "Folded", "number"), field("pinned", "Pinned", "number"),
+            ],
+            "indexes": [{ "name": "manual_order", "fields": ["order"] }],
+            "ordering": { "index": "manual_order" },
+        });
+        if let Value::Object(map) = &mut out {
+            for (name, text) in [("order", &self.order), ("colour", &self.colour), ("icon", &self.icon), ("room", &self.room)] {
+                put_text(map, name, text);
+            }
+        }
+        out
+    }
+
+    fn read(record: &Value) -> Option<Head> {
+        let text = |field: &str| record[field].as_str().map(String::from);
+        Some(Head { label: text("label")?, order: text("order"), colour: text("colour"), icon: text("icon"), room: text("room") })
+    }
+
+    fn shown(&self, id: &str) -> Value {
+        let mut out = Map::from_iter([("id".to_string(), json!(id)), ("label".to_string(), json!(self.label))]);
+        for (field, text) in [("order", &self.order), ("colour", &self.colour), ("icon", &self.icon), ("room", &self.room)] {
+            put_text(&mut out, field, text);
+        }
+        Value::Object(out)
+    }
+}
+
+#[derive(Default)]
+struct List {
+    head: Head,
+    rows: HashMap<String, Row>,
+}
+
+/// What one step touched, as it was before. It is how a step is written, taken back, and dropped when writing fails.
+#[derive(Default)]
+struct Edit {
+    heads: BTreeMap<String, Option<Head>>,
+    rows: BTreeMap<(String, String), Option<Row>>,
+}
+
+/// What one step did. Empty when nothing changed: then nothing was written and there is nothing to tell.
+#[derive(Debug, Default)]
+pub struct Changed {
+    pub step: Option<i64>,
+    pub by: String,
+    pub says: String,
+    pub lists: Vec<Value>,
+    pub gone_lists: Vec<String>,
+    pub rows: Vec<Value>,
+    pub gone: Vec<Value>,
+    /// The ids of the rows that `add` and `group` were about.
+    pub made: Vec<String>,
+}
+
+impl Changed {
+    pub fn is_empty(&self) -> bool {
+        self.lists.is_empty() && self.gone_lists.is_empty() && self.rows.is_empty() && self.gone.is_empty()
+    }
+
+    pub fn json(&self) -> Value {
+        json!({ "step": self.step, "by": self.by, "says": self.says, "lists": self.lists, "gone_lists": self.gone_lists, "rows": self.rows, "gone": self.gone })
+    }
+}
+
+/// Who asks for a change, of which list, and what is around.
+pub struct Ask<'a> {
+    pub list: &'a str,
+    pub by: &'a str,
+    /// Stays when `by` changes its name. `newest_by` finds its steps by it.
+    pub whose: &'a str,
+    /// The keys that are there now, in the order the screen had them.
+    pub present: &'a [String],
+    /// The key something goes by now, when it is another than this one.
+    pub same: &'a dyn Fn(&str) -> Option<String>,
+    /// For a list that isn't there yet.
+    pub label: &'a str,
+    pub room: Option<&'a str>,
+}
+
+enum Spot {
+    Before(String),
+    After(String),
+    Into(Option<String>),
+}
+
+enum How<'a> {
+    /// A step of whose.
+    Step(&'a str),
+    /// Not something a person did, so not something to undo.
+    Quiet,
+    Undid(i64),
+}
+
+pub struct Lists {
+    db: sqlite::Db,
+    lists: BTreeMap<String, List>,
+    file: PathBuf,
+    problem: Option<String>,
+}
+
+enum Unusable {
+    Now(String),
+    ForGood(String),
+}
+
+impl From<sqlite::Problem> for Unusable {
+    fn from(problem: sqlite::Problem) -> Self {
+        if problem.passing {
+            Unusable::Now(format!("The lists can't be opened just now: {}.", problem.words))
+        } else {
+            Unusable::ForGood(format!("Your lists file is damaged ({}).", problem.words))
+        }
+    }
+}
+
+fn broken() -> Unusable {
+    Unusable::ForGood("Your lists file is damaged.".into())
+}
+
+fn words(problem: sqlite::Problem) -> String {
+    format!("The lists couldn't be saved: {}.", problem.words)
+}
+
+fn now() -> std::time::Duration {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default()
+}
+
+/// Every row's place must lead to the top. A row whose parent is gone, or that is inside itself, goes to the top.
+fn lead_to_the_top(rows: &mut HashMap<String, Row>) {
+    let lost: Vec<String> = rows.keys().filter(|id| {
+        let mut at = rows[*id].parent.as_ref();
+        for _ in 0..=rows.len() {
+            match at {
+                None => return false,
+                Some(parent) => match rows.get(parent) {
+                    Some(row) => at = row.parent.as_ref(),
+                    None => return rows[*id].parent.as_ref() == Some(parent),
+                },
+            }
+        }
+        true
+    }).cloned().collect();
+    for id in lost {
+        if let Some(row) = rows.get_mut(&id) {
+            row.parent = None;
+        }
+    }
+}
+
+/// An id that no row has, made from the key so that it is the same before and after the key gets a row.
+fn free_id(rows: &HashMap<String, Row>, key: &str) -> String {
+    // Trillion's row ids have no "/", and a seat's key holds a folder.
+    let base = key.replace('/', "%2F");
+    std::iter::once(base.clone()).chain((2..).map(|n| format!("{base}~{n}"))).find(|id| !rows.contains_key(id)).unwrap_or(base)
+}
+
+/// Siblings read: pinned first, then the placed ones by their order, then the others in the order the screen had them.
+type Rank<'a> = (bool, bool, &'a str, usize, String);
+
+fn rank<'a>(row: &'a Row, id: &str, at: &HashMap<&str, usize>) -> Rank<'a> {
+    let seen = match &row.order {
+        Some(_) => 0,
+        None => row.key.as_deref().and_then(|key| at.get(key)).copied().unwrap_or(usize::MAX),
+    };
+    (!row.pinned, row.order.is_none(), row.order.as_deref().unwrap_or(""), seen, id.to_string())
+}
+
+fn canonical(keys: &[String], same: &dyn Fn(&str) -> Option<String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    keys.iter().map(|key| same(key).unwrap_or_else(|| key.clone())).filter(|key| seen.insert(key.clone())).collect()
+}
+
+fn text(args: &Value, field: &str) -> Result<Option<String>, String> {
+    let given = args[field].as_str().map(str::trim).filter(|text| !text.is_empty());
+    match given {
+        Some(text) if text.chars().count() > NAME_CHARS => Err(format!("The {field} is longer than {NAME_CHARS} characters.")),
+        given => Ok(given.map(String::from)),
+    }
+}
+
+/// `"rows": [...]` or `"row": "..."`.
+fn handles(args: &Value) -> Vec<String> {
+    match (&args["rows"], &args["row"]) {
+        (Value::Array(rows), _) => rows.iter().filter_map(|row| row.as_str().map(String::from)).collect(),
+        (_, Value::String(row)) => vec![row.clone()],
+        _ => Vec::new(),
+    }
+}
+
+impl Lists {
+    /// Opens the lists in `path`. A file from a newer version or a damaged one is left alone, and the lists are kept
+    /// beside it; `problem` says so.
+    pub fn open(path: &Path) -> Result<Lists, String> {
+        let mut why = None;
+        for n in 0..100 {
+            let file = if n == 0 { path.to_path_buf() } else { path.with_extension(format!("beside-{n}.sqlite")) };
+            match Self::read_file(&file) {
+                Ok(mut lists) => {
+                    lists.problem = why.map(|why| format!("{why} It is left as it is at {}. These lists are kept beside it, in {}.", path.display(), file.display()));
+                    return Ok(lists);
+                }
+                Err(Unusable::Now(words)) => return Err(words),
+                Err(Unusable::ForGood(words)) => {
+                    why.get_or_insert(words);
+                }
+            }
+        }
+        Err(why.unwrap_or_default())
+    }
+
+    fn read_file(file: &Path) -> Result<Lists, Unusable> {
+        let mut lists: BTreeMap<String, List> = BTreeMap::new();
+        let mut ours = false;
+        if file.exists() {
+            // Looked at without writing, so that a file that can't be read stays exactly as it was.
+            let db = sqlite::Db::open(file, sqlite::READ)?;
+            let version: i64 = db.run("PRAGMA user_version", &[])?.first().and_then(|row| row[0].parse().ok()).ok_or_else(broken)?;
+            if version > VERSION {
+                return Err(Unusable::ForGood("Your lists were saved by a newer version.".into()));
+            }
+            ours = version == VERSION;
+            if ours {
+                if db.run("PRAGMA quick_check", &[])?.first().is_none_or(|row| row[0] != "ok") {
+                    return Err(broken());
+                }
+                let parse = |text: &str| serde_json::from_str::<Value>(text).map_err(|_| broken());
+                for row in db.run("SELECT id, record FROM lists", &[])? {
+                    let head = Head::read(&parse(&row[1])?).ok_or_else(broken)?;
+                    lists.insert(row[0].clone(), List { head, rows: HashMap::new() });
+                }
+                for row in db.run("SELECT list, id, record FROM rows", &[])? {
+                    let values = Row::read(&parse(&row[2])?).ok_or_else(broken)?;
+                    lists.get_mut(&row[0]).ok_or_else(broken)?.rows.insert(row[1].clone(), values);
+                }
+                db.run("SELECT n, who, whose, says, at_ms, lists, changes FROM steps LIMIT 0", &[])?;
+            } else if !db.run("SELECT 1 FROM sqlite_master LIMIT 1", &[])?.is_empty() {
+                return Err(broken());
+            }
+        }
+        let db = sqlite::Db::open(file, sqlite::WRITE)?;
+        db.run("PRAGMA journal_mode = WAL", &[])?;
+        db.run("PRAGMA synchronous = NORMAL", &[])?;
+        if !ours {
+            for sql in SCHEMA {
+                db.run(sql, &[])?;
+            }
+        }
+        for list in lists.values_mut() {
+            lead_to_the_top(&mut list.rows);
+        }
+        Ok(Lists { db, lists, file: file.to_path_buf(), problem: None })
+    }
+
+    /// Set when the file that was there couldn't be used.
+    pub fn problem(&self) -> Option<&str> {
+        self.problem.as_deref()
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
+    fn row(&self, list: &str, id: &str) -> Option<&Row> {
+        self.lists.get(list)?.rows.get(id)
+    }
+
+    /// The list must be there.
+    fn set(&mut self, edit: &mut Edit, list: &str, id: &str, row: Option<Row>) {
+        let Some(rows) = self.lists.get_mut(list).map(|list| &mut list.rows) else { return };
+        let before = match row {
+            Some(row) => rows.insert(id.to_string(), row),
+            None => rows.remove(id),
+        };
+        edit.rows.entry((list.to_string(), id.to_string())).or_insert(before);
+    }
+
+    /// A list goes only after its rows.
+    fn set_head(&mut self, edit: &mut Edit, list: &str, head: Option<Head>) {
+        let before = match head {
+            Some(head) => match self.lists.get_mut(list) {
+                Some(there) => Some(std::mem::replace(&mut there.head, head)),
+                None => {
+                    self.lists.insert(list.to_string(), List { head, rows: HashMap::new() });
+                    None
+                }
+            },
+            None => self.lists.remove(list).map(|list| list.head),
+        };
+        edit.heads.entry(list.to_string()).or_insert(before);
+    }
+
+    fn new_head(&self, label: &str, room: Option<&str>) -> Head {
+        let last = self.lists.values().filter_map(|list| list.head.order.as_deref()).max();
+        Head { label: label.to_string(), order: order::between(last, None), room: room.map(String::from), ..Head::default() }
+    }
+
+    fn revert(&mut self, edit: Edit) {
+        for (list, head) in &edit.heads {
+            if let Some(head) = head {
+                self.lists.entry(list.clone()).or_default().head = head.clone();
+            }
+        }
+        for ((list, id), row) in edit.rows {
+            if let Some(there) = self.lists.get_mut(&list) {
+                match row {
+                    Some(row) => there.rows.insert(id, row),
+                    None => there.rows.remove(&id),
+                };
+            }
+        }
+        for (list, head) in edit.heads {
+            if head.is_none() {
+                self.lists.remove(&list);
+            }
+        }
+    }
+
+    /// Writes what really changed, all or nothing.
+    fn save(&mut self, mut edit: Edit, by: &str, says: String, how: How) -> Result<Changed, String> {
+        edit.rows.retain(|(list, id), before| self.row(list, id) != before.as_ref());
+        edit.heads.retain(|list, before| self.lists.get(list).map(|list| &list.head) != before.as_ref());
+        if edit.rows.is_empty() && edit.heads.is_empty() && !matches!(how, How::Undid(_)) {
+            return Ok(Changed::default());
+        }
+        let written = self.db.run("BEGIN IMMEDIATE", &[]).and_then(|_| self.write(&edit, by, &says, &how)).and_then(|step| self.db.run("COMMIT", &[]).map(|_| step));
+        let step = match written {
+            Ok(step) => step,
+            Err(problem) => {
+                let _ = self.db.run("ROLLBACK", &[]);
+                self.revert(edit);
+                return Err(words(problem));
+            }
+        };
+        let mut changed = Changed { step, by: by.to_string(), says, ..Changed::default() };
+        for list in edit.heads.keys() {
+            match self.lists.get(list) {
+                Some(there) => changed.lists.push(there.head.shown(list)),
+                None => changed.gone_lists.push(list.clone()),
+            }
+        }
+        for (list, id) in edit.rows.keys() {
+            match self.row(list, id) {
+                Some(row) => {
+                    let mut shown = row.shown(id);
+                    shown.insert("list".into(), json!(list));
+                    changed.rows.push(Value::Object(shown));
+                }
+                None => changed.gone.push(json!({ "list": list, "id": id })),
+            }
+        }
+        Ok(changed)
+    }
+
+    fn write(&self, edit: &Edit, by: &str, says: &str, how: &How) -> Result<Option<i64>, sqlite::Problem> {
+        for list in edit.heads.keys() {
+            match self.lists.get(list) {
+                Some(there) => self.db.run("INSERT OR REPLACE INTO lists VALUES (?1, ?2)", &[list, &there.head.record(list).to_string()])?,
+                None => self.db.run("DELETE FROM lists WHERE id = ?1", &[list])?,
+            };
+        }
+        for (list, id) in edit.rows.keys() {
+            match self.row(list, id) {
+                Some(row) => self.db.run("INSERT OR REPLACE INTO rows VALUES (?1, ?2, ?3)", &[list, id, &row.values().to_string()])?,
+                None => self.db.run("DELETE FROM rows WHERE list = ?1 AND id = ?2", &[list, id])?,
+            };
+        }
+        match how {
+            How::Quiet => Ok(None),
+            How::Undid(step) => {
+                self.db.run("DELETE FROM steps WHERE n = ?1", &[&step.to_string()])?;
+                Ok(None)
+            }
+            How::Step(whose) => {
+                let heads: Vec<Value> = edit.heads.iter().map(|(list, before)| {
+                    json!([list, before.as_ref().map(|head| head.record(list)), self.lists.get(list).map(|there| there.head.record(list))])
+                }).collect();
+                let rows: Vec<Value> = edit.rows.iter().map(|((list, id), before)| {
+                    json!([list, id, before.as_ref().map(Row::values), self.row(list, id).map(Row::values)])
+                }).collect();
+                let touched: HashSet<&String> = edit.heads.keys().chain(edit.rows.keys().map(|(list, _)| list)).collect();
+                let touched = touched.iter().fold("\n".to_string(), |all, list| all + list + "\n");
+                let changes = json!({ "heads": heads, "rows": rows }).to_string();
+                self.db.run("INSERT INTO steps (who, whose, says, at_ms, lists, changes) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    &[by, whose, says, &now().as_millis().to_string(), &touched, &changes])?;
+                let step = self.db.run("SELECT last_insert_rowid()", &[])?.first().and_then(|row| row[0].parse().ok());
+                self.db.run(&format!("DELETE FROM steps WHERE n NOT IN (SELECT n FROM steps ORDER BY n DESC LIMIT {STEPS_KEPT})"), &[])?;
+                Ok(step)
+            }
+        }
+    }
+
+    /// One call, one step. Verbs: add, move, name, colour, icon, fold, pin, group, ungroup, remove.
+    pub fn change(&mut self, verb: &str, args: &Value, ask: &Ask) -> Result<Changed, String> {
+        let (mut changed, made) = self.together(ask, |step| step.run(verb, args))?;
+        changed.made = made;
+        Ok(changed)
+    }
+
+    /// One step of as many verbs as `work` runs: all of them or, when it fails, none. It gives the sentence without who,
+    /// and whatever else the caller wants back.
+    pub fn together<T>(&mut self, ask: &Ask, work: impl FnOnce(&mut Step) -> Result<(String, T), String>) -> Result<(Changed, T), String> {
+        // A list's id is also its row type in Trillion, which takes no other.
+        let plain = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+        if !(ask.list.len() <= 64 && ask.list.bytes().next().is_some_and(plain) && ask.list.bytes().all(|b| plain(b) || b == b'-')) {
+            return Err("A list's id is small letters, numbers and \"-\".".into());
+        }
+        let mut step = Step::new(self, ask);
+        let outcome = work(&mut step);
+        let edit = std::mem::take(&mut step.edit);
+        match outcome {
+            Ok((says, value)) => Ok((self.save(edit, ask.by, format!("{} {says}", ask.by), How::Step(ask.whose))?, value)),
+            Err(refused) => {
+                self.revert(edit);
+                Err(refused)
+            }
+        }
+    }
+
+    /// The newest step of `whose` that can still be taken back; with `list`, the newest one that touched it.
+    pub fn newest_by(&self, whose: &str, list: Option<&str>) -> Option<i64> {
+        let inside = list.map(|list| format!("\n{list}\n")).unwrap_or_default();
+        let found = self.db.run("SELECT n FROM steps WHERE whose = ?1 AND (?2 = '' OR instr(lists, ?2) > 0) ORDER BY n DESC LIMIT 1", &[whose, &inside]).ok()?;
+        found.first()?.first()?.parse().ok()
+    }
+
+    /// Follows keys that changed, in one list or in all. A row stays where it is, and two rows of what turned out to be
+    /// one become one.
+    pub fn rekey(&mut self, list: Option<&str>, same: &dyn Fn(&str) -> Option<String>) -> Result<Changed, String> {
+        let moved: Vec<(String, String, String)> = self.lists.iter().filter(|(id, _)| list.is_none_or(|wanted| wanted == id.as_str()))
+            .flat_map(|(list, there)| there.rows.iter().filter_map(move |(id, row)| {
+                let key = row.key.as_deref()?;
+                Some((list.clone(), id.clone(), same(key).filter(|new| new != key)?))
+            }))
+            .collect();
+        let mut edit = Edit::default();
+        for (list, id, key) in moved {
+            let ask = Ask { list: &list, by: "", whose: "", present: &[], same, label: "", room: None };
+            let mut work = Step::new(self, &ask);
+            work.edit = std::mem::take(&mut edit);
+            work.becomes(&id, key);
+            edit = std::mem::take(&mut work.edit);
+        }
+        self.save(edit, "", String::new(), How::Quiet)
+    }
+
+    /// Takes back the newest step, or `step`; with `list`, the newest one that touched it. What somebody changed again
+    /// since stays as they left it.
+    pub fn undo(&mut self, step: Option<i64>, list: Option<&str>, by: &str) -> Result<Changed, String> {
+        let wanted = step.map(|step| step.to_string()).unwrap_or_default();
+        let inside = list.map(|list| format!("\n{list}\n")).unwrap_or_default();
+        let found = self.db.run("SELECT n, says, changes FROM steps WHERE (?1 = '' OR n = CAST(?1 AS INTEGER)) AND (?2 = '' OR instr(lists, ?2) > 0) ORDER BY n DESC LIMIT 1", &[&wanted, &inside])
+            .map_err(words)?;
+        let Some(found) = found.into_iter().next() else {
+            return Err(if step.is_some() { "That step is no longer kept." } else { "There is nothing to undo." }.to_string());
+        };
+        let n: i64 = found[0].parse().map_err(|_| "That step can't be read.")?;
+        let changes: Value = serde_json::from_str(&found[2]).map_err(|_| "That step can't be read.")?;
+        let none = Vec::new();
+        let heads: Vec<(&str, Option<Head>, Option<Head>)> = changes["heads"].as_array().unwrap_or(&none).iter()
+            .filter_map(|change| Some((change[0].as_str()?, Head::read(&change[1]), Head::read(&change[2])))).collect();
+        let mut edit = Edit::default();
+        for (list, before, _) in &heads {
+            if let (Some(before), false) = (before, self.lists.contains_key(*list)) {
+                self.set_head(&mut edit, list, Some(before.clone()));
+            }
+        }
+        let mut made = Vec::new();
+        let mut back = Vec::new();
+        for change in changes["rows"].as_array().unwrap_or(&none) {
+            let (Some(list), Some(id)) = (change[0].as_str(), change[1].as_str()) else { continue };
+            let (before, after) = (Row::read(&change[2]), Row::read(&change[3]));
+            let current = self.row(list, id).cloned();
+            let row = match (before, after, current) {
+                (None, Some(after), Some(current)) if current == after => {
+                    made.push((list.to_string(), id.to_string()));
+                    continue;
+                }
+                (Some(before), None, None) => {
+                    let taken = before.key.is_some() && self.lists.get(list).is_some_and(|there| there.rows.values().any(|row| row.key == before.key));
+                    if taken {
+                        continue;
+                    }
+                    before
+                }
+                (before, Some(after), Some(mut row)) => {
+                    // A row the step itself made for a key said nothing before. What it said since stays.
+                    let Some(before) = before.or_else(|| after.key.clone().map(|key| Row { key: Some(key), ..Row::default() })) else { continue };
+                    // Where it is goes back as one thing, and only if nobody moved it since.
+                    if (&row.parent, &row.order, row.pinned) == (&after.parent, &after.order, after.pinned) {
+                        (row.parent, row.order, row.pinned) = (before.parent, before.order, before.pinned);
+                    }
+                    macro_rules! back { ($($field:ident),*) => { $( if row.$field == after.$field { row.$field = before.$field; } )* } }
+                    back!(key, name, colour, icon, folded);
+                    row
+                }
+                _ => continue,
+            };
+            back.push((list.to_string(), id.to_string()));
+            self.set(&mut edit, list, id, Some(row).filter(|row| !(row.key.is_some() && row.plain())));
+        }
+        // What went back may now sit in a group that is gone, or in itself: it stays where it was instead, or goes to the top.
+        let mut again = true;
+        while std::mem::take(&mut again) {
+            for (list, id) in &back {
+                let Some(there) = self.lists.get(list) else { continue };
+                let Some(mut row) = there.rows.get(id).cloned() else { continue };
+                let mut at = row.parent.clone();
+                let mut steps = 0;
+                while let Some(parent) = at {
+                    steps += 1;
+                    if &parent == id || steps > there.rows.len() || !there.rows.contains_key(&parent) {
+                        let was = edit.rows.get(&(list.clone(), id.clone())).cloned().flatten();
+                        let held = was.filter(|was| was.parent.as_ref().is_none_or(|parent| there.rows.contains_key(parent)));
+                        (row.parent, row.order) = held.map_or((None, row.order.clone()), |was| (was.parent, was.order));
+                        if there.rows.get(id) != Some(&row) {
+                            self.set(&mut edit, list, id, Some(row));
+                            again = true;
+                        }
+                        break;
+                    }
+                    at = there.rows[&parent].parent.clone();
+                }
+            }
+        }
+        // What the step made goes last, so what it took in has left first. What came into it since moves up.
+        for (list, id) in made {
+            let ask = Ask { list: &list, by, whose: "", present: &[], same: &|_| None, label: "", room: None };
+            let mut work = Step::new(self, &ask);
+            work.edit = std::mem::take(&mut edit);
+            work.lift(&id, true);
+            edit = std::mem::take(&mut work.edit);
+        }
+        for (list, before, after) in &heads {
+            let Some(there) = self.lists.get(*list) else { continue };
+            if after.as_ref() == Some(&there.head) && (before.is_some() || there.rows.is_empty()) {
+                self.set_head(&mut edit, list, before.clone());
+            }
+        }
+        self.save(edit, by, format!("{by} undid: {}", found[1]), How::Undid(n))
+    }
+
+    /// Every list, in order.
+    pub fn lists(&self) -> Vec<Value> {
+        let mut all: Vec<(&String, &List)> = self.lists.iter().collect();
+        all.sort_by(|a, b| (&a.1.head.order, a.0).cmp(&(&b.1.head.order, b.0)));
+        all.into_iter().map(|(id, list)| {
+            let mut shown = list.head.shown(id);
+            shown["rows"] = json!(list.rows.len());
+            shown
+        }).collect()
+    }
+
+    /// The steps that can be taken back, newest first.
+    pub fn steps(&self) -> Vec<Value> {
+        let rows = self.db.run("SELECT n, who, says, at_ms FROM steps ORDER BY n DESC", &[]).unwrap_or_default();
+        rows.iter().map(|row| json!({ "step": row[0].parse::<i64>().ok(), "by": row[1], "says": row[2], "at_ms": row[3].parse::<i64>().ok() })).collect()
+    }
+
+    /// The rows of a list as they read, each with its `depth`. `present` are the keys there now, in the screen's order.
+    pub fn show(&self, list: &str, present: &[String], same: &dyn Fn(&str) -> Option<String>) -> Vec<Value> {
+        let none = HashMap::new();
+        let rows = self.lists.get(list).map_or(&none, |list| &list.rows);
+        let present = canonical(present, same);
+        let at: HashMap<&str, usize> = present.iter().enumerate().map(|(n, key)| (key.as_str(), n)).collect();
+        let have: HashSet<&str> = rows.values().filter_map(|row| row.key.as_deref()).collect();
+        let unplaced: Vec<(String, Row)> = present.iter().filter(|key| !have.contains(key.as_str()))
+            .map(|key| (free_id(rows, key), Row { key: Some(key.clone()), ..Row::default() })).collect();
+        let mut under: HashMap<Option<String>, Vec<(Rank, &Row)>> = HashMap::new();
+        for (id, row) in rows.iter().chain(unplaced.iter().map(|(id, row)| (id, row))) {
+            under.entry(row.parent.clone()).or_default().push((rank(row, id, &at), row));
+        }
+        for siblings in under.values_mut() {
+            siblings.sort_by(|a, b| b.0.cmp(&a.0));
+        }
+        let mut next: Vec<((Rank, &Row), usize)> = under.remove(&None).unwrap_or_default().into_iter().map(|row| (row, 0)).collect();
+        let mut out = Vec::with_capacity(rows.len() + unplaced.len());
+        while let Some((((.., id), row), depth)) = next.pop() {
+            let mut shown = row.shown(&id);
+            shown.insert("depth".into(), json!(depth));
+            if let Some(children) = under.remove(&Some(id.clone())) {
+                next.extend(children.into_iter().map(|child| (child, depth + 1)));
+            }
+            out.push(Value::Object(shown));
+        }
+        out
+    }
+
+    /// A list as Trillion keeps one: its list record and each row's `values`.
+    pub fn as_trillion(&self, list: &str) -> Option<Value> {
+        let there = self.lists.get(list)?;
+        let mut rows: Vec<(&String, &Row)> = there.rows.iter().collect();
+        rows.sort_by(|a, b| (&a.1.order, a.0).cmp(&(&b.1.order, b.0)));
+        let mut record = there.head.record(list);
+        record["id"] = json!(list);
+        Some(json!({ "list": record, "rows": rows.into_iter().map(|(id, row)| json!({ "id": id, "values": row.values() })).collect::<Vec<_>>() }))
+    }
+}
+
+/// One step being made in one list.
+pub struct Step<'a> {
+    lists: &'a mut Lists,
+    ask: &'a Ask<'a>,
+    edit: Edit,
+    present: Vec<String>,
+}
+
+impl<'a> Step<'a> {
+    fn new(lists: &'a mut Lists, ask: &'a Ask<'a>) -> Self {
+        let present = canonical(ask.present, ask.same);
+        Step { lists, ask, edit: Edit::default(), present }
+    }
+
+    fn rows(&self) -> Option<&HashMap<String, Row>> {
+        self.lists.lists.get(self.ask.list).map(|list| &list.rows)
+    }
+
+    /// Who is there and has no row yet, with the id it will get.
+    fn without_a_row(&self) -> Vec<(usize, String, &String)> {
+        if self.present.is_empty() {
+            return Vec::new();
+        }
+        let none = HashMap::new();
+        let rows = self.rows().unwrap_or(&none);
+        let have: HashSet<&str> = rows.values().filter_map(|row| row.key.as_deref()).collect();
+        self.present.iter().enumerate().filter(|(_, key)| !have.contains(key.as_str())).map(|(n, key)| (n, free_id(rows, key), key)).collect()
+    }
+
+    fn row(&self, id: &str) -> Row {
+        if let Some(row) = self.lists.row(self.ask.list, id) {
+            return row.clone();
+        }
+        let key = self.without_a_row().into_iter().find(|(_, other, _)| other == id).map(|(.., key)| key.clone());
+        Row { key, ..Row::default() }
+    }
+
+    /// The id of what `handle` names: a row's id, or what it stands for.
+    fn find(&self, handle: &str) -> Result<String, String> {
+        let key = (self.ask.same)(handle).unwrap_or_else(|| handle.to_string());
+        if let Some(rows) = self.rows() {
+            if rows.contains_key(handle) {
+                return Ok(handle.to_string());
+            }
+            if let Some((id, _)) = rows.iter().find(|(_, row)| row.key.as_deref().is_some_and(|k| k == key || k == handle)) {
+                return Ok(id.clone());
+            }
+        }
+        self.without_a_row().into_iter().find(|(_, id, other)| id == handle || **other == key).map(|(_, id, _)| id)
+            .ok_or_else(|| format!("There is no row “{handle}” in this list."))
+    }
+
+    fn found(&self, args: &Value) -> Result<Vec<String>, String> {
+        let ids: Vec<String> = handles(args).iter().map(|handle| self.find(handle)).collect::<Result<_, _>>()?;
+        let mut seen = HashSet::new();
+        Ok(ids.into_iter().filter(|id| seen.insert(id.clone())).collect())
+    }
+
+    fn put(&mut self, id: &str, row: Row) {
+        if !self.lists.lists.contains_key(self.ask.list) {
+            let head = self.lists.new_head(self.ask.label, self.ask.room);
+            self.lists.set_head(&mut self.edit, self.ask.list, Some(head));
+        }
+        self.lists.set(&mut self.edit, self.ask.list, id, Some(row));
+    }
+
+    fn drop_row(&mut self, id: &str) {
+        self.lists.set(&mut self.edit, self.ask.list, id, None);
+    }
+
+    /// The siblings under `parent`, pinned or not, as they read.
+    fn level(&self, parent: Option<&str>, pinned: bool) -> Vec<String> {
+        let at: HashMap<&str, usize> = self.present.iter().enumerate().map(|(n, key)| (key.as_str(), n)).collect();
+        let mut out: Vec<Rank> = self.rows().into_iter().flatten()
+            .filter(|(_, row)| row.parent.as_deref() == parent && row.pinned == pinned)
+            .map(|(id, row)| rank(row, id, &at)).collect();
+        if parent.is_none() && !pinned {
+            out.extend(self.without_a_row().into_iter().map(|(n, id, _)| (true, true, "", n, id)));
+        }
+        out.sort();
+        out.into_iter().map(|(.., id)| id).collect()
+    }
+
+    fn children(&self, id: &str) -> [(bool, Vec<String>); 2] {
+        [true, false].map(|pinned| (pinned, self.level(Some(id), pinned)))
+    }
+
+    /// The rows that `id` is inside, nearest first.
+    fn above(&self, id: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut at = self.row(id).parent;
+        while let Some(parent) = at {
+            at = self.lists.row(self.ask.list, &parent).and_then(|row| row.parent.clone());
+            out.push(parent);
+        }
+        out
+    }
+
+    /// What is inside something else of these goes along with it.
+    fn topmost(&self, ids: Vec<String>) -> Vec<String> {
+        let all: HashSet<&String> = ids.iter().collect();
+        ids.iter().filter(|id| !self.above(id).iter().any(|above| all.contains(above))).cloned().collect()
+    }
+
+    /// Puts `moved`, in that order, under `parent` at `at` among the others there. Those above it that had no place get
+    /// one, so that they stay above it.
+    fn place(&mut self, moved: &[String], parent: Option<&str>, pinned: bool, at: usize) {
+        let moving: HashSet<&String> = moved.iter().collect();
+        let rest: Vec<String> = self.level(parent, pinned).into_iter().filter(|id| !moving.contains(id)).collect();
+        let at = at.min(rest.len());
+        let order_of = |id: &String| self.lists.row(self.ask.list, id).and_then(|row| row.order.clone());
+        let low = rest[..at].iter().rev().find_map(order_of);
+        let high = rest[at..].iter().find_map(order_of);
+        let unplaced: Vec<String> = rest[..at].iter().filter(|id| order_of(id).is_none()).cloned().collect();
+        let mut ids = [unplaced, moved.to_vec()].concat();
+        let keys = order::many(low.as_deref(), high.as_deref(), ids.len()).unwrap_or_else(|| {
+            // Two siblings have the same order (an old step came back): number them all again.
+            ids = [rest[..at].to_vec(), moved.to_vec(), rest[at..].to_vec()].concat();
+            order::many(None, None, ids.len()).unwrap_or_default()
+        });
+        let new: HashMap<String, String> = self.without_a_row().into_iter().map(|(_, id, key)| (id, key.clone())).collect();
+        let rows: Vec<(String, Row)> = ids.into_iter().zip(keys).map(|(id, key)| {
+            let mut row = self.lists.row(self.ask.list, &id).cloned().unwrap_or_else(|| Row { key: new.get(&id).cloned(), ..Row::default() });
+            row.order = Some(key);
+            if moving.contains(&id) {
+                (row.parent, row.pinned) = (parent.map(String::from), pinned);
+            }
+            (id, row)
+        }).collect();
+        for (id, row) in rows {
+            self.put(&id, row);
+        }
+    }
+
+    /// Gives it the place it has now, so that something can be put inside it.
+    fn ensure_placed(&mut self, id: &str) {
+        let row = self.row(id);
+        if row.order.is_none() {
+            let at = self.level(None, row.pinned).iter().position(|other| other == id).unwrap_or(usize::MAX);
+            self.place(&[id.to_string()], None, row.pinned, at);
+        }
+    }
+
+    /// Moves rows. A moved row lands where it was put: next to a pinned row it is pinned, anywhere else it is not.
+    fn move_to(&mut self, ids: Vec<String>, spot: &Spot, give_a_place: bool) -> Result<(), String> {
+        let moved = self.topmost(ids);
+        if moved.is_empty() {
+            return Ok(());
+        }
+        let (parent, pinned) = match spot {
+            Spot::Before(anchor) | Spot::After(anchor) => {
+                if moved.contains(anchor) {
+                    return if moved.len() == 1 { Ok(()) } else { Err("Choose a place outside what you are moving.".into()) };
+                }
+                let row = self.row(anchor);
+                (row.parent, row.pinned)
+            }
+            Spot::Into(target) => (target.clone(), false),
+        };
+        if let Some(parent) = &parent {
+            let above = self.above(parent);
+            if moved.iter().any(|id| id == parent || above.contains(id)) {
+                return Err("A group can't go inside itself.".into());
+            }
+            self.ensure_placed(parent);
+        }
+        let now = self.level(parent.as_deref(), pinned);
+        let moving: HashSet<&String> = moved.iter().collect();
+        let rest: Vec<&String> = now.iter().filter(|id| !moving.contains(id)).collect();
+        let index = |anchor: &String| rest.iter().position(|id| *id == anchor).unwrap_or(rest.len());
+        let at = match spot {
+            Spot::Before(anchor) => index(anchor),
+            Spot::After(anchor) => index(anchor) + 1,
+            // At the top level what is new goes after the placed ones, and nobody else needs a place for that.
+            Spot::Into(None) => rest.iter().filter(|id| self.lists.row(self.ask.list, id).is_some_and(|row| row.order.is_some())).count(),
+            Spot::Into(Some(_)) => rest.len(),
+        };
+        let at = at.min(rest.len());
+        let wanted: Vec<&String> = rest[..at].iter().copied().chain(&moved).chain(rest[at..].iter().copied()).collect();
+        let stays = wanted.iter().copied().eq(now.iter()) && moved.iter().all(|id| {
+            let row = self.row(id);
+            row.parent == parent && row.pinned == pinned && (row.order.is_some() || !give_a_place)
+        });
+        if !stays {
+            self.place(&moved, parent.as_deref(), pinned, at);
+        }
+        Ok(())
+    }
+
+    /// What is inside moves up to its place. The row itself goes when `remove`, or when it is only a group.
+    fn lift(&mut self, id: &str, remove: bool) {
+        let row = self.row(id);
+        let inside: Vec<String> = self.children(id).into_iter().flat_map(|(_, ids)| ids).collect();
+        if !inside.is_empty() {
+            self.ensure_placed(id);
+            let at = self.level(row.parent.as_deref(), row.pinned).iter().position(|other| other == id).map_or(usize::MAX, |at| at + 1);
+            self.place(&inside, row.parent.as_deref(), row.pinned, at);
+        }
+        if remove || row.key.is_none() {
+            self.drop_row(id);
+        }
+    }
+
+    /// The row `id` now stands for `key`.
+    fn becomes(&mut self, id: &str, key: String) {
+        let Some(row) = self.lists.row(self.ask.list, id).cloned() else { return };
+        let other = self.rows().into_iter().flatten().find(|(other, row)| *other != id && row.key.as_ref() == Some(&key)).map(|(other, _)| other.clone());
+        let Some(other) = other else {
+            self.put(id, Row { key: Some(key), ..row });
+            return;
+        };
+        // The one that was placed stays; when both were, the one that already had the key.
+        let keep_old = self.row(&other).order.is_none() && row.order.is_some();
+        let (keep, gone) = if keep_old { (id.to_string(), other) } else { (other, id.to_string()) };
+        let lost = self.row(&gone);
+        if self.above(&keep).contains(&gone) {
+            let row = self.row(&keep);
+            self.put(&keep, Row { parent: lost.parent.clone(), order: lost.order.clone(), ..row });
+        }
+        for (pinned, inside) in self.children(&gone) {
+            if !inside.is_empty() {
+                self.ensure_placed(&keep);
+                self.place(&inside, Some(&keep), pinned, usize::MAX);
+            }
+        }
+        let mut row = self.row(&keep);
+        row.key = Some(key);
+        row.name = row.name.or(lost.name);
+        row.colour = row.colour.or(lost.colour);
+        row.icon = row.icon.or(lost.icon);
+        row.pinned |= lost.pinned;
+        row.folded |= lost.folded;
+        self.put(&keep, row);
+        self.drop_row(&gone);
+    }
+
+    /// "3 AIs", "“Research”".
+    fn counted(&self, ids: &[String]) -> String {
+        if let [id] = ids {
+            if let Some(name) = self.row(id).name {
+                return format!("“{name}”");
+            }
+        }
+        let mut kinds: HashSet<String> = ids.iter().map(|id| self.row(id).key.map_or("group".into(), |key| key.split(':').next().unwrap_or("").to_string())).collect();
+        let kind = if kinds.len() == 1 { kinds.drain().next().unwrap_or_default() } else { String::new() };
+        let noun = match kind.as_str() {
+            "ai" => "AI",
+            "friend" => "friend",
+            "moment" => "moment",
+            "group" => "group",
+            _ => "thing",
+        };
+        format!("{} {noun}{}", ids.len(), if ids.len() == 1 { "" } else { "s" })
+    }
+
+    fn spot(&self, args: &Value) -> Result<Option<Spot>, String> {
+        if let Some(anchor) = args["before"].as_str() {
+            return Ok(Some(Spot::Before(self.find(anchor)?)));
+        }
+        if let Some(anchor) = args["after"].as_str() {
+            return Ok(Some(Spot::After(self.find(anchor)?)));
+        }
+        match args.get("into") {
+            Some(into) => Ok(Some(Spot::Into(into.as_str().filter(|into| !into.is_empty()).map(|into| self.find(into)).transpose()?))),
+            None => Ok(None),
+        }
+    }
+
+    fn new_id(&self) -> String {
+        let stamp = now().as_nanos() / 1000;
+        (0..).map(|n| format!("g{stamp:x}-{n}")).find(|id| self.lists.row(self.ask.list, id).is_none()).unwrap_or_default()
+    }
+
+    /// The list as it reads with what this step did so far.
+    pub fn show(&self) -> Vec<Value> {
+        self.lists.show(self.ask.list, self.ask.present, self.ask.same)
+    }
+
+    /// Runs a verb of `change`. Gives the sentence without who, and the ids of what was added.
+    pub fn run(&mut self, verb: &str, args: &Value) -> Result<(String, Vec<String>), String> {
+        if verb == "add" {
+            return self.add(args);
+        }
+        if verb == "group" {
+            return self.group(args);
+        }
+        if args.get("rows").is_none() && args.get("row").is_none() {
+            return Ok((self.change_list(verb, args)?, Vec::new()));
+        }
+        let ids = self.found(args)?;
+        if ids.is_empty() {
+            return Err("Say which rows.".into());
+        }
+        let what = self.counted(&ids);
+        let says = match verb {
+            "move" => {
+                let spot = self.spot(args)?.ok_or("Say where: before, after or into.")?;
+                let into = match &spot {
+                    Spot::Into(Some(target)) => format!(" into {}", self.row(target).name.map_or("a group".into(), |name| format!("“{name}”"))),
+                    Spot::Into(None) => " to the top level".into(),
+                    _ => String::new(),
+                };
+                self.move_to(ids, &spot, false)?;
+                format!("moved {what}{into}")
+            }
+            "name" | "colour" | "icon" | "fold" | "pin" => {
+                let value = if matches!(verb, "name" | "colour" | "icon") { text(args, verb)? } else { None };
+                let yes = args[if verb == "fold" { "folded" } else { "pinned" }].as_bool().unwrap_or(true);
+                for id in &ids {
+                    let mut row = self.row(id);
+                    match verb {
+                        "name" => row.name = value.clone(),
+                        "colour" => row.colour = value.clone(),
+                        "icon" => row.icon = value.clone(),
+                        "fold" => row.folded = yes,
+                        _ => row.pinned = yes,
+                    }
+                    if row.key.is_some() && row.plain() {
+                        self.drop_row(id);
+                    } else if self.lists.row(self.ask.list, id) != Some(&row) {
+                        self.put(id, row);
+                    }
+                }
+                match verb {
+                    "name" => match value {
+                        None => format!("took the name off {what}"),
+                        Some(name) if what.starts_with('“') => format!("renamed {what} to “{name}”"),
+                        Some(name) => format!("named {what} “{name}”"),
+                    },
+                    "colour" => format!("coloured {what}"),
+                    "icon" => format!("changed the icon of {what}"),
+                    "fold" => format!("{} {what}", if yes { "folded" } else { "opened" }),
+                    _ => format!("{} {what}", if yes { "pinned" } else { "unpinned" }),
+                }
+            }
+            "ungroup" => {
+                for id in &ids {
+                    self.lift(id, false);
+                }
+                format!("took {what} apart")
+            }
+            "remove" => {
+                for id in &ids {
+                    self.lift(id, true);
+                }
+                format!("removed {what}")
+            }
+            _ => return Err(format!("There is no “{verb}” for lists.")),
+        };
+        Ok((says, Vec::new()))
+    }
+
+    fn add(&mut self, args: &Value) -> Result<(String, Vec<String>), String> {
+        let items = match &args["rows"] {
+            Value::Array(items) => items.clone(),
+            _ if ["key", "row", "name"].iter().any(|field| args[*field].is_string()) => vec![args.clone()],
+            _ => return Ok((self.change_list("add", args)?, Vec::new())),
+        };
+        let mut ids = Vec::new();
+        for item in &items {
+            let key = item.as_str().or_else(|| item["key"].as_str()).or_else(|| item["row"].as_str()).map(|key| (self.ask.same)(key).unwrap_or_else(|| key.to_string()));
+            // Never twice: what is there already is that row.
+            let id = match &key {
+                Some(key) => {
+                    let none = HashMap::new();
+                    let rows = self.rows().unwrap_or(&none);
+                    rows.iter().find(|(_, row)| row.key.as_ref() == Some(key)).map_or_else(|| free_id(rows, key), |(id, _)| id.clone())
+                }
+                None => self.new_id(),
+            };
+            let mut row = self.row(&id);
+            row.key = row.key.or(key);
+            row.name = text(item, "name")?.or(row.name);
+            row.colour = text(item, "colour")?.or(row.colour);
+            row.icon = text(item, "icon")?.or(row.icon);
+            if self.lists.row(self.ask.list, &id) != Some(&row) {
+                self.put(&id, row);
+            }
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() {
+            return Err("Say what to add.".into());
+        }
+        match self.spot(args)? {
+            Some(spot) => self.move_to(ids.clone(), &spot, true)?,
+            None => {
+                let new: Vec<String> = ids.iter().filter(|id| self.row(id).order.is_none()).cloned().collect();
+                self.move_to(new, &Spot::Into(None), true)?;
+            }
+        }
+        Ok((format!("added {}", self.counted(&ids)), ids))
+    }
+
+    /// `rows` with a `name` make one group; `groups` makes several in one step.
+    fn group(&mut self, args: &Value) -> Result<(String, Vec<String>), String> {
+        let specs = match &args["groups"] {
+            Value::Array(specs) => specs.clone(),
+            _ => vec![args.clone()],
+        };
+        let mut made = Vec::new();
+        let mut taken = Vec::new();
+        let mut names = Vec::new();
+        for spec in &specs {
+            let ids = self.topmost(self.found(spec)?);
+            let Some(first) = ids.first() else { return Err("Say which rows to group.".into()) };
+            let row = self.row(first);
+            let at = self.level(row.parent.as_deref(), row.pinned).iter().position(|id| id == first).unwrap_or(usize::MAX);
+            let group = self.new_id();
+            let name = text(spec, "name")?;
+            names.push(name.clone());
+            self.put(&group, Row { name, colour: text(spec, "colour")?, icon: text(spec, "icon")?, parent: row.parent.clone(), pinned: row.pinned, ..Row::default() });
+            self.place(std::slice::from_ref(&group), row.parent.as_deref(), row.pinned, at);
+            self.place(&ids, Some(&group), false, 0);
+            made.push(group);
+            taken.extend(ids);
+        }
+        let what = self.counted(&taken);
+        let says = match (&names[..], made.len()) {
+            ([Some(name)], _) => format!("put {what} into “{name}”"),
+            (_, 1) => format!("put {what} into a group"),
+            (_, groups) => format!("put {what} into {groups} groups"),
+        };
+        Ok((says, made))
+    }
+
+    /// The list itself: its label, colour, icon, place among the lists, or all of it.
+    fn change_list(&mut self, verb: &str, args: &Value) -> Result<String, String> {
+        let there = self.lists.lists.get(self.ask.list).map(|list| list.head.clone());
+        if there.is_none() && matches!(verb, "move" | "remove") {
+            return Ok(String::new());
+        }
+        let mut head = there.clone().unwrap_or_else(|| self.lists.new_head(self.ask.label, self.ask.room));
+        let label = head.label.clone();
+        let says = match verb {
+            "add" => {
+                head.label = text(args, "label")?.unwrap_or(head.label);
+                head.colour = text(args, "colour")?.or(head.colour);
+                head.icon = text(args, "icon")?.or(head.icon);
+                format!("made the list “{}”", head.label)
+            }
+            "name" => {
+                head.label = text(args, "name")?.ok_or("A list needs a name.")?;
+                format!("named the list “{}”", head.label)
+            }
+            "colour" => {
+                head.colour = text(args, "colour")?;
+                format!("coloured the list “{label}”")
+            }
+            "icon" => {
+                head.icon = text(args, "icon")?;
+                format!("changed the icon of the list “{label}”")
+            }
+            "move" => {
+                let (anchor, after) = match (args["before"].as_str(), args["after"].as_str()) {
+                    (Some(anchor), _) => (anchor, false),
+                    (_, Some(anchor)) => (anchor, true),
+                    _ => return Err("Say where: before or after another list.".into()),
+                };
+                let others: Vec<(String, Option<String>)> = {
+                    let mut all: Vec<_> = self.lists.lists.iter().filter(|(id, _)| id.as_str() != self.ask.list).map(|(id, list)| (list.head.order.clone(), id.clone())).collect();
+                    all.sort();
+                    all.into_iter().map(|(order, id)| (id, order)).collect()
+                };
+                let at = others.iter().position(|(id, _)| id == anchor).ok_or_else(|| format!("There is no list “{anchor}”."))? + usize::from(after);
+                let low = at.checked_sub(1).and_then(|n| others[n].1.as_deref());
+                head.order = order::between(low, others.get(at).and_then(|other| other.1.as_deref())).or(head.order);
+                format!("moved the list “{label}”")
+            }
+            "remove" => {
+                let ids: Vec<String> = self.rows().into_iter().flat_map(|rows| rows.keys().cloned()).collect();
+                for id in ids {
+                    self.drop_row(&id);
+                }
+                self.lists.set_head(&mut self.edit, self.ask.list, None);
+                return Ok(format!("removed the list “{label}”"));
+            }
+            "ungroup" | "fold" | "pin" => return Err("Say which rows.".into()),
+            _ => return Err(format!("There is no “{verb}” for lists.")),
+        };
+        if there.as_ref() != Some(&head) {
+            self.lists.set_head(&mut self.edit, self.ask.list, Some(head));
+        }
+        Ok(says)
+    }
+}

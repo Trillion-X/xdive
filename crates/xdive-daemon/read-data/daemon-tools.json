@@ -1021,6 +1021,88 @@
       }
     },
     {
+      "id": "xdive_organize",
+      "daemon_op": "organize",
+      "mcp_exposed": true,
+      "description": "Arranges the AIs on the person's screen: what is pinned, the order, and groups. Use it only when the person asks you to. With nothing it tells you the list as it is, so look first. All you send in one call is one step, which undo: true takes back. Write names as xdive_actors and this list say them.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "pin": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of AIs or groups to keep at the top of where they are."
+          },
+          "unpin": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of AIs or groups to take off the top."
+          },
+          "order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of AIs and groups for the top of the list, first one highest. An AI named here leaves its group."
+          },
+          "groups": {
+            "type": "array",
+            "description": "Groups to make or change. `of` adds to a group that is there; who is in it stays.",
+            "items": {
+              "type": "object",
+              "required": [
+                "name"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "The group's name. A group with this name is changed, not made again."
+                },
+                "of": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "description": "Names of the AIs or groups that go in, first one highest."
+                },
+                "colour": {
+                  "type": "string",
+                  "description": "Like #ff8800. \"\" takes it off."
+                },
+                "icon": {
+                  "type": "string",
+                  "description": "One emoji. \"\" takes it off."
+                },
+                "into": {
+                  "type": "string",
+                  "description": "The group this one goes inside. \"\" takes it back out."
+                }
+              }
+            }
+          },
+          "ungroup": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of groups to take apart. What is in them stays, in their place."
+          },
+          "room": {
+            "type": "string",
+            "description": "A room's name, or \"all\" for every room at once. Leave it out for the room in use."
+          },
+          "undo": {
+            "type": "boolean",
+            "description": "true takes back what you did last. Send it alone."
+          }
+        }
+      }
+    },
+    {
       "id": "voice__list_stack",
       "daemon_op": "voice_list_stack",
       "mcp_exposed": true,
