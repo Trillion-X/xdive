@@ -1,13 +1,12 @@
 import AppKit
 import Foundation
 import SwiftUI
+import XdiveCore
 
 /// Open, DATA-driven provider & harness brand identifier wrapping a normalized string ID.
 ///
-/// Resolves bundled PNG assets dynamically from `ProviderLogos/*.png` (supporting `<id>-dark.png`,
-/// `<id>-light.png`, and `<id>.png`) and renders a clean deterministic monogram badge for ANY
-/// unseen provider added to `byo-providers.json` — zero closed enum and zero Swift code changes
-/// required when new providers appear.
+/// Its logo is a PNG of `ProviderLogos/*.png` (`<id>-dark.png`, `<id>-light.png` or `<id>.png`), else a mark of the logos all
+/// tools share. Any name is a brand, with a logo or without: a new one needs no new code.
 public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Codable, CustomStringConvertible {
     public let rawValue: String
 
@@ -160,6 +159,7 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
         (["claude", "claudeagent", "anthropic", "sonnet", "opus", "haiku"], "anthropic"),
         (["openai", "chatgpt", "codex", "gpt"], "openai"),
         (["gemini", "google"], "gemini"),
+        (["qwen", "qwen2", "qwen3", "qwen4", "splash"], "qwen"),
         (["opencode"], "opencode"),
         (["hermes"], "hermes"),
         (["cursor"], "cursor"),
@@ -197,6 +197,7 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
         "mlx": "MLX",
         "openrouter": "OpenRouter",
         "deepseek": "DeepSeek",
+        "qwen": "Qwen",
         "groq": "Groq",
         "local": "Local",
         "custom": "Custom",
@@ -243,26 +244,6 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
         return words.isEmpty ? "Custom" : words.joined(separator: " ")
     }
 
-    /// 1–2 uppercase character monogram used for the clean fallback badge on unseen providers.
-    public var monogram: String {
-        let parts = displayName
-            .split { !($0.isLetter || $0.isNumber) }
-            .map(String.init)
-            .filter { !$0.isEmpty }
-        if parts.count >= 2 {
-            let a = parts[0].prefix(1).uppercased()
-            let b = parts[1].prefix(1).uppercased()
-            return a + b
-        }
-        if let first = parts.first {
-            if first.count >= 2 {
-                return String(first.prefix(2)).uppercased()
-            }
-            return first.uppercased()
-        }
-        return "?"
-    }
-
     /// Official bundled PNG resource stem for this brand in dark mode, or `nil` when no PNG asset exists.
     public var assetName: String? {
         assetName(isDark: true)
@@ -284,7 +265,12 @@ public struct ProviderBrand: RawRepresentable, Hashable, Sendable, Equatable, Co
 
     /// Monochrome vector marks rendered as tinted templates so they stay crisp on both dark and light surfaces.
     public var usesTemplateTinting: Bool {
-        Self.templateTintedIds.contains(rawValue)
+        Self.templateTintedIds.contains(rawValue) || assetName == nil && ProviderLogoAssets.sharedMarks[rawValue]?.oneColour == true
+    }
+
+    /// Whether a real logo of it exists here.
+    public var hasLogo: Bool {
+        self != .custom && (assetName != nil || ProviderLogoAssets.sharedMarks[rawValue] != nil)
     }
 
     /// Full-bleed rounded-square app icons that must retain original colors even on tinted/selected tiles.
@@ -428,11 +414,27 @@ public enum ProviderLogoAssets {
         Bundle.xdiveClient.file("\(named).png", in: "ProviderLogos")
     }
 
-    /// Loads and caches the real bundled `NSImage` for a `ProviderBrand`.
+    /// Loads and caches the real `NSImage` for a `ProviderBrand`.
     public static func image(for brand: ProviderBrand, isDark: Bool = true) -> NSImage? {
-        guard let name = brand.assetName(isDark: isDark) else { return nil }
+        guard let name = brand.assetName(isDark: isDark) else { return sharedMarks[brand.rawValue]?.image }
         return image(named: name)
     }
+
+    /// The logos all tools share (`tools/screens/read-data/provider-icons.json`), for a name the app has no PNG of.
+    nonisolated(unsafe) static let sharedMarks: [String: (image: NSImage, oneColour: Bool)] = {
+        struct File: Decodable {
+            struct Mark: Decodable { let svg: String; let mono: Bool? }
+            let icons: [String: Mark]
+        }
+        guard let data = XdiveDataRegistry.discoverJSON(relativePath: "tools/screens/read-data/provider-icons.json"),
+              let file = try? JSONDecoder().decode(File.self, from: data) else { return [:] }
+        return file.icons.compactMapValues { mark in
+            // A size of "1em" means nothing outside a web page.
+            let svg = mark.svg.replacingOccurrences(of: "=\"1em\"", with: "=\"96\"")
+            guard let image = NSImage(data: Data(svg.utf8)), image.isValid else { return nil }
+            return (image, mark.mono == true)
+        }
+    }()
 
     /// Loads and caches a bundled logo `NSImage` by resource stem name.
     public static func image(named: String) -> NSImage? {
@@ -454,23 +456,168 @@ public enum ProviderLogoAssets {
     }
 }
 
-/// Renders official bundled brand logos for all AI providers and local agent harnesses, plus a clean
-/// deterministic monogram badge for ANY unseen provider from `byo-providers.json` with no bundled PNG.
+/// Where the icon of an app or a program comes from.
+public enum AppIconSource: Equatable, Sendable {
+    /// The app is on this computer: its own icon, as macOS knows it.
+    case app(path: String)
+    /// A command-line program, or an app that isn't here: its real logo.
+    case logo(ProviderBrand)
+    /// Nothing real exists anywhere: a plain symbol, never letters.
+    case symbol
+}
+
+/// The one rule for the icon of an app or a program. Every place that shows one asks here.
+///
+/// An app's own icon is read once for each size, off the main thread, and kept.
+public final class AppIcons: ObservableObject, @unchecked Sendable {
+    public static let shared = AppIcons()
+
+    private struct Row: Decodable {
+        let id: String
+        let name: String?
+        let aliases: [String]?
+        let category: String?
+        let bundle_ids: [String]?
+        let app_bundles: [String]?
+    }
+
+    /// The rows of `agent-harnesses.json` (harnesses and terminal apps), by id, else by another name they go by.
+    private let rows: [String: Row] = {
+        struct File: Decodable { let harnesses: [Row]?; let terminal_apps: [Row]? }
+        guard let data = XdiveDataRegistry.discoverJSON(relativePath: "tools/route-model-calls/read-data/agent-harnesses.json"),
+              let file = try? JSONDecoder().decode(File.self, from: data) else { return [:] }
+        let all = (file.harnesses ?? []) + (file.terminal_apps ?? [])
+        var byName: [String: Row] = [:]
+        let names: [(Row) -> [String]] = [{ [$0.id] }, { ($0.aliases ?? []) + [$0.name].compactMap { $0 } }]
+        for said in names {
+            for row in all {
+                for name in said(row).map(ProviderBrand.normalizeSlug) where byName[name] == nil { byName[name] = row }
+            }
+        }
+        return byName
+    }()
+
+    private let lock = NSLock()
+    private var sources: [[String?]: AppIconSource] = [:]
+    private var pictures: [String: NSImage] = [:]
+    private var asked: Set<String> = []
+    private let reading = DispatchGroup()
+    private let reader = DispatchQueue(label: "ai.xdive.app-icons", qos: .userInitiated)
+
+    /// `name` is what a place knows the app by: a row of `agent-harnesses.json`, a bundle id, or the name of a program or a
+    /// model. `maker` is whose it is, `bundleID` and `appPath` what the daemon found of it.
+    public func source(of name: String, maker: String? = nil, bundleID: String? = nil, appPath: String? = nil) -> AppIconSource {
+        let key = [name, maker, bundleID, appPath]
+        lock.lock()
+        let kept = sources[key]
+        lock.unlock()
+        if let kept { return kept }
+        let found = find(name, maker: maker, bundleID: bundleID, appPath: appPath)
+        lock.lock()
+        sources[key] = found
+        lock.unlock()
+        return found
+    }
+
+    private func find(_ name: String, maker: String?, bundleID: String?, appPath: String?) -> AppIconSource {
+        let row = rows[ProviderBrand.normalizeSlug(name)]
+        // Reversed domain names, as "com.apple.Safari" or "notion.id". A model's name starts with more than letters.
+        let isBundleID = name.wholeMatch(of: #/[A-Za-z]{2,}(\.[A-Za-z0-9_-]+)+/#) != nil
+        // A command-line program has no app of its own: what its row names are other apps it can be opened in.
+        if !(row?.category == "cli" && row?.app_bundles?.isEmpty != false) {
+            if let appPath, appPath.hasSuffix(".app"), FileManager.default.fileExists(atPath: appPath) { return .app(path: appPath) }
+            for id in [bundleID, isBundleID ? name : nil].compactMap({ $0 }) + (row?.bundle_ids ?? []) {
+                if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) { return .app(path: url.path) }
+            }
+        }
+        // A bundle id is not a name to guess a maker from: "com.google.…" need not be Gemini.
+        for said in [maker, isBundleID ? nil : name] {
+            if let brand = ProviderBrand.resolve(said), brand.hasLogo { return .logo(brand) }
+        }
+        return .symbol
+    }
+
+    /// Whether `name` is an app or a program with an icon, not only something that sounds like a maker.
+    public func isApp(_ name: String) -> Bool {
+        switch source(of: name) {
+        case .app: true
+        case .logo: rows[ProviderBrand.normalizeSlug(name)] != nil
+        case .symbol: false
+        }
+    }
+
+    /// The app's own icon at `size` points, or nil while it is being read.
+    public func picture(ofAppAt path: String, size: CGFloat) -> NSImage? {
+        let key = "\(size) \(path)"
+        lock.lock()
+        defer { lock.unlock() }
+        if let kept = pictures[key] { return kept }
+        if asked.insert(key).inserted {
+            reading.enter()
+            reader.async {
+                let picture = Self.read(path, size: size)
+                self.lock.lock()
+                self.pictures[key] = picture
+                self.lock.unlock()
+                DispatchQueue.main.async {
+                    self.objectWillChange.send()
+                    self.reading.leave()
+                }
+            }
+        }
+        return nil
+    }
+
+    /// Waits until every icon asked for has been read: for tests and still pictures.
+    public func settle() async {
+        await withCheckedContinuation { done in reading.notify(queue: .main) { done.resume() } }
+    }
+
+    /// Drawn at the very pixels it is shown at, from the icon's own drawing for that size: sharp, and nothing is left to
+    /// decode on the screen.
+    private static func read(_ path: String, size: CGFloat) -> NSImage {
+        let icon = NSWorkspace.shared.icon(forFile: path)
+        let pixels = Int((size * 2).rounded(.up))
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+            let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return icon }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.imageInterpolation = .high
+        icon.draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels))
+        NSGraphicsContext.restoreGraphicsState()
+        bitmap.size = NSSize(width: size, height: size)
+        let picture = NSImage(size: bitmap.size)
+        picture.addRepresentation(bitmap)
+        return picture
+    }
+}
+
+/// The icon of an app, a program or a maker of models, as `AppIcons` decides it.
 public struct ProviderLogoView: View {
     public let brand: ProviderBrand
     public let size: CGFloat
     public let monochrome: Bool
     public let foreground: Color?
+    private let name: String
+    private var maker: String?
+    private var bundleID: String?
+    private var appPath: String?
 
     @Environment(\.colorScheme) private var colorScheme
+    @ObservedObject private var icons = AppIcons.shared
 
     public init(
         provider: String,
+        maker: String? = nil,
         size: CGFloat = 18,
         monochrome: Bool = false,
         foreground: Color? = nil
     ) {
         self.brand = ProviderBrand.resolve(provider) ?? .custom
+        self.name = provider
+        self.maker = maker
         self.size = size
         self.monochrome = monochrome
         self.foreground = foreground
@@ -483,9 +630,17 @@ public struct ProviderLogoView: View {
         foreground: Color? = nil
     ) {
         self.brand = brand
+        self.name = brand.rawValue
         self.size = size
         self.monochrome = monochrome
         self.foreground = foreground
+    }
+
+    /// An app of the "Open in" list, with what the daemon found of it.
+    public init(harness item: InstalledHarnessItem, size: CGFloat = 18) {
+        self.init(provider: item.id, maker: item.provider, size: size)
+        bundleID = item.bundleId
+        appPath = item.app_path
     }
 
     private var isDark: Bool { colorScheme == .dark }
@@ -509,82 +664,55 @@ public struct ProviderLogoView: View {
         "zed": (0x4B8BFF, 0x084CCF),
         "deepseek": (0x4D6BFE, 0x4D6BFE),
         "groq": (0xF55036, 0xF55036),
-        "custom": (0xA1A1AA, 0x52525B),
     ]
 
-    private static let fallbackBadgePalette: [(dark: UInt32, light: UInt32)] = [
-        (0x3B82F6, 0x2563EB), // cobalt
-        (0x10B981, 0x059669), // emerald
-        (0xF59E0B, 0xD97706), // amber
-        (0xEC4899, 0xDB2777), // rose
-        (0x8B5CF6, 0x7C3AED), // violet
-        (0x06B6D4, 0x0891B2), // cyan
-        (0xEF4444, 0xDC2626), // crimson
-        (0x6366F1, 0x4F46E5), // indigo
-    ]
-
-    private var resolvedTintColor: Color {
+    private func tint(of logo: ProviderBrand) -> Color {
         if let foreground { return foreground }
-        if monochrome { return isDark ? Color.white.opacity(0.92) : Self.srgb(0x18181B) }
-        if let pair = Self.brandAccentHex[brand.rawValue] {
+        if !monochrome, let pair = Self.brandAccentHex[logo.rawValue] {
             return Self.srgb(isDark ? pair.dark : pair.light)
         }
-        if brand.usesTemplateTinting {
-            return isDark ? Color.white.opacity(0.94) : Self.srgb(0x18181B)
+        return isDark ? Color.white.opacity(0.94) : Self.srgb(0x18181B)
+    }
+
+    @ViewBuilder
+    private func picture(of logo: ProviderBrand) -> some View {
+        if let image = ProviderLogoAssets.image(for: logo, isDark: isDark) {
+            let asTemplate = !logo.preservesOriginalIconColors && (logo.usesTemplateTinting || monochrome || foreground != nil)
+            Image(nsImage: image)
+                .renderingMode(asTemplate ? .template : .original)
+                .resizable()
+                .interpolation(.high)
+                .antialiased(true)
+                .aspectRatio(contentMode: .fit)
+                .foregroundStyle(tint(of: logo))
+        } else {
+            Color.clear
         }
-        let h = LivingCharacterTraits.fnv1a32(brand.rawValue)
-        let pair = Self.fallbackBadgePalette[Int(h % UInt32(Self.fallbackBadgePalette.count))]
-        return Self.srgb(isDark ? pair.dark : pair.light)
     }
 
     public var body: some View {
         ZStack {
-            if let nsImage = ProviderLogoAssets.image(for: brand, isDark: isDark) {
-                let renderAsTemplate = !brand.preservesOriginalIconColors
-                    && (brand.usesTemplateTinting || monochrome || foreground != nil)
-                if renderAsTemplate {
-                    Image(nsImage: nsImage)
-                        .renderingMode(.template)
-                        .resizable()
-                        .interpolation(.high)
-                        .antialiased(true)
-                        .aspectRatio(contentMode: .fit)
-                        .foregroundStyle(resolvedTintColor)
+            switch icons.source(of: name, maker: maker, bundleID: bundleID, appPath: appPath) {
+            case .app(let path):
+                if let own = icons.picture(ofAppAt: path, size: size) {
+                    Image(nsImage: own).resizable().interpolation(.high)
                 } else {
-                    Image(nsImage: nsImage)
-                        .renderingMode(.original)
-                        .resizable()
-                        .interpolation(.high)
-                        .antialiased(true)
-                        .aspectRatio(contentMode: .fit)
+                    picture(of: brand)
                 }
-            } else if brand == .custom {
-                Image(systemName: "puzzlepiece.extension.fill")
+            case .logo(let logo):
+                picture(of: logo)
+            case .symbol:
+                Image(systemName: "app.dashed")
                     .resizable()
                     .aspectRatio(contentMode: .fit)
-                    .padding(size * 0.12)
-                    .foregroundStyle(resolvedTintColor)
-            } else {
-                // Clean deterministic monogram badge for ANY unseen provider (zero code change needed).
-                let badgeColor = resolvedTintColor
-                ZStack {
-                    RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                        .fill(badgeColor.opacity(isDark ? 0.24 : 0.16))
-                    RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
-                        .strokeBorder(badgeColor.opacity(isDark ? 0.55 : 0.42), lineWidth: max(0.75, size * 0.05))
-                    Text(brand.monogram)
-                        .font(.system(size: max(6.5, size * (brand.monogram.count > 1 ? 0.42 : 0.50)), weight: .bold, design: .rounded))
-                        .foregroundStyle(badgeColor)
-                        .minimumScaleFactor(0.6)
-                        .lineLimit(1)
-                }
+                    .padding(size * 0.08)
+                    .foregroundStyle(foreground ?? Theme.Palette.ink3)
             }
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }
 }
-
 /// Full-bleed razor-sharp circular provider badge anchored at `.bottomTrailing` of a `LivingActorAvatar`.
 /// Lets the official bundled mark fill 90% of the circle with only a crisp 1pt cutout halo matching
 /// `Theme.Palette.popoverGlassBacking` (zero thick border ring or wasteful inner padding).

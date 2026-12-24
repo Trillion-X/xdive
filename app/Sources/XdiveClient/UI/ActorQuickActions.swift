@@ -350,12 +350,8 @@ public enum ActiveActors {
         let explicitModel = actor.model?.trimmingCharacters(in: .whitespacesAndNewlines)
         let modelFromExplicit: String? = {
             guard let explicitModel, !explicitModel.isEmpty else { return nil }
-            if let supp = SupplementalProviderBadgeBrand.resolve(actorId: "", explicitProvider: explicitModel) {
-                return supp.rawValue
-            }
             if let brand = ProviderBrand.resolve(explicitModel),
-               brand != .custom,
-               brand.assetName != nil {
+               brand.hasLogo {
                 return brand.rawValue
             }
             if explicitModel.lowercased().contains("local") {
@@ -367,10 +363,6 @@ public enum ActiveActors {
         let modelFromProviderOrTitle: String? = {
             if let explicitProv = actor.provider?.trimmingCharacters(in: .whitespacesAndNewlines),
                !explicitProv.isEmpty {
-                if let supp = SupplementalProviderBadgeBrand.resolve(actorId: "", explicitProvider: explicitProv),
-                   supp.rawValue != harnessSlug {
-                    return supp.rawValue
-                }
                 if let brand = ProviderBrand.resolve(explicitProv),
                    brand != .custom,
                    brand.rawValue != harnessSlug {
@@ -400,10 +392,12 @@ public enum ActiveActors {
         }()
 
         let resolvedModel = modelFromExplicit ?? modelFromProviderOrTitle
+        // An app keeps its own name, so it gets its own icon: "claude-desktop" is more than "anthropic".
+        let app = explicitHarness.flatMap { AppIcons.shared.isApp($0) ? $0 : nil } ?? harnessSlug
         if let resolvedModel, resolvedModel == harnessSlug {
-            return (harnessSlug, nil)
+            return (app, nil)
         }
-        return (harnessSlug, resolvedModel)
+        return (app, resolvedModel)
     }
 
     /// The room as people see it. A session nobody named goes by its session title instead of being

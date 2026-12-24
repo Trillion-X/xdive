@@ -1698,6 +1698,42 @@ fn which_in_path(binary: &str, search_path: &str) -> Option<String> {
     None
 }
 
+/// The name a row's own program or app gives this chat: the value of one of its `session_env_keys` in the actor's `where`.
+fn chat_name<'a>(actor: &'a Map<String, Value>, row: Option<&Value>) -> Option<&'a str> {
+    let places = actor.get("where")?.as_object()?;
+    row?.get("session_env_keys")?
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_str)
+        .find_map(|key| places.get(key)?.as_str().map(str::trim).filter(|s| !s.is_empty()))
+}
+
+/// The id a row's program knows this chat by: its own name for it, else the actor's session id, unless that id is the name
+/// another program gave the chat.
+fn session_in(actor: &Map<String, Value>, row: Option<&Value>, catalog: &[Value]) -> Option<String> {
+    if let Some(own) = chat_name(actor, row) {
+        return Some(own.to_string());
+    }
+    let sid = actor.get("session_id")?.as_str().map(str::trim).filter(|s| !s.is_empty())?;
+    let anothers = catalog.iter().any(|other| chat_name(actor, Some(other)) == Some(sid));
+    (!anothers).then(|| sid.to_string())
+}
+
+/// Whether one step of an `open_session` recipe can be taken: its host rule, and every value it needs.
+fn step_can_run(step: &Value, is_host: bool, ctx: &HashMap<String, String>) -> bool {
+    if step["require_same_host"] == true && !is_host {
+        return false;
+    }
+    let mut needs = step["requires"].as_array().into_iter().flatten();
+    needs.all(|r| r.as_str().is_some_and(|key| ctx.get(key).is_some_and(|v| !v.is_empty())))
+}
+
+/// An AI lives in an app when it has a value for one of that app's `session_env_keys`, whatever it calls itself. Else the
+/// names have to agree.
+fn lives_in(actor: Option<&Map<String, Value>>, row: &Value, harness_id: &str, provider: &str) -> bool {
+    actor.is_some_and(|a| chat_name(a, Some(row)).is_some()) || actor_matches_harness(actor, harness_id, provider)
+}
+
 fn actor_matches_harness(actor: Option<&Map<String, Value>>, harness_id: &str, provider: &str) -> bool {
     let Some(actor) = actor else {
         return false;
@@ -1855,7 +1891,7 @@ pub fn list_installed_harnesses(
             .filter(|s| !s.is_empty())
             .unwrap_or(&hid)
             .to_ascii_lowercase();
-        let is_host = actor_matches_harness(actor, &hid, &provider);
+        let is_host = lives_in(actor, item, &hid, &provider);
         let launch_kind = if app_path.is_some() && (category == "ide" || binary_path.is_none()) {
             "app"
         } else {
@@ -1902,29 +1938,8 @@ pub fn list_installed_harnesses(
             .map(|arr| arr.iter().filter_map(|v| v.as_str().map(String::from)).collect())
             .unwrap_or_default();
         let is_favorite = fav_list.contains(&hid);
-        let open_precision = item
-            .get("open_session")
-            .and_then(|o| o.get("steps"))
-            .and_then(|v| v.as_array())
-            .and_then(|steps| {
-                steps.iter().find_map(|st| {
-                    let req_same = st.get("require_same_host").and_then(|v| v.as_bool()).unwrap_or(false);
-                    if req_same && !is_host {
-                        return None;
-                    }
-                    st.get("precision").and_then(|v| v.as_str()).map(String::from)
-                })
-            })
-            .unwrap_or_else(|| {
-                if launch_kind == "app" {
-                    "workspace_app".to_string()
-                } else {
-                    "terminal_resume".to_string()
-                }
-            });
-
         seen_ids.insert(hid.clone());
-        installed.push(json!({
+        let mut row = json!({
             "id": hid,
             "name": name,
             "provider": provider,
@@ -1939,10 +1954,19 @@ pub fn list_installed_harnesses(
             "terminal": term_val,
             "is_host": is_host,
             "is_favorite": is_favorite,
-            "open_precision": open_precision,
             "cli_resume_flag": cli_resume_flag,
             "accepts_workspace_arg": accepts_workspace_arg,
-        }));
+        });
+        let nobody = Map::new();
+        let ctx = row.as_object().map(|r| resolve_open_context(actor.unwrap_or(&nobody), r, Some(item), &catalog, &root));
+        let open_precision = item["open_session"]["steps"]
+            .as_array()
+            .zip(ctx.as_ref())
+            .and_then(|(steps, ctx)| steps.iter().find(|step| step_can_run(step, is_host, ctx)))
+            .and_then(|step| step["precision"].as_str())
+            .unwrap_or(if launch_kind == "app" { "workspace_app" } else { "terminal_resume" });
+        row["open_precision"] = json!(open_precision);
+        installed.push(row);
     }
 
     for spec in &terminal_specs {
@@ -2000,10 +2024,11 @@ pub fn list_installed_harnesses(
     installed.sort_by(|a, b| {
         let key = |h: &Value| {
             let hid = h.get("id").and_then(|v| v.as_str()).unwrap_or("").to_ascii_lowercase();
-            let is_host = if h.get("is_host").and_then(|v| v.as_bool()).unwrap_or(false) {
-                0u8
-            } else {
-                1u8
+            // The app a chat is in comes before the program running inside it.
+            let is_host = match h["is_host"].as_bool() {
+                Some(true) if h["category"] != "cli" => 0u8,
+                Some(true) => 1u8,
+                _ => 2u8,
             };
             let is_fav = if fav_list.contains(&hid) { 0u8 } else { 1u8 };
             let order_pos = order_list
@@ -2064,6 +2089,7 @@ fn shlex_quote(s: &str) -> String {
 fn build_cli_resume_command(
     harness: &Map<String, Value>,
     actor: &Map<String, Value>,
+    session_id: Option<String>,
     resume_flags_by_id: &HashMap<String, Vec<String>>,
 ) -> String {
     let hid = harness.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -2073,12 +2099,7 @@ fn build_cli_resume_command(
         .filter(|s| !s.is_empty())
         .unwrap_or(hid);
     let mut parts = vec![shlex_quote(binary)];
-    let session_id = actor
-        .get("session_id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim();
-    if !session_id.is_empty() {
+    if let Some(session_id) = session_id {
         let flags: Vec<String> = if let Some(arr) = harness.get("cli_resume_flag").and_then(|v| v.as_array()) {
             arr.iter()
                 .filter_map(|v| v.as_str().map(String::from))
@@ -2091,7 +2112,7 @@ fn build_cli_resume_command(
         };
         if !flags.is_empty() {
             parts.extend(flags);
-            parts.push(shlex_quote(session_id));
+            parts.push(shlex_quote(&session_id));
         }
     }
     let mut cmd = parts.join(" ");
@@ -2283,6 +2304,7 @@ pub fn resolve_open_context(
     actor: &Map<String, Value>,
     harness_installed: &Map<String, Value>,
     catalog_entry: Option<&Value>,
+    catalog: &[Value],
     home: &Path,
 ) -> HashMap<String, String> {
     let mut ctx: HashMap<String, String> = HashMap::new();
@@ -2296,39 +2318,15 @@ pub fn resolve_open_context(
         }
     }
 
-    let mut session_id = actor
-        .get("session_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from);
-    if session_id.is_none() {
-        if let Some(keys) = catalog_entry
-            .and_then(|e| e.get("session_env_keys"))
-            .and_then(|v| v.as_array())
-        {
-            for k in keys {
-                if let Some(kn) = k.as_str() {
-                    if let Some(val) = ctx.get(kn) {
-                        session_id = Some(val.clone());
-                        break;
-                    }
-                }
-            }
-        }
-    }
+    let session_id = session_in(actor, catalog_entry, catalog);
     if let Some(ref sid) = session_id {
         ctx.insert("session_id".to_string(), sid.clone());
     }
 
-    let thread_id = actor
-        .get("thread_id")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
+    let thread_id = chat_name(actor, catalog_entry)
+        .or_else(|| actor.get("thread_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()))
         .map(String::from)
-        .or_else(|| ctx.get("T3CODE_THREAD_ID").cloned())
-        .or_else(|| session_id.clone());
+        .or(session_id);
     if let Some(tid) = thread_id {
         ctx.insert("thread_id".to_string(), tid);
     }
@@ -2552,7 +2550,7 @@ pub fn open_actor_in_harness(
             .unwrap_or(false)
     });
 
-    let ctx = resolve_open_context(actor, harness, catalog_entry, &root);
+    let ctx = resolve_open_context(actor, harness, catalog_entry, &catalog, &root);
     let valid_cwd = ctx.get("cwd").map(|s| s.as_str()).unwrap_or("");
 
     let is_terminal = harness.get("category").and_then(|v| v.as_str()) == Some("terminal")
@@ -2592,22 +2590,8 @@ pub fn open_actor_in_harness(
                     .get("precision")
                     .and_then(|v| v.as_str())
                     .unwrap_or(kind);
-                let require_same_host = step
-                    .get("require_same_host")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false);
-                if require_same_host && !is_host {
+                if !step_can_run(step, is_host, &ctx) {
                     continue;
-                }
-                if let Some(reqs) = step.get("requires").and_then(|v| v.as_array()) {
-                    let ok = reqs.iter().all(|r| {
-                        r.as_str()
-                            .map(|k| ctx.get(k).map(|v| !v.is_empty()).unwrap_or(false))
-                            .unwrap_or(false)
-                    });
-                    if !ok {
-                        continue;
-                    }
                 }
 
                 match kind {
@@ -2886,20 +2870,24 @@ pub fn open_actor_in_harness(
     // Auto-default fallback when harness omits `open_session` or is a terminal app
     let mut shell_command: Option<String> = None;
     let argv: Vec<String> = if is_terminal {
-        let host_cli = harnesses_slice.iter().filter_map(|v| v.as_object()).find(|h| {
-            h.get("category").and_then(|v| v.as_str()) != Some("terminal")
-                && h.get("binary_path")
-                    .and_then(|v| v.as_str())
-                    .map(|s| !s.is_empty())
-                    .unwrap_or(false)
-                && actor_matches_harness(
-                    Some(actor),
-                    h.get("id").and_then(|v| v.as_str()).unwrap_or(""),
-                    h.get("provider").and_then(|v| v.as_str()).unwrap_or(""),
-                )
-        });
+        // The program to resume in a terminal: a command-line one the chat lives in, before an app's own command.
+        let said = |h: &Map<String, Value>, key: &str| h.get(key).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let hosts: Vec<&Map<String, Value>> = harnesses_slice
+            .iter()
+            .filter_map(|v| v.as_object())
+            .filter(|h| {
+                said(h, "category") != "terminal"
+                    && !said(h, "binary_path").is_empty()
+                    && (h.get("is_host") == Some(&Value::Bool(true))
+                        || actor_matches_harness(Some(actor), &said(h, "id"), &said(h, "provider")))
+            })
+            .collect();
+        let host_cli = hosts.iter().find(|h| said(h, "category") == "cli").or_else(|| hosts.first()).copied();
         if let Some(cli_h) = host_cli {
-            shell_command = Some(build_cli_resume_command(cli_h, actor, &resume_flags_by_id));
+            let id = cli_h.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let row = catalog.iter().find(|c| c["id"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(id)));
+            let session = session_in(actor, row, &catalog);
+            shell_command = Some(build_cli_resume_command(cli_h, actor, session, &resume_flags_by_id));
         } else if !valid_cwd.is_empty() {
             shell_command = Some(format!("cd {}", shlex_quote(valid_cwd)));
         }
@@ -2922,7 +2910,8 @@ pub fn open_actor_in_harness(
         }
         a
     } else {
-        shell_command = Some(build_cli_resume_command(harness, actor, &resume_flags_by_id));
+        let session = session_in(actor, catalog_entry, &catalog);
+        shell_command = Some(build_cli_resume_command(harness, actor, session, &resume_flags_by_id));
         let terminal = find_installed_terminal(&dirs, &terminal_specs, preferred_term);
         let (term_app, term_spec) = match terminal {
             Some((_, tpath, tspec)) => (tpath.to_string_lossy().into_owned(), Some(tspec)),
@@ -3346,6 +3335,104 @@ mod tests {
     }
 
     #[test]
+    fn open_in_opens_the_exact_chat_of_whoever_lives_in_the_app() {
+        let tmp = make_temp_dir("exact-chat");
+        let home = tmp.join("home");
+        fs::create_dir_all(home.join(".t3/userdata")).unwrap();
+        fs::write(home.join(".t3/userdata/environment-id"), "a8b70436-93a0-4579-93af-5b2018082006\n").unwrap();
+        let apps = tmp.join("Applications");
+        for (app, id, schemes) in [
+            ("T3 Code (Nightly).app", "com.t3tools.t3code", "<string>t3code</string>"),
+            ("ChatGPT.app", "com.openai.codex", "<string>codex</string>"),
+            ("Claude.app", "com.anthropic.claudefordesktop", "<string>claude</string>"),
+        ] {
+            let plist = apps.join(app).join("Contents/Info.plist");
+            fs::create_dir_all(plist.parent().unwrap()).unwrap();
+            fs::write(
+                &plist,
+                format!("<plist><dict><key>CFBundleIdentifier</key><string>{id}</string><key>CFBundleURLTypes</key><array><dict><key>CFBundleURLSchemes</key><array>{schemes}</array></dict></array></dict></plist>"),
+            )
+            .unwrap();
+        }
+        let bin = tmp.join("bin");
+        make_exec(&bin.join("claude"));
+        make_exec(&bin.join("codex"));
+        let catalog = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/route-model-calls/read-data/agent-harnesses.json");
+        let search = bin.to_string_lossy().into_owned();
+        let open = |actor: &Value, app: &str| {
+            open_actor_in_harness(
+                actor.as_object().unwrap(), app, None, Some(&[apps.clone()]), Some(&search), Some(&home), Some(&catalog), true, false, &[],
+            )
+            .unwrap()
+        };
+        let listed = |actor: &Value| {
+            let out = list_installed_harnesses(Some(&[apps.clone()]), Some(&search), Some(&home), Some(&catalog), actor.as_object(), &[]).unwrap();
+            out["harnesses"].as_array().unwrap().clone()
+        };
+
+        // Five T3 chats as they arrive today: every one says it is "mcp-stdio", and its session id is Claude Code's.
+        let claude = "63499459-823e-4314-b3b0-f800519c77ba";
+        let threads = [
+            ("thread:delegated-task:command%3Amcp%3Af39acd65-6a19-47a3-b1a5-373900052ecb%3Adelegate-task%3A53aaef06-e98a-4499-b964-1999eee538e3",
+             "thread%3Adelegated-task%3Acommand%253Amcp%253Af39acd65-6a19-47a3-b1a5-373900052ecb%253Adelegate-task%253A53aaef06-e98a-4499-b964-1999eee538e3"),
+            ("046f92d6-c578-446e-8f5f-92c0dd043f52", "046f92d6-c578-446e-8f5f-92c0dd043f52"),
+            ("import:codex:01a07f1e-a9c9-7d31-9c55-0a1b2c3d4e5f", "import%3Acodex%3A01a07f1e-a9c9-7d31-9c55-0a1b2c3d4e5f"),
+            ("mcp:launch:cf4bac335ff8bb083d83e98004628c53", "mcp%3Alaunch%3Acf4bac335ff8bb083d83e98004628c53"),
+            ("import:claudeAgent:b21d02ad-6f65-46c4-a8ef-4f7c5eeb579e", "import%3AclaudeAgent%3Ab21d02ad-6f65-46c4-a8ef-4f7c5eeb579e"),
+        ];
+        for (thread, encoded) in threads {
+            let actor = json!({
+                "id": "mcp_rust_1_2", "harness_id": "mcp-stdio", "provider": "mcp-stdio", "session_id": claude,
+                "where": { "CLAUDE_CODE_SESSION_ID": claude, "T3CODE_THREAD_ID": thread },
+            });
+            let opened = open(&actor, "t3-code");
+            println!("MEASURED {thread} -> {}", opened["resolved_url"].as_str().unwrap_or("no link"));
+            assert_eq!(opened["precision"], "exact_thread", "{thread}");
+            assert_eq!(opened["resolved_url"], format!("t3code://threads/a8b70436-93a0-4579-93af-5b2018082006/{encoded}"));
+
+            let list = listed(&actor);
+            assert_eq!(list[0]["id"], "t3-code", "the app the chat is in comes first");
+            assert_eq!(list[0]["open_precision"], "exact_thread");
+            let host = |id: &str| list.iter().find(|h| h["id"] == id).map(|h| h["is_host"] == true);
+            assert_eq!(host("claude-code"), Some(true), "Claude Code runs this chat too");
+            assert_eq!(host("codex"), Some(false));
+        }
+
+        // Claude Code's own session opens in Claude Desktop by the link that app accepts.
+        let terminal = json!({
+            "id": "mcp_rust_3_4", "harness_id": "mcp-stdio", "provider": "mcp-stdio", "session_id": claude,
+            "where": { "CLAUDE_CODE_SESSION_ID": claude },
+        });
+        assert_eq!(open(&terminal, "claude-desktop")["resolved_url"], format!("claude://resume?session={claude}"));
+        let in_claude = open(&terminal, "claude-code");
+        let argv = in_claude["argv"].as_array().unwrap();
+        assert_eq!(&argv[1..], &[json!("--desktop"), json!("--resume"), json!(claude)]);
+
+        // A chat that is not in T3 gets no made-up T3 link from another program's id, even when its app says it is T3.
+        for harness in ["mcp-stdio", "t3-code"] {
+            let actor = json!({
+                "id": "mcp_rust_5_6", "harness_id": harness, "session_id": claude,
+                "where": { "CLAUDE_CODE_SESSION_ID": claude },
+            });
+            assert_ne!(open(&actor, "t3-code")["precision"], "exact_thread", "{harness}");
+            let list = listed(&actor);
+            let t3 = list.iter().find(|h| h["id"] == "t3-code").unwrap();
+            assert_ne!(t3["open_precision"], "exact_thread", "{harness}");
+        }
+
+        // Codex is asked for its own id, not Claude Code's.
+        let codex = "01a07f1e-a9c9-7d31-9c55-0a1b2c3d4e5f";
+        let both = json!({
+            "id": "mcp_rust_7_8", "harness_id": "mcp-stdio", "session_id": claude,
+            "where": { "CLAUDE_CODE_SESSION_ID": claude, "CODEX_SESSION_ID": codex },
+        });
+        assert_eq!(open(&both, "codex")["resolved_url"], format!("codex://threads/{codex}"));
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
     fn installed_harnesses_and_open_in_match_python_contract() {
         let tmp = make_temp_dir("installed");
         let apps = tmp.join("Applications");
@@ -3582,7 +3669,7 @@ mod tests {
         .unwrap();
         assert_eq!(opened_t3["step_kind"], "url_open");
         assert_eq!(opened_t3["precision"], "exact_thread");
-        assert_eq!(opened_t3["resolved_url"], "t3code://app/threads/env_local_42/5bab9ceb");
+        assert_eq!(opened_t3["resolved_url"], "t3code://threads/env_local_42/5bab9ceb");
 
         // 4. Custom override harness works end-to-end with zero recompile!
         let opened_custom = open_actor_in_harness(

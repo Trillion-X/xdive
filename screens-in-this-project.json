@@ -605,10 +605,6 @@
       "part_of": "screen:xdive/screen-overlay"
     },
     {
-      "symbol": "SupplementalProviderCircleBadge",
-      "part_of": "screen:xdive/pane-general"
-    },
-    {
       "symbol": "TactileDestructiveButtonFace",
       "part_of": "screen:xdive/settings"
     },

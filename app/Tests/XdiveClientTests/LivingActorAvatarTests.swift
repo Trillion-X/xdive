@@ -337,10 +337,10 @@ import Testing
 
     @MainActor
     @Test func actorIdentityStackRendersQwenPurpleOverlappingSecondCircleWithIdenticalGeometry() throws {
-        // Explicit "qwen" and Qwen4 MLX model IDs must resolve the supplemental Qwen badge
+        // Explicit "qwen" and Qwen4 MLX model IDs must resolve the shared Qwen logo
         // with the exact same 2-circle overlapping width as Claude/Antigravity/OpenAI.
         let qwenStack = ActorIdentityStack(actorId: "Coordinator", size: 22, status: .idle, provider: "qwen")
-        #expect(qwenStack.resolvedSupplementalBrand == .qwen)
+        #expect(qwenStack.resolvedBrand == ProviderBrand("qwen"))
         #expect(qwenStack.hasProviderBadge == true)
         #expect(qwenStack.totalWidth == 37)
 
@@ -351,7 +351,7 @@ import Testing
             speechLevel: 0.5,
             provider: "mlx-community/Qwen4-35B-A3B-4bit"
         )
-        #expect(qwenModelStack.resolvedSupplementalBrand == .qwen)
+        #expect(qwenModelStack.resolvedBrand == ProviderBrand("qwen"))
         #expect(qwenModelStack.hasProviderBadge == true)
         #expect(qwenModelStack.totalWidth == 44)
 

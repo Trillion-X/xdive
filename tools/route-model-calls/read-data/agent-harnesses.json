@@ -1068,7 +1068,7 @@
               "thread_id"
             ],
             "scheme": "t3code",
-            "url_template": "t3code://app/threads/{environment_id}/{thread_id}"
+            "url_template": "t3code://threads/{environment_id}/{thread_id}"
           },
           {
             "kind": "cli_exec",
@@ -1941,19 +1941,18 @@
       },
       "open_session": {
         "clipboard_fallback": {
-          "var": "session_id",
+          "var": "CLAUDE_CODE_SESSION_ID",
           "label": "session ID"
         },
         "steps": [
           {
             "kind": "url_open",
             "precision": "exact_thread",
-            "require_same_host": true,
             "requires": [
-              "session_id"
+              "CLAUDE_CODE_SESSION_ID"
             ],
             "scheme": "claude",
-            "url_template": "claude://code/{session_id}"
+            "url_template": "claude://resume?session={CLAUDE_CODE_SESSION_ID}"
           },
           {
             "kind": "url_open",

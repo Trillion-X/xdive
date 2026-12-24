@@ -3565,7 +3565,7 @@ struct SettingsHarnessesPane: View {
                     ForEach(detectedItems) { item in
                         let isOn = selectedIDs.contains(item.id)
                         HStack(spacing: Theme.Space.s12) {
-                            ProviderLogoView(provider: item.provider ?? item.id, size: 17)
+                            ProviderLogoView(provider: item.id, maker: item.provider, size: 17)
                                 .frame(width: 24, height: 24)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.name)
@@ -3713,7 +3713,7 @@ struct SettingsHarnessesPane: View {
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: Theme.Space.s12) {
-                ProviderLogoView(provider: item.provider ?? item.id, size: 17)
+                ProviderLogoView(provider: item.id, maker: item.provider, size: 17)
                     .frame(width: 24, height: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.name)

@@ -1158,7 +1158,7 @@ struct OnboardingView: View {
                             expressSnapshot.toggleHarness(harness.id)
                         } label: {
                             HStack(spacing: 10) {
-                                ProviderLogoView(provider: harness.providerKey, size: 18)
+                                ProviderLogoView(provider: harness.id, maker: harness.providerKey, size: 18)
                                     .accessibilityHidden(true)
 
                                 Text(harness.name)

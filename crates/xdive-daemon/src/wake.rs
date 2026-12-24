@@ -59,14 +59,14 @@ fn is_executable_file(path: &Path) -> bool {
     meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
 }
 
-/// Exact parity with `SAFE_ID = re.compile(r"^[A-Za-z0-9:._@/-]{1,200}$")`.
+/// The characters a chat's name may hold. `%` too: T3 Code's own thread ids have `%3A` in them. No value goes through a shell.
 pub fn is_safe_id(s: &str) -> bool {
     let len = s.len();
     if len == 0 || len > 200 {
         return false;
     }
     s.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'@' | b'/' | b'-')
+        b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'@' | b'/' | b'-' | b'%')
     })
 }
 
@@ -2484,6 +2484,7 @@ mod tests {
     #[test]
     fn safe_id_and_clean_where_enforce_strict_charset() {
         assert!(is_safe_id("import:claudeAgent:x-1_2.3@a/b"));
+        assert!(is_safe_id("thread:delegated-task:command%3Amcp%3Af39acd65%3Adelegate-task%3A53aaef06"));
         assert!(!is_safe_id(""));
         assert!(!is_safe_id("abc; rm -rf ~"));
         let cleaned = clean_where(Some(&json!({

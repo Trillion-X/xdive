@@ -341,7 +341,8 @@ extension OnboardingView {
                     verticalPadding: 5
                 ) {
                     ProviderLogoView(
-                        provider: app.logoKey,
+                        provider: app.harnessID,
+                        maker: app.logoKey,
                         size: 18,
                         foreground: nil
                     )
@@ -805,7 +806,7 @@ struct OnboardingHarnessMultiSelectSection: View {
             selected: isSelected,
             verticalPadding: 4
         ) {
-            ProviderLogoView(provider: row.logoKey, size: 18, foreground: nil)
+            ProviderLogoView(provider: row.id, maker: row.logoKey, size: 18, foreground: nil)
         } trailing: {
             ScreenLookTactileButton(
                 title: isSelected ? "Selected" : "Select",
