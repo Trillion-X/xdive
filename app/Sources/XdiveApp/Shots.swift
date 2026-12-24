@@ -417,7 +417,7 @@ enum Shots {
 
     /// High-resolution close-up of the overlapping `[Avatar(ring)]⫘[ModelLogo]` chips,
     /// status ring states, and 26pt approval-header stack in dark & light Liquid Glass.
-    private static func chipsZoomPreviewCanvas(isDark: Bool) -> some View {
+    @MainActor private static func chipsZoomPreviewCanvas(isDark: Bool) -> some View {
         let backdrop = LinearGradient(
             colors: isDark
                 ? [srgb(0x06070A), srgb(0x0B0D14), srgb(0x121520)]

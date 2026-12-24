@@ -331,6 +331,8 @@ struct PopoverView: View {
     static let maxCompactHeight: CGFloat = 420
     /// Expanded ceiling when the inline room view is open without a custom height.
     static let maxExpandedChatHeight: CGFloat = 520
+    /// While the whole list of AIs is open.
+    static let maxListHeight: CGFloat = 700
     /// Continuous corner radius of the unified popover card silhouette.
     static let cornerRadius: CGFloat = PopoverBubbleShape.defaultCornerRadius
     /// Height of the seamless top arrow caret pointing at the menu-bar icon.
@@ -350,12 +352,13 @@ struct PopoverView: View {
     static func maxHeightCeiling(
         screenMaxHeight: CGFloat,
         expandedSectionOpen: Bool,
-        customHeight: CGFloat?
+        customHeight: CGFloat?,
+        listIsTall: Bool = false
     ) -> CGFloat {
         if expandedSectionOpen, let customHeight {
             return clampedHeight(customHeight, screenLimit: screenMaxHeight)
         }
-        let cap = expandedSectionOpen ? maxExpandedChatHeight : maxCompactHeight
+        let cap = listIsTall ? maxListHeight : expandedSectionOpen ? maxExpandedChatHeight : maxCompactHeight
         return min(screenMaxHeight, cap)
     }
 
@@ -533,7 +536,8 @@ struct PopoverView: View {
         return Self.maxHeightCeiling(
             screenMaxHeight: screenMax,
             expandedSectionOpen: coordinatorChatExpanded || showAddPeerLauncher,
-            customHeight: preferredHeight ?? state.popoverCustomHeight
+            customHeight: preferredHeight ?? state.popoverCustomHeight,
+            listIsTall: state.aiListIsTall
         )
     }
 
@@ -542,7 +546,7 @@ struct PopoverView: View {
     }
 
     private var liveAgents: ActiveActors.Strip {
-        ActiveActors.strip(from: state.visibleRoomActors, connectedNames: connectedActorNames)
+        ActiveActors.strip(from: state.shownActors, connectedNames: connectedActorNames)
     }
 
     private var hasConnectedLiveAgents: Bool {
@@ -1522,7 +1526,7 @@ struct PopoverView: View {
     @ViewBuilder
     private var roomHeaderTitle: some View {
         let visibleCount = liveAgents.visible.count
-        let titleText = state.rooms.count > 1
+        let titleText = state.showsAllRooms ? "All rooms · \(visibleCount)" : state.rooms.count > 1
             ? "\(state.activeRoomDisplayName) · \(visibleCount)"
             : "Room · \(visibleCount) here"
         ScreenLookTactileButton(title: titleText, variant: .subtle, isOpen: showRoomSwitcherCard, opensMenu: true, truncates: true) {
@@ -1558,14 +1562,15 @@ struct PopoverView: View {
             }
 
             VStack(spacing: 2) {
+                allRoomsRow
                 ForEach(roomsList) { room in
-                    let isCurrent = room.id == state.activeRoomID
+                    let isCurrent = !state.showsAllRooms && room.id == state.activeRoomID
                     HStack(spacing: 6) {
                         Button {
                             withAnimation(Theme.Motion.snappy) {
                                 targetedActorIDs = []
                                 focusedActorID = nil
-                                state.selectRoom(id: room.id)
+                                state.goToRoom(room.id)
                                 showRoomSwitcherCard = false
                             }
                         } label: {
@@ -1603,6 +1608,40 @@ struct PopoverView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassControlFace(elevated: true, cornerRadius: PopoverRoomMetrics.cardRadius)
+    }
+
+    private var allRoomsRow: some View {
+        Button {
+            withAnimation(Theme.Motion.snappy) {
+                targetedActorIDs = []
+                focusedActorID = nil
+                state.showsAllRooms = true
+                showRoomSwitcherCard = false
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(state.showsAllRooms ? P.landed : P.ink3)
+                    .frame(width: 6)
+                Text("All rooms")
+                    .font(.system(size: 12, weight: state.showsAllRooms ? .semibold : .regular))
+                    .foregroundStyle(P.ink)
+                Spacer(minLength: 4)
+                Text("\(ActiveActors.strip(from: state.actors, connectedNames: connectedActorNames).visible.count)")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(P.ink3)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, ScreenLookControlMetrics.height + 6)
+            .frame(height: ScreenLookControlMetrics.height)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(
+            RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
+                .fill(state.showsAllRooms ? P.glassHover : Color.clear)
+        )
     }
 
     /// Hydrates an existing active room link first (zero redundant ScreenCaptureKit restart),
@@ -1912,6 +1951,9 @@ struct PopoverView: View {
                 .filter { !$0.isEmpty }
         })
 
+        let waiting = Set(visible.filter { pendingActorKeys.contains($0.id.lowercased()) || pendingActorKeys.contains($0.name.lowercased()) }.map(\.id))
+        let place: AIList.Place = state.showsAllRooms ? .allRooms : .room(state.activeRoomID)
+
         // One tile layout for any number of peers, so what tests render is what people see.
         let attentionActorID = (state.hasPendingApproval ? activeTaskActor?.id : nil)
             ?? visible.first { pendingActorKeys.contains($0.id.lowercased()) || pendingActorKeys.contains($0.name.lowercased()) }?.id
@@ -1934,6 +1976,15 @@ struct PopoverView: View {
             } else {
                 TeammatesView(
                     actors: visible,
+                    list: state.aiList,
+                    needing: waiting,
+                    rooms: roomsByID,
+                    isFiltered: selectedKindFilter != nil,
+                    onGoToRoom: { room in
+                        clearTargets()
+                        withAnimation(Theme.Motion.snappy) { state.goToRoom(room.id) }
+                    },
+                    onMessageSeveral: { message($0) },
                     connectedNames: connectedActorNames,
                     attentionActorID: attentionActorID,
                     focusedActorID: $focusedActorID,
@@ -1999,8 +2050,26 @@ struct PopoverView: View {
                 .padding(.horizontal, 4)
             }
         }
+        .onChange(of: place, initial: true) { _, now in state.aiList.go(to: now) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Peers in room")
+    }
+
+    /// Named only while all of them are shown.
+    private var roomsByID: [String: RoomSummary] {
+        guard state.showsAllRooms else { return [:] }
+        let known = Dictionary(state.rooms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return known.isEmpty ? ["main": RoomSummary(id: "main", name: "Main")] : known
+    }
+
+    /// Everybody chosen in the list becomes who the next message goes to.
+    private func message(_ actors: [ActorSeen]) {
+        withAnimation(Theme.Motion.snappy) {
+            targetedActorIDs = actors.map(\.id)
+            focusedActorID = actors.count == 1 ? actors.first?.id : nil
+        }
+        syncTargetedActorsToBrain(targetedActorIDs)
+        inlineComposerFocused = true
     }
 
     private var hasStreamingVoicePeer: Bool {
@@ -2082,11 +2151,13 @@ struct PopoverView: View {
             mentionHighlightedIndex = 0
         }
         let visible = liveAgents.visible
-        let targetIDs = Self.resolveOutgoingTargetIDs(
+        let named = Self.resolveOutgoingTargetIDs(
             text: text,
             targetedActorIDs: targetedActorIDs,
             visibleActors: visible
         )
+        // Without a name the service means the room it is in.
+        let targetIDs = named.isEmpty && state.showsAllRooms ? visible.map(\.id) : named
         if !targetIDs.isEmpty {
             let visibleByID = Set(visible.map(\.id))
             if let missingID = targetIDs.first(where: { !visibleByID.contains($0) }) {

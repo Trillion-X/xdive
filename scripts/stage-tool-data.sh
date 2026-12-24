@@ -46,6 +46,7 @@ for item in \
   agent-cursor/read-data/cursor-collection.json \
   bootstrap-a-workspace-in-one-step/read-data/bootstrap-manifest.json \
   keep-a-space-board/read-data/item-kinds.json \
+  keep-lists-of-rows/read-data/ready-made-groups-for-ais.json \
   screens/read-data/screen-layer-kinds.json \
   say-which-device-has-attention/read-data/{remote-computer-reach-policy,reply-follow-policy}.json \
   share-cursors-between-people-and-computers/read-data/space-layer-policy.json \

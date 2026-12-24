@@ -64,6 +64,16 @@ enum TeammatesSelection {
 /// directly from `XdiveClient` so Menu Bar and floating on-screen actor cursors/avatars stay 100% unified.
 struct TeammatesView: View {
     let actors: [ActorSeen]
+    /// The person's order and groups, and every way to change them.
+    @ObservedObject var list: AIList
+    /// Everybody who waits for the person.
+    var needing: Set<String> = []
+    /// Set while all rooms are shown: each AI says which one it is in.
+    var rooms: [String: RoomSummary] = [:]
+    /// Only some are shown, so a group without any of them isn't.
+    var isFiltered = false
+    var onGoToRoom: ((RoomSummary) -> Void)? = nil
+    var onMessageSeveral: (([ActorSeen]) -> Void)? = nil
     var connectedNames: Set<String> = []
     var speechLevel: Double = 0
     var attentionActorID: String? = nil
@@ -94,10 +104,17 @@ struct TeammatesView: View {
     @ViewState private var localOpenInPresented = false
     @ViewState private var localMessageExpanded = false
     @StateObject private var hoverGlance = ActorHoverGlanceController()
+    @ViewState private var memory = ListMemory()
     @Environment(\.popoverShotStatic) private var shotStatic
 
-    init(
+    @MainActor init(
         actors: [ActorSeen],
+        list: AIList? = nil,
+        needing: Set<String> = [],
+        rooms: [String: RoomSummary] = [:],
+        isFiltered: Bool = false,
+        onGoToRoom: ((RoomSummary) -> Void)? = nil,
+        onMessageSeveral: (([ActorSeen]) -> Void)? = nil,
         connectedNames: Set<String> = [],
         speechLevel: Double = 0,
         attentionActorID: String? = nil,
@@ -127,6 +144,12 @@ struct TeammatesView: View {
         onDropNote: ((ActorSeen) -> Void)? = nil
     ) {
         self.actors = actors
+        _list = ObservedObject(wrappedValue: list ?? AIList())
+        self.needing = needing
+        self.rooms = rooms
+        self.isFiltered = isFiltered
+        self.onGoToRoom = onGoToRoom
+        self.onMessageSeveral = onMessageSeveral
         self.connectedNames = connectedNames
         self.speechLevel = speechLevel
         self.attentionActorID = attentionActorID
@@ -193,10 +216,54 @@ struct TeammatesView: View {
 
     var body: some View {
         let current = strip
-        let activeSpeechLevel = current.visible.contains(where: \.speaking) ? speechLevel : 0
         if !current.visible.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
+                if let step = list.theirStep {
+                    TheirStepLine(says: step.says) { list.undoTheirStep() }.transition(.opacity)
+                }
+                arranged(current)
+            }
+            .onChange(of: current.visible, initial: true) { _, next in list.know(memory.seated(next)) }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Active agents")
+        }
+    }
+
+    private var everybodyWaiting: Set<String> { needing.union(attentionActorID.map { [$0] } ?? []) }
+
+    /// The strip, or the whole list or something to choose from in the same place.
+    @ViewBuilder
+    private func arranged(_ current: ActiveActors.Strip) -> some View {
+        let seated = memory.seated(current.visible)
+        if let fitting = list.fitting {
+            AIFitting(list: list, fitting: fitting, ais: AIList.keyed(seated), faces: memory.faces(for: seated)).transition(.opacity)
+        } else if list.isWhole {
+            AIWholeList(
+                list: list, ais: AIList.keyed(seated), faces: memory.faces(for: seated), needing: everybodyWaiting,
+                rooms: rooms, hidesEmpty: isFiltered, onMessage: onMessageSeveral, onRename: onRename, onGoToRoom: onGoToRoom
+            )
+            .transition(.opacity)
+        } else {
+            HStack(spacing: ScreenLookControlMetrics.gap) {
+                WholeListButton(list: list)
+                stripWithCards(current)
+            }
+        }
+    }
+
+    private func stripWithCards(_ current: ActiveActors.Strip) -> some View {
+        let activeSpeechLevel = current.visible.contains(where: \.speaking) ? speechLevel : 0
+        return VStack(alignment: .leading, spacing: 8) {
                 TeammatesScrollStripView(
+                    list: list,
+                    drag: list.inStrip,
+                    arrangement: list.arrangement,
+                    naming: list.naming,
+                    needing: everybodyWaiting,
+                    rooms: rooms,
+                    isFiltered: isFiltered,
+                    onGoToRoom: onGoToRoom,
+                    memory: memory,
                     visible: current.visible,
                     overflowCount: current.overflowCount,
                     connectedNames: connectedNames,
@@ -355,14 +422,11 @@ struct TeammatesView: View {
             .onDisappear {
                 hoverGlance.dismissImmediately()
             }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("Active agents")
-        }
     }
 }
 
 /// What one tile shows. A tile is built again only when this changes, so what its menu offers is part of it too.
-private struct ActorRow: Identifiable, Equatable {
+struct ActorRow: Identifiable, Equatable {
     var actor: ActorSeen
     var face: String
     var isOnCall: Bool
@@ -374,6 +438,10 @@ private struct ActorRow: Identifiable, Equatable {
     var tall: Bool
     var disabled: Bool
     var offers: [Bool]
+    /// Where it is in the person's list, which groups it can go to, and the room when all are shown.
+    var place = ListRow(id: "", isGroup: false)
+    var choices: [GroupChoice] = []
+    var room: RoomSummary? = nil
 
     var id: String { actor.id }
 
@@ -385,12 +453,41 @@ private struct ActorRow: Identifiable, Equatable {
             && lhs.needsAttention == rhs.needsAttention && lhs.speechLevel == rhs.speechLevel && lhs.selected == rhs.selected
             && lhs.targeted == rhs.targeted && lhs.hasAnyTargets == rhs.hasAnyTargets && lhs.tall == rhs.tall
             && lhs.disabled == rhs.disabled && lhs.offers == rhs.offers
+            && lhs.place == rhs.place && lhs.choices == rhs.choices && lhs.room == rhs.room
+    }
+}
+
+/// One tile of the strip.
+private struct StripTile: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case ai(ActorRow)
+        case group(GroupInside, faces: [String], words: CGFloat, isNaming: Bool, choices: [GroupChoice])
+        case end
+    }
+
+    let id: String
+    let kind: Kind
+    var length: CGFloat
+    /// The room above it, where the ground of a group looks out. A tile is only built again when its value changes, so this is part of it.
+    let edge: CGFloat
+    /// Something is held over it and would make a group with it, or go in.
+    var isLit = false
+    /// Only its place: it is in the air.
+    var isHeld = false
+
+    /// Where a ground starts or ends. A place that is only kept has none.
+    var ground: GroundMark? {
+        switch kind {
+        case .group(let group, _, _, _, _) where group.isOpen && !isHeld: return .start(group)
+        case .end: return .end(String(id.dropFirst(AIListItem.endMark.count)))
+        default: return nil
+        }
     }
 }
 
 /// What the list keeps while it is open: where each AI sits, the face it was given and how wide its tile is. Nobody changes
-/// places or faces under somebody's eyes: a new AI joins at the end, and the list is put in order again when the menu is
-/// next opened. No card opens for a tile that is only passing under the pointer.
+/// places or faces under somebody's eyes: a new AI joins at the end, and those nobody placed are put in order again when the
+/// menu is next opened. No card opens for a tile that is only passing under the pointer.
 @MainActor final class ListMemory {
     private var seats: [String: Int] = [:]
     private var faces: [String: String] = [:]
@@ -433,6 +530,7 @@ private struct ActorRow: Identifiable, Equatable {
         }
     }
 
+    /// Nor for one that is dragged, or passed while something is.
     func scrolling(_ isNow: Bool) {
         isScrolling = isNow
         if !isNow {
@@ -461,6 +559,16 @@ private struct ActorRow: Identifiable, Equatable {
 /// diffing/recreating the `ScrollView(.horizontal)` during voice updates and keeps ProMotion
 /// horizontal trackpad scrolling completely silky with zero offset jumps.
 struct TeammatesScrollStripView: View, Equatable {
+    var list = AIList()
+    /// Handed on: only `StripInMotion` watches it, so that a drag draws nothing here again.
+    var drag = ReorderDrag<String>()
+    var arrangement = AIArrangement()
+    var naming: String? = nil
+    var needing: Set<String> = []
+    var rooms: [String: RoomSummary] = [:]
+    var isFiltered = false
+    var onGoToRoom: ((RoomSummary) -> Void)? = nil
+    var memory = ListMemory()
     let visible: [ActorSeen]
     let overflowCount: Int
     let connectedNames: Set<String>
@@ -492,10 +600,14 @@ struct TeammatesScrollStripView: View, Equatable {
     var onViewAllSurfaces: (() -> Void)? = nil
     var onDropNote: ((ActorSeen) -> Void)? = nil
     var onScrollStart: (() -> Void)? = nil
-    @ViewState var memory = ListMemory()
 
     static func == (lhs: TeammatesScrollStripView, rhs: TeammatesScrollStripView) -> Bool {
         lhs.visible == rhs.visible
+            && lhs.arrangement == rhs.arrangement
+            && lhs.naming == rhs.naming
+            && lhs.needing == rhs.needing
+            && lhs.rooms == rhs.rooms
+            && lhs.isFiltered == rhs.isFiltered
             && lhs.overflowCount == rhs.overflowCount
             && lhs.connectedNames == rhs.connectedNames
             && abs(lhs.speakingSpeechLevel - rhs.speakingSpeechLevel) < 0.05
@@ -525,35 +637,101 @@ struct TeammatesScrollStripView: View, Equatable {
         }
     }
 
-    private var stripHeight: CGFloat {
-        visible.contains { ActiveActors.tileRows(for: $0).title != nil } ? 44 : 28
+    /// Tiles have a second line as soon as one of them has something to say there.
+    private var isTall: Bool {
+        !rooms.isEmpty || arrangement.rows.contains(where: \.isGroup) || visible.contains { ActiveActors.tileRows(for: $0).title != nil }
     }
 
-    private var rows: [ActorRow] {
-        let seated = memory.seated(visible)
-        let ordered = isLiveDuplex
-            ? seated.filter { ActorCapabilities.supportsLiveStream($0) } + seated.filter { !ActorCapabilities.supportsLiveStream($0) }
-            : seated
-        let faces = memory.faces(for: ordered)
-        let tall = stripHeight > 30
+    private var tileHeight: CGFloat { isTall ? 44 : 28 }
+
+    /// Where there are groups, an open one's ground looks out above and below its members.
+    private var groundEdge: CGFloat { arrangement.rows.contains(where: \.isGroup) ? Theme.Space.s4 : 0 }
+
+    private var stripHeight: CGFloat { tileHeight + 2 * groundEdge }
+
+    private var items: [AIListItem] {
+        AIListItem.all(
+            arrangement, ais: AIList.keyed(memory.seated(visible)), needing: needing, hidesEmpty: isFiltered
+        )
+    }
+
+    private func tiles(_ items: [AIListItem]) -> [StripTile] {
+        let faces = memory.faces(for: memory.seated(visible))
         let offers = [hasOpenIn, hasMessage, hasInvite, hasLeave, hasRename, hasViewSurface, hasViewAllSurfaces,
                       onSetRole != nil, onClearRole != nil, onDropNote != nil]
-        return ordered.map { actor in
-            let isTargeted = targetedActorIDs.contains(actor.id)
-            let turnOnlyDisabled = isLiveDuplex && !ActorCapabilities.supportsLiveStream(actor)
-            return ActorRow(
-                actor: actor,
-                face: faces[actor.id] ?? PopoverView.avatarIdentityKey(for: actor),
-                isOnCall: ActiveActors.isOnCall(actor, connectedNames: connectedNames),
-                needsAttention: attentionActorID == actor.id,
-                speechLevel: actor.speaking ? speakingSpeechLevel : 0,
-                selected: !turnOnlyDisabled && (isTargeted || focusedActorID == actor.id),
-                targeted: !turnOnlyDisabled && isTargeted,
-                hasAnyTargets: !targetedActorIDs.isEmpty,
-                tall: tall,
-                disabled: turnOnlyDisabled,
-                offers: offers
-            )
+        let groups = list.groups, edge = groundEdge
+        func face(_ actor: ActorSeen) -> String { faces[actor.id] ?? PopoverView.avatarIdentityKey(for: actor) }
+        return items.compactMap { item in
+            switch item {
+            case .ai(let key, let actor, let place):
+                var row = row(of: actor, face: face(actor), offers: offers)
+                row.place = place
+                row.choices = list.choices(for: place, of: groups)
+                row.room = rooms[actor.roomID ?? "main"]
+                return StripTile(id: key, kind: .ai(row), length: memory.size(of: row).tile, edge: edge)
+            case .group(let group):
+                let size = groupSize(group, isOpen: group.isOpen)
+                let kind = StripTile.Kind.group(
+                    group, faces: group.members.prefix(3).map(face), words: size.words, isNaming: naming == group.row.id, choices: list.choices(for: group.row, of: groups)
+                )
+                return StripTile(id: group.row.id, kind: kind, length: size.tile, edge: edge)
+            case .end: return StripTile(id: item.id, kind: .end, length: 0, edge: edge)
+            case .offer: return nil
+            }
+        }
+    }
+
+    private func groupSize(_ group: GroupInside, isOpen: Bool) -> (tile: CGFloat, words: CGFloat) {
+        let rows = MacLook.current.rows(GroupTileLook.self)
+        let helpers = list.helpers(of: group.row)
+        let name = TextWidth.of(helpers?.starter ?? list.name(of: group.row), size: CGFloat(rows.name.size), weight: .semibold) + (group.row.isPinned ? ActorChip.pinWidth : 0)
+        let count = TextWidth.of(helpers?.says ?? "\(group.members.count)", size: CGFloat(rows.count.size), weight: .medium)
+        let isNaming = naming == group.row.id
+        let size = rows.width(name: isNaming ? rows.maximumWords : Double(name), count: Double(count), faces: group.members.count, hasIcon: group.row.icon != nil, isOpen: isOpen)
+        return (CGFloat(size.tile), CGFloat(size.words))
+    }
+
+    private func dragRows(_ items: [AIListItem], _ tiles: [StripTile]) -> [ReorderRow<String>] {
+        zip(items, tiles).map { item, tile in
+            var inTheAir: CGFloat?
+            if case .group(let group) = item { inTheAir = groupSize(group, isOpen: false).tile }
+            return item.forDragging(length: tile.length, inTheAir: inTheAir)
+        }
+    }
+
+    private func row(of actor: ActorSeen, face: String, offers: [Bool]) -> ActorRow {
+        let isTargeted = targetedActorIDs.contains(actor.id)
+        let turnOnlyDisabled = isLiveDuplex && !ActorCapabilities.supportsLiveStream(actor)
+        return ActorRow(
+            actor: actor,
+            face: face,
+            isOnCall: ActiveActors.isOnCall(actor, connectedNames: connectedNames),
+            needsAttention: needing.contains(actor.id),
+            speechLevel: actor.speaking ? speakingSpeechLevel : 0,
+            selected: !turnOnlyDisabled && (isTargeted || focusedActorID == actor.id),
+            targeted: !turnOnlyDisabled && isTargeted,
+            hasAnyTargets: !targetedActorIDs.isEmpty,
+            tall: isTall,
+            disabled: turnOnlyDisabled,
+            offers: offers
+        )
+    }
+
+    @ViewBuilder
+    private func tile(_ tile: StripTile) -> some View {
+        Group {
+            if tile.isHeld { KeptPlace(cornerRadius: Theme.Radius.card).frame(width: tile.length, height: tileHeight) } else { content(of: tile) }
+        }
+        .padding(.top, tile.edge)
+    }
+
+    @ViewBuilder
+    private func content(of tile: StripTile) -> some View {
+        switch tile.kind {
+        case .ai(let row): chip(row).overlay { if tile.isLit { LitRing(tint: list.nextColour.map { Theme.color(hex: $0) }) } }
+        case .group(let group, let faces, let words, let isNaming, let choices):
+            AIGroupChip(list: list, group: group, faces: faces, words: words, isNaming: isNaming, choices: choices, isLit: tile.isLit, shotStatic: shotStatic)
+        case .end: Color.clear.frame(width: 0, height: tileHeight)
         }
     }
 
@@ -571,6 +749,9 @@ struct TeammatesScrollStripView: View, Equatable {
             hasAnyTargets: row.hasAnyTargets,
             tallTile: row.tall,
             shotStatic: shotStatic,
+            row: row,
+            list: list,
+            onGoToRoom: onGoToRoom,
             onTap: {
                 guard !row.disabled else { return }
                 onTap(actor)
@@ -596,35 +777,35 @@ struct TeammatesScrollStripView: View, Equatable {
         .opacity(row.disabled ? 0.42 : 1.0)
     }
 
-    private var chipRow: some View {
-        let rowHeight = stripHeight
-        return HStack(spacing: ScreenLookControlMetrics.gap) {
-            SeenRows(
-                rows,
-                spacing: ScreenLookControlMetrics.gap,
-                length: { memory.size(of: $0).tile },
-                onScrolling: { isNow in
-                    memory.scrolling(isNow)
-                    if isNow { onScrollStart?() }
-                },
-                content: { chip($0) }
-            )
-            if overflowCount > 0 {
-                Text("+\(overflowCount)")
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(P.ink2)
-                    .padding(.horizontal, 7)
-                    .frame(height: rowHeight)
-                    .glassControlFace(elevated: false, cornerRadius: Theme.Radius.button)
-                    .xdiveTooltip("\(overflowCount) more active agents", visibleTriggerLabel: "+\(overflowCount)")
-            }
+    /// A group in the air is folded, whatever it was.
+    private func inTheAir(_ one: StripTile) -> StripTile {
+        guard case .group(let group, let faces, _, let isNaming, let choices) = one.kind, group.isOpen else { return one }
+        let folded = GroupInside(row: group.row, members: group.members, needs: group.needs, isOpen: false, depth: group.depth)
+        let size = groupSize(folded, isOpen: false)
+        return StripTile(id: one.id, kind: .group(folded, faces: faces, words: size.words, isNaming: isNaming, choices: choices), length: size.tile, edge: one.edge)
+    }
+
+    @ViewBuilder private var overflow: some View {
+        if overflowCount > 0 {
+            Text("+\(overflowCount)")
+                .font(.system(size: 11, weight: .medium).monospacedDigit())
+                .foregroundStyle(P.ink2)
+                .padding(.horizontal, 7)
+                .frame(height: tileHeight)
+                .glassControlFace(elevated: false, cornerRadius: Theme.Radius.button)
+                .xdiveTooltip("\(overflowCount) more active agents", visibleTriggerLabel: "+\(overflowCount)")
         }
-        .padding(.trailing, 14)
-        .frame(height: rowHeight)
     }
 
     var body: some View {
         let rowHeight = stripHeight
+        let items = items, tiles = tiles(items)
+        let row = HStack(spacing: ScreenLookControlMetrics.gap) {
+            StripInMotion(drag: drag, memory: memory, tiles: tiles, resting: dragRows(items, tiles), shotStatic: shotStatic, onScrollStart: onScrollStart) { tile($0) }
+            overflow
+        }
+        .padding(.trailing, 14)
+        .frame(height: rowHeight)
         Group {
             if shotStatic {
                 // ImageRenderer skips AppKit-backed NSScrollView; mirror the exact
@@ -632,21 +813,134 @@ struct TeammatesScrollStripView: View, Equatable {
                 Color.clear
                     .frame(maxWidth: .infinity)
                     .frame(height: rowHeight)
-                    .overlay(alignment: .leading) {
-                        chipRow
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
+                    .overlay(alignment: .leading) { row.fixedSize(horizontal: true, vertical: false) }
                     .clipped()
             } else {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    chipRow
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
+                ScrollView(.horizontal, showsIndicators: false) { row }
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .frame(height: rowHeight)
         .mask(trailingFadeMask)
+        .overlay(alignment: .topLeading) {
+            ReorderFloat(drag, axis: .horizontal) { id in
+                if let one = tiles.first(where: { $0.id == id }) { tile(inTheAir(one)) }
+            }
+        }
     }
+}
+
+/// The tiles in their order, or making room for the one in the air.
+private struct StripInMotion<Tile: View>: View {
+    @ObservedObject var drag: ReorderDrag<String>
+    let memory: ListMemory
+    let tiles: [StripTile]
+    let resting: [ReorderRow<String>]
+    let shotStatic: Bool
+    let onScrollStart: (() -> Void)?
+    @ViewBuilder let tile: (StripTile) -> Tile
+
+    private var shown: [StripTile] {
+        guard let now = drag.now else { return tiles }
+        let around = ReorderDrag.around(now, tiles: tiles, rows: resting)
+        return around.tiles.map { one in
+            var one = one
+            if around.held.contains(one.id) {
+                one.isHeld = true
+                if one.id == now.id { one.length = now.length }
+            }
+            one.isLit = now.lit == one.id
+            return one
+        }
+    }
+
+    var body: some View {
+        let shown = shown
+        SeenRows(
+            shown,
+            spacing: ScreenLookControlMetrics.gap,
+            length: { $0.length },
+            keepsPlace: drag.now == nil,
+            comes: .opacity.combined(with: .offset(x: -Theme.Space.s16)),
+            onScrolling: { isNow in
+                memory.scrolling(isNow)
+                if isNow { onScrollStart?() }
+            },
+            under: { places in
+                GroupGrounds(spans: GroupGrounds.spans(shown.map(\.ground), places: places, lit: drag.now?.lit), axis: .horizontal)
+            },
+            content: tile
+        )
+        .background {
+            if !shotStatic {
+                ReorderSight(drag, axis: .horizontal, rows: resting, spacing: ScreenLookControlMetrics.gap) {
+                    memory.scrolling(true)
+                    onScrollStart?()
+                }
+            }
+        }
+        .onChange(of: drag.now == nil) { _, isOver in if isOver { memory.scrolling(false) } }
+    }
+}
+
+/// Around an AI that something is held over: the two are about to be a group.
+private struct LitRing: View {
+    let tint: Color?
+
+    var body: some View {
+        GroupGround(tint: tint, isLit: true).padding(-3).allowsHitTesting(false)
+    }
+}
+
+/// A group in the strip. A click opens it beside itself, another one folds it.
+private struct AIGroupChip: View {
+    let list: AIList
+    let group: GroupInside
+    let faces: [String]
+    let words: CGFloat
+    let isNaming: Bool
+    let choices: [GroupChoice]
+    let isLit: Bool
+    let shotStatic: Bool
+    @ViewState private var hovered = false
+    #if DEBUG
+    @Environment(\.drawProbe) private var probe
+    #endif
+
+    var body: some View {
+        let name = list.name(of: group.row)
+        let helpers = list.helpers(of: group.row)
+        #if DEBUG
+        probe?.built.append(group.row.id)
+        #endif
+        return Button { list.fold(group.row.id, group.isOpen) } label: {
+            GroupTile(
+                count: group.members.count, says: helpers?.says, icon: group.row.icon, tint: group.tint, needs: group.needs, isOpen: group.isOpen, isLit: isLit,
+                hovered: hovered, words: words
+            ) { index in
+                ActorIdentityStack(actorId: faces.indices.contains(index) ? faces[index] : "", size: 26, showsLogos: false)
+            } name: {
+                HStack(spacing: Theme.Space.s4) {
+                    if isNaming { GroupNameField(list, id: group.row.id, name: name) } else { Text(helpers?.starter ?? name) }
+                    if group.row.isPinned { PinMark() }
+                }
+            }
+        }
+        .buttonStyle(TactilePressStyle())
+        .overlay(alignment: .topTrailing) {
+            if hovered, !isNaming, !shotStatic { MoreButton(name: name) { menu }.padding(3) }
+        }
+        .onHover { hovered = $0 }
+        .contextMenu { menu }
+        .accessibilityElement(children: isNaming ? .contain : .ignore)
+        .accessibilityLabel(name)
+        .accessibilityValue("\(group.members.count) AIs, \(group.isOpen ? "open" : "folded")\(group.needs ? ", one needs you" : "")")
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction { list.fold(group.row.id, group.isOpen) }
+        .accessibilityActions { AIListActions(list: list, row: group.row) }
+    }
+
+    private var menu: some View { AIListMenu(list, group.row, groups: choices) }
 }
 
 /// One live agent tile: 3-icon `[Avatar(statusRing)]⫘[Harness]⫘[Model]` + Agent Name on line 1,
@@ -664,6 +958,9 @@ private struct ActorChip: View {
     var hasAnyTargets = false
     var tallTile = false
     var shotStatic = false
+    var row: ActorRow
+    let list: AIList
+    var onGoToRoom: ((RoomSummary) -> Void)? = nil
     var onTap: () -> Void = {}
     var onHoverChange: ((Bool, ActorHoverAnchorBox) -> Void)? = nil
     var onToggleTarget: (() -> Void)? = nil
@@ -696,6 +993,9 @@ private struct ActorChip: View {
         ActiveActors.status(for: actor, needsAttention: needsAttention)
     }
 
+    /// What the pin takes beside a name.
+    static let pinWidth: CGFloat = 13
+
     static func size(of row: ActorRow) -> (tile: CGFloat, text: CGFloat) {
         let actor = row.actor
         let brands = ActiveActors.harnessAndModel(for: actor)
@@ -709,15 +1009,35 @@ private struct ActorChip: View {
         ).totalWidth
         let (label, title) = ActiveActors.tileRows(for: actor)
         let isRaised = row.selected || actor.speaking || row.needsAttention || row.isOnCall
-        let name = label.map { TextWidth.of($0, size: 11.5, weight: isRaised ? .semibold : .medium) }
+        let pin = row.place.isPinned ? pinWidth : 0
+        let name = label.map { TextWidth.of($0, size: 11.5, weight: isRaised ? .semibold : .medium) + pin }
         if row.tall {
-            let wanted = max(icons + (name.map { 6 + $0 } ?? 0), title.map { TextWidth.of($0, size: 10, weight: .regular) } ?? 0)
+            let wanted = max(icons + (name.map { 6 + $0 } ?? 0), secondLine(title, room: row.room))
             let text = min(164, max(104, wanted))
             return (text + 16, text)
         }
         guard let name else { return (icons + 6, 0) }
         let text = min(110, name)
         return (icons + 6 + text + 12, text)
+    }
+
+    private static func secondLine(_ title: String?, room: RoomSummary?) -> CGFloat {
+        let words = [room?.name, title].compactMap { $0 }
+        return words.reduce(0) { $0 + TextWidth.of($1, size: 10, weight: .regular) } + CGFloat(max(0, words.count - 1)) * Theme.Space.s6
+    }
+
+    /// The room when all are shown, and what the chat is called.
+    @ViewBuilder
+    private func secondLine(_ title: String?) -> some View {
+        if row.room != nil || title != nil {
+            HStack(spacing: Theme.Space.s6) {
+                if let room = row.room { RoomLink(name: room.name) { onGoToRoom?(room) }.layoutPriority(1) }
+                if let title { Text(title).foregroundStyle(P.ink2) }
+            }
+            .font(.system(size: 10, weight: .regular))
+            .lineLimit(1)
+            .truncationMode(.tail)
+        }
     }
 
     var body: some View {
@@ -750,15 +1070,10 @@ private struct ActorChip: View {
                                     .lineLimit(1)
                                     .truncationMode(.tail)
                             }
+                            if row.place.isPinned { PinMark() }
                         }
 
-                        if let sessionTitle {
-                            Text(sessionTitle)
-                                .font(.system(size: 10, weight: .regular))
-                                .foregroundStyle(P.ink2)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
+                        secondLine(sessionTitle)
                     }
                     .frame(width: textWidth, alignment: .leading)
                     .padding(.horizontal, 8)
@@ -775,12 +1090,15 @@ private struct ActorChip: View {
                             model: hm.model
                         )
 
-                        Text(label)
-                            .font(.system(size: 11.5, weight: isRaised ? .semibold : .medium))
-                            .foregroundStyle(isRaised ? P.ink : P.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .frame(width: textWidth, alignment: .leading)
+                        HStack(spacing: Theme.Space.s4) {
+                            Text(label)
+                                .font(.system(size: 11.5, weight: isRaised ? .semibold : .medium))
+                                .foregroundStyle(isRaised ? P.ink : P.ink2)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                            if row.place.isPinned { PinMark() }
+                        }
+                        .frame(width: textWidth, alignment: .leading)
                     }
                     // Equal leading & vertical inset around the 22pt avatar inside the 28pt chip (`(28 - 22) / 2 == 3pt`).
                     .padding(.leading, 3)
@@ -814,11 +1132,33 @@ private struct ActorChip: View {
             }
         }
         .buttonStyle(TactilePressStyle())
+        .overlay(alignment: .topTrailing) {
+            if hovered, !shotStatic { MoreButton(name: displayName) { menu }.padding(3) }
+        }
         .onHover { isInside in
             hovered = isInside
             onHoverChange?(isInside, hoverAnchor)
         }
-        .contextMenu {
+        .contextMenu { menu }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(actor.name)
+        .accessibilityValue(
+            actor.speaking ? "speaking"
+                : (needsAttention ? "needs approval"
+                    : (isOnCall ? "on the call" : (isWorking ? "not on call yet, working" : "not on call yet")))
+        )
+        .accessibilityHint("Click to focus, Command-click to multi-select")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityActions { AIListActions(list: list, row: row.place) }
+    }
+
+    @ViewBuilder private var menu: some View {
+        AIListMenu(list, row.place, groups: row.choices)
+        Divider()
+        actions
+    }
+
+    @ViewBuilder private var actions: some View {
             if let onToggleTarget {
                 Button {
                     onToggleTarget()
@@ -912,15 +1252,5 @@ private struct ActorChip: View {
                     Label("Rename…", systemImage: "pencil")
                 }
             }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(actor.name)
-        .accessibilityValue(
-            actor.speaking ? "speaking"
-                : (needsAttention ? "needs approval"
-                    : (isOnCall ? "on the call" : (isWorking ? "not on call yet, working" : "not on call yet")))
-        )
-        .accessibilityHint("Click to focus, Command-click to multi-select")
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

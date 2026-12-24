@@ -10,6 +10,8 @@ public struct AvatarCharacterPicker: View {
     public static let listHeight: CGFloat = 268
 
     let actor: ActorSeen
+    /// More AIs that get the same picture. "Surprise me" gives each of them one of its own.
+    let others: [ActorSeen]
     let width: CGFloat
     let done: () -> Void
     @ObservedObject private var store: AvatarStyleStore
@@ -18,8 +20,9 @@ public struct AvatarCharacterPicker: View {
     @ViewState private var rows: [Row] = []
     @Environment(\.colorScheme) private var colorScheme
 
-    public init(actor: ActorSeen, width: CGFloat, store: AvatarStyleStore = .shared, done: @escaping () -> Void) {
+    public init(actor: ActorSeen, others: [ActorSeen] = [], width: CGFloat, store: AvatarStyleStore = .shared, done: @escaping () -> Void) {
         self.actor = actor
+        self.others = others
         self.width = width
         self.done = done
         self._store = ObservedObject(wrappedValue: store)
@@ -146,16 +149,16 @@ public struct AvatarCharacterPicker: View {
     private func surprise(besides worn: AvatarCharacter?) {
         // A set first, so a set of thousands doesn't win every time.
         let pools: [[AvatarCharacter]] = rows.map { $0.drawn.isEmpty ? $0.characters : $0.drawn }
-        if let picked = pools.randomElement()?.filter({ $0 != worn }).randomElement() {
-            store.choose(picked, for: actor)
+        for one in [actor] + others {
+            if let picked = pools.randomElement()?.filter({ $0 != worn }).randomElement() { store.choose(picked, for: one) }
         }
     }
 
     private func askForTheirOwn() {
         // The answer comes after the card may have closed, so it holds on to what it needs.
-        let (store, actor) = (store, actor)
+        let (store, all) = (store, [actor] + others)
         store.askForPicture { file in
-            if let added = store.addOwnPicture(file) { store.choose(added, for: actor) }
+            if let added = store.addOwnPicture(file) { all.forEach { store.choose(added, for: $0) } }
         }
         done()
     }
@@ -186,7 +189,7 @@ public struct AvatarCharacterPicker: View {
     }
 
     private func pick(_ character: AvatarCharacter, chosen: Bool) {
-        store.choose(chosen ? nil : character, for: actor)
+        ([actor] + others).forEach { store.choose(chosen ? nil : character, for: $0) }
         done()
     }
 }

@@ -51,13 +51,16 @@ struct RowPlaces<ID: Hashable>: Equatable {
 /// Each row says how long it is, so every place is known before a row is built and building one moves nothing. A row is
 /// built again only when its value changes, so what a row does must be part of its value or be read when it is done.
 /// While a person scrolls, the list holds still. When rows join, leave or change length, what is being looked at stays
-/// where it is. A tree is such a list of the rows it has open.
-struct SeenRows<Row: Identifiable & Equatable, Content: View>: View {
+/// where it is. A tree is such a list of the rows it has open. `under` lies behind the rows and knows all their places.
+struct SeenRows<Row: Identifiable & Equatable, Under: View, Content: View>: View {
     private let rows: [Row]
     private let axis: Axis
     private let spacing: CGFloat
     private let length: (Row) -> CGFloat
+    private let keepsPlace: Bool
+    private let comes: AnyTransition
     private let onScrolling: (Bool) -> Void
+    private let under: (RowPlaces<Row.ID>) -> Under
     private let content: (Row) -> Content
 
     /// The stretch of the list to build. A new list starts with more than the widest popover shows.
@@ -66,19 +69,28 @@ struct SeenRows<Row: Identifiable & Equatable, Content: View>: View {
     @ViewState private var held: [Row]? = nil
     @Environment(\.popoverShotStatic) private var shotStatic
 
+    /// - Parameters:
+    ///   - keepsPlace: False while somebody drags a row: the gap that opens for it must not scroll the list.
+    ///   - comes: How a row comes and goes when the list changes with an animation. Scrolling has none.
     init(
         _ rows: [Row],
         axis: Axis = .horizontal,
         spacing: CGFloat = 0,
         length: @escaping (Row) -> CGFloat,
+        keepsPlace: Bool = true,
+        comes: AnyTransition = .identity,
         onScrolling: @escaping (Bool) -> Void = { _ in },
+        @ViewBuilder under: @escaping (RowPlaces<Row.ID>) -> Under,
         @ViewBuilder content: @escaping (Row) -> Content
     ) {
         self.rows = rows
         self.axis = axis
         self.spacing = spacing
         self.length = length
+        self.keepsPlace = keepsPlace
+        self.comes = comes
         self.onScrolling = onScrolling
+        self.under = under
         self.content = content
     }
 
@@ -94,22 +106,37 @@ struct SeenRows<Row: Identifiable & Equatable, Content: View>: View {
         let built = places.rows(in: span).map { Placed(row: shown[$0], start: places.starts[$0]) }
         let across = axis == .horizontal
         ZStack(alignment: .topLeading) {
+            under(places)
             ForEach(built) { placed in
                 SeenRow(row: placed.row, content: content)
                     .equatable()
                     .padding(across ? .leading : .top, placed.start)
+                    .transition(comes)
             }
         }
         .frame(width: across ? places.length : nil, height: across ? nil : places.length, alignment: .topLeading)
         .background {
             // A still picture has no scroll view, and can't draw an AppKit view.
             if !shotStatic {
-                ScrollSight(axis: axis, places: places, onSpan: { span = $0 }, onScrolling: { scrolling in
+                ScrollSight(axis: axis, places: places, keepsPlace: keepsPlace, onSpan: { span = $0 }, onScrolling: { scrolling in
                     held = scrolling ? rows : nil
                     onScrolling(scrolling)
                 })
             }
         }
+    }
+}
+
+extension SeenRows where Under == EmptyView {
+    init(
+        _ rows: [Row],
+        axis: Axis = .horizontal,
+        spacing: CGFloat = 0,
+        length: @escaping (Row) -> CGFloat,
+        onScrolling: @escaping (Bool) -> Void = { _ in },
+        @ViewBuilder content: @escaping (Row) -> Content
+    ) {
+        self.init(rows, axis: axis, spacing: spacing, length: length, onScrolling: onScrolling, under: { _ in EmptyView() }, content: content)
     }
 }
 
@@ -127,6 +154,7 @@ private struct SeenRow<Row: Equatable, Content: View>: View, Equatable {
 private struct ScrollSight<ID: Hashable>: NSViewRepresentable {
     let axis: Axis
     let places: RowPlaces<ID>
+    let keepsPlace: Bool
     let onSpan: (ClosedRange<CGFloat>) -> Void
     let onScrolling: (Bool) -> Void
 
@@ -136,7 +164,7 @@ private struct ScrollSight<ID: Hashable>: NSViewRepresentable {
         listener.axis = axis
         listener.onSpan = onSpan
         listener.onScrolling = onScrolling
-        if let before = listener.places as? RowPlaces<ID>, before != places, let offset = listener.offset {
+        if keepsPlace, let before = listener.places as? RowPlaces<ID>, before != places, let offset = listener.offset {
             listener.move(by: before.shift(to: places, at: offset))
         }
         listener.places = places

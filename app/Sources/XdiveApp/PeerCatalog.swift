@@ -1009,6 +1009,15 @@ extension AppState {
         return actors(inRoom: activeRoomID)
     }
 
+    /// Everybody the menu shows: the room's AIs, or those of all rooms.
+    var shownActors: [ActorSeen] { showsAllRooms ? actors : visibleRoomActors }
+
+    /// Shows one room again. It may be the one that was shown before all of them were.
+    @MainActor func goToRoom(_ id: String) {
+        showsAllRooms = false
+        selectRoom(id: id)
+    }
+
     /// Display label for the active room header.
     var activeRoomDisplayName: String {
         if let match = rooms.first(where: { $0.id == activeRoomID }) {

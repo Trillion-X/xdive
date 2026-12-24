@@ -637,6 +637,90 @@
       "part_of": "screen:xdive/settings"
     },
     {
+      "symbol": "AIFitting",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIGroupChip",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AILine",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIListActions",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIListMenu",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "AIWholeList",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "CloseFitting",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "CountBadge",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "GroupDresser",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "GroupGrounds",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "GroupNameField",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "KeptPlace",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "LinesInMotion",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "StripInMotion",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "LitRing",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "MoreButton",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "OfferLine",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "PinMark",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "RoomLink",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "TheirStepLine",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "WholeListButton",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
       "symbol": "TeammatesScrollStripView",
       "part_of": "screen:xdive/menu-bar-popover"
     },

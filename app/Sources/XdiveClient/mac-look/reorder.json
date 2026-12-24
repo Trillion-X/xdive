@@ -1,0 +1,17 @@
+{
+  "_what": "How a drag through a list feels (ScreenLookMacChrome/Parts/ReorderDrag.swift). beside: the share at each end of a row that means beside it, what is between means onto it. holdSeconds: how long the pointer rests over a thing before the two light up. edge and speed: near an end the list goes along, in points and points a second.",
+  "minimumDistance": 4,
+  "beside": 0.3,
+  "holdSeconds": 0.32,
+  "holdGroupSeconds": 0.08,
+  "edge": 34,
+  "speed": 620,
+  "liftScale": 1.05,
+  "liftTurn": -2.5,
+  "tuckScale": 0.78,
+  "shadow": { "radius": 12, "y": 6 },
+  "shadowColour": { "light": "#191919@0.28", "dark": "#000000@0.7" },
+  "place": "glass_well",
+  "makeRoom": { "spring": { "response": 0.28, "damping": 0.82 } },
+  "land": { "spring": { "response": 0.24, "damping": 0.86 } }
+}

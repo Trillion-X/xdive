@@ -958,6 +958,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let localKey = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self, weak panel] event in
             guard let self, let panel, panel.isVisible, event.window === panel else { return event }
             if event.keyCode == 53 {
+                if MainActor.assumeIsolated({ self.state.aiList.stepBack() }) { return nil }
                 if self.popoverAnchor.isMentionPickerOpen {
                     self.popoverAnchor.onDismissMentionPicker?()
                     return nil
@@ -1030,7 +1031,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let maxCeiling = PopoverView.maxHeightCeiling(
             screenMaxHeight: screenMaxHeight,
             expandedSectionOpen: expandedSectionOpen,
-            customHeight: state.popoverCustomHeight
+            customHeight: state.popoverCustomHeight,
+            listIsTall: state.aiListIsTall
         )
         let clamped = CGSize(
             width: PopoverView.clampedWidth(bubbleSize.width),

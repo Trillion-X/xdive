@@ -751,6 +751,8 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
     public var hasStreamSlot: Bool?
     /// The picture the person or the AI chose for it, "set/name". Without one it is drawn in the style everybody has.
     public var character: String?
+    /// The lasting key of the AI that started it. Nobody else has one.
+    public var parent: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -779,6 +781,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         case capabilities
         case hasStreamSlot = "has_stream_slot"
         case character
+        case parent
     }
 
     /// Resolved call status: explicit `on_call` when provided by the brain, else inferred from live socket id or speech.
@@ -813,7 +816,8 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         windowTitle: String? = nil,
         capabilities: [String]? = nil,
         hasStreamSlot: Bool? = nil,
-        character: String? = nil
+        character: String? = nil,
+        parent: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -841,6 +845,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.capabilities = capabilities
         self.hasStreamSlot = hasStreamSlot
         self.character = character
+        self.parent = parent
     }
 
     public init(from decoder: Decoder) throws {
@@ -871,6 +876,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities)
         self.hasStreamSlot = try c.decodeIfPresent(Bool.self, forKey: .hasStreamSlot)
         self.character = try c.decodeIfPresent(String.self, forKey: .character)
+        self.parent = try c.decodeIfPresent(String.self, forKey: .parent)
     }
 }
 

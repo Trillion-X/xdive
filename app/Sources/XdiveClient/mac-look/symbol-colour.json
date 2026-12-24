@@ -1,0 +1,37 @@
+{
+  "_what": "The symbols and colours a person picks from for a list, a group, a pack or a moment (ScreenLookMacChrome/Parts/SymbolColourPicker.swift). name is what a screen reader says.",
+  "gap": 6,
+  "swatch": { "size": 26, "edge": { "light": "#000000@0.12", "dark": "#FFFFFF@0.16" }, "edgeWidth": 0.5, "ringGap": 2, "hoverScale": 1.12 },
+  "chosen": { "colour": "ink", "width": 1.5 },
+  "motion": { "spring": { "response": 0.28, "damping": 0.82 } },
+  "colours": [
+    { "name": "Red", "value": "#FF1D1D" }, { "name": "Coral", "value": "#FF6B57" }, { "name": "Orange", "value": "#F97316" },
+    { "name": "Gold", "value": "#D9A441" }, { "name": "Yellow", "value": "#FACC15" }, { "name": "Lime", "value": "#84CC16" },
+    { "name": "Green", "value": "#16A34A" }, { "name": "Forest", "value": "#2E7D5B" }, { "name": "Teal", "value": "#14A5A5" },
+    { "name": "Sky", "value": "#38BDF8" }, { "name": "Blue", "value": "#2563EB" }, { "name": "Night", "value": "#2B2F5B" },
+    { "name": "Violet", "value": "#7C4DFF" }, { "name": "Pink", "value": "#EC4899" }, { "name": "Rose", "value": "#F9A8D4" },
+    { "name": "Cream", "value": "#F4F0E8" }, { "name": "Brown", "value": "#8B5E3C" }, { "name": "Grey", "value": "#8E8E93" },
+    { "name": "Black", "value": "#191919" }, { "name": "White", "value": "#FFFFFF" }
+  ],
+  "symbols": [
+    { "name": "Star", "value": "star.fill" }, { "name": "Heart", "value": "heart.fill" }, { "name": "Bolt", "value": "bolt.fill" },
+    { "name": "Flame", "value": "flame.fill" }, { "name": "Sparkles", "value": "sparkles" }, { "name": "Party", "value": "party.popper.fill" },
+    { "name": "Balloon", "value": "balloon.fill" }, { "name": "Gift", "value": "gift.fill" }, { "name": "Crown", "value": "crown.fill" },
+    { "name": "Trophy", "value": "trophy.fill" }, { "name": "Flag", "value": "flag.fill" }, { "name": "Bell", "value": "bell.fill" },
+    { "name": "Music", "value": "music.note" }, { "name": "Game", "value": "gamecontroller.fill" }, { "name": "Paintbrush", "value": "paintbrush.fill" },
+    { "name": "Camera", "value": "camera.fill" }, { "name": "Film", "value": "film" }, { "name": "Book", "value": "book.fill" },
+    { "name": "Folder", "value": "folder.fill" }, { "name": "Tray", "value": "tray.fill" }, { "name": "Bag", "value": "bag.fill" },
+    { "name": "Cart", "value": "cart.fill" }, { "name": "Banknote", "value": "banknote.fill" }, { "name": "Chart", "value": "chart.bar.fill" },
+    { "name": "Hammer", "value": "hammer.fill" }, { "name": "Wrench", "value": "wrench.and.screwdriver.fill" }, { "name": "Leaf", "value": "leaf.fill" },
+    { "name": "Paw", "value": "pawprint.fill" }, { "name": "Sun", "value": "sun.max.fill" }, { "name": "Moon", "value": "moon.fill" },
+    { "name": "Cloud", "value": "cloud.fill" }, { "name": "Snowflake", "value": "snowflake" }, { "name": "Drop", "value": "drop.fill" },
+    { "name": "Globe", "value": "globe" }, { "name": "House", "value": "house.fill" }, { "name": "Plane", "value": "airplane" },
+    { "name": "Car", "value": "car.fill" }, { "name": "Cup", "value": "cup.and.saucer.fill" }, { "name": "Person", "value": "person.fill" },
+    { "name": "People", "value": "person.2.fill" }, { "name": "Somebody new", "value": "person.crop.circle.badge.plus" }, { "name": "Horn", "value": "megaphone.fill" },
+    { "name": "Clapping hands", "value": "hands.clap.fill" }, { "name": "Thumbs up", "value": "hand.thumbsup.fill" }, { "name": "Raised hand", "value": "hand.raised.fill" },
+    { "name": "Seal with a tick", "value": "checkmark.seal.fill" }, { "name": "Dollar", "value": "dollarsign.circle.fill" }, { "name": "Question", "value": "questionmark.circle.fill" },
+    { "name": "Light bulb", "value": "lightbulb.fill" }, { "name": "Paper plane", "value": "paperplane.fill" }, { "name": "Microphone", "value": "mic.fill" },
+    { "name": "Speech bubble", "value": "bubble.left.fill" }, { "name": "Clock", "value": "clock.fill" }, { "name": "Wheel", "value": "circle.hexagongrid.fill" },
+    { "name": "Target", "value": "target" }, { "name": "Speaker", "value": "speaker.wave.3.fill" }, { "name": "Medal", "value": "medal.fill" }
+  ]
+}

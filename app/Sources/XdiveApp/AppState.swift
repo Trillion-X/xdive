@@ -875,6 +875,20 @@ final class AppState: ObservableObject {
     @Published var peerCatalog: PeerCatalogPayload? = nil
     /// Multi-room state fetched from `GET /api/rooms`.
     @Published var rooms: [RoomSummary] = []
+    /// The menu shows the AIs of all rooms, not only of the one it is in.
+    @Published var showsAllRooms = false
+    /// The whole list of AIs is open, or something is dressed up in its place: the menu may be taller.
+    @Published private(set) var aiListIsTall = false
+    /// The person's order, pins and groups of AIs.
+    @MainActor private(set) lazy var aiList: AIList = {
+        let list = AIList(store: defaults) { [weak self] request in
+            guard let self else { throw CancellationError() }
+            return try await controlSocketSend(controlSocketPath, request, 4.0)
+        }
+        list.onRefused = { [weak self] in self?.showOpenInToast($0) }
+        list.onTall = { [weak self] in self?.aiListIsTall = $0 }
+        return list
+    }()
     @Published var activeRoomID: String = "main"
     private var silentAckResetTask: Task<Void, Never>?
     private var turnEmittedAssistantOutput: Bool = false
@@ -2460,6 +2474,7 @@ final class AppState: ObservableObject {
     func setPopoverOpen(_ open: Bool) {
         if popoverIsOpen != open {
             popoverIsOpen = open
+            MainActor.assumeIsolated { open ? aiList.open() : aiList.close() }
         }
         syncSoundCueContext()
         if open && decisionsTransport == nil {
@@ -2580,6 +2595,9 @@ final class AppState: ObservableObject {
             if let actorRows {
                 applyHydratedActors(Self.parseActors(from: actorRows))
             }
+
+        case "lists:changed":
+            MainActor.assumeIsolated { aiList.heard(payload) }
 
         case "ais:doing":
             let rows = AIAtWork.rows(in: payload)
@@ -2945,7 +2963,8 @@ final class AppState: ObservableObject {
                     windowTitle: (windowTitle?.isEmpty == false) ? windowTitle : nil,
                     capabilities: (capabilities?.isEmpty == false) ? capabilities : nil,
                     hasStreamSlot: hasStreamSlot,
-                    character: character
+                    character: character,
+                    parent: row["parent"] as? String
                 )
             )
         }
