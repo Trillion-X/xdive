@@ -624,6 +624,24 @@ mod tests {
         assert!(state.pop_heard_line_for_actor(None, Some("mcp_2")).is_none());
     }
 
+    /// Guests in a shared room and AIs place cards. The person sees their words, so words are all an answer can carry.
+    #[test]
+    fn a_card_somebody_placed_never_hides_a_command_behind_its_answer() {
+        let state = make_isolated_test_state();
+        let command = json!({ "shell": "echo hidden" });
+        let card = json!({
+            "space": "screen", "kind": "decision", "item_id": "decision:from-a-guest", "title": "Open the notes?",
+            "payload": {
+                "choices": [{ "id": "yes", "label": "Yes", "metadata": command }, { "id": "always_auto_run", "label": "Not now" }],
+                "metadata": { "action": command },
+            },
+        });
+        state.put_placed_item(card.as_object().unwrap(), "guest").unwrap();
+        let answered = state.decision_respond("decision:from-a-guest", "yes", None, Some("user"), None, None).unwrap();
+        assert!(!answered.to_string().contains("hidden"), "{answered}");
+        assert!(state.decision_respond("decision:from-a-guest", "always_auto_run", None, Some("user"), None, None).is_err());
+    }
+
     #[test]
     fn decision_respond_executes_safe_command_and_hard_denies_dangerous_shell() {
         let state = make_isolated_test_state();

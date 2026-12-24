@@ -1012,7 +1012,7 @@
       "daemon_op": "decisions_list",
       "mcp_exposed": true,
       "tier": 1,
-      "description": "Ask the person to choose, and hear what they chose. With a title it asks a new question, and the answer comes to you as a message. With nothing it lists the questions there are. With decision_id and choice_id it answers one.",
+      "description": "Ask the person to choose, and hear what they chose. With a title it asks a new question, and the answer comes to you as a message. With nothing it lists the questions there are. Only the person can answer.",
       "tags": [
         "decisions",
         "approve",
@@ -1049,14 +1049,6 @@
           "status": {
             "type": "string",
             "description": "To list only some: \"pending\" for open ones, \"resolved\" for answered ones."
-          },
-          "decision_id": {
-            "type": "string",
-            "description": "The question to answer. Send it with choice_id."
-          },
-          "choice_id": {
-            "type": "string",
-            "description": "The answer to give to the question in decision_id."
           }
         }
       }

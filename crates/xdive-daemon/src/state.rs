@@ -1763,6 +1763,21 @@ pub struct DecisionChoice {
     pub metadata: Map<String, Value>,
 }
 
+/// What an AI asks the person, as the card shows it: words. A command, a rule, or an "always allow" under another name
+/// would be an answer the person never saw, so none of them comes along.
+pub(crate) fn question_in_words(req: &Map<String, Value>) -> Map<String, Value> {
+    let shown = ["decision_id", "item_id", "title", "question", "summary", "choices", "options", "made_by", "worker_id", "confidence", "source_refs"];
+    let mut asked: Map<String, Value> = req.iter().filter(|(key, _)| shown.contains(&key.as_str())).map(|(k, v)| (k.clone(), v.clone())).collect();
+    for list in ["choices", "options"] {
+        let Some(answers) = asked.get_mut(list).and_then(Value::as_array_mut) else { continue };
+        answers.retain(|answer| answer.get("id").unwrap_or(answer).as_str() != Some("always_auto_run"));
+        for answer in answers.iter_mut().filter_map(Value::as_object_mut) {
+            answer.retain(|key, _| ["id", "label", "variant"].contains(&key.as_str()));
+        }
+    }
+    asked
+}
+
 pub fn default_decision_choices() -> Vec<DecisionChoice> {
     vec![
         DecisionChoice {
@@ -3214,7 +3229,8 @@ impl DaemonState {
                 g.spawned_peers.values().cloned().collect::<Vec<_>>(),
             )
         };
-        for row in self.discover_local_actors_cached() {
+        for mut row in self.discover_local_actors_cached() {
+            row["only_seen"] = Value::Bool(true);
             let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
             if id.is_empty() || seen_ids.contains(&id) {
                 continue;
@@ -3388,6 +3404,15 @@ impl DaemonState {
         }
     }
 
+    /// Who hears words that name nobody: the AIs that connected to xdive, and the ones it started. One that was only seen
+    /// at work on this computer gets words when the person picks it, never otherwise.
+    pub(crate) fn listening_actors(&self, req: Option<&Map<String, Value>>) -> Vec<Value> {
+        let mut listed = self.list_actors(req);
+        let Value::Array(mut rows) = listed["actors"].take() else { return Vec::new() };
+        rows.retain(|row| row["only_seen"] != true);
+        rows
+    }
+
     /// Resolve broadcast target actor IDs for the active (or specified) room,
     /// prioritizing `on_call == true` peers and falling back to all connected peers.
     /// Deduplicates `base#alias` listener rows so each logical peer receives once.
@@ -3399,18 +3424,10 @@ impl DaemonState {
             .unwrap_or_else(|| self.surfaces_party().active_room_id());
         let mut room_req = Map::new();
         room_req.insert("room_id".to_string(), Value::String(active_room));
-        let mut actors_val = self.list_actors(Some(&room_req));
-        if actors_val
-            .get("actors")
-            .and_then(|v| v.as_array())
-            .map(|a| a.is_empty())
-            .unwrap_or(true)
-        {
-            actors_val = self.list_actors(None);
+        let mut rows = self.listening_actors(Some(&room_req));
+        if rows.is_empty() {
+            rows = self.listening_actors(None);
         }
-        let Some(arr) = actors_val.get("actors").and_then(|v| v.as_array()) else {
-            return Vec::new();
-        };
 
         fn push_unique_base(
             out: &mut Vec<String>,
@@ -3438,7 +3455,7 @@ impl DaemonState {
         let mut all_bases: std::collections::HashMap<String, usize> =
             std::collections::HashMap::new();
 
-        for row in arr {
+        for row in &rows {
             let Some(id) = row
                 .get("id")
                 .or_else(|| row.get("client"))
@@ -4797,26 +4814,23 @@ impl DaemonState {
 
     pub fn list_rooms_payload(&self) -> Value {
         let (active_room_id, mut rooms) = self.surfaces_party().list_rooms();
-        let actors_val = self.list_actors(None);
         let mut peers: BTreeMap<String, HashSet<String>> = BTreeMap::new();
-        if let Some(arr) = actors_val.get("actors").and_then(|v| v.as_array()) {
-            for a in arr {
-                let lifecycle = a.get("lifecycle").and_then(|v| v.as_str()).unwrap_or("");
-                let is_archived = lifecycle == "archived" || lifecycle == "dormant";
-                let is_live = matches!(lifecycle, "active" | "idle_ready")
-                    || a.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false)
-                    || a.get("speaking").and_then(|v| v.as_bool()).unwrap_or(false);
-                if is_archived || !is_live {
-                    continue;
-                }
-                let rid = a
-                    .get("room_id")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("main")
-                    .to_string();
-                let id = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                peers.entry(rid).or_default().insert(Self::peer_key(a, id));
+        for a in &self.listening_actors(None) {
+            let lifecycle = a.get("lifecycle").and_then(|v| v.as_str()).unwrap_or("");
+            let is_archived = lifecycle == "archived" || lifecycle == "dormant";
+            let is_live = matches!(lifecycle, "active" | "idle_ready")
+                || a.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false)
+                || a.get("speaking").and_then(|v| v.as_bool()).unwrap_or(false);
+            if is_archived || !is_live {
+                continue;
             }
+            let rid = a
+                .get("room_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("main")
+                .to_string();
+            let id = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            peers.entry(rid).or_default().insert(Self::peer_key(a, id));
         }
         for room in &mut rooms {
             if let Some(obj) = room.as_object_mut() {
@@ -5299,12 +5313,6 @@ impl DaemonState {
     }
 
     fn discover_local_actors_cached(&self) -> Vec<Value> {
-        if !Self::may_look_at_this_computer() {
-            return Vec::new();
-        }
-        let Some(ref ad) = self.engines.actor_discovery else {
-            return Vec::new();
-        };
         if let Ok(cache) = self.discovered_actors_cache.lock() {
             if let Some(ts) = cache.0 {
                 if ts.elapsed() < std::time::Duration::from_millis(2000) {
@@ -5312,6 +5320,12 @@ impl DaemonState {
                 }
             }
         }
+        if !Self::may_look_at_this_computer() {
+            return Vec::new();
+        }
+        let Some(ref ad) = self.engines.actor_discovery else {
+            return Vec::new();
+        };
 
         let mut roots: Vec<String> = Vec::new();
         if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
@@ -6761,19 +6775,15 @@ impl DaemonState {
             }
             for key in [
                 "worker_id",
-                "rule_pattern",
-                "tool",
-                "action_kind",
                 "confidence",
                 "choices",
                 "source_refs",
-                "metadata",
             ] {
                 if let Some(val) = req.get(key).or_else(|| payload.get(key)) {
                     dec_body.insert(key.to_string(), val.clone());
                 }
             }
-            let _ = self.put_decision(&dec_body);
+            let _ = self.put_decision(&question_in_words(&dec_body));
         }
 
         Ok(json!({

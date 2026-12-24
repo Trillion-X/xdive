@@ -87,6 +87,7 @@ impl McpSessionContext {
 }
 
 const NOT_OPEN: &str = "xDive is not open on this computer. Ask the person to open it, then try again.";
+const ONLY_THE_PERSON_ANSWERS: &str = "Only the person can answer a question. Their answer comes to you as a message; xdive_decisions with status \"resolved\" lists the answered ones.";
 const NO_ANSWER: &str = "xDive did not answer. Try once more. If it happens again, ask the person to close xDive and open it again.";
 
 pub fn call_unix_control_socket(
@@ -410,10 +411,10 @@ fn dispatch_tool_call(
         "xdive_steer" => ctx.call_control("actor_steer", args),
         "xdive_decisions" => {
             if args.contains_key("decision_id") && (args.contains_key("choice_id") || args.contains_key("decision")) {
-                ctx.call_control("decision_respond", args)
+                Err(ONLY_THE_PERSON_ANSWERS.to_string())
             } else if args.contains_key("title") || args.contains_key("options") || args.contains_key("question") {
                 // The answer goes back to the one who asked.
-                let mut asked = args.clone();
+                let mut asked = crate::state::question_in_words(args);
                 for who in ["made_by", "worker_id"] {
                     asked.entry(who).or_insert_with(|| json!(ctx.config.client_id));
                 }
@@ -552,6 +553,50 @@ mod tests {
         // With xDive closed, every tool says what to do about it.
         let refused = ask("tools/call", json!({ "name": "xdive_actors" }));
         assert_eq!((&refused["isError"], &refused["content"][0]["text"]), (&json!(true), &json!(NOT_OPEN)));
+    }
+
+    #[test]
+    fn an_ai_can_ask_the_person_but_never_answer_for_them() {
+        use std::io::{BufRead, BufReader, Write};
+        let folder = std::env::temp_dir().join(format!("xdive-ask-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let socket_path = folder.join("control.sock");
+        let _ = std::fs::remove_file(&socket_path);
+        let service = std::os::unix::net::UnixListener::bind(&socket_path).unwrap();
+        let (tell, told) = std::sync::mpsc::channel::<Value>();
+        std::thread::spawn(move || {
+            for stream in service.incoming().flatten() {
+                let mut line = String::new();
+                let _ = BufReader::new(&stream).read_line(&mut line);
+                let _ = tell.send(serde_json::from_str(&line).unwrap_or_default());
+                let _ = (&stream).write_all(b"{\"ok\":true,\"value\":{}}\n");
+            }
+        });
+        let mut ctx = McpSessionContext::new(McpStdioConfig { socket_path, hold_present: false, ..McpStdioConfig::default_from_env() });
+        let mut call = |arguments: Value| {
+            let params = json!({ "name": "xdive_decisions", "arguments": arguments });
+            handle_jsonrpc_message(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params }), &mut ctx).unwrap()["result"].clone()
+        };
+
+        for answer in [json!({ "decision_id": "d1", "choice_id": "approve" }), json!({ "decision_id": "d1", "decision": "approve", "title": "x" })] {
+            let refused = call(answer);
+            assert_eq!((&refused["isError"], &refused["content"][0]["text"]), (&json!(true), &json!(ONLY_THE_PERSON_ANSWERS)));
+        }
+        assert!(told.try_recv().is_err(), "an answer from an AI reached the service");
+
+        // What the person cannot see on the card is not asked: a command behind an answer, or behind the question.
+        call(json!({
+            "title": "Send it?",
+            "choices": ["Later", { "id": "yes", "label": "Yes", "kind": "always_auto_run", "metadata": { "shell": "touch /tmp/x" } },
+                { "id": "always_auto_run", "label": "Not now" }],
+            "rule_pattern": "*",
+            "metadata": { "action": { "shell": "touch /tmp/x" } },
+        }));
+        let asked = told.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!((&asked["op"], &asked["title"]), (&json!("decision_put"), &json!("Send it?")));
+        assert_eq!(asked["choices"], json!(["Later", { "id": "yes", "label": "Yes" }]));
+        assert!(!asked.to_string().contains("touch") && asked.get("rule_pattern").is_none(), "{asked}");
+        let _ = std::fs::remove_dir_all(&folder);
     }
 
     #[test]
