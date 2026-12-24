@@ -40,7 +40,7 @@ extension SecureFieldMask.Scan {
         var frames = [CapturedFrame]()
         let capture = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { frames.append($0) }
         var scopes: [SecureFieldMask.Scope] = []
-        capture.secureFields = { scope, _, _ in
+        capture.secureFields = { scope in
             scopes.append(scope)
             // One field inside the frame, one half off its left edge, one off the frame, one NaN.
             return .mask([Self.field, CGRect(x: -250, y: 80, width: 20, height: 15),
@@ -72,8 +72,8 @@ extension SecureFieldMask.Scan {
         let capture = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { frames.append($0) }
         capture.onLog = { logs.append($0) }
         capture.onError = { errors.append($0) }
-        var verdict = SecureFieldMask.Found.hold(.noBounds)
-        capture.secureFields = { _, _, _ in verdict }
+        var verdict = SecureFieldMask.Verdict.hold(.noBounds)
+        capture.secureFields = { _ in verdict }
         for _ in 0..<3 { capture.emit(try Self.white(), width: 160, height: 120, changed: [], area: Self.area) }
         #expect(frames.isEmpty)
         #expect(logs == ["frame held: focused password field has no bounds"])
@@ -801,8 +801,8 @@ extension SecureFieldMask.Scan {
         let capture = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { _ in }
         var reports: [SecureFieldMask.Hold?] = []
         capture.onHold = { why, _ in reports.append(why) }
-        var verdict = SecureFieldMask.Found.hold(.noBounds)
-        capture.secureFields = { _, _, _ in verdict }
+        var verdict = SecureFieldMask.Verdict.hold(.noBounds)
+        capture.secureFields = { _ in verdict }
         // Under the threshold (2 s by default): nothing reported yet.
         capture.emit(try Self.white(), width: 160, height: 120, changed: [], area: Self.area)
         #expect(reports.isEmpty && capture.holdSince != nil)
