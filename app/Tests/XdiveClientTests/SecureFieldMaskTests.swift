@@ -455,7 +455,7 @@ extension SecureFieldMask.Scan {
             window.now.rect.origin.x = 100 * box.t
             password.now = .here(place(box.t), isSecure: isSecure)
         }
-        func follow(_ steps: Int) throws { for _ in 0..<steps { goOn(0.016); #expect(try #require(box.step)()) } }
+        func follow(_ steps: Int) throws { for _ in 0..<steps { goOn(0.016); let step = try #require(box.step); #expect(step()) } }
         /// The look at a picture that the screen showed a moment ago.
         func look(isSecure: Bool = false) -> (SecureFieldMask.Found, isRight: Bool) {
             let shown = box.t
@@ -483,12 +483,12 @@ extension SecureFieldMask.Scan {
         password.now = .gone
         m.scan = { _ in box.scans += 1; return .init(fields: [other.field!]) }
         let scans = box.scans
-        for _ in 0..<4 { box.t += 0.016; #expect(try #require(box.step)()) }
+        for _ in 0..<4 { box.t += 0.016; let step = try #require(box.step); #expect(step()) }
         #expect(box.scans == scans + 1)
         #expect(!m.look(scope, since: box.t - 0.004).isTooOld && m.look(scope).known.contains { $0.contains(other.field!.rect) })
         // Nobody looks any more.
         box.t += 1.1
-        #expect(!(try #require(box.step)()))
+        let last = try #require(box.step); #expect(!last())
         box.step = nil
         #expect(m.look(scope).isTooOld && box.step != nil, "until somebody does again")
     }
