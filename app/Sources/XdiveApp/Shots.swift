@@ -119,20 +119,11 @@ enum Shots {
                 .padding(24)
                 .background(isDark ? srgb(0x08090C) : srgb(0xE8E2D6))
                 .environment(\.profileShotStatic, true))
-        case _ where name == "onboarding" || name.hasPrefix("onboarding-"):
-            // onboarding (agent), onboarding-share, -permissions, -voice, -practice (old names still work)
-            let step = OnboardingRender.step(named: String(name.dropFirst("onboarding".count).drop { $0 == "-" }))
-            OnboardingRender.reset(state)
-            state.agentAccounts = OnboardingRender.accounts([.codex, .claude, .antigravity])
-            state.chatgptSignIn = .chatgpt
-            draw(OnboardingView(
-                state: state,
-                flow: .walked(to: step),
-                previewGrants: [true, false, false],
-                speechPreview: OnboardingRender.speech(ready: [LocalSpeechModel.defaultID]),
-                profilePreview: step == .personalize ? ProfileSetupController.previewSample() : nil
-            )
-            .environment(\.onboardingStatic, true))
+        case _ where name == "first-minute" || name.hasPrefix("first-minute-"):
+            // One card of `first-minute.json`: first-minute (hello), first-minute-eyes, first-minute-hands-on, …
+            let card = name == "first-minute" ? "hello" : String(name.dropFirst("first-minute-".count))
+            draw(FirstMinuteView(guide: SampleFirstMinute.guide(showing: card)).background(isDark ? srgb(0x08090C) : srgb(0xE8E2D6))
+                .environment(\.livingAvatarStatic, true))
         case "settings-speed":
             app.setActivationPolicy(.accessory) // Gets the processor as soon as the app itself would. Still nothing shows.
             Task { await settingsSpeed(state: state, appearance: appearance, folder: out) }

@@ -45,6 +45,10 @@
       "part_of": "screen:xdive/actor-hover-card"
     },
     {
+      "symbol": "CenterWaveView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
       "symbol": "CursorsOnPicture",
       "part_of": "screen:xdive/surface-viewer"
     },
@@ -97,6 +101,14 @@
       "part_of": "screen:xdive/pane-sharing"
     },
     {
+      "symbol": "ProviderCornerBadge",
+      "part_of": "screen:xdive/actor-hover-card"
+    },
+    {
+      "symbol": "ProviderLogoView",
+      "part_of": "screen:xdive/pane-harnesses"
+    },
+    {
       "symbol": "RoomLight",
       "part_of": "screen:xdive/step-back"
     },
@@ -115,6 +127,10 @@
     {
       "symbol": "Who",
       "part_of": "screen:xdive/step-back"
+    },
+    {
+      "symbol": "XdiveMark",
+      "part_of": "screen:xdive/pane-about"
     },
     {
       "symbol": "YourPicture",
@@ -163,10 +179,6 @@
     {
       "symbol": "CapabilityToggleCell",
       "part_of": "screen:xdive/pane-sharing"
-    },
-    {
-      "symbol": "CenterWaveView",
-      "part_of": "screen:xdive/onboarding-voice"
     },
     {
       "symbol": "ChatGPTPlanRow",
@@ -277,16 +289,8 @@
       "part_of": "screen:xdive/screen-overlay"
     },
     {
-      "symbol": "LayeredSpacesArt",
-      "part_of": "screen:xdive/onboarding-welcome"
-    },
-    {
       "symbol": "LayersStackMiniPreview",
       "part_of": "screen:xdive/pane-layers"
-    },
-    {
-      "symbol": "LightspeedProofView",
-      "part_of": "screen:xdive/onboarding-welcome"
     },
     {
       "symbol": "LiveListeningAvatarStage",
@@ -303,10 +307,6 @@
     {
       "symbol": "LivingOrbView",
       "part_of": "screen:xdive/pane-profiles"
-    },
-    {
-      "symbol": "MiniWindow",
-      "part_of": "screen:xdive/onboarding-express"
     },
     {
       "symbol": "ModeSegments",
@@ -337,34 +337,6 @@
       "part_of": "screen:xdive/voice-signature-sheet"
     },
     {
-      "symbol": "OBFieldLook",
-      "part_of": "screen:xdive/onboarding"
-    },
-    {
-      "symbol": "OBProgressBar",
-      "part_of": "screen:xdive/onboarding-voice"
-    },
-    {
-      "symbol": "OBSegments",
-      "part_of": "screen:xdive/onboarding"
-    },
-    {
-      "symbol": "OBStatusTag",
-      "part_of": "screen:xdive/onboarding"
-    },
-    {
-      "symbol": "OBSwitch",
-      "part_of": "screen:xdive/onboarding"
-    },
-    {
-      "symbol": "OnboardingHarnessMultiSelectSection",
-      "part_of": "screen:xdive/onboarding-agent"
-    },
-    {
-      "symbol": "OnboardingTactilePickerCard",
-      "part_of": "screen:xdive/onboarding-voice"
-    },
-    {
       "symbol": "OverlayBuddyOrbLeaf",
       "part_of": "screen:xdive/screen-overlay"
     },
@@ -377,10 +349,6 @@
       "part_of": "screen:xdive/pane-safety"
     },
     {
-      "symbol": "PermissionsArt",
-      "part_of": "screen:xdive/onboarding-express"
-    },
-    {
       "symbol": "LiveCursorFigure",
       "part_of": "screen:xdive/screen-overlay"
     },
@@ -391,18 +359,6 @@
     {
       "symbol": "LiveCursorsView",
       "part_of": "screen:xdive/screen-overlay"
-    },
-    {
-      "symbol": "PersonalizeInlineNameField",
-      "part_of": "screen:xdive/onboarding-personalize"
-    },
-    {
-      "symbol": "PersonalizePillarCard",
-      "part_of": "screen:xdive/onboarding-personalize"
-    },
-    {
-      "symbol": "PersonalizePillarGraphic",
-      "part_of": "screen:xdive/onboarding-personalize"
     },
     {
       "symbol": "PersonalSignatureOrb",
@@ -431,14 +387,6 @@
     {
       "symbol": "ProviderCircleBadge",
       "part_of": "screen:xdive/pane-general"
-    },
-    {
-      "symbol": "ProviderCornerBadge",
-      "part_of": "screen:xdive/onboarding-agent"
-    },
-    {
-      "symbol": "ProviderLogoView",
-      "part_of": "screen:xdive/onboarding-agent"
     },
     {
       "symbol": "ScreenLookOptionCard",
@@ -525,16 +473,8 @@
       "part_of": "screen:xdive/voice-signature-sheet"
     },
     {
-      "symbol": "ShareArt",
-      "part_of": "screen:xdive/onboarding-express"
-    },
-    {
       "symbol": "ShortcutRecorder",
       "part_of": "screen:xdive/pane-shortcuts"
-    },
-    {
-      "symbol": "SkyChip",
-      "part_of": "screen:xdive/onboarding-express"
     },
     {
       "symbol": "SpaceLayerItemRow",
@@ -657,10 +597,6 @@
       "part_of": "screen:xdive/spatial-canvas"
     },
     {
-      "symbol": "UnifiedActionCard",
-      "part_of": "screen:xdive/onboarding-agent"
-    },
-    {
       "symbol": "UnifiedActionRow",
       "part_of": "screen:xdive/pane-profiles"
     },
@@ -677,24 +613,12 @@
       "part_of": "screen:xdive/pane-voice"
     },
     {
-      "symbol": "VoiceTrialKeycapView",
-      "part_of": "screen:xdive/onboarding-voice"
-    },
-    {
-      "symbol": "VoiceTrialStageView",
-      "part_of": "screen:xdive/onboarding-voice"
-    },
-    {
       "symbol": "VoiceWaveView",
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
       "symbol": "VrmAvatarView",
       "part_of": "screen:xdive/pane-general"
-    },
-    {
-      "symbol": "XdiveMark",
-      "part_of": "screen:xdive/onboarding"
     }
   ],
   "screens": [
@@ -816,17 +740,17 @@
       "opened_by": "Settings in the status menu, app menu, Dock menu, the command panel gear, or the Open Settings link in notices"
     },
     {
-      "address": "screen:xdive/onboarding",
-      "title": "Onboarding",
+      "address": "screen:xdive/first-minute",
+      "title": "First minute",
       "level": 1,
       "made_from": {
-        "file": "app/Sources/XdiveApp/OnboardingView.swift",
-        "symbol": "OnboardingView"
+        "file": "app/Sources/XdiveApp/FirstMinuteView.swift",
+        "symbol": "FirstMinuteView"
       },
       "opens_on": [
         "mac"
       ],
-      "opened_by": "First run, and Run again in Settings"
+      "opened_by": "The first launch, and Show me round again in Settings"
     },
     {
       "address": "screen:xdive/disclosure",
@@ -1516,123 +1440,6 @@
         "mac"
       ],
       "opened_by": "Custom gestures setup row in Profiles"
-    },
-    {
-      "address": "screen:xdive/onboarding-express",
-      "title": "Express setup",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveApp/OnboardingView.swift",
-        "symbol": "expressSetupPage"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Shown when express mode is active"
-    },
-    {
-      "address": "screen:xdive/onboarding-express-customize",
-      "title": "Customize",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveApp/OnboardingView.swift",
-        "symbol": "expressCustomizeDrawer"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Customize button in the express setup page"
-    },
-    {
-      "address": "screen:xdive/onboarding-welcome",
-      "title": "Meet xdive",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveApp/OnboardingView.swift",
-        "symbol": "welcomeStep"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Step 1 of onboarding"
-    },
-    {
-      "address": "screen:xdive/onboarding-agent",
-      "title": "Connect any AI",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveApp/OnboardingAgentStep.swift",
-        "symbol": "agentStep"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Step 2 of onboarding"
-    },
-    {
-      "address": "screen:xdive/onboarding-what-is-sent",
-      "title": "What is sent, and to whom",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveApp/OnboardingView.swift",
-        "symbol": "shareStep"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Step 3 of onboarding"
-    },
-    {
-      "address": "screen:xdive/onboarding-permissions",
-      "title": "Let xdive see, hear and act",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveApp/OnboardingView.swift",
-        "symbol": "permissionsStep"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Step 4 of onboarding"
-    },
-    {
-      "address": "screen:xdive/onboarding-voice",
-      "title": "Talk to it",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveApp/OnboardingVoiceStep.swift",
-        "symbol": "voiceStep"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Step 5 of onboarding"
-    },
-    {
-      "address": "screen:xdive/onboarding-personalize",
-      "title": "Personalize xdive",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveApp/OnboardingPersonalizeStep.swift",
-        "symbol": "personalizeStep"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Step 6 of onboarding"
-    },
-    {
-      "address": "screen:xdive/onboarding-practice",
-      "title": "You're ready.",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveApp/OnboardingView.swift",
-        "symbol": "practiceStep"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Step 7 of onboarding"
     }
   ]
 }

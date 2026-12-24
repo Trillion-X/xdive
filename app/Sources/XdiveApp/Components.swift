@@ -77,15 +77,6 @@ extension InputMode {
         case .guide: return "hand.point.up.left"
         }
     }
-    /// Internal/legacy mode title preserved for onboarding compatibility tests.
-    var title: String {
-        switch self {
-        case .dryRun: return "Dry-run"
-        case .background: return "Background"
-        case .drive: return "Drive"
-        case .guide: return "Guide"
-        }
-    }
     /// Plain human wording shown in the popover drawer (zero internal jargon).
     var plainLabel: String {
         switch self {
@@ -141,41 +132,6 @@ struct StepGlyph: View {
     }
 }
 
-/// Canonical divider-free Liquid Glass card container for stacked `UnifiedActionRow` lists
-/// (shared by Settings > Profiles and Onboarding > Pick your agent).
-struct UnifiedActionCard<Content: View>: View {
-    static var contentInset: CGFloat { 4 }
-    var spacing: CGFloat = 4
-    var showBorder: Bool = false
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-        VStack(spacing: spacing) {
-            content()
-        }
-        .padding(Self.contentInset)
-        .background {
-            if showBorder {
-                ZStack {
-                    shape.fill(P.glassWell)
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [P.glassRim.opacity(0.55), P.glassBorder, P.glassBorder.opacity(0.45)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.75
-                    )
-                }
-            } else {
-                GlassSurfaceBackground(elevated: false, cornerRadius: Theme.Radius.card)
-            }
-        }
-        .clipShape(shape)
-    }
-}
-
 /// Uniform continuous rounded-square secondary action button for `UnifiedActionRow`.
 struct UnifiedRowSecondaryAction: View {
     let title: String
@@ -195,7 +151,7 @@ struct UnifiedRowSecondaryAction: View {
     }
 }
 
-/// Canonical divider-free action row shared across Settings > Profiles and Onboarding:
+/// Canonical divider-free action row of Settings > Profiles:
 /// uniform 34×34 continuous rounded-square icon tile (`SettingsSidebarIconTile` visual system),
 /// crisp left title + optional plain status (`Ready` / `Not set up`), subtle rounded hover well
 /// (`Theme.Radius.button`), and uniform right-aligned control slot.
@@ -241,7 +197,7 @@ struct UnifiedActionRow<Icon: View, Trailing: View>: View {
     var body: some View {
         let isDark = colorScheme == .dark
         let tileSize: CGFloat = 34
-        let rowRadius = Theme.Radius.concentricInner(outer: Theme.Radius.card, inset: UnifiedActionCard<EmptyView>.contentInset)
+        let rowRadius = Theme.Radius.concentricInner(outer: Theme.Radius.card, inset: 4)
         let cornerInset = min(horizontalPadding, verticalPadding)
         let tileCorner = hoverHighlight
             ? Theme.Radius.concentricInner(outer: rowRadius, inset: cornerInset, minimum: 4)

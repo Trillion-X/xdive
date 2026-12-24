@@ -97,7 +97,7 @@ import Testing
         let demoOut = try dryRun(port: port, text: "show me a dry run", jpeg: jpeg)
         #expect(demoOut.contains("'state': 'done'"), "demo client: \(demoOut.suffix(1500))")
 
-        // 2. The user pastes a key (Onboarding/Settings: KeychainStore.save, then brainSettingsChanged).
+        // 2. The user pastes a key (Settings: KeychainStore.save, then brainSettingsChanged).
         #expect(KeychainStore.save(key, account: "OPENROUTER_API_KEY"))
         let spec = BrainLaunch.spec(provider: "OpenRouter", model: "")
         let real = BrainProcessTests().ensure(b, port: port, spec: spec,

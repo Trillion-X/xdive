@@ -15,7 +15,7 @@ public struct SettingHelpItem: Sendable, Equatable, Identifiable {
     }
 }
 
-/// Grade-5 plain-English help payload for any non-obvious setting across Settings, Onboarding, or Popover.
+/// Grade-5 plain-English help payload for any non-obvious setting in Settings or the popover.
 public struct SettingHelpContent: Sendable, Equatable, Identifiable {
     public let id: String
     public let title: String

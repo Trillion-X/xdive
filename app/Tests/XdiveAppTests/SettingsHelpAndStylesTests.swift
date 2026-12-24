@@ -864,7 +864,7 @@ private struct SettingsHelpAndStylesProofSheet: View {
                         .foregroundStyle(P.ink3)
                         .padding(.horizontal, 4)
 
-                    UnifiedActionCard(spacing: 4) {
+                    SettingsGroupCard {
                         HStack(alignment: .top, spacing: 10) {
                             ForEach(allFourStyles, id: \.pref.rawValue) { entry in
                                 VStack(alignment: .leading, spacing: 8) {

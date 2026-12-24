@@ -35,11 +35,7 @@ import Testing
     )
 
     let nativeCmd = (try somewhere("xdive.app", in: tmpHome), ["mcp"])
-    let outcomes = HarnessMCPInstaller.connectAll(
-        harnessIDs: ids,
-        home: tmpHome.path,
-        commandOverride: nativeCmd
-    )
+    let outcomes = ids.map { HarnessMCPInstaller.connect(harnessID: $0, home: tmpHome.path, commandOverride: nativeCmd) }
     #expect(outcomes.allSatisfy { $0.connected })
     for id in ids {
         #expect(HarnessMCPInstaller.isConnected(harnessID: id, home: tmpHome.path))

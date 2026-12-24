@@ -120,6 +120,53 @@ extension Trait where Self == HeldMotion {
     }
 
     /// The arrow's press is a click and nothing else. What it works on is said by its word and its face.
+    @Test func whatSomebodySaysStandsBesideTheirCursorUntilYouHaveReadIt() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada"), Day.row("Neon"))
+        day.pass(5)
+        let ada = try #require(day["Ada"])
+        #expect(!ada.open)
+        #expect(day.cursors.say("Hi Sam!\n  I’m on the landing page.", by: "present:Ada", now: day.now))
+        #expect(ada.says == "Hi Sam! I’m on the landing page." && ada.open && ada.awake && day.cursors.shown.last === ada)
+        day.pass(4.5)
+        #expect(ada.says != nil)
+        day.pass(1)
+        #expect(ada.says == nil && !ada.open)
+        // Many words stay longer, but not for ever.
+        #expect(day.cursors.say(String(repeating: "word ", count: 200), by: "chat-Ada", now: day.now))
+        day.pass(13)
+        #expect(ada.says != nil)
+        day.pass(1.5)
+        #expect(ada.says == nil)
+        // While you rest on it they are still there.
+        day.cursors.say("Look here", by: "chat-Ada", now: day.now)
+        day.rest(on: ada)
+        day.pass(20)
+        #expect(ada.says == "Look here")
+    }
+
+    @Test func whoSaysSomethingHasACursorForThatLong() throws {
+        let day = try Day()
+        #expect(day.cursors.say("Hello", by: "present:Neon", now: day.now))
+        day.pass(0.5)
+        let neon = try #require(day["Neon"])
+        #expect(neon.here && neon.open && neon.says == "Hello")
+        day.hear(Day.row("Neon"))
+        day.pass(0.5)
+        #expect(day["Neon"] === neon && neon.says == "Hello", "the same one when the service tells that it works")
+        day.hear(Day.row("Neon", "Done", state: "finished", step: 1))
+        day.pass(3)
+        #expect(day["Neon"] === neon && neon.says == "Hello", "it is done, and you are still reading")
+        day.pass(3)
+        #expect(day.cursors.shown.isEmpty)
+        // Whom you don't see says it somewhere else.
+        day.hear(Day.row("Ada"))
+        day.cursors.settings.change("Ada") { $0.show = CursorSettings.Show.none }
+        #expect(!day.cursors.say("Hello", by: "present:Ada", now: day.now) && !day.cursors.say("Hello", by: "nobody", now: day.now))
+        day.cursors.settings.change("Ada") { ($0.show, $0.parts) = (nil, [.arrow, .face]) }
+        #expect(!day.cursors.say("Hello", by: "present:Ada", now: day.now), "its card never opens by itself")
+    }
+
     @Test func onlyARealClickLooksLikeAClick() throws {
         let day = try Day()
         day.hear(Day.row("Ada"))
@@ -1043,9 +1090,10 @@ extension Trait where Self == HeldMotion {
     @Test func itDrawsInBothLooks() async throws {
         let folder = ProcessInfo.processInfo.environment["XDIVE_CURSOR_PICTURES"]
         for scheme in [ColorScheme.light, .dark] {
-            let day = try Day(["Ada", "Neon", "Kai"])
-            day.hear(Day.row("Ada", same: "x"), Day.row("Neon", "Running tests", same: "x"), Day.row("Kai", "Needs you", state: "needs-you"))
+            let day = try Day(["Ada", "Neon", "Kai", "Mila"])
+            day.hear(Day.row("Ada", same: "x"), Day.row("Neon", "Running tests", same: "x"), Day.row("Kai", "Needs you", state: "needs-you"), Day.row("Mila"))
             day.pass(1)
+            day.cursors.say("Hi Sam! I’m Mila. I just looked through the landing page with you, and the second heading is still the old one.", by: "chat-Mila", now: day.now)
             let view = ZStack(alignment: .topLeading) {
                 Color.clear
                 ForEach(day.cursors.shown) { cursor in
@@ -1053,12 +1101,12 @@ extension Trait where Self == HeldMotion {
                         .offset(x: 20, y: 10 + CGFloat(day.cursors.shown.firstIndex { $0.id == cursor.id } ?? 0) * 76)
                 }
             }
-            .frame(width: 340, height: 250)
+            .frame(width: 340, height: 360)
             .background(scheme == .dark ? Color(white: 0.09) : Color(white: 0.92))
             .environment(\.colorScheme, scheme)
             // Drawn in a window that is never shown: a cursor holds a piece of AppKit that takes your click.
             let host = NSHostingView(rootView: view)
-            host.frame = NSRect(x: 0, y: 0, width: 340, height: 250)
+            host.frame = NSRect(x: 0, y: 0, width: 340, height: 360)
             let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.contentView = host

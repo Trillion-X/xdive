@@ -9,7 +9,7 @@ import XdiveCore
 
 /// A screen opened by address behaves as if it were written in place. No window here is ever shown.
 @Suite(.serialized) @MainActor struct OpenedScreensTests {
-    @Test func everyStepAndSetupSheetOpensItsOwnScreen() throws {
+    @Test func everySetupSheetOpensItsOwnScreen() throws {
         let controller = ProfileSetupController.previewSample()
         let sheets: [ProfileSetupKind: AnyView] = [
             .voiceSignature: AnyView(VoiceSignatureEnrollmentSheet(controller: controller)),
@@ -20,16 +20,6 @@ import XdiveCore
         for kind in ProfileSetupKind.allCases {
             let direct = NSHostingView(rootView: try #require(sheets[kind])).fittingSize
             #expect(NSHostingView(rootView: kind.setupSheet(controller: controller)).fittingSize == direct, "\(kind)")
-        }
-        let onboarding = OnboardingView(state: try sampleState(), previewGrants: [true, false, true], previewHarnesses: [])
-        let steps: [OnboardingStep: AnyView] = [
-            .welcome: AnyView(onboarding.welcomeStep), .agent: AnyView(onboarding.agentStep), .share: AnyView(onboarding.shareStep),
-            .permissions: AnyView(onboarding.permissionsStep), .voice: AnyView(onboarding.voiceStep),
-            .personalize: AnyView(onboarding.personalizeStep), .practice: AnyView(onboarding.practiceStep),
-        ]
-        for step in OnboardingStep.allCases {
-            let direct = height(try #require(steps[step]))
-            #expect(direct > 60 && height(onboarding.stepBody(step)) == direct, "\(step)")
         }
     }
 
@@ -55,10 +45,6 @@ import XdiveCore
             try await settle(window)
             #expect(bump.drawn == count)
         }
-    }
-
-    private func height(_ view: some View) -> CGFloat {
-        NSHostingView(rootView: view.frame(width: 640).environment(\.onboardingStatic, true)).fittingSize.height
     }
 
     func sampleState() throws -> AppState {

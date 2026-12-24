@@ -38,6 +38,14 @@ public enum XdiveDataRegistry {
         return nil
     }
 
+    /// The line that calls an AI to this screen, whatever chat it is pasted into.
+    public static func callPrompt() -> String? {
+        let data = discoverJSON(relativePath: "tools/bootstrap-a-workspace-in-one-step/read-data/bootstrap-manifest.json")
+        let rows = data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]
+        let program = HarnessMCPInstaller.defaultMCPCommand()?.command ?? Bundle.main.bundlePath + "/Contents/MacOS/xdive-daemon"
+        return (rows?["ai_call_prompt"] as? String)?.replacingOccurrences(of: "{xdive}", with: program.contains(" ") ? "\"\(program)\"" : program)
+    }
+
     /// Loads `tools/route-model-calls/read-data/vendors.json` as a raw JSON dictionary.
     public static func loadVendorsDocument() -> [String: Any] {
         guard let data = discoverJSON(relativePath: "tools/route-model-calls/read-data/vendors.json"),

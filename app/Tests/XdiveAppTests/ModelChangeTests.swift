@@ -3,9 +3,9 @@ import XdiveCore
 import Testing
 @testable import XdiveApp
 
-/// Regression: during Run onboarding again, picking Fully local or Demo
-/// changed the setting but not the running brain, so frames kept going to the
-/// old cloud company while the menu bar said they stayed on this Mac.
+/// Regression: picking Fully local or Demo changed the setting but not the
+/// running brain, so frames kept going to the old cloud company while the menu
+/// bar said they stayed on this Mac.
 
 @Test func aChangeRestartsTheAppsBrainReconnectsAnOtherOneAndOnFirstRunDoesNothing() {
     #expect(BrainLaunch.settingsChange(brainRunning: true, sessionOpen: true) == .restart)
@@ -15,7 +15,7 @@ import Testing
 }
 
 @MainActor
-@Test func pickingAModelInOnboardingAppliesItToTheRunningBrain() {
+@Test func pickingAModelAppliesItToTheRunningBrain() {
     let state = onboardingState()
     var applied = 0
     state.applyBrainSettings = { applied += 1 }
@@ -96,9 +96,4 @@ import Testing
     state.model = marker
     #expect(store.string(forKey: "model") == marker)
     #expect(AppState.store.string(forKey: "model") != marker)
-}
-
-@Test func demoLineDoesNotPromiseNothingLeavesTheMac() {
-    #expect(OnboardingView.demoLine.hasPrefix("Demo runs on this computer and never acts."))
-    #expect(!OnboardingView.demoLine.contains("Nothing leaves"))
 }

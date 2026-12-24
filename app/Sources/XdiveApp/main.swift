@@ -8,20 +8,17 @@ import SwiftUI
 import TrillionScreens
 
 // xdive: menu-bar app. The companion lives on screen; this shell is the quiet
-// utility around it (popover, onboarding, settings, history).
+// utility around it (popover, first minute, settings, history).
 //
 //   xdive.app                      normal launch
-//   XdiveApp --shot popover|onboarding|settings|history [--theme light|dark] --out FILE
+//   XdiveApp --shot popover|first-minute|settings|history [--theme light|dark] --out FILE
 //                                     draw one window with sample data to a file, never on screen
 //                                     (no brain connection, no microphone, no prompts)
 //   XdiveApp --shot settings-speed --out DIR
 //                                     click through every Settings page and back: the milliseconds until
 //                                     each page was drawn, and what it looked like right then
-//   xdive --self-test DIR             onboarding to the Demo model and a dry run with the
-//                                     app's own brain, settings isolated (see SelfTest.swift)
-//   XdiveApp --render-onboarding DIR
-//                                     every onboarding screen to PNG (ImageRenderer, light
-//                                     and dark); needs no visible screen
+//   xdive --self-test DIR             a dry run with the Demo model and the app's own brain,
+//                                     settings isolated (see SelfTest.swift)
 
 /// Borderless, transparent, non-activating `ScreenLookTopPinnedPanel` for the menu-bar popover.
 /// Inherits all five AppKit frame overrides from `ScreenLookTopPinnedPanel` so macOS Auto Layout,
@@ -139,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var surfaceViewerController: SurfaceViewerWindowController?
     private var handOver: HandOver?
     private var stepBack: StepBack?
+    private var firstMinute: FirstMinuteWindow?
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
     var windows: [String: NSWindow] = [:]
     lazy var settingsNavigation: SettingsNavigationState = MainActor.assumeIsolated {
@@ -166,8 +164,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func openCommandBoxAction() {
-        if !state.onboarded {
-            show("onboarding")
+        if let firstMinute {
+            firstMinute.orderFrontRegardless()
+            MainActor.assumeIsolated { firstMinute.guide?.wave() }
         } else if isPopoverShown {
             NSApp.activate(ignoringOtherApps: true)
             popoverPanel?.makeKeyAndOrderFront(nil)
@@ -283,12 +282,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
             }
-        state.showDisclosure = { [weak self] in
-            guard let self, self.windows["onboarding"]?.isVisible != true else { return }
-            self.show("disclosure")
+        state.showDisclosure = { [weak self] in self?.show("disclosure") }
+        state.showMeRound = { [weak self] in
+            self?.windows["settings"]?.close()
+            MainActor.assumeIsolated { self?.beginFirstMinute() }
         }
-
-        state.runOnboarding = { [weak self] in self?.rerunOnboarding() }
         state.openInteractiveGuide = { [weak self] in self?.openInteractiveGuide() }
         state.openDrawingAndLayersToolbar = { [weak self] in
             self?.toggleScreenLayerInteractive()
@@ -362,7 +360,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // (ModelChoice.firstWorking); the slow checks finish before connecting.
         if !state.onboarded {
             state.pickFirstModel {}
-            show("onboarding")
+            MainActor.assumeIsolated { beginFirstMinute(from: state.firstMinuteBeat) }
         } else {
             state.pickFirstModel { [weak self] in
                 guard let self else { return }
@@ -372,13 +370,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// Settings > General > Run onboarding again: a fresh flow from the welcome.
-    /// The consent already given stays; the disclosure page asks again only for a new company.
-    func rerunOnboarding() {
-        windows["settings"]?.close()
-        windows["onboarding"]?.close()
-        windows["onboarding"] = nil
-        show("onboarding")
+    /// xdive's own cursor comes out of its icon and shows you round. `from`: where it stopped the last time.
+    @MainActor func beginFirstMinute(from beat: String? = nil) {
+        firstMinute?.end()
+        let world = FirstMinuteInApp(state: state, statusItem: { [weak self] in self?.statusItem },
+                                     popover: { [weak self] in self?.popoverPanel.flatMap { $0.isVisible ? $0 : nil } }, room: { [weak self] in self?.stepBack })
+        let guide = FirstMinuteGuide(world: world, saved: beat), window = FirstMinuteWindow(guide)
+        world.tell(guide)
+        guide.onEnd = { [weak self, weak window] in
+            window?.end()
+            world.end()
+            self?.firstMinute = nil
+        }
+        firstMinute = window
+        Task { @MainActor [weak window] in
+            try? await Task.sleep(for: .seconds(guide.look.seconds.starts))
+            window?.begin()
+        }
     }
 
     /// Opening xdive again (Dock, Finder, Spotlight) opens or focuses the command box,
@@ -1219,7 +1227,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if s.registered { stopHotkey = s } else { taken.append(stop.display) }
         }
         // The open shortcut: refused when it is the talk or stop shortcut, or
-        // one macOS holds itself; said so in Settings and onboarding.
+        // one macOS holds itself; said so in Settings.
         let c = state.companion
         var openProblem = CommandBox.openShortcutProblem(open: c.open, talk: c.talk, stop: c.stop,
                                                          systemHeld: c.open.map(systemHolds) ?? false)
@@ -1575,7 +1583,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 enum AppWindows {
     /// The window around a screen.
     struct Frame {
-        enum Chrome { case plain, onboarding, settings }
+        enum Chrome { case plain, settings }
 
         var title = "xdive"
         var style: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
@@ -1586,7 +1594,6 @@ enum AppWindows {
     }
 
     static let frames: [String: Frame] = [
-        "screen:xdive/onboarding": Frame(style: [.titled, .closable, .miniaturizable, .fullSizeContentView], chrome: .onboarding),
         "screen:xdive/settings": .settings,
         "screen:xdive/history": .settings,
         "screen:xdive/disclosure": Frame(title: "What xdive sends"),
@@ -1619,14 +1626,6 @@ enum AppWindows {
         let frame = frames[address] ?? Frame()
         let host = MainActor.assumeIsolated {
             let screens = ScreenOpener()
-            screens.finished("screen:xdive/onboarding") {
-                // Full multi-step OnboardingFlow wizard by default, with Quick Express Setup available as an optional 1-click choice.
-                let flow = state.onboarded ? OnboardingFlow()
-                    : OnboardingFlow.resume(saved: state.onboardingResumeStep,
-                                            .init(consentCovered: state.disclosureAccepted,
-                                                  permissionsGranted: PermissionsModel.allGranted))
-                OnboardingView(state: state, flow: flow, finish: done)
-            }
             screens.finished("screen:xdive/settings") {
                 SettingsView(state: state, initialPane: initialSettingsPane, navigation: settingsNavigation)
             }
@@ -1666,15 +1665,6 @@ enum AppWindows {
             w.styleMask = frame.style
             w.title = frame.title
             w.appearance = state.appearanceMode.nsAppearance
-            if frame.chrome == .onboarding {
-                w.titlebarAppearsTransparent = true
-                w.titleVisibility = .hidden
-                w.isMovableByWindowBackground = true
-                w.backgroundColor = NSColor(name: nil) { app in
-                    Theme.isDark(app) ? NSColor(hex: OB.surfaceHex.dark) : NSColor(hex: OB.surfaceHex.light)
-                }
-                w.setContentSize(OnboardingView.size)
-            }
         }
         return w
     }
@@ -1896,9 +1886,7 @@ final class Hotkey {
 
 let argv = CommandLine.arguments
 let app = NSApplication.shared
-if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
-    exit(MainActor.assumeIsolated { OnboardingRender.run(to: argv[i + 1]) } ? 0 : 1)
-} else if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
+if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
     MainActor.assumeIsolated { Shots.run(name: argv[i + 1], argv: argv) }
 } else if let i = argv.firstIndex(of: "--self-test"), i + 1 < argv.count {
     SelfTest.run(outDir: argv[i + 1])

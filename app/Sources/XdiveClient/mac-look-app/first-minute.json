@@ -1,0 +1,52 @@
+{
+  "_about": "The first minute with xdive (XdiveApp/FirstMinuteGuide.swift, XdiveCore/FirstMinute.swift): its own cursor comes out of its icon and says one thing at a time. cards: what it says, by beat. `-on`: the switch is in front of you now; `-done`: you did it; `-ready`: nothing is left to connect; `-anew`: the AI apps here know xdive only after they were opened anew. press: the one button; without it the card waits for what you do. later: the quiet way out. note: what the button does that nobody would guess. {person} is your name, {who} the AI it stands beside and {what} what that is (your Claude Code), {chat} and {apps} where the line can be pasted, {say} how you ask (say, or write without a microphone), {sent} what is sent and to whom (Disclosure.toAgree, word for word), {voice} the words of `voice` with their {size}, while that voice is still to come. colour: its own. place: x and y from the middle of its icon to where it stands, beside: how far from what it points at, edge: how near the card comes to the edges of the screen. seconds: starts: before it comes out; looks: how often it looks whether something changed; reads: how long you have for an answer that came; stays: how long an AI still counts as here after its cursor went; asks: how long it waits for an answer, or for your question after you circled something.",
+  "colour": "canopy",
+  "voice": "It also brings a voice for your AIs ({size}).",
+  "cards": {
+    "hello": {
+      "title": "Hi {person}, I’m xdive.",
+      "text": "I put your AIs on your screen. Each one gets a cursor like mine: you see what it does, and click it to talk to it.",
+      "note": "This adds xdive to the tools of these apps. Click one to leave it out. {voice}",
+      "press": "Bring them here",
+      "later": "Not now"
+    },
+    "hello-ready": {
+      "title": "Hi {person}, I’m xdive.",
+      "text": "I put your AIs on your screen. Each one gets a cursor like mine: you see what it does, and click it to talk to it.",
+      "note": "{voice}",
+      "press": "Show me"
+    },
+    "call": {
+      "title": "Let’s call one of your AIs.",
+      "text": "Paste one line into {chat}. Its cursor shows up here, and it says hi.",
+      "press": "Copy the line",
+      "later": "Later"
+    },
+    "call-anew": {
+      "title": "Let’s call one of your AIs.",
+      "text": "Quit {apps} and open it again, so it knows me. Then paste one line into a chat there: its cursor shows up here, and it says hi.",
+      "press": "Copy the line",
+      "later": "Later"
+    },
+    "call-on": { "title": "Now paste it into that chat.", "text": "If it asks whether it may run it, say yes. I’ll wait here.", "later": "Later" },
+    "hi": { "title": "That’s {who}, {what}.", "text": "Click its cursor and say hi. It reads what you write.", "later": "Later" },
+    "hi-done": { "title": "{who} got your message.", "text": "Its answer comes up at its cursor.", "press": "Go on" },
+    "hands": {
+      "title": "May your AIs click and type for you?",
+      "text": "You see every click, and you can stop them at any time.",
+      "press": "Allow",
+      "later": "Later"
+    },
+    "hands-on": { "title": "Switch xdive on here.", "later": "Later" },
+    "eyes": { "title": "May your AIs see your screen?", "text": "{sent}", "press": "Allow", "later": "Later" },
+    "eyes-on": { "title": "Switch xdive on here.", "text": "If your Mac wants to quit xdive and open it again, say yes.", "later": "Later" },
+    "ears": { "title": "May I hear you?", "text": "Only while you hold these keys.", "press": "Allow", "later": "Later" },
+    "ears-on": { "title": "Switch xdive on here.", "later": "Later" },
+    "circle": { "title": "Ask about anything you see.", "text": "Hold these, move your pointer around it, and {say} what you want to know.", "later": "Later" },
+    "circle-done": { "title": "Now ask about it.", "text": "Then let go." },
+    "room": { "title": "See everybody at once.", "text": "Hold all three. Let go, and you’re back.", "later": "Later" },
+    "bye": { "title": "That’s it, you’re set.", "text": "You find me up here, in the menu bar.", "press": "Done" }
+  },
+  "place": { "x": -170, "y": 84, "beside": 14, "edge": 20 },
+  "seconds": { "starts": 0.6, "looks": 0.4, "reads": 4, "stays": 8, "asks": 20 }
+}

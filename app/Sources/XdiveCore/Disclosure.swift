@@ -1,7 +1,7 @@
 import Foundation
 
 /// What xdive tells people about the data it sends, and to whom. Pure, so
-/// the wording is tested and the same in onboarding, the popover and the
+/// the wording is tested and the same in the first minute, the popover and the
 /// menu bar.
 public enum Disclosure {
     /// The company that receives data for a brain vendor prefix; nil when
@@ -220,18 +220,21 @@ public enum Disclosure {
         }
     }
 
+    /// What the person agrees to before an AI sees anything here: where that goes, and who gets something from xdive itself.
+    public static func toAgree(recipients: [String], voiceLocal: Bool) -> String {
+        "An AI sees your screen only when it looks, and what it sees goes to the company behind it. "
+            + (recipients.isEmpty ? "Your voice stays on this Mac." : firstRun(recipients: recipients, voiceLocal: voiceLocal))
+    }
+
     /// The first-run screen, shown once before any frame is sent. With
     /// `voiceLocal`, speech becomes text on this Mac and the voice is not sent.
-    /// With memory on (the default) it also says what memory sends.
-    public static func firstRun(recipients: [String], voiceLocal: Bool = false, memoryOn: Bool = false) -> String {
+    public static func firstRun(recipients: [String], voiceLocal: Bool = false) -> String {
         guard !recipients.isEmpty else {
-            let base = "xdive reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
-            return memoryOn ? base + " " + memoryLocal : base
+            return "xdive reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
         }
-        let base = voiceLocal
+        return voiceLocal
             ? "xdive sends your screen and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac."
             : "xdive sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
-        return memoryOn ? base + " " + memorySent : base
     }
 
     static let voiceStays = "; your voice stays on this Mac"
@@ -257,22 +260,17 @@ public enum Disclosure {
         return "Notes for one app go to \(recipient) with requests while that app is the one xdive works in or the one in front."
     }
 
-    /// Memory (Settings > Privacy), when the model is remote.
-    public static let memorySent = "Memory is on: your requests also carry a short list of your recent tasks and stated preferences, kept only on this Mac in ~/.xdive."
-    /// Memory with a model on this Mac: nothing leaves it.
-    public static let memoryLocal = "Memory is on: your recent tasks and stated preferences stay on this Mac in ~/.xdive."
-
     /// The first-run screen for the current setup. The Live model's company
     /// is named only while Live is on: with Live off nothing goes to it, so
     /// the Demo model with Live off and no OpenAI key stays on this Mac.
     /// Turning Live on later asks again with it named (`Consent`).
     public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
                                 openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
-                                memoryOn: Bool = false, decider: String? = nil) -> String {
+                                decider: String? = nil) -> String {
         firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
                                         openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal,
                                         decider: decider),
-                 voiceLocal: voiceLocal, memoryOn: memoryOn)
+                 voiceLocal: voiceLocal)
     }
 
     /// What the user agreed to: the set of companies named in the disclosure

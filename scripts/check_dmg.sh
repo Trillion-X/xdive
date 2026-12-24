@@ -9,7 +9,7 @@
 #
 # Uses only tools every Mac has (hdiutil, codesign, plutil, grep). Without
 # --self-test, nothing is launched with audio, microphone, or UI side effects.
-# With --self-test, writes result.json, brain.log, and onboarding PNGs to a new
+# With --self-test, writes result.json and brain.log to a new
 # run directory under build/dmg/check/ (XDIVE_CHECK_OUT to move it).
 set -eu
 # Resolved (pwd -P), as dmg_brain.py resolves the paths it builds from, so a
@@ -134,7 +134,7 @@ env -i PATH="$CLEAN_PATH" "$APP/Contents/MacOS/xdive-voice" voices | grep -q rec
 echo "   $DAEMON_VER"
 
 if [ "$RUN_SELF_TEST" = 1 ]; then
-  echo "== xdive --self-test (onboarding > Demo model > disclosure > dry run)"
+  echo "== xdive --self-test (Demo model > disclosure > dry run)"
   START=$(date +%s)
   env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" PATH="$CLEAN_PATH" \
     "$APP_BIN" --self-test "$OUT" >"$OUT/self-test.out" 2>"$OUT/self-test.err" || true
@@ -160,7 +160,7 @@ if [ "$RUN_SELF_TEST" = 1 ]; then
   }
   DAEMON_R="$(resolve "$DAEMON_BIN")"
 
-  [ "$PROVIDER" = "fake:demo" ] || fail "onboarding did not reach the Demo model"
+  [ "$PROVIDER" = "fake:demo" ] || fail "the app did not pick the Demo model"
   [ "$GATE" = "true" ] || fail "something connected before the disclosure was accepted"
   [ "$BUNDLED" = "true" ] && [ "$(resolve "$EXE")" = "$DAEMON_R" ] || fail "the app did not start its bundled xdive-daemon (got: $EXE)"
   [ "$OK" = "true" ] && [ "$DEMO" = "done" ] || fail "the dry run did not finish: $DEMO"

@@ -34,6 +34,21 @@ public struct KeycapRows: Codable, Sendable, Equatable {
         public var horizontalPadding: Double
         public var minWidth: Double
         public var minHeight: Double
+        /// While it is `lit` it is down: how far, and how it gets there.
+        public var sinks: Double?
+        public var motion: AnimationLook?
+        public var word: KeycapWord?
+    }
+
+    /// A key with a sign and a word ("⌃ control") looks like the key on the keyboard: the sign above, the word under it. Nil: on one line.
+    public struct KeycapWord: Codable, Sendable, Equatable {
+        public var fontSize: Double
+        public var fontWeight: String
+        public var gap: Double
+        public var horizontalPadding: Double
+        public var minWidth: Double
+        public var minHeight: Double
+        public var cornerRadius: Double
     }
 }
 

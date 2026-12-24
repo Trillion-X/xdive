@@ -1,7 +1,7 @@
 import Foundation
 
 /// Reads and writes real native pure-Rust `xdive-daemon mcp` (34+ tools) registrations across
-/// local AI apps on this Mac. Every `Connect` / `Connect all` button in Onboarding & Settings
+/// local AI apps on this Mac. Every `Connect` button in Settings and the first minute
 /// calls this directly so `Connected` always reflects real on-disk MCP configuration — never
 /// fake UI state, and never legacy Python MCP.
 ///
@@ -285,17 +285,6 @@ public enum HarnessMCPInstaller {
                 note: error.localizedDescription
             )
         }
-    }
-
-    /// Connects every supported harness in `harnessIDs` in one pass and returns all verified outcomes.
-    @discardableResult
-    public static func connectAll(
-        harnessIDs: [String],
-        home: String = NSHomeDirectory(),
-        commandOverride: (command: String, args: [String])? = nil,
-        catalogPath: String? = nil
-    ) -> [InstallOutcome] {
-        harnessIDs.map { connect(harnessID: $0, home: home, commandOverride: commandOverride, catalogPath: catalogPath) }
     }
 
     private static func installToml(at url: URL, serversKey: String, command: String, args: [String]) throws {

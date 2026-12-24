@@ -1,352 +1,5 @@
 import Foundation
 
-/// "Signed in on this Mac": which agent CLIs are installed and signed in,
-/// found by running each CLI's own status command. Onboarding shows these
-/// first, so a user with a plan already set up does not paste a key.
-///
-/// Same boundary as `ChatGPTPlan`: xdive finds the CLI in the usual
-/// install folders and absolute PATH folders, runs it only if `trustedExecutable`
-/// passes, with a trimmed environment (no keys) and the home folder as working
-/// folder. It never reads, copies or opens another tool's credential files or
-/// tokens; the CLI keeps its own state. The status output is reduced to a
-/// category and thrown away (it can hold an email address or a masked key).
-/// The probes run at the same time, each with its own deadline.
-/// Open DATA-driven CLI account descriptor loaded from canonical
-/// `tools/route-model-calls/read-data/agent-harnesses.json` (`account_check` rows).
-/// Zero closed enum cases: adding a harness account check is purely a DATA edit.
-public struct AgentCLI: RawRepresentable, Hashable, Sendable, Codable, Identifiable {
-    public let rawValue: String
-    public var id: String { rawValue }
-
-    public init(rawValue: String) {
-        self.rawValue = rawValue
-    }
-
-    // Well-known DATA row keys (open identifiers, not a closed enum).
-    public static let codex = AgentCLI(rawValue: "codex")
-    public static let claude = AgentCLI(rawValue: "claude")
-    public static let antigravity = AgentCLI(rawValue: "antigravity")
-
-    /// All account-check CLIs loaded from canonical `agent-harnesses.json` DATA.
-    public static var allCases: [AgentCLI] {
-        let defs = HarnessCatalog.load()
-        let rows = defs.compactMap { def -> (String, AccountCheckSpec)? in
-            guard let spec = def.accountCheck else { return nil }
-            return (spec.cardID, spec)
-        }
-        if !rows.isEmpty {
-            return rows.map { AgentCLI(rawValue: $0.0) }
-        }
-        let cardKeys = AgentCards.rows.keys.sorted()
-        return cardKeys.isEmpty ? [.codex, .claude, .antigravity] : cardKeys.map { AgentCLI(rawValue: $0) }
-    }
-
-    private var harnessEntry: HarnessDefinition? {
-        HarnessCatalog.load().first { def in
-            def.accountCheck?.cardID == rawValue || def.id == rawValue
-        }
-    }
-
-    private var spec: AccountCheckSpec? {
-        harnessEntry?.accountCheck
-    }
-
-    /// Canonical harness ID in `agent-harnesses.json`.
-    public var harnessID: String {
-        harnessEntry?.id ?? rawValue
-    }
-
-    /// Provider logo key from DATA.
-    public var providerKey: String {
-        spec?.providerKey ?? harnessEntry?.provider ?? rawValue
-    }
-
-    /// Human-facing display name from DATA.
-    public var displayName: String {
-        spec?.displayName ?? harnessEntry?.name ?? accountName
-    }
-
-    /// The executable's file name.
-    public var binary: String {
-        spec?.binary ?? harnessEntry?.binaries.first ?? rawValue
-    }
-
-    /// The CLI's own sign-in check. Never a login, never an interactive prompt.
-    public var statusArguments: [String] {
-        spec?.statusArgs ?? harnessEntry?.statusArgs ?? []
-    }
-
-    /// This CLI's card text: a row of agent-accounts.json (the app's data), never a string in code.
-    public var card: AgentCard { AgentCards.rows[rawValue] ?? AgentCard(account_name: rawValue, button_title: "", card_line: "") }
-
-    /// What the account is called on the card.
-    public var accountName: String { card.account_name }
-
-    /// An explicit path for this CLI (absolute; nothing else is tried).
-    public var explicitVariable: String? { spec?.explicitEnv }
-
-    /// What the card's button does.
-    public var route: AgentRoute {
-        guard let spec else { return .manual(accountName) }
-        if spec.routeKind == "provider" {
-            return .provider(spec.routeTarget)
-        }
-        return .manual(spec.routeTarget)
-    }
-
-    /// The card's one line under "Signed in on this Mac".
-    public var cardLine: String { card.card_line }
-
-    /// The card's button.
-    public var buttonTitle: String { card.button_title }
-
-    /// Status output -> a category. The text itself is never kept.
-    public func classify(exitCode: Int32, output: String) -> AgentAccount {
-        let classifier = spec?.classifier ?? "exit_zero"
-        switch classifier {
-        case "chatgpt_plan":
-            switch ChatGPTPlan.classify(exitCode: exitCode, output: output) {
-            case .chatgpt: return .signedIn
-            case .apiKey: return .apiKeyOnly
-            case .signedOut: return .signedOut
-            default: return .unknown
-            }
-        case "json_logged_in":
-            guard exitCode == 0 else { return .signedOut }
-            guard let start = output.firstIndex(of: "{"), let end = output.lastIndex(of: "}"),
-                  let data = String(output[start...end]).data(using: .utf8),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let loggedIn = obj["loggedIn"] as? Bool
-            else { return .unknown }
-            return loggedIn ? .signedIn : .signedOut
-        default:
-            return exitCode == 0 ? .signedIn : .signedOut
-        }
-    }
-}
-
-/// DATA contract for per-harness CLI sign-in status probes in `agent-harnesses.json`.
-public struct AccountCheckSpec: Codable, Sendable, Equatable {
-    public var cardID: String
-    public var binary: String
-    public var statusArgs: [String]
-    public var explicitEnv: String?
-    public var routeKind: String
-    public var routeTarget: String
-    public var classifier: String
-    public var providerKey: String?
-    public var displayName: String?
-
-    enum CodingKeys: String, CodingKey {
-        case cardID = "card_id"
-        case binary
-        case statusArgs = "status_args"
-        case explicitEnv = "explicit_env"
-        case routeKind = "route_kind"
-        case routeTarget = "route_target"
-        case classifier
-        case providerKey = "provider_key"
-        case displayName = "display_name"
-    }
-}
-
-/// What the card's button does.
-public enum AgentRoute: Equatable, Sendable {
-    /// Switch to this provider now (no key needed).
-    case provider(String)
-    /// Open Configure manually with this provider's key field.
-    case manual(String)
-}
-
-public enum AgentAccount: Equatable, Sendable {
-    case checking, missing, signedIn, apiKeyOnly, signedOut, unknown, timedOut
-
-    /// Shown under "Signed in on this Mac".
-    public var signedIn: Bool { self == .signedIn }
-}
-
-/// Runs a short status command and keeps at most `limit` bytes of its output.
-///
-/// The CLI starts in a process group of its own (posix_spawn with
-/// POSIX_SPAWN_SETPGROUP), so a timeout stops the whole group: a child it
-/// left behind is stopped too.
-/// No other descriptor of this app reaches it (POSIX_SPAWN_CLOEXEC_DEFAULT).
-public enum CLIProbe {
-    public struct Result: Equatable, Sendable {
-        public var exitCode: Int32
-        public var output: String
-    }
-
-    /// nil when it could not start or ran past `timeout` (its whole process
-    /// group is then stopped). `onStart` gets the process id (tests).
-    public static func run(_ executable: String, _ arguments: [String], environment: [String: String],
-                           directory: String, timeout: TimeInterval, limit: Int = 64 * 1024,
-                           onStart: (pid_t) -> Void = { _ in }) -> Result? {
-        var fds: [Int32] = [-1, -1]
-        guard pipe(&fds) == 0 else { return nil }
-        let (readEnd, writeEnd) = (fds[0], fds[1])
-
-        var actions: posix_spawn_file_actions_t?
-        posix_spawn_file_actions_init(&actions)
-        defer { posix_spawn_file_actions_destroy(&actions) }
-        posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0)
-        posix_spawn_file_actions_adddup2(&actions, writeEnd, 1)
-        posix_spawn_file_actions_adddup2(&actions, writeEnd, 2)
-        posix_spawn_file_actions_addchdir_np(&actions, directory)
-
-        var attr: posix_spawnattr_t?
-        posix_spawnattr_init(&attr)
-        defer { posix_spawnattr_destroy(&attr) }
-        posix_spawnattr_setpgroup(&attr, 0)  // a new group led by the CLI
-        var none = sigset_t(), all = sigset_t()
-        sigemptyset(&none)
-        sigfillset(&all)
-        posix_spawnattr_setsigmask(&attr, &none)
-        posix_spawnattr_setsigdefault(&attr, &all)
-        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK
-                                                | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_CLOEXEC_DEFAULT))
-
-        let argv = ([executable] + arguments).map { strdup($0) } + [nil]
-        let envp = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
-        defer { (argv + envp).forEach { free($0) } }
-        var pid: pid_t = 0
-        let spawned = posix_spawn(&pid, executable, &actions, &attr, argv, envp)
-        close(writeEnd)
-        guard spawned == 0 else {
-            close(readEnd)
-            return nil
-        }
-        onStart(pid)
-
-        // Read until EOF (every holder of the pipe gone), and wait for the exit, on their own threads.
-        let lock = NSLock()
-        var buffer = Data()
-        let eof = DispatchSemaphore(value: 0), ended = DispatchSemaphore(value: 0)
-        var status: Int32 = 0
-        Thread.detachNewThread {
-            var chunk = [UInt8](repeating: 0, count: 4096)
-            while true {
-                let n = read(readEnd, &chunk, chunk.count)
-                if n > 0 {
-                    lock.lock()
-                    if buffer.count < limit { buffer.append(contentsOf: chunk[0..<min(n, limit - buffer.count)]) }
-                    lock.unlock()
-                } else if n < 0 && errno == EINTR {
-                    continue
-                } else {
-                    break
-                }
-            }
-            close(readEnd)
-            eof.signal()
-        }
-        Thread.detachNewThread {
-            var s: Int32 = 0
-            while waitpid(pid, &s, 0) == -1 && errno == EINTR {}
-            lock.lock()
-            status = s
-            lock.unlock()
-            ended.signal()
-        }
-
-        if ended.wait(timeout: .now() + timeout) == .timedOut {
-            stopGroup(pid, waitingFor: ended)
-            _ = eof.wait(timeout: .now() + 1)
-            return nil
-        }
-        // Exited. A child it left behind may still hold the pipe: give it a
-        // moment, then stop the group so nothing stays running.
-        if eof.wait(timeout: .now() + 0.3) == .timedOut {
-            killpg(pid, SIGKILL)
-            _ = eof.wait(timeout: .now() + 1)
-        }
-        lock.lock()
-        defer { lock.unlock() }
-        let exited = status & 0x7f == 0
-        return Result(exitCode: exited ? (status >> 8) & 0xff : 128 + (status & 0x7f),
-                      output: String(decoding: buffer, as: UTF8.self))
-    }
-
-    /// SIGKILL to the whole group while its leader is not reaped yet (so the
-    /// group id cannot belong to anything else), then wait for the leader.
-    static func stopGroup(_ pid: pid_t, waitingFor ended: DispatchSemaphore) {
-        if killpg(pid, SIGKILL) != 0 { kill(pid, SIGKILL) }
-        _ = ended.wait(timeout: .now() + 1)
-    }
-}
-
-public enum AgentAccounts {
-    /// Seconds each status command may take. A CLI that hangs (a network
-    /// check, a prompt) becomes `.timedOut` and never holds up the others.
-    public static let timeout: TimeInterval = 5
-
-    /// The first trusted executable for `cli`, as `ChatGPTPlan.find` does for Codex.
-    public static func find(_ cli: AgentCLI, path: String?, home: String, explicit: String? = nil,
-                            nvmBins: [String] = [], cwd: String? = FileManager.default.currentDirectoryPath,
-                            isTrusted: (String) -> Bool) -> String? {
-        if let explicit, !explicit.trimmingCharacters(in: .whitespaces).isEmpty {
-            let p = (explicit as NSString).expandingTildeInPath
-            return p.hasPrefix("/") && isTrusted(p) ? p : nil
-        }
-        var seen = Set<String>()
-        for dir in ChatGPTPlan.candidateDirectories(home: home, nvmBins: nvmBins)
-            + ChatGPTPlan.pathDirectories(path, cwd: cwd)
-        where dir.hasPrefix("/") && seen.insert(dir).inserted {
-            let candidate = (dir as NSString).appendingPathComponent(cli.binary)
-            if isTrusted(candidate) { return candidate }
-        }
-        return nil
-    }
-
-    /// Environment variables a CLI keeps besides `ChatGPTPlan.childEnvironment`'s:
-    /// where it keeps its own settings. Never a key.
-    static let configVariables = ["CLAUDE_CONFIG_DIR"]
-
-    /// The status of one CLI: find it, run its status command, classify.
-    public static func check(_ cli: AgentCLI, env: [String: String], home: String, nvmBins: [String] = [],
-                             timeout: TimeInterval = timeout,
-                             isTrusted: (String) -> Bool = { ChatGPTPlan.trustedExecutable($0) }) -> AgentAccount {
-        let explicit = cli.explicitVariable.flatMap { env[$0] }
-        guard let exe = find(cli, path: env["PATH"], home: home, explicit: explicit, nvmBins: nvmBins, isTrusted: isTrusted)
-        else { return .missing }
-        var child = ChatGPTPlan.childEnvironment(env, codex: exe, home: home, nvmBins: nvmBins)
-        for k in configVariables { if let v = env[k] { child[k] = v } }
-        guard let r = CLIProbe.run(exe, cli.statusArguments, environment: child, directory: home, timeout: timeout)
-        else { return .timedOut }
-        return cli.classify(exitCode: r.exitCode, output: r.output)
-    }
-
-    /// Every CLI at once; returns when all answered or ran out of time.
-    public static func detect(_ clis: [AgentCLI] = AgentCLI.allCases, env: [String: String], home: String,
-                              nvmBins: [String] = [], timeout: TimeInterval = timeout,
-                              isTrusted: @escaping @Sendable (String) -> Bool = { ChatGPTPlan.trustedExecutable($0) })
-        -> [AgentCLI: AgentAccount] {
-        let lock = NSLock()
-        let group = DispatchGroup()
-        var out: [AgentCLI: AgentAccount] = [:]
-        // One thread each, so a busy queue never runs them one after another.
-        for cli in clis {
-            group.enter()
-            Thread.detachNewThread {
-                let r = check(cli, env: env, home: home, nvmBins: nvmBins, timeout: timeout, isTrusted: isTrusted)
-                lock.lock()
-                out[cli] = r
-                lock.unlock()
-                group.leave()
-            }
-        }
-        group.wait()
-        return out
-    }
-
-    /// The cards under "Signed in on this Mac", in a fixed order.
-    public static func signedIn(_ found: [AgentCLI: AgentAccount]) -> [AgentCLI] {
-        AgentCLI.allCases.filter { found[$0]?.signedIn == true }
-    }
-}
-
-// MARK: - V80-7 Universal Agent Harnesses & BYO Models/Providers (DATA-driven)
-
 /// One agent harness row loaded from canonical `route-model-calls/read-data/agent-harnesses.json`.
 public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
     public var id: String
@@ -359,21 +12,22 @@ public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
     public var statusArgs: [String]
     public var connectHint: String
     public var defaultSocketEnv: String?
-    public var accountCheck: AccountCheckSpec?
+    public var capabilities: [String]?
+    /// Its AI can run commands.
+    public var hasShell: Bool { capabilities?.contains("cli_exec") == true }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, provider, category, binaries, protocols
+        case id, name, provider, category, binaries, protocols, capabilities
         case appBundles = "app_bundles"
         case statusArgs = "status_args"
         case connectHint = "connect_hint"
         case defaultSocketEnv = "default_socket_env"
-        case accountCheck = "account_check"
     }
 
     public init(id: String, name: String, provider: String? = nil, category: String, binaries: [String] = [],
                 appBundles: [String] = [], protocols: [String] = ["mcp"],
                 statusArgs: [String] = [], connectHint: String = "",
-                defaultSocketEnv: String? = nil, accountCheck: AccountCheckSpec? = nil) {
+                defaultSocketEnv: String? = nil) {
         self.id = id
         self.name = name
         self.provider = provider
@@ -384,7 +38,6 @@ public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
         self.statusArgs = statusArgs
         self.connectHint = connectHint
         self.defaultSocketEnv = defaultSocketEnv
-        self.accountCheck = accountCheck
     }
 
     public init(from decoder: Decoder) throws {
@@ -399,7 +52,7 @@ public struct HarnessDefinition: Codable, Sendable, Equatable, Identifiable {
         statusArgs = try c.decodeIfPresent([String].self, forKey: .statusArgs) ?? []
         connectHint = try c.decodeIfPresent(String.self, forKey: .connectHint) ?? ""
         defaultSocketEnv = try c.decodeIfPresent(String.self, forKey: .defaultSocketEnv)
-        accountCheck = try c.decodeIfPresent(AccountCheckSpec.self, forKey: .accountCheck)
+        capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities)
     }
 }
 

@@ -12,7 +12,7 @@ public enum ScreenLookControlMetrics {
     public static let gap: CGFloat = 6
 }
 
-/// xdive's one button is the shared one: the menu bar, Settings, hover cards, onboarding and viewer windows all draw it.
+/// xdive's one button is the shared one: the menu bar, Settings, hover cards and viewer windows all draw it.
 public typealias ScreenLookTactileButton = IconButton
 
 public extension IconButton {

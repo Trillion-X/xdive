@@ -1,5 +1,5 @@
 {
-  "_about": "Family cursor: somebody else's pointer on your screen and the card that hangs from it. `colours` are what people are told apart by; everybody on screen gets another one. `pointer` is the arrow (its outline and shine are for a width of 28 and grow with it). `card` is closed (only the face, with no card around it) or open (name and word, and more lines while you rest on it); `x` and `y` are from the arrow's tip to the card's near corner, and its corners run around the face. `motion` is how it comes, goes and opens. `moves` is what it does when something happens: a click, a new step (`step`, or the row of that kind of work), needing you, being done; `move` is a row of motions.json, `much` how far it goes, `when` what people read where they choose another one. `sizes` is how big people may make it. `place` is where cursors stand: how many at once, how far down a window's edge, how far from your own pointer. `seconds` is how long things stay. A colour is {light, dark} or one string: a key of screen-look-palette.json, or #RRGGBB, with an optional @opacity.",
+  "_about": "Family cursor: somebody else's pointer on your screen and the card that hangs from it. `colours` are what people are told apart by; everybody on screen gets another one. `pointer` is the arrow (its outline and shine are for a width of 28 and grow with it). `card` is closed (only the face, with no card around it) or open (name and word, or what they say instead of the word, in `saysLines` lines at most, and more lines while you rest on it); `x` and `y` are from the arrow's tip to the card's near corner, and its corners run around the face. `ask` is the bigger card of a pointer that says something and asks for one thing: `above` is the bit more room above what it shows and above its buttons. `motion` is how it comes, goes and opens. `moves` is what it does when something happens: a click, a new step (`step`, or the row of that kind of work), needing you, being done; `move` is a row of motions.json, `much` how far it goes, `when` what people read where they choose another one. `sizes` is how big people may make it. `place` is where cursors stand: how many at once, how far down a window's edge, how far from your own pointer. `seconds` is how long things stay; `says`: what somebody says, by its letters, so that it can be read. A colour is {light, dark} or one string: a key of screen-look-palette.json, or #RRGGBB, with an optional @opacity.",
   "colours": ["#2563EB", "canopy", "#7C4DFF", "#F59E0B", "#12A150", "#EC4899", "#0EA5E9"],
   "pointer": {
     "width": 28,
@@ -34,8 +34,20 @@
     "faceShadow": { "colour": "#000000@0.3", "radius": 4, "y": 1.5 },
     "name": { "size": 12, "weight": "semibold", "colour": "ink" },
     "word": { "size": 12, "weight": "medium", "colour": "ink_2" },
+    "says": { "size": 13, "weight": "regular", "colour": "ink" },
+    "saysLines": 4,
     "line": { "size": 11, "weight": "medium", "colour": "ink_2" },
     "past": { "size": 11, "weight": "regular", "colour": "ink_3" }
+  },
+  "ask": {
+    "width": 300,
+    "padding": 16,
+    "gap": 6,
+    "above": 6,
+    "cornerRadius": 18,
+    "title": { "size": 15, "weight": "semibold", "colour": "ink" },
+    "text": { "size": 13, "weight": "regular", "colour": "ink_2" },
+    "note": { "size": 11, "weight": "regular", "colour": "ink_3" }
   },
   "motion": {
     "open": { "spring": { "response": 0.34, "damping": 0.78 } },
@@ -62,6 +74,7 @@
   "seconds": {
     "word": 3,
     "betweenWords": 1.2,
+    "says": { "least": 5, "letter": 0.09, "most": 14 },
     "rest": 0.2,
     "target": 8,
     "toYou": 6,

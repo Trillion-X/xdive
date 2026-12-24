@@ -8,6 +8,8 @@ public struct CursorLook: LookRows {
     public var colours: [LookColour]
     public var pointer: CursorPointerRows
     public var card: CursorCardRows
+    /// The bigger card of a pointer that asks for something (`CursorAsk`).
+    public var ask: CursorAskRows
     public var motion: CursorMotionRows
     public var place: CursorPlaceRows
     public var seconds: CursorSecondsRows
@@ -155,6 +157,9 @@ public struct CursorCardRows: Codable, Sendable, Equatable {
     public var faceShadow: CursorShadowRows
     public var name: CursorTextRows
     public var word: CursorTextRows
+    /// What somebody says, and how many lines of it there is room for.
+    public var says: CursorTextRows
+    public var saysLines: Int
     public var line: CursorTextRows
     /// What it did before.
     public var past: CursorTextRows
@@ -167,7 +172,7 @@ public struct CursorCardRows: Codable, Sendable, Equatable {
         big.maxWidth = min(maxWidth * by, max(maxWidth, widest))
         big.shadows = shadows.map { $0.sized(by) }
         big.faceShadow = faceShadow.sized(by)
-        (big.name, big.word, big.line, big.past) = (name.sized(by), word.sized(by), line.sized(by), past.sized(by))
+        (big.name, big.word, big.says, big.line, big.past) = (name.sized(by), word.sized(by), says.sized(by), line.sized(by), past.sized(by))
         return big
     }
 }
@@ -222,6 +227,8 @@ public struct CursorSecondsRows: Codable, Sendable, Equatable {
     /// How long a new word stays open, and how soon another may follow.
     public var word: Double
     public var betweenWords: Double
+    /// How long what somebody says stays, so that you can read it.
+    public var says: CursorReadingRows
     /// How long your pointer rests on a cursor before the cursor takes your click.
     public var rest: Double
     /// How long a cursor stays at the thing it pointed at.
@@ -235,4 +242,13 @@ public struct CursorSecondsRows: Codable, Sendable, Equatable {
     public var betweenActs: Double
     /// How long the line stays that takes back what you changed.
     public var note: Double
+}
+
+/// How long words stay so that they can be read: this much for each letter, but not less than `least` nor more than `most`.
+public struct CursorReadingRows: Codable, Sendable, Equatable {
+    public var least: Double
+    public var letter: Double
+    public var most: Double
+
+    public func seconds(for words: String) -> Double { min(max(Double(words.count) * letter, least), most) }
 }

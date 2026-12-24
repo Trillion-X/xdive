@@ -1,11 +1,12 @@
 import SwiftUI
 
 /// What hangs from somebody's pointer. Closed it is only their face: no card, no edge. Open the card is there and says their
-/// name and, in a word or two, what they do now, with `lines` under it and then what they did before. On the left of its
-/// pointer it opens to the left, so the face stays.
+/// name and, in a word or two, what they do now, with `lines` under it and then what they did before. While they say something,
+/// that stands there instead of the word. On the left of its pointer it opens to the left, so the face stays.
 public struct CursorCard<Face: View>: View {
     public var name: String
     public var word: String?
+    public var says: String?
     public var lines: [String]
     public var past: [String]
     public var open: Bool
@@ -26,11 +27,12 @@ public struct CursorCard<Face: View>: View {
     @Environment(\.cursorSize) private var size
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    public init(name: String, word: String? = nil, lines: [String] = [], past: [String] = [], open: Bool = false, showsName: Bool = false,
-                faceWidth: Double, onLeft: Bool = false, chosen: Color? = nil, plays: MotionCall? = nil, light: Color = .white,
+    public init(name: String, word: String? = nil, says: String? = nil, lines: [String] = [], past: [String] = [], open: Bool = false,
+                showsName: Bool = false, faceWidth: Double, onLeft: Bool = false, chosen: Color? = nil, plays: MotionCall? = nil, light: Color = .white,
                 @ViewBuilder face: () -> Face) {
         self.name = name
-        self.word = word
+        self.word = says == nil ? word : nil
+        self.says = says
         self.lines = lines
         self.past = past
         self.open = open
@@ -45,28 +47,29 @@ public struct CursorCard<Face: View>: View {
 
     public var body: some View {
         let rows = look.rows(CursorLook.self).sized(size)
-        let card = rows.card, says = open || showsName, high = card.height - card.padding * 2
+        let card = rows.card, isThere = open || showsName, high = card.height - card.padding * 2
+        let now = [word, says].compactMap { $0 }
         HStack(alignment: .top, spacing: 0) {
-            if says, onLeft { words(rows) }
+            if isThere, onLeft { words(rows) }
             Color.clear.frame(width: faceWidth, height: high)
-            if says, !onLeft { words(rows) }
+            if isThere, !onLeft { words(rows) }
         }
         .padding(card.padding)
-        .modifier(CursorCardSurface(rows: card, isThere: says, chosen: chosen))
+        .modifier(CursorCardSurface(rows: card, isThere: isThere, chosen: chosen))
         // Over the card, not in it: a face that hops is never cut off.
         .overlay(alignment: onLeft ? .topTrailing : .topLeading) {
             if faceWidth > 0 {
                 face
                     .frame(height: high)
-                    .shadow(color: look.colour(card.faceShadow.colour, scheme: scheme).opacity(says ? 0 : 1), radius: card.faceShadow.radius, y: card.faceShadow.y)
+                    .shadow(color: look.colour(card.faceShadow.colour, scheme: scheme).opacity(isThere ? 0 : 1), radius: card.faceShadow.radius, y: card.faceShadow.y)
                     .plays(plays, light: light)
                     .padding(card.padding)
             }
         }
-        .animation((open ? rows.motion.open : rows.motion.close).animation(reduceMotion: reduceMotion), value: says)
-        .animation(rows.motion.word.animation(reduceMotion: reduceMotion), value: [word ?? "", open ? "open" : ""] + lines + past)
+        .animation((open ? rows.motion.open : rows.motion.close).animation(reduceMotion: reduceMotion), value: isThere)
+        .animation(rows.motion.word.animation(reduceMotion: reduceMotion), value: [open ? "open" : ""] + now + lines + past)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel(([name] + [word].compactMap { $0 } + lines).joined(separator: ", "))
+        .accessibilityLabel(([name] + now + lines).joined(separator: ", "))
     }
 
     private func words(_ rows: CursorLook) -> some View {
@@ -83,8 +86,9 @@ public struct CursorCard<Face: View>: View {
                 }
             }
             .frame(height: card.height - card.padding * 2)
-            if open, !lines.isEmpty || !past.isEmpty {
+            if open, says != nil || !lines.isEmpty || !past.isEmpty {
                 VStack(alignment: .leading, spacing: card.lineGap) {
+                    if let says { text(says, card.says, lines: card.saysLines).fixedSize(horizontal: false, vertical: true) }
                     ForEach(lines, id: \.self) { text($0, card.line) }
                     ForEach(past, id: \.self) { text($0, card.past) }
                 }
@@ -97,11 +101,11 @@ public struct CursorCard<Face: View>: View {
         .transition(.opacity)
     }
 
-    private func text(_ words: String, _ rows: CursorTextRows) -> some View {
+    private func text(_ words: String, _ rows: CursorTextRows, lines: Int = 1) -> some View {
         Text(words)
             .font(.system(size: rows.size, weight: .named(rows.weight)))
             .foregroundStyle(look.colour(rows.colour, scheme: scheme))
-            .lineLimit(1)
+            .lineLimit(lines)
     }
 }
 

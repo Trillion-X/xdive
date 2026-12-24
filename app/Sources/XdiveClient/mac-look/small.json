@@ -22,7 +22,18 @@
       "text": "ink",
       "horizontalPadding": 11,
       "minWidth": 40,
-      "minHeight": 32
+      "minHeight": 32,
+      "sinks": 1.5,
+      "motion": { "easeOut": { "seconds": 0.08 } },
+      "word": {
+        "fontSize": 10.5,
+        "fontWeight": "medium",
+        "gap": 6,
+        "horizontalPadding": 8,
+        "minWidth": 54,
+        "minHeight": 46,
+        "cornerRadius": 8
+      }
     }
   },
   "wrap": {

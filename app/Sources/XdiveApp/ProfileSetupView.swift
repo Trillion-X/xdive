@@ -5,6 +5,7 @@ import CoreImage
 import Darwin
 import SharedCameraBus
 import SwiftUI
+import TrillionScreens
 import XdiveClient
 import XdiveCore
 
@@ -46,6 +47,16 @@ enum ProfileSetupKind: String, CaseIterable, Identifiable, Sendable {
         case .silentSpeech: return "airpodspro"
         case .customGestures: return "hand.raised"
         }
+    }
+
+    /// The sheet that sets this up.
+    @MainActor func setupSheet(controller: ProfileSetupController) -> some View {
+        let screens = ScreenOpener()
+        screens.finished("screen:xdive/voice-signature-sheet") { VoiceSignatureEnrollmentSheet(controller: controller) }
+        screens.finished("screen:xdive/face-recognition-sheet") { FaceRecognitionSetupSheet(controller: controller) }
+        screens.finished("screen:xdive/silent-speech-sheet") { SilentSpeechSetupSheet(controller: controller) }
+        screens.finished("screen:xdive/custom-gestures-sheet") { CustomGesturesSetupSheet(controller: controller) }
+        return screens.view("screen:xdive/\(rawValue.replacingOccurrences(of: "_", with: "-"))-sheet")
     }
 }
 
@@ -1132,12 +1143,10 @@ struct PersonalSignatureOrb: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.profileShotStatic) private var isStatic
-    @Environment(\.onboardingStatic) private var isOnboardingStatic
 
     var body: some View {
         let geometry = PersonalSignatureGeometry.compute(for: profile, fallbackBands: fallbackBands)
-        let staticFrame = isStatic || isOnboardingStatic
-        let paused = reduceMotion || staticFrame
+        let paused = reduceMotion || isStatic
         let palette = geometry.spectrumTones.map(\.color)
 
         // Keep the orb at its full original large size (`radiusScale: 0.74`, `canvasSize = size * 1.68`)
@@ -1684,7 +1693,7 @@ private struct SetupSheetHeading: View {
     }
 }
 
-// MARK: - Nuraphone Voice Signature Capture Sheet (Shared by Settings > Profiles & Onboarding Step 4)
+// MARK: - Nuraphone Voice Signature Capture Sheet
 
 struct VoiceSignatureEnrollmentSheet: View {
     @ObservedObject var controller: ProfileSetupController

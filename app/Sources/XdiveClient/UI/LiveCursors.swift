@@ -75,6 +75,8 @@ public final class LiveCursor: ObservableObject, Identifiable {
     @Published public fileprivate(set) var app: String?
     @Published public fileprivate(set) var status = ActorAvatarStatus.working
     @Published public fileprivate(set) var word: String
+    /// What it said just now, until you had time to read it.
+    @Published public fileprivate(set) var says: String?
     /// Under the word: who works on the same file, or, while you rest on it, what exactly it does.
     @Published public fileprivate(set) var lines: [String] = []
     /// What it did before, the newest first.
@@ -174,7 +176,7 @@ public final class LiveCursor: ObservableObject, Identifiable {
             if !work.isEmpty { before = Array(([(work, now)] + before).prefix(3)) }
             work = row.say
         }
-        let isNew = said != word || now - wordSince < seconds.word
+        let isNew = said != word || now - wordSince < seconds.word || says != nil
         set(\.open, parts.contains(.words) || resting || parts.contains(.news) && (held || isNew))
         set(\.awake, resting || isNew || status == .needsYou && now - wordSince < seconds.toYou)
         set(\.past, resting || parts.contains(.past) ? before.map { "\($0.word) · \(Self.ago(now - $0.until))" } : [])
@@ -281,7 +283,9 @@ public final class LiveCursors: ObservableObject {
     /// Where each AI last did something on the screen, and what its cursor still has to do there.
     private struct Target { var point: CGPoint?, at: Double, still: [String], next = 0.0 }
     private var targets: [String: Target] = [:]
-    /// AIs that did something on the screen before the service told that they work, and who they are.
+    /// What each said, until you had time to read it.
+    private var says: [String: (words: String, since: Double)] = [:]
+    /// AIs that did or said something here before the service told that they work, and who they are.
     private var early: [String: (row: AIAtWork, by: String)] = [:]
     /// The cursors that come from friends' computers, and when each last changed.
     private var friends: [String: (cursor: SharedCursor, at: Double)] = [:]
@@ -349,11 +353,8 @@ public final class LiveCursors: ObservableObject {
     @discardableResult
     public func act(_ what: String?, at point: CGPoint?, by: String, now: Double = BuddyModel.now) -> Bool {
         guard point.map({ $0.x.isFinite && $0.y.isFinite }) ?? true else { return true }
-        guard let actor = seen.first(where: { Self.goes($0, by: by) }) ?? actors.first(where: { Self.goes($0, by: by) }) else { return false }
-        let row = rows.first { $0.id == by || $0.session == by } ?? rows.first { $0.isWork(of: actor) }, says = what.flatMap { look.moves[$0]?.says }
-        // The id its row will have, so it stays the same cursor when the service tells.
-        let id = row?.id ?? actor.sessionId ?? (actor.id.hasPrefix(Self.byChat) ? String(actor.id.dropFirst(Self.byChat.count)) : actor.id)
-        if row == nil, early[id] == nil { early[id] = (AIAtWork(id: id, kind: "screen", say: says ?? "", since_ms: Date().timeIntervalSince1970 * 1000), actor.id) }
+        let says = what.flatMap { look.moves[$0]?.says }
+        guard let id = id(of: by, now: "screen", says ?? "")?.id else { return false }
         var target = targets[id] ?? Target(point: nil, at: now, still: [])
         if let point {
             // It goes to where it works now. What it did on the way is over.
@@ -366,6 +367,31 @@ public final class LiveCursors: ObservableObject {
         arrange(now: now)
         if let says { cursor(id)?.aside = (says, now + look.seconds.word) }
         return true
+    }
+
+    /// Somebody said something. It stands beside their cursor until you had time to read it; one without a cursor gets it for that
+    /// long. False: you won't see it there, because they are nobody here or you don't want to see that of them.
+    @discardableResult
+    public func say(_ words: String, by: String, now: Double = BuddyModel.now) -> Bool {
+        guard let (id, actor) = id(of: by, now: "speak", "") else { return false }
+        let choice = settings.now(for: names(of: actor)), parts = choice.parts ?? Self.usualParts
+        guard choice.show ?? .all == .all, !parts.isDisjoint(with: [.news, .words]) else { return false }
+        says[id] = (words.split(whereSeparator: \.isWhitespace).joined(separator: " "), now)
+        arrange(now: now)
+        // Nobody had a cursor until now, so it has yet to look where there is room.
+        let isThere = cursor(id) != nil || desk.screens.isEmpty
+        if !isThere { says[id] = nil }
+        return isThere
+    }
+
+    /// The id of the cursor of who goes by this: the one their row has or will have, so it stays the same cursor when the service
+    /// tells. One that has no row yet is known by what they do now.
+    private func id(of by: String, now kind: String, _ say: String) -> (id: String, actor: ActorSeen)? {
+        guard let actor = seen.first(where: { Self.goes($0, by: by) }) ?? actors.first(where: { Self.goes($0, by: by) }) else { return nil }
+        if let row = rows.first(where: { $0.id == by || $0.session == by }) ?? rows.first(where: { $0.isWork(of: actor) }) { return (row.id, actor) }
+        let id = actor.sessionId ?? (actor.id.hasPrefix(Self.byChat) ? String(actor.id.dropFirst(Self.byChat.count)) : actor.id)
+        if early[id] == nil { early[id] = (AIAtWork(id: id, kind: kind, say: say, since_ms: Date().timeIntervalSince1970 * 1000), actor.id) }
+        return (id, actor)
     }
 
     /// An AI is about to draw at `point`: its cursor goes there. The answer is how many seconds that takes. Nil: it has no cursor
@@ -548,16 +574,16 @@ public final class LiveCursors: ObservableObject {
         guard !seen.isEmpty || !friends.isEmpty else { return [] }
         var taken = Set<String>()
         var out: [Working] = rows.compactMap { row in
-            // One that is done only stays to say so.
-            if row.isDone, cursor(row.id)?.doneSince.map({ now - $0 >= look.seconds.done }) ?? true { return nil }
+            // One that is done only stays to say so, and what it still says.
+            if row.isDone, says[row.id] == nil, cursor(row.id)?.doneSince.map({ now - $0 >= look.seconds.done }) ?? true { return nil }
             guard let actor = seen.first(where: row.isWork), taken.insert(actor.id).inserted else { return nil }
             return Working(row: row, actor: actor, since: began[row.id] ?? now)
         }
         // One whose program leaves no trace has a cursor while it does something on the screen, and while it speaks.
-        early = early.filter { targets[$0.key] != nil }
+        early = early.filter { targets[$0.key] != nil || says[$0.key] != nil }
         for (id, one) in early {
             guard let actor = actors.first(where: { $0.id == one.by }), taken.insert(actor.id).inserted else { continue }
-            out.append(Working(row: one.row, actor: actor, since: targets[id]?.at ?? now))
+            out.append(Working(row: one.row, actor: actor, since: targets[id]?.at ?? says[id]?.since ?? now))
         }
         for actor in seen where actor.speaking && !taken.contains(actor.id) {
             let since = cursor(actor.id)?.wordSince ?? now
@@ -573,12 +599,13 @@ public final class LiveCursors: ObservableObject {
     private func arrange(now: Double) {
         targets = targets.filter { now - $0.value.at < look.seconds.target }
         if let until = note?.until, now >= until { note = nil }
-        let working = working(now: now)
         let held = held
+        says = says.filter { now - $0.value.since < look.seconds.says.seconds(for: $0.value.words) || held.contains($0.key) }
+        let working = working(now: now)
         let people = working.map { one in
             let target = targets[one.row.id]
             return CursorPlaces.Someone(
-                id: one.row.id, needsYou: one.row.needsYou, since: max(one.since, target?.at ?? one.since),
+                id: one.row.id, needsYou: one.row.needsYou, since: max(one.since, target?.at ?? one.since, says[one.row.id]?.since ?? one.since),
                 pointsAt: one.friend?.tip ?? (held.contains(one.row.id) ? cursor(one.row.id)?.place.tip : target?.point),
                 isHand: one.friend?.isPerson == true,
                 put: one.choice.place, size: size(one.choice),
@@ -599,6 +626,9 @@ public final class LiveCursors: ObservableObject {
             return cursor
         }
         next += shown.filter { answer.spots[$0.id] == nil && isStillLeaving($0, now: now) }
+        // Who says something, and the one you rest on, stand in front of the others.
+        func isInFront(_ cursor: LiveCursor) -> Bool { cursor.says != nil || cursor.id == resting }
+        next = next.filter { !isInFront($0) } + next.filter(isInFront)
         spots = answer.spots
         if next.map(\.id) != shown.map(\.id) { shown = next }
         let more = answer.moreAt.map { More(count: answer.more, spot: $0) }
@@ -629,6 +659,7 @@ public final class LiveCursors: ObservableObject {
         cursor.set(\.app, one.row.windows?.first)
         cursor.set(\.parts, one.choice.parts ?? Self.usualParts)
         cursor.set(\.size, size(one.choice))
+        cursor.set(\.says, says[one.row.id]?.words)
         cursor.set(\.status, one.friend?.state ?? (one.actor.speaking ? .speaking : one.row.needsYou ? .needsYou : one.row.isWorking ? .working : .idle))
         if resting != cursor.id {
             cursor.set(\.lines, others.first.map { ["Same file as \(ActiveActors.shortName(for: $0.actor.name))"] } ?? [])

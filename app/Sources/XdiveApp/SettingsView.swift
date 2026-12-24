@@ -12,7 +12,7 @@ enum SettingsHelpCatalog {
     static let screenLook = SettingHelpContent(
         id: "settings.screen-look",
         title: "Screen Look",
-        summary: "Changes the color palette across your menu bar popover, Settings, onboarding, and on-screen overlays right away."
+        summary: "Changes the color palette in the menu bar popover, in Settings and on your screen right away."
     )
 
     static let agentAvatars = SettingHelpContent(
@@ -419,7 +419,7 @@ struct SettingsView: View {
         var searchKeywords: [String] {
             switch self {
             case .general:
-                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "tour"]
+                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
             case .layers:
                 return ["layers", "space layers", "solo", "hide", "show", "canvas", "stack", "nest", "drawing toolbar"]
             case .sharing:
@@ -640,6 +640,8 @@ struct SettingsView: View {
 // MARK: - General
 
 struct SettingsGeneralPane: View {
+    /// The words that call another AI are on the pasteboard.
+    @ViewState private var hasCopied = false
     @ObservedWhileSeen var state: AppState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
@@ -781,9 +783,14 @@ struct SettingsGeneralPane: View {
             startupSection
 
             SettingsSection(title: "Setup") {
-                SettingsRow(title: "Onboarding") {
-                    ScreenLookTactileButton(title: "Run again", variant: .secondary) { state.runOnboarding() }
-                        .accessibilityHint("Opens the first-run setup from the start. Your settings and consent stay.")
+                SettingsRow(title: "Show me round again") {
+                    ScreenLookTactileButton(title: "Start", variant: .secondary) { state.showMeRound() }
+                        .accessibilityHint("xdive comes out of its icon and shows you round. Your settings stay.")
+                }
+                SettingsRow(title: "Bring in another AI", subtitle: "Paste one line into a chat with it. Its cursor shows up here, and it says hi.") {
+                    ScreenLookTactileButton(title: hasCopied ? "Copied" : "Copy the line", variant: .secondary) {
+                        hasCopied = XdiveDataRegistry.callPrompt().map(state.pasteboard.write) ?? false
+                    }
                 }
                 SettingsRow(title: "Guided tour", subtitle: state.momentTourNote) {
                     HStack(spacing: ScreenLookControlMetrics.gap) {
@@ -1059,16 +1066,13 @@ struct SettingsModelsPane: View {
                     }
                 }
             }
-            SettingsRow(title: "Provider") {
+            SettingsRow(title: "Provider", subtitle: state.provider == "Local" ? BrainLaunch.localPullHint(model: state.model) : nil) {
                 HStack(spacing: 8) {
                     ProviderLogoView(provider: state.provider, size: 16)
                     ScreenLookDropdown(
                         selection: Binding(get: { state.provider }, set: { name in
                             editingCustomModel = false
-                            state.provider = name
-                            let nextModel = ModelChoice.preselectedModel(provider: name)
-                            state.model = nextModel
-                            state.brainSettingsChanged()
+                            state.chooseModel(name)
                         }),
                         options: providerOptions,
                         placeholder: "Choose provider",
@@ -3389,7 +3393,7 @@ struct SettingsHarnessesPane: View {
         isLoadingSelection = false
     }
 
-    // MARK: - Section 1: Selected Harnesses (Onboarding-parity multi-select)
+    // MARK: - Section 1: Selected Harnesses (multi-select)
 
     private var selectedHarnessesSection: some View {
         SettingsSection(title: "Selected harnesses") {

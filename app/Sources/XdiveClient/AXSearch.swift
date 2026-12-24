@@ -208,6 +208,16 @@ public enum AXSearch {
                                limit: limit, maxNodes: maxNodes, deadline: end)
     }
 
+    /// The switch of a program beside these words, in the points all screens share: macOS writes an app's name beside its switch.
+    public static func toggle(beside words: String, of app: NSRunningApplication, on display: DisplayGeometry) -> CGRect? {
+        let all = collect(of: app, mapping: Displays.mapping(for: display), limit: 600, maxNodes: 4000, until: Date().addingTimeInterval(1)).elements
+        func place(_ one: ScreenWalk.Listed<AXNode>) -> CGRect { CGRect(x: one.snapshot.frame[0], y: one.snapshot.frame[1], width: one.snapshot.frame[2], height: one.snapshot.frame[3]) }
+        let named = all.filter { one in [one.info.title, one.info.label, one.info.id, one.info.value].contains { $0?.localizedCaseInsensitiveContains(words) == true } }
+        let isToggle = { (one: ScreenWalk.Listed<AXNode>) in ["AXCheckBox", "AXSwitch", "AXToggle"].contains(one.info.role) }
+        return named.first(where: isToggle).map(place)
+            ?? all.filter(isToggle).map(place).first { toggle in named.contains { abs(place($0).midY - toggle.midY) < 14 } }
+    }
+
     /// What Return and Space would press in this program.
     static func keyboard(of app: NSRunningApplication, mapping: Mapping) -> AXKeyboard? {
         let root = AXNode.application(pid: app.processIdentifier), view = ScreenView(mapping: mapping)

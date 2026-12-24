@@ -5,7 +5,7 @@ import XdiveCore
 @testable import XdiveApp
 
 @MainActor
-@Suite(.serialized) struct OnboardingAndSettingsTruthTests {
+@Suite(.serialized) struct SettingsTruthTests {
     private func makeTestState() -> AppState {
         let suite = "ai.xdive.tests.truth.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!
@@ -16,74 +16,7 @@ import XdiveCore
         return state
     }
 
-    // MARK: - 1. Default onboarding presentation mode is full multi-step wizard (not forced .express)
-
-    @Test func defaultOnboardingPresentationModeIsFullWizard() {
-        let state = makeTestState()
-        #expect(OnboardingView.defaultPresentationMode == .customizeWizard)
-
-        let viewDefault = OnboardingView(state: state)
-        #expect(viewDefault.presentationMode == .customizeWizard)
-
-        let viewWithFlow = OnboardingView(state: state, flow: OnboardingFlow())
-        #expect(viewWithFlow.presentationMode == .customizeWizard)
-
-        let viewExpress = OnboardingView(state: state, presentationMode: .express)
-        #expect(viewExpress.presentationMode == .express)
-    }
-
-    @Test func expressApplyDoesNotCompleteOnFailureOrMissingPermissions() {
-        let failedOutcome = ExpressOnboardingEngine.ApplyOutcome(
-            ok: false,
-            connectedHarnessIDs: [],
-            usedDaemonCLI: false,
-            note: "No harness configs modified"
-        )
-        #expect(OnboardingView.shouldCompleteExpressApply(outcome: failedOutcome, permissionsGranted: true) == false)
-        let failedNote = OnboardingView.expressApplyStatusNote(outcome: failedOutcome, permissionsGranted: true)
-        #expect(failedNote.failed == true)
-        #expect(failedNote.note == "No harness configs modified")
-
-        let okOutcome = ExpressOnboardingEngine.ApplyOutcome(
-            ok: true,
-            connectedHarnessIDs: ["claude-code"],
-            usedDaemonCLI: true,
-            note: "Connected via xdive-daemon bootstrap"
-        )
-        #expect(OnboardingView.shouldCompleteExpressApply(outcome: okOutcome, permissionsGranted: false) == false)
-        #expect(OnboardingView.shouldCompleteExpressApply(outcome: okOutcome, permissionsGranted: true) == true)
-    }
-
-    @Test func readyAiChipIsFalseWhenZeroAppsConnected() {
-        let none = OnboardingView.aiReadyChip(connectedCount: 0)
-        #expect(none.ready == false)
-        #expect(none.text == "No AI app connected")
-
-        let one = OnboardingView.aiReadyChip(connectedCount: 1)
-        #expect(one.ready == true)
-        #expect(one.text == "1 AI app ready")
-
-        let two = OnboardingView.aiReadyChip(connectedCount: 2)
-        #expect(two.ready == true)
-        #expect(two.text == "2 AI apps ready")
-    }
-
-    @Test func isAppConnectedDoesNotFakeLocalOrProviderMatch() {
-        let state = makeTestState()
-        state.provider = "Local"
-        let view = OnboardingView(state: state, flow: OnboardingFlow())
-        let fakeLocalApp = OnboardingView.ConnectableApp(
-            id: "nonexistent-local-harness-\(UUID().uuidString)",
-            harnessID: "nonexistent-local-harness-\(UUID().uuidString)",
-            logoKey: "ollama",
-            name: "Fake Ollama",
-            cli: nil,
-            isLocalRuntime: true
-        )
-        #expect(view.isAppConnected(fakeLocalApp) == false)
-    }
-
-    // MARK: - 2. Offline/uninitialized profile summary NEVER fabricates active: true or customGestures count: 5
+    // MARK: - Offline/uninitialized profile summary NEVER fabricates active: true or customGestures count: 5
 
     @Test func offlineProfileSummaryIsHonestAndNeverFabricatesReadyState() async {
         let state = makeTestState()
@@ -118,7 +51,7 @@ import XdiveCore
         #expect(fallback?.gestures.isEmpty == true)
     }
 
-    // MARK: - 3. Uninstalled protocol harnesses are NOT marked "Ready"
+    // MARK: - Uninstalled protocol harnesses are NOT marked "Ready"
 
     @Test func uninstalledProtocolHarnessIsNotMarkedReady() {
         let protoDef = HarnessDefinition(
@@ -131,8 +64,7 @@ import XdiveCore
             protocols: ["acp"],
             statusArgs: [],
             connectHint: "Connect via ACP",
-            defaultSocketEnv: nil,
-            accountCheck: nil
+            defaultSocketEnv: nil
         )
         let uninstalledProto = HarnessStatus(definition: protoDef, installed: false, connectMode: "protocol", socketConfigured: false)
         let protoStatus = SettingsView.harnessDisplayStatus(for: uninstalledProto)
@@ -150,8 +82,7 @@ import XdiveCore
             protocols: ["mcp"],
             statusArgs: [],
             connectHint: "Install CLI",
-            defaultSocketEnv: nil,
-            accountCheck: nil
+            defaultSocketEnv: nil
         )
         let uninstalledCLI = HarnessStatus(definition: cliDef, installed: false, connectMode: "mcp", socketConfigured: false)
         let cliStatus = SettingsView.harnessDisplayStatus(for: uninstalledCLI)
@@ -183,7 +114,33 @@ import XdiveCore
         #expect(liveLabel != "24 kHz mono · 40 ms")
     }
 
-    // MARK: - 4. MultimodalGazeGesturesStore persists toggles & custom N-blink detectors + preserves all skins
+    // MARK: - Open at login
+
+    @Test func openAtLoginIsOneSwitchAndSaysWhenMacOSWantsAWord() throws {
+        final class FakeLoginService: LoginItemService {
+            var state: LoginItemState = .off
+            var calls: [String] = []
+            func register() throws { calls.append("register"); state = .on }
+            func unregister() throws { calls.append("unregister"); state = .off }
+        }
+        let suite = "ai.xdive.tests.login.\(UUID().uuidString)"
+        let store = try #require(UserDefaults(suiteName: suite))
+        defer { store.removePersistentDomain(forName: suite) }
+        let service = FakeLoginService()
+        let state = AppState(store: store, loginItem: LaunchAtLogin(service: service))
+        #expect(!state.launchAtLoginEnabled)
+        #expect(state.setLaunchAtLogin(true))
+        #expect(state.loginItem.isOn && state.launchAtLoginEnabled)
+        service.state = .needsApproval
+        state.refreshLaunchAtLogin()
+        #expect(state.launchAtLoginEnabled)
+        #expect(state.launchAtLoginNote?.contains("Login Items") == true)
+        #expect(state.setLaunchAtLogin(false))
+        #expect(!state.launchAtLoginEnabled)
+        #expect(service.calls == ["register", "unregister"])
+    }
+
+    // MARK: - MultimodalGazeGesturesStore persists toggles & custom N-blink detectors + preserves all skins
 
     @Test func multimodalGazeGesturesPersistenceRoundTripsAndShowsAllSkins() throws {
         let tempDir = FileManager.default.temporaryDirectory

@@ -86,7 +86,6 @@ import XdiveClient
         let plain: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
         let settings = plain.union([.resizable, .fullSizeContentView])
         let expected: [(name: String, title: String, style: NSWindow.StyleMask, size: CGSize?)] = [
-            ("onboarding", "xdive", plain.union(.fullSizeContentView), nil),
             ("settings", "", settings, CGSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)),
             ("history", "", settings, CGSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)),
             ("disclosure", "What xdive sends", plain, nil),

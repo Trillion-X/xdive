@@ -98,11 +98,4 @@ import Testing
         #expect(cloudState.needsDisclosure == true)
         #expect(cloudMic.starts == 0)
     }
-
-    @Test func onboardingSaysASpeechModelKeepsLiveOff() {
-        let state = onboardingState()
-        #expect(!OnboardingView(state: state, flow: .walked(to: .voice)).speechNote.contains("Live"))
-        state.speechModel = "parakeet:v3"
-        #expect(OnboardingView(state: state, flow: .walked(to: .voice)).speechNote.contains("Live mode stays off"))
-    }
 }

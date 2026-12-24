@@ -135,7 +135,7 @@ public struct ModelPicks: Equatable, Sendable {
             .sorted { $0.cost < $1.cost }.map(\.vendor)
     }
 
-    // MARK: - Words for onboarding and Settings
+    // MARK: - Words for Settings
 
     /// "87% of tasks, all safety checks passed, 3.4 s, about $0.0013 a task".
     public static func numbers(_ p: Pick) -> String {

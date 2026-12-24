@@ -20,7 +20,7 @@ extension ScreenOpener {
 
     /// Every address xdive opens.
     public static let xdiveAddresses = [
-        "menu-bar-popover", "floating-command-panel", "settings", "onboarding", "disclosure", "guide", "history", "default-window",
+        "menu-bar-popover", "floating-command-panel", "settings", "first-minute", "disclosure", "guide", "history", "default-window",
         "invite-popover", "share-qr-popover", "screen-access-popover", "drops-inbox-popover", "notifications-popover", "quick-drop-popover",
         "sound-mixer-popover", "room-switcher", "room-messages", "filter-popover", "add-peer", "peer-decision-card",
         "connection-notice", "talk-moved-notice", "update-notice", "problem-or-answer-card", "chat-composer", "task-card",
@@ -30,8 +30,6 @@ extension ScreenOpener {
         "pane-models", "pane-safety", "pane-shortcuts", "pane-privacy", "pane-about",
         "chime-sound-popover", "membership-card", "add-access-editor", "voice-signature-sheet", "face-recognition-sheet", "silent-speech-sheet",
         "custom-gestures-sheet",
-        "onboarding-express", "onboarding-express-customize", "onboarding-welcome", "onboarding-agent",
-        "onboarding-what-is-sent", "onboarding-permissions", "onboarding-voice", "onboarding-personalize", "onboarding-practice",
     ].map { "screen:xdive/\($0)" }
 
     private static let shippedList = xdiveList(from: Bundle.xdiveApp.url(forResource: "screens-in-this-project", withExtension: "json"))
