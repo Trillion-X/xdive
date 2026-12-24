@@ -90,6 +90,10 @@ final class LiveSurfaceShareController: ObservableObject {
     }
     /// Single windows kept out of this share only: their ids do not survive a restart.
     @Published var keptOutWindowIDs: Set<UInt32> = []
+    /// Password managers stay out by themselves. These the owner wants shown, by bundle id. Remembered on this Mac.
+    @Published var shownManagers = ScreenKeepOutStore.loadShownManagers() {
+        didSet { ScreenKeepOutStore.saveShownManagers(shownManagers) }
+    }
     /// The open apps and their windows, as the screen reported them when the picker last looked.
     @Published private var openKeepOut = ScreenKeepOutSnapshot(apps: [], windows: [])
     /// The keep-out list: open apps by bundle id, and remembered apps that are closed now, by their saved name.
@@ -371,12 +375,20 @@ final class LiveSurfaceShareController: ObservableObject {
     var keepsOutOfWholeScreen: Bool { activeScopeDefinition.surfaceKind == "display" }
 
     var keepOutInputs: ScreenKeepOutInputs {
-        ScreenKeepOutInputs(bundleIDs: Set(keptOutApps.keys), windowIDs: keptOutWindowIDs)
+        ScreenKeepOutInputs(bundleIDs: Set(keptOutApps.keys), windowIDs: keptOutWindowIDs, shownManagers: shownManagers)
+    }
+
+    func isKeptOut(_ row: ScreenKeepOutAppRow) -> Bool {
+        guard let bundleID = row.bundleID else { return false }
+        return keptOutApps[bundleID] != nil || row.isPasswordManager && !shownManagers.contains(bundleID)
     }
 
     func setKeptOutApp(_ row: ScreenKeepOutAppRow, _ on: Bool) {
         guard let bundleID = row.bundleID else { return }
-        keptOutApps[bundleID] = on ? row.name : nil
+        keptOutApps[bundleID] = on && !row.isPasswordManager ? row.name : nil
+        if row.isPasswordManager {
+            if on { shownManagers.remove(bundleID) } else { shownManagers.insert(bundleID) }
+        }
         applyKeepOut()
     }
 
@@ -1198,7 +1210,7 @@ private enum LiveShareHelp {
     static let keepOut = SettingHelpContent(
         id: "sharing.keep-out",
         title: "Keep out of the picture",
-        summary: "While anything is kept out, friends see a plain background, with no Dock and no menu bar."
+        summary: "Password managers stay out by themselves. While you keep anything else out, friends don't see your menu bar."
     )
     static let whenItEnds = SettingHelpContent(
         id: "sharing.when-it-ends",
@@ -1389,9 +1401,9 @@ struct LiveSurfaceShareView: View {
         VStack(alignment: .leading, spacing: 0) {
             SettingsRow(title: "Keep out of the picture", help: LiveShareHelp.keepOut) { EmptyView() }
             ForEach(controller.keepOutRows) { app in
-                if let bundleID = app.bundleID {
+                if app.bundleID != nil {
                     SettingsToggleRow(title: app.name, isOn: Binding(
-                        get: { controller.keptOutApps[bundleID] != nil },
+                        get: { controller.isKeptOut(app) },
                         set: { controller.setKeptOutApp(app, $0) }
                     ))
                 }

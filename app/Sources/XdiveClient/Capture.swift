@@ -99,6 +99,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         self.display = Displays.geometry(for: options.displayID)
         self.fullDisplay = display
         super.init()
+        if options.includeOwnWindows { secureFields = { SecureFieldMask.shared.look($0, since: $1, changed: $2) { _ in false } } }
         live = screen.map(pictures)
         screen?.onWish { [weak self] in self?.queue.async { self?.settle() } }
     }
@@ -278,13 +279,14 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
 
     private func pictures(on screen: LiveScreen) -> LivePictures {
-        let live = LivePictures(screen, queue: queue, ask: { [weak self] in self?.whatToHide($0) ?? .init(verdict: .hold(.focusedUnknown)) },
-                                fields: { [weak self] in self?.fields(of: $0) ?? nil })
-        live.bound = { [weak self] in self?.bound }
-        live.mayShow = { [weak self] in
+        let gate = PictureGate(queue: queue, ask: { [weak self] in self?.whatToHide($0, $1, $2) ?? .init(found: .hold(.focusedUnknown)) },
+                               fields: { [weak self] in self?.fields(of: $0.verdict) })
+        gate.bound = { [weak self] in self?.bound }
+        gate.mayShow = { [weak self] in
             guard let self, !self.stopped else { return false }
             return self.bound.map(self.boundAlive) ?? !self.options.guardsFrames
         }
+        let live = LivePictures(screen, gate: gate)
         live.onShown = { [weak self] number, area in
             guard let self else { return }
             self.framesSent += 1
@@ -297,10 +299,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
 
     /// What must not be seen now. Runs beside the capture queue.
-    private func whatToHide(_ now: LivePictures.Moment) -> LivePictures.Answer {
-        guard options.guardsFrames else { return .init(verdict: secureFields(.screen(front: now.front))) }
-        guard let id = now.bound else { return .init(verdict: .hold(.focusedUnknown)) }
-        return .init(verdict: secureFields(.app(id.pid)), windows: appWindows(id.pid))
+    private func whatToHide(_ now: PictureGate.Moment, _ shown: Double, _ changed: [CGRect]?) -> PictureGate.Answer {
+        guard options.guardsFrames else { return .init(found: secureFields(.screen(front: now.front), shown, changed)) }
+        guard let id = now.bound else { return .init(found: .hold(.focusedUnknown)) }
+        return .init(found: secureFields(.app(id.pid), shown, changed), windows: appWindows(id.pid))
     }
 
     private var untold: (number: UInt32, area: DisplayGeometry)?
@@ -615,8 +617,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
     /// Password fields to black out of every frame (SecureFieldMask): the
     /// shared app's in Private mode, the whole screen's otherwise. A held
-    /// verdict sends nothing. Replaceable in tests.
-    var secureFields: (SecureFieldMask.Scope) -> SecureFieldMask.Verdict = { SecureFieldMask.shared.verdict($0) }
+    /// verdict sends nothing. `shown`: when the screen showed that frame. `changed`: where it changed since the one before, in
+    /// global points, or nil. Replaceable in tests.
+    var secureFields: (SecureFieldMask.Scope, _ shown: Double, _ changed: [CGRect]?) -> SecureFieldMask.Found = { SecureFieldMask.shared.look($0, since: $1, changed: $2) }
     /// The last reason frames were held, so the log says it once per change.
     var lastHold: SecureFieldMask.Hold?
     /// When the current hold began (session clock), and whether it was
@@ -633,7 +636,12 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     public static let needsAccessibility = "xdive needs Accessibility access to hide password fields, so no screen is sent until it is allowed in System Settings > Privacy & Security > Accessibility."
 
     /// The fields to mask, or nil when this frame is held.
-    func maskFields(_ scope: SecureFieldMask.Scope) -> [CGRect]? { fields(of: secureFields(scope)) }
+    private func maskFields(_ scope: SecureFieldMask.Scope, _ captured: Double?, _ changed: [CGRect]?) -> [CGRect]? {
+        fields(of: secureFields(scope, shown(captured), changed).verdict)
+    }
+
+    /// When the screen showed what was captured then (session clock), in seconds on the computer's own clock.
+    private func shown(_ captured: Double?) -> Double { ProcessInfo.processInfo.systemUptime - max(0, captured.map { clock.now() - $0 } ?? 0) }
 
     /// What an answer about passwords means for the picture it was asked about.
     func fields(of verdict: SecureFieldMask.Verdict) -> [CGRect]? {
@@ -694,11 +702,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         }
         guard let pb = sb.imageBuffer else { return }
         // Where macOS says it changed, in pixels.
-        let changed = live == nil ? nil : (info?[.dirtyRects] as? [Any])?.compactMap { rect in
-            CGRect(dictionaryRepresentation: rect as! CFDictionary).map(\.integral).map {
-                LiveArea(x: Int32($0.minX), y: Int32($0.minY), w: Int32($0.width), h: Int32($0.height))
-            }
-        }
+        let changed = live == nil ? nil : LiveArea.changed(info)
         process(pb, status: status, displayTime: displayTime, captured: captured, changed: changed)
     }
 
@@ -780,8 +784,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         if let live {
             guard status == nil || status == .complete else { return }
             framesSeen += 1
-            let old = UInt64(max(0, clock.now() - (captured ?? clock.now())) * 1e9)
-            let shownAt = displayTime.map(Self.nanoseconds) ?? Self.nanoseconds(mach_absolute_time()) - old
+            let shownAt = displayTime.map(Self.nanoseconds) ?? UInt64(shown(captured) * 1e9)
             live.take(.init(pixels: pb, area: area, shownAt: shownAt, changed: changed))
             return
         }
@@ -813,13 +816,15 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
     func emit(_ pb: CVPixelBuffer, width: Int, height: Int, changed: [Int]?, area: DisplayGeometry, captured: Double? = nil) {
         guard !stopped else { return }
+        let on = Mapping(shotW: width, shotH: height, display: area)
+        let places = changed.map { $0.count < 4 ? [] : [on.place(of: CGRect(x: $0[0], y: $0[1], width: $0[2], height: $0[3]))] }
         let jpeg: Data?
         var windows: Int?
         if options.guardsFrames {
             // Private mode: only while the bound process instance is
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
-            guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid)) else { return }
+            guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid), captured, places) else { return }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             guard let out = Self.maskedJPEG(image, windows: appWindows(id.pid),
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
@@ -829,7 +834,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             // The process may have exited while encoding: drop the frame.
             guard boundAlive(id) else { return }
         } else {
-            guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
+            guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier), captured, places) else { return }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
         }

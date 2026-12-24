@@ -1,4 +1,3 @@
-import CoreMedia
 import Foundation
 import ScreenCaptureKit
 
@@ -6,12 +5,16 @@ import ScreenCaptureKit
 public struct ScreenKeepOutInputs: Equatable, Sendable {
     public var bundleIDs: Set<String>
     public var windowIDs: Set<UInt32>
+    /// Password managers stay out by themselves. These the owner wants in the picture all the same.
+    public var shownManagers: Set<String>
 
-    public init(bundleIDs: Set<String> = [], windowIDs: Set<UInt32> = []) {
+    public init(bundleIDs: Set<String> = [], windowIDs: Set<UInt32> = [], shownManagers: Set<String> = []) {
         self.bundleIDs = bundleIDs
         self.windowIDs = windowIDs
+        self.shownManagers = shownManagers
     }
 
+    /// The owner keeps nothing out.
     public var isEmpty: Bool { bundleIDs.isEmpty && windowIDs.isEmpty }
 }
 
@@ -60,12 +63,15 @@ public struct ScreenKeepOutAppRow: Equatable, Sendable, Identifiable {
     public var processID: Int32
     public var name: String
     public var windows: [ScreenKeepOutWindowRow]
+    /// It keeps the owner's passwords, so it stays out unless they want it shown.
+    public var isPasswordManager: Bool
 
-    public init(bundleID: String?, processID: Int32, name: String, windows: [ScreenKeepOutWindowRow]) {
+    public init(bundleID: String?, processID: Int32, name: String, windows: [ScreenKeepOutWindowRow], isPasswordManager: Bool = false) {
         self.bundleID = bundleID
         self.processID = processID
         self.name = name
         self.windows = windows
+        self.isPasswordManager = isPasswordManager
     }
 }
 
@@ -121,7 +127,8 @@ extension ScreenKeepOut {
     /// per process (it can only be kept out window by window). Remembered apps that are not open are listed too, by their
     /// saved name. xDive's own process is never listed.
     public static func rows(
-        _ snapshot: ScreenKeepOutSnapshot, ownProcessID: Int32, remembered: [String: String]
+        _ snapshot: ScreenKeepOutSnapshot, ownProcessID: Int32, remembered: [String: String],
+        isPasswordManager: (String) -> Bool = { PasswordManagers.isOne(id: $0) }
     ) -> [ScreenKeepOutAppRow] {
         var groups: [String: (bundleID: String?, name: String, pids: Set<Int32>)] = [:]
         var order: [String] = []
@@ -143,12 +150,13 @@ extension ScreenKeepOut {
             // An app with no bundle id and no window has nothing to switch.
             if group.bundleID == nil && windows.isEmpty { continue }
             rows.append(ScreenKeepOutAppRow(
-                bundleID: group.bundleID, processID: group.pids.min() ?? 0, name: group.name, windows: windows
+                bundleID: group.bundleID, processID: group.pids.min() ?? 0, name: group.name, windows: windows,
+                isPasswordManager: group.bundleID.map(isPasswordManager) ?? false
             ))
         }
         let open = Set(rows.compactMap(\.bundleID))
         for (bundleID, name) in remembered where !open.contains(bundleID) {
-            rows.append(ScreenKeepOutAppRow(bundleID: bundleID, processID: 0, name: name, windows: []))
+            rows.append(ScreenKeepOutAppRow(bundleID: bundleID, processID: 0, name: name, windows: [], isPasswordManager: isPasswordManager(bundleID)))
         }
         return rows.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
     }
@@ -186,28 +194,33 @@ public final class ScreenKeepOutApplier {
     }
 }
 
-/// The filter a whole-screen share runs with now, a key that says what it shows (so an update that changes nothing is
-/// not sent to the stream), and since when. A picture captured before that is from an older filter and is dropped.
+/// What a whole-screen share shows: its filter, a key that says so (an update that changes nothing is not sent to the
+/// stream), and the windows that are not in it.
+struct ShareFilter: @unchecked Sendable {
+    var filter: SCContentFilter
+    var key: String
+    var isLeftOut: (SecureFieldMask.Window) -> Bool
+}
+
+/// The filter a whole-screen share runs with now, and since when. A picture captured before that is from an older filter
+/// and is dropped.
 final class ShareFilterState: @unchecked Sendable {
     private let lock = NSLock()
-    private var filter: SCContentFilter
-    private var key: String
-    private var since = CMTime.negativeInfinity
+    private var now: ShareFilter
+    /// On the computer's own clock, in nanoseconds.
+    private var since: UInt64 = 0
 
-    init(filter: SCContentFilter, key: String) {
-        self.filter = filter
-        self.key = key
+    init(_ filter: ShareFilter) { now = filter }
+
+    func current() -> ShareFilter { lock.withLock { now } }
+
+    func set(_ filter: ShareFilter) {
+        lock.withLock { (now, since) = (filter, ScreenCapturer.nanoseconds(mach_absolute_time())) }
     }
 
-    func current() -> (filter: SCContentFilter, key: String) {
-        lock.withLock { (filter, key) }
-    }
+    @Sendable func isLeftOut(_ window: SecureFieldMask.Window) -> Bool { current().isLeftOut(window) }
 
-    func set(_ newFilter: SCContentFilter, key newKey: String) {
-        lock.withLock { (filter, key, since) = (newFilter, newKey, CMClockGetTime(CMClockGetHostTimeClock())) }
-    }
-
-    func isFromBefore(_ captured: CMTime) -> Bool {
+    @Sendable func isFromBefore(_ captured: UInt64) -> Bool {
         lock.withLock { captured < since }
     }
 }
@@ -215,6 +228,7 @@ final class ShareFilterState: @unchecked Sendable {
 /// The remembered choice, in UserDefaults: bundle id to the app's name (so the list can say what it is).
 public enum ScreenKeepOutStore {
     static let key = "shareKeepOutApps.v1"
+    static let shownKey = "shareShownPasswordManagers"
 
     public static func load(_ defaults: UserDefaults = .standard) -> [String: String] {
         (defaults.dictionary(forKey: key) as? [String: String]) ?? [:]
@@ -222,5 +236,14 @@ public enum ScreenKeepOutStore {
 
     public static func save(_ apps: [String: String], _ defaults: UserDefaults = .standard) {
         defaults.set(apps, forKey: key)
+    }
+
+    /// The password managers the owner wants in the picture all the same, by bundle id.
+    public static func loadShownManagers(_ defaults: UserDefaults = .standard) -> Set<String> {
+        Set(defaults.stringArray(forKey: shownKey) ?? [])
+    }
+
+    public static func saveShownManagers(_ ids: Set<String>, _ defaults: UserDefaults = .standard) {
+        defaults.set(ids.sorted(), forKey: shownKey)
     }
 }

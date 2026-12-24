@@ -60,24 +60,27 @@ import Testing
     }
     static func numbers(_ areas: [LiveArea]) -> [[Int32]] { areas.map { [$0.x, $0.y, $0.w, $0.h] } }
 
-    /// Pictures on their way to a screen. `verdict` is what the question about passwords answers.
+    /// Pictures on their way to a screen. `found` is what the question about passwords answers.
     final class Road: @unchecked Sendable {
         let viewer = Viewer()
         let queue = DispatchQueue(label: "test.capture"), beside = DispatchQueue(label: "test.beside")
-        var verdict = SecureFieldMask.Verdict.mask([])
-        var windows: [LivePictures.Window]?
-        var moment = LivePictures.Moment(front: 1, isSecret: false)
-        var asked = 0, now = 100.0
+        var found = SecureFieldMask.Found.mask([])
+        var windows: [PictureGate.Window]?
+        var moment = PictureGate.Moment(front: 1, isSecret: false)
+        var asked = 0, now = 100.0, shown = 0.0, changed: [CGRect]?
         lazy var pictures: LivePictures = {
             // What waits for a safe picture goes on asking after the test ended.
-            let p = LivePictures(viewer.screen, queue: queue, ask: { [weak self] _ in
+            let gate = PictureGate(queue: queue, ask: { [weak self] _, shown, changed in
                 self?.asked += 1
-                return .init(verdict: self?.verdict ?? .hold(.focusedUnknown), windows: self?.windows)
-            }, fields: { if case .mask(let fields) = $0 { fields } else { nil } })
-            p.beside = beside
-            p.now = { [weak self] in self?.now ?? 0 }
-            p.moment = { [weak self] in self?.moment ?? .init(front: nil, isSecret: false) }
-            return p
+                self?.shown = shown
+                self?.changed = changed
+                return .init(found: self?.found ?? .hold(.focusedUnknown), windows: self?.windows)
+            }, fields: { if case .mask(let fields) = $0.verdict { fields } else { nil } })
+            gate.beside = beside
+            gate.rests = 1_000_000  // no test is in the way of another one's time
+            gate.now = { [weak self] in self?.now ?? 0 }
+            gate.moment = { [weak self] in self?.moment ?? .init(front: nil, isSecret: false) }
+            return LivePictures(viewer.screen, gate: gate)
         }()
 
         func take(changed: [LiveArea]? = [], at: UInt64 = 1, _ picture: CVPixelBuffer = LiveScreenTests.picture(), of area: DisplayGeometry = LiveScreenTests.area) {
@@ -95,7 +98,7 @@ import Testing
 
     @Test func nothingIsSeenBeforeItIsKnownWhatToHideAndThatIsBlack() {
         let road = Road()
-        road.verdict = .mask([CGRect(x: 10, y: 20, width: 30, height: 10)])
+        road.found = .mask([CGRect(x: 10, y: 20, width: 30, height: 10)])
         road.beside.suspend()
         road.take(at: 7)
         #expect(road.viewer.boards.isEmpty)
@@ -111,13 +114,13 @@ import Testing
         let road = Road()
         road.take()
         road.settle()
-        road.verdict = .hold(.focusedUnknown)
+        road.found = .hold(.focusedUnknown)
         road.now += 1
         road.take(changed: [LiveArea(x: 0, y: 0, w: 8, h: 8)], at: 2)
         road.settle()
         #expect(road.board.puts.count == 1 && road.viewer.screen.isShown)
         // Known again: the newest goes up, with what changed in all that waited.
-        road.verdict = .mask([])
+        road.found = .mask([])
         road.now += 1
         road.take(changed: [LiveArea(x: 64, y: 0, w: 8, h: 8)], at: 3)
         road.settle()
@@ -157,7 +160,7 @@ import Testing
         road.take()
         #expect(road.asked == 2 && road.board.puts.count == 4, "the old answer is too old by now, and the new one is there")
         // The next answer says that nothing may be shown: from there on nothing is.
-        road.verdict = .hold(.focusedUnknown)
+        road.found = .hold(.focusedUnknown)
         road.now += 0.03
         road.take()
         road.settle()
@@ -165,11 +168,47 @@ import Testing
         road.take(changed: [LiveArea(x: 0, y: 0, w: 8, h: 8)], at: 9)
         road.settle()
         #expect(road.asked == 3 && road.board.puts.count == 5)
-        road.verdict = .mask([])
+        road.found = .mask([])
         road.now += 0.2
         road.take()
         road.settle()
         #expect(road.board.puts.count == 6 && road.board.puts[5].changed == [[0, 0, 8, 8]], "and what changed meanwhile is not lost")
+    }
+
+    @Test func whatIsFoundAMomentLaterIsBlackOnAScreenAtRestToo() {
+        let road = Road()
+        road.take(at: 7)
+        road.settle()
+        let askAgain = {
+            road.queue.sync { road.pictures.gate.askAgain() }
+            road.settle()
+        }
+        askAgain()
+        #expect(road.asked == 2 && road.board.puts.count == 1, "there is nothing else to hide")
+        road.found = .mask([CGRect(x: 10, y: 20, width: 30, height: 10)])
+        askAgain()
+        #expect(road.board.puts.count == 2)
+        let mended = road.board.puts[1]
+        #expect(mended.cover == [[14, 34, 72, 32]] && mended.changed == nil && mended.note.shown_at == 7, "the same picture, compared everywhere")
+        road.found = .hold(.focusedUnknown)
+        askAgain()
+        #expect(road.board.puts.count == 2, "what is there was safe")
+        road.queue.sync { road.pictures.rest() }
+        askAgain()
+        #expect(road.asked == 4, "nobody looks any more")
+    }
+
+    @Test func aScreenThatComesToRestIsAskedAboutOnce() {
+        let road = Road()
+        road.queue.sync { road.pictures.gate.rests = 0.02 }
+        road.take()
+        road.settle()
+        road.queue.sync { road.now += 1 }
+        let end = Date(timeIntervalSinceNow: 10)
+        while road.queue.sync(execute: { road.asked }) < 2, Date() < end { usleep(2_000) }
+        usleep(100_000)
+        road.settle()
+        #expect(road.asked == 2)
     }
 
     @Test func anotherAppInFrontOrASecretMakesTheAnswerVoid() {
@@ -187,6 +226,112 @@ import Testing
             road.settle()
         }
         #expect(road.asked == 4, "while a secret is typed every picture has its own answer")
+        // So it is as long as a password shows its letters, or is on its way.
+        road.moment.isSecret = false
+        road.found.servesOnce = true
+        for _ in 0..<3 {
+            road.now += 0.05
+            road.take()
+            road.settle()
+        }
+        #expect(road.asked == 7 && road.board.puts.count == 7)
+    }
+
+    @Test func lettersBehindSomethingAreAskedAboutOnlyWhereTheyAre() {
+        let road = Road()
+        road.found.hidden = [CGRect(x: 100, y: 100, width: 50, height: 20)]
+        let elsewhere = [LiveArea(x: 0, y: 0, w: 64, h: 64)], there = [LiveArea(x: 210, y: 210, w: 8, h: 8)]
+        for (asked, changed) in [(1, elsewhere), (1, elsewhere), (2, there), (2, elsewhere), (3, nil)] {
+            road.now += 0.02
+            road.take(changed: changed)
+            road.settle()
+            #expect(road.asked == asked)
+        }
+        #expect(road.board.puts.count == 5)
+    }
+
+    @Test func whoeverIsAskedKnowsWhenThePictureWasTaken() {
+        let road = Road()
+        for second in [7.5, 8] {
+            road.now += 1
+            road.take(at: UInt64(second * 1e9))
+            road.settle()
+            #expect(road.shown == second)
+        }
+    }
+
+    @Test func aPictureFromBeforeAPasswordWasFoundIsGivenUpForANewerOne() {
+        let road = Road()
+        road.found.isTooOld = true
+        func take(_ at: ClosedRange<UInt64>) -> [UInt64] {
+            road.now += 1
+            road.beside.suspend()
+            let before = road.viewer.boards.last?.puts.count ?? 0
+            for at in at { road.take(changed: [LiveArea(x: Int32(at) * 64, y: 0, w: 8, h: 8)], at: at) }
+            road.beside.resume()
+            road.settle()
+            return road.viewer.boards.last?.puts.dropFirst(before).map(\.note.shown_at) ?? []
+        }
+        #expect(take(1...3) == [3])
+        // When there is none, nothing moved since: it is as good as a new one.
+        #expect(take(4...4) == [4])
+    }
+
+    @Test func whoIsAskedHearsWhereTheScreenChangedSinceTheQuestionBefore() {
+        let road = Road()
+        road.take(changed: nil)
+        road.settle()
+        #expect(road.asked == 1 && road.changed == nil, "nobody knows what was there before")
+        // The next ones need no question. What changed in them is told with the one after.
+        let (one, two) = (LiveArea(x: 0, y: 0, w: 64, h: 32), LiveArea(x: 64, y: 32, w: 64, h: 32))
+        road.take(changed: [one])
+        road.settle()
+        road.now += 0.2
+        road.take(changed: [two])
+        road.settle()
+        let on = Mapping(shotW: CVPixelBufferGetWidth(Self.picture()), shotH: CVPixelBufferGetHeight(Self.picture()), display: Self.area)
+        #expect(road.asked == 2 && road.changed == [on.place(of: one.rect), on.place(of: two.rect)])
+        #expect(on.place(of: CGRect(x: 0, y: 0, width: on.shotW, height: on.shotH)) == CGRect(x: Self.area.x, y: Self.area.y, width: Self.area.widthPt, height: Self.area.heightPt))
+    }
+
+    @Test func somebodySeesSomethingThoughEveryPictureIsTooOld() {
+        let road = Road()
+        road.found.isTooOld = true
+        road.found.servesOnce = true
+        road.pictures.gate.now = { ProcessInfo.processInfo.systemUptime }
+        road.pictures.gate.ask = { [weak road] _, _, _ in
+            road?.take()  // while it is asked, the next one comes
+            return .init(found: road?.found ?? .mask([]))
+        }
+        road.take()
+        let end = Date(timeIntervalSinceNow: 20)
+        while road.queue.sync(execute: { road.viewer.boards.last?.puts.count ?? 0 }) < 5, Date() < end { usleep(2_000) }
+        #expect(road.queue.sync { road.viewer.boards.last?.puts.count ?? 0 } >= 5)
+    }
+
+    @Test func aQuestionThatTakesLongIsAskedMoreRarely() {
+        let road = Road()
+        road.found.servesOnce = true
+        var took = 0.0
+        road.pictures.gate.ask = { [weak road] _, _, _ in
+            road?.asked += 1
+            road?.queue.sync { road?.now += took }
+            return .init(found: road?.found ?? .mask([]))
+        }
+        /// How many questions a second of pictures brings, at 100 a second.
+        func questions() -> Int {
+            road.asked = 0
+            let end = road.now + 1
+            while road.now < end {
+                road.queue.sync { road.now += 0.01 }
+                road.take()
+                road.settle()
+            }
+            return road.asked
+        }
+        #expect(questions() > 95)
+        took = 0.02
+        #expect((25...40).contains(questions()), "but never so rarely that somebody sees it")
     }
 
     @Test func everythingIsComparedOnceASecondAndOnceItIsQuiet() {
