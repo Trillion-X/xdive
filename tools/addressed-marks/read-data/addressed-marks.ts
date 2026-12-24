@@ -1012,7 +1012,8 @@ export function materializeMarkRecords(options: MarkMaterialOptions): MarkMateri
   }
 
   const paths = [...pathsByRef.values()]
-    .filter((path) => !hiddenRefs.has(path.ref))
+    // The name of a whole mark hides every path in it.
+    .filter((path) => !hiddenRefs.has(path.ref) && !hiddenRefs.has(path.operation.id))
     .sort((left, right) => left.order - right.order || left.ref.localeCompare(right.ref));
 
   return {

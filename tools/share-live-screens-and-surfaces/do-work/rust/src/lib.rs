@@ -1021,6 +1021,28 @@ mod tests {
         assert!(id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'), "{id}");
     }
 
+    /// The page's eraser names the path it touched. It takes away the line the owner's screen shows for it.
+    #[test]
+    fn erasing_one_path_from_the_page_reaches_the_line_it_was_shown_as() {
+        let set = json!({"points": [{"values": [0.1, 0.1]}, {"values": [0.2, 0.2]}]});
+        let drawn = mark_events(&json!({"id": "op-1", "tool_ref": "tool:draw", "body": {"coordinate_sets": [set, set]}}), "friend", "surf-1");
+        let erased = mark_events(&json!({"id": "e", "tool_ref": "tool:erase", "body": {"effects": {"hide_refs": ["op-1:set:0", "op-1:set:1"]}}}), "friend", "surf-1");
+        let names = |events: &[Value]| events.iter().map(|e| e["item_id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(names(&drawn), ["friend:op-1", "friend:op-1-1"]);
+        assert_eq!(names(&erased), names(&drawn));
+    }
+
+    /// Two drawings by one person with a long id stay two drawings.
+    #[test]
+    fn a_long_id_is_shortened_without_becoming_another_drawings_id() {
+        let who = "person-6f1c2f0e-8a4b-4b0f-9c56-1f2d3c4b5a69";
+        let (one, two) = (sanitize_draw_id(&format!("{who}:a1"), 24), sanitize_draw_id(&format!("{who}:a2"), 24));
+        assert_ne!(one, two);
+        assert_eq!(one, sanitize_draw_id(&format!("{who}:a1"), 24), "an erase finds the same drawing");
+        assert_eq!((one.len(), two.len()), (24, 24));
+        assert_eq!(sanitize_draw_id("ana:a1", 24), "ana-a1");
+    }
+
     /// A friend's 60-second line (3,600 points) is shown from its first point to its last, with no
     /// point dropped, and one erase of its id clears it. The translator's time is measured in release.
     #[test]

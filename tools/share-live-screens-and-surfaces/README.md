@@ -21,6 +21,10 @@ Zero external npm/pip dependencies. Zero mandatory vendor lock-in. 100% Tier-1 p
 4. **Turnkey Self-Hosting (`deploy/Caddyfile`, `deploy/eturnal.yml`, `deploy/README.md`):**
    - Independent `Apache-2.0` Caddy + `eturnal` deployment recipe with zero vendor lock-in.
 
+## Joining from your own program
+
+[JOIN-A-ROOM.md](JOIN-A-ROOM.md) says everything a page, an app, an AI or a device needs to join a room.
+
 ## Quickstart
 
 ```bash
