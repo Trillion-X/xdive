@@ -20,8 +20,10 @@
 
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deserialize, serialize } from 'node:v8';
 import {
   DEFAULT_POLICIES,
   SurfaceAccessError,
@@ -50,6 +52,7 @@ const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 // A reload or a short loss of the network opens the stream again well within this. Longer is somebody who left.
 const LEFT_AFTER_MS = 5000;
+const BACK_AFTER_RESTART_MS = 30_000;
 
 const STRICT_CSP = [
   "default-src 'self'",
@@ -264,6 +267,28 @@ export function createSignalServer({
   const maxTombstones = Number(policy?.security?.revocation_tombstone_max_entries ?? 4096);
   const tombstoneTtlMs = Number(policy?.security?.revocation_tombstone_ttl_seconds ?? 86400) * 1000;
 
+  // A restart keeps the rooms: they are written down when the server stops and read when it starts, then the file goes, so
+  // it can never bring back a room or a person that was ended since. Only where the service has a folder of its own.
+  const keptRooms = env?.STATE_DIRECTORY ? path.join(env.STATE_DIRECTORY, 'rooms') : null;
+  function keepRooms() {
+    if (!keptRooms) return;
+    writeFileSync(keptRooms, serialize({ rooms: [...rooms.values()].map((room) => room.toKeep()), revokedRooms }), { mode: 0o600 });
+  }
+  function readKeptRooms() {
+    if (!keptRooms || !existsSync(keptRooms)) return;
+    const bytes = readFileSync(keptRooms);
+    rmSync(keptRooms);
+    const kept = deserialize(bytes);
+    for (const [id, ended] of kept.revokedRooms) revokedRooms.set(id, ended);
+    for (const each of kept.rooms) {
+      const room = SurfaceRoom.fromKept(each, policy);
+      rooms.set(room.room_id, room);
+      sseClients.set(room.room_id, new Set());
+      // Whoever was inside comes back by themselves. Who has not by then has left.
+      setTimeout(() => { for (const actorId of room.peers.keys()) markLeft(room.room_id, actorId); }, BACK_AFTER_RESTART_MS).unref();
+    }
+  }
+
   function pruneTombstones(nowMs = Date.now()) {
     for (const [id, rec] of revokedRooms.entries()) {
       if (nowMs - rec.revoked_at > tombstoneTtlMs) {
@@ -442,6 +467,7 @@ export function createSignalServer({
   }
 
   // Ends rooms at their lifetime even when nobody calls them. unref: this timer never keeps the process alive.
+  readKeptRooms();
   const expirySweep = setInterval(() => sweepExpiredRooms(), 30000);
   expirySweep.unref();
 
@@ -1100,6 +1126,7 @@ export function createSignalServer({
     },
     async close() {
       clearInterval(expirySweep);
+      await Promise.all([...rooms.keys()].map((roomId) => lastWayIn.end(roomId))); // nobody watches the use while we are away
       for (const set of sseClients.values()) {
         for (const client of set) {
           clearInterval(client.keepalive);
@@ -1110,6 +1137,7 @@ export function createSignalServer({
         set.clear();
       }
       await new Promise((resolve) => server.close(resolve));
+      keepRooms(); // last, so nothing asked for on the way out is lost
     },
   };
 }

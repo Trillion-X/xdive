@@ -2107,6 +2107,7 @@ function initViewer() {
       clearTimeout(entry.failedTimer);
       entry.failedBefore = false;
       entry.noWay = false;
+      entry.askedLastWay = false; // a way that worked and stopped is worth asking for again
       setStatus('live', 'Live');
       refreshPicture();
     } else if (st === 'disconnected') {

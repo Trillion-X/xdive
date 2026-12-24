@@ -507,6 +507,16 @@ export class SurfaceRoom {
     });
   }
 
+  /** What a restart must not lose: who may come in, who may not, and the screens' names. No picture, drawing or cursor. */
+  toKeep() {
+    const { policy, ...room } = this;
+    return { ...room, surface_layers: new Map(), latest_frames: new Map(), recent_handoffs: new Map(), last_cursor_handoff: null };
+  }
+
+  static fromKept(kept, policy = DEFAULT_POLICIES) {
+    return Object.assign(Object.create(SurfaceRoom.prototype), kept, { policy });
+  }
+
   /**
    * Immediately revoke the entire room, wipe active state, and rotate/destroy signing secret.
    */

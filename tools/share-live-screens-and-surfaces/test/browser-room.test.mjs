@@ -107,11 +107,12 @@ async function freePort() {
   });
 }
 
-async function startRelay() {
+async function startRelay(env = {}) {
   const port = await freePort();
   // A normal name, not 127.0.0.1: a room on a loopback address gets no invite link.
   const origin = `https://${RELAY_HOST}:${port}`;
-  const signal = createSignalServer({ publicUrl: origin });
+  const make = () => createSignalServer({ publicUrl: origin, ...(env.STATE_DIRECTORY && { env }) });
+  let signal = make();
   const tls = makeCert();
   const server = https.createServer({ key: tls.key, cert: tls.cert }, (req, res) => signal.server.emit('request', req, res));
   await new Promise((resolve, reject) => {
@@ -130,7 +131,12 @@ async function startRelay() {
   await new Promise((resolve) => { proxy.listen(0, '127.0.0.1', resolve); });
   return {
     origin,
-    signal,
+    get signal() { return signal; },
+    async restart() {
+      await signal.listen(); // it is asked to stop listening, as the real one is
+      await signal.close();
+      signal = make();
+    },
     proxy: `http://127.0.0.1:${proxy.address().port}`,
     async close() {
       proxy.close();
@@ -463,8 +469,8 @@ async function anyInboundFramesGrowing(page, timeout = 12000) {
 // phone's microphone for an echo of another phone's speaker. The host has no microphone.
 const TONES = [440, 660, 880, 990];
 
-async function setupEnv() {
-  const relay = await startRelay();
+async function setupEnv(serverEnv = {}) {
+  const relay = await startRelay(serverEnv);
   const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
   const micBrowsers = new Map();
   return {
@@ -1046,6 +1052,34 @@ test('R27: when no way gets through, the page says what to do, and the picture c
   } finally {
     for (const p of people) await p.context.close().catch(() => {});
     await env.close();
+  }
+});
+
+// A restart of the room server while people talk: they notice nothing, and a link nobody had opened yet still works.
+test('a restart of the server keeps the call going, and a friend with an older link comes in', { timeout: 120000, skip: SKIP }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdive-state-'));
+  const env = await setupEnv({ STATE_DIRECTORY: dir });
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    for (const name of ['host', 'ben', 'late']) people.push(await newPerson(env.browser, env.relay, name, DESKTOP));
+    const [host, ben, late] = people;
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    await ben.page.goto(await inviteByHost(host, 'Ben'));
+    const lateLink = await inviteByHost(host, 'Late');
+    assert.ok(await waitLive(ben.page, 15000), 'Ben sees the screen');
+    await env.relay.restart();
+    assert.ok(await anyInboundFramesGrowing(ben.page), 'the picture goes on meanwhile');
+    await late.page.goto(lateLink);
+    assert.ok(await waitLive(late.page, 20000), 'the older link brings the picture');
+    assert.ok(await waitPeers(ben.page, 3), 'and Ben sees who came');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+    fs.rmSync(dir, { recursive: true });
   }
 });
 
