@@ -107,6 +107,36 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
         #expect(backend.destroyedIDs.count == 2, "nobody does any more, so they go")
     }
 
+    /// Seen in the real app: the screen was thrown away at every closing, so the next AI had to have a new one.
+    @Test func aScreenIsKeptThoughMacOSStillListsTheWindowThatJustLeft() async throws {
+        final class Slow: SurfacePlaces, WindowMover, @unchecked Sendable {
+            let screen: CGRect
+            var shown = CGRect(x: 100, y: 80, width: 500, height: 400), really = CGRect(x: 100, y: 80, width: 500, height: 400), looks = 0
+            init(_ screen: CGRect) { self.screen = screen }
+            func frame(displayID: CGDirectDisplayID) -> CGRect? { displayID == CGMainDisplayID() ? CGRect(x: 0, y: 0, width: 1728, height: 1117) : screen }
+            func windows() -> [PlacedWindow] {
+                looks += 1
+                if looks > 3 { shown = really }
+                return [PlacedWindow(windowID: 9, pid: 900, appName: "Text", title: "", frame: shown)]
+            }
+            func move(_ window: PlacedWindow, to frame: CGRect) async -> Bool { (really, looks) = (frame, 0); return true }
+            func bringForward(_ window: PlacedWindow) async {}
+            func openWindow(pid: pid_t, places: any SurfacePlaces) async -> NewWindow { .none }
+            func giveKeys(to window: PlacedWindow) async {}
+        }
+        let mac = Slow(screen), backend = MockVirtualDisplayBackend(available: true)
+        let desktops = quick(AIDesktops(backend: backend, places: mac, mover: mac))
+        for _ in 0..<3 {
+            let id = desktops.open(name: "Inbox")
+            _ = await desktops.ready(id)
+            #expect(await desktops.move(mac.windows()[0], to: id))
+            for _ in 0..<5 { _ = mac.windows() }
+            desktops.close(id)
+        }
+        #expect(await desktops.ready(desktops.open(name: "Next")) != nil)
+        #expect(backend.createdSpecs.count == 1 && backend.destroyedIDs.isEmpty)
+    }
+
     /// macOS does this when a screen comes or goes, and an AI's window then stands on the person's screen.
     @Test func whatMacOSThrowsOffADesktopGoesBackAndTheAIsWait() async throws {
         final class Mac: SurfacePlaces, WindowMover, @unchecked Sendable {

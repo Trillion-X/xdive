@@ -342,6 +342,8 @@ public final class AIDesktops: ObservableObject {
         Task {
             await next {
                 await self.sendHome(self.places.windows(on: handle.displayID), homes: homes)
+                // macOS lists a window where it stood for a moment after it moved.
+                for _ in 0..<20 where !self.places.windows(on: handle.displayID).isEmpty { try? await Task.sleep(for: self.beat) }
                 if self.places.windows(on: handle.displayID).isEmpty {
                     self.parked.append(handle)
                 } else {
