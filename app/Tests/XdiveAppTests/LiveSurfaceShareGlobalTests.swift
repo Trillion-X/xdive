@@ -542,7 +542,7 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
             roomID: "room", surfaceID: "s", actorID: "host", hostToken: "h", e2eeRootKey: LiveShareE2EECrypto.generateRootKey()
         )
         #expect(await !producer.start(target: target))
-        #expect(screen.startedDisplayCalls == 0 && !producer.isRunning && !producer.hidesPasswords)
+        #expect(screen.startedDisplayCalls == 0 && !producer.isRunning)
     }
 
     /// Choosing one app never sends anything else: not when it is closed, and not when its window closes.

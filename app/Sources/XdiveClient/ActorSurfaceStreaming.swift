@@ -1826,8 +1826,6 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         self.uploader = uploader
     }
 
-    public var hidesPasswords: Bool { captureBackend.hidesPasswords }
-
     /// Starts live capture and encrypted frame publication for `target`.
     /// Sends only what was chosen: when that app or display is not there it sends nothing and returns false,
     /// and when the app's window or the room closes it stops and calls `onStopped`.
@@ -1838,7 +1836,7 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         onFramePublished: (@Sendable (Int) -> Void)? = nil
     ) async -> Bool {
         stop()
-        guard hidesPasswords else { return false }
+        guard captureBackend.hidesPasswords else { return false }
 
         let run = UUID()
         lock.lock()
