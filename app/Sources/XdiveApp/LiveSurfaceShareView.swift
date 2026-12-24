@@ -131,6 +131,8 @@ final class LiveSurfaceShareController: ObservableObject {
     private let guestRoom: RoomVideoSender
     /// The friend's room hears this Mac's microphone.
     @Published private(set) var isTalking = false
+    /// This Mac's own screen in a friend's room, by surface id.
+    @Published private(set) var sharedInRoom: String?
     private let mayHearMe: @MainActor () async -> Bool
 
     func clearJoinError() {
@@ -385,6 +387,7 @@ final class LiveSurfaceShareController: ObservableObject {
 
     /// The running whole-screen share gets the new choice now. Nothing is kept out of a window share.
     private func applyKeepOut() {
+        guestRoom.setKeepOut(keepOutInputs)
         guard isSharing, keepsOutOfWholeScreen else { return }
         videoSender.setKeepOut(keepOutInputs)
     }
@@ -892,9 +895,33 @@ final class LiveSurfaceShareController: ObservableObject {
         joinError = wanted && !isTalking ? "Your link only lets you watch and listen. Ask for one that lets you join in." : nil
     }
 
+    /// Shares what is chosen above in the friend's room too, or stops it. The friend's screen stays.
+    func toggleSharingInRoom() async {
+        guard isInFriendsRoom else { return }
+        if let id = sharedInRoom {
+            guestRoom.stopSharing(id)
+            sharedInRoom = nil
+            return
+        }
+        let name = ownerShareLabel
+        let id = await guestRoom.share(
+            scopeID: selectedScopeID, scopeTarget: selectedScopeTarget.isEmpty ? nil : selectedScopeTarget,
+            title: friendFacingTarget ?? "Screen", // never the window's own title
+            keepOut: keepsOutOfWholeScreen ? keepOutInputs : ScreenKeepOutInputs()
+        ) { [weak self] _ in
+            self?.sharedInRoom = nil
+            self?.joinError = "\(name) closed, so it isn't shared any more."
+        }
+        guard isInFriendsRoom else { return }
+        sharedInRoom = id
+        joinError = id != nil ? nil : guestRoom.mayPoint ? "Nothing was shared. \(name) isn't open."
+            : "Your link only lets you watch and listen. Ask for one that lets you join in."
+    }
+
     func leaveRoom() {
         guestRoom.stop()
         isTalking = false
+        sharedInRoom = nil
         appState?.actorSurfaceHub.shared = []
         isInFriendsRoom = false
         joinNote = nil
@@ -1589,16 +1616,14 @@ struct LiveSurfaceShareView: View {
         return SettingsSection(title: "Join a shared screen") {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    styledInputField(
-                        placeholder: "Paste a share link",
-                        text: $controller.joinLinkDraft,
-                        isDark: isDark,
-                        onSubmit: { controller.joinSharedScreen() }
-                    )
-
-                    SettingHelpButton(LiveShareHelp.joinShared)
-
                     if controller.isInFriendsRoom {
+                        let isShared = controller.sharedInRoom != nil
+                        ScreenLookTactileButton(
+                            title: isShared ? "Stop sharing" : "Share", variant: .secondary,
+                            accessibilityLabelText: isShared ? "Stop sharing your screen in the room" : "Share your screen in the room"
+                        ) {
+                            Task { await controller.toggleSharingInRoom() }
+                        }
                         ScreenLookTactileButton(
                             title: controller.isTalking ? "Mute" : "Talk", variant: .secondary,
                             accessibilityLabelText: controller.isTalking ? "Turn your microphone off" : "Talk to the room"
@@ -1609,6 +1634,15 @@ struct LiveSurfaceShareView: View {
                             controller.leaveRoom()
                         }
                     } else {
+                        styledInputField(
+                            placeholder: "Paste a share link",
+                            text: $controller.joinLinkDraft,
+                            isDark: isDark,
+                            onSubmit: { controller.joinSharedScreen() }
+                        )
+
+                        SettingHelpButton(LiveShareHelp.joinShared)
+
                         ScreenLookTactileButton(
                             title: "Join",
                             variant: .secondary,

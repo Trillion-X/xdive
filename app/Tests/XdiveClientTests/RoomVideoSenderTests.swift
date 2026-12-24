@@ -2,6 +2,7 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 import Testing
+import struct XdiveRoomKit.RoomFragmentLink
 @testable import XdiveClient
 
 // MARK: - Fakes
@@ -80,11 +81,12 @@ private final class FakeBufferCapture: ActorSurfaceBufferCaptureBackend, @unchec
 private final class FakeRoom: RoomVideoRoomTransport, @unchecked Sendable {
     var gone = false
     private(set) var calls: [String] = []
+    var peer: [String: Any] = [:]
 
     func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
         calls.append("\(method) \(path)")
         if gone { throw RoomVideoRoomGone() }
-        return [:]
+        return path.hasSuffix("/join") ? ["peer": peer] : [:]
     }
 
     func readEvents(
@@ -414,6 +416,39 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     _ = await sender.start(target: target(), onStopped: { reasons.values.append($0) })
     #expect(await roomSettles { !sender.isRunning })
     #expect(reasons.values == [RoomVideoSender.roomClosed])
+}
+
+/// A guest who may draw shares screens of their own. Each one ends by itself, and the call goes on.
+@MainActor
+@Test func aGuestSharesScreensAndTheRoomGoesOnWhenOneEnds() async throws {
+    let capture = FakeBufferCapture()
+    let room = FakeRoom()
+    room.peer = ["actor_id": "ben", "acl_mode": "draw"]
+    let sender = RoomVideoSender(captureBackend: capture, room: room)
+    let link = try RoomFragmentLink.parse("https://room.example/r/room-1#t=pass&k=\(vectorRootKey)")
+    func share() async -> String? {
+        await sender.share(scopeID: "entire_screen", scopeTarget: nil, title: "Screen", onEnded: { _ in ended += 1 })
+    }
+    var ended = 0
+    #expect(await share() == nil && capture.displayStarts == 0, "in no room")
+    sender.join(link, onStopped: { _ in })
+    #expect(await roomSettles { sender.mayPoint && room.calls.contains("GET rooms/room-1/ice-credentials") })
+    try await Task.sleep(for: .milliseconds(20))
+    let first = try #require(await share()), second = try #require(await share())
+    #expect(first != second && room.calls.filter { $0 == "POST rooms/room-1/surfaces" }.count == 2)
+    sender.stopSharing(first)
+    #expect(await roomSettles { room.calls.contains("DELETE rooms/room-1/surfaces/\(first)") })
+    #expect(capture.stops == 1 && ended == 0)
+    capture.ends[1]("Attached window closed or unavailable")
+    #expect(await roomSettles { ended == 1 && room.calls.contains("DELETE rooms/room-1/surfaces/\(second)") })
+    #expect(sender.isRunning && capture.stops == 2)
+    sender.stop()
+
+    room.peer["acl_mode"] = "view"
+    sender.join(link, onStopped: { _ in })
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(await share() == nil && capture.displayStarts == 2, "a link that only lets them watch")
+    sender.stop()
 }
 
 @MainActor

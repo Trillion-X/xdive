@@ -561,7 +561,7 @@ public final class RoomVideoSender {
 
     /// Where the shared window or display is now, in the points all screens share: at once if known, then on each change.
     public var onSurfaceMoved: (@MainActor (CGRect) -> Void)? {
-        didSet { if let lastBounds { onSurfaceMoved?(lastBounds.frame) } }
+        didSet { if let first = target.flatMap({ shares[$0.surfaceID]?.bounds }) { onSurfaceMoved?(first.frame) } }
     }
 
     private let captureBackend: any ActorSurfaceBufferCaptureBackend
@@ -594,10 +594,6 @@ public final class RoomVideoSender {
     private var links = RoomLinkTable<RoomViewerLink>()
     /// Display names from the room's list, by actor id. Dropped when the person leaves or is removed.
     private var names: [String: String] = [:]
-    /// The keep-out choice in force for this share, and the watch that looks again when apps change.
-    private var keepOutNow = ScreenKeepOutInputs()
-    private var keepOutWatch: [NSObjectProtocol] = []
-    private var keepOutTimer: Task<Void, Never>?
     /// People removed from this share. Cleared only by allowAgain, never by a room message.
     var refused: Set<String> = []
     private var offers = RoomOfferLedger()
@@ -605,18 +601,9 @@ public final class RoomVideoSender {
     private var iceServers: [RTCIceServer] = []
     private var iceTransportPolicy: RTCIceTransportPolicy = .all
     private var dataChannels: [RoomDataChannel] = RoomVideoSender.parseDataChannels(nil)
-    private var source: RTCVideoSource?
-    private var capturer: RTCVideoCapturer?
-    private var track: RTCVideoTrack?
-    private var captureToken: ActorSurfaceStreamToken?
-    private var trackedWindowID: CGWindowID?
-    private var trackedDisplayID: CGDirectDisplayID?
-    private var lastBounds: RoomSurfaceBounds?
-    private var boundsBusy = false
+    /// The screens this Mac shares in this room, by surface id. A host starts with one; a guest with none.
+    private var shares: [String: RoomSharedScreen] = [:]
     private var tickCount = 0
-    /// Pictures go from the capture queue to WebRTC through this sink, never through the main actor.
-    private var sink: RoomPictureSink?
-
     public init(
         captureBackend: any ActorSurfaceBufferCaptureBackend = ScreenCaptureKitSurfaceBackend.shared,
         room: any RoomVideoRoomTransport = URLSessionRoomVideoTransport(),
@@ -639,68 +626,68 @@ public final class RoomVideoSender {
     public func start(target: Target, onStopped: @escaping @Sendable (String) -> Void) async -> Bool {
         guard !target.e2eeKey.isEmpty else { return false }
         stop()
-        // The choice the capture starts with. A choice made while it starts is applied once the stream exists.
-        keepOutNow = target.keepOut
         let run = UUID()
         self.run = run
         self.target = target
         self.onStopped = onStopped
         isRunning = true
-
-        let source = factory.videoSource(forScreenCast: true)
-        self.source = source
-        let capturerRef = RTCVideoCapturer(delegate: source)
-        capturer = capturerRef
-        track = factory.videoTrack(with: source, trackId: "xdive-screen")
-
-        let chosen = target.scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let pictures = RoomPictureSink { buffer, timeStampNs in
-            let frame = RTCVideoFrame(
-                buffer: RTCCVPixelBuffer(pixelBuffer: buffer),
-                rotation: ._0,
-                timeStampNs: timeStampNs
-            )
-            source.capturer(capturerRef, didCapture: frame)
+        let started = await capture(target.surfaceID, scopeID: target.scopeID, scopeTarget: target.scopeTarget, keepOut: target.keepOut) { [weak self] why in
+            self?.end(run, because: why)
         }
-        sink = pictures
-        // Runs on the capture queue: no main-actor hop, so a busy interface cannot stall the picture.
-        let onBuffer: @Sendable (CVPixelBuffer) -> Void = { buffer in pictures.push(buffer) }
-        let onEnded: @Sendable (String) -> Void = { [weak self] why in
-            Task { @MainActor in self?.end(run, because: why) }
-        }
-        var token: ActorSurfaceStreamToken?
-        if target.scopeID == "window" {
-            let windows = await captureBackend.listWindowCandidates()
-            // The window the owner picked, by its id. A window that is gone shares nothing; it never moves to another.
-            if let window = RoomWindowChoice.pick(chosen, in: windows, excludingBundleID: Bundle.main.bundleIdentifier) {
-                trackedWindowID = window.windowID
-                token = await captureBackend.startWindowBufferStream(
-                    actorID: target.actorID, candidate: window, maxEdgePx: Self.maxEdgePx, maxFPS: Self.maxFPS,
-                    onBuffer: onBuffer, onEnded: onEnded
-                )
-            }
-        } else if let displayID = Self.displayID(scopeID: target.scopeID, scopeTarget: target.scopeTarget) {
-            trackedDisplayID = displayID
-            token = await captureBackend.startDisplayBufferStream(
-                actorID: target.actorID, displayID: displayID, label: chosen.isEmpty ? "Shared Screen" : chosen,
-                maxEdgePx: Self.maxEdgePx, maxFPS: Self.maxFPS, keepOut: target.keepOut, onBuffer: onBuffer, onEnded: onEnded
-            )
-        }
-        // Stopped while capture was starting: a stream that just began is stopped too.
-        guard run == self.run, let token else {
-            token?.stop()
-            if run == self.run { stop() }
+        guard run == self.run else { return false }
+        guard started else {
+            stop()
             return false
         }
-        captureToken = token
-        if keepOutNow != target.keepOut {
-            // The choice changed while the capture was starting: the filter it began with is out of date.
-            sink?.hold()
-            Task { @MainActor [weak self] in await self?.applyKeepOut() }
-        }
-        startKeepOutWatch()
         openRoom(target, run: run)
         return true
+    }
+
+    /// Shares one more window or display in the room this Mac is in, as its host or as a guest who may draw.
+    /// nil, and nothing is sent, when it is not there or the room does not take it. Otherwise its surface id.
+    public func share(scopeID: String, scopeTarget: String?, title: String, keepOut: ScreenKeepOutInputs = ScreenKeepOutInputs(),
+                      onEnded: @escaping @MainActor (String) -> Void) async -> String? {
+        guard isRunning, ready, mayPoint || !isGuest, let target, let run else { return nil }
+        let id = "surf-\(UUID().uuidString.prefix(8).lowercased())"
+        let started = await capture(id, scopeID: scopeID, scopeTarget: scopeTarget, keepOut: keepOut) { [weak self] why in
+            self?.stopSharing(id)
+            onEnded(why)
+        }
+        guard started, run == self.run else { return nil }
+        do {
+            _ = try await post(target, "surfaces", ["surface_id": id, "kind": scopeID == "window" ? "window" : "display", "title": title, "acl_mode": "draw"])
+        } catch {
+            stopSharing(id)
+            return nil
+        }
+        // Stopped, or the room ended, while the room was being told.
+        guard run == self.run, shares[id] != nil else { return nil }
+        if isGuest { others.mine = Set(shares.keys) }
+        for link in links.values where link.checked { ensureVideoSenders(link) }
+        return id
+    }
+
+    /// Stops one of this Mac's screens. The room goes on.
+    public func stopSharing(_ surfaceID: String) {
+        guard let share = shares.removeValue(forKey: surfaceID) else { return }
+        share.stop()
+        if isGuest { others.mine = Set(shares.keys) }
+        for link in links.values {
+            if let sender = link.videoSenders.removeValue(forKey: surfaceID) { _ = link.pc.removeTrack(sender) }
+        }
+        guard let target else { return }
+        let room = self.room
+        Task { _ = try? await room.call(origin: target.signalOrigin, method: "DELETE", path: Self.path(target, "surfaces/\(surfaceID)"), token: target.hostToken, body: nil) }
+    }
+
+    /// Kept in `shares` from the start, so a stop or a keep-out choice made while the capture starts reaches it.
+    private func capture(_ id: String, scopeID: String, scopeTarget: String?, keepOut: ScreenKeepOutInputs,
+                         onEnded: @escaping @MainActor (String) -> Void) async -> Bool {
+        let share = RoomSharedScreen(surfaceID: id, keepOut: keepOut, factory: factory, backend: captureBackend, onEnded: onEnded)
+        shares[id] = share
+        let started = await share.start(actorID: isGuest ? selfID : target?.actorID ?? "", scopeID: scopeID, scopeTarget: scopeTarget)
+        if !started, shares[id] === share { shares[id] = nil }
+        return started
     }
 
     /// Joins the room this link opens. Nothing of this Mac is shown; the others' screens arrive in `onScreens`.
@@ -723,62 +710,9 @@ public final class RoomVideoSender {
         openRoom(target, run: run)
     }
 
-    /// The owner's keep-out choice for a whole-screen share: applied now, and looked at again when apps open or close
-    /// and on a slow check (a new app's first window). A failure stops the share; the old filter is never kept.
+    /// The owner's keep-out choice for every whole screen they share here.
     public func setKeepOut(_ inputs: ScreenKeepOutInputs) {
-        if inputs != keepOutNow { sink?.hold() }
-        keepOutNow = inputs
-        Task { @MainActor [weak self] in await self?.applyKeepOut() }
-    }
-
-    private func applyKeepOut() async {
-        await keepOutApplier.request(keepOutNow)
-    }
-
-    /// Applies the newest keep-out choice, one at a time. A failure stops the share, and the old filter is never kept.
-    private lazy var keepOutApplier = ScreenKeepOutApplier(
-        apply: { [weak self] inputs in
-            guard let self, let token = self.captureToken else { return nil }
-            let why = await token.updateKeepOut(inputs)
-            // Another share began meanwhile: this answer is not about it.
-            guard self.captureToken === token else { return nil }
-            if let why { return why }
-            // Pictures wait for the newest filter: release only when no newer choice is waiting to be applied.
-            if self.keepOutNow == inputs, let sink = self.sink {
-                sink.release()
-                // Nothing moves on the screen: people who join late still get a picture.
-                if sink.latestPicture() == nil { await token.sendStill() }
-            }
-            return nil
-        },
-        onFailure: { [weak self] why in
-            guard let self, let run = self.run else { return }
-            self.end(run, because: why)
-        }
-    )
-
-    private func startKeepOutWatch() {
-        stopKeepOutWatch()
-        let center = NSWorkspace.shared.notificationCenter
-        keepOutWatch = [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification].map { name in
-            center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in await self?.applyKeepOut() }
-            }
-        }
-        keepOutTimer = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
-                await self?.applyKeepOut()
-            }
-        }
-    }
-
-    private func stopKeepOutWatch() {
-        let center = NSWorkspace.shared.notificationCenter
-        keepOutWatch.forEach { center.removeObserver($0) }
-        keepOutWatch = []
-        keepOutTimer?.cancel()
-        keepOutTimer = nil
+        for share in shares.values { share.setKeepOut(inputs) }
     }
 
     /// Ends capture, the room connection and every connection. Nothing is sent after this.
@@ -791,10 +725,8 @@ public final class RoomVideoSender {
         isRunning = false
         target = nil
         onStopped = nil
-        stopKeepOutWatch()
-        keepOutNow = ScreenKeepOutInputs()
-        captureToken?.stop()
-        captureToken = nil
+        shares.values.forEach { $0.stop() }
+        shares = [:]
         eventContinuation?.finish()
         eventContinuation = nil
         eventsTask?.cancel()
@@ -816,22 +748,13 @@ public final class RoomVideoSender {
         ready = false
         pendingEvents = []
         iceServers = []
-        source = nil
-        capturer = nil
-        track = nil
-        trackedWindowID = nil
-        trackedDisplayID = nil
-        lastBounds = nil
-        boundsBusy = false
         tickCount = 0
-        sink?.close()
-        sink = nil
     }
 
     /// What the sender counts for the measurement: pictures in and handed to WebRTC, and each connection's outbound video stats.
     public func statsSnapshot() async -> [String: Any] {
         var snapshot: [String: Any] = [:]
-        if let counts = sink?.counts() {
+        if let counts = shares.values.first?.counts() {
             snapshot["pushed"] = counts.pushed
             snapshot["handed"] = counts.handed
         }
@@ -855,28 +778,17 @@ public final class RoomVideoSender {
     /// Every 100 ms: a still picture is sent again, queued cursors and control messages go out, and every
     /// half second the surface bounds are checked against the window or display.
     private func tick() {
-        keepPictureAlive()
+        for share in shares.values { share.resendIfDue() }
         for link in links.values where link.checked { flushLanes(link) }
         tickCount += 1
-        if tickCount % 5 == 0, captureToken != nil, let target {
-            Task { @MainActor in await self.checkBounds(target) }
-        }
-    }
-
-    private func keepPictureAlive() {
-        sink?.resendIfDue()
+        if tickCount % 5 == 0, let target { checkBounds(target) }
     }
 
     // MARK: Surface bounds
 
-    /// Sends the surface again when its place or size on the desktop changed. The daemon keeps the new bounds.
-    private func checkBounds(_ target: Target) async {
-        guard !boundsBusy else { return }
-        boundsBusy = true
-        defer { boundsBusy = false }
-        let current = run
-        guard let bounds = await currentBounds(), current == run, bounds != lastBounds else { return }
-        lastBounds = bounds
+    /// When the place or size of the host's screen on the desktop changed, the daemon gets it. It keeps the new bounds.
+    private func checkBounds(_ target: Target) {
+        guard let bounds = shares[target.surfaceID]?.newBounds() else { return }
         onSurfaceMoved?(bounds.frame)
         var spec = target.surface
         spec["bounds"] = bounds.dictionary
@@ -884,30 +796,8 @@ public final class RoomVideoSender {
         spec["height"] = bounds.heightPt
         spec["op"] = "surface_publish"
         spec["room_id"] = target.roomID
-        await daemon(spec)
-    }
-
-    private func currentBounds() async -> RoomSurfaceBounds? {
-        guard let latest = sink?.latestPicture() else { return nil }
-        let streamW = CVPixelBufferGetWidth(latest)
-        let streamH = CVPixelBufferGetHeight(latest)
-        // Windows and displays both come from the window server, with the origin at the top left of the main display.
-        if let windowID = trackedWindowID {
-            guard let frame = Self.windowFrame(windowID) else { return nil }
-            return RoomSurfaceBounds(
-                originX: Int(frame.minX.rounded()), originY: Int(frame.minY.rounded()),
-                widthPt: Int(frame.width.rounded()), heightPt: Int(frame.height.rounded()),
-                backingScale: Self.backingScale(x: frame.midX, y: frame.midY), streamW: streamW, streamH: streamH
-            )
-        }
-        guard let displayID = trackedDisplayID else { return nil }
-        let frame = CGDisplayBounds(displayID)
-        guard frame.width > 0, frame.height > 0 else { return nil }
-        return RoomSurfaceBounds(
-            originX: Int(frame.minX.rounded()), originY: Int(frame.minY.rounded()),
-            widthPt: Int(frame.width.rounded()), heightPt: Int(frame.height.rounded()),
-            backingScale: Double(Self.screen(displayID: displayID)?.backingScaleFactor ?? 2), streamW: streamW, streamH: streamH
-        )
+        let told = spec
+        Task { @MainActor [daemon] in await daemon(told) }
     }
 
     /// One window's frame, read for that window alone (not the whole window list). Nil when the window is gone.
@@ -1149,40 +1039,45 @@ public final class RoomVideoSender {
                     attach(channel, to: link)
                 }
             }
-            ensureVideoSender(link)
+            ensureVideoSenders(link)
         }
         return link
     }
 
-    /// Adds this person's video sender with no track yet. Nothing is sent until the answer is checked.
+    /// One video sender for each screen this Mac shares, for this person. No picture yet: nothing is sent until the
+    /// answer is checked. True when one was added, which needs a new offer.
     @discardableResult
-    private func ensureVideoSender(_ link: RoomViewerLink) -> Bool {
-        guard link.videoSender == nil, let surfaceID = target?.surfaceID, !surfaceID.isEmpty else { return false }
-        let ini = RTCRtpTransceiverInit()
-        ini.direction = .sendOnly
-        ini.streamIds = [surfaceID]
-        guard let transceiver = link.pc.addTransceiver(of: .video, init: ini) else { return false }
-        try? transceiver.setCodecPreferences(Self.codecPreferences(factory), error: ())
-        link.videoSender = transceiver.sender
-        sizePicture(link)
-        if let startBitrateBps { link.pc.setBweMinBitrateBps(nil, currentBitrateBps: NSNumber(value: startBitrateBps), maxBitrateBps: nil) }
-        return true
+    private func ensureVideoSenders(_ link: RoomViewerLink) -> Bool {
+        var added = false
+        for surfaceID in shares.keys.sorted() where link.videoSenders[surfaceID] == nil {
+            let ini = RTCRtpTransceiverInit()
+            ini.direction = .sendOnly
+            ini.streamIds = [surfaceID]
+            guard let transceiver = link.pc.addTransceiver(of: .video, init: ini) else { continue }
+            try? transceiver.setCodecPreferences(Self.codecPreferences(factory), error: ())
+            link.videoSenders[surfaceID] = transceiver.sender
+            sizePicture(link, surfaceID)
+            added = true
+        }
+        if added, let startBitrateBps { link.pc.setBweMinBitrateBps(nil, currentBitrateBps: NSNumber(value: startBitrateBps), maxBitrateBps: nil) }
+        return added
     }
 
     /// In full, small or not at all, on this person's connection only.
-    private func sizePicture(_ link: RoomViewerLink) {
-        guard let sender = link.videoSender else { return }
-        let picture = sink?.latestPicture().map { max(CVPixelBufferGetWidth($0), CVPixelBufferGetHeight($0)) } ?? Self.maxEdgePx
+    private func sizePicture(_ link: RoomViewerLink, _ surfaceID: String) {
+        guard let sender = link.videoSenders[surfaceID], let share = shares[surfaceID] else { return }
         let parameters = sender.parameters
         for encoding in parameters.encodings {
-            link.pictureSize.set(encoding, longestSide: Double(picture), maxFPS: Self.maxFPS, maxBitrateBps: maxBitrateBps)
+            link.size(of: surfaceID).set(encoding, longestSide: Double(share.longestSide), maxFPS: Self.maxFPS, maxBitrateBps: maxBitrateBps)
         }
         parameters.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainFramerate.rawValue)
         sender.parameters = parameters
     }
 
     private func gate(_ link: RoomViewerLink) {
-        link.videoSender?.track = RoomPeerRules.pictureSender(verified: link.verified, track: track)
+        for (surfaceID, sender) in link.videoSenders {
+            sender.track = RoomPeerRules.pictureSender(verified: link.verified, track: shares[surfaceID]?.track)
+        }
     }
 
     private func negotiate(_ link: RoomViewerLink) async {
@@ -1332,7 +1227,7 @@ public final class RoomVideoSender {
         // Removed while the answer was posted: nothing more is set up for them.
         guard stillLinked(link) else { return }
         // Our own video goes out in an offer of its own after this answer, as viewer.js does.
-        if ensureVideoSender(link) { await negotiate(link) }
+        if ensureVideoSenders(link) { await negotiate(link) }
         gate(link)
         sendVoice(link)
     }
@@ -1359,6 +1254,7 @@ public final class RoomVideoSender {
         link.offerWatch?.cancel()
         await flushIce(link)
         link.verified = true
+        ensureVideoSenders(link)
         gate(link)
         sendVoice(link)
     }
@@ -1512,11 +1408,13 @@ public final class RoomVideoSender {
         guard isRunning, link.checked, let target, case .whole(let text) = link.joiner.accept(text, at: Self.now() * 1000) else { return }
         let key = RoomFragmentLink.base64URLDecode(target.e2eeKey)
         if let key, let said = RoomOthers.open(text, roomID: target.roomID, key: key),
-           let size = RoomPictureSize.asked(in: said, for: target.surfaceID) {
-            guard size != link.pictureSize else { return }
-            link.pictureSize = size
-            sizePicture(link)
-            sink?.restartStill() // it comes back at once, also when nothing moves on it
+           said["type"] as? String == "not_watching" {
+            let before = link.shows
+            link.shows = said
+            for (surfaceID, share) in shares where RoomPictureSize.asked(in: before, for: surfaceID) ?? .full != link.size(of: surfaceID) {
+                sizePicture(link, surfaceID)
+                share.restartStill() // it comes back at once, also when nothing moves on it
+            }
         } else if isGuest, let key {
             others.heard(text, from: link.remoteID, roomID: target.roomID, key: key)
         } else {
@@ -1524,8 +1422,8 @@ public final class RoomVideoSender {
         }
     }
 
-    /// This Mac watches in somebody else's room, and shares nothing of its own.
-    private var isGuest: Bool { target?.surfaceID.isEmpty == true }
+    /// This Mac is in somebody else's room.
+    private var isGuest: Bool { target?.actorID.isEmpty == true }
     /// What the others point at and draw while this Mac is a guest. On the host's Mac the daemon does that.
     public private(set) lazy var others = RoomOthers()
 
@@ -1636,7 +1534,7 @@ public final class RoomVideoSender {
             link.offerTries = 0
             link.disconnectWatch?.cancel()
             link.failWatch?.cancel()
-            sink?.restartStill()
+            shares.values.forEach { $0.restartStill() }
         case .disconnected:
             link.disconnectWatch?.cancel()
             link.disconnectWatch = Task { @MainActor [weak link] in
@@ -1823,8 +1721,10 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     var pendingIce: [RTCIceCandidate] = []
     /// Their line to the server ended while this connection still works.
     var leftRoom = false
-    var videoSender: RTCRtpSender?
-    var pictureSize = RoomPictureSize.full
+    /// What goes to them, by surface id, and what they last said they show of it.
+    var videoSenders: [String: RTCRtpSender] = [:]
+    var shows: [String: Any] = [:]
+    func size(of surfaceID: String) -> RoomPictureSize { RoomPictureSize.asked(in: shows, for: surfaceID) ?? .full }
     var voiceSender: RTCRtpSender?
     let joiner = RoomPartsJoiner()
     /// What this person shares with us, by surface id.
@@ -1866,7 +1766,7 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
         }
         dataChannels = []
         lanes = [:]
-        videoSender = nil
+        videoSenders = [:]
         screens = [:]
         pc?.close()
     }

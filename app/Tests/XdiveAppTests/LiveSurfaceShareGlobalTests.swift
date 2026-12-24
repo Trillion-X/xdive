@@ -415,6 +415,9 @@ private let roomKey = String(repeating: "A", count: 43)
         mayHearMe = true
         await share.toggleTalking()
         #expect(!share.isTalking && share.joinError?.contains("only lets you watch") == true)
+        share.joinError = nil
+        await share.toggleSharingInRoom()
+        #expect(share.sharedInRoom == nil && share.joinError?.contains("only lets you watch") == true)
         share.leaveRoom()
     }
 

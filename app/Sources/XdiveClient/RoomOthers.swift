@@ -31,6 +31,9 @@ public final class RoomOthers: ObservableObject {
     // MARK: Which screen
 
     /// The shared screens there are now. A new one gets a place of its own, far from the others.
+    /// This Mac's own screens in the room. What is pointed at there is not on a friend's picture.
+    var mine: Set<String> = []
+
     func screens(_ screens: [RoomScreen]) {
         for screen in screens {
             let size = screen.size ?? CGSize(width: 16, height: 10)
@@ -46,7 +49,10 @@ public final class RoomOthers: ObservableObject {
 
     /// A browser names its screen differently in its messages than in its picture. With one screen there is no doubt.
     private func shown(_ named: Any?) -> String? {
-        if let named = named as? String, places[named] != nil { return named }
+        if let named = named as? String {
+            if places[named] != nil { return named }
+            if mine.contains(named) { return nil }
+        }
         return places.count == 1 ? places.keys.first : nil
     }
 
@@ -149,7 +155,7 @@ public final class RoomOthers: ObservableObject {
     }
 
     func clear() {
-        (people, lines, places) = ([:], [], [:])
+        (people, lines, places, mine) = ([:], [], [:], [])
         cursors.forget()
         keepMoving()
     }
