@@ -166,7 +166,6 @@ struct OnboardingView: View {
             perms.poll()
             mic.refresh()
             state.refreshLaunchAtLogin()
-            apps = SettingsView.appChoices(state.privateApp)
             if !isStatic {
                 if presentationMode == .express && previewExpressSnapshot == nil {
                     expressSnapshot = ExpressOnboardingEngine.discover()
@@ -175,6 +174,7 @@ struct OnboardingView: View {
                 syncPermissionFastPolling(for: flow.step)
             }
         }
+        .task { apps = await RunningApps.names() }
         .onDisappear {
             perms.stopPolling()
             permissionPollTask?.cancel()
@@ -586,7 +586,7 @@ struct OnboardingView: View {
                 } else {
                     Picker("App to share", selection: $state.privateApp) {
                         Text("Pick an app").tag("")
-                        ForEach(apps, id: \.self) { Text($0).tag($0) }
+                        ForEach(apps.keeping(state.privateApp), id: \.self) { Text($0).tag($0) }
                     }
                     .labelsHidden().frame(width: 220)
                 }

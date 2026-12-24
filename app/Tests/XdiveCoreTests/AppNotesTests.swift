@@ -8,12 +8,11 @@ import Testing
     @Test func offersTheRunningAppsByTheirLocalizedNames() {
         // A French Mac reports Mail as "Courrier": that name is offered, as is,
         // because it is also what the client reports as the front app.
-        let running: [(name: String?, regular: Bool)] = [
-            ("Courrier", true), ("Safari", true), ("courrier", true),  // the same app twice
-            ("Finder", true), (nil, true), ("  ", true),
-            ("Spotlight", false),  // an agent, not an app the user works in
-            ("xdive", true),  // Freefall itself
-            ("Éditeur de script", true),
+        let running: [String?] = [
+            "Courrier", "Safari", "courrier",  // the same app twice
+            "Finder", nil, "  ",
+            "xdive",  // xdive itself
+            "Éditeur de script",
         ]
         let names = AppNotes.choices(running: running, own: "xdive")
         #expect(names == ["Courrier", "Éditeur de script", "Finder", "Safari"])

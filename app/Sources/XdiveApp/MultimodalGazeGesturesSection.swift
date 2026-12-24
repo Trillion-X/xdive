@@ -134,7 +134,8 @@ struct GazeGesturesPersistenceDocument: Equatable, Codable {
 final class MultimodalGazeGesturesStore: ObservableObject {
     @Published var cameraConfig: CameraBusConfig
     @Published var discoveredCameras: [(device: CameraDeviceDescriptor, excluded: Bool)] = []
-    @Published var cameraAuthStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .video)
+    /// Read by `refreshCameras`. Asking macOS here would hold up the page while it is being built.
+    @Published var cameraAuthStatus = AVAuthorizationStatus.notDetermined
     @Published var detectors: [OpenMultimodalDetectorRow] = []
     @Published var customBlinkCount: Int = 4
     @Published var customBlinkAction: String = ""

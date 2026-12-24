@@ -481,8 +481,9 @@ struct SettingsView: View {
             .offset(y: isShown ? 0 : 4)
             .animation(Theme.Motion.snappy, value: isShown)
             .accessibilityHidden(!isShown)
-            // It moves while a pane scrolls, never from one pane to the next.
-            .id(navigation.selectedPane)
+            // It moves while a pane scrolls, never from one pane to the next. Giving it a new `id` for that would make macOS
+            // build the toolbar again with every click.
+            .transaction(value: navigation.selectedPane) { $0.disablesAnimations = true }
     }
 
     var sidebarProfileSummary: PersonProfileSummary {
@@ -1171,25 +1172,17 @@ struct SettingsModelsPane: View {
 
 // MARK: - Privacy
 
-extension SettingsView {
-    /// Running apps for the Private mode picker, keeping the saved one listed.
-    static func appChoices(_ saved: String) -> [String] {
-        var apps = AppState.shareableApps()
-        if !saved.isEmpty, !apps.contains(saved) { apps.insert(saved, at: 0) }
-        return apps
-    }
-}
-
 struct SettingsPrivacyPane: View {
     @ObservedWhileSeen var state: AppState
     @ObservedWhileSeen var capabilities: CapabilitiesSettingsStore
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
-    @StateObject private var mic = MicrophonePermission()
     @StateObject private var appNotes = AppNotesModel()
-    /// What macOS allows. Empty until it has answered.
+    /// The running apps, and what macOS allows. Empty until it has answered.
+    @ViewState private var apps: [String] = []
     @ViewState private var allowed: InputReadiness.Permissions?
     @ViewState private var cameraAllowed: Bool?
+    @ViewState private var askingForMicrophone = false
     @ViewState private var noteApp = ""
     @ViewState private var noteText = ""
     /// The app whose notes Remove is about to delete (asks first).
@@ -1220,7 +1213,7 @@ struct SettingsPrivacyPane: View {
                     SettingsRow(title: "App to share") {
                         ScreenLookDropdown(
                             selection: $state.privateApp,
-                            options: [ScreenLookDropdownOption(value: "", label: "Pick an app")] + SettingsView.appChoices(state.privateApp).map {
+                            options: [ScreenLookDropdownOption(value: "", label: "Pick an app")] + apps.keeping(state.privateApp).map {
                                 ScreenLookDropdownOption(value: $0, label: $0, symbol: "macwindow")
                             },
                             placeholder: "Pick an app",
@@ -1257,12 +1250,14 @@ struct SettingsPrivacyPane: View {
                     allowed.map { $0.microphone == .allowed },
                     button: allowed?.microphone == .notAsked ? "Allow" : "Open"
                 ) {
+                    askingForMicrophone = true
                     Task {
-                        await mic.resolve { PermissionsModel.open("Privacy_Microphone") }
-                        await readPermissions()
+                        await MicrophonePermission().resolve { PermissionsModel.open("Privacy_Microphone") }
+                        askingForMicrophone = false
+                        await askMacOS()
                     }
                 }
-                .disabled(mic.requesting)
+                .disabled(askingForMicrophone)
                 permissionRow(
                     "Camera",
                     cameraAllowed,
@@ -1272,17 +1267,19 @@ struct SettingsPrivacyPane: View {
                 }
             }
         }
-        .refreshesWhenSeen(readPermissions)
+        .refreshesWhenSeen(askMacOS)
     }
 
-    /// Asking macOS takes about 50 ms, so this never runs while the pane draws, nor on the main thread.
-    private func readPermissions() async {
+    /// The answers take 50 ms and more, so nobody waits for them while the pane draws, nor on the main thread.
+    private func askMacOS() async {
+        async let running = RunningApps.names()
         let read = state.readPermissions
         var (now, camera) = await Task.detached {
             (read(), AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
         }.value
         now.screenFramesSeen = InputReadiness.framesSeen(lastFrame: state.session?.lastScreenFrameAt)
         (allowed, cameraAllowed) = (now, camera)
+        apps = await running
     }
 
     private func permissionRow(
@@ -1397,7 +1394,7 @@ struct SettingsPrivacyPane: View {
             ) {
                 ScreenLookDropdown(
                     selection: $noteApp,
-                    options: [ScreenLookDropdownOption(value: "", label: "Choose a running app")] + appNotes.choices.map {
+                    options: [ScreenLookDropdownOption(value: "", label: "Choose a running app")] + apps.keeping(noteApp).map {
                         ScreenLookDropdownOption(value: $0, label: $0, symbol: "macwindow")
                     },
                     placeholder: "Choose a running app",
@@ -1451,10 +1448,7 @@ struct SettingsPrivacyPane: View {
         } message: {
             Text("Every note for this app is deleted. This cannot be undone.")
         }
-        .onAppear {
-            appNotes.refreshChoices()
-            appNotes.refresh()
-        }
+        .onAppear { appNotes.refresh() }
     }
 }
 
