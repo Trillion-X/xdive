@@ -9,6 +9,7 @@ import CoreVideo
 import CryptoKit
 import Foundation
 import WebRTC
+import enum XdiveCore.RoomDataSeal
 import XdiveRoomKit
 
 // MARK: - Signing (matches signSdpMessage and verifySdpMessage in do-work/e2ee_crypto.mjs)
@@ -567,7 +568,8 @@ public final class RoomVideoSender {
     private let room: any RoomVideoRoomTransport
     private let factory: RTCPeerConnectionFactory
     /// Proves that this Mac is the host its links name. Read off the main thread, once.
-    private let personKey: Task<RoomPersonKey?, Never>
+    private var personKey: Task<RoomPersonKey?, Never>
+    private let guestKeys: URL?
 
     private var run: UUID?
     private var target: Target?
@@ -618,9 +620,11 @@ public final class RoomVideoSender {
     public init(
         captureBackend: any ActorSurfaceBufferCaptureBackend = ScreenCaptureKitSurfaceBackend.shared,
         room: any RoomVideoRoomTransport = URLSessionRoomVideoTransport(),
-        personKeyFile: URL? = nil
+        personKeyFile: URL? = nil,
+        guestKeys: URL? = nil
     ) {
         _ = Self.sslReady
+        self.guestKeys = guestKeys
         personKey = Task.detached { personKeyFile.flatMap { try? RoomPersonKey.kept(in: $0) } }
         self.captureBackend = captureBackend
         self.room = room
@@ -711,6 +715,10 @@ public final class RoomVideoSender {
         self.target = target
         self.onStopped = onStopped
         hostFingerprint = link.hostFingerprint
+        personKey = Task.detached { [guestKeys] in
+            guard let guestKeys, let host = link.hostFingerprint else { return nil }
+            return try? RoomPersonKey.kept(for: host, in: guestKeys)
+        }
         isRunning = true
         openRoom(target, run: run)
     }
@@ -775,6 +783,8 @@ public final class RoomVideoSender {
 
     /// Ends capture, the room connection and every connection. Nothing is sent after this.
     public func stop() {
+        if isGuest { others.clear() }
+        (isTalking, voice, drawn) = (false, nil, [])
         names.removeAll()
         earlyAddresses = RoomEarlyAddresses()
         run = nil
@@ -802,6 +812,7 @@ public final class RoomVideoSender {
         hostID = nil
         hostFingerprint = nil
         joinStarted = false
+        mayPoint = false
         ready = false
         pendingEvents = []
         iceServers = []
@@ -975,6 +986,7 @@ public final class RoomVideoSender {
                 let snapshot = joined["snapshot"] as? [String: Any] ?? [:]
                 let transport = snapshot["transport"] as? [String: Any] ?? [:]
                 selfID = (joined["peer"] as? [String: Any])?["actor_id"] as? String ?? target.actorID
+                mayPoint = Self.mayPoint(joined["peer"] as? [String: Any])
                 hostID = snapshot["host_actor"] as? String
                 var servers = transport["ice_servers"] as? [[String: Any]] ?? []
                 var policy = transport["ice_transport_policy"] as? String ?? "all"
@@ -1033,6 +1045,10 @@ public final class RoomVideoSender {
             if let peer = data["peer"] as? [String: Any] { announce(peer) }
         case "peer.left":
             if let id = data["actor_id"] as? String { personLeft(id, session: data["session_id"] as? String) }
+        case "acl.updated":
+            guard let id = data["actor_id"] as? String else { break }
+            if id == selfID { mayPoint = Self.mayPoint(data) } else if isGuest { others.people[id]?.mayPoint = Self.mayPoint(data) }
+            if !mayPoint, isGuest { setTalking(false) }
         default:
             break
         }
@@ -1081,6 +1097,7 @@ public final class RoomVideoSender {
     private func announce(_ peer: [String: Any]) {
         guard isRunning, let id = peer["actor_id"] as? String, id != selfID, !refused.contains(id) else { return }
         if let name = peer["display_name"] as? String, !name.isEmpty { names[id] = name }
+        if isGuest { others.people[id] = .init(name: names[id], mayPoint: peer["is_host"] as? Bool == true || Self.mayPoint(peer)) }
         let session = peer["session_id"] as? String
         if let link = links[id], link.session == session { link.leftRoom = false }
         let opens = RoomPeerRules.opensPair(selfID: selfID, remoteID: id)
@@ -1146,16 +1163,22 @@ public final class RoomVideoSender {
         ini.streamIds = [surfaceID]
         guard let transceiver = link.pc.addTransceiver(of: .video, init: ini) else { return false }
         try? transceiver.setCodecPreferences(Self.codecPreferences(factory), error: ())
-        let parameters = transceiver.sender.parameters
-        for encoding in parameters.encodings {
-            encoding.maxFramerate = NSNumber(value: Self.maxFPS)
-            if let maxBitrateBps { encoding.maxBitrateBps = NSNumber(value: maxBitrateBps) }
-        }
-        parameters.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainFramerate.rawValue)
-        transceiver.sender.parameters = parameters
         link.videoSender = transceiver.sender
+        sizePicture(link)
         if let startBitrateBps { link.pc.setBweMinBitrateBps(nil, currentBitrateBps: NSNumber(value: startBitrateBps), maxBitrateBps: nil) }
         return true
+    }
+
+    /// In full, small or not at all, on this person's connection only.
+    private func sizePicture(_ link: RoomViewerLink) {
+        guard let sender = link.videoSender else { return }
+        let picture = sink?.latestPicture().map { max(CVPixelBufferGetWidth($0), CVPixelBufferGetHeight($0)) } ?? Self.maxEdgePx
+        let parameters = sender.parameters
+        for encoding in parameters.encodings {
+            link.pictureSize.set(encoding, longestSide: Double(picture), maxFPS: Self.maxFPS, maxBitrateBps: maxBitrateBps)
+        }
+        parameters.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainFramerate.rawValue)
+        sender.parameters = parameters
     }
 
     private func gate(_ link: RoomViewerLink) {
@@ -1197,9 +1220,9 @@ public final class RoomVideoSender {
     }
 
     /// What goes beside `sdp_sig` to say whose offer or answer it is.
-    /// A guest leaves it out: one key everywhere would show two hosts that they know the same person.
+    /// A guest signs with their key for this host (`guestKeys`), and leaves it out when the link does not say who the host is.
     private func proof(roomID: String, sdpSig: String) async -> [String: Any] {
-        guard selfID == hostID, let key = await personKey.value, let signature = try? key.signConnection(roomID: roomID, sdpSig: sdpSig) else { return [:] }
+        guard selfID == hostID || isGuest, let key = await personKey.value, let signature = try? key.signConnection(roomID: roomID, sdpSig: sdpSig) else { return [:] }
         return ["person_key": key.publicKey, "person_sig": signature]
     }
 
@@ -1311,6 +1334,7 @@ public final class RoomVideoSender {
         // Our own video goes out in an offer of its own after this answer, as viewer.js does.
         if ensureVideoSender(link) { await negotiate(link) }
         gate(link)
+        sendVoice(link)
     }
 
     private func handleAnswer(_ data: [String: Any]) async {
@@ -1336,6 +1360,7 @@ public final class RoomVideoSender {
         await flushIce(link)
         link.verified = true
         gate(link)
+        sendVoice(link)
     }
 
     private func handleIce(_ data: [String: Any]) async {
@@ -1374,6 +1399,7 @@ public final class RoomVideoSender {
         personQueues.cancel(id)
         links.remove(id)
         tellScreens()
+        if isGuest { others.gone(id, removed: removed) }
         if let target {
             frameSink(.personLeft(roomID: target.roomID, actorID: id, removed: removed))
         }
@@ -1386,6 +1412,7 @@ public final class RoomVideoSender {
         link.dataChannels.append(channel)
         let lane = dataChannels.count > 1 && channel.label == dataChannels[1].label ? "control" : "cursor"
         link.lanes[lane] = channel
+        if lane == "control" { link.queuedControl = drawn.map(\.text) + link.queuedControl }
         flushLanes(link)
     }
 
@@ -1408,10 +1435,68 @@ public final class RoomVideoSender {
         }
     }
 
+    /// What this person does on a friend's screen while watching it. Places are 0 to 1 across the picture, Y down.
+    public enum Pointing: Sendable {
+        case at(CGPoint)
+        /// The pointer left the picture, last seen here.
+        case left(CGPoint)
+        case drew(id: String, [CGPoint])
+        case tookBack(id: String)
+    }
+
+    /// The host let this person point and draw. False for somebody who may only watch, and until the room answers.
+    public private(set) var mayPoint = false
+    /// This guest's own lines that are still there, sealed: whoever comes later gets them too.
+    private var drawn: [(id: String, text: String)] = []
+    /// Counts up for as long as this sender lives, so no sealed message reuses a number.
+    private var sealedCount = 0
+
+    private static func mayPoint(_ peer: [String: Any]?) -> Bool {
+        ["draw", "control"].contains(peer?["acl_mode"] as? String)
+    }
+
+    /// Shows everybody in the room what this person did on this screen, in the page's own shapes, sealed with the room's key.
+    public func show(_ pointing: Pointing, on screen: RoomScreen) {
+        guard isRunning, mayPoint, let target, let key = RoomFragmentLink.base64URLDecode(target.e2eeKey) else { return }
+        var event: [String: Any] = ["actor_id": selfID, "surface_id": screen.surfaceID]
+        var lane = "control"
+        switch pointing {
+        case .at(let place), .left(let place):
+            lane = "cursor"
+            event["kind"] = "cursor"
+            event["u"] = place.x
+            event["v"] = place.y
+            if case .left = pointing { event["gone"] = true }
+        case .drew(let id, let points):
+            event["kind"] = "stroke"
+            event["item_id"] = id
+            event["points"] = points.map { ["u": $0.x, "v": $0.y] }
+        case .tookBack(let id):
+            event["kind"] = "erase"
+            event["item_id"] = id
+        }
+        sealedCount += 1
+        guard let plain = try? JSONSerialization.data(withJSONObject: ["type": "overlay.event", "event": event]),
+              let envelope = try? RoomDataSeal.seal(
+                  plain, keyData: key, roomID: target.roomID, surfaceID: screen.surfaceID, actorID: selfID, seq: sealedCount),
+              let sealed = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(envelope)),
+              let wire = try? JSONSerialization.data(withJSONObject: ["encrypted": true, "envelope": sealed])
+        else { return }
+        let text = String(decoding: wire, as: UTF8.self)
+        switch pointing {
+        case .drew(let id, _): drawn.append((id, text))
+        case .tookBack(let id): drawn.removeAll { $0.id == id }
+        case .at, .left: break
+        }
+        deliverRoomMessage(toActor: nil, fromActor: selfID, lane: lane, payload: text)
+    }
+
     private func flushLanes(_ link: RoomViewerLink) {
         if let channel = link.lanes["control"], channel.readyState == .open {
             while !link.queuedControl.isEmpty {
-                _ = channel.sendData(RTCDataBuffer(data: Data(link.queuedControl.removeFirst().utf8), isBinary: false))
+                for part in RoomParts.split(link.queuedControl.removeFirst(), id: UUID().uuidString) {
+                    _ = channel.sendData(RTCDataBuffer(data: Data(part.utf8), isBinary: false))
+                }
             }
         }
         if let channel = link.lanes["cursor"], channel.readyState == .open, channel.bufferedAmount < Self.cursorBacklogBytes {
@@ -1423,8 +1508,51 @@ public final class RoomVideoSender {
 
     /// A friend's message, passed on as it arrived. The sender is the person this verified connection belongs to.
     private func received(_ link: RoomViewerLink, _ text: String) {
-        guard isRunning, link.checked, let target else { return }
-        frameSink(.messageIn(roomID: target.roomID, fromActor: link.remoteID, payload: text))
+        // A long message comes in parts.
+        guard isRunning, link.checked, let target, case .whole(let text) = link.joiner.accept(text, at: Self.now() * 1000) else { return }
+        let key = RoomFragmentLink.base64URLDecode(target.e2eeKey)
+        if let key, let said = RoomOthers.open(text, roomID: target.roomID, key: key),
+           let size = RoomPictureSize.asked(in: said, for: target.surfaceID) {
+            guard size != link.pictureSize else { return }
+            link.pictureSize = size
+            sizePicture(link)
+            sink?.restartStill() // it comes back at once, also when nothing moves on it
+        } else if isGuest, let key {
+            others.heard(text, from: link.remoteID, roomID: target.roomID, key: key)
+        } else {
+            frameSink(.messageIn(roomID: target.roomID, fromActor: link.remoteID, payload: text))
+        }
+    }
+
+    /// This Mac watches in somebody else's room, and shares nothing of its own.
+    private var isGuest: Bool { target?.surfaceID.isEmpty == true }
+    /// What the others point at and draw while this Mac is a guest. On the host's Mac the daemon does that.
+    public private(set) lazy var others = RoomOthers()
+
+    // MARK: Voice
+
+    /// This person's microphone goes to everybody they are connected to. The others' voices play by themselves.
+    public private(set) var isTalking = false
+    private var voice: RTCAudioTrack?
+
+    /// Off means off: the microphone is let go, not sent as silence. Asks nothing: whoever calls this has the permission.
+    public func setTalking(_ on: Bool) {
+        guard isRunning, !on || mayPoint || !isGuest else { return }
+        isTalking = on
+        if on, voice == nil {
+            let source = factory.audioSource(with: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil))
+            voice = factory.audioTrack(with: source, trackId: "xdive-voice")
+        }
+        for link in links.values { sendVoice(link) }
+    }
+
+    /// Only on a connection whose offer or answer was checked. The first time it needs an offer of its own.
+    private func sendVoice(_ link: RoomViewerLink) {
+        if let sender = link.voiceSender {
+            sender.track = isTalking ? voice : nil
+        } else if isTalking, link.checked, let voice {
+            link.voiceSender = link.pc.add(voice, streamIds: ["voice"])
+        }
     }
 
     // MARK: Screens of the others
@@ -1440,6 +1568,7 @@ public final class RoomVideoSender {
         let now = screens.map { "\($0.id) \($0.track.trackId) \($0.size ?? .zero)" }
         guard now != toldScreens else { return }
         toldScreens = now
+        if isGuest { others.screens(screens) }
         onScreens?(screens)
     }
 
@@ -1695,6 +1824,9 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     /// Their line to the server ended while this connection still works.
     var leftRoom = false
     var videoSender: RTCRtpSender?
+    var pictureSize = RoomPictureSize.full
+    var voiceSender: RTCRtpSender?
+    let joiner = RoomPartsJoiner()
     /// What this person shares with us, by surface id.
     var screens: [String: (track: RTCVideoTrack, shape: RoomScreenShape, size: CGSize?)] = [:]
     var dataChannels: [RTCDataChannel] = []

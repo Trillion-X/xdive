@@ -28,6 +28,13 @@ public struct RoomPersonKey: Sendable {
         return key
     }
 
+    /// This device's key for one host, in a file of its own: a different one for each, so two hosts cannot find out that they
+    /// know the same person. nil when that is not a host's fingerprint; it comes from a link, so it is never a path as it is.
+    public static func kept(for host: String, in folder: URL) throws -> RoomPersonKey? {
+        guard let print = RoomFragmentLink.base64URLDecode(host), print.count == 32 else { return nil }
+        return try kept(in: folder.appendingPathComponent("\(RoomFragmentLink.base64URLEncode(print)).json"))
+    }
+
     /// The same key again, from what `saved` gave. Another device cannot use it.
     public init(saved: Data) throws { key = try .init(dataRepresentation: saved) }
 

@@ -34,6 +34,23 @@ public enum OwnWindows {
         return (clickThrough, takingClicks.keys.sorted().flatMap { takingClicks[$0] ?? [] })
     }
 
+    /// The screen the person stands back from (Quartz global points). The room lies over all of it.
+    private static var steppedBackFrom: CGRect?
+
+    public static func stepBack(from screen: CGRect?) {
+        lock.lock()
+        defer { lock.unlock() }
+        steppedBackFrom = screen
+    }
+
+    /// Whether the room lies over one of these points. No points: whether it is there at all, for the keys.
+    static func roomLies(over points: [CGPoint]) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let steppedBackFrom else { return false }
+        return points.isEmpty || points.contains(where: steppedBackFrom.contains)
+    }
+
     /// The drawing layer's windows and whether frames may show them
     /// (Settings > Drawings: "Let the model see its drawings"). Read by the
     /// capture filter.

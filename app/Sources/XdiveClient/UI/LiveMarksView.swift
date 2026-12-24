@@ -6,11 +6,13 @@ struct LiveMarksView: View {
     @ObservedObject var marks: LiveMarks
     /// This screen, in the points all screens share.
     let screen: CGRect
+    /// It is the screen's picture in the room, not the screen itself.
+    var isPicture = false
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             Color.clear
-            ForEach(marks.shown.filter { $0.reach.intersects(screen) }) { mark in
+            ForEach(marks.shown.filter { $0.reach.intersects(screen) && (isPicture || marks.away != screen) }) { mark in
                 LiveMarkView(mark: mark, screen: screen)
             }
         }

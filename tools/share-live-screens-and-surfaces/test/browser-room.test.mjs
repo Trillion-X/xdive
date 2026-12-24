@@ -620,10 +620,10 @@ test('2. a drawing lands at the same place on the picture on a phone, a tablet a
     people.push(late);
     await late.page.goto(await inviteByHost(host, 'Late Joiner'));
     const lateOk = await until(async () => {
-      const got = await redInkNow(late.page, dims);
-      seen['late'] = got;
-      // Both lines, on a picture whose shape is known.
-      return got.n >= 20 && late.page.evaluate(() => document.querySelectorAll('[data-mark-ref]').length === 2 && document.getElementById('remoteVideo').videoWidth > 0);
+      // Both lines, on a picture whose shape is known, and only then the measured picture.
+      if (!await late.page.evaluate(() => document.querySelectorAll('[data-mark-ref]').length === 2 && document.getElementById('remoteVideo').videoWidth > 0)) return false;
+      seen['late'] = await redInkNow(late.page, dims);
+      return seen['late'].n >= 20;
     }, { timeout: 8000, every: 400 });
     assert.ok(lateOk, 'late joiner sees drawings that were made before it joined');
     const lateRect = await pictureRect(late.page, dims);
@@ -862,27 +862,57 @@ test('R5: with three screens from two people, each person sees the one they pick
       }
     }
 
-    // Nobody is sent a screen they do not look at. The tablet looks at one of three.
+    // Each small picture is the screen it names, live.
+    const smallColours = (page) => page.evaluate(() => [...document.querySelectorAll('#surfaceSwitcher .surface-btn video')].map((video) => {
+      const pen = Object.assign(document.createElement('canvas'), { width: 4, height: 4 }).getContext('2d');
+      pen.drawImage(video, 0, 0, 4, 4);
+      const [r, g, b] = pen.getImageData(1, 1, 1, 1).data;
+      return ['red', 'green', 'blue'][[r, g, b].indexOf(Math.max(r, g, b))];
+    }).join());
+    for (const { page, name } of people) {
+      assert.ok(await until(async () => await smallColours(page) === 'red,green,blue', { timeout: 5000 }), `${name}'s small pictures: ${await smallColours(page)}`);
+    }
+
+    // Only the screen somebody looks at is sent in full. The tablet looks at one of three.
     const arriving = (page) => page.evaluate(async () => {
       const bytes = async () => {
         const all = new Map();
-        for (const pc of window.__pcs) for (const s of (await pc.getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video') all.set(s.id + s.ssrc, s.bytesReceived);
+        for (const pc of window.__pcs) for (const s of (await pc.getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video') all.set(s.id + s.ssrc, s);
         return all;
       };
       const before = await bytes();
       await new Promise((done) => { setTimeout(done, 700); });
-      return [...await bytes()].filter(([id, n]) => n > (before.get(id) ?? 0)).length;
+      return [...await bytes()].filter(([id, s]) => s.framesDecoded > (before.get(id)?.framesDecoded ?? 0))
+        .map(([id, s]) => `${s.frameWidth} at ${s.framesDecoded - (before.get(id)?.framesDecoded ?? 0) > 5 ? 'full' : 'low'} rate`).sort().join();
     });
-    const only = async (page) => until(async () => await arriving(page) === 1, { timeout: 4000, every: 50 });
-    assert.ok(await only(tablet.page), `the tablet is sent one picture, not ${await arriving(tablet.page)}`);
+    const oneInFull = '1280 at full rate,320 at low rate,320 at low rate';
+    const only = async (page) => until(async () => await arriving(page) === oneInFull, { timeout: 6000, every: 50 });
+    assert.ok(await only(tablet.page), `the tablet is sent one picture in full: ${await arriving(tablet.page)}`);
     const pictures = () => tablet.page.evaluate(() => document.getElementById('remoteVideo').getVideoPlaybackQuality().totalVideoFrames);
     const pickedAt = Date.now();
     await pick(tablet.page, 0);
     const shownBefore = await pictures();
     assert.ok(await until(async () => await pictures() > shownBefore + 1, { timeout: 3000, every: 10 }), 'its picture moves again');
-    console.log(`R5: a screen that was not sent moves again ${Date.now() - pickedAt} ms after it is picked`);
+    console.log(`R5: a screen picked from the small ones moves ${Date.now() - pickedAt} ms after it is picked`);
     assert.ok(await until(async () => await colourOf(tablet.page) === 'red', { timeout: 3000, every: 20 }), 'a screen it left comes back when picked');
-    assert.ok(await only(tablet.page), 'and the other one stops');
+    assert.ok(await only(tablet.page), 'and the other one is small again');
+
+    // Following a person: the tablet goes along with Ben, also to his own screen, until it picks one itself.
+    const benId = await ben.page.evaluate(() => document.querySelector('span.peer-avatar').dataset.peerId);
+    const face = `button.peer-avatar[data-peer-id="${benId}"]`;
+    await pick(ben.page, 1);
+    await tablet.page.click(face);
+    for (const [i, colour] of [[null, 'green'], [2, 'blue'], [0, 'red']]) {
+      if (i !== null) await pick(ben.page, i);
+      assert.ok(await until(async () => await colourOf(tablet.page) === colour, { timeout: 4000, every: 50 }), `the tablet follows Ben to ${colour}, and sees ${await colourOf(tablet.page)}`);
+    }
+    const isFollowing = () => tablet.page.evaluate((f) => document.querySelector(f).getAttribute('aria-pressed') === 'true', face);
+    assert.ok(await isFollowing(), 'Ben is marked');
+    await pick(tablet.page, 1);
+    assert.equal(await isFollowing(), false, 'a pick by hand stops it');
+    await pick(ben.page, 2);
+    await sleep(500);
+    assert.equal(await colourOf(tablet.page), 'green', 'and the tablet stays where it picked');
 
     // A line on the green screen: seen there, and on no other.
     await pick(host.page, 1);

@@ -138,6 +138,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var resizeStartFrame: CGRect?
     private var surfaceViewerController: SurfaceViewerWindowController?
     private var handOver: HandOver?
+    private var stepBack: StepBack?
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
     var windows: [String: NSWindow] = [:]
     lazy var settingsNavigation: SettingsNavigationState = MainActor.assumeIsolated {
@@ -147,6 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var stopHotkey: Hotkey?
     var openHotkey: Hotkey?
     var screenLayerHotkey: Hotkey?
+    var stepBackHotkey: ModifierChordHotkey?
     private var triggerHotkeys: [Hotkey] = []
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
@@ -294,6 +296,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let handOver = HandOver(viewer: surfaceViewer.controller)
             handOver.start()
             self.handOver = handOver
+            let stepBack = StepBack(window: surfaceViewer, desktops: surfaceViewer.controller, overlay: state.overlay, handOver: handOver)
+            state.overlay.cursors.onEverybody = { [weak stepBack] in stepBack?.open() }
+            self.stepBack = stepBack
         }
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
@@ -1164,10 +1169,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         stopHotkey = nil
         openHotkey = nil
         screenLayerHotkey = nil
+        stepBackHotkey = nil
         triggerHotkeys = []
         var taken: [String] = []
         let talk = state.companion.talk
         refreshIndicator()  // the tooltip names the chosen talk shortcut
+        // Before the talk key, which may be the beginning of it.
+        if ![state.companion.talk, state.companion.stop, state.companion.open].contains(StepBack.keys) {
+            stepBackHotkey = ModifierChordHotkey(
+                modifiers: StepBack.keys.modifiers, interrupts: .infinity,
+                down: { [weak self] in
+                    self?.state.talkKeyWasForMore()
+                    MainActor.assumeIsolated { self?.stepBack?.keysDown() }
+                },
+                up: { [weak self] in MainActor.assumeIsolated { self?.stepBack?.keysUp() } },
+                cancel: { [weak self] in MainActor.assumeIsolated { self?.stepBack?.keysWereNotForThis() } }
+            )
+        }
         let h = Hotkey(id: 1, shortcut: talk,
                        down: { [weak self] in self?.state.talk(.keyDown) },
                        up: { [weak self] in self?.state.talk(.keyUp) },
@@ -1720,11 +1738,13 @@ final class ModifierChordHotkey {
     private let cancel: () -> Void
     private(set) var registered = false
 
+    /// `interrupts`: for how many seconds another key says that these were part of its own shortcut.
     init(modifiers: Set<Shortcut.Modifier>,
+         interrupts: TimeInterval = 0.12,
          down: @escaping () -> Void,
          up: @escaping () -> Void,
          cancel: @escaping () -> Void = {}) {
-        self.detector = ModifierChordDetector(chord: modifiers)
+        self.detector = ModifierChordDetector(chord: modifiers, keyInterruptWindow: interrupts)
         self.down = down
         self.up = up
         self.cancel = cancel

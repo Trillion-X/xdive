@@ -128,6 +128,8 @@ public final class LiveMark: ObservableObject, Identifiable {
 @MainActor
 public final class LiveMarks: ObservableObject {
     @Published public private(set) var shown: [LiveMark] = []
+    /// The screen you stepped back from: its marks are on its picture in the room meanwhile.
+    @Published public var away: CGRect?
     /// The AI's cursor flies to `to`; the value is how many seconds until it is there. Nil: it has none on this screen.
     public var lead: ((_ by: String, _ to: CGPoint) -> Double?)?
     /// The AI's pen: its point each frame while one of its marks is drawn, and nil once none is.

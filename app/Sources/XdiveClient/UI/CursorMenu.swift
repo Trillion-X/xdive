@@ -47,6 +47,7 @@ final class CursorMenu: NSMenu, NSMenuDelegate {
         }
         menu.addShowAgain(at: cursor)
         menu.addItem(.separator())
+        menu.addEverybody()
         menu.add("Everything about \(name)…", "info.circle") { cursors.onTouch?(cursor, .everything) }
         return menu
     }
@@ -131,10 +132,17 @@ final class CursorMenu: NSMenu, NSMenuDelegate {
             }
         }
         menu.addShowAgain(at: nil)
+        menu.addEverybody()
         return menu
     }
 
     // MARK: Items
+
+    /// Steps back into the room where everybody is, and says which keys do that.
+    private func addEverybody() {
+        guard let see = cursors.onEverybody else { return }
+        add("See everybody", "person.3") { see() }.badge = NSMenuItemBadge(string: "⌃⌥⌘")
+    }
 
     private func addShowAgain(at cursor: LiveCursor?) {
         guard settings.choices.values.contains(where: { $0.show != nil && $0.show != .all }) else { return }

@@ -204,6 +204,8 @@ public final class LiveCursors: ObservableObject {
     public static let noMotion = "none"
 
     @Published public private(set) var shown: [LiveCursor] = []
+    /// The screen you stepped back from. Its cursors are on its picture in the room meanwhile, and don't take your clicks.
+    @Published public var away: CGRect?
     /// How many more there are, and where to say so.
     @Published public private(set) var more: More?
     public struct More: Equatable {
@@ -232,6 +234,8 @@ public final class LiveCursors: ObservableObject {
     /// The lines that say exactly what one AI does. Asked only while you rest on its cursor.
     public var ask: ((String) async -> [String])?
     public var onTouch: ((LiveCursor, Touch) -> Void)?
+    /// You want to see everybody at once.
+    public var onEverybody: (() -> Void)?
     /// The cursor whose card you have open to talk to it: it holds still.
     public var talkingTo: (() -> String?)?
     /// While you share your screen: told of each cursor of this computer when it comes, moves, says something else and goes.
@@ -437,6 +441,7 @@ public final class LiveCursors: ObservableObject {
     /// What of ours your pointer is on.
     private enum Under { case note(CGRect), others(CGRect), cursor(LiveCursor) }
     private var under: Under? {
+        if away?.contains(pointer) == true { return nil }
         if let note, case let frame = CGRect(origin: note.tip, size: note.size), frame.contains(pointer) { return .note(frame) }
         if let onOthers, lastStep - onOthers >= look.seconds.rest, let more { return .others(CGRect(origin: more.spot.tip, size: moreSize)) }
         // There is no way yet to write to a friend from here, and their hand is often where you work.
@@ -446,7 +451,7 @@ public final class LiveCursors: ObservableObject {
     /// The part of the screen that takes your click now, if any: the cursor you rest on or carry, the number of the others, or
     /// the line that takes something back. Everything else lets it through.
     public var takesClicks: CGRect? {
-        if grabbed != nil { return CGRect(origin: pointer, size: .zero).insetBy(dx: -Self.graspAround, dy: -Self.graspAround) }
+        if grabbed != nil, away == nil { return CGRect(origin: pointer, size: .zero).insetBy(dx: -Self.graspAround, dy: -Self.graspAround) }
         switch under {
         case .note(let frame), .others(let frame): return frame
         case .cursor(let cursor): return cursor.touchFrame(look)
@@ -759,7 +764,7 @@ public final class LiveCursors: ObservableObject {
     /// You rest on a cursor once you went to it and stayed. One that comes to you waits until you move, and one you clicked
     /// through or dragged something over leaves you alone until your pointer has been away.
     private func rest(isStill: Bool, pressed: Bool, now: Double) {
-        let under = shown.last { $0.here && $0.covers(pointer, look) }
+        let under = away?.contains(pointer) == true ? nil : shown.last { $0.here && $0.covers(pointer, look) }
         if under?.id != pointerOn?.id { pointerOn = under.map { ($0.id, now, isStill ? .untilYouMove : nil) } }
         if grabbed != nil { return }
         let isOnOthers = more.map { CGRect(origin: $0.spot.tip, size: moreSize).contains(pointer) } ?? false

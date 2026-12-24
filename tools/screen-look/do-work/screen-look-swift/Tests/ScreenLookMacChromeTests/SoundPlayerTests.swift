@@ -409,6 +409,21 @@ final class SoundPlayerTests: XCTestCase {
         XCTAssertEqual(pool.activeCount, 4)
     }
 
+    // MARK: The voice
+
+    /// Most players are never given words. macOS's voice costs a thread, and letting it go can hold the main thread.
+    @MainActor
+    func testAPlayerWithoutWordsMakesNoVoice() throws {
+        let folder = try makeTempFolder("no-voice")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let player = SoundPlayer(settings: SoundPlayerSettings(
+            places: SoundPlaces(root: folder, customFolder: folder, packsFolder: folder, scans: []),
+            chimeSet: "voice", fallbackFileName: "", catalogURL: Self.catalogURL
+        ))
+        player.stopAllVoices()
+        XCTAssertNil(player.speechSynthesizer)
+    }
+
     // MARK: Quiet hours, the same cases as the rules side
 
     func testQuietHoursCasesSharedWithTheRulesSide() throws {

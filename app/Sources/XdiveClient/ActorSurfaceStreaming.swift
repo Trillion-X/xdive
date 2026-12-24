@@ -43,16 +43,6 @@ public struct VirtualDisplaySpec: Equatable, Hashable, Codable, Sendable {
         self.vendorID = vendorID
         self.productID = productID
     }
-
-    /// Stable FNV-1a 32-bit serial derived from `actorID` (non-zero).
-    public static func deterministicSerial(for actorID: String) -> UInt32 {
-        var hash: UInt32 = 2166136261
-        for byte in actorID.utf8 {
-            hash ^= UInt32(byte)
-            hash = hash &* 16777619
-        }
-        return hash == 0 ? 1 : hash
-    }
 }
 
 /// Live handle owning an allocated off-screen virtual display.
@@ -929,6 +919,14 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         await startDisplay(actorID: actorID, displayID: displayID, label: label, maxEdgePx: maxEdgePx, maxFPS: maxFPS, keepOut: keepOut, output: .buffers(onBuffer), onEnded: onEnded)
     }
 
+    /// One of your own screens, for your own eyes. Your pointer is not in it: it is over it already.
+    public func startOwnScreen(
+        _ displayID: CGDirectDisplayID, maxEdgePx: Int, maxFPS: Int, onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void
+    ) async -> ActorSurfaceStreamToken? {
+        await startDisplay(actorID: "", displayID: displayID, label: "", maxEdgePx: maxEdgePx, maxFPS: maxFPS, keepOut: ScreenKeepOutInputs(),
+                           output: .buffers(onBuffer), showsPointer: false, onEnded: { _ in })
+    }
+
     /// The filter a whole-screen share uses. Nothing kept out: today's filter, which leaves out only xDive's own windows.
     /// Something kept out: an including filter over what MAY be shown now, so an app that opens later is not in the
     /// picture until a look has found it. Never the other way round.
@@ -1004,6 +1002,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         maxFPS: Int,
         keepOut: ScreenKeepOutInputs,
         output: ActorSurfaceOutput,
+        showsPointer: Bool = true,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
         guard hasScreenRecordingAccess else { return nil }
@@ -1039,7 +1038,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
             pixelsPerPoint: CGFloat(filter.pointPixelScale),
             maxEdgePx: maxEdgePx,
             maxFPS: maxFPS,
-            showsCursor: true
+            showsCursor: showsPointer
         )
 
         let adapter = IsolatedSCStreamAdapter(

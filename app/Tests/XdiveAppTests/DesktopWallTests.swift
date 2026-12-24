@@ -18,7 +18,7 @@ final class PretendMac: VirtualDisplayBackend, ActorSurfaceCaptureBackend, Surfa
     }
     func bringForward(_ window: PlacedWindow) async {}
     func giveKeys(to window: PlacedWindow) async {}
-    func openWindow(pid: pid_t, places: any SurfacePlaces) async -> PlacedWindow? { nil }
+    func openWindow(pid: pid_t, places: any SurfacePlaces) async -> NewWindow { .none }
 
     private let lock = NSLock()
     private var next: CGDirectDisplayID = 9000

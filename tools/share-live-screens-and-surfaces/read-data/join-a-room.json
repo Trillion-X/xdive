@@ -191,10 +191,13 @@
   "messages": {
     "not_watching": {
       "lane": "control",
-      "says": "the screens you do not show; they may stop being sent to you until a list without them",
+      "says": "the screens you do not show, which may stop being sent to you, and the ones you show small, which may be sent small; each message replaces the one before",
       "message": {
         "type": "not_watching",
         "surfaces": [
+          "<surface id>"
+        ],
+        "small": [
           "<surface id>"
         ]
       }
@@ -388,9 +391,9 @@
       "says": "signed_by is what goes in person_key",
       "room_id": "room-example",
       "sdp_sig": "i35DnOIMT3lbnqNVJTQVZaIoUksLMRwgoOq57YQnvmQ",
-      "signed_by": "BC4TSPV2pCTKgOTueAdqOaLbZRXen1GAUvuosMeaGiW8Qx2igVOYUatV59we-ppyMuoY8ZOxIxmEHbUEUm160F0",
-      "person_sig": "1F_OsKz6sXs3G5iCVs-YTc11piOlOGpHUQcJpYSbsiZ310qBjwYBa8MSnuX1Me0Kt8AfhagDFHt8t5c_G5Y7BQ",
-      "f": "7yK5G5mycUX7hhToHt6c1UWLE3LpB06XUIHtGL7xrYs"
+      "signed_by": "BCuKdLvfKYu-FqSSUtSj725y7N8VpW1jL5jrg3oNhOoYngGmlUySbtuPr6v_Lc5sOckpG60IbN4gq6Zf-BNGkKk",
+      "person_sig": "Dmank3jM3B9z9-eXaXKUE4hn44S_rq7hEBT-24kdSr8U6mqqdscrQ6HX3We4pL_3U43e0oxAjAJ2dw01IpMpkA",
+      "f": "wy0xxPZUDn-ISpi7G3OYJ01x5t3rk4IIXs7PV1hNKp8"
     },
     "sealed": {
       "wire": {
@@ -403,8 +406,8 @@
           "actor_id": "ana",
           "seq": 1,
           "content_type": "application/json",
-          "iv_b64": "8iSd7wAAAAAAAAAB",
-          "ct_b64": "01SPjfXMLlHeE8_4hVDHe9_0qGjFH3Qk9onIlAhExYfsEsDJzTKnzoElWOugwf4NoMECctlwp7-l1ayahyZJAwbHW5xj-LfMzo-TFOdQ4WJm7SEU6qb3IMVnjUWo-lZbgz2p0-9J0H4bcWoO3DYjMuMYvWIAnSJKV94q"
+          "iv_b64": "nWOUBwAAAAAAAAAB",
+          "ct_b64": "qlBDV-B87Y1xl7YZgKVC1POlWsY7bEKlFCR125gCYldQiL1VgCzaxPn_WELwHWdeyekZTBIDVW3c8unlLP141EciB4kYVI-pQaARXQSigvnVvRqC-rKVGDb9lxfD232--xt1oudEvUkHTWE2FekHwWqlLG_TO3NxGj5C"
         }
       },
       "opens_to": {

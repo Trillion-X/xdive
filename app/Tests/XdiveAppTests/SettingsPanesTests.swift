@@ -22,7 +22,7 @@ extension OpenedScreensTests {
         // Nothing waits between the click and the look: the pane is there, the one before it is gone, and none was built.
         for pane in SettingsView.Pane.allCases {
             navigation.open(pane)
-            window.contentView?.layoutSubtreeIfNeeded()
+            if #available(macOS 26, *) { window.contentView?.layoutSubtreeIfNeeded() } else { try await settle(window, 1) }  // macOS 15 takes a click in one turn later
             #expect(openPages(in: window) == first[pane], "\(pane)")
             try await settle(window, 1)
         }

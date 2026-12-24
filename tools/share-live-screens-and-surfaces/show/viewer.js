@@ -292,6 +292,7 @@ function initViewer() {
   let ended = false;
   let surfaces = new Map();
   let activeSurfaceId = null;
+  let followed = null; // the person this page goes along with
   let pickedByHand = false;
   let iceServers = [];
   let iceTransportPolicy = 'all';
@@ -356,16 +357,22 @@ function initViewer() {
       peerPresenceStrip.setAttribute('aria-label', 'No active peers');
       return;
     }
-    const maxVisible = 3;
+    const maxVisible = window.innerWidth >= 1000 ? 8 : 3;
     const visible = list.slice(0, maxVisible);
     for (const peer of visible) {
-      const av = document.createElement('span');
+      const isOther = peer.actor_id !== selfId;
+      const av = document.createElement(isOther ? 'button' : 'span');
       av.className = `peer-avatar ${peerToneClass(peer)}`.trim();
+      if (isOther) {
+        av.type = 'button';
+        av.setAttribute('aria-pressed', String(peer.actor_id === followed));
+        av.onclick = () => follow(peer.actor_id === followed ? null : peer.actor_id);
+      }
       av.textContent = peerInitials(peer);
       const label = peer.display_name || peer.actor_id;
       const role = peer.actor_kind || 'participant';
       av.title = `${label} (${role})`;
-      av.setAttribute('aria-label', `${label}, ${role}`);
+      av.setAttribute('aria-label', isOther ? `Follow ${label}` : `${label}, ${role}`);
       av.dataset.peerId = peer.actor_id;
       peerPresenceStrip.appendChild(av);
     }
@@ -879,11 +886,9 @@ function initViewer() {
   }
 
   function viewportToNormalized(vx, vy) {
-    const rect = stage.getBoundingClientRect();
-    const { w: sw, h: sh } = currentStreamDims();
-    const fit = computeContainedRect(rect.width, rect.height, sw, sh);
-    const rawU = (vx - fit.offsetX) / fit.renderW;
-    const rawV = (vy - fit.offsetY) / fit.renderH;
+    const fit = stageFit();
+    const rawU = (vx - fit.left - fit.offsetX) / fit.renderW;
+    const rawV = (vy - fit.top - fit.offsetY) / fit.renderH;
     return {
       u: Math.max(0, Math.min(1, rawU)),
       v: Math.max(0, Math.min(1, rawV)),
@@ -992,6 +997,9 @@ function initViewer() {
   }
   for (const what of ['loadedmetadata', 'resize']) videoEl.addEventListener(what, settleInk);
   new ResizeObserver(settleInk).observe(stage);
+  // On a phone the bar on the right takes the room that this one leaves.
+  const roomBar = document.querySelector('.room-bar');
+  new ResizeObserver(() => document.body.style.setProperty('--room-bar-end', `${roomBar.getBoundingClientRect().right}px`)).observe(roomBar);
 
   // Strokes that arrived before the bridge was attached are applied as soon as it is.
   function flushPendingRemote() {
@@ -1043,10 +1051,7 @@ function initViewer() {
     seenHandoffIds.clear();
     cancelHandoffAnimations();
     renderPeerPresenceStrip();
-    if (surfaceSwitcher) {
-      surfaceSwitcher.innerHTML = '';
-      surfaceSwitcher.dataset.single = 'true';
-    }
+    renderSurfaceSwitcher();
     if (btnDockPullCursor) btnDockPullCursor.disabled = true;
     if (btnPullCursorDesktop) btnPullCursorDesktop.disabled = true;
     clearRoomSession(roomId);
@@ -1410,8 +1415,28 @@ function initViewer() {
     renderSurfaceSwitcher();
     refreshPicture();
     settleInk();
-    tellWhatIsHidden().catch(() => {});
+    tellWhatIsSmall().catch(() => {});
     if (aiModal && !aiModal.hidden) renderAiPanel();
+  }
+
+  // Following a person: this page looks at what they look at, until a screen is picked by hand here.
+  function follow(actorId) {
+    followed = actorId;
+    const hadFocus = document.activeElement?.dataset?.peerId;
+    renderPeerPresenceStrip();
+    if (hadFocus) peerPresenceStrip.querySelector(`[data-peer-id="${CSS.escape(hadFocus)}"]`)?.focus();
+    goWithFollowed();
+  }
+
+  // What somebody looks at is the one screen they neither hide nor show small. Older pages do not say, so nobody goes along.
+  function goWithFollowed() {
+    const entry = followed && peerConnections.get(followed);
+    if (!entry) return;
+    const big = [...surfaces.keys()].filter((id) => !entry.notWatching.has(id) && !entry.small.has(id));
+    if (big.length !== 1 || big[0] === activeSurfaceId) return;
+    pickedByHand = true;
+    lookAt(big[0]);
+    smallPictures.get(big[0])?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }
 
   // Screens come and go. Who picked one by hand stays on it for as long as it is there.
@@ -1422,30 +1447,50 @@ function initViewer() {
       pickedByHand = false;
       lookAt(newest ?? (surfaces.has(activeSurfaceId) ? activeSurfaceId : surfaces.keys().next().value ?? null));
     }
+    goWithFollowed();
   }
 
+  // With more than one screen shared, each is here small and live. The one shown big has the outline.
+  const smallPictures = new Map();
   function renderSurfaceSwitcher() {
-    surfaceSwitcher.innerHTML = '';
-    const hasMultiple = surfaces.size > 1;
-    surfaceSwitcher.dataset.single = hasMultiple ? 'false' : 'true';
-    if (!hasMultiple) return;
-    for (const s of surfaces.values()) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'surface-btn' + (s.surface_id === activeSurfaceId ? ' active' : '');
-      btn.textContent = s.title;
-      btn.onclick = async () => {
-        pickedByHand = true;
-        lookAt(s.surface_id);
-        if (!videoEl.srcObject) loadFallbackFrame(s.surface_id).catch(() => {});
-        try {
-          await api(`/rooms/${encodeURIComponent(roomId)}/switch`, { surface_id: s.surface_id });
-        } catch (err) {
-          toast(err.message);
-        }
-      };
-      surfaceSwitcher.appendChild(btn);
+    const several = surfaces.size > 1;
+    document.body.classList.toggle('several-screens', several);
+    for (const [id, btn] of smallPictures) {
+      if (several && surfaces.has(id)) continue;
+      btn.querySelector('video').srcObject = null;
+      btn.remove();
+      smallPictures.delete(id);
     }
+    if (!several) return;
+    for (const { surface_id: id, title } of surfaces.values()) {
+      const btn = smallPictures.get(id) ?? addSmallPicture(id);
+      btn.querySelector('span').textContent = title;
+      btn.classList.toggle('active', id === activeSurfaceId);
+      btn.setAttribute('aria-pressed', String(id === activeSurfaceId));
+    }
+  }
+
+  function addSmallPicture(id) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'surface-btn';
+    const video = Object.assign(document.createElement('video'), { muted: true, autoplay: true, playsInline: true });
+    btn.append(video, document.createElement('span'));
+    btn.onclick = async () => {
+      pickedByHand = true;
+      if (followed) follow(null);
+      lookAt(id);
+      btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      if (!videoEl.srcObject) loadFallbackFrame(id).catch(() => {});
+      try {
+        await api(`/rooms/${encodeURIComponent(roomId)}/switch`, { surface_id: id });
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+    smallPictures.set(id, btn);
+    surfaceSwitcher.appendChild(btn);
+    return btn;
   }
 
   function ensureMediaWorker() {
@@ -1552,16 +1597,30 @@ function initViewer() {
       sendOn(dc, await sealChannelMessage({ channel: 'sl', event_type: 'item:put', payload: { item }, actor_id: selfPeer.actor_id, surface_id: activeSurfaceId, ts: Date.now() }));
     }
   }
-  // Everybody hears which screens this page does not show, so nobody sends it those (JOIN-A-ROOM.md). A screen it has not
-  // named is sent.
-  async function tellWhatIsHidden(channels = [...peerConnections.values()].map((entry) => entry.controlDc)) {
+  // Everybody hears which screens this page shows small, so nobody sends it those in full (JOIN-A-ROOM.md). A screen it has
+  // not named is sent in full.
+  async function tellWhatIsSmall(channels = [...peerConnections.values()].map((entry) => entry.controlDc)) {
     if (!roomKeys || !selfPeer || ended) return;
-    const hidden = [...surfaces.keys()].filter((id) => id !== activeSurfaceId);
-    const wire = await sealChannelMessage({ type: 'not_watching', surfaces: hidden });
+    const small = [...surfaces.keys()].filter((id) => id !== activeSurfaceId);
+    const wire = await sealChannelMessage({ type: 'not_watching', surfaces: [], small });
     for (const dc of channels) if (dc) sendOn(dc, wire);
   }
 
-  // One person does not look at some of our screens: their pictures stop, on that person's connection only.
+  // How one of our screens goes to one person: in full, small, or not at all. On that person's connection only.
+  // Left alone, a browser gives every picture an equal part of the line, and the big one goes blurry. It also stops at
+  // 2.5 Mbit/s, too little for a large screen. The line itself still decides how much goes out.
+  const SMALL_SIDE = 320;
+  const SMALL = { maxFramerate: 5, maxBitrate: 100_000 };
+  const FULL = { maxFramerate: undefined, maxBitrate: 20_000_000 };
+  function howItIsSent(entry, id, track) {
+    const { width = 0, height = 0 } = track.getSettings();
+    const isSmall = entry.small.has(id);
+    return {
+      active: !entry.notWatching.has(id),
+      scaleResolutionDownBy: isSmall ? Math.max(1, Math.max(width, height) / SMALL_SIDE) : 1,
+      ...(isSmall ? SMALL : FULL),
+    };
+  }
   async function sendWhatIsWatched(entry) {
     entry.watchedChanged = true;
     if (entry.settingWatched) return; // the run that is busy takes this change along
@@ -1571,9 +1630,16 @@ function initViewer() {
       for (const [id, stream] of localStreams) {
         const sender = entry.pc.getSenders().find((s) => s.track && stream.getVideoTracks().includes(s.track));
         const settings = sender?.getParameters();
-        const active = !entry.notWatching.has(id);
-        if (!settings?.encodings?.length || settings.encodings.every((e) => (e.active ?? true) === active)) continue;
-        for (const encoding of settings.encodings) encoding.active = active;
+        if (!settings?.encodings?.length) continue;
+        const want = howItIsSent(entry, id, sender.track);
+        const isSo = (e) => (e.active ?? true) === want.active && e.maxFramerate === want.maxFramerate && e.maxBitrate === want.maxBitrate
+          && Math.abs((e.scaleResolutionDownBy ?? 1) - want.scaleResolutionDownBy) < 0.01;
+        if (settings.encodings.every(isSo)) continue;
+        for (const encoding of settings.encodings) {
+          Object.assign(encoding, want);
+          if (!want.maxFramerate) delete encoding.maxFramerate;
+        }
+        settings.degradationPreference = 'maintain-resolution'; // on a slow line, words stay sharp
         await sender.setParameters(settings).catch(() => {});
       }
     }
@@ -1582,7 +1648,7 @@ function initViewer() {
 
   function onControlOpen(dc) {
     replayOwnSl(dc);
-    tellWhatIsHidden([dc]).catch(() => {});
+    tellWhatIsSmall([dc]).catch(() => {});
     if (selfPeer?.is_host) replayOthersItems(dc).catch(() => {});
   }
 
@@ -1600,7 +1666,9 @@ function initViewer() {
           const entry = peerConnections.get(peerId);
           if (entry) {
             entry.notWatching = new Set(parsed.surfaces);
+            entry.small = new Set(Array.isArray(parsed.small) ? parsed.small : []);
             sendWhatIsWatched(entry);
+            if (peerId === followed) goWithFollowed();
           }
           return;
         }
@@ -1651,6 +1719,8 @@ function initViewer() {
       offerWatch: null,
       unheard: false,
       leftRoom: false,
+      notWatching: new Set(),
+      small: new Set(),
     };
     const early = earlyIce.get(remoteId);
     if (early?.session === session) {
@@ -1754,6 +1824,7 @@ function initViewer() {
         } catch {}
       }
     }
+    sendWhatIsWatched(entry);
   }
 
   function syncTracksAll() {
@@ -2193,6 +2264,11 @@ function initViewer() {
   // The picture is the screen this page looks at. While that one is still on its way, the one before it stays, unless it is
   // no longer shared.
   function refreshPicture() {
+    for (const [id, btn] of smallPictures) {
+      const small = pictureOf(id);
+      const video = btn.querySelector('video');
+      if (small && video.srcObject?.getVideoTracks()[0] !== small.getVideoTracks()[0]) video.srcObject = small;
+    }
     const stream = pictureOf(activeSurfaceId);
     if (stream) return showPicture(stream);
     const [now] = videoEl.srcObject?.getVideoTracks() ?? [];
@@ -2588,6 +2664,7 @@ function initViewer() {
     earlyIce.delete(actorId);
     const entry = peerConnections.get(actorId);
     if (entry) closeEntry(entry);
+    if (actorId === followed) followed = null;
     dropPersonInk(actorId);
     refreshPicture();
     renderPeerPresenceStrip();

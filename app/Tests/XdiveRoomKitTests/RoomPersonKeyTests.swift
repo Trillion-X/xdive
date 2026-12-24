@@ -39,6 +39,18 @@ private let about = ["room/\"1\"", "Zoë 🎈\n", ""]
         #expect(row?["fingerprint"] == RoomPersonProof.fingerprint(of: first.publicKey), "the service puts this in links")
     }
 
+    @Test(.enabled(if: SecureEnclave.isAvailable)) func eachHostMeetsAnotherKeyOfThisPerson() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("guest-keys-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let (ana, ben) = (RoomFragmentLink.base64URLEncode(Data(repeating: 1, count: 32)), RoomFragmentLink.base64URLEncode(Data(repeating: 2, count: 32)))
+        let first = try #require(try RoomPersonKey.kept(for: ana, in: folder))
+        #expect(try RoomPersonKey.kept(for: ana, in: folder)?.publicKey == first.publicKey)
+        #expect(try RoomPersonKey.kept(for: ben, in: folder)?.publicKey != first.publicKey)
+        // A link cannot choose where a file goes.
+        #expect(try RoomPersonKey.kept(for: "../../elsewhere", in: folder) == nil)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 2)
+    }
+
     @Test(.enabled(if: SecureEnclave.isAvailable)) func anOfferMaySayNothingButNothingFalse() throws {
         let key = try RoomPersonKey()
         let signature = try key.signConnection(roomID: "room-1", sdpSig: "sig-1")

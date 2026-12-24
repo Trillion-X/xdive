@@ -9,10 +9,19 @@ public protocol WindowMover: Sendable {
     func move(_ window: PlacedWindow, to frame: CGRect) async -> Bool
     /// Puts it in front of everything. Only for a window the person asked for.
     func bringForward(_ window: PlacedWindow) async
-    /// Opens a new window of an app that is running, and says which one it is.
-    func openWindow(pid: pid_t, places: any SurfacePlaces) async -> PlacedWindow?
+    /// Asks an app that is running for a new window, and says which one it is.
+    func openWindow(pid: pid_t, places: any SurfacePlaces) async -> NewWindow
     /// From now on its app sends the keys to this window. Nothing comes to the front.
     func giveKeys(to window: PlacedWindow) async
+}
+
+/// What came of asking an app for a new window.
+public enum NewWindow: Equatable, Sendable {
+    case opened(PlacedWindow)
+    /// The app has no way to make one.
+    case hasNoMore
+    /// It was asked, and none came that is surely new.
+    case none
 }
 
 /// Through Accessibility, off the main thread: an app that is slow to answer never holds xDive up.
@@ -82,30 +91,32 @@ public struct AXWindowMover: WindowMover {
         if let boxed = AXValueCreate(type, &value) { AXUIElementSetAttributeValue(node.element, name as CFString, boxed) }
     }
 
-    public func openWindow(pid: pid_t, places: any SurfacePlaces) async -> PlacedWindow? {
+    public func openWindow(pid: pid_t, places: any SurfacePlaces) async -> NewWindow {
         await Task.detached(priority: .userInitiated) {
-            let before = Set(places.windows().map(\.windowID))
-            func opened(within tries: Int) async -> PlacedWindow? {
-                for _ in 0..<tries {
-                    try? await Task.sleep(for: .milliseconds(80))
-                    if let new = places.windows().first(where: { $0.pid == pid && !before.contains($0.windowID) }) { return new }
-                }
-                return nil
-            }
-            // The app's own menu works while the app is in the back. Cmd+N to that process is for apps without such a menu.
             // What the person types next still goes to the window they had.
             nonisolated(unsafe) let had = AXNode.application(pid: pid).node(kAXMainWindowAttribute)
             defer { _ = had?.set(kAXMainAttribute, kCFBooleanTrue) }
-            if Self.triggerNewWindowViaMenuBar(pid: pid), let new = await opened(within: 15) { return new }
-            for down in [true, false] {
-                let key = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: down)
-                key?.flags = .maskCommand
-                key?.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
-                key?.postToPid(pid)
-                try? await Task.sleep(for: .milliseconds(20))
-            }
-            return await opened(within: 12)
+            // The app's own menu works while the app is in the back.
+            return await Self.theNewOne(of: pid, places: places) { Self.triggerNewWindowViaMenuBar(pid: pid) }
         }.value
+    }
+
+    /// The window that came after asking. An app that just started may still bring back what the person had open, in the same
+    /// moment. So one that came alone is new, and when several came it's asked again.
+    static func theNewOne(of pid: pid_t, places: any SurfacePlaces, wait: Duration = .milliseconds(80), ask: () -> Bool) async -> NewWindow {
+        for _ in 0..<3 {
+            let before = Set(places.windows().map(\.windowID))
+            guard ask() else { return .hasNoMore }
+            var came: [PlacedWindow] = [], since = 0
+            for _ in 0..<60 where since < 6 {
+                try? await Task.sleep(for: wait)
+                came = places.windows().filter { $0.pid == pid && !before.contains($0.windowID) }
+                since = came.isEmpty ? 0 : since + 1
+            }
+            if came.isEmpty { return .none }
+            if came.count == 1 { return .opened(came[0]) }
+        }
+        return .none
     }
 
     /// Score an AXMenuItem as a candidate for creating a new normal window without activating the app.

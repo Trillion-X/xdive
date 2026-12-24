@@ -279,7 +279,7 @@ test('viewer.html & viewer.js include PeerPresenceStrip, mobile thumb dock, curs
   assert.match(js, /duration:\s*220/);
   assert.match(js, /\/handoff/);
   assert.match(js, /cursor_handoff/);
-  assert.match(js, /maxVisible\s*=\s*3/);
+  assert.match(js, /maxVisible\s*=.*8 : 3;/);
 
   // Zero em-dashes and zero closed vendor names in viewer.html
   assert.equal(html.includes('\u2014'), false, 'viewer.html must contain zero em-dashes');

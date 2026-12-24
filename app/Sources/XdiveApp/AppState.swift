@@ -1005,6 +1005,9 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// The talk key was the beginning of a longer one, like the one that steps back. Then letting go of it switches nothing.
+    func talkKeyWasForMore() { question.closes = false }
+
     /// What you say while you circle something, and how you were heard before the key went down.
     private struct Question {
         var number = 0
