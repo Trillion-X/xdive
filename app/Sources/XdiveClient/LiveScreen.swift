@@ -168,8 +168,8 @@ final class LiveLine: @unchecked Sendable {
     deinit { if source == nil { Darwin.close(socket) } }
 
     /// Nil: nobody answers there, or not the service this app belongs to. It waits for the answer, so not on the main thread.
-    static func open(_ path: String, session: String, token: String?) -> LiveLine? {
-        guard let line = connected(to: path).map(LiveLine.init) else { return nil }
+    static func open(_ path: String, session: String, token: String?, waits seconds: Int = 3) -> LiveLine? {
+        guard let line = connected(to: path, waits: seconds).map(LiveLine.init) else { return nil }
         var ask = ["op": "live_picture", "session": session]
         var proof: String?
         if let token {
@@ -218,7 +218,7 @@ final class LiveLine: @unchecked Sendable {
 
     // MARK: The socket
 
-    private static func connected(to path: String) -> Int32? {
+    private static func connected(to path: String, waits seconds: Int) -> Int32? {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         let name = Array(path.utf8)
@@ -226,7 +226,7 @@ final class LiveLine: @unchecked Sendable {
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: name) }
         let socket = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard socket >= 0 else { return nil }
-        var on: Int32 = 1, most = timeval(tv_sec: 3, tv_usec: 0)
+        var on: Int32 = 1, most = timeval(tv_sec: seconds, tv_usec: 0)
         setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
         setsockopt(socket, SOL_SOCKET, SO_RCVTIMEO, &most, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(socket, SOL_SOCKET, SO_SNDTIMEO, &most, socklen_t(MemoryLayout<timeval>.size))
