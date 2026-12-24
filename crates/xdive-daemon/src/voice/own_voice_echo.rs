@@ -234,6 +234,8 @@ struct TtsEchoInner {
     tts_last_ended_ms: i64,
     active_vqe_backend: String,
     recent_spoken: VecDeque<SpokenUtterance>,
+    /// Lines asked for and not yet reported done. How long a line lasts is a guess, and it can start late.
+    lines_playing: usize,
 }
 
 /// Shared daemon-wide tracker of active Kokoro/TTS playback windows and recent spoken text.
@@ -266,6 +268,7 @@ impl TtsEchoTracker {
                 tts_last_ended_ms: 0,
                 active_vqe_backend: initial_backend,
                 recent_spoken: VecDeque::with_capacity(RECENT_SPOKEN_MAX_ENTRIES),
+                lines_playing: 0,
             }),
         }
     }
@@ -346,7 +349,8 @@ impl TtsEchoTracker {
             }
             g.tts_active_until_ms = ended_ms;
             g.tts_last_ended_ms = ended_ms;
-            prune_old_spoken(&mut g.recent_spoken, now_ms);
+            prune_old_spoken(&mut g, now_ms);
+            g.lines_playing += 1;
             if g.recent_spoken.len() >= RECENT_SPOKEN_MAX_ENTRIES {
                 g.recent_spoken.pop_front();
             }
@@ -372,6 +376,11 @@ impl TtsEchoTracker {
                 g.tts_active_until_ms = now_ms;
             }
             g.tts_last_ended_ms = now_ms;
+            let playing = g.lines_playing;
+            for line in g.recent_spoken.iter_mut().rev().take(playing) {
+                line.ended_ms = line.ended_ms.max(now_ms);
+            }
+            g.lines_playing = playing.saturating_sub(1);
         }
     }
 
@@ -423,7 +432,7 @@ impl TtsEchoTracker {
         let began = now_ms - clip_ms as i64;
         self.inner
             .lock()
-            .map(|g| g.recent_spoken.iter().all(|u| began > u.ended_ms + SURELY_SILENT_AFTER_MS))
+            .map(|g| g.lines_playing == 0 && g.recent_spoken.iter().all(|u| began > u.ended_ms + SURELY_SILENT_AFTER_MS))
             .unwrap_or(false)
     }
 
@@ -463,7 +472,7 @@ impl TtsEchoTracker {
         let grace = self.policy.thresholds.playback_overlap_grace_ms as i64;
         let (recent, within_grace_or_tail): (Vec<SpokenUtterance>, bool) = {
             let mut g = self.inner.lock().ok()?;
-            prune_old_spoken(&mut g.recent_spoken, now_ms);
+            prune_old_spoken(&mut g, now_ms);
             let active = g.tts_active_until_ms > 0 && now_ms <= g.tts_active_until_ms + grace;
             // Allow a small STT pipeline latency margin (1500 ms) after TTS end when matching short fragments.
             let near_tail =
@@ -792,13 +801,10 @@ impl LastTextExt for Vec<SpokenUtterance> {
     }
 }
 
-fn prune_old_spoken(queue: &mut VecDeque<SpokenUtterance>, now_ms: i64) {
-    while let Some(front) = queue.front() {
-        if front.ended_ms + RECENT_SPOKEN_WINDOW_MS < now_ms {
-            queue.pop_front();
-        } else {
-            break;
-        }
+fn prune_old_spoken(spoken: &mut TtsEchoInner, now_ms: i64) {
+    let is_old = |line: &SpokenUtterance| line.ended_ms + RECENT_SPOKEN_WINDOW_MS < now_ms;
+    while spoken.lines_playing == 0 && spoken.recent_spoken.front().is_some_and(is_old) {
+        spoken.recent_spoken.pop_front();
     }
 }
 
@@ -997,6 +1003,27 @@ mod tests {
         assert!(t.began_after_speaking_at(15_000, 1_500), "began at 13.5 s");
         t.mark_tts_started_at(15_200, "Yes.", 700);
         assert!(!t.began_after_speaking_at(15_300, 1_500), "it has begun another line");
+    }
+
+    /// The voice can start late: its first line on a new computer waits for the voice to load.
+    #[test]
+    fn a_line_that_starts_late_is_still_its_own_echo() {
+        let t = TtsEchoTracker::from_roots(&[]);
+        t.mark_tts_started_at(10_000, "Sure. Can you read the screen?", 2_000); // over by 12 s, if it began at once
+        assert!(!t.began_after_speaking_at(20_000, 2_000), "it is still speaking");
+        assert!(t.is_lexical_echo_at(29_000, "Can you read the screen?", false).is_some(), "it forgot what it is saying");
+        t.mark_tts_stopped_at(30_000);
+        assert!(!t.began_after_speaking_at(30_400, 1_500), "began while it spoke");
+        assert!(t.is_lexical_echo_at(30_400, "Can you read the screen?", false).is_some());
+        assert!(t.began_after_speaking_at(33_000, 1_500), "began after it was done");
+
+        // Two lines in a row: the first one's end is not the end of both.
+        t.mark_tts_started_at(40_000, "One moment.", 800);
+        t.mark_tts_started_at(40_100, "Here it is.", 800);
+        t.mark_tts_stopped_at(45_000);
+        assert!(!t.began_after_speaking_at(48_000, 1_000), "the second line is still to come");
+        t.mark_tts_stopped_at(49_000);
+        assert!(t.began_after_speaking_at(52_000, 1_000));
     }
 
     #[test]
