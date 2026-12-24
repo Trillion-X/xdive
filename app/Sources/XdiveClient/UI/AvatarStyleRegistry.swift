@@ -881,6 +881,8 @@ public final class AvatarStyleStore: ObservableObject {
         didSet {
             guard style != oldValue else { return }
             style.save(to: instanceDefaults)
+            readFaces()
+            know(here)
         }
     }
 
@@ -902,6 +904,7 @@ public final class AvatarStyleStore: ObservableObject {
         self.registry = registry
         self.availableStyles = registry.styles
         self.style = AvatarStylePreference.load(from: defaults, registry: registry)
+        readFaces()
         startWatchingUserPacksDirectoryIfPresent()
     }
 
@@ -920,6 +923,7 @@ public final class AvatarStyleStore: ObservableObject {
         if style != loaded {
             style = loaded
         }
+        readFaces()
     }
 
     /// Re-scans `~/.xdive/avatar-styles/<slug>/` and updates `availableStyles` immediately with zero recompile.
@@ -952,23 +956,120 @@ public final class AvatarStyleStore: ObservableObject {
         [actor.name, ActiveActors.shortName(for: actor.name)].map { $0.lowercased() }
     }
 
-    /// Takes each row's picture from the list. A name that two rows share with different pictures names neither.
+    /// Takes each row's picture from the list, and gives a face to whoever is new.
     public func know(_ actors: [ActorSeen]) {
-        var known = characters
-        var byName: [String: Set<String>] = [:]
-        for actor in actors {
-            Self.ids(of: actor).forEach { known[$0] = AvatarCharacter(actor.character) }
-            Self.names(of: actor).forEach { byName[$0, default: []].insert(actor.character ?? "") }
-        }
-        for (name, worn) in byName { known[name] = worn.count == 1 ? AvatarCharacter(worn.first) : nil }
+        here = actors
+        let known = Self.under(characters, actors) { AvatarCharacter($0.character) }
         if known != characters { characters = known }
+        let keys = actors.map(Self.lastingKey), all = giving(keys)
+        if all.count > own.count { keep(all, of: keys) }
+        let drawn = Self.under(faces, actors) { all[Self.lastingKey($0)] }
+        if drawn != faces { faces = drawn }
+    }
+
+    /// One more, or one of them anew.
+    public func know(_ actor: ActorSeen) { know(here.filter { $0.id != actor.id } + [actor]) }
+
+    /// What every name a view may use stands for. A name that two rows share for different things names neither.
+    private static func under<T: Hashable>(_ before: [String: T], _ actors: [ActorSeen], _ thing: (ActorSeen) -> T?) -> [String: T] {
+        var known = before
+        var byName: [String: Set<T?>] = [:]
+        for actor in actors {
+            ids(of: actor).forEach { known[$0] = thing(actor) }
+            names(of: actor).forEach { byName[$0, default: []].insert(thing(actor)) }
+        }
+        for (name, things) in byName { known[name] = things.count == 1 ? things.first ?? nil : nil }
+        return known
+    }
+
+    // MARK: One face for each AI
+
+    /// The face of each AI, under every name a view may draw one by: its lasting key, with "#v3" behind it when somebody here
+    /// already looked like that. It is the same in the menu, at its cursor and in the bell, after it connects anew and tomorrow.
+    @Published private var faces: [String: String] = [:]
+    /// The faces of everybody who was ever here, oldest first, and the same by lasting key. Each style has its own: two that
+    /// differ in one can be alike in another.
+    private var met: [String] = []
+    private var own: [String: String] = [:]
+    private var here: [ActorSeen] = []
+    private static let facesKey = "xdive.faces", mostFaces = 500
+
+    /// The face to draw for whatever name a view has.
+    public func face(for actorId: String) -> String { faces[actorId.lowercased()] ?? own[actorId] ?? actorId }
+
+    /// The face each of these has, or would get, by row.
+    public func faces(of actors: [ActorSeen]) -> [String: String] {
+        let keys = actors.map(Self.lastingKey), all = giving(keys)
+        return Dictionary(zip(actors, keys).map { ($0.id, all[$1] ?? $1) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    private static func lastingKey(_ actor: ActorSeen) -> String {
+        [actor.canonicalKey ?? "", actor.id, ActiveActors.shortName(for: actor.name)].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first { !$0.isEmpty } ?? "xdive"
+    }
+
+    private static func key(ofFace face: String) -> String {
+        face.range(of: "#v", options: .backwards).map { String(face[..<$0.lowerBound]) } ?? face
+    }
+
+    /// Everybody's faces, with one for each of these who has none: unlike those of the others here, while there are enough.
+    private func giving(_ keys: [String]) -> [String: String] {
+        var all = own
+        guard keys.contains(where: { all[$0] == nil }) else { return all }
+        let style = registry.definition(for: style)
+        var looks = Set(keys.compactMap { all[$0] }.map { look(of: $0, in: style) })
+        for key in keys where all[key] == nil {
+            let face = (0 ... 48).lazy.map { $0 == 0 ? key : "\(key)#v\($0)" }.first { !looks.contains(self.look(of: $0, in: style)) } ?? key
+            all[key] = face
+            looks.insert(look(of: face, in: style))
+        }
+        return all
+    }
+
+    /// What tells two faces of a style apart at a glance.
+    private func look(of face: String, in style: AvatarStyleDefinition) -> String {
+        switch style.kind {
+        case .imagePack: return ImagePackAvatarRenderer.resolve(actorId: face, definition: style)?.characterId ?? face
+        case .vrm: return "\(VrmActorTraits.forActor(face, registry: registry).paletteIndex)"
+        case .globs: return "\(GlobCharacterTraits.forActor(face).kind)"
+        case .generated:
+            let one = GeometricActorTraits.forActor(face)
+            return one.shape.id + " " + one.colour.id
+        case .illustratedCharacter, .custom:
+            let one = LivingCharacterTraits.forActor(face)
+            return "\(one.backdrop) \(one.topper)"
+        }
+    }
+
+    private func keep(_ all: [String: String], of keys: [String]) {
+        var new = Set<String>()
+        met += keys.filter { own[$0] == nil && new.insert($0).inserted }.compactMap { all[$0] }
+        // Whoever came first and isn't here is forgotten first.
+        var extra = met.count - Self.mostFaces
+        if extra > 0 {
+            let present = Set(keys)
+            met.removeAll { face in
+                guard extra > 0, !present.contains(Self.key(ofFace: face)) else { return false }
+                extra -= 1
+                return true
+            }
+        }
+        own = Dictionary(met.map { (Self.key(ofFace: $0), $0) }, uniquingKeysWith: { first, _ in first })
+        var kept = instanceDefaults.dictionary(forKey: Self.facesKey) ?? [:]
+        kept[style.canonicalId] = met
+        instanceDefaults.set(kept, forKey: Self.facesKey)
+    }
+
+    private func readFaces() {
+        met = instanceDefaults.dictionary(forKey: Self.facesKey)?[style.canonicalId] as? [String] ?? []
+        own = Dictionary(met.map { (Self.key(ofFace: $0), $0) }, uniquingKeysWith: { first, _ in first })
+        faces = [:]
     }
 
     /// The one place where the name a view draws an AI by becomes that AI's set and picture. `nil`: everybody's style.
     public func character(for actorId: String) -> AvatarCharacter? {
         guard !characters.isEmpty || !tryingOn.isEmpty else { return nil }
-        // The popover adds "#v3" to keep two faces apart.
-        let key = (actorId.range(of: "#v", options: .backwards).map { String(actorId[..<$0.lowerBound]) } ?? actorId).lowercased()
+        let key = Self.key(ofFace: actorId).lowercased()
         guard let found = tryingOn[key] ?? characters[key], registry.matchingDefinition(for: found.style) != nil else { return nil }
         return found
     }
@@ -990,7 +1091,7 @@ public final class AvatarStyleStore: ObservableObject {
     public func choose(_ character: AvatarCharacter?, for actor: ActorSeen) {
         var row = actor
         row.character = character?.text
-        know([row])
+        know(row)
         tryOn(nil, for: actor)
         keepCharacter?(actor, character?.text ?? "")
     }

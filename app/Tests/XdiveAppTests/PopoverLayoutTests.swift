@@ -810,14 +810,18 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     let keysB = PopoverView.distinctAvatarKeys(for: screenshotActors)
     #expect(keysA == keysB, "distinct avatar assignment must be 100% deterministic")
 
-    // Every seat in the 6-seat popover gets a unique VRM palette, unique Character signature, and unique Glob silhouette.
-    let vrmTraits = screenshotActors.map { VrmActorTraits.forActor(keysA[$0.id]!) }
-    let charTraits = screenshotActors.map { LivingCharacterTraits.forActor(keysA[$0.id]!) }
-    let globTraits = screenshotActors.map { GlobCharacterTraits.forActor(keysA[$0.id]!) }
-
-    #expect(Set(vrmTraits.map(\.paletteIndex)).count == screenshotActors.count, "no two popover seats may share the same VRM palette")
-    #expect(Set(charTraits.map { "\($0.backdrop.rawValue):\($0.topper.rawValue)" }).count == screenshotActors.count, "no two popover seats may share the same Character face")
-    #expect(Set(globTraits.map(\.kind)).count == screenshotActors.count, "no two popover seats may share the same Glob silhouette")
+    // Whatever style is chosen, no two of the six seats look the same in it.
+    let looks: [(AvatarStylePreference, (String) -> String)] = [
+        (.vrm, { "\(VrmActorTraits.forActor($0).paletteIndex)" }),
+        (.illustratedCharacter, { "\(LivingCharacterTraits.forActor($0).backdrop):\(LivingCharacterTraits.forActor($0).topper)" }),
+        (.globs, { "\(GlobCharacterTraits.forActor($0).kind)" }),
+    ]
+    var studio: [String: String] = [:]
+    for (style, look) in looks {
+        let faces = OneFaceTests.store(style).faces(of: screenshotActors)
+        #expect(Set(faces.values.map(look)).count == screenshotActors.count, "\(style.rawValue): no two seats may look the same")
+        if style == .vrm { studio = faces }
+    }
 
     // Even direct VrmActorTraits.forActor on the raw names from the screenshot never collapses all 3 to teal Seed-san.
     let rawPalettes = Set(["Jennifer", "Claude", "ChatGPT"].map { VrmActorTraits.forActor($0).paletteIndex })
@@ -825,7 +829,7 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
 
     // Pixel-level proof: rendered 44x44 VRM portraits for T3 (Jennifer), Claude, and ChatGPT have distinct bitmaps.
     func renderedRGBASignature(for actor: ActorSeen) throws -> Data {
-        let key = try #require(keysA[actor.id])
+        let key = try #require(studio[actor.id])
         let view = VrmAvatarView(actorId: key, size: 22)
             .environment(\.colorScheme, .dark)
             .environment(\.livingAvatarStatic, true)

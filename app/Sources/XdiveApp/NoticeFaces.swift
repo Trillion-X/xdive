@@ -1,5 +1,4 @@
-// Who a notice is from, drawn as everywhere else in the app: the face their id always gives (or the avatar style the
-// person chose), and the logo of the AI they run on.
+// Who a notice is from, drawn as everywhere else in the app: their one face, and the logo of the AI they run on.
 
 import ScreenLookMacChrome
 import SwiftUI
@@ -8,9 +7,7 @@ import XdiveClient
 extension NoticeFaces {
     @MainActor static let xdive = NoticeFaces(
         own: { face in
-            let id = face.id ?? face.name, faces = AvatarStyleStore.shared
-            guard faces.style != .illustratedCharacter || faces.character(for: id) != nil else { return nil } // the shared list draws these itself
-            return { size in AnyView(LivingActorAvatar(actorId: id, size: size, showCornerBadge: false)) }
+            { size in AnyView(LivingActorAvatar(actorId: face.id ?? face.name, size: size, showCornerBadge: false)) }
         },
         logo: { face in
             if let app = face.provider, case .app(let path) = AppIcons.shared.source(of: app) {

@@ -396,27 +396,30 @@ public struct LivingActorAvatar: View {
         styleOverride == nil && styleOverrideEnv == nil ? styleStore.character(for: actorId) : nil
     }
 
+    /// One AI has one face, whatever name it is drawn by. Whoever asks for a style draws a picture by its name.
+    private var face: String { styleOverride == nil && definitionOverride == nil ? styleStore.face(for: actorId) : actorId }
+
     /// Resolved DATA-driven style definition from `AvatarStyleRegistry`.
     public var effectiveStyleDefinition: AvatarStyleDefinition {
         definitionOverride ?? styleStore.registry.definition(for: effectiveStyle)
     }
 
     private var traits: LivingCharacterTraits {
-        LivingCharacterTraits.forActor(actorId)
+        LivingCharacterTraits.forActor(face)
     }
 
     private var globTraits: GlobCharacterTraits {
-        GlobCharacterTraits.forActor(actorId)
+        GlobCharacterTraits.forActor(face)
     }
 
     private var geometricTraits: GeometricActorTraits {
-        GeometricActorTraits.forActor(actorId)
+        GeometricActorTraits.forActor(face)
     }
 
     private var vrmTraits: VrmActorTraits {
         let requestedModel = effectiveStyle.canonicalId
         let overrideId = requestedModel == "vrm" ? nil : requestedModel
-        return VrmActorTraits.forActor(actorId, registry: styleStore.registry, modelIdOverride: overrideId)
+        return VrmActorTraits.forActor(face, registry: styleStore.registry, modelIdOverride: overrideId)
     }
 
     private var globEmotion: GlobEmotion {
@@ -449,7 +452,7 @@ public struct LivingActorAvatar: View {
         let activeEmotion = globEmotion
         let badgeBrand = resolvedBrand
         let badgeSize = Self.cornerBadgeSize(for: size)
-        let drawnAs = character?.name ?? actorId
+        let drawnAs = character?.name ?? face
         return Group {
             if paused {
                 avatarCanvas(

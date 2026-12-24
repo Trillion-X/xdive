@@ -1094,8 +1094,8 @@ final class AppState: ObservableObject {
     /// Every actor row the brain reports (actors.updated), in the order sent: the Teammates list.
     @Published var actors: [ActorSeen] = [] {
         didSet {
-            syncOverlayActors()
             AvatarStyleStore.shared.know(actors)
+            syncOverlayActors()
         }
     }
     /// How the app talks to its daemon. Only the app's own state may: one built on other settings
@@ -2593,7 +2593,10 @@ final class AppState: ObservableObject {
             // The service says so once for each, and not for those that are here when it starts. A helper stands with the AI that started it.
             guard let row = payload["actor"] as? [String: Any], (row["parent"] as? String ?? "").isEmpty,
                   let actor = Self.parseActors(from: [row]).first else { return }
-            Task { @MainActor in NoticeFeed.shared.joined(actor) }
+            Task { @MainActor in
+                AvatarStyleStore.shared.know(actor)
+                NoticeFeed.shared.joined(actor)
+            }
             if showsWhoJoins, !mutedActorIDs.contains(actor.id), !mutedActorIDs.contains(actor.name.lowercased()) {
                 onJoined?(actor, payload["first_time"] as? Bool ?? false)
             }

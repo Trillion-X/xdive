@@ -2672,66 +2672,8 @@ struct PopoverView: View {
         return short.isEmpty ? "xdive" : short
     }
 
-    /// Deterministically maps each visible actor in the popover to a visually distinct avatar key
-    /// across VRM (palette), Characters (backdrop + topper), and Globs (silhouette) so no two
-    /// visible seats in the popover ever collapse onto the same face.
-    static func distinctAvatarKeys(for actors: [ActorSeen]) -> [String: String] {
-        var result: [String: String] = [:]
-        var usedVrmPalettes = Set<Int>()
-        var usedCharacterSignatures = Set<String>()
-        var usedGlobKinds = Set<GlobCharacterKind>()
-        var lastVrmPalette: Int?
-        var lastCharacterBackdrop: LivingCharacterTraits.Backdrop?
-
-        for actor in actors {
-            let base = avatarIdentityKey(for: actor)
-            var chosen = base
-            var chosenVrm = VrmActorTraits.forActor(base)
-            var chosenChar = LivingCharacterTraits.forActor(base)
-            var chosenGlob = GlobCharacterTraits.forActor(base)
-
-            func collides(vrm: VrmActorTraits, char: LivingCharacterTraits, glob: GlobCharacterTraits) -> Bool {
-                if usedVrmPalettes.count < VrmActorTraits.studioPalettes.count, usedVrmPalettes.contains(vrm.paletteIndex) {
-                    return true
-                }
-                if lastVrmPalette == vrm.paletteIndex {
-                    return true
-                }
-                let charSig = "\(char.backdrop.rawValue):\(char.topper.rawValue)"
-                if usedCharacterSignatures.contains(charSig) || lastCharacterBackdrop == char.backdrop {
-                    return true
-                }
-                if usedGlobKinds.count < GlobCharacterKind.allCases.count, usedGlobKinds.contains(glob.kind) {
-                    return true
-                }
-                return false
-            }
-
-            if collides(vrm: chosenVrm, char: chosenChar, glob: chosenGlob) {
-                for salt in 1...48 {
-                    let candidate = "\(base)#v\(salt)"
-                    let candVrm = VrmActorTraits.forActor(candidate)
-                    let candChar = LivingCharacterTraits.forActor(candidate)
-                    let candGlob = GlobCharacterTraits.forActor(candidate)
-                    if !collides(vrm: candVrm, char: candChar, glob: candGlob) {
-                        chosen = candidate
-                        chosenVrm = candVrm
-                        chosenChar = candChar
-                        chosenGlob = candGlob
-                        break
-                    }
-                }
-            }
-
-            result[actor.id] = chosen
-            usedVrmPalettes.insert(chosenVrm.paletteIndex)
-            usedCharacterSignatures.insert("\(chosenChar.backdrop.rawValue):\(chosenChar.topper.rawValue)")
-            usedGlobKinds.insert(chosenGlob.kind)
-            lastVrmPalette = chosenVrm.paletteIndex
-            lastCharacterBackdrop = chosenChar.backdrop
-        }
-        return result
-    }
+    /// The face of each of these, by row.
+    static func distinctAvatarKeys(for actors: [ActorSeen]) -> [String: String] { AvatarStyleStore.shared.faces(of: actors) }
 
     private var activeTaskActor: ActorSeen? {
         liveAgents.visible.first(where: { $0.speaking || !($0.working_on?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) })

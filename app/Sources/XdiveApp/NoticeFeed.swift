@@ -226,10 +226,10 @@ final class NoticeFeed {
         return chat.isEmpty || chat == name ? name : "\(name) · \(chat)"
     }
 
-    /// Their face, and the icon of the app they run in.
+    /// Their face, by the key that outlives a connection, and the icon of the app they run in.
     private func face(_ actor: ActorSeen) -> NoticeFace {
         let app = actor.harnessId.flatMap { $0.isEmpty ? nil : $0 }
-        return NoticeFace(name: actor.name, id: actor.id, provider: app ?? actor.provider)
+        return NoticeFace(name: actor.name, id: actor.canonicalKey ?? actor.id, provider: app ?? actor.provider)
     }
 
     private func isMuted(_ actor: ActorSeen) -> Bool { muted.contains(actor.id) || muted.contains(actor.name.lowercased()) }
