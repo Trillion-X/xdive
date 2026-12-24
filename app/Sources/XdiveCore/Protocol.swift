@@ -199,6 +199,8 @@ public struct SessionConfigure: Codable, Equatable, Sendable {
     public var detach_virtual: Bool? = nil
     public var place_app_on_virtual: String? = nil
     public var create_new_window: Bool? = nil
+    /// Take pictures of the screen for this many seconds from now: somebody looks. Nothing else in the message counts then.
+    public var screen_for_s: Double? = nil
 }
 
 public struct SessionSurfaceReport: Codable, Equatable, Sendable {
@@ -533,33 +535,19 @@ public struct ClientState: Codable, Equatable, Sendable {
         public var y: Double
         public init(x: Double, y: Double) { self.x = x; self.y = y }
     }
-    /// The element with keyboard focus in the target app (the frontmost app
-    /// without a target): what Space or Return would press. `context` is the
-    /// title and text of the dialog around it. Never a field's value.
-    public struct Focus: Codable, Equatable, Sendable {
-        public var role: String
-        public var title: String
-        public var context: String?
-        /// cmd_id of the last command the client had run when it read this focus.
-        public var after_cmd: String?
-    }
     public var held: [String]
     public var frontmost_app: String?
     /// The bundle id of the app `frontmost_app` names, under the same rule.
     public var frontmost_bundle: String? = nil
     public var pointer: Point
-    public var ax_focus: Focus?
     /// While the app holds every frame (a password field it cannot hide,
     /// or no Accessibility access): the reason, and since when (session clock).
     public var frames_held: String? = nil
     public var frames_held_since: Double? = nil
-    public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
-                focusContext: String? = nil, focusAfterCmd: String? = nil) {
+    public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double) {
         self.held = held
         self.frontmost_app = frontmostApp
         self.pointer = Point(x: pointerX, y: pointerY)
-        let context = focusContext.flatMap { $0.trimmingCharacters(in: .whitespaces).isEmpty ? nil : $0 }
-        self.ax_focus = axFocus.map { Focus(role: $0.role, title: $0.title, context: context, after_cmd: focusAfterCmd) }
     }
 }
 

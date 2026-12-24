@@ -323,7 +323,15 @@ pub struct VideoPolicy {
 }
 
 fn default_video_mode() -> String {
-    "on_demand_snapshot".to_string()
+    ONLY_WHEN_ASKED.to_string()
+}
+const ONLY_WHEN_ASKED: &str = "on_demand_snapshot";
+
+impl VideoPolicy {
+    /// It is sent the screen all along, not only when it asks for a picture.
+    pub fn is_watching(&self) -> bool {
+        self.mode != ONLY_WHEN_ASKED
+    }
 }
 fn default_fps() -> f64 {
     1.0

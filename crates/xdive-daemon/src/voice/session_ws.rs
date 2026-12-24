@@ -1229,6 +1229,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
 
     let tx_actors_poll = tx.clone();
     let state_actors_poll = Arc::clone(&state);
+    let peers_that_watch = Arc::clone(&peer_streams);
     let stop_actors_poll = Arc::new(AtomicBool::new(false));
     let stop_actors_poll_bg = Arc::clone(&stop_actors_poll);
     let actors_poll_handle = thread::Builder::new()
@@ -1241,6 +1242,10 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                         return;
                     }
                     thread::sleep(Duration::from_millis(100));
+                }
+                // A live voice that watches the screen is sent every picture there is.
+                if all_live_peer_transports(&peers_that_watch).iter().any(|peer| peer.descriptor().video_policy.is_watching()) {
+                    state_actors_poll.computer_rpc().want_screen();
                 }
                 let actors = state_actors_poll.list_actors(None)["actors"].clone();
                 // Compare structural identity (id, name, status, speaking) only so hovering an

@@ -776,3 +776,47 @@ fn op_resolve_ladder_accepts_action_and_available_rungs_aliases() {
         "expected screen_pixel in {res}"
     );
 }
+
+/// The app rests while nobody looks. Who looks then gets the screen as it is, never the picture from before.
+#[test]
+fn the_app_takes_pictures_only_while_somebody_looks() {
+    let hub = Arc::new(ComputerRpcHub::new());
+    let (tx, rx) = mpsc::channel::<String>();
+    hub.attach_session_owned("app", true, tx);
+    let look = |hub: &ComputerRpcHub| hub.op_observe(json!({ "timeout_ms": 300 }).as_object().unwrap()).map(|seen| seen["seq"].clone());
+    hub.record_jpeg_frame(1, vec![1; 64]);
+    assert_eq!(look(&hub).unwrap(), 1);
+    assert_eq!(rx.try_iter().filter(|said| said.contains("screen_for_s")).count(), 1, "asked to go on, once");
+    assert_eq!(look(&hub).unwrap(), 1, "nothing changed on the screen, so the last picture is still true");
+    assert_eq!(rx.try_iter().count(), 0, "it is taking pictures already");
+
+    hub.has_rested();
+    let app = Arc::clone(&hub);
+    let answers = thread::spawn(move || {
+        let ask: Value = serde_json::from_str(&rx.recv_timeout(Duration::from_secs(5)).unwrap()).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        app.record_jpeg_frame(2, vec![2; 64]);
+        (ask, rx)
+    });
+    assert_eq!(hub.op_observe(json!({ "timeout_ms": 5_000 }).as_object().unwrap()).unwrap()["seq"], 2);
+    let (ask, rx) = answers.join().unwrap();
+    assert_eq!((&ask["type"], &ask["data"]), (&json!("session.configure"), &json!({ "screen_for_s": 60 })));
+
+    hub.has_rested();
+    assert!(look(&hub).is_err(), "no new picture came: an old one is not the screen");
+    assert_eq!(rx.try_iter().count(), 1);
+    hub.record_jpeg_frame(3, vec![3; 64]);
+    assert_eq!(look(&hub).unwrap(), 3);
+}
+
+/// `640 400` is a place in the last picture, also when that was a while ago, and a click waits for no new one.
+#[test]
+fn a_rest_keeps_the_size_of_the_screen() {
+    let hub = ComputerRpcHub::new();
+    let (tx, _app) = mpsc::channel::<String>();
+    hub.attach_session_owned("app", true, tx);
+    hub.record_jpeg_frame(1, vec![1; 64]);
+    hub.update_frame_meta(1, Some(1280), Some(827));
+    hub.has_rested();
+    assert_eq!(hub.latest_frame_dims(), (1280, 827));
+}

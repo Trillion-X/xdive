@@ -195,8 +195,10 @@ impl ComputerRpcHub {
                 now.ok_or_else(|| gone().into())
             }
             Wanted::Name(words) => {
-                let picture = self.lock().latest_frame.clone();
-                ResolverPipeline::find(words, near, want, list, by.policy, &self.build_live_backend(by.state, picture)).map_err(|tried| {
+                let find = |picture| ResolverPipeline::find(words, near, want, list, by.policy, &self.build_live_backend(by.state, picture));
+                let picture = self.lock().picture_now().cloned();
+                // Only what no name fits is looked for in a picture.
+                find(picture).or_else(|tried| self.picture_if_it_rested().map_or(Err(tried), |picture| find(Some(picture)))).map_err(|tried| {
                     let said = list.and_then(|list| self.question(by.who, words, &look_up(words, near, want, list, by.policy), list, by.policy));
                     NoThing { said: said.unwrap_or_else(|| NOTHING_TO_READ.to_string()), tried }
                 })

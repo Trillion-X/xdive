@@ -37,14 +37,4 @@ import Testing
         #expect(!ElementContext.listsUnnamed(pressable: true, help: "", ancestor: ""))
         #expect(!ElementContext.listsUnnamed(pressable: false, help: "Delete", ancestor: "x"))
     }
-
-    @Test func clientStateCarriesTheFocusAndItsDialog() throws {
-        let s = ClientState(held: [], frontmostApp: nil, pointerX: 1, pointerY: 2, axFocus: (role: "AXButton", title: "OK"),
-                            focusContext: "Delete “Report 12”? This cannot be undone.")
-        let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(s)) as? [String: Any]
-        let focus = json?["ax_focus"] as? [String: String]
-        #expect(focus == ["role": "AXButton", "title": "OK", "context": "Delete “Report 12”? This cannot be undone."])
-        let bare = ClientState(held: [], frontmostApp: nil, pointerX: 1, pointerY: 2, axFocus: (role: "AXButton", title: "OK"), focusContext: " ")
-        #expect(bare.ax_focus?.context == nil)
-    }
 }

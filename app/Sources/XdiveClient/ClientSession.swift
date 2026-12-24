@@ -213,11 +213,7 @@ public final class ClientSession {
     public var microphoneOpen: (() -> Bool)?
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
-    var lastFocus: (role: String, title: String, context: String)?
-    var lastFocusAfter: String?  // the last command run when `lastFocus` was read
-    var lastRanCmd: String?  // cmd_id of the last command this client finished
     var seenCmds = SeenCommands()  // each cmd_id runs once per session
-    var readingFocus = false
     var stateTimer: Timer?
     /// The brain answered session.created and, for the brain the app
     /// started, proved it holds the owner token. Until then nothing leaves
@@ -412,7 +408,8 @@ public final class ClientSession {
         detachAllVirtualDisplays()
         // Electron apps and browsers asked for their accessibility tree go
         // back as they were: here, not on a capture restart inside the session.
-        if capturer != nil { SecureFieldMask.restoreManualAccessibility() }
+        if config.captureEnabled { SecureFieldMask.restoreManualAccessibility() }
+        screenRest?.cancel()
         tap?.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
@@ -471,7 +468,7 @@ public final class ClientSession {
         brainVerified = true
         ClientSession.current = self
         if config.captureEnabled {
-            startCapture()
+            wantScreen(for: 10)  // the first pictures show that xdive may see the screen
         } else if config.blankFrames {
             startBlankFrames()
         }
@@ -493,6 +490,43 @@ public final class ClientSession {
         }
         c.seq = max(c.seq, lastFrameSeq)
         return c
+    }
+
+    // MARK: Pictures only while somebody looks
+
+    /// Taking pictures all the time kept a Mac busy with nobody looking, so the service asks for them, and asks again in time.
+    /// Private mode never rests: there the capture also says which window input may reach.
+    func wantScreen(for seconds: Double) {
+        guard config.captureEnabled, !stopped else { return }
+        screenRest?.cancel()
+        if capturer == nil { startCapture() }
+        guard !config.isPrivate else { return }
+        let rest = DispatchWorkItem { [weak self] in self?.restScreen() }
+        screenRest = rest
+        DispatchQueue.main.asyncAfter(deadline: .now() + min(max(seconds, 1), 600), execute: rest)
+    }
+
+    private var screenRest: DispatchWorkItem?
+
+    func restScreen() {
+        screenRest?.cancel()
+        guard !config.isPrivate, !stopped else { return }
+        capturer?.stop()
+        capturer = nil
+        capturing = false
+        if framesHeld != nil { heldFrames(nil, since: 0) }
+    }
+
+    /// What is captured changed. One that rests goes on resting.
+    private func restartCaptureIfNeeded() {
+        guard config.captureEnabled, capturer != nil || config.isPrivate else { return }
+        lastCaptureFailure = nil
+        appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        appObservers.removeAll()
+        capturer?.stop()
+        capturer = nil
+        capturing = false
+        wantScreen(for: 60)
     }
 
     func startCapture() {
@@ -645,17 +679,6 @@ public final class ClientSession {
                 completion: completion
             )
         }
-    }
-
-    private func restartCaptureIfNeeded() {
-        guard config.captureEnabled else { return }
-        lastCaptureFailure = nil
-        appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
-        appObservers.removeAll()
-        capturer?.stop()
-        capturer = nil
-        capturing = false
-        startCapture()
     }
 
     /// Target window frame on a virtual display: inset 32pt below the top menu bar so macOS never clamps/rejects
@@ -829,6 +852,7 @@ public final class ClientSession {
     }
 
     func applySessionConfigure(_ c: SessionConfigure) {
+        if let seconds = c.screen_for_s { return wantScreen(for: seconds) }
         // Drive moves the real pointer: only the person's own setting allows it, never a message.
         if let modeRaw = c.mode, let newMode = InputMode(rawValue: modeRaw), newMode != .drive || config.driveConsent {
             config.mode = newMode
@@ -976,15 +1000,7 @@ public final class ClientSession {
         executor.targetApp = config.targetApp
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp
-        if captureNeedsRestart, config.captureEnabled {
-            lastCaptureFailure = nil
-            appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
-            appObservers.removeAll()
-            capturer?.stop()
-            capturer = nil
-            capturing = false
-            startCapture()
-        }
+        if captureNeedsRestart { restartCaptureIfNeeded() }
         lastState = nil
         publishState(force: true)
     }
@@ -1403,11 +1419,16 @@ public final class ClientSession {
     /// When ScreenCaptureKit last delivered a real frame (never the gray
     /// self-test frames). Proof that Screen Recording works even when
     /// `CGPreflightScreenCaptureAccess()` says it does not.
-    public private(set) var lastScreenFrameAt: Date?
+    public var lastScreenFrameAt: Date? {
+        // One that rests sends none. What it showed before it rested still holds.
+        let rests = config.captureEnabled && capturer == nil
+        return rests && screenFrameAt != nil ? Date(timeIntervalSinceNow: -1) : screenFrameAt
+    }
+    private var screenFrameAt: Date?
 
     /// Called on the main queue for every captured screen frame.
     public func noteScreenFrame(at date: Date = Date()) {
-        lastScreenFrameAt = date
+        screenFrameAt = date
     }
 
     func heldFrames(_ why: SecureFieldMask.Hold?, since: Double) {
@@ -1441,30 +1462,7 @@ public final class ClientSession {
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
         let frontName = Self.reportedFrontmost(name: front?.localizedName, pid: front?.processIdentifier,
                                                hasTarget: config.isPrivate, targetPID: targetPID)
-        // What Space or Return would press, for the brain's safety gate: read
-        // only from the app AX may read (the target, else the frontmost app),
-        // off the main thread so an app that hangs cannot stall the client;
-        // the next report carries it.
-        // Each read carries the last command that had run when it started
-        // (`after_cmd`): the brain discards a read that a later focus-moving
-        // command may have made stale, however late the read arrives.
-        if AXPermission.trusted, !readingFocus {
-            readingFocus = true
-            let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
-            let after = lastRanCmd
-            DispatchQueue.global(qos: .utility).async { [weak self] in
-                let f = AXSearch.focus(of: app)
-                DispatchQueue.main.async {
-                    self?.lastFocus = f
-                    self?.lastFocusAfter = after
-                    self?.readingFocus = false
-                }
-            }
-        }
-        let focus = lastFocus
-        var s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded(),
-                            axFocus: focus.map { ($0.role, $0.title) }, focusContext: focus?.context,
-                            focusAfterCmd: lastFocusAfter)
+        var s = ClientState(held: executor.held.names, frontmostApp: frontName, pointerX: p.x.rounded(), pointerY: p.y.rounded())
         // Its bundle id under the same rule, and only while keys go to it:
         // the safety gate lets Return in a text area run only in a short list
         // of editor apps it names.
@@ -2097,7 +2095,6 @@ public final class ClientSession {
         pendingVerifications.removeValue(forKey: cmd.cmd_id)
         inFlight = nil
         busy = !queue.isEmpty
-        lastRanCmd = cmd.cmd_id
         let res = commandResult(cmd, out, verification: verification)
         if let v = verification,
            mayTalk,

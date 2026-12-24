@@ -5,6 +5,7 @@
 mod act;
 mod line;
 mod marks;
+mod screen;
 mod strikes;
 mod things;
 
@@ -88,6 +89,7 @@ struct ComputerRpcInner {
     latest_frame: Option<FrameSnapshot>,
     prev_frame: Option<FrameSnapshot>,
     pre_act_frame_jpeg: Option<Vec<u8>>,
+    pictures: screen::Pictures,
     latest_frame_hash: Option<u64>,
     last_act_ts_ms: Option<i64>,
     element_store: ElementTableStore,
@@ -121,6 +123,7 @@ impl Default for ComputerRpcInner {
             latest_frame: None,
             prev_frame: None,
             pre_act_frame_jpeg: None,
+            pictures: screen::Pictures::default(),
             latest_frame_hash: None,
             last_act_ts_ms: None,
             element_store: ElementTableStore::new(8),
@@ -192,6 +195,7 @@ impl ComputerRpcHub {
             }
             if g.active_session.as_ref().is_none_or(|before| before.session_id != session_id) {
                 g.target_app = None; // the last session's
+                g.pictures_begin();
             }
             g.active_session = Some(ActiveSessionSlot {
                 session_id: session_id.to_string(),
@@ -271,6 +275,7 @@ impl ComputerRpcHub {
                 height: if height > 0 { height } else { prev_h },
                 ts_ms: now_epoch_ms(),
             });
+            g.picture_came();
         }
         self.frame_cv.notify_all();
     }
@@ -521,29 +526,9 @@ impl ComputerRpcHub {
                     .and_then(|v| v.as_f64())
                     .map(|s| (s.clamp(0.0, 15.0) * 1000.0) as u64)
             })
-            .unwrap_or(500);
-        let deadline = Instant::now() + Duration::from_millis(wait_ms);
-
-        let mut g = self
-            .inner
-            .lock()
-            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-
-        while g.latest_frame.is_none() && g.active_session.is_some() {
-            let rem = deadline.saturating_duration_since(Instant::now());
-            if rem.is_zero() {
-                break;
-            }
-            let (next_g, _) = self
-                .frame_cv
-                .wait_timeout(g, rem)
-                .map_err(|_| DaemonError::Internal("computer_rpc condvar poisoned".to_string()))?;
-            g = next_g;
-        }
-
-        let Some(frame) = g.latest_frame.clone() else {
-            return Err(DaemonError::BadRequest(NO_PICTURE_YET.to_string()));
-        };
+            .unwrap_or(screen::MAY_TAKE.as_millis() as u64);
+        let frame = self.picture(Duration::from_millis(wait_ms)).ok_or_else(|| DaemonError::BadRequest(NO_PICTURE_YET.to_string()))?;
+        let g = self.lock();
 
         let tasks: Vec<Value> = g.tasks.values().map(|t| t.to_mcp_json()).collect();
         let session_id = g
@@ -603,6 +588,7 @@ impl ComputerRpcHub {
             .and_then(|v| v.as_i64())
             .or_else(|| self.inner.lock().ok().and_then(|g| g.last_act_ts_ms));
 
+        self.picture(screen::MAY_TAKE);
         if let (Some(pre_seq), Some(act_ts)) = (pre_frame_seq, after_act_ts_ms) {
             if self.has_active_session() {
                 let target_ts = act_ts.saturating_add(policy.post_action_settle_ms as i64);
@@ -643,13 +629,13 @@ impl ComputerRpcHub {
                 .inner
                 .lock()
                 .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-            let post_b64 = g.latest_frame.as_ref().map(|f| base64_encode(&f.jpeg_bytes));
-            let post_seq = g.latest_frame.as_ref().map(|f| f.seq);
+            let post_b64 = g.picture_now().map(|f| base64_encode(&f.jpeg_bytes));
+            let post_seq = g.picture_now().map(|f| f.seq);
             let prior_bytes = g
                 .pre_act_frame_jpeg
                 .as_deref()
                 .or_else(|| g.prev_frame.as_ref().map(|f| f.jpeg_bytes.as_slice()));
-            let diff = match (prior_bytes, g.latest_frame.as_ref()) {
+            let diff = match (prior_bytes, g.picture_now()) {
                 (Some(prev), Some(curr)) => Some(diff_frame_bytes(prev, &curr.jpeg_bytes)),
                 _ => None,
             };
@@ -1091,17 +1077,13 @@ impl ComputerRpcHub {
             }
         }
 
-        let (frame, session_slot) = {
+        let frame = self.picture(screen::MAY_TAKE);
+        let session_slot = {
             let g = self
                 .inner
                 .lock()
                 .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-            (
-                g.latest_frame.clone(),
-                g.active_session
-                    .as_ref()
-                    .map(|s| (s.session_id.clone(), s.outbound_tx.clone())),
-            )
+            g.active_session.as_ref().map(|s| (s.session_id.clone(), s.outbound_tx.clone()))
         };
         let Some(frame) = frame else {
             return Err(DaemonError::BadRequest(NO_PICTURE_YET.to_string()));

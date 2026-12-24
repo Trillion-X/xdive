@@ -90,11 +90,8 @@ import Testing
         let create = SessionCreate(displays: [DisplayInfo(id: 1, widthPt: 10, heightPt: 10, scale: 2, originX: 0, originY: 0)],
                                    mode: .background, inputBackend: "ax+pid", targetApp: "FixtureApp")
         #expect(try keys(create).isSubset(of: known("SessionCreate")))
-        let state = ClientState(held: [], frontmostApp: nil, pointerX: 1, pointerY: 2, axFocus: (role: "AXButton", title: "Go"),
-                                focusContext: "Delete it?", focusAfterCmd: "c_000000000001")
-        let stateProps = defs["ClientState"]?["properties"] as? [String: Any]
-        let focusProps = (stateProps?["ax_focus"] as? [String: Any])?["properties"] as? [String: Any]
-        #expect(try keys(state.ax_focus!) == Set(focusProps?.keys ?? [:].keys))
+        let state = ClientState(held: [], frontmostApp: nil, pointerX: 1, pointerY: 2)
+        #expect(try keys(SessionConfigure(screen_for_s: 60)) == ["screen_for_s"] && known("SessionConfigure").contains("screen_for_s"))
         #expect(try keys(state).isSubset(of: known("ClientState")))
         let meta = FrameMeta(seq: 1, width: 2, height: 3, display: 1, scale: 2, changedRect: [], region: [0, 0, 1, 1], windows: 1,
                              captured: 0.5)
