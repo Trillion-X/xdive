@@ -889,6 +889,7 @@ mod tests {
 
     #[test]
     fn somebody_without_a_key_finds_gifs_too() {
+        let written = sticker_cache_written();
         let state = DaemonState::new(DaemonConfig::default());
         let cfg = load_providers_config(&state.discovery_roots_list());
         let sources = cfg["gif_providers"].as_array().expect("gif_providers");
@@ -908,7 +909,7 @@ mod tests {
         assert!(fetch_live_gifs(&json!({"gif_providers": [{"env_key": "A_KEY_NOBODY_HAS", "search_url": "https://example.invalid"}]}), &[], Some("cat"), 8, "").is_none());
         // Our own stickers are found all the same.
         assert!(search_media(&state, "bubble", "sticker", 8)["count"].as_u64() >= Some(1));
-        assert!(!sticker_cache_exists(), "a search wrote to the disk");
+        assert_eq!(sticker_cache_written(), written, "a search wrote to the disk");
     }
 
     /// KLIPY's answer as its own pages show it (docs.klipy.com/gifs-api/gifs-search-api, read December 24, 2026).
@@ -922,6 +923,7 @@ mod tests {
     /// The whole way, against a server that gives the recorded answer: the key this xDive came with, the address, the order.
     #[test]
     fn klipy_is_asked_with_our_key_and_its_answer_is_shown_as_it_came() {
+        let written = sticker_cache_written();
         use std::io::Read;
         let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let at = door.local_addr().unwrap();
@@ -949,12 +951,13 @@ mod tests {
         assert_eq!(found[0]["url"], "https://static.klipy.com/ii/935d/14/af/eUbp2uNc.webp");
         assert_eq!(found[0]["preview_url"], "https://static.klipy.com/ii/935d/14/af/SE72470w.webp?c=1");
         assert_eq!((&found[1]["url"], &found[1]["width"], &found[1]["height"]), (&json!("https://static.klipy.com/ii/77/cat.gif"), &json!(320), &json!(180)));
-        assert!(!sticker_cache_exists(), "a copy was kept");
+        assert_eq!(sticker_cache_written(), written, "a copy was kept");
         let _ = fs::remove_dir_all(root);
     }
 
-    fn sticker_cache_exists() -> bool {
-        home_dir().join(".xdive").join("sticker-cache").exists()
+    /// When something was last put there. An older xDive may have left its folder on this computer.
+    fn sticker_cache_written() -> Option<std::time::SystemTime> {
+        fs::metadata(home_dir().join(".xdive").join("sticker-cache")).and_then(|folder| folder.modified()).ok()
     }
 
     #[test]
