@@ -616,7 +616,9 @@ final class LiveSurfaceShareController: ObservableObject {
         })
         isStreamingMedia = started
         if !started, isSharing, self.roomID == roomID {
-            await endSharing(shared.isEmpty ? "Nothing was shared. Allow Screen Recording for xdive in System Settings, then try again."
+            await endSharing(!frameProducer.hidesPasswords
+                             ? "Nothing was shared. Allow Accessibility for xdive in System Settings, so it can hide your passwords. Then try again."
+                             : shared.isEmpty ? "Nothing was shared. Allow Screen Recording for xdive in System Settings, then try again."
                                  : "Nothing was shared. \(shared) isn't open.")
         }
     }

@@ -11,6 +11,7 @@ import XdiveCore
 
 private final class MockCaptureBackend: ActorSurfaceCaptureBackend, @unchecked Sendable {
     var hasScreenRecordingAccess: Bool = true
+    var hidesPasswords = true
     var shouldReturnNilStream: Bool = false
     private let lock = NSLock()
     private var _startedDisplayCalls = 0
@@ -529,6 +530,19 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
         screen.displayEnded?("ended")
         for _ in 0..<200 where ended.text == nil { try await Task.sleep(for: .milliseconds(20)) }
         #expect(ended.text == LiveShareFrameProducer.noPicture && !producer.isRunning)
+    }
+
+    /// Without Accessibility nobody can say where a password is.
+    @Test func nothingIsSharedWhenPasswordsCannotBeHidden() async throws {
+        let screen = MockCaptureBackend()
+        screen.hidesPasswords = false
+        let producer = LiveShareFrameProducer(captureBackend: screen, uploader: RecordingFrameUploader())
+        let target = LiveShareFrameProducer.PublishTarget(
+            signalOrigin: try #require(URL(string: "https://join.example")),
+            roomID: "room", surfaceID: "s", actorID: "host", hostToken: "h", e2eeRootKey: LiveShareE2EECrypto.generateRootKey()
+        )
+        #expect(await !producer.start(target: target))
+        #expect(screen.startedDisplayCalls == 0 && !producer.isRunning && !producer.hidesPasswords)
     }
 
     /// Choosing one app never sends anything else: not when it is closed, and not when its window closes.

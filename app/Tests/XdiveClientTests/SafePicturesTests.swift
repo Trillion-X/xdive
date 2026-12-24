@@ -49,7 +49,7 @@ import Testing
         var found = SecureFieldMask.Found.mask([])
         var windows: [pid_t: [PictureGate.Window]] = [:]
         var moment = PictureGate.Moment(front: 42, isSecret: false)
-        var before: UInt64 = 0, now = 100.0, shown = 0.0, leavesOut = false
+        var before: UInt64 = 0, now = 100.0, shown = 0.0, leavesOut = false, managersRun = false
         var asked: [SecureFieldMask.Scope] = [], got: [CVPixelBuffer] = []
         let shared: SafePictures.Shared
         lazy var safe: SafePictures = {
@@ -59,7 +59,8 @@ import Testing
                                         self?.leavesOut = isLeftOut(.init(pid: 9, rect: .zero)) && !isLeftOut(.init(pid: 8, rect: .zero))
                                         return self?.found ?? .hold(.focusedUnknown)
                                     },
-                                    windows: { [weak self] in self?.windows[$0] ?? [] }, display: { _ in SafePicturesTests.area },
+                                    windows: { [weak self] in self?.windows[$0] ?? [] },
+                                    managers: ManagerWindows(windows: { [] }, isOne: { _ in [] }, areRunning: { [weak self] in self?.managersRun ?? false }), display: { _ in SafePicturesTests.area },
                                     isFromBefore: { [weak self] in $0 < self?.before ?? 0 }, onPicture: { [weak self] in self?.got.append($0) })
             safe.gate.beside = beside
             safe.gate.rests = 1_000_000
@@ -70,9 +71,9 @@ import Testing
         init(_ shared: SafePictures.Shared = .display(1)) { self.shared = shared }
 
         /// Gives it a picture a second later, and what friends got of it.
-        func take(_ picture: CVPixelBuffer = SafePicturesTests.picture(), at seconds: Double = 5) -> CVPixelBuffer? {
+        func take(_ picture: CVPixelBuffer = SafePicturesTests.picture(), at seconds: Double = 5, later: Double = 1) -> CVPixelBuffer? {
             got = []
-            queue.sync { now += 1 }
+            queue.sync { now += later }
             safe.take(SafePicturesTests.sample(picture, at: seconds))
             for _ in 0..<3 { queue.sync {}; beside.sync {}; queue.sync {} }
             return got.last
@@ -101,13 +102,26 @@ import Testing
 
     @Test func theVideoGoesOnWhileNobodyCanTell() throws {
         let road = Road(), picture = Self.picture()
-        for why in [SecureFieldMask.Hold.focusedUnknown, .noAccess, .webFieldUnknown] {
+        for why in [SecureFieldMask.Hold.focusedUnknown, .webFieldUnknown] {
             road.found = .hold(why)
             #expect(road.take(picture) === picture)
         }
+        // Without Accessibility nothing is known of any app, so friends see nothing.
+        road.found = .hold(.noAccess)
+        #expect(Self.light(try #require(road.take(picture))).allSatisfy { $0.allSatisfy { $0 == 16 } })
         // What is known is black all the same.
         road.found = .init(verdict: .hold(.webPageHidden), known: [Self.field])
         #expect(Self.light(try #require(road.take(picture)))[20][20] == 16)
+    }
+
+    /// A password manager may open or be dragged between two pictures, with no other app coming to the front.
+    @Test func whileAPasswordManagerRunsEveryPictureIsAskedAbout() throws {
+        for (runs, asked) in [(false, 1), (true, 3)] {
+            let road = Road()
+            road.managersRun = runs
+            for _ in 0..<3 { _ = try #require(road.take(later: 0.02)) }
+            #expect(road.asked.count == asked)
+        }
     }
 
     @Test func whileASecretIsTypedNobodyKnowsWhereThatAppIsBlack() throws {

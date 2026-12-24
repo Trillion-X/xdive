@@ -673,6 +673,8 @@ public final class ActorSurfaceStreamToken: @unchecked Sendable {
 
 /// Abstract capture backend enabling hermetic unit testing of `ActorSurfaceStreamHub`.
 public protocol ActorSurfaceCaptureBackend: Sendable {
+    /// Whether a password can be kept out of its pictures now. Without that nothing goes to friends.
+    var hidesPasswords: Bool { get }
     var hasScreenRecordingAccess: Bool { get }
     func listWindowCandidates() async -> [ActorSurfaceWindowCandidate]
     func startWindowStream(
@@ -692,6 +694,10 @@ public protocol ActorSurfaceCaptureBackend: Sendable {
         onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken?
+}
+
+extension ActorSurfaceCaptureBackend {
+    public var hidesPasswords: Bool { true }
 }
 
 /// Dedicated `SCStream` output + delegate that converts only `.complete` dirty frames
@@ -832,6 +838,8 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
     let isForFriends: Bool
 
     public init(isForFriends: Bool = false) { self.isForFriends = isForFriends }
+
+    public var hidesPasswords: Bool { !isForFriends || AXIsProcessTrusted() }
 
     public var hasScreenRecordingAccess: Bool {
         CGPreflightScreenCaptureAccess()
@@ -1818,6 +1826,8 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         self.uploader = uploader
     }
 
+    public var hidesPasswords: Bool { captureBackend.hidesPasswords }
+
     /// Starts live capture and encrypted frame publication for `target`.
     /// Sends only what was chosen: when that app or display is not there it sends nothing and returns false,
     /// and when the app's window or the room closes it stops and calls `onStopped`.
@@ -1828,6 +1838,7 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         onFramePublished: (@Sendable (Int) -> Void)? = nil
     ) async -> Bool {
         stop()
+        guard hidesPasswords else { return false }
 
         let run = UUID()
         lock.lock()

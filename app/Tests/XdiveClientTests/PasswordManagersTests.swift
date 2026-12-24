@@ -52,6 +52,17 @@ import Testing
         #expect(managers.toCover().isEmpty)
     }
 
+    /// Behind another window it is hidden already, and that window stays whole. xDive's own aren't in the picture, so they hide nothing.
+    @Test func onlyWhatIsSeenOfAManagersWindowIsCovered() {
+        let safe = CGRect(x: 0, y: 0, width: 400, height: 400), front = CGRect(x: 200, y: 0, width: 400, height: 400)
+        func covered(by pid: pid_t) -> [CGRect] {
+            ManagerWindows(windows: { [.init(id: 1, pid: pid, rect: front), .init(id: 2, pid: 7, rect: safe)] }, isOne: { _ in [7] }).toCover(without: { $0.pid == 9 })
+        }
+        let inside = CGPoint(x: 300, y: 200), left = CGPoint(x: 100, y: 200)
+        #expect(covered(by: 8).contains { $0.contains(left) } && !covered(by: 8).contains { $0.contains(inside) })
+        #expect(covered(by: 9) == [safe])
+    }
+
     /// What leaves this Mac goes through the check; what the person sees of their own AIs doesn't need it.
     @Test func whatFriendsGetIsChecked() {
         #expect(ScreenCaptureKitSurfaceBackend.forFriends.isForFriends && !ScreenCaptureKitSurfaceBackend.shared.isForFriends)

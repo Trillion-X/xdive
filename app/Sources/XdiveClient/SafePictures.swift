@@ -40,7 +40,11 @@ final class SafePictures: @unchecked Sendable {
             let scope: SecureFieldMask.Scope = if case .window(_, let app) = shared { .app(app) } else { .screen(front: now.front) }
             var found = look(scope, shown, changed, isLeftOut)
             if case .hold(let why) = found.verdict { found.verdict = .mask(found.known + Self.unknown(why, now, in: scope, windows)) }
-            if case .display = shared, case .mask(let fields) = found.verdict { found.verdict = .mask(fields + managers.toCover()) }
+            if case .display = shared, case .mask(let fields) = found.verdict { 
+                found.verdict = .mask(fields + managers.toCover(without: isLeftOut))
+                // One may open or be dragged while no other app comes to the front, so each picture is asked about.
+                if managers.areRunning() { found.servesOnce = true }
+            }
             return .init(found: found)
         }, fields: { if case .mask(let fields) = $0.verdict { fields } else { nil } })
         gate.pass = { [weak self] picture, cover in self?.hand(picture, cover) }
@@ -50,6 +54,7 @@ final class SafePictures: @unchecked Sendable {
     /// only app that is shared as long as that one isn't known.
     static func unknown(_ why: SecureFieldMask.Hold, _ now: PictureGate.Moment, in scope: SecureFieldMask.Scope,
                         _ windows: (pid_t) -> [PictureGate.Window]) -> [CGRect] {
+        if why == .noAccess { return [CGRect(x: -1e6, y: -1e6, width: 2e6, height: 2e6)] }  // nobody can say where a password is: all of it
         var app = now.isSecret || why == .noBounds ? now.front : nil
         if case .app(let only) = scope, app != only { app = why == .appUnknown ? only : nil }  // it is typed elsewhere
         return app.map(windows)?.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) } ?? []
@@ -123,18 +128,25 @@ final class ManagerWindows {
     private let windows: () -> [SecureFieldMask.Window]
     private let isOne: ([pid_t]) -> Set<pid_t>
     private let now: () -> Double
+    let areRunning: () -> Bool
     /// Where one was a moment ago, for pictures that are still on their way.
     private var before: [(rect: CGRect, at: Double)] = []
     static let onItsWay = 1.0
 
     init(windows: @escaping () -> [SecureFieldMask.Window] = { SecureFieldMask.windowsOnScreen() },
-         isOne: @escaping ([pid_t]) -> Set<pid_t> = { PasswordManagers.among($0) }, now: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }) {
-        (self.windows, self.isOne, self.now) = (windows, isOne, now)
+         isOne: @escaping ([pid_t]) -> Set<pid_t> = { PasswordManagers.among($0) }, areRunning: @escaping () -> Bool = { !PasswordManagers.running().isEmpty },
+         now: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }) {
+        (self.windows, self.isOne, self.areRunning, self.now) = (windows, isOne, areRunning, now)
     }
 
-    func toCover() -> [CGRect] {
+    /// What can be seen of them: what is behind another window is left alone. `isLeftOut`: a window that is not in the picture.
+    func toCover(without isLeftOut: (SecureFieldMask.Window) -> Bool = { $0.pid == getpid() }) -> [CGRect] {
         let all = windows(), its = isOne(Array(Set(all.map(\.pid)))), t = now()
-        let here = all.filter { its.contains($0.pid) }.map(\.rect)
+        var here = [CGRect](), over = [CGRect]()
+        for window in all where !isLeftOut(window) {
+            if its.contains(window.pid) { here += over.reduce([window.rect]) { rest, hidden in rest.flatMap { PictureGate.outside($0, hidden) } } }
+            over += window.hidden
+        }
         before = before.filter { t - $0.at < Self.onItsWay && !here.contains($0.rect) } + here.map { ($0, t) }
         return before.map(\.rect)
     }
