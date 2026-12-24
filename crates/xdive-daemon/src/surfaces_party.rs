@@ -3983,6 +3983,11 @@ fn list_grants_locked(g: &SurfacesPartyInner) -> Vec<Value> {
         .collect()
 }
 
+/// A grant counts only when this Mac stored it, it is on, it has not run out, it names `sender`, and it is
+/// for `recipient`. The caller's value can only name a stored grant, never be one: a name that matches no
+/// stored grant that passes these checks is refused. Party grants (`owner<-peer`) are for their owner. A share
+/// grant is for the owner of the room it names (this Mac's owner, or the name they host it under); a share on another kind of target has no
+/// stored owner, so it is refused. An end the code can't read as a time is an end that has passed.
 fn has_valid_party_or_share_grant_locked(
     g: &SurfacesPartyInner,
     sender: &str,
@@ -3992,54 +3997,35 @@ fn has_valid_party_or_share_grant_locked(
     if sender == recipient {
         return (true, Some(format!("self:{sender}")));
     }
-    // 1. Check PartyRoomStore pairwise grants
-    let pair_key = format!("{recipient}<-{sender}");
-    if let Some(gr) = g.party.grants.get(&pair_key) {
-        if gr.get("active").and_then(|v| v.as_bool()).unwrap_or(true) {
-            let gref = gr
-                .get("grant_ref")
-                .and_then(|v| v.as_str())
-                .map(String::from)
-                .or_else(|| Some(pair_key));
-            return (true, gref);
-        }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+    let not_run_out = |until: Option<&str>| match until.map(str::trim).filter(|u| !u.is_empty()) {
+        None => true,
+        Some(u) => crate::app_status::parse_iso_timestamp(u).is_some_and(|t| t > now),
+    };
+    let party = g.party.grants.values().filter_map(|gr| {
+        let for_this_pair = gr.get("owner_actor_id").and_then(Value::as_str) == Some(recipient)
+            && gr.get("peer_actor_id").and_then(Value::as_str) == Some(sender);
+        let on = gr.get("active").and_then(Value::as_bool) == Some(true);
+        let until = gr.get("until").and_then(Value::as_str);
+        let name = gr.get("grant_ref").and_then(Value::as_str)?;
+        (for_this_pair && on && not_run_out(until)).then(|| name.to_string())
+    });
+    let share = g.grants.values().filter_map(|rec| {
+        let owned_by_recipient = rec.target_type == "surface-room"
+            && g.rooms.get(&rec.target_id).is_some_and(|room| recipient == OWNER || room.host_actor == recipient);
+        let names_sender = rec.principals.iter().any(|p| p == sender);
+        (rec.active && names_sender && owned_by_recipient && not_run_out(rec.until.as_deref()))
+            .then(|| rec.grant.clone())
+    });
+    let named = inline_grant.and_then(|v| {
+        v.as_str()
+            .or_else(|| v.get("grant").and_then(Value::as_str))
+            .or_else(|| v.get("grant_ref").and_then(Value::as_str))
+    });
+    match party.chain(share).find(|name| named.map_or(true, |n| n == name.as_str())) {
+        Some(name) => (true, Some(name)),
+        None => (false, None),
     }
-    // 2. Check ShareAnything grants covering sender on recipient's target or any active grant listing sender
-    for rec in g.grants.values() {
-        if rec.active && rec.principals.iter().any(|p| p == sender) {
-            return (true, Some(rec.grant.clone()));
-        }
-    }
-    // 3. Check explicit inline grant reference matching an active grant in either store
-    if let Some(ig) = inline_grant {
-        if let Some(gstr) = ig.as_str() {
-            if let Some(rec) = g.grants.get(gstr) {
-                if rec.active {
-                    return (true, Some(rec.grant.clone()));
-                }
-            }
-            if g.party
-                .grants
-                .values()
-                .any(|v| v.get("grant_ref").and_then(|x| x.as_str()) == Some(gstr))
-            {
-                return (true, Some(gstr.to_string()));
-            }
-        } else if let Some(obj) = ig.as_object() {
-            if obj.get("active").and_then(|v| v.as_bool()) == Some(true)
-                || obj.get("verified").and_then(|v| v.as_bool()) == Some(true)
-            {
-                let gref = obj
-                    .get("grant")
-                    .or_else(|| obj.get("grant_ref"))
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .unwrap_or_else(|| format!("inline:{sender}"));
-                return (true, Some(gref));
-            }
-        }
-    }
-    (false, None)
 }
 
 fn has_live_session_locked(g: &SurfacesPartyInner, sender: &str, recipient: &str) -> bool {
@@ -5051,6 +5037,78 @@ mod tests {
         let _ = relay.wait();
         assert!(ask("share_revoke", gone).is_err(), "said stopped while the relay never heard");
         assert!(ask("surface_list", json!({})).unwrap()["invites"].get("actor:maya").is_some());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A grant counts only when this Mac stored it, it is on, it has not run out, it names the sender and it is
+    /// for the recipient. A made-up grant, one for somebody else, one that ran out and one switched off are each
+    /// refused. A real one works, with or without an end, and a name that is not a stored grant is refused.
+    #[test]
+    fn a_grant_counts_only_when_stored_on_in_time_and_for_this_pair() {
+        let dir = temp_test_dir("grant-check");
+        let store = SurfacesPartyStore::new(&dir, &[]);
+        let mut g = store.inner.lock().unwrap();
+        let later = "2999-01-01T00:00:00Z";
+        let pass = |owner: &str, peer: &str, on: bool| json!({
+            "grant_ref": format!("pgrant:{owner}<-{peer}"), "owner_actor_id": owner,
+            "peer_actor_id": peer, "active": on,
+        });
+        g.party.grants.insert("owner<-friend".into(), pass("owner", "friend", true));
+        g.party.grants.insert("owner<-off".into(), pass("owner", "off", false));
+        g.rooms.insert("room-1".into(), SharedSurfaceRoom { room_id: "room-1".into(), host_actor: "owner".into(), ..Default::default() });
+        let share = |name: &str, principal: &str, on: bool, until: Option<&str>| ShareGrantRecord {
+            grant: name.into(), target_type: "surface-room".into(), target_id: "room-1".into(),
+            title: String::new(), principals: vec![principal.into()], actor_capabilities: BTreeMap::new(),
+            until: until.map(String::from), link_key_digest: None, active: on, created_at: later.into(), updated_at: later.into(),
+        };
+        g.grants.insert("grant:surface-room:room-1".into(), share("grant:surface-room:room-1", "maya", true, Some(later)));
+        g.grants.insert("grant:surface-room:old".into(), share("grant:surface-room:old", "lee", true, Some("2001-01-01T00:00:00Z")));
+        g.grants.insert("grant:surface-room:off".into(), share("grant:surface-room:off", "kim", false, Some(later)));
+        g.grants.insert("grant:surface-room:open".into(), share("grant:surface-room:open", "pat", true, None));
+        g.grants.insert("grant:surface-room:blank".into(), share("grant:surface-room:blank", "ada", true, Some("")));
+        g.grants.insert("grant:surface-room:words".into(), share("grant:surface-room:words", "ivy", true, Some("until I stop it")));
+
+        let granted = |sender: &str, recipient: &str, named: Option<Value>| {
+            has_valid_party_or_share_grant_locked(&g, sender, recipient, named.as_ref()).0
+        };
+        assert!(granted("friend", "owner", None), "a real knock grant was refused");
+        assert!(granted("maya", "owner", Some(json!("grant:surface-room:room-1"))), "a real share was refused");
+        assert!(granted("maya", "owner", Some(json!({ "grant": "grant:surface-room:room-1" }))));
+        assert!(granted("pat", "owner", None), "a share with no end was refused");
+        assert!(granted("ada", "owner", None), "a share with a blank end was refused");
+        assert!(granted("maya", OWNER, None), "every room here is this Mac's owner's, whatever name they host it under");
+        // A made-up grant: a caller who writes active and verified names nothing stored.
+        assert!(!granted("friend", "owner", Some(json!({ "active": true, "verified": true, "grant": "pgrant:made-up" }))));
+        assert!(!granted("maya", "owner", Some(json!("grant:surface-room:nope"))));
+        // Somebody else's: the same grant is not for another recipient, and a name does not move it.
+        assert!(!granted("friend", "someone-else", None));
+        assert!(!granted("maya", "someone-else", None));
+        assert!(!granted("friend", "owner", Some(json!("grant:surface-room:room-1"))), "a share named for another sender");
+        // One that ran out, one switched off, and an end that is not a time.
+        assert!(!granted("lee", "owner", None), "a share that ran out was accepted");
+        assert!(!granted("kim", "owner", None), "a share switched off was accepted");
+        assert!(!granted("off", "owner", None), "a knock grant switched off was accepted");
+        assert!(!granted("ivy", "owner", None), "an end that is not a time was accepted");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A party grant as the installed version writes it to party-state.json still works after the update.
+    #[test]
+    fn a_party_grant_saved_by_the_installed_version_still_works() {
+        let dir = temp_test_dir("grant-old-file");
+        let saved = json!({
+            "schema_version": "party-state-v1", "rooms": {}, "knocks": {}, "roster": {}, "sessions": {},
+            "grants": { "owner<-friend": {
+                "grant_ref": "pgrant:owner<-friend", "owner_actor_id": "owner", "peer_actor_id": "friend",
+                "grant_scope": "view_draw", "capabilities": ["view", "draw"], "active": true,
+                "made_by": "owner", "created_at": "2026-12-01T10:00:00Z",
+            } },
+        });
+        fs::write(dir.join("party-state.json"), saved.to_string()).unwrap();
+        let store = SurfacesPartyStore::new(&dir, &[]);
+        let g = store.inner.lock().unwrap();
+        assert_eq!(has_valid_party_or_share_grant_locked(&g, "friend", "owner", None).1.as_deref(), Some("pgrant:owner<-friend"));
+        assert!(!has_valid_party_or_share_grant_locked(&g, "friend", "someone-else", None).0);
         let _ = fs::remove_dir_all(&dir);
     }
 }
