@@ -224,6 +224,7 @@ public final class LiveMarks: ObservableObject {
         case .box: return MarkShape.box(thing, seed: seed, look)
         case .highlight: return MarkShape.highlight(thing, look)
         case .underline: return MarkShape.underline(thing, look)
+        case .cross: return MarkShape.cross(thing, look)
         case .cover: return MarkShape.cover(thing, look)
         case .arrow, .line: return MarkShape.line(from: thing, to: to ?? thing, arrow: kind == .arrow, look)
         case .draw: return path.flatMap { MarkShape.path($0, in: thing, look) } ?? .empty

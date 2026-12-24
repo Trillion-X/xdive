@@ -13,9 +13,9 @@ public struct MarkSpotWire: Codable, Equatable, Sendable {
     public var words: String?
 }
 
-/// The ten kinds of mark an AI can ask for.
+/// The kinds of mark an AI can ask for.
 public enum MarkKind: String, Codable, Equatable, Sendable, CaseIterable {
-    case circle, box, highlight, underline, arrow, line, label, step, cover, draw
+    case circle, box, highlight, underline, cross, arrow, line, label, step, cover, draw
 }
 
 /// One mark as an AI asked for it.

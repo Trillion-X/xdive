@@ -1,5 +1,5 @@
 {
-  "_about": "Family mark: ink drawn over a screen to show what is meant (a circle round a thing, a box, an underline, a highlight, an arrow, a cover that hides something private, a free line). Lengths are points. `ink` is the pen. `hand` is how a hand goes round something: it comes in from outside, passes its own start and leaves to the outside, so the ends cross. `room` is the air round the thing. `draw` is how fast the pen moves. `points` thins a person's own line. What each row means stands beside it in MarkLook.swift. A label uses the cursor's card (cursor.json). A colour is {light, dark} or one string: a key of screen-look-palette.json, or #RRGGBB, with an optional @opacity.",
+  "_about": "Family mark: ink drawn over a screen to show what is meant (a circle round a thing, a box, an underline, a cross through it, a highlight, an arrow, a cover that hides something private, a free line). Lengths are points. `ink` is the pen. `hand` is how a hand goes round something: it comes in from outside, passes its own start and leaves to the outside, so the ends cross. `room` is the air round the thing. `draw` is how fast the pen moves. `points` thins a person's own line. What each row means stands beside it in MarkLook.swift. A label uses the cursor's card (cursor.json). A colour is {light, dark} or one string: a key of screen-look-palette.json, or #RRGGBB, with an optional @opacity.",
   "ink": {
     "width": 3.4,
     "pressure": 0.2,
@@ -13,6 +13,7 @@
   "room": { "circle": 10, "box": 7, "underline": 4, "highlight": 2, "cover": 2 },
   "box": { "cornerRadius": 9 },
   "underline": { "reach": 5, "bow": 1.4 },
+  "cross": { "reach": 6, "bow": 2, "rise": 1.5, "wide": 3 },
   "highlight": { "opacity": 0.32, "lineHeight": 26, "between": 2, "cornerRadius": 4 },
   "arrow": { "gap": 7, "bow": 0.12, "bowMost": 42, "head": 14, "headDegrees": 34 },
   "label": { "lines": 4 },

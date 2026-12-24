@@ -120,6 +120,23 @@ public struct MarkShape: Equatable, Sendable {
         return ink([evenly(line, look)], look)
     }
 
+    /// Crosses the thing out: one stroke through a line of words, and two from corner to corner through anything else.
+    public static func cross(_ thing: CGRect, _ look: MarkLook) -> MarkShape {
+        guard valid(thing) else { return .empty }
+        let rows = look.cross, out = thing.insetBy(dx: -CGFloat(rows.reach), dy: -CGFloat(rows.reach))
+        func stroke(_ from: CGPoint, _ to: CGPoint) -> [CGPoint] {
+            let long = max(distance(from, to), 1e-9)
+            return evenly((0...24).map { index in
+                let u = CGFloat(index) / 24, on = mix(from, to, u), bow = CGFloat(rows.bow) * sin(.pi * u)
+                return CGPoint(x: on.x + (to.y - from.y) / long * bow, y: on.y - (to.x - from.x) / long * bow)
+            }, look)
+        }
+        if thing.height < CGFloat(look.highlight.lineHeight) * 2, thing.width > thing.height * CGFloat(rows.wide) {
+            return ink([stroke(CGPoint(x: out.minX, y: thing.midY + CGFloat(rows.rise)), CGPoint(x: out.maxX, y: thing.midY - CGFloat(rows.rise)))], look)
+        }
+        return ink([stroke(out.origin, CGPoint(x: out.maxX, y: out.maxY)), stroke(CGPoint(x: out.maxX, y: out.minY), CGPoint(x: out.minX, y: out.maxY))], look)
+    }
+
     /// Flat swipes over the thing: one for each `highlight.lineHeight` of its height, each with its centre line for the pen.
     public static func highlight(_ thing: CGRect, _ look: MarkLook) -> MarkShape {
         guard valid(thing) else { return .empty }

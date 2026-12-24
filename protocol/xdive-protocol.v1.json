@@ -4757,6 +4757,7 @@
             "box",
             "highlight",
             "underline",
+            "cross",
             "arrow",
             "line",
             "label",

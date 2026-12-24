@@ -541,6 +541,9 @@ fn a_thing_is_marked_by_its_name_and_the_answer_says_what_it_is() {
         (json!({ "at": [600, 300] }), goes("Circled the place at 600 300."), "circle 578 278 44 44"),
         (json!({ "box": [50, 0, 50, 100] }), goes("Drew a box round that part of the screen."), "box 500 0 500 800"),
         (json!({ "at": "Notes", "box": [0, 0, 50, 100], "kind": "underline" }), goes("Underlined that part of \"Notes\", a field."), "underline 100 300 100 30 #3"),
+        (json!({ "at": "Next", "kind": "strikethrough" }), goes("Crossed out \"Next\", text."), "cross 110 205 40 20 #6"),
+        (json!({ "at": "Notes", "kind": "line" }), goes("Crossed out \"Notes\", a field."), "cross 100 300 200 30 #3"),
+        (json!({ "at": "Notes", "to": "Next", "kind": "line" }), goes("Drew a line from \"Notes\", a field to \"Next\", a button."), "line 100 300 200 30 #3 to 100 200 80 30 #2"),
         (json!({ "text": "Look at this" }), goes("Wrote \"Look at this\" on the screen."), "label text \"Look at this\""),
         (json!({ "text": "Your name", "at": "Notes", "kind": "note" }), goes("Wrote \"Your name\" beside \"Notes\", a field."), "label 100 300 200 30 #3 text \"Your name\""),
         (json!({ "draw": "M 0 0 L 10 10", "at": "Notes" }), goes("Drew it over \"Notes\", a field."), "draw 100 300 200 30 #3 draw \"M 0 0 L 10 10\""),
@@ -571,7 +574,7 @@ fn several_things_are_marked_in_one_call() {
     assert_eq!(drawn, ["underline 100 300 200 30 #3 keep", "underline 110 205 40 20 #6", "underline 900 700 40 40 #9 keep"]);
 
     let (told, drawn) = app.mark(json!({ "marks": vec![json!({ "at": "Next" }); 20] }));
-    assert!(told.contains("Only the first 12 were asked for") && drawn.len() == 12, "{told}");
+    assert!(told.starts_with("Circled \"Next\", a button, 12 times.\nOnly the first 12 were asked for") && drawn.len() == 12, "{told}");
 }
 
 /// An AI marks things by their names with a tool of its own. A room draws for a friend with lines, as before.
@@ -725,7 +728,6 @@ fn when_nothing_is_drawn_it_says_why() {
     let why = |ask: Value| app.mark(ask).0;
     assert_eq!(why(json!({})), "no: Give at, the words on the thing you mean, like \"Send\".");
     assert_eq!(why(json!({ "kind": "label", "at": "Next" })), "no: Give text, the words to write.");
-    assert_eq!(why(json!({ "kind": "line", "at": "Next" })), "no: Give at, the words on the thing you mean, like \"Send\".");
     assert_eq!(why(json!({ "draw": "a cat" })), "no: That path could not be read. draw takes an SVG path, like M 0 0 L 100 50.");
     assert!(why(json!({ "box": [1, 2] })).starts_with("no: Give box as left, top, width and height"));
     assert!(why(json!({ "at": "Open" })).starts_with("no: 2 things are named \"Open\", from the top: #1 "));

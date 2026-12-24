@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Ink drawn over a screen to show what is meant: circles, boxes, underlines, highlights, arrows, covers and free lines.
+/// Ink drawn over a screen to show what is meant: circles, boxes, underlines, crosses, highlights, arrows, covers and free lines.
 /// Lengths are points unless a row says otherwise. Row path: `mark`.
 public struct MarkLook: LookRows {
     public static var key: String { "mark" }
@@ -10,6 +10,7 @@ public struct MarkLook: LookRows {
     public var room: MarkRoomRows
     public var box: MarkBoxRows
     public var underline: MarkUnderlineRows
+    public var cross: MarkCrossRows
     public var highlight: MarkHighlightRows
     public var arrow: MarkArrowRows
     public var label: MarkLabelRows
@@ -73,6 +74,15 @@ public struct MarkBoxRows: Codable, Sendable, Equatable {
 public struct MarkUnderlineRows: Codable, Sendable, Equatable {
     public var reach: Double
     public var bow: Double
+}
+
+/// What crosses a thing out: how far it reaches past the thing, its bow, and how much it rises on its way to the right. A line of
+/// words, more than `wide` times as wide as it is high, is crossed out by one stroke.
+public struct MarkCrossRows: Codable, Sendable, Equatable {
+    public var reach: Double
+    public var bow: Double
+    public var rise: Double
+    public var wide: Double
 }
 
 public struct MarkHighlightRows: Codable, Sendable, Equatable {

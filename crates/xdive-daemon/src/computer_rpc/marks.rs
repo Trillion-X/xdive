@@ -45,6 +45,7 @@ struct Kind {
     needs: Vec<String>,
     #[serde(default)]
     several: Several,
+    alone: Option<String>,
     #[serde(default)]
     words_first: bool,
     #[serde(default)]
@@ -124,6 +125,7 @@ impl Asked {
             _ => "circle",
         };
         let kind = named.and_then(self::kind).or_else(|| self::kind(fits)).expect("every kind that is chosen here is a row");
+        let kind = kind.alone.as_deref().filter(|_| at.len() == 1 && to.is_empty()).and_then(self::kind).unwrap_or(kind);
         if kind.several != Several::Next {
             at.append(&mut to); // a box from one thing to another goes round both
         } else if to.is_empty() && at.len() < 2 {
@@ -268,9 +270,10 @@ impl ComputerRpcHub {
         let marks: Vec<&Value> = ready.iter().flatten().map(|mark| &mark.wire).collect();
         let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
         let answer = if marks.is_empty() { Value::Null } else { self.ask_app("mark.show", &id, json!({ "cmd_id": id, "by": shown_as(state, &who), "marks": marks }), MAY_TAKE) };
-        let mut told: Vec<String> = Vec::new();
+        let mut lines: Vec<(String, usize)> = Vec::new(); // and how often that was drawn
         let mut drawn: Vec<&Mark> = Vec::new();
         for mark in &ready {
+            let before = drawn.len();
             let line = match mark {
                 Err(why) => why.clone(),
                 Ok(mark) => match refused(mark, &answer) {
@@ -281,10 +284,13 @@ impl ComputerRpcHub {
                     }
                 },
             };
-            if !told.contains(&line) {
-                told.push(line);
+            let once = usize::from(drawn.len() > before);
+            match lines.iter_mut().find(|(told, _)| *told == line) {
+                Some((_, times)) => *times += once,
+                None => lines.push((line, once)),
             }
         }
+        let mut told: Vec<String> = lines.into_iter().map(|(line, times)| if times > 1 { format!("{}, {times} times.", line.trim_end_matches('.')) } else { line }).collect();
         if too_many {
             told.push(format!("Only the first {} were asked for: more at once would hide the screen.", rows().at_once));
         }

@@ -91,7 +91,7 @@
                 }
               }
             ],
-            "description": "What to mark: the words on it, like \"Send\", a number like \"#7\", or a place like \"640 400\". A list marks several."
+            "description": "What to mark: the words on it, like \"Send\", a number like \"#7\", or a place like \"640 400\", x y from the picture. A list marks several."
           },
           "kind": {
             "type": "string",
@@ -100,13 +100,14 @@
               "box",
               "highlight",
               "underline",
+              "cross",
               "arrow",
               "line",
               "label",
               "step",
               "cover"
             ],
-            "description": "What to draw. circle without it. step numbers the things in at, label only writes text, cover hides something."
+            "description": "What to draw. circle without it. cross crosses it out, step numbers the things in at, label only writes text, cover hides something."
           },
           "to": {
             "type": "string",
@@ -222,7 +223,7 @@
           },
           "at": {
             "type": "string",
-            "description": "Where it stays: the words on a thing, like \"Send\", or a place like \"640 400\". \"back\": it goes where it works again."
+            "description": "Where it stays: the words on a thing, like \"Send\", or a place like \"640 400\", x y from the picture. \"back\": it goes where it works again."
           },
           "when": {
             "type": "object",
