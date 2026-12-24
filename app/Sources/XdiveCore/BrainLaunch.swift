@@ -146,7 +146,7 @@ public enum BrainLaunch {
     }
 
     /// Who signs an owner proof. The two labels keep the app's proof from
-    /// being replayed as the brain's (src/xdive/server/__init__.py).
+    /// being replayed as the brain's.
     public enum OwnerRole: String, Sendable {
         case app = "xdive owner app\n"
         case brain = "xdive owner brain\n"
@@ -211,8 +211,7 @@ public enum BrainLaunch {
         return note
     }
 
-    /// Auth schemes beyond Bearer and Basic (src/xdive/redact.py
-    /// `_AUTH_SCHEMES`): after `Authorization:` the token is the word after
+    /// Auth schemes beyond Bearer and Basic: after `Authorization:` the token is the word after
     /// the scheme.
     static let authSchemes = #"(?:Token|ApiKey|API-Key|OAuth|Digest|Negotiate|Hawk|Mutual|HOBA|MAC|HMAC|AWS4-HMAC-SHA256|SCRAM-SHA-[0-9]+)"#
 
@@ -476,7 +475,6 @@ public enum BrainLaunch {
                 out.append(URL(fileURLWithPath: bundlePath)
                     .appendingPathComponent("Contents/Resources/brain/tools/route-model-calls/read-data/vendors.json"))
                 let root = URL(fileURLWithPath: BrainLaunch.rootNextTo(bundlePath: bundlePath))
-                out.append(root.appendingPathComponent("src/xdive/vendors.json"))
                 out.append(root.appendingPathComponent("tools/route-model-calls/read-data/vendors.json"))
             }
             #if DEBUG
@@ -485,7 +483,6 @@ public enum BrainLaunch {
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
                 .deletingLastPathComponent()
-            out.append(sourceRoot.appendingPathComponent("src/xdive/vendors.json"))
             out.append(sourceRoot.appendingPathComponent("tools/route-model-calls/read-data/vendors.json"))
             #endif
             return out
@@ -583,9 +580,8 @@ public enum BrainLaunch {
         public static func staysLocal(brainReported: Bool?) -> Bool { brainReported == true }
     }
 
-    /// The answer routes file of this app: the hearing row staged into the bundle the way brain_tools stages every
-    /// copied tool (scripts/dmg_brain.py stage_tools, src/xdive/brain_tools.json `route-model-calls`). Only the
-    /// bundle is read at run time: never a Workshop place, a checkout or a home folder. nil when the bundle has none.
+    /// The answer routes file of this app: the hearing row staged into the bundle by
+    /// scripts/stage-tool-data.sh. Only the bundle is read at run time: never a Workshop place, a checkout or a home folder. nil when the bundle has none.
     public static func bundledAnswerRoutesFile(bundlePath: String, exists: (String) -> Bool) -> String? {
         guard bundlePath.hasPrefix("/") else { return nil }
         let routes = bundlePath + "/Contents/Resources/brain/tools/route-model-calls/src/model-routes.json"

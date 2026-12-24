@@ -1,7 +1,6 @@
 //! Native arm64 Rust MCP Bridge & Auth Protocol Engine for `xdive-daemon`.
 //!
-//! Single authority (L101) replacing duplicated pure-Python protocol/auth/framing logic in
-//! `src/xdive/mcp/__init__.py`:
+//! Protocol, auth and framing:
 //! - `LocalHTTP` Bearer token validation & constant-time Authorization header check
 //! - Loopback `127.0.0.1:<port>` bind parsing
 //! - Windows loopback endpoint file reader (`control-<port>.json`)

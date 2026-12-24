@@ -106,9 +106,6 @@ make_app() {
     cp "$file" "$app/Contents/Resources/$(basename "$file")"
   done
   if [ "$name" = xdive ]; then
-    # The benchmark's model picks (best overall, best value, best local per
-    # provider), read by the app for its defaults and the Models page.
-    cp ../src/xdive/model_picks.json "$app/Contents/Resources/model_picks.json"
     # SwiftPM resource bundles (e.g. xdive_XdiveClient.bundle containing official brand logos).
     for bundle in "$BIN"/*.bundle; do
       [ -d "$bundle" ] || continue

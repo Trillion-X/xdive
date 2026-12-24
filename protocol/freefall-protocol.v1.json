@@ -2523,6 +2523,134 @@
             "null"
           ],
           "description": "True when the actor row has been classified as an idle zombie."
+        },
+        "harness_kind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Harness kind, any self-describing string."
+        },
+        "modalities": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "What it can take in or give out, such as audio."
+        },
+        "operated_targets": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "What it operates, such as screen."
+        },
+        "room_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The room it is in; absent means the main room."
+        },
+        "ephemeral_role": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A role for now, such as scribe."
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The model it runs."
+        },
+        "adapter_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its row in the peer catalog."
+        },
+        "session_title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The title of its session or thread; never replaces name."
+        },
+        "canonical_key": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The same key for this actor across connections and restarts."
+        },
+        "lifecycle": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "active, idle_ready, dormant or archived."
+        },
+        "idle_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "description": "Seconds since its last turn or activity."
+        },
+        "session_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its session in the harness, for opening it there."
+        },
+        "cwd": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its working folder."
+        },
+        "harness_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "Its row in agent-harnesses.json."
+        },
+        "window_title": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The title of the window it is in."
+        },
+        "capabilities": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Capability tags it declares."
+        },
+        "has_stream_slot": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "True while the service holds a live audio or data slot for it."
         }
       }
     },
@@ -2939,6 +3067,13 @@
         },
         "countdown_s": {
           "type": "number"
+        },
+        "confirmation_tier": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "How sure the person must be: the tier the safety check gave this action."
         }
       },
       "examples": [

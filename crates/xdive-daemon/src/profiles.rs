@@ -1,5 +1,5 @@
 //! Native arm64 Rust engine for Unified Multimodal Actor Profiles & Dynamic Moment Tour
-//! persistence (`src/xdive/server/profiles_and_moment_tours.py`).
+//! persistence.
 //!
 //! Covers:
 //! - Deterministic `slugify` & fail-closed recursive forbidden-key guard

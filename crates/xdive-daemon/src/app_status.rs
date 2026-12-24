@@ -1,4 +1,4 @@
-//! Native arm64 Rust engine for `xdive.app` readiness & permission diagnostics (`src/xdive/app_status.py`).
+//! Native arm64 Rust engine for `xdive.app` readiness & permission diagnostics.
 //!
 //! Reads `~/Library/Application Support/xdive/readiness.json`, validates schema v1, formats
 //! human-readable elapsed age strings, and computes doctor report lines and fixes.

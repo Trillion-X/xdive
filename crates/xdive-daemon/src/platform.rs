@@ -1,5 +1,4 @@
-//! Native arm64 Rust OS-specific CLI platform descriptor & diagnostics hints
-//! (`src/xdive/cli_platform.py`).
+//! Native arm64 Rust OS-specific CLI platform descriptor & diagnostics hints.
 
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};

@@ -101,7 +101,7 @@ def test_make_app_is_stable_and_make_app_adhoc_undoes_it():
 
 def test_a_source_install_defaults_to_stable_and_the_dmg_never_does():
     install = (ROOT / "scripts" / "install.sh").read_text(encoding="utf-8")
-    assert 'XDIVE_SIGNING="${XDIVE_SIGNING:-stable}" "$ROOT/app/scripts/bundle.sh"' in install
+    assert 'XDIVE_SIGNING="${XDIVE_SIGNING:-stable}" "$ROOT/scripts/build_dmg.sh" --app' in install
     dmg = (ROOT / "scripts" / "build_dmg.sh").read_text(encoding="utf-8")
     assert 'XDIVE_SIGNING=adhoc "$ROOT/app/scripts/bundle.sh"' in dmg
     # A bare bundle.sh stays ad hoc: only make app and install.sh ask for stable.

@@ -16,7 +16,6 @@ import UniformTypeIdentifiers
 /// The frame is synthetic (like KeysEndToEndTests), so this runs while
 /// FixtureApp has no on-screen window (another app in full screen); the
 /// element table, the re-read before pointing and the overlay are real.
-/// app/scripts/e2e_guide.sh runs the same flow with real screen capture.
 /// Opt in (it opens FixtureApp in the background, never activated):
 ///
 ///   XDIVE_CONFIG=debug app/scripts/bundle.sh

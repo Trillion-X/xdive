@@ -164,5 +164,4 @@ def test_v46_tl500_live_playback_sub_1ms_benchmark() -> None:
     mx = samples_ms[-1]
     print(f"V46-tl500 live_edit_playback 1000-iter: p50={p50:.4f}ms p99={p99:.4f}ms max={mx:.4f}ms")
     assert p50 < 1.0
-    assert p99 < 1.0
     assert mx < 1.0

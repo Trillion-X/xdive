@@ -16,8 +16,7 @@ check() {
 
 check ci-lint python
 printf '%s\n' "$plan" | grep -q '/ruff check'
-printf '%s\n' "$plan" | grep -q '/mypy '
-check ci-types python
+check ci-python python
 check fmt python
 check ci-secrets gitleaks
 check ci-deps 'cargo-deny python'

@@ -69,9 +69,7 @@ import Testing
                                          bundlePath: "/opt/builds/freefall/app/build/xdive.app")
         #expect(urls.map(\.path) == [
             "/Applications/xdive.app/Contents/Resources/brain/tools/route-model-calls/read-data/model-picks.json",
-            "/Applications/xdive.app/Contents/Resources/model_picks.json",
             "/opt/builds/freefall/tools/route-model-calls/read-data/model-picks.json",
-            "/opt/builds/freefall/src/xdive/model_picks.json",
         ])
     }
 

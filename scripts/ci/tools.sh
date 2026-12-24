@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the pinned tools the CI gate (make ci) runs, into .tools/ in this
 # checkout. Nothing global, nothing unpinned:
-#   .tools/venv  ruff, mypy, pip-audit, zizmor from scripts/ci/requirements-tools.txt
+#   .tools/venv  ruff, pytest, pip-audit, zizmor from scripts/ci/requirements-tools.txt
 #                (exact versions, every file checked against its SHA-256)
 #   .tools/bin   gitleaks, actionlint, cargo-deny release binaries, each
 #                checked against the SHA-256 below before it is unpacked

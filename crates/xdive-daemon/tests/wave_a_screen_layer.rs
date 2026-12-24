@@ -1,7 +1,6 @@
 //! Wave A Parity & Open-DATA Integration Tests for `xdive-daemon`.
 //!
-//! Proves 100% native Rust coverage of every capability formerly served by
-//! `src/xdive/server/screen_layer_bridge.py`:
+//! Covers the screen layer:
 //! - `libmarks_engine.dylib` (`marks_engine: true` in `/health`)
 //! - Level 1 / Level 2 / Level 3 sandboxed tool pages (`screen_pages.rs`)
 //! - 21 Item & Mark routes (`screen_items_ops.rs`)

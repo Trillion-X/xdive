@@ -1,29 +1,18 @@
 """The machine-readable protocol (protocol/xdive-protocol.v1.json) against
-the Python brain and the Swift client. No sockets, no models, no OS input.
+the Swift client.
 
 - the schema is valid and every example validates;
-- the brain receives exactly the client-to-brain events and emits exactly the
-  brain-to-client events, with keyword fields the spec knows;
-- every text frame a fake dry-run session emits validates;
+- every event is routed exactly once, and bad frames are rejected;
 - Protocol.swift declares the same events, and its Codable fields agree with
   the spec (names, JSON types, and what may be missing or null).
 """
 
-import ast
-import asyncio
 import json
 import re
-from io import BytesIO
 from pathlib import Path
 
 import pytest
 from jsonschema import Draft202012Validator
-from PIL import Image
-
-import xdive
-from xdive.config import Config
-from xdive.server import session as session_mod
-from xdive.server.session import HEADER, MODES, Session
 
 SPEC_NAME = "protocol/xdive-protocol.v1.json"
 C2B, B2C = "client-to-brain", "brain-to-client"
@@ -40,7 +29,6 @@ ROOT = repo_root()
 SPEC = json.loads((ROOT / SPEC_NAME).read_text(encoding="utf-8"))
 DEFS = SPEC["$defs"]
 VALIDATOR = Draft202012Validator(SPEC)
-PKG = Path(xdive.__file__).resolve().parent
 
 
 def events(direction: str) -> dict[str, str]:
@@ -114,220 +102,6 @@ def test_bad_frames_are_rejected():
     assert errors({"type": "unknown.event", "data": {}})
 
 
-def test_media_header_and_modes_match_the_brain():
-    media = SPEC["x-media"]
-    assert media["header_struct"] == HEADER.format
-    assert media["header_bytes"] == HEADER.size
-    assert set(SPEC["x-modes"]) == MODES
-    assert SPEC["x-default-mode"] == "dry-run"
-
-
-# ------------------------------------------------------------------ Python brain (static)
-def _const(node):
-    return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
-
-
-def received_by_brain() -> set[str]:
-    tree = ast.parse(Path(session_mod.__file__).read_text(encoding="utf-8"))
-    got: set[str] = set()
-    for fn in ast.walk(tree):
-        if isinstance(fn, ast.AsyncFunctionDef) and fn.name == "receive":
-            for node in ast.walk(fn):
-                if isinstance(node, ast.MatchValue) and _const(node.value):
-                    got.add(node.value.value)
-    hub = ast.parse((PKG / "server" / "__init__.py").read_text(encoding="utf-8"))
-    for node in ast.walk(hub):
-        if isinstance(node, ast.Compare) and any(_const(c) == "session.create" for c in node.comparators):
-            got.add("session.create")
-    return got
-
-
-def emitted_by_brain() -> dict[str, list[tuple[str, set[str] | None]]]:
-    """event -> [(where, keyword names or None when **kwargs hide them)]."""
-    out: dict[str, list] = {}
-    repo = Path(__file__).resolve().parents[1]
-    scan_paths = list(sorted(PKG.rglob("*.py")))
-    for extra in (
-        repo / "tools" / "talk-to-my-ais-by-voice" / "do-work" / "python" / "voice_turn" / "server",
-        repo / "tools" / "route-model-calls" / "src" / "live",
-        repo / "tools" / "keep-a-step-log" / "do-work" / "watch_controller.py",
-    ):
-        if extra.is_dir():
-            scan_paths.extend(sorted(extra.rglob("*.py")))
-        elif extra.is_file():
-            scan_paths.append(extra)
-    for path in scan_paths:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            if isinstance(node.func, ast.Attribute) and node.func.attr == "emit" and node.args:
-                kind = _const(node.args[0])
-            elif isinstance(node.func, ast.Name) and node.func.id == "emit" and node.args:
-                kind = _const(node.args[0])
-            elif isinstance(node.func, ast.Attribute) and node.func.attr == "request" and len(node.args) >= 2:
-                kind = _const(node.args[1])
-            else:
-                continue
-            if kind is None:
-                continue
-            names = None if any(k.arg is None for k in node.keywords) else {k.arg for k in node.keywords}
-            label = str(path.relative_to(repo))
-            out.setdefault(kind, []).append((f"{label}:{node.lineno}", names))
-    return out
-
-
-def test_brain_receives_exactly_the_client_events():
-    assert received_by_brain() == set(events(C2B))
-
-
-def test_brain_emits_exactly_the_brain_events_with_known_fields():
-    emitted = emitted_by_brain()
-    # Events specified and handled by Swift ClientSession, pending brain-side emit calls.
-    brain_pending = {"trigger.operation", "surface.placement"}
-    assert set(emitted) == set(events(B2C)) - brain_pending
-    for kind, sites in emitted.items():
-        schema = DEFS[events(B2C)[kind]]
-        props, required = set(schema["properties"]), set(schema.get("required", []))
-        for where, names in sites:
-            if names is None:
-                continue
-            assert names <= props, f"{where}: {kind} sends {sorted(names - props)} not in the spec"
-            assert required <= names, f"{where}: {kind} misses required {sorted(required - names)}"
-
-
-# ------------------------------------------------------------------ Python brain (live, fake provider)
-class FakeWS:
-    """Collects what the brain sends; no network."""
-
-    def __init__(self):
-        self.text: list[dict] = []
-        self.queue: asyncio.Queue = asyncio.Queue()
-
-    async def send(self, msg):
-        if isinstance(msg, str):
-            event = json.loads(msg)
-            self.text.append(event)
-            await self.queue.put(event)
-
-
-def jpeg(w=128, h=96, color="white") -> bytes:
-    buf = BytesIO()
-    Image.new("RGB", (w, h), color).save(buf, "JPEG")
-    return buf.getvalue()
-
-
-async def client_says(s: Session, kind: str, sent: list, **data):
-    env = {"type": kind, "id": f"evt_c{len(sent)}", "session": s.id, "ts": 0.1, "data": data}
-    assert not errors(env), (kind, errors(env))
-    sent.append(env)
-    await s.receive(json.dumps(env))
-
-
-async def drive(s: Session, ws: FakeWS, sent: list, done) -> None:
-    """Answer the brain like a dry-run client until `done(event)`."""
-    async with asyncio.timeout(15):
-        while True:
-            ev = await ws.queue.get()
-            d = ev["data"]
-            if ev["type"] == "computer.commands":
-                results = [
-                    dict(cmd_id=c["cmd_id"], ok=True, at=1.0, observed={"via": "dry-run", "planned": []})
-                    for c in d["cmds"]
-                ]
-                await client_says(s, "computer.command.results", sent, results=results)
-            elif ev["type"] == "confirm.request":
-                await client_says(s, "confirm.reply", sent, confirm_id=d["confirm_id"], approved=False)
-            elif ev["type"] == "ax.query":
-                await client_says(s, "ax.result", sent, query_id=d["query_id"], app=None, elements=[])
-            if done(ev):
-                return
-
-
-# A deleting combo the session's own gate confirms: cmd+delete (Move to
-# Trash) under the macOS key names; on a Windows brain `delete` is forward
-# delete, and Shift+Delete (permanent delete) is the one that asks.
-DELETING_COMBOS = ("press cmd+delete", "press shift+del")
-
-
-def confirmed_combo(session) -> str:
-    from xdive.commands import parse_line
-    from xdive.server.dispatch import WireGate
-
-    gate = WireGate(session, None)
-    for line in DELETING_COMBOS:
-        verdict = gate.rule_check(parse_line(line))
-        if verdict is not None and verdict.action == "confirm":
-            return line
-    raise AssertionError(f"the gate confirms none of {DELETING_COMBOS} on {gate.platform}")
-
-
-@pytest.mark.parametrize("brain_os", ["darwin", "win32"])
-def test_every_frame_of_a_fake_dry_run_session_validates(brain_os, monkeypatch):
-    # Both key-name rules run on every host: the Windows one as a brain on
-    # Windows sees it (key names and the gate follow the brain's OS when the
-    # client names no platform).
-    from types import SimpleNamespace
-
-    from xdive import platforms
-    from xdive.act import keys
-
-    for module in (keys, platforms):
-        monkeypatch.setattr(module, "sys", SimpleNamespace(platform=brain_os))
-    used = []
-
-    async def run():
-        ws = FakeWS()
-        s = Session(Config(provider="fake:demo", decider="fake", stt="fake:search"), ws)
-        sent: list = []
-        create = DEFS["SessionCreate"]["examples"][0]
-        assert not errors(envelope("session.create", create))
-        await s.create(create)
-        s.media(HEADER.pack(1, 0.5, 17) + jpeg())
-        await client_says(
-            s, "media.frame.meta", sent, seq=17, width=128, height=96, display=1, scale=2.0, changed_rect=[]
-        )
-        await client_says(s, "client.state", sent, held=[], frontmost_app=None, pointer={"x": 10, "y": 10})
-        await client_says(s, "input.text.append", sent, text="show me a dry run")
-        await drive(s, ws, sent, lambda ev: ev["type"] == "task.updated" and ev["data"]["state"] in ("done", "stopped"))
-        # A gated action in background mode for a target-bound client: confirm.request, then denial.
-        # (Deleting asks; holding keys no longer does.)
-        s.mode, s.modes, s.target_app = "background", {"dry-run", "background"}, "FixtureApp"
-        used.append(confirmed_combo(s))
-        work = asyncio.create_task(s.call("act", lines=[used[-1]]))
-        await drive(s, ws, sent, lambda ev: ev["type"] == "confirm.request")
-        await asyncio.wait_for(work, 15)
-        await client_says(
-            s,
-            "ax.elements",
-            sent,
-            table="t1",
-            frame_seq=17,
-            frame=[128, 96],
-            elements=[{"n": 1, "role": "button", "title": "Search", "x": 10, "y": 10, "w": 20, "h": 10}],
-        )
-        await client_says(s, "computer.input.nack", sent, scope="escape", cmd_ids=[], released=[])
-        await s.close()
-        return ws.text
-
-    frames = asyncio.run(run())
-    kinds = {f["type"] for f in frames}
-    assert {
-        "session.created",
-        "computer.label.updated",
-        "computer.commands",
-        "task.updated",
-        "say",
-        "computer.safety.started",
-        "computer.safety.finished",
-        "clock.report",
-        "confirm.request",
-    } <= kinds
-    bad = [(f["type"], errors(f)) for f in frames if errors(f)]
-    assert not bad, bad
-    assert used == [{"darwin": "press cmd+delete", "win32": "press shift+del"}[brain_os]], used
-
-
 # ------------------------------------------------------------------ Swift client (static)
 def swift_source() -> str:
     for rel in ("app/Sources/XdiveCore/Protocol.swift",):
@@ -371,16 +145,24 @@ def _blocks(src: str):
         yield m.group(1), "".join(top)
 
 
+def coding_keys(src: str, struct: str) -> dict[str, str]:
+    """Swift field -> the name on the wire, where a struct's CodingKeys rename it."""
+    body = src[re.search(rf"public struct {struct}\b", src).start() :]
+    body = body[: body.index("\n}")]
+    m = re.search(r"enum CodingKeys: String, CodingKey \{(.*?)\n?\s*\}", body, re.S)
+    return dict(re.findall(r'(\w+) = "([^"]+)"', m.group(1))) if m else {}
+
+
 def swift_structs(src: str) -> dict[str, dict[str, tuple[str, bool]]]:
     """struct -> field -> (Swift type without '?', optional). Computed properties skipped."""
     out = {}
     for name, body in _blocks(src):
-        fields = {}
+        fields, names = {}, coding_keys(src, name)
         for m in re.finditer(r"\bvar\s+(\w+)\s*:\s*([^\n;={]+?)\s*(\{\}|;|\n|$)", body):
             if m.group(3) == "{}":
                 continue  # computed
             typ = m.group(2).strip()
-            fields[m.group(1)] = (typ.rstrip("?"), typ.endswith("?"))
+            fields[names.get(m.group(1), m.group(1))] = (typ.rstrip("?"), typ.endswith("?"))
         out[name] = fields
     return out
 

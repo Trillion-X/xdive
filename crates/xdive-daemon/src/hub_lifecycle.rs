@@ -1,10 +1,7 @@
 //! Native arm64 Rust Hub Lifecycle, Stateful Store Reducers, Control Protocol,
 //! Space-Layer Request Normalizers, and Board Persistence for `xdive-daemon`.
 //!
-//! Single authority (L101) backing both:
-//! - Live standalone Rust `DaemonState` over Unix control socket & loopback HTTP (`state.rs`, `socket.rs`, `http.rs`)
-//! - Thin Python FFI shims in `src/xdive/server/__init__.py`, `src/xdive/server/space_layers.py`,
-//!   and `src/xdive/server/placed_items.py`.
+//! Backs the live standalone Rust `DaemonState` over Unix control socket & loopback HTTP (`state.rs`, `socket.rs`, `http.rs`).
 //!
 //! Zero extra Cargo dependencies (`std` + `serde_json` only).
 

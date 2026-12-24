@@ -1,5 +1,5 @@
-# Weekly, grouped update pull requests for the workflows' actions, the Python
-# pins (pyproject.toml, the CI tools' lock) and the Rust lock. Every bump still
+# Weekly, grouped update pull requests for the workflows' actions, the CI
+# tools' lock and the Rust lock. Every bump still
 # passes the full merge gate (make ci) before it lands.
 version: 2
 updates:
@@ -15,7 +15,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: pip
-    directories: ["/", "/scripts/ci"]
+    directory: /scripts/ci
     schedule:
       interval: weekly
       day: monday
@@ -26,7 +26,7 @@ updates:
         patterns: ["*"]
 
   - package-ecosystem: cargo
-    directory: /clients
+    directory: /crates/xdive-daemon
     schedule:
       interval: weekly
       day: monday

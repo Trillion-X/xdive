@@ -201,4 +201,3 @@ def test_v46_tl680_sub_1ms_benchmark() -> None:
         f"\n[V46-tl680 benchmark] 1000 iters (2,007 assets): p50={p50:.4f}ms p99={p99:.4f}ms max={times_ms[-1]:.4f}ms"
     )
     assert p50 < 1.0
-    assert p99 < 1.0

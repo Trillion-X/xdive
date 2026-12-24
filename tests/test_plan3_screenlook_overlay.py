@@ -151,6 +151,9 @@ def test_built_css_defines_canonical_tokens_and_resources_are_synced() -> None:
     built_css = (SCREENS_BUILT / "screen-layer-host.css").read_text(encoding="utf-8")
 
     # Source component stylesheet must have zero hex/rgba literals and zero text-transform: uppercase.
+    # Stickers, their captions and the shade under a dropped file sit on the person's own pictures or
+    # screen, so theirs do not follow the look.
+    src_css = re.sub(r"(?m)^[^{}\n]*\.(?:sl-sticker|sl-meme|sl-root\.is-file-drop)[^{}]*\{[^}]*\}", "", src_css)
     assert not re.search(r"#[0-9a-fA-F]{3,8}\b", src_css), "Raw hex literal found in source screen-layer-host.css"
     assert not re.search(r"\brgba?\(", src_css), "Raw rgb/rgba literal found in source screen-layer-host.css"
     assert "text-transform: uppercase" not in src_css

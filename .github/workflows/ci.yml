@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: ruff, ruff format; mypy count (report only)
+      - name: ruff, ruff format
         run: make ci-lint
 
   schema:
@@ -47,7 +47,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: Protocol schema and its examples validate; brain frames match it
+      - name: Protocol schema and its examples validate; the Swift client agrees
         run: make ci-schema
 
   python:
@@ -60,7 +60,6 @@ jobs:
         include:
           - { name: macos, os: macos-latest }
           - { name: ubuntu, os: ubuntu-latest }
-          - { name: windows, os: windows-latest }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -68,16 +67,8 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: Tests with coverage (floor on macOS)
-        if: runner.os != 'Windows'
+      - name: Tests of the build scripts and tools
         run: make ci-python
-      # The Makefile uses .venv/bin; Windows runs the same install and tests.
-      # Tests that cannot pass on Windows yet are skipped one by one in tests/conftest.py.
-      - name: Tests (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          python -m pip install --disable-pip-version-check -e ".[dev]"
-          python -m pytest -p no:cacheprovider
 
   swift:
     name: swift
@@ -136,7 +127,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.12"
-      - name: pip-audit on every pin and lock
+      - name: pip-audit on the tools' lock, cargo-deny on the service
         run: make ci-deps
 
   workflows:

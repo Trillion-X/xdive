@@ -1,7 +1,6 @@
 //! Native arm64 Rust CLI Doctor, Key/Server Status, Report Wrapping & Serve Notes Engine.
 //!
-//! Single authority (L101) replacing duplicated pure-Python diagnostics & formatting in
-//! `src/xdive/cli.py`. Exposed via C-ABI (`xdive_daemon_op_json`), Unix control socket,
+//! Exposed via C-ABI (`xdive_daemon_op_json`), Unix control socket,
 //! and loopback HTTP (`/v1/doctor/*`).
 
 use serde_json::{json, Map, Value};

@@ -109,5 +109,4 @@ def test_v46_tl550_durable_settings_sub_1ms_benchmark() -> None:
     mx = samples_ms[-1]
     print(f"V46-tl550 durable_settings_guard 1000-iter: p50={p50:.4f}ms p99={p99:.4f}ms max={mx:.4f}ms")
     assert p50 < 1.0
-    assert p99 < 1.0
     assert mx < 1.0

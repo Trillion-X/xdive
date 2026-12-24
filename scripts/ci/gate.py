@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Small checks of the CI gate (make ci) that no off-the-shelf tool does. Stdlib only.
 
-    python3 scripts/ci/gate.py pins [--out FILE]   every Python dependency is pinned exactly;
-                                                   writes them (markers dropped) for pip-audit
     python3 scripts/ci/gate.py leaks               no machine paths or personal emails in tracked text files
     python3 scripts/ci/gate.py conflicts           no merge conflict markers in any tracked text file
     python3 scripts/ci/gate.py workflows           workflow policy: no pull_request_target, actions
@@ -18,37 +16,9 @@ import argparse
 import re
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent.parent
-
-
-# ---------------------------------------------------------------- pins
-PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?==([A-Za-z0-9.+!-]+)$")
-
-
-def pins(out: Path | None) -> list[str]:
-    """Every requirement in pyproject.toml (runtime, build and every extra) must be `name==version`."""
-    data = tomllib.loads((ROOT / "pyproject.toml").read_text())
-    reqs = list(data["project"].get("dependencies", []))
-    for extra in data["project"].get("optional-dependencies", {}).values():
-        reqs += extra
-    reqs += data.get("build-system", {}).get("requires", [])
-    problems, lines = [], []
-    for req in reqs:
-        spec = req.split(";", 1)[0].strip()
-        m = PIN.match(spec.replace(" ", ""))
-        if not m:
-            problems.append(f"pyproject.toml: not pinned to an exact version: {req}")
-            continue
-        line = f"{m.group(1)}=={m.group(3)}"
-        if line not in lines:
-            lines.append(line)
-    if out and not problems:
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text("".join(line + "\n" for line in sorted(lines, key=str.lower)))
-    return problems
 
 
 # ---------------------------------------------------------------- leaks
@@ -185,15 +155,11 @@ def workflows() -> list[str]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    p = sub.add_parser("pins")
-    p.add_argument("--out", type=Path)
     sub.add_parser("leaks")
     sub.add_parser("conflicts")
     sub.add_parser("workflows")
     args = ap.parse_args(argv)
-    if args.cmd == "pins":
-        problems = pins(args.out)
-    elif args.cmd == "leaks":
+    if args.cmd == "leaks":
         problems = leaks()
     elif args.cmd == "conflicts":
         problems = conflicts()

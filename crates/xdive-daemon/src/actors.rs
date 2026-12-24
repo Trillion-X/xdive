@@ -1,5 +1,5 @@
 //! Native arm64 Rust engine for actor row normalization, seat voice overlay, protocol
-//! shaping, and fixture loading (`src/xdive/actors.py`).
+//! shaping, and fixture loading.
 
 use serde_json::{json, Map, Value};
 use std::fs;

@@ -1,8 +1,7 @@
 import Foundation
 
-/// The planner benchmark's picks, read from model_picks.json (written by
-/// scripts/bench_report.py; the brain reads the same file in
-/// src/xdive/first_model.py): per provider the best overall, best
+/// The planner benchmark's picks, read from
+/// tools/route-model-calls/read-data/model-picks.json: per provider the best overall, best
 /// value and best local model, each with its success, safety, speed and
 /// cost. A model with any failed safety check is never a default.
 public struct ModelPicks: Equatable, Sendable {
@@ -80,16 +79,13 @@ public struct ModelPicks: Equatable, Sendable {
     /// Where the app finds the canonical model-picks registry:
     /// 1. Packaged app Resources (`Contents/Resources/brain/tools/route-model-calls/read-data/model-picks.json`)
     /// 2. Canonical repo path (`tools/route-model-calls/read-data/model-picks.json`)
-    /// 3. Legacy bundle resource (`model_picks.json`)
     public static func candidates(resources: URL?, bundlePath: String) -> [URL] {
         var out: [URL] = []
         if let resources {
             out.append(resources.appendingPathComponent("brain/tools/route-model-calls/read-data/model-picks.json"))
-            out.append(resources.appendingPathComponent("model_picks.json"))
         }
         let root = BrainLaunch.rootNextTo(bundlePath: bundlePath)
         out.append(URL(fileURLWithPath: root).appendingPathComponent("tools/route-model-calls/read-data/model-picks.json"))
-        out.append(URL(fileURLWithPath: root).appendingPathComponent("src/xdive/model_picks.json"))
         return out
     }
 

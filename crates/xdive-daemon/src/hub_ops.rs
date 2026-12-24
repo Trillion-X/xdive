@@ -1,13 +1,13 @@
 //! Native arm64 Rust Hub Server Subsystems for `xdive-daemon`.
 //!
-//! Single authority (L101) replacing duplicated pure-Python logic in:
-//! - `src/xdive/server/__init__.py` (owner-token HMAC proof & nonce guard, anonymous MCP row hygiene,
+//! Single authority (L101) for:
+//! - the hub (owner-token HMAC proof & nonce guard, anonymous MCP row hygiene,
 //!   `actors_live` / `actor_leave` / `targeted_actors`, drop-send payload & delivery formatting,
 //!   proactive suggestion card & decision prep, profile lifecycle state helpers, tours card/demo builders)
-//! - `src/xdive/server/tours.py` (tours JSON loading, merging, lookup, voice-phrase matching)
-//! - `src/xdive/server/harnesses_and_byo.py` (atomic `0600` BYO models store persistence)
-//! - `src/xdive/server/seats.py` (seat-names loading & legacy migration)
-//! - `src/xdive/migrate.py` (idempotent folder & home directory migration)
+//! - tours (tours JSON loading, merging, lookup, voice-phrase matching)
+//! - BYO models (atomic `0600` BYO models store persistence)
+//! - seats (seat-names loading & legacy migration)
+//! - migration (idempotent folder & home directory migration)
 
 use crate::profiles::{slugify, summarize_profile};
 use crate::state::{constant_time_eq, default_decision_choices, now_iso_utc};

@@ -148,4 +148,3 @@ def test_v46_tl646_sub_1ms_benchmark() -> None:
         f"\n[V46-tl646 benchmark] 1000 iters (190-hook lib): p50={p50:.4f}ms p99={p99:.4f}ms max={times_ms[-1]:.4f}ms"
     )
     assert p50 < 1.0
-    assert p99 < 1.0

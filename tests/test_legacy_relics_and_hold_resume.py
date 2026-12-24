@@ -19,19 +19,15 @@ Covers:
 
 from __future__ import annotations
 
-import asyncio
 import importlib.util
 import json
-import os
 import shutil
 import socket
 import struct
 import subprocess
 import sys
-import time
 from pathlib import Path
 
-import httpx
 import pytest
 from jsonschema import Draft202012Validator
 
@@ -164,26 +160,6 @@ def test_canonical_xdive_protocol_is_valid_clean_and_in_parity_with_compat_alias
 
 
 # ------------------------------------------------------------------ 3. voice-local-server DATA & grammar (v58, v39)
-def test_speech_speed_data_uses_canonical_xdive_paths_with_legacy_compat_aliases():
-    data = json.loads((VOICE_SERVER_DIR / "read-data" / "speech-speed.json").read_text(encoding="utf-8"))
-    assert data["rows_file"] == "~/.config/xdive/speech-speed.json"
-    assert data["seats_file"] == "~/.config/xdive/seats.json"
-    assert data["seat_names_file"] == "~/.config/xdive/seat-names.json"
-    assert data["legacy_rows_file"] == "~/.config/freefall/speech-speed.json"
-    assert data["legacy_seats_file"] == "~/.config/freefall/seats.json"
-    assert data["legacy_seat_names_file"] == "~/.config/freefall/seat-names.json"
-    assert "xdive" in data["fillers"]
-    assert "freefall" not in data["fillers"]
-    assert "freefall" in data["legacy_fillers"]
-    assert "src/freefall" not in data["about"]
-
-    speech_speed = _load_module("voice_local_speech_speed", VOICE_SERVER_DIR / "do-work" / "speech_speed.py")
-    cmd_canonical = speech_speed.parse("hey xdive Ada speak faster", ["Ada"], data)
-    cmd_legacy = speech_speed.parse("hey freefall Ada speak faster", ["Ada"], data)
-    assert cmd_canonical is not None
-    assert cmd_canonical == cmd_legacy
-    assert cmd_canonical.path == "speech.seat.Ada"
-    assert cmd_canonical.action == "faster"
 
 
 def test_playback_data_defaults_to_coreaudio_and_never_hard_requires_afplay():
@@ -269,175 +245,6 @@ def test_serve_mjs_exports_backend_resolution_wav_strip_and_hold_resume_controll
 
 
 # ------------------------------------------------------------------ 5. End-to-end HTTP hold/resume/stream + compat config
-def test_voice_local_server_live_http_hold_resume_stream_and_compat_speed_rows(tmp_path):
-    node = shutil.which("node")
-    if not node:
-        pytest.skip("node not installed")
-
-    # Stub speak.mjs producing real 24 kHz PCM16 WAV files on demand
-    speech_dir = tmp_path / "speech"
-    speech_dir.mkdir()
-    wav_b64 = __import__("base64").b64encode(_make_wav_bytes(0.20)).decode("ascii")
-    (speech_dir / "speak.mjs").write_text(
-        f"""
-import {{ writeFileSync }} from 'node:fs';
-const WAV = Buffer.from({json.dumps(wav_b64)}, 'base64');
-export function speakSettings() {{ return {{ native_speed: {{ supported: false }} }}; }}
-export function engineFor(row) {{ return row?.engine ? {{ id: row.engine }} : null; }}
-export function warmSpeaker() {{ return {{ ask: async () => ({{}}), close: () => {{}} }}; }}
-export async function sayHere({{ text, voice, out }}) {{
-  writeFileSync(out, WAV);
-  const seconds = text.includes('Ready.') ? 0.01 : 0.25;
-  return {{ voice: {{ id: voice }}, seconds, took_seconds: 0.005 }};
-}}
-""",
-        encoding="utf-8",
-    )
-
-    # Seed legacy ~/.config/freefall/speech-speed.json under isolated HOME to prove read-only compat fallback
-    fake_home = tmp_path / "home"
-    legacy_cfg = fake_home / ".config" / "freefall"
-    legacy_cfg.mkdir(parents=True)
-    (legacy_cfg / "speech-speed.json").write_text(json.dumps({"rows": {"speech": {"speed": 1.5}}}), encoding="utf-8")
-
-    port = _free_port()
-    rows_json = json.dumps(
-        [{"id": "v_default", "label": "Default Voice", "engine": "kokoro", "agents": "default", "sex": "female"}]
-    )
-    env = {**os.environ, "HOME": str(fake_home)}
-    proc = subprocess.Popen(
-        [
-            node,
-            str(VOICE_SERVER_DIR / "serve.mjs"),
-            "--speech",
-            str(speech_dir),
-            "--rows",
-            f"printf '%s' {json.dumps(rows_json)}",
-            "--port",
-            str(port),
-            "--playback",
-            "stream",
-        ],
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-    )
-    base_url = f"http://127.0.0.1:{port}/v1"
-    speak_client = _load_module("voice_local_speak_client", VOICE_SERVER_DIR / "do-work" / "speak_client.py")
-
-    try:
-        # Wait for health endpoint
-        deadline = time.monotonic() + 10.0
-        ready = False
-        while time.monotonic() < deadline:
-            try:
-                r = httpx.get(f"http://127.0.0.1:{port}/health", timeout=0.5)
-                if r.status_code == 200:
-                    ready = True
-                    break
-            except httpx.HTTPError:
-                time.sleep(0.05)
-        assert ready, (
-            f"voice-local-server did not start: {proc.stderr.read() if proc.poll() is not None else 'timeout'}"
-        )
-
-        async def scenario():
-            # 1. Playback telemetry & voices
-            status = await speak_client.playback_status(base_url)
-            assert status is not None
-            assert status["backend"] == "stream"
-            assert status["held"] is False
-            assert status["hold_resume"] is True
-
-            v = await speak_client.voices(base_url)
-            assert v and v[0]["id"] == "v_default"
-
-            # 2. Read-only fallback from legacy ~/.config/freefall/speech-speed.json -> 1.5
-            assert speak_client.speed_at(base_url, "speech") == pytest.approx(1.5)
-            # Writing writes canonical ~/.config/xdive/speech-speed.json
-            updated = speak_client.speed_set(base_url, {"path": "speech", "op": "set", "value": 1.25})
-            assert updated["speed"] == pytest.approx(1.25)
-            canonical_rows = fake_home / ".config" / "xdive" / "speech-speed.json"
-            assert canonical_rows.is_file()
-            assert json.loads(canonical_rows.read_text(encoding="utf-8"))["rows"]["speech"]["speed"] == pytest.approx(
-                1.25
-            )
-
-            # 3. Non-blocking PCM stream endpoint (/v1/audio/speech/stream)
-            # First prove 1.25x speed row from canonical ~/.config/xdive/speech-speed.json stretches the PCM stream
-            seen_headers: dict[str, str] = {}
-            chunks_fast: list[bytes] = []
-            async for chunk in speak_client.speech_stream(
-                base_url, "Stream this line fast.", response_format="pcm", on_headers=lambda h: seen_headers.update(h)
-            ):
-                chunks_fast.append(chunk)
-            expected_pcm_len = len(_make_wav_bytes(0.20)) - 44
-            assert 0 < len(b"".join(chunks_fast)) < expected_pcm_len
-            assert seen_headers.get("x-voice") == "v_default"
-            assert seen_headers.get("x-audio-format") == "pcm"
-            assert seen_headers.get("x-playback-backend") == "stream"
-
-            # Reset speed to 1.0x and verify exact unstretched raw PCM byte count (WAV minus 44-byte header)
-            speak_client.speed_set(base_url, {"path": "speech", "op": "set", "value": 1.0})
-            chunks_1x: list[bytes] = []
-            async for chunk in speak_client.speech_stream(
-                base_url, "Stream this line at natural speed.", response_format="pcm"
-            ):
-                chunks_1x.append(chunk)
-            assert len(b"".join(chunks_1x)) == expected_pcm_len
-
-            # 4. PR #40 V4.1 live HTTP hold -> verify paused -> resume -> finishes cleanly
-            async with httpx.AsyncClient(timeout=10) as client:
-                say_task = asyncio.create_task(
-                    client.post(
-                        f"{base_url}/audio/say",
-                        json={
-                            "input": "This first sentence is long enough to stand alone. Second sentence follows cleanly."
-                        },
-                    )
-                )
-                await asyncio.sleep(0.08)
-                h = await speak_client.hold(base_url)
-                assert h["held"] is True
-                assert (await speak_client.playback_status(base_url))["held"] is True
-                # While held, the say request must remain paused
-                await asyncio.sleep(0.35)
-                assert not say_task.done(), "say completed while held!"
-                res = await speak_client.resume(base_url)
-                assert res["held"] is False
-                say_resp = await asyncio.wait_for(say_task, timeout=5.0)
-                assert say_resp.status_code == 200
-                body = say_resp.json()
-                assert body["stopped"] is False
-                assert body["sentences"] == 2
-                assert body["backend"] == "stream"
-
-                # 5. Hold then stop drops queued line & clears hold immediately
-                say_a = asyncio.create_task(
-                    client.post(f"{base_url}/audio/say", json={"input": "Alpha sentence stays long enough."})
-                )
-                say_b = asyncio.create_task(
-                    client.post(f"{base_url}/audio/say", json={"input": "Beta queued sentence gets dropped."})
-                )
-                await asyncio.sleep(0.06)
-                await speak_client.hold(base_url)
-                await speak_client.stop(base_url)
-                resp_a = await asyncio.wait_for(say_a, timeout=3.0)
-                resp_b = await asyncio.wait_for(say_b, timeout=3.0)
-                assert resp_a.json()["stopped"] is True
-                assert resp_b.json()["stopped"] is True
-                after_stop = await speak_client.playback_status(base_url)
-                assert after_stop["held"] is False
-                assert after_stop["generation"] >= 1
-
-        asyncio.run(scenario())
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            proc.kill()
 
 
 # ------------------------------------------------------------------ 6. Native CoreAudio daemon (macOS, v8)

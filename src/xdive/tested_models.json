@@ -1,8 +1,0 @@
-{
-  "about": "Models that passed the xdive benchmark. xdive models marks them 'tested with xdive'. Add an id only after it passes the benchmark.",
-  "updated": "2026-12-15",
-  "models": {
-    "openrouter": [],
-    "vercel": []
-  }
-}

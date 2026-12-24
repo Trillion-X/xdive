@@ -1,6 +1,5 @@
 //! Native arm64 Rust wake route resolution, 22+ harness catalog merging, command/steer/probe/spawn
-//! argv resolution, `SAFE_ID` validation, and wake message / seeds compaction engine
-//! (`src/xdive/server/wake.py`).
+//! argv resolution, `SAFE_ID` validation, and wake message / seeds compaction engine.
 //!
 //! Single source of truth for DATA-driven route tables (`wake.json` +
 //! `tools/route-model-calls/read-data/agent-harnesses.json`), zero hardcoded harnesses, and
@@ -16,7 +15,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::SystemTime;
 
 const DEFAULT_CATALOG_REL: &str = "route-model-calls/read-data/agent-harnesses.json";
-const EMBEDDED_WAKE_RULES_JSON: &str = include_str!("../../../src/xdive/wake.json");
+const EMBEDDED_WAKE_RULES_JSON: &str = include_str!("../read-data/wake.json");
 const EMBEDDED_HARNESS_CATALOG_JSON: &str =
     include_str!("../../../tools/route-model-calls/read-data/agent-harnesses.json");
 const DEFAULT_BRIEF_TEXT_LIMIT: usize = 300;
@@ -1446,7 +1445,7 @@ fn extract_tools_roots(req: &Value) -> Vec<PathBuf> {
         .unwrap_or_default()
 }
 
-fn load_default_rules(tools_roots: &[PathBuf], project_root: Option<&Path>) -> Value {
+fn load_default_rules() -> Value {
     if let Ok(override_path) = env::var("XDIVE_WAKE_RULES") {
         let p = PathBuf::from(override_path.trim());
         if let Ok(raw) = fs::read_to_string(&p) {
@@ -1455,40 +1454,14 @@ fn load_default_rules(tools_roots: &[PathBuf], project_root: Option<&Path>) -> V
             }
         }
     }
-    let mut cands: Vec<PathBuf> = Vec::new();
-    if let Some(pr) = project_root {
-        cands.push(pr.join("src/xdive/wake.json"));
-    }
-    for r in tools_roots {
-        if let Some(parent) = r.parent() {
-            cands.push(parent.join("src/xdive/wake.json"));
-        }
-    }
-    if let Ok(exe) = env::current_exe() {
-        for anc in exe.ancestors().take(6) {
-            cands.push(anc.join("src/xdive/wake.json"));
-        }
-    }
-    if let Ok(cwd) = env::current_dir() {
-        for anc in cwd.ancestors().take(5) {
-            cands.push(anc.join("src/xdive/wake.json"));
-        }
-    }
-    for cand in cands {
-        if let Ok(raw) = fs::read_to_string(&cand) {
-            if let Ok(v) = serde_json::from_str(&raw) {
-                return v;
-            }
-        }
-    }
     serde_json::from_str(EMBEDDED_WAKE_RULES_JSON).unwrap_or_else(|_| json!({}))
 }
 
-fn req_rules(req: &Value, tools_roots: &[PathBuf], project_root: Option<&Path>) -> Value {
+fn req_rules(req: &Value) -> Value {
     req.get("rules")
         .filter(|v| v.is_object())
         .cloned()
-        .unwrap_or_else(|| load_default_rules(tools_roots, project_root))
+        .unwrap_or_else(load_default_rules)
 }
 
 fn req_catalog(req: &Value, rules: &Value, tools_roots: &[PathBuf], project_root: Option<&Path>) -> Vec<Value> {
@@ -1664,7 +1637,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
 
     match op {
         "wake_catalog_path" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let p = resolve_catalog_path(
                 req.get("catalog_path").and_then(|v| v.as_str()),
                 &rules,
@@ -1679,22 +1652,22 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             }))
         }
         "wake_load_harness_catalog" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let rows = req_catalog(req, &rules, &tools_roots, project_root);
             Some(json!({ "ok": true, "harnesses": rows }))
         }
         "wake_all_routes" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
             Some(json!({ "ok": true, "routes": all_routes(&rules, &catalog) }))
         }
         "wake_all_spawn_routes" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
             Some(json!({ "ok": true, "spawn_routes": all_spawn_routes(&rules, &catalog) }))
         }
         "wake_resolve_harness" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
             let harness = req
                 .get("harness")
@@ -1720,7 +1693,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             Some(json!({ "ok": true, "spec": spec }))
         }
         "wake_list_harness_dispatch_specs" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
             Some(json!({
                 "ok": true,
@@ -1728,7 +1701,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             }))
         }
         "wake_needs_keys" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
             Some(json!({ "ok": true, "keys": needs_keys(&rules, &catalog) }))
         }
@@ -1736,7 +1709,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             Some(json!({ "ok": true, "where": clean_where(req.get("where")) }))
         }
         "wake_where_of" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
             let env_obj = req
                 .get("env")
@@ -1749,7 +1722,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             }))
         }
         "wake_where_for_actor" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
             let out = where_for_actor(
                 req.get("where"),
@@ -1762,7 +1735,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             Some(json!({ "ok": true, "where": out }))
         }
         "wake_search_path" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let path_env = req.get("path_env").and_then(|v| v.as_str());
             Some(json!({ "ok": true, "path": search_path(path_env, &rules) }))
         }
@@ -1773,7 +1746,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             Some(json!({ "ok": true, "argv": apply_wait_args(&argv, route, wait) }))
         }
         "wake_route_for" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
             let where_obj = req
                 .get("where")
@@ -1792,7 +1765,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             }))
         }
         "wake_command" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
             let where_obj = req
                 .get("where")
@@ -1808,7 +1781,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             }))
         }
         "wake_steer_command" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
             let where_obj = req
                 .get("where")
@@ -1823,7 +1796,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             }))
         }
         "wake_busy_probe_command" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
             let where_obj = req
                 .get("where")
@@ -1838,7 +1811,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             }
         }
         "wake_spawn_command" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
             let argv = resolve_spawn_command(
                 &rules,
@@ -1855,7 +1828,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             Some(json!({ "ok": true, "argv": argv }))
         }
         "wake_seeds_enabled" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let enabled = seeds_enabled(
                 req.get("include_seeds").and_then(|v| v.as_bool()),
                 req.get("env_wake_seeds").and_then(|v| v.as_str()),
@@ -1865,7 +1838,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             Some(json!({ "ok": true, "enabled": enabled }))
         }
         "wake_include_metadata" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let enabled = include_metadata(
                 req.get("env_include_metadata").and_then(|v| v.as_str()),
                 req.get("profile"),
@@ -1913,7 +1886,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             }))
         }
         "wake_message" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let heard = req.get("heard").unwrap_or(&Value::Null);
             let name = req.get("name").and_then(|v| v.as_str()).unwrap_or("");
             Some(format_wake_message(
@@ -1983,7 +1956,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             Some(json!({ "ok": true, "text": format_short_error(kind, stderr, stdout) }))
         }
         "wake_candidate_bins" => {
-            let rules = req_rules(req, &tools_roots, project_root);
+            let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
             let spawn = req.get("spawn").and_then(|v| v.as_bool()).unwrap_or(false);
             let rows = if spawn {
@@ -2425,7 +2398,7 @@ pub fn probe_busy_live(
 }
 
 pub fn load_runtime_rules_and_catalog(project_root: Option<&Path>) -> (Value, Vec<Value>) {
-    let rules = load_default_rules(&[], project_root);
+    let rules = load_default_rules();
     let catalog = load_harness_catalog(None, &rules, &[], project_root, None, None);
     (rules, catalog)
 }

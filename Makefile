@@ -1,5 +1,4 @@
-# xdive: one-word entry points. Everything stays inside this folder (.venv, app/build).
-PY := .venv/bin/python
+# xdive: one-word entry points. Everything stays inside this folder (.tools, app/build).
 
 .PHONY: app app-debug app-adhoc forget-signing open brain doctor dmg dmg-check test test-python test-swift clean help
 
@@ -14,13 +13,11 @@ help:
 	@echo "make brain       run the service by hand on 127.0.0.1:8765 (the app starts one by itself)"
 	@echo "make dmg         dist/xdive.dmg with the brain inside (scripts/build_dmg.sh)"
 	@echo "make dmg-check   mount it and prove the app runs its bundled brain (scripts/check_dmg.sh)"
-	@echo "make bench-speed end of speech to feedback, first action and written answer, offline (scripts/bench_speed.py)"
-	@echo "make bench-report  BENCHMARKS.md from the raw runs in benchmarks/ (scripts/bench_report.py)"
 	@echo "make test        Python tests and Swift tests"
-	@echo "make test-all    brain, macOS client, protocol"
-	@echo "make ci          the merge gate: lint, schema, tests with coverage, Swift, security (what CI runs)"
+	@echo "make test-rust   the service's tests"
+	@echo "make ci          the merge gate: lint, schema, Python tests, Swift, security (what CI runs)"
 	@echo "make fmt         format Python (ruff) and apply safe lint fixes"
-	@echo "make clean       remove .venv and build output"
+	@echo "make clean       remove build output"
 
 app:
 	XDIVE_SIGNING=stable scripts/install.sh
@@ -56,63 +53,34 @@ dmg-check:
 
 test: test-python test-swift
 
-test-python: venv
-	$(PY) -m pytest -p no:cacheprovider
+test-python: ci-python
 
 test-swift:
 	app/scripts/test.sh
 
 clean:
-	rm -rf .venv app/build app/.build build/dmg dist
+	rm -rf .tools/venv app/build app/.build build/dmg dist
 
-# ---------------------------------------------------------------- test targets
-# These targets never write the installed app's brain path: `make venv` builds
-# .venv for tests only.
-
-.PHONY: venv test-all test-brain test-protocol test-macos
-
-venv:
-	@if [ ! -x $(PY) ]; then if command -v uv >/dev/null 2>&1; then uv venv --quiet --python ">=3.11" .venv; else python3 -m venv .venv; fi; fi
-	@if command -v uv >/dev/null 2>&1; then uv pip install --quiet --python $(PY) -e '.[dev]'; else $(PY) -m pip install --quiet --disable-pip-version-check -e '.[dev]'; fi
-
-test-all: test-brain test-macos
-
-test-brain: venv
-	$(PY) -m pytest -p no:cacheprovider
-
-test-protocol: venv
-	$(PY) -m pytest -p no:cacheprovider tests/test_protocol_spec.py
-	app/scripts/test.sh --filter ProtocolSpecTests
-
-test-macos:
-	app/scripts/test.sh
+# The parts of the service that need no screen.
+.PHONY: test-rust
+test-rust:
+	cd crates/xdive-daemon && cargo test --release --no-fail-fast -- --skip overlay --skip panel --skip virtual_display --skip banner
 
 # ---------------------------------------------------------------- CI gate (CONTRIBUTING.md: The merge gate)
 # `make ci` runs what CI runs, in this order, and stops at the first problem.
-# Each CI job runs one of the ci-* targets below (Windows jobs run the same
-# pytest and cargo commands directly, since this Makefile uses .venv/bin).
+# Each CI job runs one of the ci-* targets below.
 # Tools are pinned and checksum-verified into .tools/ by scripts/ci/tools.sh.
 TOOLS_BIN := .tools/bin
 TPY := .tools/venv/bin
-# Line coverage of the brain on macOS was 81.11% on 15 Dec 2026; the floor
-# sits one point under it. Raise it when coverage goes up, never lower it.
-# Linux and Windows skip the macOS-only modules, so they report coverage
-# without a floor.
-COV_FLOOR := 80.11
-ifeq ($(shell uname -s),Darwin)
-COV_FAIL_UNDER := $(COV_FLOOR)
-else
-COV_FAIL_UNDER := 0
-endif
 # Own temp folder: the shared system one is cleaned up by other pytest runs on
 # the same machine, which fails tests at setup.
 PYTEST_ARGS := -p no:cacheprovider --basetemp .scratch/pytest-tmp
 # These scans only use the standard library. Prefer an existing project
 # interpreter, or the Python 3.11+ selected by the standalone CI job.
-GATE_PY = $(firstword $(wildcard $(PY)) $(wildcard $(TPY)/python) python3)
+GATE_PY = $(firstword $(wildcard $(TPY)/python) python3)
 LEAK_SCAN = $(GATE_PY) scripts/ci/gate.py leaks
 
-.PHONY: ci tools fmt ci-lint ci-style ci-types ci-schema ci-python ci-swift ci-swift-lint ci-security ci-secrets ci-deps ci-workflows ci-leaks ci-conflicts
+.PHONY: ci tools fmt ci-lint ci-style ci-schema ci-python ci-swift ci-swift-lint ci-security ci-secrets ci-deps ci-workflows ci-leaks ci-conflicts
 
 ci: ci-lint ci-schema ci-python ci-swift ci-security
 	@echo "make ci: PASS"
@@ -128,28 +96,22 @@ fmt: tools-python
 	$(TPY)/ruff check --fix .
 	$(TPY)/ruff format .
 
-# Lint: ruff (rules in pyproject.toml), ruff format; mypy reports only.
-ci-lint: ci-style ci-types
+# Lint: ruff (rules in pyproject.toml) and ruff format.
+ci-lint: ci-style
 
-ci-style: tools-python venv
+ci-style: tools-python
 	$(TPY)/ruff check .
 	$(TPY)/ruff format --check .
 
-ci-types: tools-python venv
-	@n=$$($(TPY)/mypy --python-executable $(PY) 2>&1 | grep -c ': error:' || true); \
-		echo "mypy (report only, not a gate yet): $$n error(s) in src/"
-
-# The protocol schema is valid JSON Schema and every example in it validates,
-# and the brain's frames match it (tests/test_protocol_spec.py).
-ci-schema: venv
+# The protocol schema is valid JSON Schema, every example in it validates, and
+# the Swift client agrees with it (tests/test_protocol_spec.py).
+ci-schema: tools-python
 	@mkdir -p .scratch  # --basetemp's parent: a fresh checkout has no .scratch yet
-	$(PY) -m pytest $(PYTEST_ARGS) tests/test_protocol_spec.py
+	$(TPY)/python -m pytest $(PYTEST_ARGS) tests/test_protocol_spec.py
 
-ci-python: venv
-	@mkdir -p .scratch/coverage  # also --basetemp's parent (.scratch)
-	$(PY) -m coverage run -m pytest $(PYTEST_ARGS)
-	@echo "line coverage (%), floor $(COV_FAIL_UNDER):"
-	$(PY) -m coverage report --format=total --fail-under=$(COV_FAIL_UNDER)
+ci-python: tools-python
+	@mkdir -p .scratch
+	$(TPY)/python -m pytest $(PYTEST_ARGS)
 
 # A bare @State attribute fails to build with the macOS 27 SDK under Command
 # Line Tools (it is a macro there whose plugin ships only with Xcode, #386).
@@ -170,15 +132,10 @@ ci-security: ci-secrets ci-deps ci-workflows ci-leaks ci-conflicts
 ci-secrets: tools-gitleaks
 	$(TOOLS_BIN)/gitleaks detect --source . --no-banner --redact --exit-code 1
 
-# Known vulnerabilities: every exact Python pin (pyproject.toml, all platforms
-# and extras), the DMG's hashed brain lock, and the CI tools' lock; then the
-# Rust daemon's RustSec advisories, licenses and sources with cargo-deny
-# (scripts/ci/deny.toml; the crate is crates/xdive-daemon).
+# Known vulnerabilities: the CI tools' lock, then the Rust service's RustSec
+# advisories, licenses and sources with cargo-deny (scripts/ci/deny.toml; the
+# crate is crates/xdive-daemon).
 ci-deps: tools-python tools-cargo-deny
-	$(TPY)/python scripts/ci/gate.py pins --out .scratch/ci/pins.txt
-	$(TPY)/pip-audit --strict --progress-spinner off --no-deps --disable-pip -r .scratch/ci/pins.txt
-	@if [ -f scripts/brain-lock.txt ]; then \
-		$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/brain-lock.txt; fi
 	$(TPY)/pip-audit --strict --progress-spinner off --require-hashes --disable-pip -r scripts/ci/requirements-tools.txt
 	$(TOOLS_BIN)/cargo-deny --manifest-path crates/xdive-daemon/Cargo.toml --config scripts/ci/deny.toml --locked check
 
@@ -197,16 +154,3 @@ ci-leaks:
 # Merge conflict markers in any tracked text file, docs/ included (stdlib only).
 ci-conflicts:
 	$(GATE_PY) scripts/ci/gate.py conflicts
-
-# End of speech to feedback, first action and first written answer, offline:
-# fake model, fixture audio, a simulated FixtureApp, fixed seed.
-# ARGS="--runs 5 --scenario search" for a quick look, ARGS="--replay" for the endpoint only.
-.PHONY: bench-speed
-bench-speed: venv
-	$(PY) scripts/bench_speed.py $(ARGS)
-
-# BENCHMARKS.md, rendered from the raw runs in benchmarks/ (never edit it by hand).
-.PHONY: bench-report
-bench-report: venv
-	$(PY) scripts/bench_report.py
-

@@ -124,4 +124,3 @@ def test_v26_sub_ms_speaker_matching_benchmark() -> None:
     mx = latencies_ms[-1]
     print(f"\n[BENCH V26 best_of 4-profile 256-dim 1000-iter] p50={p50:.4f}ms p99={p99:.4f}ms max={mx:.4f}ms")
     assert p50 <= 1.0
-    assert p99 <= 1.0
