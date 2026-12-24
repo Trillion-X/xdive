@@ -93,6 +93,8 @@ public enum CursorPlaces {
     public struct Someone: Equatable, Sendable {
         public var id: String
         public var needsYou: Bool
+        /// It says something to you. One whose window you don't see walks over to you for that.
+        public var speaks: Bool
         /// When what they do last changed. Same clock as `now`.
         public var since: Double
         public var pointsAt: CGPoint?
@@ -103,9 +105,10 @@ public enum CursorPlaces {
         public var size: CGFloat
         public var home: Home
 
-        public init(id: String, needsYou: Bool = false, since: Double, pointsAt: CGPoint? = nil, isHand: Bool = false, put: CGPoint? = nil, size: CGFloat = 1, home: Home = Home()) {
+        public init(id: String, needsYou: Bool = false, speaks: Bool = false, since: Double, pointsAt: CGPoint? = nil, isHand: Bool = false, put: CGPoint? = nil, size: CGFloat = 1, home: Home = Home()) {
             self.id = id
             self.needsYou = needsYou
+            self.speaks = speaks
             self.since = since
             self.pointsAt = pointsAt
             self.isHand = isHand
@@ -262,24 +265,25 @@ public enum CursorPlaces {
                     .first { isFree($0) && isClear($0.tip) }
             }
         }
+        /// It walks over once and stands still there; it never follows the pointer around.
+        func toYou(_ one: Someone) -> Spot? {
+            if var there = before[one.id], there.reason == .you, screen(for: there.tip, one.size) != nil {
+                there.size = one.size
+                return there
+            }
+            let m = n.sized(one.size)
+            return onScreen(CGPoint(x: pointer.x + m.toYou.width, y: pointer.y + m.toYou.height), .you, one.size).map { besideOthers($0) }
+        }
         func comes(_ one: Someone) -> Bool { one.needsYou && now - one.since < n.toYouSeconds }
         func find(_ one: Someone, held: [CGRect]) -> Spot? {
             if one.isHand { return one.pointsAt.flatMap { hand in nearest(hand).map { spot(hand, .target, in: $0, one.size) } } }
-            if comes(one), !somebodyCame {
-                // It walks over once and stands still there; it never follows the pointer around.
-                if var there = before[one.id], there.reason == .you, screen(for: there.tip, one.size) != nil {
-                    there.size = one.size
-                    return there
-                }
-                let m = n.sized(one.size)
-                return onScreen(CGPoint(x: pointer.x + m.toYou.width, y: pointer.y + m.toYou.height), .you, one.size).map { besideOthers($0) }
-            }
+            if comes(one), !somebodyCame { return toYou(one) }
             if let target = one.pointsAt, let home = nearest(target, one.size) {
                 // Exactly there, on the menu bar and the Dock too. A screen that is left alone it only comes near.
                 return (away(target, home) <= bars ? spot(target, .target, in: home, one.size) : onScreen(target, .target, one.size)).map { besideOthers($0) }
             }
             if let put = one.put, let there = onScreen(put, .put, one.size) { return besideOthers(there, under: true) }
-            return atHome(one, held: held) ?? (one.needsYou ? atEdge(one) : nil)
+            return atHome(one, held: held) ?? (one.needsYou ? atEdge(one) : one.speaks ? toYou(one) : nil)
         }
 
         /// Who is beside the person already finishes first; then who needs them, who points at something, who stands where the

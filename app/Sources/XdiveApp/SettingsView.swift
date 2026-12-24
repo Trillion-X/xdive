@@ -787,7 +787,7 @@ struct SettingsGeneralPane: View {
                     ScreenLookTactileButton(title: "Start", variant: .secondary) { state.showMeRound() }
                         .accessibilityHint("xdive comes out of its icon and shows you round. Your settings stay.")
                 }
-                SettingsRow(title: "Bring in another AI", subtitle: "Paste one line into a chat with it. Its cursor shows up here, and it says hi.") {
+                SettingsRow(title: "Bring in another AI", subtitle: "Paste one line into a chat with it. Its cursor shows up here and says hi.") {
                     ScreenLookTactileButton(title: hasCopied ? "Copied" : "Copy the line", variant: .secondary) {
                         hasCopied = XdiveDataRegistry.callPrompt().map(state.pasteboard.write) ?? false
                     }

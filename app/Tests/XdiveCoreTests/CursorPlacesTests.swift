@@ -62,6 +62,21 @@ import Testing
         #expect(Self.place([ada], windows: [], now: 120).spots["ada"]?.reason == .edge)
     }
 
+    @Test func whoSpeaksToYouIsWhereYouSeeThem() {
+        let home = Self.window(1, 10, CGRect(x: 100, y: 100, width: 800, height: 600)), here = CGPoint(x: 400, y: 400)
+        let ada = Places.Someone(id: "ada", speaks: true, since: 100, home: .init(pid: 10))
+        #expect(Self.place([ada], windows: [home], pointer: here).spots["ada"]?.reason == .window(1, CGSize(width: 8, height: 88)))
+        // You don't see its window, so it walks over to you, and stands still there.
+        let first = Self.place([ada], windows: [], pointer: here)
+        #expect(first.spots["ada"]?.reason == .you && first.spots["ada"]?.tip == CGPoint(x: 456, y: 428))
+        #expect(Self.place([ada], windows: [], pointer: CGPoint(x: 1000, y: 700), before: first.spots, now: 110).spots == first.spots)
+        // Two at once stand side by side, and when it has said it, it goes.
+        let bo = Places.Someone(id: "bo", speaks: true, since: 101)
+        let both = Self.place([ada, bo], windows: [], pointer: here, before: first.spots, now: 101)
+        #expect(both.spots["ada"] == first.spots["ada"] && both.spots["bo"]?.reason == .you && both.spots["bo"]?.tip != first.spots["ada"]?.tip)
+        #expect(Self.place([.init(id: "ada", since: 100, home: .init(pid: 10))], windows: [], pointer: here, before: first.spots, now: 112).spots.isEmpty)
+    }
+
     @Test func theMostRecentStandAndTheRestAreANumber() {
         let home = Self.window(1, 10, CGRect(x: 100, y: 100, width: 800, height: 600))
         let people = (0 ..< 8).map { Places.Someone(id: "ai\($0)", since: Double($0), home: .init(pid: 10)) }

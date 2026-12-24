@@ -18,13 +18,13 @@
     },
     "call": {
       "title": "Let’s call one of your AIs.",
-      "text": "Paste one line into {chat}. Its cursor shows up here, and it says hi.",
+      "text": "Paste one line into {chat}. Its cursor shows up here and says hi.",
       "press": "Copy the line",
       "later": "Later"
     },
     "call-anew": {
       "title": "Let’s call one of your AIs.",
-      "text": "Quit {apps} and open it again, so it knows me. Then paste one line into a chat there: its cursor shows up here, and it says hi.",
+      "text": "Quit {apps} and open it again, so it knows me. Then paste one line into a chat there: its cursor shows up here and says hi.",
       "press": "Copy the line",
       "later": "Later"
     },

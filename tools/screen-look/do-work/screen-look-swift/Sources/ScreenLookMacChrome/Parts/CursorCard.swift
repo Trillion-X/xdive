@@ -177,7 +177,8 @@ struct CursorCardSurface: ViewModifier {
 
     func body(content: Content) -> some View {
         let card = rows
-        let shape = RoundedRectangle(cornerRadius: card.cornerRadius, style: .continuous)
+        // Round as the face is: the smoother corner breaks when it is as big as half the card.
+        let shape = RoundedRectangle(cornerRadius: card.cornerRadius, style: .circular)
         // The words are cut to the card while it opens; its shadows are not.
         content
             .clipShape(shape)

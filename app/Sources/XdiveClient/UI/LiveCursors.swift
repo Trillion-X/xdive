@@ -369,8 +369,8 @@ public final class LiveCursors: ObservableObject {
         return true
     }
 
-    /// Somebody said something. It stands beside their cursor until you had time to read it; one without a cursor gets it for that
-    /// long. False: you won't see it there, because they are nobody here or you don't want to see that of them.
+    /// Somebody said something. It stands beside their cursor until you had time to read it. One without a cursor has one for that
+    /// long, at its window or, when you don't see that, beside you. False: they are nobody here, or you don't want to see that of them.
     @discardableResult
     public func say(_ words: String, by: String, now: Double = BuddyModel.now) -> Bool {
         guard let (id, actor) = id(of: by, now: "speak", "") else { return false }
@@ -605,7 +605,7 @@ public final class LiveCursors: ObservableObject {
         let people = working.map { one in
             let target = targets[one.row.id]
             return CursorPlaces.Someone(
-                id: one.row.id, needsYou: one.row.needsYou, since: max(one.since, target?.at ?? one.since, says[one.row.id]?.since ?? one.since),
+                id: one.row.id, needsYou: one.row.needsYou, speaks: says[one.row.id] != nil, since: max(one.since, target?.at ?? one.since, says[one.row.id]?.since ?? one.since),
                 pointsAt: one.friend?.tip ?? (held.contains(one.row.id) ? cursor(one.row.id)?.place.tip : target?.point),
                 isHand: one.friend?.isPerson == true,
                 put: one.choice.place, size: size(one.choice),

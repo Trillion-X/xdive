@@ -150,7 +150,7 @@ extension Trait where Self == HeldMotion {
         #expect(day.cursors.say("Hello", by: "present:Neon", now: day.now))
         day.pass(0.5)
         let neon = try #require(day["Neon"])
-        #expect(neon.here && neon.open && neon.says == "Hello")
+        #expect(neon.here && neon.open && neon.says == "Hello" && hypot(neon.place.tip.x - day.pointer.x, neon.place.tip.y - day.pointer.y) < 120, "nobody knows its window yet, so it comes to you")
         day.hear(Day.row("Neon"))
         day.pass(0.5)
         #expect(day["Neon"] === neon && neon.says == "Hello", "the same one when the service tells that it works")
