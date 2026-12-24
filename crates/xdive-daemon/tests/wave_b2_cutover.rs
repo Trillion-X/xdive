@@ -476,8 +476,8 @@ fn wave_b2_computer_use_session_rpcs_over_live_ws_and_socket() {
                             "data": {
                                 "query_id": qid,
                                 "elements": [
-                                    { "id": "el_1", "role": "AXButton", "title": "Apply", "x": 120, "y": 80 },
-                                    { "id": "el_2", "role": "AXTextField", "title": "Search", "x": 40, "y": 20 }
+                                    { "id": "el_1", "role": "AXButton", "title": "Apply", "x": 100, "y": 70, "w": 60, "h": 24 },
+                                    { "id": "el_2", "role": "AXTextField", "title": "Search", "x": 40, "y": 20, "w": 50, "h": 24 }
                                 ]
                             }
                         });

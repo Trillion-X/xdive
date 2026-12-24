@@ -439,8 +439,9 @@ impl ElementTableStore {
         }
 
         let table_id = explicit_table_id.unwrap_or_else(|| {
+            // Never a name the app gives its own lists (e1, e2): a number from this one must not press a thing of that one.
             self.counter += 1;
-            format!("e{}", self.counter)
+            format!("q{}", self.counter)
         });
 
         let prev_table = self.latest().cloned();

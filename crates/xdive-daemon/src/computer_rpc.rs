@@ -10,7 +10,7 @@ use crate::check_verifier::{
     diff_frame_bytes, fast_roi_hash64, load_check_policy, load_multimodal_endpoints,
     run_decide_native, verify_check, CheckRequest, NativeHttpCheckClient,
 };
-use crate::element_store::ElementTableStore;
+use crate::element_store::{AxElementRecord, ElementTableStore};
 use crate::state::{now_epoch_ms, DaemonError, DaemonState};
 use crate::target_resolver::{
     check_raw_coord_guardrail, format_element_action_line, load_target_resolver_policy,
@@ -332,6 +332,9 @@ impl ComputerRpcHub {
                 session_id.starts_with("verify-") || session_id.starts_with("rust-sess-");
             if (!is_owner || incoming_is_probe) && g.active_session.is_some() {
                 return;
+            }
+            if g.active_session.as_ref().is_none_or(|before| before.session_id != session_id) {
+                g.target_app = None; // the last session's
             }
             g.active_session = Some(ActiveSessionSlot {
                 session_id: session_id.to_string(),
@@ -1124,22 +1127,27 @@ impl ComputerRpcHub {
             .map_err(|e| DaemonError::Internal(format!("serialize ladder resolution: {e}")))
     }
 
-    /// `act`: Execute validated command lines over active `/v1/session` `computer.commands`,
-    /// passing every mutating line through `libaction_gate.dylib` + `confirm.request`/`confirm.reply`.
-    /// The name of the smallest element under a click given as plain coordinates.
-    fn label_at(&self, point: Option<(f64, f64)>) -> Option<String> {
-        let (x, y) = point?;
-        let g = self.inner.lock().ok()?;
+    /// What a click at a place lands on, asked of the app now: a list from a moment ago may name what is gone. The smallest
+    /// thing there, and a button before the text or picture on it.
+    fn thing_at(&self, (x, y): (f64, f64)) -> Option<AxElementRecord> {
+        let read = self.op_elements(&Map::new()).ok().filter(|read| read["source"] == "live_ws")?;
+        let table = read["table_id"].as_str()?;
+        let mut g = self.inner.lock().ok()?;
         let inside = |at: f64, from: i32, size: i32| at >= f64::from(from) && at < f64::from(from + size);
-        g.element_store
-            .latest()?
+        let here = g
+            .element_store
+            .lookup_table(table)?
             .elements
             .iter()
-            .filter(|el| inside(x, el.x, el.w) && inside(y, el.y, el.h) && !el.display_name().is_empty())
-            .min_by_key(|el| i64::from(el.w) * i64::from(el.h))
-            .map(|el| el.display_name().to_string())
+            .filter(|el| inside(x, el.x, el.w) && inside(y, el.y, el.h))
+            .min_by_key(|el| (matches!(el.role.as_str(), "AXStaticText" | "AXImage"), i64::from(el.w) * i64::from(el.h)))
+            .cloned();
+        g.element_store.invalidate_table(table); // the numbers an AI knows are those of the list before
+        here
     }
 
+    /// `act`: Execute validated command lines over active `/v1/session` `computer.commands`,
+    /// passing every mutating line through `libaction_gate.dylib` + `confirm.request`/`confirm.reply`.
     pub fn op_act(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let lines: Vec<String> = req
             .get("lines")
@@ -1216,7 +1224,7 @@ impl ComputerRpcHub {
             mode,
             drive_consent,
             confirmations,
-            frontmost_app,
+            apps,
             held_keys,
             frame_seq,
             tx_opt,
@@ -1270,7 +1278,8 @@ impl ComputerRpcHub {
                 g.mode.clone(),
                 g.drive_consent,
                 g.confirmations,
-                g.frontmost_app.clone().or_else(|| g.target_app.clone()),
+                // It works in the app it is set to, else in the one in front. Drive types into the one in front all the same.
+                g.target_app.iter().chain(g.frontmost_app.iter()).take(if g.mode == "drive" { 2 } else { 1 }).cloned().collect::<Vec<String>>(),
                 g.held_keys.clone(),
                 g.latest_frame.as_ref().map(|f| f.seq),
                 g.active_session.as_ref().map(|s| s.outbound_tx.clone()),
@@ -1311,7 +1320,7 @@ impl ComputerRpcHub {
         let ladder_res = resolve_ladder(
             &ladder_cfg,
             &lines.join("; "),
-            frontmost_app.as_deref(),
+            apps.first().map(String::as_str),
             req.get("domain").and_then(|v| v.as_str()),
             None,
             &[],
@@ -1553,13 +1562,33 @@ impl ComputerRpcHub {
                         started_data,
                     ));
 
+                    // The gate judges a press by the thing it lands on, so it is told what that is, as the app names it. The
+                    // app presses a thing from its list only while it is still what the list says.
+                    let verb = cmd_input["verb"].as_str().unwrap_or("").to_string();
+                    let place = clicked_at.filter(|_| ["click", "double", "right_click"].contains(&verb.as_str()));
+                    let thing = match (&resolved_handle, place) {
+                        (Some((table, n)), _) => self.inner.lock().ok().and_then(|g| g.element_store.lookup_element(table, *n).cloned()),
+                        (None, Some(place)) => self.thing_at(place),
+                        (None, None) => None,
+                    };
+                    let is_unknown = match &thing {
+                        Some(el) => says_nothing(el),
+                        None => resolved_handle.is_some() || place.is_some(),
+                    };
+                    let known = thing.as_ref().map(|el| el.to_safe_json(&resolver_policy.redact_secure_roles));
+                    let mut gate_cmd = cmd_input.clone();
+                    if let (Some(action), Some(known)) = (&resolved_action_name, &known) {
+                        gate_cmd["verb"] = json!(action);
+                        gate_cmd["element"] = known.clone();
+                    }
                     let gate_req = json!({
-                        "cmd": cmd_input,
+                        "cmd": gate_cmd,
+                        "targets": known.iter().collect::<Vec<_>>(),
                         "platform": "macos",
                         "mode": "mutating",
                         "confirmations": confirmations,
                         "held": held_keys,
-                        "app": frontmost_app,
+                        "app": apps.first(),
                         "use_local_fallback": true,
                     });
                     let gate_resp = state.evaluate_action_gate(&gate_req)?;
@@ -1594,7 +1623,7 @@ impl ComputerRpcHub {
                         "action_kind": cmd_input.get("verb").and_then(|v| v.as_str()).unwrap_or("act"),
                         "pattern": active_line,
                         "title": active_line,
-                        "target": frontmost_app.clone().unwrap_or_default(),
+                        "target": apps.first().cloned().unwrap_or_default(),
                         "modality": req.get("modality").and_then(|v| v.as_str()).unwrap_or("mcp"),
                         "now_ms": now_epoch_ms() as u64,
                     });
@@ -1619,6 +1648,23 @@ impl ComputerRpcHub {
                         }
                     }
 
+                    let who = ["actor_id", "actor", "client", "kind"]
+                        .iter()
+                        .filter_map(|k| req.get(*k).and_then(|v| v.as_str()))
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    let label = match &thing {
+                        Some(_) if is_unknown => "", // the name of the row around it is not its own
+                        Some(el) => el.display_name(),
+                        None => cmd_input["element"]["name"].as_str().unwrap_or(""),
+                    };
+                    let rule = crate::owner_rules::check(state, &who, &apps, &verb, label);
+                    // What nobody can name, nobody can judge: it asks, unless a rule lets this AI or this app be.
+                    if is_unknown && action == "allow" && !rule.as_ref().is_some_and(|(decision, _)| decision == "auto") {
+                        action = "confirm".to_string();
+                        reason = "xdive can't tell what is there".to_string();
+                    }
+
                     if action == "confirm"
                         && !confirmations
                         && !taint_forced_confirm
@@ -1628,22 +1674,9 @@ impl ComputerRpcHub {
                     }
 
                     // The owner's own rules come last: nothing above can loosen them.
-                    if action != "deny" {
-                        let who = ["actor_id", "actor", "client", "kind"]
-                            .iter()
-                            .filter_map(|k| req.get(*k).and_then(|v| v.as_str()))
-                            .collect::<Vec<_>>()
-                            .join(" ");
-                        let app = frontmost_app.as_deref().unwrap_or("");
-                        let verb = cmd_input["verb"].as_str().unwrap_or("");
-                        let label = match cmd_input["element"]["name"].as_str() {
-                            Some(name) => name.to_string(),
-                            None => self.label_at(clicked_at).unwrap_or_default(),
-                        };
-                        if let Some((decision, rule)) = crate::owner_rules::check(state, &who, app, verb, &label) {
-                            action = if decision == "off" { "deny" } else { "confirm" }.to_string();
-                            reason = format!("your rule: {rule}");
-                        }
+                    if let Some((decision, rule)) = rule.filter(|(decision, _)| action != "deny" && decision != "auto") {
+                        action = if decision == "off" { "deny" } else { "confirm" }.to_string();
+                        reason = format!("your rule: {rule}");
                     }
 
                     if action == "deny" {
@@ -1674,11 +1707,8 @@ impl ComputerRpcHub {
                             })?;
                             g.pending_confirm_waiters.insert(confirm_id.clone(), cfm_tx);
                         }
-                        let summary = if reason.is_empty() {
-                            active_line.clone()
-                        } else {
-                            format!("{active_line} ({reason})")
-                        };
+                        let into = resolved_handle.is_some() || place.is_some();
+                        let summary = question(&active_line, &verb, cmd_input["text"].as_str(), into.then_some(label), apps.first(), &reason);
                         let _ = tx.send(make_rpc_envelope(
                             "computer.label.updated",
                             session_id.as_deref(),
@@ -2891,6 +2921,42 @@ fn make_rpc_envelope(msg_type: &str, session_id: Option<&str>, data: Value) -> S
     serde_json::to_string(&Value::Object(obj)).unwrap_or_else(|_| "{}".to_string())
 }
 
+/// What the person is asked, in their words: `Press "Delete account" in Bank`, `Type "hello" into "Notes"`. `on`: the name of
+/// the thing it touches. Why it asks is told only where that is something the person knows: a rule of theirs, or that an app closes.
+fn question(line: &str, verb: &str, text: Option<&str>, on: Option<&str>, app: Option<&String>, why: &str) -> String {
+    let short = |words: &str| {
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        let cut = words.chars().take(39).collect::<String>();
+        if words.chars().count() <= 40 { words } else { format!("{}…", cut.trim_end()) }
+    };
+    let on = on.map(|name| if name.trim().is_empty() { "something without a name".to_string() } else { format!("\"{}\"", short(name)) });
+    let does = match (verb, on, text) {
+        ("type", Some(field), Some(text)) => format!("Type \"{}\" into {field}", short(text)),
+        ("type", None, Some(text)) => format!("Type \"{}\"", short(text)),
+        ("double", Some(thing), _) => format!("Double-click {thing}"),
+        ("right_click", Some(thing), _) => format!("Right-click {thing}"),
+        (_, Some(thing), _) => format!("Press {thing}"),
+        _ => {
+            let line = short(line);
+            line.chars().take(1).flat_map(char::to_uppercase).chain(line.chars().skip(1)).collect()
+        }
+    };
+    let place = app.map(|app| format!(" in {}", short(app))).unwrap_or_default();
+    let why = match why.split_once(": ") {
+        Some(("your rule", _)) => format!(" ({why})"),
+        Some(("quits or closes", _)) => " (quits or closes)".to_string(),
+        _ => String::new(),
+    };
+    format!("{does}{place}{why}")
+}
+
+/// It does something, and nobody can tell what: a button, a link or a switch without a name of its own.
+fn says_nothing(el: &AxElementRecord) -> bool {
+    let names = [&el.title, &el.label, &el.placeholder, &el.help, &el.ax_id];
+    ["Button", "Link", "MenuItem", "CheckBox", "Switch"].iter().any(|kind| el.role.contains(kind))
+        && names.into_iter().flatten().all(|name| name.trim().is_empty())
+}
+
 fn is_draw_or_say_line(line: &str) -> bool {
     let verb = line
         .split_whitespace()
@@ -3070,6 +3136,8 @@ fn parse_act_command_input(line: &str) -> (Value, Option<Value>) {
             }
         }
         "type" | "el_type" => {
+            // `type #7 "hello"` types hello.
+            let rest = rest.strip_prefix('#').and_then(|named| named.split_once(' ')).map_or(rest, |(_, text)| text.trim());
             let unquoted = if rest.len() >= 2 && rest.starts_with('"') && rest.ends_with('"') {
                 rest[1..rest.len() - 1]
                     .replace("\\n", "\n")
@@ -3112,6 +3180,13 @@ mod tests {
     use crate::state::DaemonConfig;
     use std::sync::Arc;
     use std::thread;
+
+    /// The app's answer when it is asked what is on the screen.
+    fn tell_what_is_there(hub: &ComputerRpcHub, asked: &Value, elements: &Value) {
+        if asked["type"] == "ax.query" {
+            hub.resolve_ax_result(&json!({ "query_id": asked["data"]["query_id"], "elements": elements }));
+        }
+    }
 
     #[test]
     fn resolve_surface_report_evicts_actor_on_screen_detach() {
@@ -3247,22 +3322,22 @@ mod tests {
 
         let (out_tx, out_rx) = mpsc::channel::<String>();
         hub.attach_session_owned("test-esc-owner", true, out_tx);
-        hub.resolve_ax_result(&json!({
-            "query_id": "seed",
-            "elements": [
-                { "role": "AXButton", "title": "Submit", "label": "Submit order" },
-                { "role": "AXStaticText", "title": "Draft", "value": "Draft" }
-            ]
-        }));
+        let there = json!([
+            { "role": "AXButton", "title": "Submit", "label": "Submit order" },
+            { "role": "AXStaticText", "title": "Draft", "value": "Draft" }
+        ]);
+        hub.resolve_ax_result(&json!({ "query_id": "seed", "elements": there }));
 
         // 1. Verified success forwards expected_text/expected_role and returns verified: true
         let state_ok = Arc::clone(&state);
+        let seen = there.clone();
         let rx_ok = thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(2);
             let mut saw_expected_text = false;
             while Instant::now() < deadline {
                 if let Ok(raw) = out_rx.recv_timeout(Duration::from_millis(50)) {
                     if let Ok(env) = serde_json::from_str::<Value>(&raw) {
+                        tell_what_is_there(state_ok.computer_rpc(), &env, &seen);
                         if env["type"] == "computer.commands" {
                             let cmd = &env["data"]["cmds"][0];
                             saw_expected_text = cmd["expected_text"] == "Saved"
@@ -3315,6 +3390,7 @@ mod tests {
             while Instant::now() < deadline {
                 if let Ok(raw) = out_rx.recv_timeout(Duration::from_millis(50)) {
                     if let Ok(env) = serde_json::from_str::<Value>(&raw) {
+                        tell_what_is_there(state_fail.computer_rpc(), &env, &there);
                         match env["type"].as_str() {
                             Some("computer.commands") => {
                                 commands_handled += 1;
@@ -3666,9 +3742,114 @@ mod tests {
         }));
         assert_eq!(act("press #1"), "press #1 (declined)");
         assert_eq!(act("press #2"), "press #2 (ok)");
-        assert_eq!(hub.label_at(Some((120.0, 110.0))).as_deref(), Some("Buy now"));
 
         assert_eq!(app.join().unwrap(), ["asked", "done"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// An app with a few things in it. It answers what is on the screen, says no to every question, and does what it is told.
+    fn bank(state: &Arc<DaemonState>) -> thread::JoinHandle<Vec<String>> {
+        let there = json!([
+            { "n": 1, "role": "AXButton", "title": "Delete account", "x": 100, "y": 100, "w": 120, "h": 30 },
+            { "n": 2, "role": "AXButton", "title": "Next", "x": 100, "y": 200, "w": 80, "h": 30 },
+            { "n": 3, "role": "AXTextField", "label": "Notes", "x": 100, "y": 300, "w": 200, "h": 30 },
+            { "n": 4, "role": "AXButton", "ancestor": "Anna", "x": 300, "y": 400, "w": 30, "h": 30 },
+            { "n": 5, "role": "AXRow", "title": "Anna", "x": 100, "y": 400, "w": 240, "h": 30 },
+            { "n": 6, "role": "AXStaticText", "value": "Next", "x": 110, "y": 205, "w": 40, "h": 20 }
+        ]);
+        let (tell, told) = mpsc::channel::<String>();
+        state.computer_rpc().attach_session_owned("bank", true, tell);
+        state.computer_rpc().resolve_ax_result(&json!({ "table": "e1", "elements": there }));
+        let state = Arc::clone(state);
+        thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Ok(raw) = told.recv_timeout(Duration::from_millis(1500)) {
+                let env: Value = serde_json::from_str(&raw).unwrap();
+                tell_what_is_there(state.computer_rpc(), &env, &there);
+                match env["type"].as_str() {
+                    Some("confirm.request") => {
+                        seen.push(format!("{}?", env["data"]["summary"].as_str().unwrap()));
+                        state.computer_rpc().resolve_confirm_reply(env["data"]["confirm_id"].as_str().unwrap(), false);
+                    }
+                    Some("computer.commands") => {
+                        let command = &env["data"]["cmds"][0];
+                        seen.push(command["line"].as_str().unwrap().to_string());
+                        state.computer_rpc().resolve_command_results(&json!({ "results": [{ "cmd_id": command["cmd_id"], "ok": true }] }));
+                    }
+                    _ => {}
+                }
+            }
+            seen
+        })
+    }
+
+    fn act(state: &Arc<DaemonState>, line: &str) -> String {
+        let ask = json!({ "client": "claude-code", "lines": [line], "allow_raw_coords": true, "confirm_timeout_ms": 1000, "timeout_ms": 1000 });
+        state.computer_rpc().op_act(state, ask.as_object().unwrap()).unwrap()[0].as_str().unwrap().to_string()
+    }
+
+    /// By its name, by its number or by its place: xdive's own check knows what is about to be pressed.
+    #[test]
+    fn a_risky_button_asks_however_it_is_pressed_and_so_does_what_has_no_name() {
+        let state = Arc::new(DaemonState::new(DaemonConfig { enable_native_engines: true, ..DaemonConfig::default() }));
+        let app = bank(&state);
+        for line in ["click @\"Delete account\"", "press #1", "click 130 115", "press #4", "click 315 415", "click 900 900"] {
+            assert_eq!(act(&state, line), format!("{line} (declined)"));
+        }
+        for line in ["click @\"Next\"", "press #2", "click 130 215", "click 150 415", "type #3 \"hello\"", "press cmd+l"] {
+            assert!(act(&state, line).ends_with("(ok)"), "{line}");
+        }
+        assert!(act(&state, "type #3 \"sudo rm -rf /\"").contains("blocked"));
+        let seen = app.join().unwrap();
+        assert_eq!(seen[..3], ["Press \"Delete account\"?"; 3]);
+        assert_eq!(seen[3..6], ["Press something without a name?"; 3]);
+        assert_eq!(seen[6..], ["press #2", "press #2", "click 130 215", "click 150 415", "type #3 \"hello\"", "press cmd+l"]);
+    }
+
+    #[test]
+    fn the_person_is_asked_in_their_own_words() {
+        let mail = "Mail".to_string();
+        let ask = |line: &str, text, on, why| {
+            let verb = line.split(' ').next().unwrap();
+            question(line, verb, text, on, Some(&mail), why)
+        };
+        assert_eq!(ask("press #7", None, Some("Send"), "risk 1.00 >= 0.6"), "Press \"Send\" in Mail");
+        assert_eq!(ask("type #3 \"hi\"", Some("hi"), Some("Subject"), ""), "Type \"hi\" into \"Subject\" in Mail");
+        assert_eq!(ask("press cmd+q", None, None, "quits or closes: cmd+q"), "Press cmd+q in Mail (quits or closes)");
+        assert_eq!(ask("right_click 5 5", None, Some(""), "your rule: No mail"), "Right-click something without a name in Mail (your rule: No mail)");
+        let long = "word ".repeat(30);
+        assert!(ask("type \"…\"", Some(&long), None, "").chars().count() < 70);
+    }
+
+    /// A rule is about the app an AI works in. In the background that need not be the one in front.
+    #[test]
+    fn a_rule_holds_for_the_app_that_is_worked_in() {
+        let dir = std::env::temp_dir().join(format!("xdive-act-apps-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let rules = r#"{"rules":[{"tool_id":"Bank","label":"No Bank","decision":"off"},{"tool_id":"Games","label":"Games","decision":"auto"}]}"#;
+        std::fs::write(dir.join(crate::owner_rules::RULES_FILE), rules).unwrap();
+        let state = Arc::new(DaemonState::new(DaemonConfig {
+            auto_approve_rules_path: dir.join("auto-approve-rules.json"),
+            enable_native_engines: true,
+            ..DaemonConfig::default()
+        }));
+        let app = bank(&state);
+        let hub = state.computer_rpc();
+        let works_in = |mode: &str, app: &str, front: &str| {
+            hub.sync_session_config(Some(mode), Some(app), Some(true));
+            hub.sync_client_state(Some(front), None);
+        };
+        works_in("background", "Bank", "Safari");
+        assert_eq!(act(&state, "press #2"), "press #2 (blocked: your rule: No Bank)");
+        works_in("background", "Safari", "Bank");
+        assert_eq!(act(&state, "press #2"), "press #2 (ok)");
+        works_in("drive", "Safari", "Bank");
+        assert_eq!(act(&state, "type \"hi\""), "type \"hi\" (blocked: your rule: No Bank)", "typing goes to the app in front");
+        // An app that may do as it likes is not asked about what has no name. What is risky still asks.
+        works_in("background", "Games", "Safari");
+        assert_eq!(act(&state, "press #4"), "press #4 (ok)");
+        assert_eq!(act(&state, "press #1"), "press #1 (declined)");
+        assert_eq!(app.join().unwrap(), ["press #2", "press #4", "Press \"Delete account\" in Games?"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 

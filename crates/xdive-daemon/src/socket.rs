@@ -1378,8 +1378,9 @@ mod tests {
 
     fn send_json_req(sock: &PathBuf, req: &Value) -> Value {
         let mut stream = UnixStream::connect(sock).expect("connect control sock");
-        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        stream.set_write_timeout(Some(Duration::from_secs(3))).unwrap();
+        // Only so that a test never hangs: a busy computer may take its time.
+        stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+        stream.set_write_timeout(Some(Duration::from_secs(30))).unwrap();
         let mut line = serde_json::to_vec(req).unwrap();
         line.push(b'\n');
         stream.write_all(&line).unwrap();

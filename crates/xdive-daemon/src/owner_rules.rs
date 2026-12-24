@@ -43,22 +43,23 @@ fn is_all(typed: &str) -> bool {
     typed.is_empty() || typed == "*" || typed.eq_ignore_ascii_case("all")
 }
 
-/// What the owner's rules say about one action: `None` when they add nothing, else
-/// `("ask" | "off", the rule's name)`.
+/// What the owner's rules say about one action: `("auto" | "ask" | "off", the rule's name)`, or `None` when no rule is about it.
 ///
 /// An action can be several things at once (sending a message, in Mail). For each one the most
 /// specific rule counts, so "all AIs: Off" and "Claude: Auto" lets only Claude through. Then the
 /// strictest of those answers wins.
-pub fn check(state: &DaemonState, who: &str, app: &str, verb: &str, label: &str) -> Option<(String, String)> {
+pub fn check(state: &DaemonState, who: &str, apps: &[String], verb: &str, label: &str) -> Option<(String, String)> {
     let rules = load(&state.config().auto_approve_rules_path.with_file_name(RULES_FILE));
     let text = |rule: &Value, key: &str| rule[key].as_str().unwrap_or("").trim().to_lowercase();
     let any = |list: &Value, test: &dyn Fn(&str) -> bool| {
         list.as_array().is_some_and(|l| l.iter().filter_map(Value::as_str).any(test))
     };
     let kinds = &data()["kinds"];
-    let (who, app) = (who.to_lowercase(), app.to_lowercase());
+    let who = who.to_lowercase();
+    // With no app known, the rules for every app still count.
+    let apps: Vec<String> = if apps.is_empty() { vec![String::new()] } else { apps.iter().map(|app| app.to_lowercase()).collect() };
 
-    let mut tools = vec![app.as_str()];
+    let mut tools: Vec<&str> = apps.iter().map(String::as_str).collect();
     if any(&data()["press_verbs"], &|v| v == verb) {
         let pressed = kinds.as_object().into_iter().flatten();
         tools.extend(pressed.filter(|(_, words)| any(words, &|w| says(label, w))).map(|(kind, _)| kind.as_str()));
@@ -86,11 +87,7 @@ pub fn check(state: &DaemonState, who: &str, app: &str, verb: &str, label: &str)
         })
         .map(|((_, _, strict), rule)| (strict, rule))
         .max_by_key(|(strict, _)| *strict)
-        .filter(|(strict, _)| *strict > 0)
-        .map(|(strict, rule)| {
-            let decision = if strict == 2 { "off" } else { "ask" };
-            (decision.to_string(), rule["label"].as_str().unwrap_or("").to_string())
-        })
+        .map(|(strict, rule)| (["auto", "ask", "off"][strict].to_string(), rule["label"].as_str().unwrap_or("").to_string()))
 }
 
 #[cfg(test)]
@@ -115,7 +112,7 @@ mod tests {
     }
 
     fn decision(state: &DaemonState, who: &str, app: &str, verb: &str, label: &str) -> String {
-        check(state, who, app, verb, label).map_or("auto".to_string(), |(d, _)| d)
+        check(state, who, &[app.to_string()], verb, label).map_or("auto".to_string(), |(d, _)| d)
     }
 
     #[test]
@@ -140,7 +137,8 @@ mod tests {
         assert_eq!(decision(&state, "claude-code", "Terminal", "type", ""), "off");
         assert_eq!(decision(&state, "codex-cli", "Slack", "press", "Send"), "ask");
         assert_eq!(decision(&state, "claude-code", "Slack", "press", "Send"), "auto");
-        assert_eq!(check(&state, "codex-cli", "Mail", "press", "Send"), Some(("off".into(), "No Mail".into())));
+        assert_eq!(check(&state, "codex-cli", &["Mail".into()], "press", "Send"), Some(("off".into(), "No Mail".into())));
+        assert_eq!(check(&state, "claude-code", &["Notes".into(), "Mail".into()], "type", ""), Some(("off".into(), "No Mail".into())));
         assert_eq!(decision(&state, "claude-code", "Safari", "press", "Buy now"), "auto");
         let _ = std::fs::remove_dir_all(dir);
 
