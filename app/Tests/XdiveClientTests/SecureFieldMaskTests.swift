@@ -488,7 +488,8 @@ extension SecureFieldMask.Scan {
         #expect(!m.look(scope, since: box.t - 0.004).isTooOld && m.look(scope).known.contains { $0.contains(other.field!.rect) })
         // Nobody looks any more.
         box.t += 1.1
-        #expect(!(try #require(box.step)()))
+        let last = try #require(box.step)
+        #expect(!last())
         box.step = nil
         #expect(m.look(scope).isTooOld && box.step != nil, "until somebody does again")
     }
