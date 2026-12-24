@@ -3,8 +3,8 @@ import XdiveClient
 import XdiveCore
 import SwiftUI
 
-/// `XdiveApp --shot NAME`: render one window with sample data so the
-/// design can be checked against the mock. No brain, no microphone, no prompts.
+/// `XdiveApp --shot NAME --out FILE`: draw one screen with sample data into a file, so the design can be checked against
+/// the mock. No brain, no microphone, no prompts.
 enum Shots {
     static var keep: [AnyObject] = []
     static let suite = "ai.xdive.app.shots"
@@ -20,12 +20,18 @@ enum Shots {
         HistoryStore.enabled = false
     }
 
-    static func run(name: String, argv: [String]) {
+    @MainActor static func run(name: String, argv: [String]) {
         isolateSettings()
         let app = NSApplication.shared
-        let outPath = argv.firstIndex(of: "--out").flatMap { $0 + 1 < argv.count ? argv[$0 + 1] : nil }
         app.setActivationPolicy(.prohibited)
-        let isDark = argv.firstIndex(of: "--theme").flatMap { $0 + 1 < argv.count ? argv[$0 + 1] == "dark" : nil } ?? false
+        func option(_ key: String) -> String? {
+            argv.firstIndex(of: key).flatMap { $0 + 1 < argv.count ? argv[$0 + 1] : nil }
+        }
+        guard let out = option("--out").map({ URL(fileURLWithPath: $0) }) else {
+            fputs("--shot \(name) needs --out FILE\n", stderr)
+            exit(2)
+        }
+        let isDark = option("--theme") == "dark"
         let scheme: ColorScheme = isDark ? .dark : .light
         let appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
         if argv.contains("--theme") {
@@ -33,372 +39,171 @@ enum Shots {
         }
         let state = sample()
 
-        let popoverChatShots: Set<String> = [
-            "popover", "popover-demo", "popover-idle", "popover-8-actors",
-            "popover-chat-typing", "popover-chat-voice", "popover-chat-working",
-        ]
-        if let outPath, popoverChatShots.contains(name) {
-            configurePopoverShot(name: name, state: state)
-            let live = argv.contains("--live")
-            if live { useLiveRoom(state) }
-            let expandChat = name.hasPrefix("popover-chat-")
-            let draft = (name == "popover-chat-typing") ? "Check on @Neon and @Robbie" : ""
-            let cgImage: CGImage? = MainActor.assumeIsolated {
-                let canvas = popoverPreviewCanvas(
-                    state: state,
-                    isDark: isDark,
-                    isSample: !live,
-                    coordinatorChatExpanded: expandChat,
-                    initialInlineChatDraft: draft
-                )
-                    .environment(\.colorScheme, scheme)
-                    .environment(\.popoverShotStatic, true)
-                    .environment(\.livingAvatarStatic, true)
-                let renderer = ImageRenderer(content: canvas)
-                renderer.scale = 2
-                var rendered: CGImage?
-                (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
-                    rendered = renderer.cgImage
-                }
-                return rendered
+        func draw(_ screen: some View, scale: CGFloat = 2) -> Never {
+            let renderer = ImageRenderer(content: screen.environment(\.colorScheme, scheme))
+            renderer.scale = scale
+            var drawn: CGImage?
+            (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
+                drawn = renderer.cgImage
             }
-            guard let cgImage,
-                  let png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]) else {
-                fputs("failed to render shot \(name)\n", stderr)
-                exit(1)
-            }
-            let url = URL(fileURLWithPath: outPath)
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            do {
-                try png.write(to: url)
-                print(url.path)
-                exit(0)
-            } catch {
-                fputs("failed to write \(outPath): \(error)\n", stderr)
-                exit(1)
-            }
-        }
-
-        if let outPath, name == "triangle-zoom" {
-            configurePopoverShot(name: "popover-idle", state: state)
-            let cgImage: CGImage? = MainActor.assumeIsolated {
-                let canvas = triangleZoomPreviewCanvas(state: state, isDark: isDark)
-                    .environment(\.colorScheme, scheme)
-                    .environment(\.popoverShotStatic, true)
-                    .environment(\.livingAvatarStatic, true)
-                let renderer = ImageRenderer(content: canvas)
-                renderer.scale = 3
-                var rendered: CGImage?
-                (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
-                    rendered = renderer.cgImage
-                }
-                return rendered
-            }
-            guard let cgImage,
-                  let png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]) else {
-                fputs("failed to render shot \(name)\n", stderr)
-                exit(1)
-            }
-            let url = URL(fileURLWithPath: outPath)
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            do {
-                try png.write(to: url)
-                print(url.path)
-                exit(0)
-            } catch {
-                fputs("failed to write \(outPath): \(error)\n", stderr)
-                exit(1)
-            }
-        }
-
-        if let outPath, name == "chips-zoom" {
-            let cgImage: CGImage? = MainActor.assumeIsolated {
-                let canvas = chipsZoomPreviewCanvas(isDark: isDark)
-                    .environment(\.colorScheme, scheme)
-                    .environment(\.popoverShotStatic, true)
-                    .environment(\.livingAvatarStatic, true)
-                let renderer = ImageRenderer(content: canvas)
-                renderer.scale = 3
-                var rendered: CGImage?
-                (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
-                    rendered = renderer.cgImage
-                }
-                return rendered
-            }
-            guard let cgImage,
-                  let png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]) else {
-                fputs("failed to render shot \(name)\n", stderr)
-                exit(1)
-            }
-            let url = URL(fileURLWithPath: outPath)
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            do {
-                try png.write(to: url)
-                print(url.path)
-                exit(0)
-            } catch {
-                fputs("failed to write \(outPath): \(error)\n", stderr)
-                exit(1)
-            }
-        }
-
-        if let outPath, name == "speech-bubble" {
-            let cgImage: CGImage? = MainActor.assumeIsolated {
-                let canvas = speechBubblePreviewCanvas(isDark: isDark)
-                    .environment(\.colorScheme, scheme)
-                let renderer = ImageRenderer(content: canvas)
-                renderer.scale = 2
-                var rendered: CGImage?
-                (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
-                    rendered = renderer.cgImage
-                }
-                return rendered
-            }
-            guard let cgImage,
-                  let png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]) else {
-                fputs("failed to render shot \(name)\n", stderr)
-                exit(1)
-            }
-            let url = URL(fileURLWithPath: outPath)
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            do {
-                try png.write(to: url)
-                print(url.path)
-                exit(0)
-            } catch {
-                fputs("failed to write \(outPath): \(error)\n", stderr)
-                exit(1)
-            }
-        }
-
-        if let outPath, name == "holo-card" {
-            let cgImage: CGImage? = MainActor.assumeIsolated {
-                let sampleModel = HoloMembershipCardModel.previewSample()
-                let panel = MembershipCardSheet(model: sampleModel, isStatic: true, showCloseButton: false)
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous)
-                            .strokeBorder(P.glassBorder, lineWidth: 0.75)
-                    )
-                    .shadow(color: srgb(0x000000, opacity: isDark ? 0.55 : 0.14), radius: 22, y: 12)
-                    .padding(24)
-                    .background(isDark ? srgb(0x08090C) : srgb(0xE8E2D6))
-                    .environment(\.profileShotStatic, true)
-                    .environment(\.colorScheme, scheme)
-
-                let renderer = ImageRenderer(content: panel)
-                renderer.scale = 2
-                var rendered: CGImage?
-                (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
-                    rendered = renderer.cgImage
-                }
-                return rendered
-            }
-            guard let cgImage,
-                  let png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]) else {
-                fputs("failed to render shot \(name)\n", stderr)
-                exit(1)
-            }
-            let url = URL(fileURLWithPath: outPath)
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            do {
-                try png.write(to: url)
-                print(url.path)
-                exit(0)
-            } catch {
-                fputs("failed to write \(outPath): \(error)\n", stderr)
-                exit(1)
-            }
-        }
-
-        if let outPath, name == "globs-vs-characters" {
-            let cgImage: CGImage? = MainActor.assumeIsolated {
-                AvatarStyleStore.shared.style = .globs
-                state.activeProfileName = "Alex Mercer"
-                let canvas = globsVsCharactersPreviewCanvas(state: state, isDark: isDark)
-                    .environment(\.colorScheme, scheme)
-                    .environment(\.popoverShotStatic, true)
-                    .environment(\.livingAvatarStatic, true)
-                    .environment(\.profileShotStatic, true)
-                let renderer = ImageRenderer(content: canvas)
-                renderer.scale = 2
-                var rendered: CGImage?
-                (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
-                    rendered = renderer.cgImage
-                }
-                return rendered
-            }
-            guard let cgImage,
-                  let png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]) else {
-                fputs("failed to render shot \(name)\n", stderr)
-                exit(1)
-            }
-            let url = URL(fileURLWithPath: outPath)
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            do {
-                try png.write(to: url)
-                print(url.path)
-                exit(0)
-            } catch {
-                fputs("failed to write \(outPath): \(error)\n", stderr)
-                exit(1)
-            }
-        }
-
-        if let outPath, name == "profiles" {
-            let cgImage: CGImage? = MainActor.assumeIsolated {
-                let controller = ProfileSetupController.previewSample()
-                let panel = ProfileSetupView(state: state, controller: controller)
-                    .frame(width: 560, alignment: .topLeading)
-                    .background(isDark ? srgb(0x141414) : srgb(0xFFFDF8))
-                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous)
-                            .strokeBorder(P.glassBorder, lineWidth: 0.75)
-                    )
-                    .shadow(color: srgb(0x000000, opacity: isDark ? 0.55 : 0.14), radius: 20, y: 10)
-                    .padding(24)
-                    .background(isDark ? srgb(0x08090C) : srgb(0xE8E2D6))
-                    .environment(\.profileShotStatic, true)
-                    .environment(\.colorScheme, scheme)
-
-                let renderer = ImageRenderer(content: panel)
-                renderer.scale = 2
-                var rendered: CGImage?
-                (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
-                    rendered = renderer.cgImage
-                }
-                return rendered
-            }
-            guard let cgImage,
-                  let png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]) else {
-                fputs("failed to render shot \(name)\n", stderr)
-                exit(1)
-            }
-            let url = URL(fileURLWithPath: outPath)
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            do {
-                try png.write(to: url)
-                print(url.path)
-                exit(0)
-            } catch {
-                fputs("failed to write \(outPath): \(error)\n", stderr)
-                exit(1)
-            }
-        }
-
-        if let outPath, name == "onboarding" || name.hasPrefix("onboarding-") {
-            let step = OnboardingRender.step(named: String(name.dropFirst("onboarding".count).drop { $0 == "-" }))
-            let cgImage: CGImage? = MainActor.assumeIsolated {
-                OnboardingRender.reset(state)
-                state.agentAccounts = OnboardingRender.accounts([.codex, .claude, .antigravity])
-                state.chatgptSignIn = .chatgpt
-                let speechPreview = OnboardingRender.speech(ready: [LocalSpeechModel.defaultID])
-                let profilePreview = step == .personalize ? ProfileSetupController.previewSample() : nil
-                let view = OnboardingView(
-                    state: state,
-                    flow: .walked(to: step),
-                    previewGrants: [true, false, false],
-                    speechPreview: speechPreview,
-                    profilePreview: profilePreview
-                )
-                .environment(\.onboardingStatic, true)
-                .environment(\.colorScheme, scheme)
-                let renderer = ImageRenderer(content: view)
-                renderer.scale = 2
-                var rendered: CGImage?
-                (appearance ?? NSAppearance.currentDrawing()).performAsCurrentDrawingAppearance {
-                    rendered = renderer.cgImage
-                }
-                return rendered
-            }
-            guard let cgImage,
-                  let png = NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]) else {
-                fputs("failed to render shot \(name)\n", stderr)
-                exit(1)
-            }
-            let url = URL(fileURLWithPath: outPath)
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            do {
-                try png.write(to: url)
-                print(url.path)
-                exit(0)
-            } catch {
-                fputs("failed to write \(outPath): \(error)\n", stderr)
-                exit(1)
-            }
+            save(drawn.map(NSBitmapImageRep.init(cgImage:)), to: out)
+            exit(0)
         }
 
         let w: NSWindow
         switch name {
-        case "popover", "popover-demo", "popover-idle", "popover-8-actors":
+        case "popover", "popover-demo", "popover-idle", "popover-8-actors",
+             "popover-chat-typing", "popover-chat-voice", "popover-chat-working":
             configurePopoverShot(name: name, state: state)
-            let host = NSHostingView(rootView: PopoverView(state: state)
-                .padding(.top, PopoverPlacement.shadowTop)
-                .padding(.bottom, PopoverPlacement.shadowBottom)
-                .padding(.horizontal, PopoverPlacement.shadowHorizontal)
-                .environment(\.colorScheme, scheme))
-            let size = host.fittingSize
-            w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
-            w.isOpaque = false
-            w.backgroundColor = .clear
-            w.hasShadow = true
-            w.contentView = host
+            let live = argv.contains("--live")
+            if live { useLiveRoom(state) }
+            draw(popoverPreviewCanvas(
+                state: state,
+                isDark: isDark,
+                isSample: !live,
+                coordinatorChatExpanded: name.hasPrefix("popover-chat-"),
+                initialInlineChatDraft: name == "popover-chat-typing" ? "Check on @Neon and @Robbie" : ""
+            )
+            .environment(\.popoverShotStatic, true)
+            .environment(\.livingAvatarStatic, true))
+        case "triangle-zoom":
+            configurePopoverShot(name: "popover-idle", state: state)
+            draw(triangleZoomPreviewCanvas(state: state, isDark: isDark)
+                .environment(\.popoverShotStatic, true)
+                .environment(\.livingAvatarStatic, true), scale: 3)
+        case "chips-zoom":
+            draw(chipsZoomPreviewCanvas(isDark: isDark)
+                .environment(\.popoverShotStatic, true)
+                .environment(\.livingAvatarStatic, true), scale: 3)
+        case "speech-bubble":
+            draw(speechBubblePreviewCanvas(isDark: isDark))
         case "holo-card":
-            let sampleModel = MainActor.assumeIsolated { HoloMembershipCardModel.previewSample() }
-            let host = NSHostingView(rootView: MembershipCardSheet(model: sampleModel, isStatic: false, showCloseButton: false)
-                .environment(\.colorScheme, scheme))
-            let size = host.fittingSize
-            w = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            w.title = "xdive Membership Card"
-            w.contentView = host
+            draw(MembershipCardSheet(model: .previewSample(), isStatic: true, showCloseButton: false)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous)
+                        .strokeBorder(P.glassBorder, lineWidth: 0.75)
+                )
+                .shadow(color: srgb(0x000000, opacity: isDark ? 0.55 : 0.14), radius: 22, y: 12)
+                .padding(24)
+                .background(isDark ? srgb(0x08090C) : srgb(0xE8E2D6))
+                .environment(\.profileShotStatic, true))
+        case "globs-vs-characters":
+            AvatarStyleStore.shared.style = .globs
+            state.activeProfileName = "Alex Mercer"
+            draw(globsVsCharactersPreviewCanvas(state: state, isDark: isDark)
+                .environment(\.popoverShotStatic, true)
+                .environment(\.livingAvatarStatic, true)
+                .environment(\.profileShotStatic, true))
+        case "profiles":
+            draw(ProfileSetupView(state: state, controller: .previewSample())
+                .frame(width: 560, alignment: .topLeading)
+                .background(isDark ? srgb(0x141414) : srgb(0xFFFDF8))
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.window, style: .continuous)
+                        .strokeBorder(P.glassBorder, lineWidth: 0.75)
+                )
+                .shadow(color: srgb(0x000000, opacity: isDark ? 0.55 : 0.14), radius: 20, y: 10)
+                .padding(24)
+                .background(isDark ? srgb(0x08090C) : srgb(0xE8E2D6))
+                .environment(\.profileShotStatic, true))
         case _ where name == "onboarding" || name.hasPrefix("onboarding-"):
             // onboarding (agent), onboarding-share, -permissions, -voice, -practice (old names still work)
             let step = OnboardingRender.step(named: String(name.dropFirst("onboarding".count).drop { $0 == "-" }))
-            w = AppWindows.make("onboarding", state: state)
-            w.contentViewController = NSHostingController(rootView: OnboardingView(state: state, flow: .walked(to: step)))
-            w.titlebarAppearsTransparent = true
-            w.titleVisibility = .hidden
+            OnboardingRender.reset(state)
+            state.agentAccounts = OnboardingRender.accounts([.codex, .claude, .antigravity])
+            state.chatgptSignIn = .chatgpt
+            draw(OnboardingView(
+                state: state,
+                flow: .walked(to: step),
+                previewGrants: [true, false, false],
+                speechPreview: OnboardingRender.speech(ready: [LocalSpeechModel.defaultID]),
+                profilePreview: step == .personalize ? ProfileSetupController.previewSample() : nil
+            )
+            .environment(\.onboardingStatic, true))
+        case "settings-speed":
+            Task { await settingsSpeed(state: state, appearance: appearance, folder: out) }
+            return app.run()
         case _ where name == "settings" || name.hasPrefix("settings-"):
             let suffix = name == "settings" ? "general" : String(name.dropFirst("settings-".count))
-            let isEmptyHistory = suffix == "history-empty"
-            if isEmptyHistory {
+            if suffix == "history-empty" {
                 state.tasks = []
             }
             let targetPane = SettingsView.Pane.allCases.first { suffix.hasPrefix($0.rawValue.lowercased()) } ?? .general
             w = AppWindows.make("settings", state: state)
-            let customHeight = argv.firstIndex(of: "--height")
-                .flatMap { $0 + 1 < argv.count ? Double(argv[$0 + 1]) : nil }
-                .map { CGFloat($0) }
-            let winHeight = customHeight ?? SettingsMetrics.windowHeight
-            let settingsHost = NSHostingController(rootView: SettingsView(state: state, initialPane: targetPane)
+            w.contentViewController = NSHostingController(rootView: SettingsView(state: state, initialPane: targetPane)
                 .environment(\.colorScheme, scheme))
-            w.contentViewController = settingsHost
             w.appearance = appearance
-            w.setContentSize(NSSize(width: SettingsMetrics.windowWidth, height: winHeight))
+            w.setContentSize(NSSize(
+                width: SettingsMetrics.windowWidth,
+                height: option("--height").flatMap(Double.init).map { CGFloat($0) } ?? SettingsMetrics.windowHeight
+            ))
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
         default:
             w = AppWindows.make(name, state: state)
         }
-        // The window is laid out and drawn into a file but never ordered in, so a capture can
-        // never cover, flash on, or take focus from the person's screen.
-        guard let outPath, let view = w.contentView?.superview ?? w.contentView else {
-            fputs("--shot \(name) needs --out FILE\n", stderr)
-            exit(2)
-        }
         keep.append(w)
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            view.layoutSubtreeIfNeeded()
-            let url = URL(fileURLWithPath: outPath)
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { exit(1) }
-            view.cacheDisplay(in: view.bounds, to: rep)
-            guard let png = rep.representation(using: .png, properties: [:]), (try? png.write(to: url)) != nil else { exit(1) }
-            print(url.path)
+            save(picture(of: w), to: out)
             exit(0)
         }
         app.run()
+    }
+
+    /// `--shot settings-speed --out FOLDER`: opens Settings, clicks every page in the sidebar, then goes back to each.
+    /// Prints how long a click took until its page was drawn, and saves the page as it looked right then.
+    @MainActor private static func settingsSpeed(state: AppState, appearance: NSAppearance?, folder: URL) async {
+        let navigation = SettingsNavigationState()
+        var window: NSWindow?
+        var clicks = 0
+        func click(_ name: String, _ open: () -> Void) async {
+            let start = ContinuousClock.now
+            open()
+            window?.contentView?.layoutSubtreeIfNeeded()
+            window?.displayIfNeeded()
+            CATransaction.flush()
+            print(String(format: "%4.0f ms  %@", (ContinuousClock.now - start) / .milliseconds(1), name))
+            clicks += 1
+            save(window.flatMap(picture), to: folder.appendingPathComponent(String(format: "%02d %@.png", clicks, name)))
+            try? await Task.sleep(for: .seconds(1)) // A person looks at a page for at least as long.
+        }
+        await click("Settings") {
+            window = AppWindows.make("settings", state: state, settingsNavigation: navigation)
+            window?.appearance = appearance
+        }
+        for visit in ["first", "back"] {
+            for pane in SettingsView.Pane.allCases where pane != navigation.selectedPane {
+                await click("\(pane.rawValue) \(visit)") { navigation.open(pane) }
+            }
+        }
+        exit(0)
+    }
+
+    /// A window is laid out and drawn into a file but never ordered in, so a capture can
+    /// never cover, flash on, or take focus from the person's screen.
+    @MainActor private static func picture(of window: NSWindow) -> NSBitmapImageRep? {
+        guard let view = window.contentView?.superview ?? window.contentView else { return nil }
+        view.layoutSubtreeIfNeeded()
+        let picture = view.bitmapImageRepForCachingDisplay(in: view.bounds)
+        if let picture { view.cacheDisplay(in: view.bounds, to: picture) }
+        return picture
+    }
+
+    private static func save(_ picture: NSBitmapImageRep?, to file: URL) {
+        guard let png = picture?.representation(using: .png, properties: [:]) else {
+            fputs("failed to draw \(file.path)\n", stderr)
+            exit(1)
+        }
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try png.write(to: file)
+            print(file.path)
+        } catch {
+            fputs("failed to write \(file.path): \(error)\n", stderr)
+            exit(1)
+        }
     }
 
     private static func configurePopoverShot(name: String, state: AppState) {
