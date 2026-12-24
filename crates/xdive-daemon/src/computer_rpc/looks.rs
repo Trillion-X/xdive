@@ -266,7 +266,6 @@ impl ComputerRpcHub {
             "label": g.label,
             "mode": g.mode,
             "target_app": g.target_app,
-            "tasks": g.tasks.values().map(|task| task.to_mcp_json()).collect::<Vec<_>>(),
             "session_id": g.active_session.as_ref().map(|session| &session.session_id),
         });
         let words = match seen {

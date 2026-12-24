@@ -544,21 +544,8 @@ fn wave_b2_computer_use_session_rpcs_over_live_ws_and_socket() {
     thread::sleep(Duration::from_millis(60));
     assert_eq!(mode_seen.lock().unwrap().as_deref(), Some("guide"));
 
-    // 5. `run_task` + `tasks` + `cancel`
-    let started_task = send_socket(
-        &sock,
-        &json!({ "op": "run_task", "text": "Verify Wave B2 native RPCs" }),
-    );
-    let tid = started_task["value"]["task_id"].as_u64().unwrap();
-    let tasks_list = send_socket(&sock, &json!({ "op": "tasks" }));
-    assert_eq!(tasks_list["value"].as_array().unwrap().len(), 1);
-    assert_eq!(tasks_list["value"][0]["state"], "active");
-
-    let cancelled = send_socket(&sock, &json!({ "op": "cancel", "task_id": tid }));
-    assert_eq!(cancelled["value"]["cancelled"], true);
-    let tasks_after = send_socket(&sock, &json!({ "op": "tasks" }));
-    assert_eq!(tasks_after["value"][0]["state"], "stopped");
-    assert_eq!(tasks_after["value"][0]["outcome"], "stopped");
+    // 5. `cancel`
+    assert_eq!(send_socket(&sock, &json!({ "op": "cancel" }))["value"], "Everything is stopped.");
 
     stop_ws.store(true, Ordering::Release);
     let _ = ws_thread.join();

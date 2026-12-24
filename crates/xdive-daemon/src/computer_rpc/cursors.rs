@@ -4,7 +4,7 @@
 use super::line::{error, On};
 use super::marks::{things, Where};
 use super::things::Asking;
-use super::{shown_as, signs, who, ComputerRpcHub, NEXT_CMD_SEQ, NOT_OPEN};
+use super::{client, shown_as, signs, who, ComputerRpcHub, NEXT_CMD_SEQ, NOT_OPEN};
 use crate::look_up::For;
 use crate::state::{DaemonError, DaemonState};
 use crate::target_resolver::load_target_resolver_policy;
@@ -65,7 +65,7 @@ impl ComputerRpcHub {
         }
         let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
         (ask["cmd_id"], ask["by"]) = (json!(id), json!(shown_as(state, &who)));
-        let answer = self.ask_app("cursor.change", &id, ask, MAY_TAKE);
+        let answer = self.ask_app(client(req), "cursor.change", &id, ask, MAY_TAKE);
         match answer["observed"]["says"].as_str() {
             Some(says) if answer["ok"] == true => Ok(json!(says)),
             Some(why) => Err(no(why.to_string())),

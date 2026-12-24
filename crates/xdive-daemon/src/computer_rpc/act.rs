@@ -4,7 +4,7 @@
 
 use super::line::{self, Key, Line, On};
 use super::things::{Asking, NoThing, MAY_TAKE};
-use super::{make_rpc_envelope, shown_as, signs, text, who, yes, ComputerRpcHub, FailedStep, NEXT_CMD_SEQ, NOT_OPEN, ONLY_THE_PERSON_ALLOWS_DRIVE};
+use super::{client, make_rpc_envelope, shown_as, signs, text, who, yes, ComputerRpcHub, FailedStep, NEXT_CMD_SEQ, NOT_OPEN, ONLY_THE_PERSON_ALLOWS_DRIVE};
 use crate::action_ladder::{load_ladder_config, resolve_ladder};
 use crate::element_store::{AxElementRecord, AxSnapshotTable};
 use crate::look_up::{is_nameless, is_written_in, said, takes_a_press, thing_at, For};
@@ -12,7 +12,7 @@ use crate::state::{now_epoch_ms, DaemonError, DaemonState};
 use crate::target_resolver::{load_target_resolver_policy, AttemptReceipt, TargetResolverPolicy};
 use serde_json::{json, Map, Value};
 use std::sync::atomic::Ordering;
-use std::sync::mpsc;
+use std::sync::{mpsc, Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 /// How long the first step after a rest waits for a picture of how the screen is before it.
@@ -90,8 +90,8 @@ struct Call<'a> {
     apps: Vec<String>,
     held: Vec<String>,
     frame_seq: Option<u32>,
-    /// How often everything was stopped before this began.
-    stops: u64,
+    /// What the AI is told when somebody stopped this.
+    stopped: Arc<OnceLock<&'static str>>,
     policy: TargetResolverPolicy,
     /// What the last question was that the person said yes to.
     allowed: Option<String>,
@@ -193,7 +193,10 @@ impl ComputerRpcHub {
         self.remember_before(); // what `check` compares with
         self.live.look(); // whoever does something looks at what it does
         let frame_seq = self.picture_number();
-        let g = self.lock();
+        let stopped = Arc::new(OnceLock::new());
+        let mut g = self.lock();
+        g.running.retain(|(_, step)| step.strong_count() > 0);
+        g.running.push((client(req).to_string(), Arc::downgrade(&stopped)));
         let session = g.active_session.as_ref().ok_or_else(|| DaemonError::BadRequest(NOT_OPEN.to_string()))?;
         if g.mode == "drive" && !g.drive_consent && !is_harmless {
             return Err(DaemonError::Forbidden(ONLY_THE_PERSON_ALLOWS_DRIVE.to_string()));
@@ -212,7 +215,7 @@ impl ComputerRpcHub {
             apps: apps.cloned().collect(),
             held: g.held_keys.clone(),
             frame_seq,
-            stops: g.cancelled_epoch,
+            stopped,
             policy: load_target_resolver_policy(),
             allowed: None,
             attempts: Vec::new(),
@@ -250,8 +253,8 @@ impl Call<'_> {
                 let clicked = self.line(&click, false)?;
                 return if clicked.ok { self.line(&Line { on: Vec::new(), ..line.clone() }, is_last) } else { Ok(clicked) };
             }
-            if self.hub.lock().cancelled_epoch != self.stops {
-                return Ok(Did::not(STOPPED.to_string()));
+            if let Some(why) = self.stopped.get() {
+                return Ok(Did::not(why.to_string()));
             }
             let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
             if !line.is_harmless() {
@@ -425,8 +428,8 @@ impl Call<'_> {
             let answer = if self.allowed.as_ref() == Some(&question) { Some(true) } else { self.ask(id, &question, tier) };
             if answer != Some(true) {
                 self.tell("computer.safety.finished", finished("block", DECLINED));
-                let is_stopped = self.hub.lock().cancelled_epoch != self.stops;
-                return Ok(Some(Did::not(if is_stopped { STOPPED.to_string() } else { not_allowed(&question, answer) })));
+                let why = self.stopped.get().map_or_else(|| not_allowed(&question, answer), |why| why.to_string());
+                return Ok(Some(Did::not(why)));
             }
             self.allowed = Some(question);
         }
@@ -437,7 +440,7 @@ impl Call<'_> {
     /// Asks the person and waits for the answer. None: there was none.
     fn ask(&self, id: &str, question: &str, tier: &str) -> Option<bool> {
         let ms = self.req.get("confirm_timeout_ms").and_then(Value::as_u64).unwrap_or(MS_FOR_THE_PERSON).clamp(250, 120_000);
-        self.hub.ask_the_person(id, question, tier, Duration::from_millis(ms))
+        self.hub.ask_the_person(client(self.req), id, question, tier, Duration::from_millis(ms))
     }
 
     /// Gives it to the app and waits until it is done.
@@ -466,7 +469,7 @@ impl Call<'_> {
         let start = Instant::now();
         let waits = if line.verb == "wait" { line.more.parse().unwrap_or(0) } else { 0 };
         let ms = number("timeout_ms").unwrap_or(MS_FOR_A_LINE).clamp(50, 30_000) + waits + if expected.is_some() { verify_ms } else { 0 };
-        let answer = self.hub.ask_app("computer.commands", id, json!({ "cmds": [command] }), Duration::from_millis(ms));
+        let answer = self.hub.ask_app(client(self.req), "computer.commands", id, json!({ "cmds": [command] }), Duration::from_millis(ms));
 
         let of = |key: &str| if answer[key].is_null() { answer["observed"][key].clone() } else { answer[key].clone() };
         if expected.is_some() {
@@ -474,8 +477,10 @@ impl Call<'_> {
         }
         self.landed = answer["landed"] != false;
         let on = aim.on.first().map_or_else(|| went_to(line, &answer["observed"], &self.policy), |el| format!(", {}", said(el, &self.policy)));
+        if let Some(why) = self.stopped.get().filter(|_| answer["ok"] != true) {
+            return Did::not(why.to_string());
+        }
         let did = match (answer["ok"] == true, expected) {
-            (false, _) if answer["error"] == "cancelled" => Did::not(STOPPED.to_string()),
             (false, _) => {
                 let why = answer["error"].as_str().unwrap_or("it did not work");
                 Did { said: format!("error: {}", line::error(why)), ok: false, failed: Some(why.to_string()) }
@@ -499,7 +504,6 @@ impl Call<'_> {
 }
 
 const DECLINED: &str = "declined by user";
-const STOPPED: &str = "stopped by the person";
 
 /// What an AI hears when it may not: what the person was asked, and whether they said no or were not there.
 fn not_allowed(question: &str, answer: Option<bool>) -> String {

@@ -270,16 +270,6 @@
       }
     },
     {
-      "id": "xdive_tasks",
-      "daemon_op": "tasks",
-      "mcp_exposed": true,
-      "description": "Lists the tasks on the person's list in xDive, each with its number and how far it is.",
-      "inputSchema": {
-        "type": "object",
-        "properties": {}
-      }
-    },
-    {
       "id": "xdive_mode",
       "daemon_op": "mode",
       "mcp_exposed": true,
@@ -304,15 +294,10 @@
       "id": "xdive_cancel",
       "daemon_op": "cancel",
       "mcp_exposed": true,
-      "description": "Stops what is still going on: the tasks, and every step on the screen that waits.",
+      "description": "Stops your own steps on the screen that aren't done yet, and takes back what you asked the person about them. Other AIs go on.",
       "inputSchema": {
         "type": "object",
-        "properties": {
-          "task_id": {
-            "type": "integer",
-            "description": "The number of the one task to stop. Leave it out to stop all."
-          }
-        }
+        "properties": {}
       }
     },
     {
@@ -878,52 +863,6 @@
           "event": {
             "type": "string",
             "description": "What happened, in plain words, like \"Build failed\"."
-          }
-        }
-      }
-    },
-    {
-      "id": "xdive_run_task",
-      "daemon_op": "run_task",
-      "mcp_exposed": true,
-      "description": "Writes a task on the person's list in xDive and gives you its number. It is only written down: nobody starts it for you. To do something on the screen yourself, use xdive_act.",
-      "inputSchema": {
-        "type": "object",
-        "required": [
-          "text"
-        ],
-        "properties": {
-          "text": {
-            "type": "string",
-            "description": "What the task is, in one plain sentence."
-          },
-          "mode": {
-            "type": "string",
-            "enum": [
-              "dry-run",
-              "background",
-              "drive",
-              "guide"
-            ],
-            "description": "How it may use the screen. Leave it out for the mode xDive is in."
-          }
-        }
-      }
-    },
-    {
-      "id": "xdive_task_status",
-      "daemon_op": "task_status",
-      "mcp_exposed": true,
-      "description": "Shows one task by its number: how far it is, its notes and how it ended.",
-      "inputSchema": {
-        "type": "object",
-        "required": [
-          "id"
-        ],
-        "properties": {
-          "id": {
-            "type": "integer",
-            "description": "The number xdive_run_task gave you."
           }
         }
       }

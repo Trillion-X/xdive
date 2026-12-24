@@ -2510,8 +2510,9 @@ mod context_http_tests {
         for required in [
             "xdive_observe",
             "xdive_act",
-            "xdive_run_task",
             "xdive_mark",
+            "xdive_decide",
+            "xdive_set_target",
             "xdive_actors",
             "xdive_decisions",
             "xdive_surface_share",

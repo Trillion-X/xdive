@@ -469,7 +469,7 @@ pub fn classify_control_op(
                     "route".to_string(),
                     Value::String("session_forward".to_string()),
                 );
-                let enrich = matches!(other, "act" | "run_task");
+                let enrich = other == "act";
                 out.insert("enrich_actor".to_string(), Value::Bool(enrich));
                 let draw_lines = if other == "act" && has_bridge {
                     lines_arr

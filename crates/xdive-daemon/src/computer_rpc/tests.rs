@@ -32,6 +32,8 @@ struct Pretended {
     allows: Option<bool>,
     /// What it answers to the next commands, instead of that they worked.
     answers: VecDeque<Value>,
+    /// It isn't done with any command yet, and the person hasn't answered.
+    is_busy: bool,
     /// What is on the screen after the next command.
     then: Option<Vec<Value>>,
     lists: u32,
@@ -186,7 +188,9 @@ impl Pretended {
             }
             "confirm.request" => {
                 self.seen.push(format!("{}?", data["summary"].as_str().unwrap()));
-                hub.resolve_confirm_reply(data["confirm_id"].as_str().unwrap(), self.allows);
+                if !self.is_busy {
+                    hub.resolve_confirm_reply(data["confirm_id"].as_str().unwrap(), self.allows);
+                }
             }
             "computer.commands" => {
                 let command = &data["cmds"][0];
@@ -198,7 +202,9 @@ impl Pretended {
                 if let Some(then) = self.then.take() {
                     self.things = then;
                 }
-                hub.resolve_command_results(&json!({ "results": [answer] }));
+                if !self.is_busy {
+                    hub.resolve_command_results(&json!({ "results": [answer] }));
+                }
             }
             "mark.show" => {
                 let marks: Vec<Value> = data["marks"].as_array().unwrap().iter().map(|mark| {
@@ -889,16 +895,26 @@ fn an_ai_changes_cursors_when_the_person_asks() {
 }
 
 #[test]
-fn stop_ends_everything_that_is_still_to_come() {
-    let app = App::open(bank());
-    let (state, begun) = (Arc::clone(&app.state), Instant::now());
-    let stop = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(300));
-        state.computer_rpc().op_cancel(&Map::new()).unwrap();
-    });
-    let answer = app.call(json!({ "client": "a", "lines": ["click Nowhere", "click Next"] }));
-    stop.join().unwrap();
-    assert!(!app.seen().contains(&"press #2 of e1".to_string()), "{answer} after {:?}", begun.elapsed());
+fn an_ai_stops_its_own_steps_and_the_person_stops_everybodys() {
+    // A step that is not done yet, and a question nobody has answered yet.
+    for (line, ends_by_itself) in [("click Next", "(error: "), ("click \"Delete account\"", "(not done: the person was asked ")] {
+        for (who, told, said) in [("a", "Your step is stopped.", "(stopped, as you asked)"), ("", "Everything is stopped.", "(stopped by the person)"), ("b", "You had nothing going on.", ends_by_itself)] {
+            let app = App::open(bank());
+            app.is().is_busy = true;
+            let state = Arc::clone(&app.state);
+            let stop = thread::spawn(move || {
+                while !state.computer_rpc().lock().running.iter().any(|(_, step)| step.strong_count() > 0) {
+                    thread::yield_now();
+                }
+                thread::sleep(Duration::from_millis(100));
+                state.computer_rpc().op_cancel(json!({ "client": who }).as_object().unwrap()).unwrap()
+            });
+            let answer = app.call(json!({ "client": "a", "lines": [line, "click Notes"], "timeout_ms": 500, "confirm_timeout_ms": 500 }));
+            assert_eq!(stop.join().unwrap(), told);
+            assert!(answer[0].as_str().unwrap().contains(said), "{who:?} stops {line}: {answer}");
+            assert_eq!(app.seen().len(), 1, "nothing came after it");
+        }
+    }
 }
 
 #[test]

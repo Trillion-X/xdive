@@ -1,10 +1,6 @@
 //! Native Pure-Rust JSON-RPC 2.0 Stdio MCP Server (`xdive-daemon mcp`).
 //!
-//! Exposes the full `xdive_*` tool surface (`xdive_observe`, `xdive_act`, `xdive_elements`,
-//! `xdive_tasks`, `xdive_mode`, `xdive_cancel`, `xdive_say`, `xdive_listen`, `xdive_actors`,
-//! `xdive_steer`, `xdive_decisions`, `xdive_surface_*`, `xdive_share_*`, `xdive_party_*`,
-//! `xdive_drop_*`) directly over the live Unix control socket (`~/.xdive/control-8765.sock`)
-//! with zero Python runtime dependency.
+//! Offers the tools of `read-data/daemon-tools.json` over the live Unix control socket (`~/.xdive/control-8765.sock`).
 
 use crate::computer_rpc::NOT_OPEN;
 use crate::mcp_ops::{
@@ -529,25 +525,6 @@ mod tests {
     use super::*;
     use std::collections::HashSet;
 
-    #[test]
-    fn tool_definitions_expose_all_six_pass2_mcp_tools() {
-        let names: HashSet<String> = tool_definitions()
-            .into_iter()
-            .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(String::from))
-            .collect();
-        for required in [
-            "xdive_run_task",
-            "xdive_task_status",
-            "xdive_mark",
-            "xdive_decide",
-            "xdive_set_target",
-        ] {
-            assert!(names.contains(required), "missing MCP tool definition: {required}");
-        }
-    }
-
-    /// Too many screens that come and go hold up the whole Mac (Dec 24 2026). When they are ready, `ai-desktops.json` says so and
-    /// this test goes.
     #[test]
     fn no_release_offers_an_ai_a_desktop_before_they_are_ready() {
         assert!(!crate::computer_rpc::desks::are_on());

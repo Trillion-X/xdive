@@ -4,7 +4,7 @@
 
 use super::line::{error, on, On};
 use super::things::Asking;
-use super::{shown_as, signs, text, who, yes, ComputerRpcHub, NEXT_CMD_SEQ, NOT_OPEN};
+use super::{client, shown_as, signs, text, who, yes, ComputerRpcHub, NEXT_CMD_SEQ, NOT_OPEN};
 use crate::element_store::AxSnapshotTable;
 use crate::look_up::{said, thing_at, For};
 use crate::state::{DaemonError, DaemonState};
@@ -244,7 +244,7 @@ impl ComputerRpcHub {
         }
         let who = who(req);
         if let Some(ids) = cleared(req.get("clear")) {
-            let gone = self.clear_marks(&shown_as(state, &who), &ids).map_err(no)?;
+            let gone = self.clear_marks(client(req), &shown_as(state, &who), &ids).map_err(no)?;
             if ["at", "to", "box", "text", "draw", "marks"].iter().all(|field| req.get(*field).is_none_or(Value::is_null)) {
                 return Ok(Value::String(gone));
             }
@@ -269,7 +269,7 @@ impl ComputerRpcHub {
 
         let marks: Vec<&Value> = ready.iter().flatten().map(|mark| &mark.wire).collect();
         let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
-        let answer = if marks.is_empty() { Value::Null } else { self.ask_app("mark.show", &id, json!({ "cmd_id": id, "by": shown_as(state, &who), "marks": marks }), MAY_TAKE) };
+        let answer = if marks.is_empty() { Value::Null } else { self.ask_app(client(req), "mark.show", &id, json!({ "cmd_id": id, "by": shown_as(state, &who), "marks": marks }), MAY_TAKE) };
         let mut lines: Vec<(String, usize)> = Vec::new(); // and how often that was drawn
         let mut drawn: Vec<&Mark> = Vec::new();
         for mark in &ready {
@@ -306,9 +306,9 @@ impl ComputerRpcHub {
     }
 
     /// Takes away marks of this AI, all of them when no id is given.
-    fn clear_marks(&self, by: &str, ids: &[String]) -> Result<String, String> {
+    fn clear_marks(&self, whose: &str, by: &str, ids: &[String]) -> Result<String, String> {
         let id = format!("c_{:012}", NEXT_CMD_SEQ.fetch_add(1, Ordering::Relaxed));
-        let answer = self.ask_app("mark.clear", &id, json!({ "cmd_id": id, "by": by, "ids": ids }), MAY_TAKE);
+        let answer = self.ask_app(whose, "mark.clear", &id, json!({ "cmd_id": id, "by": by, "ids": ids }), MAY_TAKE);
         if answer["ok"] != true {
             return Err(format!("Nothing was cleared: {}.", error(answer["error"].as_str().unwrap_or("no_answer"))));
         }

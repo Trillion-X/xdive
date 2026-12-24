@@ -909,11 +909,12 @@ pub fn dispatch_op(
             }
         }
         "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
-        "tasks" => state.computer_rpc().op_tasks(),
-        "task_status" => state.computer_rpc().op_task_status(req),
-        "run_task" => state.computer_rpc().op_run_task(req),
         "mode" | "set_mode" => state.computer_rpc().op_mode(req),
-        "cancel" | "stop" => state.computer_rpc().op_cancel(req),
+        "cancel" | "stop" => {
+            let mut asked = req.clone();
+            asked.insert("client".to_string(), json!(client));
+            state.computer_rpc().op_cancel(&asked)
+        }
         "set_target" => state.computer_rpc().op_set_target(req),
         "surface_share"
         | "surface_list"

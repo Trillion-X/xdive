@@ -1027,7 +1027,6 @@ struct SessionRuntimeState {
     voice_override: Option<String>,
     synthesize_only_tts: bool,
     clock_offset_s: Option<f64>,
-    tasks: HashMap<String, Value>,
     session_cancel: TurnCancelToken,
     active_utterance_epoch: Arc<AtomicU64>,
     last_user_partial: Arc<Mutex<(u64, String)>>,
@@ -1211,7 +1210,6 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         voice_override: None,
         synthesize_only_tts: std::env::var("XDIVE_VOICE_MUTE_LOCAL_TTS").as_deref() == Ok("1"),
         clock_offset_s: None,
-        tasks: HashMap::new(),
         session_cancel: session_cancel.clone(),
         active_utterance_epoch: Arc::new(AtomicU64::new(0)),
         last_user_partial: Arc::new(Mutex::new((u64::MAX, String::new()))),
@@ -2539,34 +2537,6 @@ fn handle_text_frame(
                     let _ = state.computer_rpc().op_cancel(&Map::new());
                 }
             }
-        }
-
-        "task.activate" | "task.dismiss" | "task.finish" => {
-            let task_id = data
-                .get("task_id")
-                .and_then(|v| v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string())))
-                .unwrap_or_else(|| format!("{}", now_epoch_ms()));
-            let next_state = match msg_type {
-                "task.activate" => "active",
-                "task.dismiss" => "dismissed",
-                _ => "done",
-            };
-            let title = data
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let row = json!({
-                "task_id": task_id,
-                "state": next_state,
-                "title": title,
-                "origin": "user",
-            });
-            state
-                .computer_rpc()
-                .upsert_task_from_ws(&task_id, next_state, &title, "user");
-            sess.tasks.insert(task_id, row.clone());
-            send_envelope(tx, "task.updated", Some(&sess.session_id), started, row);
         }
 
         "confirm.reply" => {

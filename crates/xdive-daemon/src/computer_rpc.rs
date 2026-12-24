@@ -1,6 +1,6 @@
 //! The screen, for whoever helps on this computer. An AI asks the service, and the service asks the app that shows the screen,
 //! over the connection the app keeps open (`/v1/session`): what is there (`things`), to do something (`act`), to show the
-//! person something (`marks`), how it looks (`looks`). Here are the connection itself, the tasks and the mode.
+//! person something (`marks`), how it looks (`looks`). Here are the connection itself and the mode.
 
 mod act;
 mod cursors;
@@ -24,7 +24,7 @@ use crate::voice::session_ws::realtime::base64_encode;
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Weak};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
 use strikes::{load_escalation_policy, EscalationPolicy, FailedStep};
 
@@ -35,40 +35,9 @@ const NO_PICTURE_YET: &str =
     "There is no picture of the screen yet. Check that xDive is open on this computer and allowed to see the screen, then try again.";
 const SUPPORTED_MODES: &[&str] = &["dry-run", "background", "drive", "guide"];
 
-static NEXT_TASK_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_CMD_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_CONFIRM_SEQ: AtomicU64 = AtomicU64::new(1);
 static NEXT_QUERY_SEQ: AtomicU64 = AtomicU64::new(1);
-
-#[derive(Debug, Clone)]
-pub struct SessionTaskRecord {
-    pub task_id: u64,
-    pub state: String,
-    pub title: String,
-    pub mode: String,
-    pub origin: String,
-    pub outcome: Option<String>,
-    pub notes: Vec<String>,
-    pub created_at_ms: i64,
-    pub updated_at_ms: i64,
-}
-
-impl SessionTaskRecord {
-    pub fn to_mcp_json(&self) -> Value {
-        json!({
-            "id": self.task_id,
-            "task_id": self.task_id,
-            "state": self.state,
-            "title": self.title,
-            "mode": self.mode,
-            "origin": self.origin,
-            "outcome": self.outcome,
-            "notes": self.notes,
-            "created_at_ms": self.created_at_ms,
-            "updated_at_ms": self.updated_at_ms,
-        })
-    }
-}
 
 struct ActiveSessionSlot {
     session_id: String,
@@ -76,6 +45,9 @@ struct ActiveSessionSlot {
 }
 
 const MAX_RESOLVED_REFS: usize = 64;
+
+/// Who waits for what the app answers to an id, and whose step that is.
+type Waits<T> = HashMap<String, (String, mpsc::Sender<T>)>;
 
 struct ComputerRpcInner {
     active_session: Option<ActiveSessionSlot>,
@@ -99,13 +71,13 @@ struct ComputerRpcInner {
     label: String,
     target_app: Option<String>,
     capture_mode: String,
-    tasks: BTreeMap<u64, SessionTaskRecord>,
-    pending_cmd_waiters: HashMap<String, mpsc::Sender<Value>>,
-    pending_confirm_waiters: HashMap<String, mpsc::Sender<Option<bool>>>,
+    /// The steps of every AI that are not done yet. Whoever stops one leaves the words its AI is told.
+    running: Vec<(String, Weak<OnceLock<&'static str>>)>,
+    pending_cmd_waiters: Waits<Value>,
+    pending_confirm_waiters: Waits<Option<bool>>,
     pending_ax_waiters: HashMap<String, mpsc::Sender<Option<AxSnapshotTable>>>,
     /// Who waits to hear about its desktop.
     pending_surface_waiters: Vec<(String, mpsc::Sender<Value>)>,
-    cancelled_epoch: u64,
     escalation_policy: EscalationPolicy,
     strikes: HashMap<String, strikes::Strikes>,
 }
@@ -131,12 +103,11 @@ impl Default for ComputerRpcInner {
             label: "Listening".to_string(),
             target_app: None,
             capture_mode: "screen".to_string(),
-            tasks: BTreeMap::new(),
+            running: Vec::new(),
             pending_cmd_waiters: HashMap::new(),
             pending_confirm_waiters: HashMap::new(),
             pending_ax_waiters: HashMap::new(),
             pending_surface_waiters: Vec::new(),
-            cancelled_epoch: 0,
             escalation_policy: load_escalation_policy(),
             strikes: HashMap::new(),
         }
@@ -216,10 +187,10 @@ impl ComputerRpcHub {
                 .unwrap_or(false)
             {
                 g.active_session = None;
-                for (_, tx) in g.pending_cmd_waiters.drain() {
+                for (_, (_, tx)) in g.pending_cmd_waiters.drain() {
                     let _ = tx.send(json!({ "ok": false, "error": "closed" }));
                 }
-                for (_, tx) in g.pending_confirm_waiters.drain() {
+                for (_, (_, tx)) in g.pending_confirm_waiters.drain() {
                     let _ = tx.send(None);
                 }
                 for (_, tx) in g.pending_ax_waiters.drain() {
@@ -342,52 +313,19 @@ impl ComputerRpcHub {
         let Ok(mut g) = self.inner.lock() else {
             return false;
         };
-        if let Some(tx) = g.pending_confirm_waiters.remove(confirm_id) {
+        if let Some((_, tx)) = g.pending_confirm_waiters.remove(confirm_id) {
             let _ = tx.send(approved.into());
             return true;
         }
         false
     }
 
-    /// Upsert a task row from `/v1/session` (`task.activate`, `task.dismiss`, `task.finish`).
-    pub fn upsert_task_from_ws(&self, task_id_raw: &str, state: &str, title: &str, origin: &str) {
-        let tid = task_id_raw
-            .parse::<u64>()
-            .unwrap_or_else(|_| NEXT_TASK_SEQ.fetch_add(1, Ordering::Relaxed));
-        let now = now_epoch_ms();
-        let outcome = match state {
-            "done" => Some("completed".to_string()),
-            "dismissed" | "stopped" => Some("stopped".to_string()),
-            _ => None,
-        };
-        if let Ok(mut g) = self.inner.lock() {
-            let mode = g.mode.clone();
-            let entry = g.tasks.entry(tid).or_insert_with(|| SessionTaskRecord {
-                task_id: tid,
-                state: state.to_string(),
-                title: title.to_string(),
-                mode,
-                origin: origin.to_string(),
-                outcome: outcome.clone(),
-                notes: Vec::new(),
-                created_at_ms: now,
-                updated_at_ms: now,
-            });
-            entry.state = state.to_string();
-            if !title.is_empty() {
-                entry.title = title.to_string();
-            }
-            entry.outcome = outcome;
-            entry.updated_at_ms = now;
-        }
-    }
-
-    /// Gives the app something to do and waits for how that went: `{ok, error?, observed?}`.
-    fn ask_app(&self, what: &str, id: &str, data: Value, may_take: Duration) -> Value {
+    /// Gives the app something to do and waits for how that went: `{ok, error?, observed?}`. `whose`: the AI that asked.
+    fn ask_app(&self, whose: &str, what: &str, id: &str, data: Value, may_take: Duration) -> Value {
         let (tell, told) = mpsc::channel::<Value>();
         let is_sent = {
             let mut g = self.lock();
-            g.pending_cmd_waiters.insert(id.to_string(), tell);
+            g.pending_cmd_waiters.insert(id.to_string(), (whose.to_string(), tell));
             g.active_session.as_ref().is_some_and(|app| app.outbound_tx.send(make_rpc_envelope(what, Some(&app.session_id), data)).is_ok())
         };
         let answer = if is_sent { told.recv_timeout(may_take).ok() } else { None };
@@ -410,7 +348,7 @@ impl ComputerRpcHub {
                     .or_else(|| item.get("id"))
                     .and_then(|v| v.as_str())
                 {
-                    if let Some(tx) = g.pending_cmd_waiters.remove(cid) {
+                    if let Some((_, tx)) = g.pending_cmd_waiters.remove(cid) {
                         let _ = tx.send(item.clone());
                     }
                 }
@@ -423,7 +361,7 @@ impl ComputerRpcHub {
             .or_else(|| data.get("id"))
             .and_then(|v| v.as_str())
         {
-            if let Some(tx) = g.pending_cmd_waiters.remove(cid) {
+            if let Some((_, tx)) = g.pending_cmd_waiters.remove(cid) {
                 let _ = tx.send(data.clone());
             }
             return;
@@ -433,7 +371,7 @@ impl ComputerRpcHub {
         if g.pending_cmd_waiters.len() == 1 {
             let key = g.pending_cmd_waiters.keys().next().cloned();
             if let Some(k) = key {
-                if let Some(tx) = g.pending_cmd_waiters.remove(&k) {
+                if let Some((_, tx)) = g.pending_cmd_waiters.remove(&k) {
                     let _ = tx.send(data.clone());
                 }
             }
@@ -598,82 +536,6 @@ impl ComputerRpcHub {
             .map_err(|e| DaemonError::Internal(format!("serialize ladder resolution: {e}")))
     }
 
-    /// `tasks`: Return list of this session's active, queued, done, and stopped tasks.
-    pub fn op_tasks(&self) -> Result<Value, DaemonError> {
-        let g = self
-            .inner
-            .lock()
-            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-        let rows: Vec<Value> = g.tasks.values().map(|t| t.to_mcp_json()).collect();
-        Ok(Value::Array(rows))
-    }
-
-    /// `task_status`: Look up one task by numeric `id` / `task_id`.
-    pub fn op_task_status(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        let tid = req
-            .get("id")
-            .or_else(|| req.get("task_id"))
-            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
-            .ok_or_else(|| DaemonError::BadRequest("Give the task's number in id, as xdive_tasks shows it.".to_string()))?;
-        let g = self
-            .inner
-            .lock()
-            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-        let Some(rec) = g.tasks.get(&tid) else {
-            return Err(DaemonError::NotFound(format!("There is no task {tid} now. xdive_tasks lists the ones there are.")));
-        };
-        Ok(rec.to_mcp_json())
-    }
-
-    /// `run_task`: Register and start a tracked task in the session.
-    pub fn op_run_task(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        let text = req
-            .get("text")
-            .or_else(|| req.get("title"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        if text.is_empty() {
-            return Err(DaemonError::BadRequest("Say what the task is in text.".to_string()));
-        }
-        let mut g = self
-            .inner
-            .lock()
-            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-        let mode = req
-            .get("mode")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| g.mode.clone());
-        if !SUPPORTED_MODES.contains(&mode.as_str()) {
-            return Err(DaemonError::BadRequest(format!(
-                "unsupported mode: {mode} (expected dry-run, background, drive, or guide)"
-            )));
-        }
-        let tid = NEXT_TASK_SEQ.fetch_add(1, Ordering::Relaxed);
-        let now = now_epoch_ms();
-        let rec = SessionTaskRecord {
-            task_id: tid,
-            state: "active".to_string(),
-            title: text,
-            mode,
-            origin: "mcp".to_string(),
-            outcome: None,
-            notes: Vec::new(),
-            created_at_ms: now,
-            updated_at_ms: now,
-        };
-        let payload = rec.to_mcp_json();
-        g.tasks.insert(tid, rec);
-        if let Some(ref slot) = g.active_session {
-            let env = make_rpc_envelope("task.updated", Some(&slot.session_id), payload.clone());
-            let _ = slot.outbound_tx.send(env);
-        }
-        Ok(payload)
-    }
-
     /// `mode` / `set_mode`: Get or set session operating mode (`dry-run`, `background`, `drive`, `guide`).
     pub fn op_mode(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let mut g = self
@@ -710,76 +572,41 @@ impl ComputerRpcHub {
         }))
     }
 
-    /// `cancel` / `stop`: Cancel active tasks, unblock pending commands, and notify `/v1/session`.
+    /// `cancel` / `stop`: an AI (`client`) ends its own steps. The person, and xDive for them, ends everybody's.
     pub fn op_cancel(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        self.cancel_desks();
-        let target_tid = req
-            .get("task_id")
-            .or_else(|| req.get("id"))
-            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())));
-
-        let mut g = self
-            .inner
-            .lock()
-            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-
-        let now = now_epoch_ms();
-        g.cancelled_epoch += 1;
-        let mut cancelled_ids: Vec<u64> = Vec::new();
-        for (tid, rec) in g.tasks.iter_mut() {
-            if let Some(only) = target_tid {
-                if *tid != only {
-                    continue;
-                }
-            }
-            if matches!(rec.state.as_str(), "active" | "queued" | "running") {
-                rec.state = "stopped".to_string();
-                rec.outcome = Some("stopped".to_string());
-                rec.updated_at_ms = now;
-                cancelled_ids.push(*tid);
-            }
-        }
-
-        let cancelled_cmds = g.pending_cmd_waiters.len();
-        for (_, tx) in g.pending_cmd_waiters.drain() {
-            let _ = tx.send(json!({ "ok": false, "error": "cancelled" }));
-        }
-        for (_, tx) in g.pending_confirm_waiters.drain() {
-            let _ = tx.send(Some(false));
-        }
-        for (_, tx) in g.pending_ax_waiters.drain() {
-            let _ = tx.send(None);
-        }
-        g.strikes.clear();
-        g.label = "Listening".to_string();
-
-        if let Some(ref slot) = g.active_session {
-            for &tid in &cancelled_ids {
-                if let Some(rec) = g.tasks.get(&tid) {
-                    let env = make_rpc_envelope(
-                        "task.updated",
-                        Some(&slot.session_id),
-                        rec.to_mcp_json(),
-                    );
-                    let _ = slot.outbound_tx.send(env);
-                }
-            }
-            let env = make_rpc_envelope(
-                "computer.label.updated",
-                Some(&slot.session_id),
-                json!({ "label": "Listening", "detail": "cancelled" }),
-            );
-            let _ = slot.outbound_tx.send(env);
-        }
-
-        Ok(json!({
-            "ok": true,
-            "stopped": true,
-            "cancelled": true,
-            "cancelled_tasks": cancelled_ids,
-            "cancelled_commands": cancelled_cmds,
-            "cancel_epoch": g.cancelled_epoch,
+        let steps: usize = self.stop(client(req)) + self.desk_hubs().iter().map(|desk| desk.stop(client(req))).sum::<usize>();
+        Ok(json!(match steps {
+            _ if client(req).is_empty() => "Everything is stopped.".to_string(),
+            0 => "You had nothing going on.".to_string(),
+            1 => "Your step is stopped.".to_string(),
+            steps => format!("Your {steps} steps are stopped."),
         }))
+    }
+
+    /// Ends the steps of one AI, or of everybody when it is nobody's. How many there were.
+    fn stop(&self, whose: &str) -> usize {
+        let mut g = self.lock();
+        let everybody = whose.is_empty();
+        let ends = |its: &str| everybody || its == whose;
+        let words = if everybody { "stopped by the person" } else { "stopped, as you asked" };
+        let steps = g.running.iter().filter(|(its, _)| ends(its)).filter_map(|(_, step)| step.upgrade()?.set(words).ok()).count();
+        for (_, (_, tell)) in g.pending_cmd_waiters.extract_if(|_, (its, _)| ends(its)) {
+            let _ = tell.send(json!({ "ok": false, "error": "cancelled" }));
+        }
+        for (_, (_, tell)) in g.pending_confirm_waiters.extract_if(|_, (its, _)| ends(its)) {
+            let _ = tell.send(Some(false));
+        }
+        if everybody {
+            for (_, tell) in g.pending_ax_waiters.drain() {
+                let _ = tell.send(None);
+            }
+            g.strikes.clear();
+            g.label = "Listening".to_string();
+            if let Some(app) = &g.active_session {
+                let _ = app.outbound_tx.send(make_rpc_envelope("computer.label.updated", Some(&app.session_id), json!({ "label": "Listening", "detail": "cancelled" })));
+            }
+        }
+        steps
     }
 
     /// `set_target`: Configure target app capture without stealing focus.
@@ -1242,6 +1069,11 @@ fn signs(state: &DaemonState, req: &Map<String, Value>) -> String {
 /// Who acts: the worker that is named, else the AI's own connection.
 fn who(req: &Map<String, Value>) -> String {
     ["actor_id", "actor", "client"].iter().find_map(|key| text(req, key)).unwrap_or("default").to_string()
+}
+
+/// The connection an AI asks over. Empty when the person asks, or xDive for them.
+fn client(req: &Map<String, Value>) -> &str {
+    text(req, "client").unwrap_or_default()
 }
 
 /// The AI as the app knows it, so its own cursor does what it does: its chat, else its connection.
