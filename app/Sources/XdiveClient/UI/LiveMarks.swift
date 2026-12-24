@@ -72,6 +72,8 @@ public final class LiveMark: ObservableObject, Identifiable {
     fileprivate(set) var thing: CGRect
     fileprivate(set) var toRect: CGRect?
     fileprivate(set) var wordsSize = CGSize.zero
+    /// What else is there, seen from its thing: it comes along when that moves.
+    fileprivate var around: [CGRect] = []
     /// The spots it is looked at by: first those of `at`, then `to`.
     fileprivate let spots: [MarkSpot]
     fileprivate let atCount: Int
@@ -167,12 +169,13 @@ public final class LiveMarks: ObservableObject {
     // MARK: What it is told
 
     /// Puts marks on the screen, in the order they came. An AI with `perAI` marks loses its oldest for the new one.
-    public func show(_ marks: [NewMark], now: Double) {
+    /// `around`: what else is there, as far as anybody knows. Their words hide as little of it as they can.
+    public func show(_ marks: [NewMark], around: [CGRect] = [], now: Double) {
         lastNow = now
         for mark in marks {
             let mine = shown.filter { $0.by == mark.by && $0.leavingSince == nil }
             if mine.count >= look.live.perAI, let oldest = mine.first { leave(oldest, now: now) }
-            shown.append(makeMark(mark))
+            shown.append(makeMark(mark, around: around))
         }
         layOutWords()
     }
@@ -208,7 +211,7 @@ public final class LiveMarks: ObservableObject {
 
     // MARK: Making a mark
 
-    private func makeMark(_ mark: NewMark) -> LiveMark {
+    private func makeMark(_ mark: NewMark, around: [CGRect]) -> LiveMark {
         let thing = mark.at.isEmpty ? noteRect() : mark.at.map(\.rect).reduce(CGRect.null) { $0.union($1) }
         let toRect = mark.to?.rect
         let shape = build(kind: mark.kind, path: mark.path, seed: mark.id, thing: thing, to: toRect), who = who?(mark.by)
@@ -216,6 +219,7 @@ public final class LiveMarks: ObservableObject {
                             number: mark.number, says: mark.says, colour: who?.colour ?? 0, shape: shape, thing: thing,
                             toRect: toRect, spots: mark.at + (mark.to.map { [$0] } ?? []), atCount: mark.at.count, stay: mark.seconds)
         made.wordsSize = mark.text.map { MarkWords.size($0, card: card) } ?? .zero
+        made.around = around.map { $0.offsetBy(dx: -thing.minX, dy: -thing.minY) }
         return made
     }
 
@@ -396,8 +400,9 @@ public final class LiveMarks: ObservableObject {
                 origin = CGPoint(x: mark.thing.midX - mark.wordsSize.width / 2, y: mark.thing.minY)
             } else {
                 let others = live.filter { $0 !== mark }.map { $0.ink }
-                origin = MarkWords.place(size: mark.wordsSize, beside: mark.ink, avoiding: others + taken, within: screenHolding(mark.thing),
-                                         gap: CGFloat(look.live.wordGap))
+                origin = MarkWords.place(size: mark.wordsSize, beside: mark.ink, of: mark.thing, avoiding: others + taken,
+                                         hiding: mark.around.map { $0.offsetBy(dx: mark.thing.minX, dy: mark.thing.minY) },
+                                         within: screenHolding(mark.thing), gap: CGFloat(look.live.wordGap))
             }
             taken.append(CGRect(origin: origin, size: mark.wordsSize))
             if mark.labelAt != origin {
@@ -435,21 +440,31 @@ enum MarkWords {
         return CGSize(width: ceil(min(box.width, most)) + sides * 2, height: max(CGFloat(card.height), lines))
     }
 
-    /// The first place that fits, in the order: right of the thing, left, under, above. Fitting means on the screen, not on
-    /// the thing and not on any of `taken`. When none fits, the first place, moved onto the screen.
-    static func place(size: CGSize, beside thing: CGRect, avoiding taken: [CGRect], within screen: CGRect, gap: CGFloat) -> CGPoint {
+    /// Of the places that fit, the one that hides the least of `things`, in the order: right of the ink, left, under, above.
+    /// Fitting means on the screen, not on the ink and not on any of `taken`. When none fits, the first place, moved onto the
+    /// screen. A small button that disappears counts as much as a page that does, so words rather lie on a page than on a button.
+    static func place(size: CGSize, beside ink: CGRect, of thing: CGRect? = nil, avoiding taken: [CGRect], hiding things: [CGRect] = [],
+                      within screen: CGRect, gap: CGFloat) -> CGPoint {
         let width = size.width, height = size.height
         let places = [
-            CGPoint(x: thing.maxX + gap, y: thing.midY - height / 2),
-            CGPoint(x: thing.minX - gap - width, y: thing.midY - height / 2),
-            CGPoint(x: thing.midX - width / 2, y: thing.maxY + gap),
-            CGPoint(x: thing.midX - width / 2, y: thing.minY - gap - height),
+            CGPoint(x: ink.maxX + gap, y: ink.midY - height / 2),
+            CGPoint(x: ink.minX - gap - width, y: ink.midY - height / 2),
+            CGPoint(x: ink.midX - width / 2, y: ink.maxY + gap),
+            CGPoint(x: ink.midX - width / 2, y: ink.minY - gap - height),
         ]
         func fits(_ origin: CGPoint) -> Bool {
             let rect = CGRect(origin: origin, size: size)
-            return screen.contains(rect) && !rect.intersects(thing) && !taken.contains { $0.intersects(rect) }
+            return screen.contains(rect) && !rect.intersects(ink) && !taken.contains { $0.intersects(rect) }
         }
-        if let origin = places.first(where: fits) { return origin }
+        // What the thing itself lies in is hidden wherever the words go.
+        let others = things.filter { !$0.isEmpty && !$0.contains(thing ?? ink) }
+        func hides(_ origin: CGPoint) -> CGFloat {
+            others.reduce(0) { sum, other in
+                let part = other.intersection(CGRect(origin: origin, size: size))
+                return part.isEmpty ? sum : sum + part.width * part.height / (other.width * other.height)
+            }
+        }
+        if let origin = places.filter(fits).min(by: { hides($0) < hides($1) }) { return origin }  // of equals the first
         let first = places[0]
         return CGPoint(x: min(max(first.x, screen.minX), max(screen.minX, screen.maxX - width)),
                        y: min(max(first.y, screen.minY), max(screen.minY, screen.maxY - height)))

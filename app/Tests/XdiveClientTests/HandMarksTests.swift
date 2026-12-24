@@ -184,7 +184,8 @@ import XdiveCore
             for step in 0 ..< 4 {
                 let desk = Desk()
                 desk.hand.look = { loop, tell in
-                    await tell(loop.midX < 600 ? HandThing(rect: HandMarksTests.mail, names: ["Send"]) : HandThing(rect: archive, names: ["Archive"]), nil)
+                    await tell(loop.midX < 600 ? HandThing(rect: HandMarksTests.mail, names: ["Send"], beside: [archive])
+                        : HandThing(rect: archive, names: ["Archive"], beside: [HandMarksTests.mail]), nil)
                 }
                 desk.hand.hold()
                 desk.circle(Self.mail, looks: step == 0 ? 36 : 48)

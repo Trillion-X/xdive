@@ -149,7 +149,8 @@ public final class HandMarks: ObservableObject {
         }
         if !thing.name.isEmpty {
             let size = MarkWords.size(thing.name, card: card), middle = CGPoint(x: thing.rect.midX, y: thing.rect.midY)
-            ring.words = MarkWords.place(size: size, beside: (ring.settling?.to ?? ring.ink).bounds, avoiding: rings.filter { $0.id != id }.map(\.ink.bounds),
+            ring.words = MarkWords.place(size: size, beside: (ring.settling?.to ?? ring.ink).bounds, of: thing.rect,
+                                         avoiding: rings.filter { $0.id != id }.map(\.ink.bounds), hiding: thing.beside,
                                          within: screens.first { $0.contains(middle) } ?? .infinite, gap: CGFloat(mark.live.wordGap))
         }
         rings[at] = ring

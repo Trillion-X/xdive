@@ -1939,6 +1939,13 @@
         },
         "approved": {
           "type": "boolean"
+        },
+        "unanswered": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Nobody answered in time. That counts as no, but it is no answer of the person's."
         }
       },
       "examples": [

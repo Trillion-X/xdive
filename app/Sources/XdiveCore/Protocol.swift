@@ -533,9 +533,13 @@ public struct InputTextAppend: Codable, Equatable, Sendable {
 public struct ConfirmReply: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var approved: Bool
-    public init(confirmID: String, approved: Bool) {
-        self.confirm_id = confirmID
-        self.approved = approved
+    /// Nobody answered in time.
+    public var unanswered: Bool?
+    /// `nil`: nobody answered, which counts as no.
+    public init(confirmID: String, approved: Bool?) {
+        confirm_id = confirmID
+        self.approved = approved ?? false
+        unanswered = approved == nil ? true : nil
     }
 }
 

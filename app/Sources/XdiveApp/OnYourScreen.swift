@@ -56,17 +56,15 @@ struct OnYourScreenPane: View {
         }
     }
 
+    /// The Draw button is right below it.
     private var nothing: some View {
-        VStack(spacing: 12) {
-            Text("Nothing here yet. Draw something, or ask an AI to.")
-                .font(.system(size: 13.5, weight: .semibold))
-                .foregroundStyle(P.ink)
-                .multilineTextAlignment(.center)
-            ScreenLookTactileButton(title: "Draw", symbol: "scribble.variable") { state.openDrawingAndLayersToolbar() }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-        .padding(.vertical, 24)
+        Text("Nothing here yet. Draw something, or ask an AI to.")
+            .font(.system(size: 13.5, weight: .semibold))
+            .foregroundStyle(P.ink)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+            .padding(.vertical, 24)
     }
 }
 

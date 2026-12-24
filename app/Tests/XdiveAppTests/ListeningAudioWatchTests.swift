@@ -393,7 +393,7 @@ private func runOverlayErrorReset(_ state: AppState) {
     var now: TimeInterval = 0
     state.audioClock = { now }
     state.setLive(true)
-    var answers: [(String, Bool)] = []
+    var answers: [(String, Bool?)] = []
     state.overlay.model.onConfirm = { answers.append(($0, $1)) }
 
     // The question is already up when the stall is first noticed.

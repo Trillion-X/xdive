@@ -1041,12 +1041,8 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
     public let surfaceProviderID: String
     public let surfaceProviderLabel: String
     public let surfaceProviderIcon: String
-    public let contextLabel: String
-    public let contextIcon: String
-    public let activitySummary: String
     public let windowCaption: String?
     public let hasLiveThumbnail: Bool
-    public let hintText: String
 
     public static func make(
         for actor: ActorSeen,
@@ -1089,37 +1085,6 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
             screenRecordingGranted: hasLiveThumbnail || hasVirtualDisplay
         )
 
-        let context = ActorSurfaceWindowMatcher.contextLabel(
-            for: actor,
-            windowAppName: trimmedApp.isEmpty ? nil : trimmedApp
-        )
-
-        let contextIcon: String = {
-            if hasVirtualDisplay { return "display" }
-            if hasLiveThumbnail { return "macwindow" }
-            if status == .speaking { return "waveform" }
-            let combined = "\(context) \(trimmedWork)".lowercased()
-            if combined.contains("http") || combined.contains(".com") || combined.contains(".ai")
-                || combined.contains("browser") || combined.contains("dia") || combined.contains("safari")
-                || combined.contains("arc") || combined.contains("chrome") {
-                return "globe"
-            }
-            if combined.contains("test") || combined.contains("build") || combined.contains("swift")
-                || combined.contains("cargo") || combined.contains("git") || combined.contains("cli")
-                || combined.contains("terminal") || combined.contains("script") {
-                return "terminal"
-            }
-            return selectedProvider.icon
-        }()
-
-        let activitySummary: String = {
-            if !trimmedWork.isEmpty { return trimmedWork }
-            if !trimmedTitle.isEmpty { return trimmedTitle }
-            if status == .needsYou { return "Waiting for your input before continuing" }
-            if status == .speaking { return "Speaking on the live call" }
-            return onCall ? "Connected on the live call" : "Ready on their own workspace"
-        }()
-
         let windowCaption: String? = {
             guard hasLiveThumbnail else { return nil }
             if !trimmedApp.isEmpty && !trimmedTitle.isEmpty {
@@ -1141,12 +1106,8 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
             surfaceProviderID: selectedProvider.id,
             surfaceProviderLabel: selectedProvider.label,
             surfaceProviderIcon: selectedProvider.icon,
-            contextLabel: context,
-            contextIcon: contextIcon,
-            activitySummary: activitySummary,
             windowCaption: windowCaption,
-            hasLiveThumbnail: hasLiveThumbnail,
-            hintText: registry.hintText
+            hasLiveThumbnail: hasLiveThumbnail
         )
     }
 }
@@ -1447,32 +1408,23 @@ public struct ActorHoverGlanceCard: View {
         )
     }
 
-    private var meaningfulWorkLine: String? {
-        let raw = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !raw.isEmpty else { return nil }
-        let lower = raw.lowercased()
-        if lower == "connected live" || lower == "standing by" || lower == "on the call" || lower == "ready on their own workspace" {
-            return nil
+    /// What it does now, when neither its chat's name nor its picture says so.
+    nonisolated static func doing(_ work: String?, title: String?, hasPicture: Bool) -> String? {
+        let work = work?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !work.isEmpty, !["connected live", "standing by", "on the call", "ready on their own workspace"].contains(work.lowercased()) else {
+            return hasPicture ? nil : "Not working"
         }
-        return raw
-    }
-
-    private func statusAccentColor(for status: ActorAvatarStatus, isOnCall: Bool) -> Color {
-        switch status {
-        case .speaking: return Theme.Palette.canopy
-        case .needsYou: return ActorAvatarStatus.needsYou.ringColor
-        case .working: return Theme.Palette.landed
-        case .idle: return isOnCall ? Theme.Palette.landed : Theme.Palette.ink3
-        }
+        return work.lowercased() == title?.lowercased() ? nil : work
     }
 
     public var body: some View {
         let model = projection
         let outerShape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
         let previewShape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-        let accent = statusAccentColor(for: model.status, isOnCall: model.isOnCall)
         let resolvedKey = avatarKey ?? model.spokenName
-        let workLine = meaningfulWorkLine
+        // The logos show what it runs on. This is the same in words, for whoever wants to know exactly.
+        let runsOn = [model.providerDisplayName, actor.model?.trimmingCharacters(in: .whitespacesAndNewlines)]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
         // With Reduce Motion nothing moves: a change of size happens at once.
         let motion = reduceMotion || Theme.Motion.reduce ? nil : Theme.Motion.snappy
         let hasPicture = thumbnail != nil || awaitsPicture
@@ -1480,7 +1432,7 @@ public struct ActorHoverGlanceCard: View {
 
         VStack(alignment: .leading, spacing: 10) {
             // 1. Canonical 3-icon Screen Look identity header:
-            //    [Avatar] ⫘ [Harness] ⫘ [Model] + inline-renameable Agent Name + Session Thread Name
+            //    [Avatar] ⫘ [Harness] ⫘ [Model] + inline-renameable Agent Name + Session Thread Name + what it does now
             let hm = ActiveActors.harnessAndModel(for: actor)
             let sessionTitle = ActiveActors.cleanedSessionTitle(for: actor)
             let isRenamingBinding = renamingExpanded ?? $fallbackRenaming
@@ -1495,6 +1447,7 @@ public struct ActorHoverGlanceCard: View {
                     model: hm.model
                 )
                 .overlay(alignment: .leading) { faceButton(name: model.spokenName) }
+                .xdiveTooltip(runsOn.isEmpty ? nil : runsOn)
 
                 VStack(alignment: .leading, spacing: 2) {
                     if isRenamingBinding.wrappedValue {
@@ -1567,32 +1520,12 @@ public struct ActorHoverGlanceCard: View {
                             .truncationMode(.tail)
                     }
 
-                    // Only show provider / non-redundant subtitle (never repeat "Working" above a live work/preview card)
-                    HStack(spacing: 5) {
-                        if let brand = model.providerDisplayName, !brand.isEmpty {
-                            Text(brand)
-                                .font(Theme.Typography.caption)
-                                .foregroundStyle(Theme.Palette.ink3)
-                                .lineLimit(1)
-                        }
-                        if let m = actor.model?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
-                            Text("· \(m)")
-                                .font(Theme.Typography.caption)
-                                .foregroundStyle(Theme.Palette.ink3)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        if !hasPicture && workLine == nil {
-                            if model.providerDisplayName != nil {
-                                Text("·")
-                                    .font(Theme.Typography.caption)
-                                    .foregroundStyle(Theme.Palette.ink3)
-                            }
-                            Text(model.isOnCall ? "On call" : "Not working")
-                                .font(Theme.Typography.caption)
-                                .foregroundStyle(Theme.Palette.ink3)
-                                .lineLimit(1)
-                        }
+                    if let doing = Self.doing(actor.working_on, title: sessionTitle, hasPicture: hasPicture) {
+                        Text(doing)
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(Theme.Palette.ink3)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .layoutPriority(1)
@@ -1606,7 +1539,7 @@ public struct ActorHoverGlanceCard: View {
             }
 
             // 2. Adaptive visual surface: real live desktop/window frame scaled to FIT (never cropping off
-            //    browser edges), clickable to open the live surface; else clean activity / "Not working" card.
+            //    browser edges), clickable to open the live surface.
             if (characterExpanded ?? $fallbackCharacter).wrappedValue {
                 AvatarCharacterPicker(actor: actor, width: Self.previewWidth) {
                     (characterExpanded ?? $fallbackCharacter).wrappedValue = false
@@ -1651,28 +1584,6 @@ public struct ActorHoverGlanceCard: View {
                         }
                     }
                     .frame(width: Self.previewWidth, height: Self.previewHeight)
-            } else {
-                HStack(alignment: .top, spacing: 7) {
-                    Image(systemName: workLine != nil ? model.contextIcon : "moon.zzz")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(workLine != nil ? accent : Theme.Palette.ink3)
-                        .padding(.top, 1.5)
-                        .accessibilityHidden(true)
-
-                    Text(workLine ?? "Not working")
-                        .font(Theme.Typography.callout)
-                        .foregroundStyle(workLine != nil ? Theme.Palette.ink2 : Theme.Palette.ink3)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(previewShape.fill(Theme.Palette.glassWell))
-                .contentShape(previewShape)
-                .onTapGesture {
-                    onViewSurface?(actor)
-                }
             }
 
             // 3. 0-click canonical action row (Open in / Surface / Message / Voice+SFX Mixer / Kick)
@@ -1701,7 +1612,7 @@ public struct ActorHoverGlanceCard: View {
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.44 : 0.14), radius: 18, y: 8)
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06), radius: 3, y: 1)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(model.spokenName), \(model.statusLabel)")
+        .accessibilityLabel([model.spokenName, runsOn, model.statusLabel].filter { !$0.isEmpty }.joined(separator: ", "))
     }
 
     /// A click on the face itself (not on the logos beside it) unfolds the sets of faces, where a choice can be kept.

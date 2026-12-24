@@ -118,6 +118,8 @@ public struct ElementTableStore<Ref> {
     }
 
     public var latest: String? { order.last }
+    /// Everything in the newest table.
+    public var newest: [ElementEntry<Ref>] { latest.flatMap { tables[$0] }.map { Array($0.values) } ?? [] }
 
     public func lookup(table: String, n: Int) -> ElementEntry<Ref>? { tables[table]?[n] }
 

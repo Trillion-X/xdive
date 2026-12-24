@@ -307,7 +307,6 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
         )
         #expect(proj.surfaceProviderID == "virtual_display")
         #expect(proj.surfaceProviderLabel == "Virtual Display")
-        #expect(proj.contextIcon == "display")
 
         // Window disconnect clears stale frame honestly
         capBackend.emitEnded(actorID: windowActor.id, reason: "Attached window closed or unavailable")

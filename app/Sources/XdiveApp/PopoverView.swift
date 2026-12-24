@@ -1681,7 +1681,7 @@ struct PopoverView: View {
                 .accessibilityLabel("Hide room messages")
             }
             if msgs.isEmpty {
-                Text("Messages from you and peers in this room appear here.")
+                Text("Nobody wrote anything yet.")
                     .font(.system(size: 11, weight: .regular))
                     .foregroundStyle(P.ink3)
                     .padding(.vertical, 4)

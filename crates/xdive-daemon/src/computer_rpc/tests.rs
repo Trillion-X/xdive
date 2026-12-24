@@ -28,8 +28,8 @@ struct Pretended {
     pointer: Option<(i32, i32)>,
     /// `{on, return}`: what has the keyboard, and the button Return presses.
     keyboard: Value,
-    /// The person says yes.
-    allows: bool,
+    /// What the person says when they are asked. `None`: nobody is there.
+    allows: Option<bool>,
     /// What it answers to the next commands, instead of that they worked.
     answers: VecDeque<Value>,
     /// What is on the screen after the next command.
@@ -57,6 +57,11 @@ fn drawn(mark: &Value) -> String {
     let more: Vec<String> = ["number", "text", "draw"].iter().filter_map(|key| Some(format!(" {key} {}", mark.get(*key)?))).collect();
     let keeps = if mark.get("seconds").is_none() { " keep" } else { "" };
     format!("{} {at}{to}{}{keeps}", mark["kind"].as_str().unwrap(), more.concat()).replace("  ", " ")
+}
+
+/// What an AI hears when the person said no to this.
+fn declined(question: &str) -> String {
+    format!("(declined: the person was asked '{question}?' and said no)")
 }
 
 fn thing(role: &str, name: &str, x: i32, y: i32, w: i32, h: i32) -> Value {
@@ -100,7 +105,7 @@ impl App {
         std::fs::write(dir.join(RULES_FILE), if rules.is_empty() { r#"{"rules":[]}"# } else { rules }).unwrap();
         let config = DaemonConfig { auto_approve_rules_path: dir.join("auto-approve-rules.json"), enable_native_engines: true, ..DaemonConfig::default() };
         let state = Arc::new(DaemonState::new(config));
-        let is = Arc::new(Mutex::new(Pretended { things, ..Pretended::default() }));
+        let is = Arc::new(Mutex::new(Pretended { things, allows: Some(false), ..Pretended::default() }));
         let (tell, told) = mpsc::channel::<String>();
         state.computer_rpc().attach_session_owned("pretended", true, tell.clone());
         let (its, service) = (Arc::clone(&is), Arc::downgrade(&state));
@@ -241,7 +246,7 @@ fn a_thing_is_pressed_by_its_name_its_number_or_its_place() {
         assert_eq!((app.act(line), app.seen()), (answer.to_string(), vec![reached.to_string()]), "{line}");
     }
     // A line break can send what is typed, so that is asked first.
-    app.is().allows = true;
+    app.is().allows = Some(true);
     assert_eq!(app.act("type \"one\ntwo\""), "(ok)");
     assert_eq!(app.seen(), ["Type \"one two\"?", "type \"one\\ntwo\""]);
 }
@@ -394,7 +399,7 @@ fn a_risky_button_asks_however_it_is_pressed_and_so_does_what_has_no_name() {
     let app = App::open(bank());
     app.look(json!({})); // now it knows the numbers
     for line in ["click @\"Delete account\"", "press #1", "click 130 115", "click 315 415", "click 900 900", "press cmd+q"] {
-        assert_eq!(app.act(line), "(declined)", "{line}");
+        assert!(app.act(line).starts_with("(declined: "), "{line}");
     }
     assert_eq!(app.seen(), [
         "Press \"Delete account\"?", "Press \"Delete account\"?", "Press \"Delete account\"?", "Press something without a name?",
@@ -405,8 +410,28 @@ fn a_risky_button_asks_however_it_is_pressed_and_so_does_what_has_no_name() {
     }
     assert!(app.act("type \"sudo rm -rf /\" into Notes").starts_with("(blocked: "));
     assert!(app.seen().iter().all(|seen| !seen.ends_with('?')));
-    app.is().allows = true;
+    // An AI hears whether they said no or were not there. Neither counts as something that did not work.
+    app.is().allows = None;
+    for _ in 0..3 {
+        assert_eq!(app.act("click \"Delete account\""), "(not done: the person was asked 'Press \"Delete account\"?' and did not answer. Tell them what you need, and try again when they are there)");
+    }
+    app.is().allows = Some(true);
     assert_eq!(app.act("click \"Delete account\""), "(ok, \"Delete account\", a button)");
+}
+
+/// Words can go to another app than the AI thinks. It hears where they went.
+#[test]
+fn an_ai_hears_where_its_keys_went() {
+    let app = App::open(bank());
+    let mut act = |line: &str, observed: Value| {
+        app.is().answers = [json!({ "ok": true, "observed": observed })].into();
+        app.act(line)
+    };
+    assert_eq!(act("press cmd+n", json!({ "app": "Notes", "role": "AXTextArea" })), "(ok, in Notes)");
+    assert_eq!(act("type \"hi\"", json!({ "app": "Notes", "role": "AXTextField", "title": "Message", "value": "Dear" })), "(ok, into \"Message\", a text field in Notes)");
+    assert_eq!(act("type \"hi\"", json!({ "app": "Notes", "role": "AXWebArea" })), "(ok, in Notes, but no field there has the cursor. Look whether it arrived, or name the field)");
+    assert_eq!(act("type \"hi\"", json!({ "app": "Notes" })), "(ok, in Notes)", "it could not see what has the cursor");
+    assert_eq!(act("type \"hi\" into Notes", json!({ "app": "Bank" })), "(ok, \"Notes\", a text field)");
 }
 
 /// The app takes more spellings than one. None of them gets past the check.
@@ -414,7 +439,7 @@ fn a_risky_button_asks_however_it_is_pressed_and_so_does_what_has_no_name() {
 fn another_spelling_is_judged_the_same() {
     let app = App::open(bank());
     for line in ["click(130, 115)", "- dblclick 130 115", "hotkey cmd+q", "press(win+q)", "tap \"Delete account\""] {
-        assert_eq!(app.act(line), "(declined)", "{line}");
+        assert!(app.act(line).starts_with("(declined: "), "{line}");
     }
     for line in ["write \"sudo rm -rf /\"", "1. type 'sudo rm -rf /'"] {
         assert!(app.act(line).starts_with("(blocked: "), "{line}");
@@ -436,7 +461,7 @@ fn a_key_is_judged_by_what_it_presses() {
         let said = app.act(line);
         (said, app.seen().into_iter().filter(|seen| seen.ends_with('?')).collect::<Vec<_>>())
     };
-    let asks = |keyboard: Value, line: &str, question: &str| assert_eq!(press(keyboard, line), ("(declined)".to_string(), vec![format!("{question}?")]), "{line}");
+    let asks = |keyboard: Value, line: &str, question: &str| assert_eq!(press(keyboard, line), (declined(question), vec![format!("{question}?")]), "{line}");
     let goes = |keyboard: Value, line: &str| assert_eq!(press(keyboard, line), ("(ok)".to_string(), vec![]), "{line}");
     let (delete, next, nameless) = (thing("AXButton", "Delete account", 100, 100, 120, 30), thing("AXButton", "Next", 100, 200, 80, 30), thing("AXButton", "", 300, 400, 30, 30));
 
@@ -476,12 +501,12 @@ fn a_mouse_button_that_goes_down_is_judged_by_where_the_pointer_is() {
     assert_eq!(press(Some((130, 215)))[1], "hold mouse (ok, \"Next\", a button)");
     assert_eq!(app.seen(), ["move 130 215", "hold mouse", "release mouse"]);
     // Somebody moved the mouse in between, or nobody knows where it is.
-    assert_eq!(press(Some((130, 115)))[1], "hold mouse (declined)");
-    assert_eq!(press(None)[1], "hold mouse (declined)");
+    assert!(press(Some((130, 115)))[1].as_str().unwrap().starts_with("hold mouse (declined: "));
+    assert!(press(None)[1].as_str().unwrap().starts_with("hold mouse (declined: "));
     assert_eq!(app.seen(), ["move 130 215", "Hold the mouse button down on \"Delete account\"?", "move 130 215", "Hold the mouse button down on something without a name?"]);
     // A drag counts by where it ends.
-    assert_eq!(app.act("drag Anna to Trash"), "(declined)");
-    assert_eq!(app.act("drag 150 415 920 720"), "(declined)");
+    assert_eq!(app.act("drag Anna to Trash"), declined("Drag something to \"Trash\""));
+    assert_eq!(app.act("drag 150 415 920 720"), declined("Drag something to \"Trash\""));
     assert_eq!(app.seen(), ["Drag something to \"Trash\"?", "Drag something to \"Trash\"?"]);
     assert!(app.act("drag 150 415 600 600").starts_with("(ok"));
 }
@@ -508,7 +533,7 @@ fn a_rule_holds_for_the_app_that_is_worked_in() {
     works_in("background", "Games", "Safari", None);
     app.seen();
     assert_eq!(app.act("click 315 415"), "(ok, a button without a name)");
-    assert_eq!(app.act("click \"Delete account\""), "(declined)");
+    assert_eq!(app.act("click \"Delete account\""), declined("Press \"Delete account\" in Games"));
     assert_eq!(app.seen(), ["click 315 415", "Press \"Delete account\" in Games?"]);
 }
 
@@ -517,13 +542,13 @@ fn the_owners_rules_count_when_xdives_own_questions_are_off() {
     let app = App::with_rules(vec![thing("AXButton", "Buy now", 100, 100, 80, 30), thing("AXButton", "Details", 100, 200, 80, 30)],
         r#"{"rules":[{"actor_scope":"*","tool_id":"payments","label":"Purchases","decision":"ask"}]}"#);
     app.state.computer_rpc().sync_confirmations(false);
-    assert_eq!((app.act("click \"Buy now\""), app.act("click Details")), ("(declined)".to_string(), "(ok, \"Details\", a button)".to_string()));
+    assert_eq!((app.act("click \"Buy now\""), app.act("click Details")), (declined("Press \"Buy now\" (your rule: Purchases)"), "(ok, \"Details\", a button)".to_string()));
     assert_eq!(app.seen(), ["Press \"Buy now\" (your rule: Purchases)?", "press #2 of e2"]);
     // Words from somewhere untrusted ask all the same, also when somebody else in this program dropped the compiled rules.
     let compiled = app.state.policy_op(&json!({ "op": "compile", "rules": [] })).unwrap();
     app.state.policy_op(&json!({ "op": "drop", "policy_id": compiled["policy_id"] })).unwrap();
     let tainted = app.call(json!({ "client": "a", "lines": ["press return"], "taint_sources": ["untrusted_web"], "confirm_timeout_ms": 1000 }));
-    assert_eq!(tainted, json!(["press return (declined)"]));
+    assert!(tainted[0].as_str().unwrap().starts_with("press return (declined: "), "{tainted}");
 }
 
 #[test]
@@ -1058,7 +1083,7 @@ fn untrusted_words_always_ask() {
     let step = |line: &str| {
         let ask = json!({ "lines": [line], "taint_sources": ["untrusted_web"], "allow_raw_coords": true, "confirm_timeout_ms": 5000, "timeout_ms": 1000 });
         let did = state.computer_rpc().op_act(&state, ask.as_object().unwrap()).unwrap();
-        assert!(did.to_string().contains("(declined)"), "{line}: {did}");
+        assert!(did.to_string().contains("(declined: "), "{line}: {did}");
     };
     step("press return");
     step("press cmd+delete");

@@ -12,6 +12,8 @@ public struct HandThing: Equatable, Sendable {
     /// What kind of thing it is, when it is one: "button".
     public var kind = ""
     public var app = ""
+    /// What lies beside it, as far as its program says. Its name hides as little of that as it can.
+    var beside: [CGRect] = []
 
     /// What to call it: one name, or two. Empty when that would say nothing.
     public var name: String {
@@ -75,7 +77,20 @@ enum HandSight {
         }
         var thing = meant(loop, found)
         thing.app = NSRunningApplication(processIdentifier: pid)?.localizedName ?? ""
+        if !thing.name.isEmpty { thing.beside = beside(thing.rect) { program.element(at: $0)?.facts()?.frame } }
         return thing
+    }
+
+    /// Asks at two points on each side of it, where its name could go.
+    static func beside(_ rect: CGRect, longest: TimeInterval = 0.1, what: (CGPoint) -> CGRect?) -> [CGRect] {
+        let end = Date().addingTimeInterval(longest), away: [CGFloat] = [24, 64]
+        let points = away.flatMap { [CGPoint(x: rect.maxX + $0, y: rect.midY), CGPoint(x: rect.minX - $0, y: rect.midY)] }
+            + [-24, 24].flatMap { [CGPoint(x: rect.midX + $0, y: rect.maxY + 24), CGPoint(x: rect.midX + $0, y: rect.minY - 24)] }
+        var found: [CGRect] = []
+        for point in points where Date() < end && !found.contains(where: { $0.contains(point) }) {
+            if let one = what(point), !one.contains(rect) { found.append(one) }
+        }
+        return found
     }
 
     /// What a loop means, of what is inside it. Something small in a big loop is not it: then the whole loop is, with what it says.

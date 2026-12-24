@@ -273,6 +273,31 @@ final class MarkCount: @unchecked Sendable {
         let at = MarkWords.place(size: Self.size, beside: Self.thing, avoiding: [other], within: Self.screen, gap: 8)
         #expect(at == CGPoint(x: 412, y: 415))
     }
+
+    @Test func wordsHideTheLeastOfWhatIsThere() {
+        let button = CGRect(x: 610, y: 400, width: 100, height: 50), list = CGRect(x: 300, y: 400, width: 195, height: 50)
+        let page = CGRect(x: 0, y: 455, width: 1600, height: 500), title = CGRect(x: 480, y: 360, width: 140, height: 36)
+        let row = CGRect(x: 0, y: 390, width: 1600, height: 65)
+        func at(_ things: CGRect...) -> CGPoint { MarkWords.place(size: Self.size, beside: Self.thing, avoiding: [], hiding: things, within: Self.screen, gap: 8) }
+        #expect(at(row) == CGPoint(x: 608, y: 415), "what it lies in itself doesn't count")
+        #expect(at(row, button) == CGPoint(x: 412, y: 415))
+        #expect(at(row, button, list) == CGPoint(x: 510, y: 458))
+        #expect(at(row, button, list, page) == CGPoint(x: 510, y: 372))
+        #expect(at(row, button, list, page, title) == CGPoint(x: 510, y: 458), "rather on a page than on a small thing")
+    }
+
+    @Test func whatIsAroundAMarkComesAlongWithIt() throws {
+        let day = MarkDay(), box = MarkPlaceBox(.at(CGRect(x: 500, y: 400, width: 100, height: 40)))
+        var circle = MarkDay.circle("m1", at: MarkSpot(rect: CGRect(x: 500, y: 400, width: 100, height: 40), look: { box.place }))
+        circle.text = "Click here"
+        day.marks.show([circle], around: [CGRect(x: 620, y: 400, width: 100, height: 40)], now: day.now)
+        let mark = day.marks.shown[0], left = try #require(mark.labelAt)
+        #expect(left.x < 500, "a button is on the right")
+        box.place = .at(CGRect(x: 500, y: 700, width: 100, height: 40))
+        day.pass(3)
+        let now = try #require(mark.labelAt)
+        #expect(abs(now.x - left.x) < 0.01 && abs(now.y - left.y - 300) < 0.01, "the page was scrolled")
+    }
 }
 
 /// The messages as the contract writes them.

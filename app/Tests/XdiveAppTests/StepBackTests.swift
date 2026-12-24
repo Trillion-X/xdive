@@ -65,7 +65,7 @@ import XdiveCore
 
         /// Until it is so. The camera flies on the app's own clock.
         func until(_ what: String, _ isSo: () -> Bool) async {
-            for _ in 0 ..< 6000 where !isSo() { try? await Task.sleep(for: .milliseconds(5)) }
+            for _ in 0 ..< 600 where !isSo() { try? await Task.sleep(for: .milliseconds(5)) }
             #expect(isSo(), "\(what)")
         }
         func open(_ names: [String]) async {

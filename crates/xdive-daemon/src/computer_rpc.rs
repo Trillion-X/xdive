@@ -101,7 +101,7 @@ struct ComputerRpcInner {
     capture_mode: String,
     tasks: BTreeMap<u64, SessionTaskRecord>,
     pending_cmd_waiters: HashMap<String, mpsc::Sender<Value>>,
-    pending_confirm_waiters: HashMap<String, mpsc::Sender<bool>>,
+    pending_confirm_waiters: HashMap<String, mpsc::Sender<Option<bool>>>,
     pending_ax_waiters: HashMap<String, mpsc::Sender<Option<AxSnapshotTable>>>,
     /// Who waits to hear about its desktop.
     pending_surface_waiters: Vec<(String, mpsc::Sender<Value>)>,
@@ -220,7 +220,7 @@ impl ComputerRpcHub {
                     let _ = tx.send(json!({ "ok": false, "error": "closed" }));
                 }
                 for (_, tx) in g.pending_confirm_waiters.drain() {
-                    let _ = tx.send(false);
+                    let _ = tx.send(None);
                 }
                 for (_, tx) in g.pending_ax_waiters.drain() {
                     let _ = tx.send(None);
@@ -337,13 +337,13 @@ impl ComputerRpcHub {
         }
     }
 
-    /// Deliver `confirm.reply` from `/v1/session` to unblock a gated `op_act` confirmation wait.
-    pub fn resolve_confirm_reply(&self, confirm_id: &str, approved: bool) -> bool {
+    /// Deliver `confirm.reply` from `/v1/session` to unblock a gated `op_act` confirmation wait. `None`: nobody answered.
+    pub fn resolve_confirm_reply(&self, confirm_id: &str, approved: impl Into<Option<bool>>) -> bool {
         let Ok(mut g) = self.inner.lock() else {
             return false;
         };
         if let Some(tx) = g.pending_confirm_waiters.remove(confirm_id) {
-            let _ = tx.send(approved);
+            let _ = tx.send(approved.into());
             return true;
         }
         false
@@ -745,7 +745,7 @@ impl ComputerRpcHub {
             let _ = tx.send(json!({ "ok": false, "error": "cancelled" }));
         }
         for (_, tx) in g.pending_confirm_waiters.drain() {
-            let _ = tx.send(false);
+            let _ = tx.send(Some(false));
         }
         for (_, tx) in g.pending_ax_waiters.drain() {
             let _ = tx.send(None);

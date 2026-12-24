@@ -180,10 +180,6 @@ import XdiveCore
         #expect(cliProj.status == .working)
         #expect(cliProj.statusLabel == "Working")
         #expect(cliProj.surfaceProviderID == "activity_canvas")
-        #expect(cliProj.contextLabel == "xdive")
-        #expect(cliProj.contextIcon == "terminal")
-        #expect(cliProj.activitySummary == "Running swift test for Phase S1 ambient rings")
-        #expect(cliProj.hintText == "Click to focus · ⌘-click to multi-select")
 
         // 2. Actor waiting for user approval -> "Waiting for you".
         let waitingActor = ActorSeen(
@@ -205,7 +201,6 @@ import XdiveCore
         #expect(waitingProj.spokenName == "Neon")
         #expect(waitingProj.status == .needsYou)
         #expect(waitingProj.statusLabel == "Waiting for you")
-        #expect(waitingProj.contextIcon == "globe")
 
         // 3. Actor on call with no working_on text -> "On the call" + graceful non-empty summary.
         let onCallQuiet = ActorSeen(
@@ -224,7 +219,6 @@ import XdiveCore
             registry: registry
         )
         #expect(onCallProj.statusLabel == "On the call")
-        #expect(!onCallProj.activitySummary.isEmpty)
 
         // 4. Actor with live window thumbnail -> desktop_independent_window + caption.
         let thumbProj = ActorHoverGlanceProjection.make(
@@ -239,7 +233,6 @@ import XdiveCore
         #expect(thumbProj.hasLiveThumbnail == true)
         #expect(thumbProj.surfaceProviderID == "desktop_independent_window")
         #expect(thumbProj.windowCaption == "Dia · goxdive.com — Live Demo")
-        #expect(thumbProj.contextLabel == "Dia")
 
         // 5. Window matcher excludes xdive's own windows and tiny chrome windows, picks matching host window.
         let candidates: [ActorSurfaceWindowCandidate] = [
@@ -604,6 +597,14 @@ import XdiveCore
             #expect(img.width >= Int(ActorHoverGlanceCard.minWidth * 2))
             #expect(img.height >= 260)
         }
+    }
+
+    @Test func theCardSaysNothingTwice() {
+        func doing(_ work: String?, _ title: String? = nil, picture: Bool = false) -> String? { ActorHoverGlanceCard.doing(work, title: title, hasPicture: picture) }
+        #expect(doing("Running the tests", "Launch film") == "Running the tests")
+        #expect(doing("launch film ", "Launch film") == nil, "its chat is called that")
+        #expect(doing(nil, "Launch film") == "Not working" && doing("Standing by") == "Not working")
+        #expect(doing(" ", picture: true) == nil, "you see it")
     }
 
     @Test("ActorHoverGlanceCard expanded message composer renders borderless multi-line + voice tray in light & dark modes")

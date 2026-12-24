@@ -30,7 +30,7 @@ extension ClientSession {
         let requests = m.marks.map { mark in
             MarkRequest(mark: mark, by: m.by, at: (mark.at ?? []).map { markSource($0, mapping) }, to: mark.to.map { markSource($0, mapping) })
         }
-        let sight = MarkSight()
+        let sight = MarkSight(), around = tables.newest.compactMap { MarkSight.frame($0.snapshot.frame) }
         axWork.async { [weak self] in
             guard let self else { return }
             let checked = requests.map { self.checkMark($0, sight: sight) }
@@ -38,7 +38,7 @@ extension ClientSession {
                 MainActor.assumeIsolated { () -> Void in
                     let isSeen = o.things.shows(m.by)
                     self.answer(m.cmd_id, MarkResult(marks: checked.map { isSeen ? $0.0 : MarkOutcome(id: $0.0.id, ok: false, why: "hidden") }, cleared: nil))
-                    if isSeen { o.marks.show(checked.compactMap { $0.1 }, now: BuddyModel.now) }
+                    if isSeen { o.marks.show(checked.compactMap { $0.1 }, around: around, now: BuddyModel.now) }
                 }
             }
         }

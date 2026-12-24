@@ -212,7 +212,8 @@ public final class BuddyModel: ObservableObject {
 
     public var onStop: (() -> Void)?
     public var onResume: (() -> Void)?
-    public var onConfirm: ((String, Bool) -> Void)?
+    /// `nil`: nobody answered, which counts as no.
+    public var onConfirm: ((String, Bool?) -> Void)?
     /// State to return to when a transient `.done` or `.error` badge clears after 4 s.
     /// Defaults to `.idle`; `AppState` returns `.listening` while the mic remains open
     /// in hands-free always-on local Live or Live mode.
@@ -359,7 +360,7 @@ public final class BuddyModel: ObservableObject {
             // on the reply. Leaving the waiting state answers no.
             confirm = nil
             cancelPreview()  // the previewed line will not run
-            onConfirm?(c.id, false)
+            onConfirm?(c.id, nil)
         }
     }
 
@@ -423,10 +424,10 @@ public final class BuddyModel: ObservableObject {
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the
-    /// first `approveSettle` seconds, never from input xdive posted.
-    public func answerConfirm(_ approved: Bool, source: ConfirmSource = .program) {
+    /// first `approveSettle` seconds, never from input xdive posted. `nil`: nobody answered.
+    public func answerConfirm(_ approved: Bool?, source: ConfirmSource = .program) {
         guard let c = confirm else { return }
-        if approved {
+        if approved == true {
             if let why = Self.approvalRefusal(sinceShown: clock() - c.start, injected: injectedReason()) {
                 onLog?("confirmation \(c.id): approval by \(source.rawValue) ignored: \(why)")
                 return
@@ -434,9 +435,9 @@ public final class BuddyModel: ObservableObject {
             onLog?("confirmation \(c.id) approved (\(source.rawValue))")
         }
         confirm = nil
-        if !approved { cancelPreview() }  // declined or timed out: the previewed line will not run
+        if approved != true { cancelPreview() }  // declined or timed out: the previewed line will not run
         onConfirm?(c.id, approved)
-        set(state: approved ? .working : .idle)
+        set(state: approved == true ? .working : .idle)
     }
 
     public func hoverConfirm(_ inside: Bool) {
@@ -595,7 +596,7 @@ public final class BuddyModel: ObservableObject {
         let dt = lastAdvance == 0 ? 1.0 / 60 : min(0.05, t - lastAdvance)
         lastAdvance = t
         // Time-out means no. It can move the companion back, so it comes before this step's copy of the pose.
-        if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }
+        if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(nil) }
         var p = pose
         p.time = t
         // Ultra-snappy dual-stage mic envelope (16 ms attack / 90 ms release -> 14 ms / 28 ms velocity follow):

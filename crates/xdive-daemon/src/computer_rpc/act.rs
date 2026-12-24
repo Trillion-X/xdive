@@ -422,9 +422,11 @@ impl Call<'_> {
             };
             let question = question(line, aim, on, apps.first(), &reason);
             let tier = judged["confirmation_tier"].as_str().unwrap_or("standard");
-            if self.allowed.as_ref() != Some(&question) && !self.ask(id, &question, tier) {
+            let answer = if self.allowed.as_ref() == Some(&question) { Some(true) } else { self.ask(id, &question, tier) };
+            if answer != Some(true) {
                 self.tell("computer.safety.finished", finished("block", DECLINED));
-                return Ok(Some(Did::not("declined".to_string())));
+                let is_stopped = self.hub.lock().cancelled_epoch != self.stops;
+                return Ok(Some(Did::not(if is_stopped { STOPPED.to_string() } else { not_allowed(&question, answer) })));
             }
             self.allowed = Some(question);
         }
@@ -432,8 +434,8 @@ impl Call<'_> {
         Ok(None)
     }
 
-    /// Asks the person and waits for the answer.
-    fn ask(&self, id: &str, question: &str, tier: &str) -> bool {
+    /// Asks the person and waits for the answer. None: there was none.
+    fn ask(&self, id: &str, question: &str, tier: &str) -> Option<bool> {
         let ms = self.req.get("confirm_timeout_ms").and_then(Value::as_u64).unwrap_or(MS_FOR_THE_PERSON).clamp(250, 120_000);
         self.hub.ask_the_person(id, question, tier, Duration::from_millis(ms))
     }
@@ -471,7 +473,7 @@ impl Call<'_> {
             self.seen = json!({ "verified": of("verified") == true, "matched_text": of("matched_text"), "verify_ms": of("verify_ms") });
         }
         self.landed = answer["landed"] != false;
-        let on = aim.on.first().map(|el| format!(", {}", said(el, &self.policy))).unwrap_or_default();
+        let on = aim.on.first().map_or_else(|| went_to(line, &answer["observed"], &self.policy), |el| format!(", {}", said(el, &self.policy)));
         let did = match (answer["ok"] == true, expected) {
             (false, _) if answer["error"] == "cancelled" => Did::not(STOPPED.to_string()),
             (false, _) => {
@@ -498,6 +500,28 @@ impl Call<'_> {
 
 const DECLINED: &str = "declined by user";
 const STOPPED: &str = "stopped by the person";
+
+/// What an AI hears when it may not: what the person was asked, and whether they said no or were not there.
+fn not_allowed(question: &str, answer: Option<bool>) -> String {
+    match answer {
+        Some(_) => format!("declined: the person was asked '{question}?' and said no"),
+        None => format!("not done: the person was asked '{question}?' and did not answer. Tell them what you need, and try again when they are there"),
+    }
+}
+
+/// Where keys went that name no field, as the app saw it: `, into "Message", a text field in Notes`. So an AI notices when its words
+/// went somewhere else.
+fn went_to(line: &Line, observed: &Value, policy: &TargetResolverPolicy) -> String {
+    let Some(app) = observed["app"].as_str().filter(|app| !app.is_empty()) else { return String::new() };
+    let Some(role) = observed["role"].as_str().filter(|_| line.verb == "type") else { return format!(", in {app}") };
+    let own = |key: &str| observed[key].as_str().map(String::from);
+    let field = AxElementRecord { role: role.to_string(), title: own("title"), label: own("label"), ..AxElementRecord::default() };
+    if is_written_in(&field, policy) {
+        format!(", into {} in {app}", said(&field, policy))
+    } else {
+        format!(", in {app}, but no field there has the cursor. Look whether it arrived, or name the field")
+    }
+}
 
 /// What the person is asked, in their words: `Press "Delete account" in Bank`, `Type "hello" into "Notes"`. `on`: the name of
 /// what it touches. Why it asks is told only where that is something the person knows: a rule of theirs, or that an app closes.
