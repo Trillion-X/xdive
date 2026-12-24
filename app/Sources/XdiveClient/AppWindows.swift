@@ -58,11 +58,21 @@ public struct AXWindowMover: WindowMover {
         // The only window of an app gets its keys, also when the app doesn't say so.
         let unsure = app.allWindows.count == 1 ? Keys.itsAlready : .notThere
         guard let its = find(window) else { return unsure }
-        let had = app.node(kAXMainWindowAttribute)
-        if let had, CFEqual(had.element, its.element) { return .itsAlready }
-        guard its.set(kAXMainAttribute, kCFBooleanTrue) else { return unsure }
-        nonisolated(unsafe) let owner = had
-        return .borrowed { _ = owner?.set(kAXMainAttribute, kCFBooleanTrue) }
+        nonisolated(unsafe) let had = app.node(kAXMainWindowAttribute)
+        return borrow(isMain: { app.node(kAXMainWindowAttribute).map { CFEqual($0.element, its.element) } ?? false },
+                      makeMain: { its.set(kAXMainAttribute, kCFBooleanTrue) }, unsure: unsure) { _ = had?.set(kAXMainAttribute, kCFBooleanTrue) }
+    }
+
+    static func borrow(isMain: () -> Bool, makeMain: () -> Bool, unsure: Keys, giveBack: @escaping @Sendable () -> Void) -> Keys {
+        if isMain() { return .itsAlready }
+        guard makeMain() else { return unsure }
+        // A yes is not enough: macOS's little window beside the cursor says yes too, and never has the keys.
+        for _ in 0..<5 {
+            if isMain() { return .borrowed(giveBack: giveBack) }
+            usleep(10_000)
+        }
+        giveBack()
+        return .notThere
     }
 
     public enum Keys: Sendable {
@@ -90,7 +100,7 @@ public struct AXWindowMover: WindowMover {
         return titled.count == 1 ? titled[0].0 : nil
     }
 
-    private static func frame(_ node: AXNode) -> CGRect? {
+    static func frame(_ node: AXNode) -> CGRect? {
         var origin = CGPoint.zero, size = CGSize.zero
         guard let p = node.attr(kAXPositionAttribute), CFGetTypeID(p) == AXValueGetTypeID(), AXValueGetValue(p as! AXValue, .cgPoint, &origin),
               let s = node.attr(kAXSizeAttribute), CFGetTypeID(s) == AXValueGetTypeID(), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }

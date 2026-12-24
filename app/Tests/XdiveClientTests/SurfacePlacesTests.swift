@@ -60,11 +60,22 @@ struct FakePlaces: SurfacePlaces {
     @Test func theMenuBarTheDockAndOurOwnWindowsAreNotPlacesToClick() {
         func row(_ id: Int, pid: Int, layer: Int, alpha: Double = 1) -> [String: Any] {
             [kCGWindowNumber as String: CGWindowID(id), kCGWindowOwnerPID as String: pid_t(pid), kCGWindowLayer as String: layer, kCGWindowAlpha as String: alpha,
-             kCGWindowBounds as String: CGRect(x: 0, y: 0, width: 10, height: 10).dictionaryRepresentation]
+             kCGWindowBounds as String: CGRect(x: 0, y: 0, width: 100, height: 100).dictionaryRepresentation]
         }
         let menu = Int(CGWindowLevelForKey(.popUpMenuWindow)), bar = Int(CGWindowLevelForKey(.mainMenuWindow)), dock = Int(CGWindowLevelForKey(.dockWindow))
         let seen = ScreenPlaces.placed([row(1, pid: 5, layer: menu), row(2, pid: 5, layer: 0), row(3, pid: 6, layer: bar), row(4, pid: 7, layer: dock),
                                         row(5, pid: 42, layer: 0), row(6, pid: 5, layer: 0, alpha: 0)], ownPID: 42)
         #expect(seen.map(\.windowID) == [1, 2])
+    }
+
+    /// macOS puts a tiny window of the app's own beside the text cursor. Counted as a window, it made one new note look like two.
+    @Test func theLittleHelperBesideTheTextCursorIsNotAWindow() {
+        func row(_ id: Int, layer: CGWindowLevelKey = .normalWindow, width: Double, height: Double) -> [String: Any] {
+            [kCGWindowNumber as String: CGWindowID(id), kCGWindowOwnerPID as String: pid_t(5), kCGWindowLayer as String: Int(CGWindowLevelForKey(layer)),
+             kCGWindowBounds as String: CGRect(x: 0, y: 0, width: width, height: height).dictionaryRepresentation]
+        }
+        let seen = ScreenPlaces.placed([row(1, width: 52, height: 20), row(2, width: 53, height: 48), row(3, width: 600, height: 400),
+                                        row(4, width: 300, height: 28), row(5, layer: .popUpMenuWindow, width: 50, height: 40)], ownPID: 42)
+        #expect(seen.map(\.windowID) == [3, 4, 5])
     }
 }

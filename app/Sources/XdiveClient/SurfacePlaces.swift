@@ -60,7 +60,9 @@ public struct ScreenPlaces: SurfacePlaces {
                   (row[kCGWindowAlpha as String] as? Double ?? 1) > 0,
                   let id = row[kCGWindowNumber as String] as? CGWindowID,
                   let bounds = row[kCGWindowBounds as String] as? NSDictionary,
-                  let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+                  let frame = CGRect(dictionaryRepresentation: bounds),
+                  // macOS puts a tiny window of the app's own beside the text cursor. It isn't one the person or an AI has open.
+                  layer != Int(CGWindowLevelForKey(.normalWindow)) || max(frame.width, frame.height) >= 64 else { return nil }
             return PlacedWindow(
                 windowID: id, pid: pid,
                 appName: row[kCGWindowOwnerName as String] as? String ?? "",

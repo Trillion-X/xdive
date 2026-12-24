@@ -139,6 +139,32 @@ import Testing
         #expect(!typed.isEmpty && typed.count < long.count && long.hasPrefix(typed))
     }
 
+    /// On the whole screen any app may get the keys. An AI hears which one did, and when another one comes to the front the
+    /// rest is not typed into that.
+    @Test func typingOnTheWholeScreenSaysWhereItWentAndNeverGoesOnInAnotherApp() {
+        func drive(front: @escaping () -> pid_t?) -> (Executor, RecordingPoster) {
+            let poster = RecordingPoster(), e = Executor(mode: .drive, poster: poster)
+            e.appName = { [42: "Notes", 999: "Mail"][$0] }
+            e.frontmostPID = front
+            return (e, poster)
+        }
+        let (e, _) = drive { 42 }
+        #expect(e.execute(.type(text: "Hi"), mapping: nil).observed["app"] == "Notes")
+        #expect(e.execute(.press(keys: ["cmd", "n"]), mapping: nil).observed["app"] == "Notes")
+        #expect(e.execute(.wait(ms: 0), mapping: nil).observed["app"] == nil, "no keys")
+        var checks = 0
+        let (left, poster) = drive { checks += 1; return checks <= 4 ? 42 : 999 }
+        let long = String(repeating: "abcdefghij", count: 40)
+        let out = left.execute(.type(text: long), mapping: nil)
+        #expect(!out.ok && out.error == Executor.targetChanged && out.via == "hid-events")
+        let typed = poster.log.filter { $0.0.kind == .unicode }.compactMap(\.0.text).joined()
+        #expect(!typed.isEmpty && typed.count < long.count && long.hasPrefix(typed))
+        let (moved, there) = drive { 42 }
+        moved.cursorsWindow = { _ in ("Letter", .zero, there.log.filter { $0.0.kind == .unicode }.count < 2 ? 1 : 2) }
+        #expect(moved.execute(.type(text: long), mapping: nil).error == Executor.targetChanged, "another window of the same app")
+        #expect(there.log.filter { $0.0.kind == .unicode }.count == 2)
+    }
+
     @Test func privateDriveReleasesHeldKeysWhenTheTargetLeaves() {
         // cmd goes down while the target is in front; before the next key it is not.
         var checks = 0

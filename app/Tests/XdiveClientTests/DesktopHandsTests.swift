@@ -20,6 +20,7 @@ import XdiveCore
         executor.desktop = { [window] }
         executor.frontmostPID = { front }
         executor.personPause = { pause }
+        executor.cursorsWindow = { _ in ("", window.frame, 1) }
         executor.borrowKeys = { _ in
             log.said.append("take")
             return .borrowed { log.said.append("back after \(poster.log.count)") }
@@ -144,6 +145,48 @@ import XdiveCore
             return looks < 3 ? .notThere : .itsAlready
         }
         #expect(executor.execute(.type(text: "hi"), mapping: mapping).ok, "it is found a moment later")
+    }
+
+    /// macOS puts a little window beside the cursor. It says yes when it is asked to take the keys, and never has them, so an AI's
+    /// word went into another window of that app, on the person's screen (Dec 24 2026).
+    @Test func aYesIsNotEnoughTheWindowMustReallyHaveTheKeys() {
+        let log = Log()
+        func borrow(hasThemAfter looks: Int) -> AXWindowMover.Keys {
+            var looked = 0
+            return AXWindowMover.borrow(isMain: { looked += 1; return looked > looks }, makeMain: { true }, unsure: .notThere) { log.said.append("back") }
+        }
+        guard case .notThere = borrow(hasThemAfter: .max) else { Issue.record("the helper counted as its window"); return }
+        #expect(log.said == ["back"], "the window that had them keeps them")
+        guard case .borrowed = borrow(hasThemAfter: 3) else { Issue.record("a slow app is asked again"); return }
+        guard case .itsAlready = borrow(hasThemAfter: 0) else { Issue.record("it had them"); return }
+    }
+
+    @Test func nothingIsTypedWhileTheCursorStandsInAWindowThatIsNotOnItsDesktop() {
+        let (executor, poster, log) = hands(front: 1, pause: 9)
+        let elsewhere: [(title: String, frame: CGRect, id: CFHashCode)?] = [("The person's letter", CGRect(x: 200, y: 200, width: 560, height: 448), 2), nil]
+        for where_ in elsewhere {
+            executor.cursorsWindow = { _ in where_ }
+            #expect(executor.execute(.type(text: "hi"), mapping: mapping).error == Executor.windowLeft)
+            #expect(executor.execute(.press(keys: ["cmd", "a"]), mapping: mapping).error == Executor.windowLeft)
+        }
+        #expect(poster.log.isEmpty && log.said.filter { $0 == "take" }.count == log.said.filter { $0.hasPrefix("back") }.count)
+        executor.cursorsWindow = { [mail] _ in ("A question over it", mail.frame.insetBy(dx: 300, dy: 200), 3) }
+        let out = executor.execute(.type(text: "hi"), mapping: mapping)
+        #expect(out.ok && out.observed["window"] == "A question over it", "a dialog of that window, and the AI hears which")
+    }
+
+    /// The person clicks into their own window of the same app while the AI's long text is on its way.
+    @Test(arguments: [true, false]) func longTextStopsWhenTheCursorGoesToAnotherWindowOfTheSameApp(onADesktop: Bool) {
+        let (executor, poster, log) = hands(front: 1, pause: 9)
+        if !onADesktop { (executor.desktop, executor.targetApp) = (nil, "com.apple.finder") }
+        executor.hasWindow = { _ in true }
+        executor.cursorsWindow = { [mail] _ in
+            poster.log.filter { $0.0.kind == .unicode }.count < 3 ? ("Its page", mail.frame, 1) : ("The person's letter", CGRect(x: 200, y: 200, width: 560, height: 448), 2)
+        }
+        let long = String(repeating: "abcdefghij", count: 40), out = executor.execute(.type(text: long), mapping: mapping)
+        #expect(!out.ok && out.error == Executor.targetChanged)
+        #expect(poster.log.filter { $0.0.kind == .unicode }.count == 3 && executor.held.isEmpty)
+        #expect(!onADesktop || log.said.last?.hasPrefix("back") == true)
     }
 
     @Test func aSpotWithoutAWindowIsRefusedAndNeverThePersonsScreen() {
