@@ -83,8 +83,11 @@ import Testing
             return LivePictures(viewer.screen, gate: gate)
         }()
 
-        func take(changed: [LiveArea]? = [], at: UInt64 = 1, _ picture: CVPixelBuffer = LiveScreenTests.picture(), of area: DisplayGeometry = LiveScreenTests.area) {
-            queue.sync { pictures.take(.init(pixels: picture, area: area, shownAt: at, changed: changed)) }
+        /// One picture after the other, each a little later than the one before.
+        private var last: UInt64 = 0
+        func take(changed: [LiveArea]? = [], at: UInt64? = nil, _ picture: CVPixelBuffer = LiveScreenTests.picture(), of area: DisplayGeometry = LiveScreenTests.area) {
+            last = at ?? last + 1
+            queue.sync { pictures.take(.init(pixels: picture, area: area, shownAt: last, changed: changed)) }
         }
         /// Until every question so far is answered.
         func settle() {
@@ -138,7 +141,7 @@ import Testing
         // The answer is old: the next is asked for beside the pictures, and what comes meanwhile is put together.
         road.now += 0.1
         road.beside.suspend()
-        for x in 0..<3 { road.take(changed: [LiveArea(x: Int32(x) * 64, y: 64, w: 8, h: 8)], at: UInt64(x)) }
+        for x in 0..<3 { road.take(changed: [LiveArea(x: Int32(x) * 64, y: 64, w: 8, h: 8)]) }
         road.beside.resume()
         road.settle()
         #expect(road.asked == 2 && road.board.puts.count == 6)
@@ -535,5 +538,27 @@ import Testing
         let refuses = Service { _ in #"{"error":"There is no such session."}"# }
         #expect(LiveLine.open(refuses.path, session: "s1", token: nil, waits: 60) == nil)
         #expect(LiveLine.open("/nowhere/at/all.sock", session: "s1", token: nil) == nil)
+    }
+
+    /// Nobody knows where a password was in that picture, so it is never seen, and what changed in it isn't lost.
+    @Test func aPictureThatIsTooOldIsNeverSeenAndANewerOneIsAskedFor() throws {
+        let road = Road(), asked = DispatchSemaphore(value: 0)
+        road.take()
+        road.settle()
+        road.pictures.gate.getNewer = { asked.signal() }
+        (road.found.servesOnce, road.found.isTooOld) = (true, true)
+        road.now += 0.2
+        road.take(changed: [LiveArea(x: 0, y: 0, w: 8, h: 8)])
+        road.settle()
+        #expect(road.board.puts.count == 1 && !road.queue.sync { road.pictures.gate.isEmpty })
+        #expect(asked.wait(timeout: .now() + 5) == .success, "nothing moves, so no other one would come by itself")
+        road.found = .mask([])
+        road.take(changed: [LiveArea(x: 64, y: 0, w: 8, h: 8)])
+        road.settle()
+        #expect(road.board.puts.count == 2 && road.board.puts[1].changed == [[0, 0, 8, 8], [64, 0, 8, 8]])
+        // One that was asked for before that comes only now.
+        road.take(changed: nil, at: 1)
+        road.settle()
+        #expect(road.board.puts.count == 2 && road.queue.sync { road.pictures.gate.isEmpty })
     }
 }

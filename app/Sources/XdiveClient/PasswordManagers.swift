@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-/// The apps that keep a person's passwords. They stay out of every share by themselves, unless the person wants one shown.
+/// The apps that keep a person's passwords. They stay out of every shared screen by themselves (ManagerWatch), unless the person wants one shown.
 public enum PasswordManagers {
     /// Which of these running apps are such ones, but for those `shown`.
     static func among(_ apps: [pid_t], but shown: Set<String> = [], app: (pid_t) -> (id: String?, at: URL?) = known) -> Set<pid_t> {
@@ -17,8 +17,11 @@ public enum PasswordManagers {
     }
 
     private static func known(_ pid: pid_t) -> (id: String?, at: URL?) {
-        let app = NSRunningApplication(processIdentifier: pid)
-        return (app?.bundleIdentifier, app?.bundleURL)
+        if let app = NSRunningApplication(processIdentifier: pid), let id = app.bundleIdentifier { return (id, app.bundleURL) }
+        // macOS doesn't know it yet: it has only just started.
+        var at = SecureFieldMask.processPath(pid).map { URL(fileURLWithPath: $0) }
+        while let its = at, its.pathExtension != "app" { at = its.path == "/" ? nil : its.deletingLastPathComponent() }
+        return (at.flatMap { Bundle(url: $0)?.bundleIdentifier }, at)
     }
 
     public static func isOne(id: String) -> Bool { isOne(id: id, at: NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)) }
@@ -51,4 +54,62 @@ public enum PasswordManagers {
 
     private static let lock = NSLock()
     nonisolated(unsafe) private static var seen: [URL: Bool] = [:]
+}
+
+/// Looks out for password managers while a screen is shared. macOS leaves an app out of the pictures only when it has a window already.
+/// So when one opens its first window during a share, it is in them until the filter follows. None of these may go out.
+///
+/// Used by one thread at a time.
+final class ManagerWatch {
+    private let windows: () -> [CGWindowID]?
+    private let owner: (CGWindowID) -> pid_t?
+    private let isOne: (pid_t) -> Bool
+    private let isLeftOut: (pid_t) -> Bool
+    /// All windows there were the last time, and the managers' ones among them.
+    private var known: [CGWindowID] = []
+    private var its: [CGWindowID: pid_t] = [:]
+
+    /// `isLeftOut`: the pictures are made without this app.
+    init(windows: @escaping () -> [CGWindowID]? = ManagerWatch.allWindows, owner: @escaping (CGWindowID) -> pid_t? = ManagerWatch.owner,
+         isOne: @escaping (pid_t) -> Bool = { !PasswordManagers.among([$0]).isEmpty }, isLeftOut: @escaping (pid_t) -> Bool) {
+        (self.windows, self.owner, self.isOne, self.isLeftOut) = (windows, owner, isOne, isLeftOut)
+    }
+
+    /// Whether a picture that was taken until now may show one. It costs next to nothing as long as no window opens anywhere.
+    func mayShowOne() -> Bool {
+        guard let all = windows() else { return true }
+        if all != known {
+            let before = Set(known), now = Set(all)
+            its = its.filter { now.contains($0.key) }
+            known = all.filter { id in
+                if before.contains(id) { return true }
+                guard let app = owner(id) else { return false }  // it is gone again, or will be asked about once more
+                if isOne(app) { its[id] = app }
+                return true
+            }
+        }
+        return its.values.contains { !isLeftOut($0) }
+    }
+
+    // MARK: The window server
+
+    /// The numbers of all windows there are, also of those that aren't on the screen. Swift doesn't know this one by its name.
+    static func allWindows() -> [CGWindowID]? {
+        guard let list = numbers?(CGWindowListOption.optionAll.rawValue, kCGNullWindowID)?.takeRetainedValue() else { return nil }
+        let count = CFArrayGetCount(list)
+        return [CGWindowID](unsafeUninitializedCapacity: count) { all, n in
+            for i in 0..<count { all[i] = CGWindowID(truncatingIfNeeded: UInt(bitPattern: CFArrayGetValueAtIndex(list, i))) }
+            n = count
+        }
+    }
+
+    private static let numbers: (@convention(c) (UInt32, CGWindowID) -> Unmanaged<CFArray>?)? = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreate").map {
+        unsafeBitCast($0, to: (@convention(c) (UInt32, CGWindowID) -> Unmanaged<CFArray>?).self)
+    }
+
+    /// Whose a window is, from its first moment on, long before it is on the screen.
+    static func owner(_ window: CGWindowID) -> pid_t? {
+        var number = UnsafeRawPointer(bitPattern: UInt(window))
+        return (CGWindowListCreateDescriptionFromArray(CFArrayCreate(nil, &number, 1, nil)) as? [[String: Any]])?.first?[kCGWindowOwnerPID as String] as? pid_t
+    }
 }

@@ -206,22 +206,61 @@ struct ShareFilter: @unchecked Sendable {
 /// and is dropped.
 final class ShareFilterState: @unchecked Sendable {
     private let lock = NSLock()
-    private var now: ShareFilter
+    private var now: ShareFilter, choice: ScreenKeepOutInputs
     /// On the computer's own clock, in nanoseconds.
     private var since: UInt64 = 0
+    private var isFollowing = false
+    private var turn: Task<String?, Never>?
+    /// Only on the queue of the pictures.
+    lazy var watch = ManagerWatch(isLeftOut: { [unowned self] app in
+        current().isLeftOut(.init(pid: app, rect: .zero)) || PasswordManagers.among([app], but: keptOut.shownManagers).isEmpty
+    })
+    /// Brings the filter up to date. Set before the first picture comes.
+    var follow: @Sendable () async -> Void = {}
 
-    init(_ filter: ShareFilter) { now = filter }
+    init(_ filter: ShareFilter, keptOut: ScreenKeepOutInputs) { (now, choice) = (filter, keptOut) }
 
     func current() -> ShareFilter { lock.withLock { now } }
+    /// What the owner keeps out.
+    var keptOut: ScreenKeepOutInputs {
+        get { lock.withLock { choice } }
+        set { lock.withLock { choice = newValue } }
+    }
 
-    func set(_ filter: ShareFilter) {
-        lock.withLock { (now, since) = (filter, ScreenCapturer.nanoseconds(mach_absolute_time())) }
+    /// One after the other.
+    func inTurn(_ change: @escaping @Sendable () async -> String?) async -> String? {
+        await lock.withLock {
+            let before = turn
+            let its = Task {
+                _ = await before?.value
+                return await change()
+            }
+            turn = its
+            return its
+        }.value
+    }
+
+    /// Returns when every picture taken from then on is made with it. One that was made with the old one may still be on its way, and
+    /// a little newer than now.
+    func set(_ filter: ShareFilter) async {
+        let soon = 0.1
+        lock.withLock { (now, since) = (filter, ScreenCapturer.nanoseconds(mach_absolute_time()) + UInt64(soon * 1e9)) }
+        try? await Task.sleep(for: .seconds(soon))
     }
 
     @Sendable func isLeftOut(_ window: SecureFieldMask.Window) -> Bool { current().isLeftOut(window) }
 
+    /// On the queue of the pictures. Also when a password manager may be in it, that opened its first window during the share: macOS
+    /// leaves out only apps that have one already. No picture goes out then until the filter has followed.
     @Sendable func isFromBefore(_ captured: UInt64) -> Bool {
-        lock.withLock { captured < since }
+        guard watch.mayShowOne() else { return lock.withLock { captured < since } }
+        if lock.withLock({ defer { isFollowing = true }; return !isFollowing }) {
+            Task {
+                await follow()
+                lock.withLock { isFollowing = false }
+            }
+        }
+        return true
     }
 }
 

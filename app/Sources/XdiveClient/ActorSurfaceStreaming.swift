@@ -708,10 +708,19 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
         }
     }
 
-    /// A picture that was taken by itself.
-    func take(_ still: CMSampleBuffer) {
-        if let safe { return safe.take(still) }
+    /// A picture of how it looks now. By itself none comes while nothing changes.
+    func getNewer(_ filter: SCContentFilter, _ config: SCStreamConfiguration) async {
+        let asked = DispatchTime.now().uptimeNanoseconds
+        guard let still = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config), !Task.isCancelled else { return }
+        if let safe { return safe.take(still, asked: asked) }
         if case .own(let onBuffer) = output, let pixels = CMSampleBufferGetImageBuffer(still) { onBuffer(pixels) }
+    }
+
+    /// Nothing more goes out, and whoever shares hears why.
+    func end(_ why: String) {
+        let isOver = lock.withLock { stopped }
+        stop()
+        if !isOver { onEnded(why) }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
@@ -872,6 +881,8 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
                 onEnded: onEnded
             )
 
+            safe?.gate.getNewer = { [weak adapter] in Task { await adapter?.getNewer(filter, config) } }
+
             let stream = SCStream(filter: filter, configuration: config, delegate: adapter)
             try stream.addStreamOutput(adapter, type: .screen, sampleHandlerQueue: queue)
             adapter.attach(stream: stream)
@@ -895,9 +906,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
                     ))
                 }
             case .own, .buffers:
-                if let seed = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config), !Task.isCancelled {
-                    adapter.take(seed)
-                }
+                await adapter.getNewer(filter, config)
             }
 
             guard !Task.isCancelled else {
@@ -982,25 +991,30 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
     /// What says that a filter shows everything but xDive and these.
     private static func plainKey(_ managers: Set<pid_t>) -> String { "all but \(managers.sorted())" }
 
-    /// Re-builds the share's filter from what may be shown now, and updates the running stream when that changed.
+    /// Re-builds the share's filter from what may be shown now, and updates the running stream when that changed. `keptOut`: the owner
+    /// chose something else. One such change at a time, so a late one never brings back what an earlier choice showed.
     /// Returns why it failed; the share then stops, and never goes on with the old filter.
     static func updateShareFilter(
-        stream: SCStream, displayID: CGDirectDisplayID, keptOut: ScreenKeepOutInputs, ownProcessID: Int32, last: ShareFilterState
+        stream: SCStream, displayID: CGDirectDisplayID, keptOut: ScreenKeepOutInputs? = nil, ownProcessID: Int32, last: ShareFilterState
     ) async -> String? {
-        // Nothing kept out, and the plain filter is what runs: no need to ask the system for every window.
-        if keptOut.isEmpty, last.current().key == plainKey(PasswordManagers.running(but: keptOut.shownManagers)) { return nil }
-        guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
-              let display = content.displays.first(where: { $0.displayID == displayID }) else {
-            return "The screen could not be checked again, so sharing stopped."
-        }
-        let built = shareFilter(display: display, content: content, keptOut: keptOut, ownProcessID: ownProcessID)
-        guard built.key != last.current().key else { return nil }
-        do {
-            try await stream.updateContentFilter(built.filter)
-            last.set(built)
-            return nil
-        } catch {
-            return "The screen's filter could not be updated, so sharing stopped: \(error.localizedDescription)"
+        if let keptOut { last.keptOut = keptOut }
+        return await last.inTurn {
+            let keptOut = last.keptOut
+            // Nothing kept out, and the plain filter is what runs: no need to ask the system for every window.
+            if keptOut.isEmpty, last.current().key == plainKey(PasswordManagers.running(but: keptOut.shownManagers)) { return nil }
+            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
+                  let display = content.displays.first(where: { $0.displayID == displayID }) else {
+                return "The screen could not be checked again, so sharing stopped."
+            }
+            let built = shareFilter(display: display, content: content, keptOut: keptOut, ownProcessID: ownProcessID)
+            guard built.key != last.current().key else { return nil }
+            do {
+                try await stream.updateContentFilter(built.filter)
+                await last.set(built)
+                return nil
+            } catch {
+                return "The screen's filter could not be updated, so sharing stopped: \(error.localizedDescription)"
+            }
         }
     }
 
@@ -1059,7 +1073,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         let me = ProcessInfo.processInfo.processIdentifier
         let built = Self.shareFilter(display: scDisplay, content: content, keptOut: keepOut, ownProcessID: me, isForOthers: output.isBuffers)
         let filter = built.filter
-        let shareState = ShareFilterState(built)
+        let shareState = ShareFilterState(built, keptOut: keepOut)
         let config = Self.streamConfiguration(
             points: CGSize(width: scDisplay.width, height: scDisplay.height),
             pixelsPerPoint: CGFloat(filter.pointPixelScale),
@@ -1087,6 +1101,12 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
 
         do {
             let stream = SCStream(filter: filter, configuration: config, delegate: adapter)
+            safe?.gate.getNewer = { [weak adapter] in Task { await adapter?.getNewer(shareState.current().filter, config) } }
+            shareState.follow = { [weak adapter, weak stream] in
+                guard let adapter, let stream else { return }
+                if let why = await Self.updateShareFilter(stream: stream, displayID: displayID, ownProcessID: me, last: shareState) { return adapter.end(why) }
+                await adapter.getNewer(shareState.current().filter, config)
+            }
             try stream.addStreamOutput(adapter, type: .screen, sampleHandlerQueue: queue)
             adapter.attach(stream: stream)
 
@@ -1107,9 +1127,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
                     ))
                 }
             case .own, .buffers:
-                if let seed = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config), !Task.isCancelled {
-                    adapter.take(seed)
-                }
+                await adapter.getNewer(filter, config)
             }
 
             guard !Task.isCancelled else {
@@ -1126,9 +1144,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
                 await Self.updateShareFilter(
                     stream: stream, displayID: displayID, keptOut: inputs, ownProcessID: me, last: shareState
                 )
-            }, still: {
-                if let still = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: shareState.current().filter, configuration: config) { adapter.take(still) }
-            })
+            }, still: { await adapter.getNewer(shareState.current().filter, config) })
             return token
         } catch {
             adapter.stop()

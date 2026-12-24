@@ -282,6 +282,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         let gate = PictureGate(queue: queue, ask: { [weak self] in self?.whatToHide($0, $1, $2) ?? .init(found: .hold(.focusedUnknown)) },
                                fields: { [weak self] in self?.fields(of: $0.verdict) })
         gate.bound = { [weak self] in self?.bound }
+        gate.getNewer = { [weak self] in self?.takeSnapshot { _ in true } }
         gate.mayShow = { [weak self] in
             guard let self, !self.stopped else { return false }
             return self.bound.map(self.boundAlive) ?? !self.options.guardsFrames
@@ -740,18 +741,23 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     /// frame: same geometry check, Private-mode binding and password mask.
     /// New pixels, never an old frame with a new time. Runs on the capture queue.
     func quietTick() {
+        guard clock.now() - lastCallback >= options.heartbeat, clock.now() - lastSent >= options.heartbeat else { return }
+        // A stream callback since speaks for the screen itself.
+        takeSnapshot { [weak self] asked in self.map { $0.lastCallback < asked } ?? false }
+    }
+
+    /// One picture by itself. `counts`: whether it is still wanted once it is there, asked for then.
+    private func takeSnapshot(_ counts: @escaping (Double) -> Bool) {
         guard !stopped, !snapshotPending, !regionPending else { return }
         let asked = clock.now()
-        guard asked - lastCallback >= options.heartbeat, asked - lastSent >= options.heartbeat else { return }
         snapshotPending = true
         let generation = filterGeneration
         snapshot(configuration(for: display)) { [weak self] pb in
             guard let self else { return }
             self.queue.async {
                 self.snapshotPending = false
-                // A stream callback since speaks for the screen itself; a
-                // filter change since (display move) makes the picture stale.
-                guard let pb, !self.stopped, self.lastCallback < asked, self.filterGeneration == generation else { return }
+                // A filter change since (display move) makes the picture stale.
+                guard let pb, !self.stopped, counts(asked), self.filterGeneration == generation else { return }
                 // The pixels were taken after `asked`: that is the earliest they can date from.
                 self.process(pb, status: nil, displayTime: nil, captured: asked)
             }

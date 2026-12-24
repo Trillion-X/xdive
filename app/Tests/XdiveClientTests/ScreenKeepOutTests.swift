@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ScreenCaptureKit
 import Testing
 @testable import XdiveClient
 
@@ -168,5 +170,42 @@ import Testing
         log.gate?.resume()
         await first.value
         #expect(log.applied == [older, newer], "the newest choice is applied last")
+    }
+
+    /// A password manager opens its first window while the screen is shared. macOS shows it until the filter leaves it out.
+    @Test func noPictureGoesOutUntilTheFilterLeavesOutAManagerThatOpened() async throws {
+        final class Now: @unchecked Sendable { var windows: [CGWindowID: pid_t] = [1: 8], follows = 0 }
+        let now = Now(), state = ShareFilterState(.init(filter: SCContentFilter(), key: "all", isLeftOut: { _ in false }), keptOut: .init())
+        state.watch = ManagerWatch(windows: { now.windows.keys.sorted() }, owner: { now.windows[$0] }, isOne: { $0 == 7 }, isLeftOut: { state.current().isLeftOut(.init(pid: $0, rect: .zero)) })
+        state.follow = { now.follows += 1; try? await Task.sleep(for: .milliseconds(20)) }
+        let time = { ScreenCapturer.nanoseconds(mach_absolute_time()) }
+        #expect(!state.isFromBefore(time()))
+        now.windows[2] = 7
+        for _ in 0..<3 { #expect(state.isFromBefore(time())) }
+        try await Task.sleep(for: .milliseconds(10))
+        #expect(now.follows == 1, "it is brought up to date once at a time")
+        let before = time()
+        await state.set(.init(filter: SCContentFilter(), key: "all but 7", isLeftOut: { $0.pid == 7 }))
+        #expect(state.isFromBefore(before) && !state.isFromBefore(time()), "one from before may still have it in it")
+    }
+
+    @Test func aLateChangeNeverBringsBackAnEarlierChoice() async {
+        final class Log: @unchecked Sendable { var all: [String] = [] }
+        let log = Log(), state = ShareFilterState(.init(filter: SCContentFilter(), key: "", isLeftOut: { _ in false }), keptOut: .init())
+        func change(_ slowly: Bool) -> Task<String?, Never> {
+            Task {
+                await state.inTurn {
+                    let choice = state.keptOut.bundleIDs.sorted().joined()
+                    if slowly { try? await Task.sleep(for: .milliseconds(60)) }
+                    log.all.append(choice)
+                    return nil
+                }
+            }
+        }
+        let first = change(true)
+        try? await Task.sleep(for: .milliseconds(20))
+        state.keptOut = .init(bundleIDs: ["bank"])
+        _ = await (change(false).value, first.value)
+        #expect(log.all == ["", "bank"])
     }
 }

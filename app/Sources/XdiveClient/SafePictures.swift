@@ -20,9 +20,10 @@ final class SafePictures: @unchecked Sendable {
 
     let shared: Shared
     let gate: PictureGate
-    /// A picture this old may show what the person keeps out by now.
+    /// A picture that the screen showed then may have something in it that is kept out.
     private let isFromBefore: (UInt64) -> Bool
     private let onPicture: (CVPixelBuffer) -> Void
+    private let frame: (CGWindowID) -> CGRect?
     private let display: (CGDirectDisplayID) -> DisplayGeometry?
     private let black = Blackener()
     private let queue: DispatchQueue
@@ -33,39 +34,50 @@ final class SafePictures: @unchecked Sendable {
              SecureFieldMask.shared.look($0, since: $1, changed: $2, without: $3)
          },
          windows: @escaping (pid_t) -> [PictureGate.Window] = { ScreenCapturer.windowBounds(pid: $0) },
+         frame: @escaping (CGWindowID) -> CGRect? = { RoomVideoSender.windowFrame($0) },
          display: @escaping (CGDirectDisplayID) -> DisplayGeometry? = { Displays.geometry(for: $0) },
          isFromBefore: @escaping (UInt64) -> Bool = { _ in false }, onPicture: @escaping (CVPixelBuffer) -> Void) {
-        (self.shared, self.queue, self.display, self.isFromBefore, self.onPicture) = (shared, queue, display, isFromBefore, onPicture)
+        (self.shared, self.queue, self.frame, self.display, self.isFromBefore, self.onPicture) = (shared, queue, frame, display, isFromBefore, onPicture)
         gate = PictureGate(queue: queue, ask: { now, shown, changed in
-            let scope: SecureFieldMask.Scope = if case .window(_, let app) = shared { .app(app) } else { .screen(front: now.front) }
-            var found = look(scope, shown, changed, isLeftOut)
-            if case .hold(let why) = found.verdict { found.verdict = .mask(found.known + Self.unknown(why, now, in: scope, windows)) }
-            return .init(found: found)
+            func found(_ scope: SecureFieldMask.Scope, _ changed: [CGRect]?) -> SecureFieldMask.Found {
+                var found = look(scope, shown, changed, isLeftOut)
+                if case .hold(let why) = found.verdict { found.verdict = .mask(found.known + Self.unknown(why, now, in: scope, windows)) }
+                return found
+            }
+            guard case .window(let id, let app) = shared else { return .init(found: found(.screen(front: now.front), changed)) }
+            // It may be moved between a picture and the look, so everything in it is counted from its own corner.
+            guard let place = frame(id) else { return .init(found: .mask([Self.everything])) }
+            var its = found(.app(app), nil)
+            if its.servesOnce, frame(id) != place { its.isTooOld = true }  // or in the middle of the look
+            return .init(found: its.counted(from: place.origin))
         }, fields: { if case .mask(let fields) = $0.verdict { fields } else { nil } })
         gate.pass = { [weak self] picture, cover in self?.hand(picture, cover) }
     }
+
+    static let everything = CGRect(x: -1e6, y: -1e6, width: 2e6, height: 2e6)
 
     /// What else is black while nobody can tell where a secret goes: every window of the app that has the keyboard, or of the
     /// only app that is shared as long as that one isn't known. Everything, while macOS lets nobody look for passwords.
     static func unknown(_ why: SecureFieldMask.Hold, _ now: PictureGate.Moment, in scope: SecureFieldMask.Scope,
                         _ windows: (pid_t) -> [PictureGate.Window]) -> [CGRect] {
-        if why == .noAccess { return [CGRect(x: -1e6, y: -1e6, width: 2e6, height: 2e6)] }
+        if why == .noAccess { return [everything] }
         var app = now.isSecret || why == .noBounds ? now.front : nil
         if case .app(let only) = scope, app != only { app = why == .appUnknown ? only : nil }  // it is typed elsewhere
         return app.map(windows)?.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) } ?? []
     }
 
-    /// A picture as it came from ScreenCaptureKit, from any thread but `queue`.
-    func take(_ sample: CMSampleBuffer) { queue.async { self.add(sample) } }
+    /// A picture as it came from ScreenCaptureKit, from any thread but `queue`. `asked`: when somebody asked for it, on the computer's own
+    /// clock. The screen didn't show it before that.
+    func take(_ sample: CMSampleBuffer, asked: UInt64 = 0) { queue.async { self.add(sample, asked: asked) } }
 
     /// The same, on `queue`.
-    func add(_ sample: CMSampleBuffer) {
+    func add(_ sample: CMSampleBuffer, asked: UInt64 = 0) {
         guard let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
         let (w, h) = (CVPixelBufferGetWidth(pixels), CVPixelBufferGetHeight(pixels))
         let info = (CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]])?.first
         guard w >= 2, h >= 2, let area = area(info, w, h) else { return }
         let shown = CMSampleBufferGetPresentationTimeStamp(sample)
-        gate.take(.init(pixels: pixels, area: area, shownAt: Self.nanoseconds(shown), changed: LiveArea.changed(info)))
+        gate.take(.init(pixels: pixels, area: area, shownAt: max(asked, Self.nanoseconds(shown)), changed: LiveArea.changed(info)))
     }
 
     /// Nobody gets anything after this.
@@ -88,26 +100,36 @@ final class SafePictures: @unchecked Sendable {
         return ns.isNumeric && ns.value > 0 ? UInt64(ns.value) : ScreenCapturer.nanoseconds(mach_absolute_time())
     }
 
-    // MARK: Where a picture is on the screen
+    // MARK: Where a picture is
 
+    /// On the screen. What is only one window is counted from its own corner.
     private func area(_ info: [SCStreamFrameInfo: Any]?, _ w: Int, _ h: Int) -> DisplayGeometry? {
         switch shared {
         case .display(let id): return display(id)
         case .window(let id, _):
             if let area = info.flatMap({ Self.area($0, w, h) }) { return area }
             // A picture taken by itself doesn't say it. It has the size the window had then, and fills it.
-            guard let frame = RoomVideoSender.windowFrame(id), frame.width > 0, frame.height > 0 else { return nil }
-            return DisplayGeometry(id: 0, x: frame.minX, y: frame.minY, widthPt: frame.width, heightPt: frame.height, scale: Double(w) / frame.width)
+            guard let frame = frame(id), frame.width > 0, frame.height > 0 else { return nil }
+            return DisplayGeometry(id: 0, x: 0, y: 0, widthPt: frame.width, heightPt: frame.height, scale: Double(w) / frame.width)
         }
     }
 
-    /// As macOS says it beside a picture of one window: where the window is, where in the picture it is drawn, and how large.
+    /// As macOS says it beside a picture of one window: where in the picture it is drawn, and how large.
     static func area(_ info: [SCStreamFrameInfo: Any], _ w: Int, _ h: Int) -> DisplayGeometry? {
-        func rect(_ key: SCStreamFrameInfo) -> CGRect? { (info[key] as? NSDictionary).flatMap { CGRect(dictionaryRepresentation: $0) } }
-        guard let on = rect(.screenRect), let drawn = rect(.contentRect), let pixels = (info[.scaleFactor] as? NSNumber)?.doubleValue,
+        guard let drawn = (info[.contentRect] as? NSDictionary).flatMap({ CGRect(dictionaryRepresentation: $0) }), let pixels = (info[.scaleFactor] as? NSNumber)?.doubleValue,
               let fits = (info[.contentScale] as? NSNumber)?.doubleValue, pixels > 0, fits > 0 else { return nil }
         let perPoint = pixels * fits
-        return DisplayGeometry(id: 0, x: on.minX - drawn.minX / fits, y: on.minY - drawn.minY / fits, widthPt: Double(w) / perPoint, heightPt: Double(h) / perPoint, scale: perPoint)
+        return DisplayGeometry(id: 0, x: -drawn.minX / fits, y: -drawn.minY / fits, widthPt: Double(w) / perPoint, heightPt: Double(h) / perPoint, scale: perPoint)
+    }
+}
+
+extension SecureFieldMask.Found {
+    func counted(from corner: CGPoint) -> Self {
+        func all(_ places: [CGRect]) -> [CGRect] { places.map { $0.offsetBy(dx: -corner.x, dy: -corner.y) } }
+        var its = self
+        (its.known, its.hidden) = (all(known), all(hidden))
+        if case .mask(let fields) = verdict { its.verdict = .mask(all(fields)) }
+        return its
     }
 }
 

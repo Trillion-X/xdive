@@ -152,6 +152,8 @@ extension SecureFieldMask.Scan {
     final class Box: @unchecked Sendable {
         var t = 0.0, trusted = true, scans = 0
         var queued: [() -> Void] = []
+        /// What runs again and again while a password that can be read is followed.
+        var step: (() -> Bool)?
     }
 
     func mask(focused: @escaping (SecureFieldMask.Scope) -> SecureFieldMask.FocusedField) -> (SecureFieldMask, Box) {
@@ -163,6 +165,7 @@ extension SecureFieldMask.Scan {
         m.focused = focused
         m.inFocus = { nil }
         (m.windows, m.isRunning) = ({ [] }, { _ in true })
+        (m.window, m.often) = ({ [unowned m] id in m.windows().first { $0.id == id } }, { box.step = $0 })
         m.scan = { pid in box.scans += 1; return .init(rects: pid == 42 ? [CGRect(x: 10, y: 10, width: 5, height: 5)] : []) }
         return (m, box)
     }
@@ -211,7 +214,10 @@ extension SecureFieldMask.Scan {
         scan()
         #expect(m.look(.screen(front: 42)).verdict == .mask([moved]), "it is still the same field, whatever it says it is")
         password.now = .here(moved, isSecure: true)
-        #expect(!m.look(.screen(front: 42)).servesOnce)
+        #expect(m.look(.screen(front: 42)).servesOnce, "a picture with its letters may still be on its way")
+        scan()
+        scan()
+        #expect(m.look(.screen(front: 42)) == .mask([moved]))
     }
 
     @Test func aFieldThatTakesThePlaceOfAPasswordIsCoveredBeforeAnybodySeesIt() {
@@ -433,6 +439,101 @@ extension SecureFieldMask.Scan {
         box.t += 3
         _ = m.look(.screen(front: 42))
         #expect(m.look(.screen(front: 42), since: 0).known == [Self.here.offsetBy(dx: 0, dy: 400)], "no picture is older than that")
+    }
+
+    /// A share with four pictures a second, or a screen where nothing changed for long: between two pictures a password may go anywhere,
+    /// and be back by the next look. So it is followed all the time, and no picture goes out from when it wasn't.
+    @Test(arguments: [SecureFieldMask.Scope.screen(front: 42), .app(42)]) func aPasswordThatCanBeReadIsFollowed(_ scope: SecureFieldMask.Scope) throws {
+        let password = Typed(1, Self.here, isSecure: true)
+        let (m, box, _) = watching(password)
+        let window = Movable()
+        m.windows = { [window.now] }
+        /// It scrolls to and fro in a window that is dragged on, and stands there at that time.
+        func place(_ t: Double) -> CGRect { Self.here.offsetBy(dx: 100 * t, dy: 50 * abs(sin(t * 4))) }
+        func goOn(_ seconds: Double, isSecure: Bool = false) {
+            box.t += seconds
+            window.now.rect.origin.x = 100 * box.t
+            password.now = .here(place(box.t), isSecure: isSecure)
+        }
+        func follow(_ steps: Int) throws { for _ in 0..<steps { goOn(0.016); let step = try #require(box.step); #expect(step()) } }
+        /// The look at a picture that the screen showed a moment ago.
+        func look(isSecure: Bool = false) -> (SecureFieldMask.Found, isRight: Bool) {
+            let shown = box.t
+            goOn(0.012, isSecure: isSecure)
+            let found = m.look(scope, since: shown)
+            while !box.queued.isEmpty { box.queued.removeFirst()() }
+            return (found, !found.isTooOld && found.known.contains { $0.contains(place(shown)) })
+        }
+        #expect(!look(isSecure: true).0.isTooOld && box.step == nil, "dots tell nobody anything")
+        goOn(0.25)
+        #expect(look().0.isTooOld, "now it can be read, and nobody knows where it was a moment ago")
+        for _ in 0..<12 {
+            try follow(15)
+            #expect(look().isRight)
+        }
+        // The Mac was busy.
+        goOn(0.15)
+        #expect(look().0.isTooOld)
+        try follow(3)
+        #expect(look().isRight)
+        // Its page shows dots, then letters in another field, and nobody has to wait for that one.
+        goOn(0.016, isSecure: true)
+        try follow(2)
+        let other = Typed(2, place(box.t), isSecure: false)
+        password.now = .gone
+        m.scan = { _ in box.scans += 1; return .init(fields: [other.field!]) }
+        let scans = box.scans
+        for _ in 0..<4 { box.t += 0.016; let step = try #require(box.step); #expect(step()) }
+        #expect(box.scans == scans + 1)
+        #expect(!m.look(scope, since: box.t - 0.004).isTooOld && m.look(scope).known.contains { $0.contains(other.field!.rect) })
+        // Nobody looks any more.
+        box.t += 1.1
+        #expect(!(try #require(box.step)()))
+        box.step = nil
+        #expect(m.look(scope).isTooOld && box.step != nil, "until somebody does again")
+    }
+
+    /// Its page may go on while its app is too busy to say so.
+    @Test func whileAnAppSaysNothingOfAPasswordThatCouldBeReadItsWindowIsBlack() throws {
+        let password = Typed(1, Self.here, isSecure: false)
+        password.isNamedSo = true
+        let (m, box, _) = watching(password)
+        m.windows = { [Self.its] }
+        func look(after seconds: Double) throws -> SecureFieldMask.Found {
+            for _ in 0..<Int(seconds / 0.016) { box.t += 0.016; _ = box.step?() }
+            return m.look(.screen(front: 42), since: box.t - 0.004)
+        }
+        _ = try look(after: 0)
+        #expect(try look(after: 0.1).known == [Self.here])
+        password.now = .silent
+        #expect(try look(after: 0.2).isTooOld, "it may only be a moment")
+        let black = try look(after: 0.5)
+        #expect(!black.isTooOld && black.known.contains(Self.its.rect), "the video goes on")
+        password.now = .here(Self.further, isSecure: false)
+        _ = try look(after: 0.1)
+        #expect(try look(after: 0.3).known == [Self.further])
+    }
+
+    final class Movable: @unchecked Sendable { var now = Window(id: 1, pid: 42, rect: CGRect(x: 0, y: 0, width: 400, height: 300)) }
+
+    /// An app says where a field is a moment after its window went on, and the page may put another field in its place just then.
+    @Test func aFieldGoesWithItsWindowBeforeItsAppSaysSo() {
+        let password = Typed(1, Self.here, isSecure: false), other = Typed(2, Self.here.offsetBy(dx: 200, dy: 0), isSecure: false)
+        password.isNamedSo = true
+        let (m, box) = mask { _ in .none }
+        let window = Movable()
+        m.windows = { [window.now] }
+        m.scan = { _ in .init(fields: [password.field].compactMap(\.self)) }
+        _ = m.look(.screen(front: 42))
+        box.t += 0.02
+        window.now.rect.origin.x = 200
+        #expect(m.look(.screen(front: 42)).known.contains { $0.contains(Self.here.offsetBy(dx: 200, dy: 0)) })
+        box.t += 0.02
+        m.scan = { _ in .init(fields: [other.field].compactMap(\.self)) }
+        password.now = .gone
+        #expect(m.look(.screen(front: 42)).known.contains { $0.contains(Self.here.offsetBy(dx: 200, dy: 0)) })
+        box.t += 5
+        #expect(m.look(.screen(front: 42)).verdict == .mask([Self.here.offsetBy(dx: 200, dy: 0)]), "nothing says of it that it takes a password, but it stands where one stood")
     }
 
     @Test func nobodyKnowsWhereAPasswordWasBeforeItWasFound() {
