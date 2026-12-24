@@ -322,6 +322,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 )
             }
         }
+        state.onJoined = { [weak self] actor, isNew in
+            Task { @MainActor in
+                let toast = RoomMessageToastController.shared
+                toast.onWriteTo = { [weak self] actor in
+                    if let actor { PeerReplyRequest.shared.message = RoomToastMessage(actor, text: "") }
+                    self?.openCommandBoxAction()
+                }
+                toast.onQuiet = { [weak self] in self?.state.showsWhoJoins = false }
+                toast.joined(actor, isNew: isNew)
+            }
+        }
         state.onChromeTrigger = { [weak self] op, _ in
             self?.handleChromeTrigger(op)
         }

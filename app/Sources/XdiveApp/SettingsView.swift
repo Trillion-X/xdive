@@ -56,6 +56,12 @@ enum SettingsHelpCatalog {
 
     static let showBuddy = floatingVoiceOrb
 
+    static let showWhoJoins = SettingHelpContent(
+        id: "settings.show-who-joins",
+        title: "Show who joins",
+        summary: "A small card shows each AI that joins, with its chat and its app. Many at once are one card. The bell lists them either way."
+    )
+
     static let followCursor = SettingHelpContent(
         id: "settings.follow-cursor",
         title: "Follow my cursor when idle",
@@ -722,6 +728,12 @@ struct SettingsGeneralPane: View {
                     title: "Floating voice orb",
                     help: SettingsHelpCatalog.floatingVoiceOrb,
                     isOn: $state.showFloatingVoiceOrb
+                )
+
+                SettingsToggleRow(
+                    title: "Show who joins",
+                    help: SettingsHelpCatalog.showWhoJoins,
+                    isOn: $state.showsWhoJoins
                 )
 
                 SettingsToggleRow(

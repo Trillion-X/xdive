@@ -651,6 +651,8 @@ final class AppState: ObservableObject {
         get { showFloatingVoiceOrb }
         set { showFloatingVoiceOrb = newValue }
     }
+    /// A small card says who joined. The bell lists them either way.
+    @Published var showsWhoJoins: Bool { didSet { defaults.set(showsWhoJoins, forKey: "showsWhoJoins") } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double {
         didSet {
@@ -816,6 +818,8 @@ final class AppState: ObservableObject {
     /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = All).
     var onOpenSurfaceViewer: (([ActorSeen]) -> Void)?
     var onPeerMessageToast: ((String, String, String?, String?, String?, String?, String) -> Void)?
+    /// Somebody came, for the first time ever or once more.
+    var onJoined: ((ActorSeen, Bool) -> Void)?
 
     /// Strict 3-state modality separation: `.idle`, `.liveDuplex` (streaming peers only), `.turnDictate` (lossless single-turn dictation).
     @Published var voiceCaptureMode: VoiceCaptureMode = .idle
@@ -1389,6 +1393,7 @@ final class AppState: ObservableObject {
         screenLookID = Theme.preset(id: storedLook)?.id ?? ScreenLookCatalog.defaultLookID
         showFloatingVoiceOrb = d.object(forKey: "showFloatingVoiceOrb") as? Bool ?? false
         listeningOff = d.bool(forKey: "listeningOff")
+        showsWhoJoins = d.object(forKey: "showsWhoJoins") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? false
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeXdive = d.object(forKey: "seeXdive") as? Bool ?? d.bool(forKey: "seeOwnWindows")
@@ -2583,6 +2588,15 @@ final class AppState: ObservableObject {
                 NoticeFeed.shared.aisAtWork(rows)
             }
             meetNewcomers(in: rows)
+
+        case "actor:joined":
+            // The service says so once for each, and not for those that are here when it starts. A helper stands with the AI that started it.
+            guard let row = payload["actor"] as? [String: Any], (row["parent"] as? String ?? "").isEmpty,
+                  let actor = Self.parseActors(from: [row]).first else { return }
+            Task { @MainActor in NoticeFeed.shared.joined(actor) }
+            if showsWhoJoins, !mutedActorIDs.contains(actor.id), !mutedActorIDs.contains(actor.name.lowercased()) {
+                onJoined?(actor, payload["first_time"] as? Bool ?? false)
+            }
 
         case "actor:update":
             let actorDict = (payload["actor"] as? [String: Any]) ?? payload

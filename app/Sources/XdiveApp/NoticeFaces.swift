@@ -8,11 +8,14 @@ import XdiveClient
 extension NoticeFaces {
     @MainActor static let xdive = NoticeFaces(
         own: { face in
-            guard AvatarStyleStore.shared.style != .illustratedCharacter else { return nil } // the shared list draws these itself
-            let id = face.id ?? face.name
+            let id = face.id ?? face.name, faces = AvatarStyleStore.shared
+            guard faces.style != .illustratedCharacter || faces.character(for: id) != nil else { return nil } // the shared list draws these itself
             return { size in AnyView(LivingActorAvatar(actorId: id, size: size, showCornerBadge: false)) }
         },
         logo: { face in
+            if let app = face.provider, case .app(let path) = AppIcons.shared.source(of: app) {
+                return AppIcons.shared.picture(ofAppAt: path, size: 16).map { LogoMark(image: Image(nsImage: $0), oneColour: false) }
+            }
             guard let brand = ProviderBrand.infer(actorId: face.id ?? face.name, actorName: face.name, explicitProvider: face.provider),
                   let picture = ProviderLogoAssets.image(for: brand, isDark: false) else { return nil }
             return LogoMark(image: Image(nsImage: picture), oneColour: false)

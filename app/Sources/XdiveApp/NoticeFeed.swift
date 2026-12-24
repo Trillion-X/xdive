@@ -7,6 +7,7 @@
 
 import Foundation
 import ScreenLookMacChrome
+import XdiveClient
 import XdiveCore
 
 @MainActor
@@ -54,6 +55,13 @@ final class NoticeFeed {
         actors = list
         self.muted = muted
         refresh()
+    }
+
+    /// An AI came. That calls nobody: its row says so until the AI does something.
+    func joined(_ actor: ActorSeen) {
+        let id = Self.rowID(of: actor)
+        guard held(id)?.running != true else { return }
+        put([ai(id, "joined", title: title(actor), face: face(actor), news: false, quiet: true)])
     }
 
     /// Something said in the room or in an AI's text: the AI's row when the speaker is an AI the app lists, else a person.
@@ -127,11 +135,11 @@ final class NoticeFeed {
         var next: [NoticeRecord] = []
         for work in atWork ?? [] where work.parent == nil { // one that another AI started for itself has no row
             let actor = actors.first(where: work.isWork)
-            let title = clean(work.title ?? actor?.sessionTitle ?? "")
-            guard !title.isEmpty else { continue } // a session nobody named
+            let title = actor.map { self.title($0, chat: work.title) } ?? clean(work.title ?? "")
+            guard !title.isEmpty else { continue } // one the app doesn't show, in a chat nobody named
             let asksHere = work.needsYou && unanswered("needs:").contains { $0.face?.id != nil && $0.face?.id == actor?.id }
             next.append(ai(Self.rowID(of: work), work.state, title: title, say: work.isWorking ? work.say : nil,
-                           face: NoticeFace(name: title, id: actor?.id ?? "session:\(work.id)", provider: work.provider ?? actor?.provider),
+                           face: actor.map(face) ?? NoticeFace(name: title, id: "session:\(work.id)", provider: work.provider),
                            news: !work.isWorking && !asksHere, quiet: actor.map(isMuted) ?? muted.contains(title.lowercased())))
         }
         for actor in actors where !next.contains(where: { $0.id == Self.rowID(of: actor) }) {
@@ -139,7 +147,7 @@ final class NoticeFeed {
             if !work.isEmpty { next.append(ai(Self.rowID(of: actor), "working", title: title(actor), face: face(actor), detail: work, news: false, quiet: isMuted(actor))) }
         }
         let told = Set(next.map(\.id)), here = Set(actors.map(Self.rowID))
-        for old in records("ai:") where !told.contains(old.id) {
+        for old in records("ai:") where !told.contains(old.id) && old.kind != "ai-joined" {
             let asked = old.kind == "ai-needs-you"
             guard !asked || atWork != nil else { continue } // the service has not told yet who still asks
             // Nobody says any more that it works or asks: it has finished, or it left. A finish the person has read is an AI
@@ -162,7 +170,7 @@ final class NoticeFeed {
 
     private func question(_ item: CoordinatorDecisionItem) -> NoticeRecord {
         let asker = actors.first { [item.workerID, item.madeBy].contains($0.id) }
-        let name = asker.map(title) ?? item.actorName ?? item.workerID
+        let name = asker.map { title($0) } ?? item.actorName ?? item.workerID
         let id = "needs:\(item.id)"
         return NoticeRecord(id: id, kind: name == nil ? "needs-you" : "ai-needs-you", title: item.title, detail: item.summary,
                             face: name.map { NoticeFace(name: $0, id: asker?.id ?? item.workerID, provider: asker?.provider) },
@@ -212,12 +220,17 @@ final class NoticeFeed {
 
     // MARK: - Words
 
-    private func title(_ actor: ActorSeen) -> String {
-        let chat = clean(actor.sessionTitle ?? "")
-        return chat.isEmpty ? actor.name : chat
+    /// Its name, then its chat. `chat`: what the service calls the chat, when the app's list has no name for it yet.
+    private func title(_ actor: ActorSeen, chat: String? = nil) -> String {
+        let name = ActiveActors.shortName(for: actor.name), chat = ActiveActors.cleanedSessionTitle(for: actor) ?? clean(chat ?? "")
+        return chat.isEmpty || chat == name ? name : "\(name) · \(chat)"
     }
 
-    private func face(_ actor: ActorSeen) -> NoticeFace { NoticeFace(name: actor.name, id: actor.id, provider: actor.provider) }
+    /// Their face, and the icon of the app they run in.
+    private func face(_ actor: ActorSeen) -> NoticeFace {
+        let app = actor.harnessId.flatMap { $0.isEmpty ? nil : $0 }
+        return NoticeFace(name: actor.name, id: actor.id, provider: app ?? actor.provider)
+    }
 
     private func isMuted(_ actor: ActorSeen) -> Bool { muted.contains(actor.id) || muted.contains(actor.name.lowercased()) }
 

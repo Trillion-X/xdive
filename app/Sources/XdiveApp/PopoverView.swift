@@ -996,7 +996,7 @@ struct PopoverView: View {
     }
 
     private var noticesPopoverView: some View {
-        NoticeCenterView(center: NoticeFeed.shared.center, faces: .xdive, onAction: { noticeAction($0, $1, $2) })
+        NoticeList { noticeAction($0, $1, $2) }
             .frame(width: 340)
             .frame(maxHeight: 420)
     }
@@ -1018,6 +1018,15 @@ struct PopoverView: View {
             }
         } else if let actor = state.actors.first(where: { NoticeFeed.rowID(of: $0) == record.id }) {
             focusChatHere(for: actor)
+        }
+    }
+
+    private struct NoticeList: View {
+        let onAction: (NoticeRecord, NoticeAction, String?) -> Void
+        @ObservedObject private var icons = AppIcons.shared
+
+        var body: some View {
+            NoticeCenterView(center: NoticeFeed.shared.center, faces: .xdive, onAction: onAction)
         }
     }
 

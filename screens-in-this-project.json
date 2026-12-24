@@ -333,8 +333,16 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
+      "symbol": "JoinedCard",
+      "part_of": "screen:xdive/room-message-toast"
+    },
+    {
       "symbol": "NoticeBellButton",
       "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "NoticeList",
+      "part_of": "screen:xdive/notifications-popover"
     },
     {
       "symbol": "NuraphoneVoiceSignatureView",

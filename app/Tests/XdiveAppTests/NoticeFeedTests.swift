@@ -59,8 +59,8 @@ import XdiveCore
         f.actorsSeen([actor("mcp_1", "Atlas", session: "a")], muted: [])
         f.aisAtWork([work("a")])
         #expect(state(f, "ai:a") == ["ai-working", "Running tests", "read", "running"])
-        #expect(record(f, "ai:a")?.title == "Release notes")
-        #expect(record(f, "ai:a")?.face == NoticeFace(name: "Release notes", id: "mcp_1", provider: "demo"))
+        #expect(record(f, "ai:a")?.title == "Atlas · Release notes")
+        #expect(record(f, "ai:a")?.face == NoticeFace(name: "Atlas", id: "mcp_1", provider: "demo"))
         f.aisAtWork([work("a", say: "Editing code")])
         #expect(state(f, "ai:a") == ["ai-working", "Editing code", "read", "running"])
         f.aisAtWork([work("a", state: "finished", say: "Done")])
@@ -88,11 +88,56 @@ import XdiveCore
         #expect(disk.writes == 1)
     }
 
-    @Test func aHelperAndASessionNobodyNamedHaveNoRow() {
+    @Test func aHelperAndOneTheAppDoesNotShowInAChatNobodyNamedHaveNoRow() {
         let f = feed()
         f.actorsSeen([actor("session:c", "Beth", session: "c")], muted: [])
-        f.aisAtWork([work("b", parent: "chat-a"), work("c", nil)])
-        #expect(f.center.rows.isEmpty)
+        f.aisAtWork([work("b", parent: "chat-a"), work("c", nil), work("d", nil)])
+        #expect(records(f).map(\.title) == ["Beth"])
+    }
+
+    // MARK: - Somebody joins
+
+    @Test func whoJoinsHasOneQuietRowThatTurnsIntoWhatTheyDo() {
+        let f = feed()
+        var ada = actor("mcp_7", "Ada", session: "g")
+        (ada.sessionTitle, ada.harnessId) = ("Plan the launch week", "cursor")
+        f.joined(ada)
+        #expect(state(f, "ai:g") == ["ai-joined", "Joined", "read", "settled"])
+        #expect(record(f, "ai:g")?.title == "Ada · Plan the launch week")
+        #expect(record(f, "ai:g")?.face == NoticeFace(name: "Ada", id: "mcp_7", provider: "cursor"))
+        f.actorsSeen([ada], muted: [])
+        #expect(state(f, "ai:g")?.first == "ai-joined", "a list that says nothing new about it changes nothing")
+        #expect(f.center.unreadCount == 0, "it calls nobody")
+        f.aisAtWork([work("g", "Plan the launch week")])
+        #expect(state(f, "ai:g") == ["ai-working", "Running tests", "read", "running"])
+        f.joined(ada)
+        #expect(state(f, "ai:g")?.first == "ai-working", "it is at work already")
+        f.aisAtWork([work("g", "Plan the launch week", state: "finished")])
+        #expect(state(f, "ai:g")?.first == "ai-finished" && records(f).count == 1)
+    }
+
+    @Test func theServiceSaysWhoJoinedAndHelpersAndMutedOnesShowNoCard() async {
+        let place = FileManager.default.temporaryDirectory.appendingPathComponent("who-joined-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: place) }
+        let app = AppState(store: UserDefaults(suiteName: place.lastPathComponent)!, memory: MemoryStore(directory: place))
+        defer { UserDefaults.standard.removePersistentDomain(forName: place.lastPathComponent) }
+        var shown: [String] = []
+        app.onJoined = { actor, isNew in shown.append("\(actor.name) \(isNew)") }
+        func joins(_ id: String, _ name: String, parent: String? = nil, isNew: Bool = true) {
+            app.handleCoordinatorActivityEvent(type: "actor:joined", payload: [
+                "type": "actor:joined", "first_time": isNew,
+                "actor": ["id": id, "name": name, "canonical_key": "session:\(id)", "parent": parent as Any],
+            ])
+        }
+        app.mutedActorIDs = ["juno"]
+        joins("mcp_1", "Ada")
+        joins("mcp_2", "Theo", isNew: false)
+        joins("mcp_3", "Ada's helper", parent: "session:mcp_1")
+        joins("mcp_4", "Juno")
+        #expect(shown == ["Ada true", "Theo false"])
+        app.showsWhoJoins = false
+        joins("mcp_5", "Mina")
+        #expect(shown.count == 2, "the person doesn't want the card")
     }
 
     @Test func anAIThatConnectsAnewKeepsItsRow() {
