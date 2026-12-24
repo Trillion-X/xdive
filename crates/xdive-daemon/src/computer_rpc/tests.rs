@@ -458,7 +458,9 @@ fn the_owners_rules_count_when_xdives_own_questions_are_off() {
     app.state.computer_rpc().sync_confirmations(false);
     assert_eq!((app.act("click \"Buy now\""), app.act("click Details")), ("(declined)".to_string(), "(ok, \"Details\", a button)".to_string()));
     assert_eq!(app.seen(), ["Press \"Buy now\" (your rule: Purchases)?", "press #2 of e2"]);
-    // Words from somewhere untrusted ask all the same.
+    // Words from somewhere untrusted ask all the same, also when somebody else in this program dropped the compiled rules.
+    let compiled = app.state.policy_op(&json!({ "op": "compile", "rules": [] })).unwrap();
+    app.state.policy_op(&json!({ "op": "drop", "policy_id": compiled["policy_id"] })).unwrap();
     let tainted = app.call(json!({ "client": "a", "lines": ["press return"], "taint_sources": ["untrusted_web"], "confirm_timeout_ms": 1000 }));
     assert_eq!(tainted, json!(["press return (declined)"]));
 }

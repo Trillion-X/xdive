@@ -7493,44 +7493,29 @@ impl DaemonState {
     /// Evaluate an open action descriptor via canonical `libaction_gate.dylib` (`auto_approve_op_json`)
     /// using the Decide-Once compiled policy cached from `auto-approve-rules.json`.
     pub fn evaluate_auto_approve(&self, action: &Value) -> Result<Value, DaemonError> {
-        let action = Self::normalize_action_taint_provenance(action);
-        let mut policy_id = {
-            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-            guard.compiled_policy_id.clone()
-        };
-        if policy_id.is_none() {
-            let rules = self.list_auto_approve_rules();
-            policy_id = self.recompile_auto_approve_policy(&rules);
+        let known = self.inner.read().unwrap_or_else(|e| e.into_inner()).compiled_policy_id.clone();
+        let mut ask = json!({ "op": "evaluate", "policy_id": known, "action": Self::normalize_action_taint_provenance(action) });
+        let mut said = known.and_then(|_| self.dispatch_policy_dylib(&ask));
+        if !matches!(&said, Some(Ok(answer)) if answer["ok"] == true) {
+            // Compiled rules belong to the whole program, so somebody else may have dropped them. They are compiled again then.
+            ask["rules"] = json!(self.list_auto_approve_rules());
+            said = self.dispatch_policy_dylib(&ask);
         }
-
-        let eval_req = if let Some(pid) = policy_id {
-            json!({
-                "op": "evaluate",
-                "policy_id": pid,
-                "action": action,
-            })
-        } else {
-            json!({
-                "op": "evaluate",
-                "rules": self.list_auto_approve_rules(),
-                "action": action,
-            })
-        };
-
-        if let Some(res) = self.dispatch_policy_dylib(&eval_req) {
-            return res.map_err(|e| DaemonError::Internal(format!("action_gate ffi error: {e}")));
+        match said {
+            Some(Ok(answer)) if answer["ok"] == true => Ok(answer),
+            Some(Ok(answer)) => Err(DaemonError::Internal(format!("action_gate: {}", answer["error"]))),
+            Some(Err(e)) => Err(DaemonError::Internal(format!("action_gate ffi error: {e}"))),
+            // Fails closed when the library is not there.
+            None => Ok(json!({
+                "ok": true,
+                "verdict": "needs_person",
+                "auto_execute": false,
+                "needs_person": true,
+                "matched": false,
+                "rule_id": Value::Null,
+                "reason": "native_policy_engine_unavailable",
+            })),
         }
-
-        // Minimal fail-closed fallback only when no compiled policy dylib is loaded
-        Ok(json!({
-            "ok": true,
-            "verdict": "needs_person",
-            "auto_execute": false,
-            "needs_person": true,
-            "matched": false,
-            "rule_id": Value::Null,
-            "reason": "native_policy_engine_unavailable",
-        }))
     }
 
     /// Deterministic computer-use safety gate via `libaction_gate.dylib` (`action_gate_eval_json`).

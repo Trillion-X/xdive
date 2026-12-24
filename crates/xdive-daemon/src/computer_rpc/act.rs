@@ -334,13 +334,12 @@ impl Call<'_> {
             }
         }
         let mut is_tainted = false;
-        if let Ok(auto) = self.state.evaluate_auto_approve(&described) {
-            let why = auto["reason"].as_str().unwrap_or("");
-            if why.starts_with("taint_firewall:") && action == "allow" {
-                (action, reason, is_tainted) = ("confirm".to_string(), why.to_string(), true);
-            } else if action == "confirm" && !closes && auto["auto_execute"] == true {
-                (action, reason) = ("allow".to_string(), why.to_string());
-            }
+        let auto = self.state.evaluate_auto_approve(&described)?;
+        let why = auto["reason"].as_str().unwrap_or("");
+        if why.starts_with("taint_firewall:") && action == "allow" {
+            (action, reason, is_tainted) = ("confirm".to_string(), why.to_string(), true);
+        } else if action == "confirm" && !closes && auto["auto_execute"] == true {
+            (action, reason) = ("allow".to_string(), why.to_string());
         }
 
         // Without a name of its own it is called that, not by the name of the row around it.
