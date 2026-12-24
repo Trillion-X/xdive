@@ -127,7 +127,10 @@ make_app() {
       ditto --arch "$(uname -m)" "$framework" "$to"
       rm -rf "$to/Headers" "$to/Modules" "$to"/Versions/*/Headers "$to"/Versions/*/Modules
       mkdir -p "$app/Contents/Resources/licences/$fw"
-      cp "$BIN/../../checkouts/$fw"/LICENSE* "$app/Contents/Resources/licences/$fw/"
+      # Ours, when a package's own file leaves out what is compiled into it.
+      from="licences/$fw"
+      [ -d "$from" ] || from="$BIN/../../checkouts/$fw"
+      cp "$from"/LICENSE* "$app/Contents/Resources/licences/$fw/"
       sign_code "$to"
     done
     if ls -d "$app/Contents/Frameworks"/*.framework >/dev/null 2>&1; then

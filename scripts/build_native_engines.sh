@@ -177,9 +177,22 @@ if [ -n "$STAGE_APP" ]; then
     cp -f "$ORT_SRC" "$STAGE_APP/Contents/Frameworks/libonnxruntime.dylib"
     chmod u+w "$STAGE_APP/Contents/Frameworks/libonnxruntime.dylib" 2>/dev/null || true
     install_name_tool -id "@rpath/libonnxruntime.dylib" "$STAGE_APP/Contents/Frameworks/libonnxruntime.dylib" 2>/dev/null || true
+    # Its notices lie beside it, in the Python package and in Homebrew's folder alike.
+    ORT_HOME="$(dirname "$(realpath "$ORT_SRC")")/.."
+    [ -f "$ORT_HOME/LICENSE" ] || fail "no LICENSE beside $ORT_SRC, and xdive may not be given away without it"
+    mkdir -p "$STAGE_APP/Contents/Resources/licences/onnxruntime"
+    for notice in LICENSE ThirdPartyNotices.txt; do
+      [ ! -f "$ORT_HOME/$notice" ] || cp -f "$ORT_HOME/$notice" "$STAGE_APP/Contents/Resources/licences/onnxruntime/"
+    done
     step "Staged libonnxruntime.dylib into $STAGE_APP/Contents/Frameworks/"
   fi
   cp -f "$DAEMON_BIN" "$STAGE_APP/Contents/MacOS/xdive-daemon"
   chmod +x "$STAGE_APP/Contents/MacOS/xdive-daemon"
+  step "Licences of the Rust libraries inside"
+  set -- "$ROOT/crates/xdive-daemon/Cargo.toml"
+  for entry in $ENGINES; do
+    set -- "$@" "$ROOT/${entry%%:*}/Cargo.toml"
+  done
+  python3 -I "$ROOT/scripts/collect-licences.py" "$STAGE_APP/Contents/Resources/licences/rust/LICENSES.txt" "$@"
   step "Staged 9 native engine dylibs (+ libxdive_daemon.dylib) and xdive-daemon into $STAGE_APP"
 fi
