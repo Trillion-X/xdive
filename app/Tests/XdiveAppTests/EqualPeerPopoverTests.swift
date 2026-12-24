@@ -384,6 +384,21 @@ struct EqualPeerPopoverTests {
         #expect(refused.message == "no thanks")
     }
 
+    /// The service takes one layer of percent signs off, and must find the AI's own key under it. Some keys have their own.
+    @Test(arguments: ["t3:3f0a", "t3:thread:delegated-task:command%3Amcp%3A7", "seat:cursor:9c1:2"])
+    func aRenameNamesTheAIByItsOwnKey(key: String) async throws {
+        let (state, store, suite) = try makeIsolatedState()
+        defer { store.removePersistentDomain(forName: suite) }
+        var sent: URLRequest?
+        state.peerTransport = { req in
+            sent = req
+            return (Data(), self.makeHTTPResponse(url: req.url!))
+        }
+        await state.persistPeerIdentityRename(canonicalKey: key, name: "Ada")
+        let path = try #require(sent?.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.percentEncodedPath)
+        #expect(path.removingPercentEncoding == "/api/peers/\(key)/identity", "\(path)")
+    }
+
     @Test func peerCatalogAndRoomWireContracts() async throws {
         let (state, store, suite) = try makeIsolatedState(suiteSuffix: "wire-contract")
         defer { store.removePersistentDomain(forName: suite) }

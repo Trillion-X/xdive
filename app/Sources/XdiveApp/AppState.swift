@@ -5027,9 +5027,8 @@ final class AppState: ObservableObject {
     func persistPeerIdentityRename(canonicalKey: String, name: String, fallbackSeatKey: String? = nil) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 40 else { return }
-        let encodedKey = canonicalKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? canonicalKey
-        let url = ScreenLayerHostController.daemonURL()
-            .appendingPathComponent("api/peers/\(encodedKey)/identity")
+        // Appending encodes the key. Encoded here too, the service kept the name under a key no AI has, and said yes.
+        let url = ScreenLayerHostController.daemonURL().appendingPathComponent("api/peers/\(canonicalKey)/identity")
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 3.0
