@@ -65,20 +65,19 @@ public final class Executor {
     /// whatever the pointer was dragged onto.
     var lastPoint: CGPoint?
     public private(set) var pressedAt: CGPoint?
+    /// On an AI's own desktop: the windows there, front to back. Its hands reach those and nothing else.
+    public var desktop: (() -> [PlacedWindow])?
+    /// Makes one of those windows the one its app listens to, and says how to give that back. Replaceable in tests.
+    var borrowKeys: (PlacedWindow) -> (() -> Void)? = { AXWindowMover.borrowKeys(for: $0) }
+    /// How long ago the person last pressed a key or the button. Replaceable in tests.
+    var personPause: () -> Double = {
+        [CGEventType.keyDown, .leftMouseDown].map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? .infinity
+    }
+    static let personIsThere = "the person is using this app right now. Try again in a moment, or work in another app"
     /// Our own pid, never targeted.
     let ownPID = ProcessInfo.processInfo.processIdentifier
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?
-    /// Last resolved target window for per-PID background delivery (mouse + keyboard).
-    private var lastWindow: (pid: pid_t, wid: CGWindowID)?
-    private var bgEventNumber: Int = 1
-    private var bgDownStrokes: [String: KeyStroke] = [:]
-    private lazy var bgEventSource: CGEventSource? = {
-        let s = CGEventSource(stateID: .privateState)
-        s?.userData = Xdive.eventTag
-        s?.localEventsSuppressionInterval = 0
-        return s
-    }()
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
     public var preferAX = true
     /// OS events actually posted (not planned), for proofs and tests.
@@ -384,6 +383,10 @@ public final class Executor {
     }
 
     public func targetPID(at point: CGPoint?) -> pid_t? {
+        if let there = desktop?() {
+            if let point { return there.first { $0.frame.contains(point) }?.pid }
+            return (there.first { $0.pid == lastPID } ?? there.first)?.pid
+        }
         if let name = targetApp {
             return Apps.find(name)?.processIdentifier
         }
@@ -520,142 +523,13 @@ public final class Executor {
         }
     }
 
-    func postEvent(_ e: OSEvent, to target: PostTarget, nextKind: OSEvent.Kind? = nil) throws {
-        if case .process(let pid) = target, poster is CGEventPoster {
-            try postWindowTargeted(e, pid: pid, nextKind: nextKind)
-            return
-        }
-        try poster.post(e, to: target)
-    }
-
-    /// Delivers a background `OSEvent` directly to `pid` with window number (`field 51`)
-    /// and window-local coordinates (for mouse events via `NSEvent.mouseEvent -> cgEvent`)
-    /// so unfocused AppKit / SwiftUI / Chromium windows (including Dia) receive clicks,
-    /// typing, scrolling and Return reliably without stealing focus or moving the pointer.
-    private func postWindowTargeted(_ e: OSEvent, pid: pid_t, nextKind: OSEvent.Kind?) throws {
-        let point = (e.x != nil && e.y != nil) ? CGPoint(x: e.x!, y: e.y!) : (lastPoint ?? CGEvent(source: nil)?.location ?? .zero)
-        switch e.kind {
-        case .sleep:
-            if e.ms > 0 { usleep(useconds_t(e.ms) * 1000) }
-        case .mouseMove, .mouseDown, .mouseUp, .mouseDrag:
-            guard let win = Self.liveBackgroundWindow(for: pid, at: point) else {
-                try poster.post(e, to: .process(pid))
-                return
-            }
-            lastWindow = (pid: pid, wid: win.wid)
-            let nsType: NSEvent.EventType
-            switch (e.kind, e.button) {
-            case (.mouseMove, _): nsType = .mouseMoved
-            case (.mouseDown, .left): nsType = .leftMouseDown
-            case (.mouseDown, .right): nsType = .rightMouseDown
-            case (.mouseDown, .middle): nsType = .otherMouseDown
-            case (.mouseUp, .left): nsType = .leftMouseUp
-            case (.mouseUp, .right): nsType = .rightMouseUp
-            case (.mouseUp, .middle): nsType = .otherMouseUp
-            case (_, .left): nsType = .leftMouseDragged
-            case (_, .right): nsType = .rightMouseDragged
-            case (_, .middle): nsType = .otherMouseDragged
-            }
-            let mainScreenH = CGDisplayBounds(CGMainDisplayID()).height
-            let loc = Self.nsEventLocation(globalQuartz: point, windowBounds: win.bounds, mainScreenHeight: mainScreenH)
-            let evNum = bgEventNumber
-            bgEventNumber += 1
-            let clickCount = (e.kind == .mouseDown || e.kind == .mouseUp) ? e.clickState : 0
-            let pressure: Float = (e.kind == .mouseDown || e.kind == .mouseDrag) ? 1.0 : 0.0
-            guard let nsEv = NSEvent.mouseEvent(
-                with: nsType,
-                location: loc,
-                modifierFlags: Self.nsModifiers(from: e.flags),
-                timestamp: ProcessInfo.processInfo.systemUptime,
-                windowNumber: Int(win.wid),
-                context: nil,
-                eventNumber: evNum,
-                clickCount: clickCount,
-                pressure: pressure
-            ), let cgEv = nsEv.cgEvent else {
-                try poster.post(e, to: .process(pid))
-                return
-            }
-            if e.button == .middle && e.kind != .mouseMove {
-                cgEv.setIntegerValueField(.mouseEventButtonNumber, value: 2)
-            }
-            cgEv.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
-            cgEv.setIntegerValueField(Self.windowIDField, value: Int64(win.wid))
-            cgEv.setIntegerValueField(Self.windowUnderPointerField, value: Int64(win.wid))
-            cgEv.setIntegerValueField(Self.windowThatCanHandleField, value: Int64(win.wid))
-            cgEv.flags = CGEventFlags(rawValue: e.flags)
-            cgEv.postToPid(pid)
-            if e.kind == .mouseDown && nextKind == .mouseUp {
-                usleep(15_000)
-            }
-        case .keyDown, .keyUp:
-            guard let key = e.key, let stroke = bgDownStrokes[key] ?? KeyboardLayout.shared.resolveStroke(key),
-                  let ev = CGEvent(keyboardEventSource: bgEventSource, virtualKey: CGKeyCode(stroke.code), keyDown: e.kind == .keyDown)
-            else { throw PostError.createFailed(e.kind.rawValue) }
-            let wid = (lastWindow?.pid == pid ? lastWindow?.wid : nil) ?? Self.liveBackgroundWindow(for: pid, at: nil)?.wid
-            if let wid {
-                lastWindow = (pid: pid, wid: wid)
-                ev.setIntegerValueField(Self.windowIDField, value: Int64(wid))
-            }
-            ev.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
-            ev.flags = CGEventFlags(rawValue: e.flags | stroke.flags)
-            ev.postToPid(pid)
-            bgDownStrokes[key] = e.kind == .keyDown ? stroke : nil
-        case .unicode:
-            let wid = (lastWindow?.pid == pid ? lastWindow?.wid : nil) ?? Self.liveBackgroundWindow(for: pid, at: nil)?.wid
-            if let wid { lastWindow = (pid: pid, wid: wid) }
-            let units = Array((e.text ?? "").utf16)
-            for down in [true, false] {
-                guard let ev = CGEvent(keyboardEventSource: bgEventSource, virtualKey: 0, keyDown: down) else {
-                    throw PostError.createFailed("unicode")
-                }
-                units.withUnsafeBufferPointer { ev.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }
-                if let wid { ev.setIntegerValueField(Self.windowIDField, value: Int64(wid)) }
-                ev.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
-                ev.flags = CGEventFlags(rawValue: e.flags)
-                ev.postToPid(pid)
-            }
-        case .scroll:
-            let evNum = bgEventNumber
-            bgEventNumber += 1
-            if let win = Self.liveBackgroundWindow(for: pid, at: point) {
-                lastWindow = (pid: pid, wid: win.wid)
-                let mainScreenH = CGDisplayBounds(CGMainDisplayID()).height
-                if let ev = Self.makeWindowTargetedScrollEvent(
-                    dx: e.dx,
-                    dy: e.dy,
-                    flags: e.flags,
-                    point: point,
-                    window: win,
-                    mainScreenHeight: mainScreenH,
-                    eventNumber: evNum
-                ) {
-                    ev.postToPid(pid)
-                    return
-                }
-            }
-            guard let ev = CGEvent(scrollWheelEvent2Source: bgEventSource, units: .line, wheelCount: 2, wheel1: Int32(e.dy), wheel2: Int32(e.dx), wheel3: 0) else {
-                throw PostError.createFailed("scroll")
-            }
-            ev.location = point
-            if let wid = (lastWindow?.pid == pid ? lastWindow?.wid : nil) {
-                ev.setIntegerValueField(Self.windowIDField, value: Int64(wid))
-                ev.setIntegerValueField(Self.windowUnderPointerField, value: Int64(wid))
-                ev.setIntegerValueField(Self.windowThatCanHandleField, value: Int64(wid))
-            }
-            ev.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
-            ev.flags = CGEventFlags(rawValue: e.flags)
-            ev.postToPid(pid)
-        }
-    }
-
     /// `beforeKey`: checked before each key down and unicode chunk; false
     /// stops the batch (held keys are released) with `TargetLeftFront`.
     /// `keysTo`: where key and unicode events go instead of `target`
     /// (Private Drive: the shared app's pid).
     func postAll(_ evs: [OSEvent], to target: PostTarget, keysTo: PostTarget? = nil, beforeKey: (() -> Bool)? = nil) throws {
         do {
-            for (idx, e) in evs.enumerated() {
+            for e in evs {
                 if let beforeKey, e.kind == .keyDown || e.kind == .unicode, !beforeKey() { throw TargetLeftFront() }
                 // Lock, log out and Force Quit chords reach loginwindow even when
                 // posted to one process: never, in any acting mode, however the
@@ -667,8 +541,7 @@ public final class Executor {
                 if e.kind == .unicode, shortcutModifierHeld || e.flags & Self.shortcutFlags != 0 {
                     throw RefusedKeys(message: Self.modifiedTypeRefused)
                 }
-                let nextKind = idx + 1 < evs.count ? evs[idx + 1].kind : nil
-                try postEvent(e, to: Self.isKey(e) ? keysTo ?? target : target, nextKind: nextKind)
+                try poster.post(e, to: Self.isKey(e) ? keysTo ?? target : target)
                 if e.kind != .sleep { postedCount += 1 }
                 let at = e.x.flatMap { x in e.y.map { CGPoint(x: x, y: $0) } }
                 // Track only events actually posted, including partial chords and drags.
@@ -689,6 +562,24 @@ public final class Executor {
         } catch {
             releaseAll()
             throw error
+        }
+    }
+
+    /// On an AI's own desktop: the app listens to its window there while it acts, and to the person's again right after. While the
+    /// person types in that same app it waits a little. Nil when they go on: nothing is done then.
+    private func takeKeys(_ pid: pid_t, at point: CGPoint?) -> (() -> Void)? {
+        guard let window = desktop?().first(where: { w in w.pid == pid && point.map(w.frame.contains) ?? true }) else { return {} }
+        if frontmostPID() == pid {
+            let end = Date().addingTimeInterval(4)
+            while personPause() < 1.5 {
+                guard Date() < end else { return nil }
+                usleep(100_000)
+            }
+        }
+        guard let giveBack = borrowKeys(window) else { return {} }
+        return {
+            usleep(120_000)  // an app in the back reads its keys a moment later
+            giveBack()
         }
     }
 
@@ -715,11 +606,9 @@ public final class Executor {
             return fail("target_changed")
         }
         lastPID = pid
-        if let p = cursor, let win = Self.liveBackgroundWindow(for: pid, at: p) {
-            lastWindow = (pid: pid, wid: win.wid)
-        } else if lastWindow?.pid != pid {
-            lastWindow = nil
-        }
+        guard let giveBack = takeKeys(pid, at: cursor) else { return fail(Self.personIsThere) }
+        defer { giveBack() }
+        (poster as? CGEventPoster)?.aimKeys(pid: pid, at: cursor)
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
         }
@@ -1172,9 +1061,13 @@ public final class Executor {
             ExecOutcome(ok: false, error: why, via: "none", observed: detail.map { ["detail": $0] } ?? [:])
         }
         if mode == .guide && !cmd.isGuideSafe { return fail(Self.guideRefusal) }
-        // Without a target app, the thing's own program is the one it is in, never xDive's own.
+        // On an AI's own desktop it works in whatever stands there. Without a target app, the thing's own program is the one it is
+        // in, never xDive's own.
         let pid: pid_t
-        if let name = targetApp {
+        if let there = desktop?() {
+            guard let found = there.first(where: { $0.pid == node.pid })?.pid else { return fail("no_target_app") }
+            pid = found
+        } else if let name = targetApp {
             guard let found = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
             pid = found
         } else {
@@ -1186,6 +1079,8 @@ public final class Executor {
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }
         let center = now.center.map { CGPoint(x: $0.x, y: $0.y) }
+        // Its window went back to the person: not this AI's to press any more.
+        if desktop != nil, center.flatMap({ mapping?.toShot(Double($0.x), Double($0.y)) }) == nil { return fail("off_target_element") }
         if cmd.isShow {
             // Re-read and checked like any element line; then only shown.
             var out = ExecOutcome(ok: true, via: "overlay", postedAt: clock.now(), observed: node.summary, cursor: center)
@@ -1201,6 +1096,12 @@ public final class Executor {
             return fail("target_changed")
         }
         lastPID = pid
+        // A press by name doesn't touch what the app listens to, so it never waits for the person.
+        if case .pressElement = cmd, !node.isText, node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {
+            return ExecOutcome(ok: true, via: "ax-press", postedAt: clock.now(), observed: node.summary, cursor: center)
+        }
+        guard let giveBack = takeKeys(pid, at: center) else { return fail(Self.personIsThere) }
+        defer { giveBack() }
         let app = AXNode.application(pid: pid)
         let t = clock.now()
 
@@ -1225,11 +1126,7 @@ public final class Executor {
 
         switch cmd {
         case .pressElement:
-            if node.isText {
-                if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
-            } else if node.actions.contains(kAXPressAction), node.perform(kAXPressAction) {
-                return ExecOutcome(ok: true, via: "ax-press", postedAt: t, observed: node.summary, cursor: center)
-            }
+            if node.isText, focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .focusElement:
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
@@ -1319,7 +1216,7 @@ public final class Executor {
             let keys: PostTarget = keyPID.map { .process($0) } ?? .system
             for e in evs { try? poster.post(e, to: Self.isKey(e) ? keys : .system) }
         case .background:
-            if let pid = lastPID { for e in evs { try? postEvent(e, to: .process(pid)) } }
+            if let pid = lastPID { for e in evs { try? poster.post(e, to: .process(pid)) } }
         }
         return names
     }

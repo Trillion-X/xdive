@@ -3,6 +3,7 @@
 //! person something (`marks`). Here are the connection itself, the newest picture, the tasks and the mode.
 
 mod act;
+mod desks;
 mod line;
 mod marks;
 mod strikes;
@@ -21,7 +22,7 @@ use crate::target_resolver::{
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant};
 use strikes::{load_escalation_policy, EscalationPolicy, FailedStep};
 
@@ -151,6 +152,11 @@ impl Default for ComputerRpcInner {
 pub struct ComputerRpcHub {
     inner: Mutex<ComputerRpcInner>,
     frame_cv: Condvar,
+    /// The desktops the AIs have. Only the hub of the person's own screen knows them.
+    desks: Mutex<Vec<desks::Desk>>,
+    desk_cv: Condvar,
+    /// For the hub of a desktop: the one of the person's screen, where they are asked.
+    person: Weak<ComputerRpcHub>,
 }
 
 impl Default for ComputerRpcHub {
@@ -164,6 +170,9 @@ impl ComputerRpcHub {
         Self {
             inner: Mutex::new(ComputerRpcInner::default()),
             frame_cv: Condvar::new(),
+            desks: Mutex::new(Vec::new()),
+            desk_cv: Condvar::new(),
+            person: Weak::new(),
         }
     }
 
@@ -836,6 +845,7 @@ impl ComputerRpcHub {
 
     /// `cancel` / `stop`: Cancel active tasks, unblock pending commands, and notify `/v1/session`.
     pub fn op_cancel(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+        self.cancel_desks();
         let target_tid = req
             .get("task_id")
             .or_else(|| req.get("id"))
@@ -947,20 +957,16 @@ impl ComputerRpcHub {
     }
 
     /// `virtual_display`: Manage off-screen virtual display attachment via `/v1/session`.
-    pub fn op_virtual_display(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
+    pub fn op_virtual_display(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let action = req
             .get("action")
             .and_then(|v| v.as_str())
             .unwrap_or("attach")
             .trim()
             .to_ascii_lowercase();
-        let actor_id = req
-            .get("actor_id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("default")
-            .to_string();
+        // Its own connection says whose the desktop is. Only xDive's workers, which have none, are named.
+        let me = text(req, "client").map(|client| state.whoami(client)).unwrap_or_default();
+        let actor_id = me["id"].as_str().map_or_else(|| who(req), |id| format!("present:{id}"));
 
         if action == "status" {
             let g = self
@@ -980,6 +986,11 @@ impl ComputerRpcHub {
             )));
         }
 
+        let app = text(req, "app").filter(|_| action != "detach");
+        if let Some(app) = app.filter(|_| !yes(req, "create_new_window")) {
+            self.may_take_window(state, req, app)?;
+        }
+
         let (tx_opt, session_id, rx_opt, frame_seq) = {
             let mut g = self
                 .inner
@@ -987,18 +998,7 @@ impl ComputerRpcHub {
                 .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
             let fseq = g.latest_frame.as_ref().map(|f| f.seq).unwrap_or(0);
             if action == "detach" {
-                g.target_app = None;
-                g.capture_mode = "screen".to_string();
                 g.virtual_surfaces.remove(&actor_id);
-            } else {
-                let app = req
-                    .get("app")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from);
-                g.target_app = app;
-                g.capture_mode = "screen".to_string();
             }
             if let Some((out_tx, sid)) = g
                 .active_session
@@ -1020,22 +1020,19 @@ impl ComputerRpcHub {
                 let mut d = json!({
                     "surface": "virtual_display",
                     "actor_id": actor_id,
+                    "actor_name": me["name"],
                     "virtual_width": req.get("width").and_then(|v| v.as_u64()).unwrap_or(1280),
                     "virtual_height": req.get("height").and_then(|v| v.as_u64()).unwrap_or(800),
                 });
-                if let Some(app) = req.get("app").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
-                    d["place_app_on_virtual"] = Value::String(app.trim().to_string());
-                    d["create_new_window"] = Value::Bool(
-                        req.get("create_new_window")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(false),
-                    );
+                if let Some(app) = app {
+                    d["place_app_on_virtual"] = json!(app);
+                    d["create_new_window"] = json!(yes(req, "create_new_window"));
                 }
                 d
             };
             let env = make_rpc_envelope("session.configure", session_id.as_deref(), cfg_data);
             let _ = tx.send(env);
-            rx.recv_timeout(Duration::from_secs(3))
+            rx.recv_timeout(Duration::from_secs(8))
                 .unwrap_or_else(|_| json!({ "actor_id": actor_id, "status": action }))
         } else {
             json!({ "actor_id": actor_id, "status": action, "offline": true })

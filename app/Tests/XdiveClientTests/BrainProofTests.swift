@@ -92,7 +92,7 @@ import Testing
         #expect(sent.value.map(\.type) == [EventType.sessionCreate])
     }
 
-    @Test func aProofFromAnotherNonceIsRefused() {
+    @MainActor @Test func aProofFromAnotherNonceIsRefused() {
         let (s, _) = session(owner: true)
         var why: String?
         s.events.disconnected = { why = $0 }
@@ -102,7 +102,7 @@ import Testing
         #expect(why == ClientSession.unverifiedBrain && !s.brainVerified)
     }
 
-    @Test func theBrainTheAppStartedConnects() throws {
+    @MainActor @Test func theBrainTheAppStartedConnects() throws {
         let (s, sent) = session(owner: true)
         var connected: SessionCreated?
         s.events.connected = { connected = $0 }
@@ -144,7 +144,7 @@ import Testing
         ok.close()
     }
 
-    @Test func aBrainTheUserChoseNeedsNoProofButCaptureWaitsForSessionCreated() {
+    @MainActor @Test func aBrainTheUserChoseNeedsNoProofButCaptureWaitsForSessionCreated() {
         let (s, _) = session(owner: false)
         var connected = false
         s.events.connected = { _ in connected = true }

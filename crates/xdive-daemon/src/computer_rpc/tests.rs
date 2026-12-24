@@ -686,7 +686,8 @@ fn resolve_surface_report_evicts_actor_on_screen_detach() {
         "width": 1280,
         "height": 800
     }));
-    let st = hub.op_virtual_display(json!({"action": "status"}).as_object().unwrap()).unwrap();
+    let state = DaemonState::new(DaemonConfig::default());
+    let st = hub.op_virtual_display(&state, json!({"action": "status"}).as_object().unwrap()).unwrap();
     assert!(st["surfaces"].get("alpha").is_some());
 
     hub.resolve_surface_report(&json!({
@@ -694,7 +695,7 @@ fn resolve_surface_report_evicts_actor_on_screen_detach() {
         "surface": "screen",
         "display_id": 1
     }));
-    let st2 = hub.op_virtual_display(json!({"action": "status"}).as_object().unwrap()).unwrap();
+    let st2 = hub.op_virtual_display(&state, json!({"action": "status"}).as_object().unwrap()).unwrap();
     assert!(st2["surfaces"].get("alpha").is_none());
 }
 

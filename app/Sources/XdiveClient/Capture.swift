@@ -58,6 +58,8 @@ public struct CaptureOptions: Sendable {
     /// targets for the model to point at. The window mask still applies.
     public var cropToTarget = true
     public var displayID: CGDirectDisplayID = CGMainDisplayID()
+    /// Never another display when that one is gone.
+    public var isOnlyThatDisplay = false
     public init() {}
 }
 
@@ -143,7 +145,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
         }), let d = content.displays.first(where: { $0.frame.contains(CGPoint(x: w.frame.midX, y: w.frame.midY)) }) {
             displayID = d.displayID
         }
-        guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
+        guard let scDisplay = content.displays.first(where: { $0.displayID == displayID }) ?? (options.isOnlyThatDisplay ? nil : content.displays.first) else {
             throw NSError(domain: "xdive", code: 1, userInfo: [NSLocalizedDescriptionKey: "no display to capture"])
         }
         fullDisplay = Displays.geometry(for: scDisplay.displayID)

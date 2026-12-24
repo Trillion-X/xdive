@@ -44,21 +44,6 @@ public struct VirtualDisplaySpec: Equatable, Hashable, Codable, Sendable {
         self.productID = productID
     }
 
-    /// Deterministic per-actor virtual display specification so macOS preserves layout cleanly.
-    public static func forActor(_ actor: ActorSeen, width: UInt32 = 1280, height: UInt32 = 800) -> VirtualDisplaySpec {
-        let short = ActiveActors.shortName(for: actor.name)
-        let label = short.isEmpty ? "Actor" : short
-        let serial = deterministicSerial(for: actor.id)
-        return VirtualDisplaySpec(
-            name: "xdive · \(label)",
-            width: width,
-            height: height,
-            refreshRate: 60.0,
-            hiDPI: false,
-            serialNumber: serial
-        )
-    }
-
     /// Stable FNV-1a 32-bit serial derived from `actorID` (non-zero).
     public static func deterministicSerial(for actorID: String) -> UInt32 {
         var hash: UInt32 = 2166136261
@@ -199,8 +184,7 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
             return nil
         }
 
-        // Explicitly position the virtual display off-screen to the left of Display 1 (`right_edge <= 0`)
-        // without overlapping any existing virtual display so windows placed on it can NEVER touch Display 1.
+        // It touches the other screens at one corner only, so the person's pointer can't slide off their screen onto it.
         let existingBounds = Self.onlineDisplayBounds(excluding: displayID)
         let origin = Self.offscreenOrigin(for: spec, existingBounds: existingBounds)
         _ = Self.positionDisplayOffscreen(displayID: displayID, originX: origin.x, originY: origin.y)
@@ -213,23 +197,10 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
         )
     }
 
-    /// Deterministic off-screen origin placing a virtual display strictly to the left of Display 1
-    /// (`right_edge = originX + width <= 0`) so windows placed on it can never touch Display 1.
-    public static func offscreenOrigin(for spec: VirtualDisplaySpec) -> (x: Int32, y: Int32) {
-        offscreenOrigin(for: spec, existingBounds: [])
-    }
-
-    /// Deterministic off-screen origin stacking additional virtual displays strictly to the left of
-    /// both Display 1 (`x = 0`) and any existing negative-origin virtual displays (`right_edge <= 0`).
-    public static func offscreenOrigin(
-        for spec: VirtualDisplaySpec,
-        existingBounds: [CGRect]
-    ) -> (x: Int32, y: Int32) {
-        let leftmost = existingBounds.reduce(CGFloat(0)) { acc, rect in
-            min(acc, rect.minX)
-        }
-        let anchorX = Int32(floor(leftmost))
-        return (anchorX - Int32(spec.width), 0)
+    /// Down and to the left of the leftmost screen, corner to corner. macOS keeps it there (measured Dec 24 2026 with three).
+    public static func offscreenOrigin(for spec: VirtualDisplaySpec, existingBounds: [CGRect]) -> (x: Int32, y: Int32) {
+        let next = existingBounds.min { ($0.minX, -$0.maxY) < ($1.minX, -$1.maxY) } ?? .zero
+        return (Int32(next.minX.rounded(.down)) - Int32(spec.width), Int32(next.maxY.rounded(.up)))
     }
 
     private static func onlineDisplayBounds(excluding displayID: CGDirectDisplayID) -> [CGRect] {
@@ -402,78 +373,6 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
     }
 }
 
-/// Manages per-actor off-screen virtual display lifetimes with capacity bounds and guaranteed cleanup.
-@MainActor
-public final class ActorVirtualDisplayPool {
-    public let maxDisplays: Int
-    public let backend: any VirtualDisplayBackend
-    private var handles: [String: VirtualDisplayHandle] = [:]
-
-    public init(
-        backend: any VirtualDisplayBackend = CoreGraphicsVirtualDisplayBackend.shared,
-        maxDisplays: Int = 6
-    ) {
-        self.backend = backend
-        self.maxDisplays = max(1, maxDisplays)
-    }
-
-    public var isAvailable: Bool { backend.isAvailable }
-
-    public var activeCount: Int { handles.count }
-
-    public func handle(for actorID: String) -> VirtualDisplayHandle? {
-        guard let existing = handles[actorID], existing.isActive else {
-            handles.removeValue(forKey: actorID)
-            return nil
-        }
-        return existing
-    }
-
-    public func displayID(for actorID: String) -> CGDirectDisplayID? {
-        handle(for: actorID)?.displayID
-    }
-
-    /// Allocates (or returns the existing) isolated virtual display for `actor`.
-    public func attach(
-        for actor: ActorSeen,
-        spec: VirtualDisplaySpec? = nil,
-        onTerminated: (@Sendable () -> Void)? = nil
-    ) -> VirtualDisplayHandle? {
-        if let existing = handle(for: actor.id) {
-            return existing
-        }
-        guard backend.isAvailable else { return nil }
-        guard handles.count < maxDisplays else { return nil }
-        let resolvedSpec = spec ?? VirtualDisplaySpec.forActor(actor)
-        let actorID = actor.id
-        guard let created = backend.createDisplay(actorID: actorID, spec: resolvedSpec, onTerminated: { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.handles.removeValue(forKey: actorID)
-            }
-            onTerminated?()
-        }) else {
-            return nil
-        }
-        handles[actorID] = created
-        return created
-    }
-
-    /// Tears down and releases the actor's virtual display if attached.
-    public func detach(actorID: String) {
-        guard let existing = handles.removeValue(forKey: actorID) else { return }
-        backend.destroyDisplay(existing)
-    }
-
-    /// Releases every allocated virtual display cleanly (called on app quit).
-    public func detachAll() {
-        let all = Array(handles.values)
-        handles.removeAll()
-        for handle in all {
-            backend.destroyDisplay(handle)
-        }
-    }
-}
-
 // MARK: - Open-DATA Surface Attachment, Live Frame, and Honest Feed State
 
 /// Explicit binding between an actor and an isolated surface provider.
@@ -481,7 +380,6 @@ public final class ActorVirtualDisplayPool {
 public struct ActorSurfaceAttachment: Codable, Equatable, Sendable {
     public let actorID: String
     public let providerID: String
-    public let displayID: CGDirectDisplayID?
     public let windowID: CGWindowID?
     public let label: String
     public let isolatesUserDesktop: Bool
@@ -490,7 +388,6 @@ public struct ActorSurfaceAttachment: Codable, Equatable, Sendable {
     public init(
         actorID: String,
         providerID: String,
-        displayID: CGDirectDisplayID? = nil,
         windowID: CGWindowID? = nil,
         label: String,
         isolatesUserDesktop: Bool,
@@ -498,7 +395,6 @@ public struct ActorSurfaceAttachment: Codable, Equatable, Sendable {
     ) {
         self.actorID = actorID
         self.providerID = providerID
-        self.displayID = displayID
         self.windowID = windowID
         self.label = label
         self.isolatesUserDesktop = isolatesUserDesktop
@@ -597,30 +493,6 @@ public struct ActorSurfaceFeedState: Equatable, Sendable {
     public var isLiveStreaming: Bool {
         if case .streaming = status { return true }
         return false
-    }
-
-    public var badgeText: String {
-        switch status {
-        case .dormant:
-            return "Idle"
-        case .waitingForFirstFrame:
-            return providerID == "virtual_display" ? "Virtual Display…" : "Connecting…"
-        case .streaming:
-            return providerID == "virtual_display" ? "Isolated Display" : "Live Window"
-        case .noAttachedSurface:
-            return "Activity view"
-        }
-    }
-
-    public var badgeIcon: String {
-        switch status {
-        case .dormant:
-            return "moon.zzz"
-        case .waitingForFirstFrame, .streaming:
-            return providerID == "virtual_display" ? "display" : "macwindow"
-        case .noAttachedSurface:
-            return "terminal"
-        }
     }
 
     public var fallbackReason: String? {
@@ -1250,17 +1122,15 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
     }
 }
 
-// MARK: - Unified Demand-Tiered Actor Surface Stream Hub (Phase S2)
+// MARK: - The live pictures
 
-/// Single demand-tiered live surface coordinator powering both `SurfaceViewerWindow` (`1 / K / All`)
-/// and `ActorHoverGlanceController` with strict `0 Hz` dormant idle, real `SCStream` isolated capture,
-/// per-actor `CGVirtualDisplay` allocation, and honest `activity_canvas` fallback (zero fake frames).
+/// Every live picture on this computer: the AIs' desktops, and the windows of the AIs that have none.
+/// Only what somebody looks at is captured. With nothing to show it captures nothing.
 @MainActor
 public final class ActorSurfaceStreamHub: ObservableObject {
     public static let shared = ActorSurfaceStreamHub()
 
     private struct ActiveStreamKey: Equatable {
-        let providerID: String
         let displayID: CGDirectDisplayID?
         let windowID: CGWindowID?
         let maxEdgePx: Int
@@ -1272,44 +1142,49 @@ public final class ActorSurfaceStreamHub: ObservableObject {
         let token: ActorSurfaceStreamToken
     }
 
+    /// Pictures and their state, by desktop id or, for an AI's window, by the AI's id.
     @Published public private(set) var frames: [String: ActorSurfaceFrame] = [:]
     @Published public private(set) var feedStates: [String: ActorSurfaceFeedState] = [:]
+    /// The windows a person chose to show for an AI.
     @Published public private(set) var attachments: [String: ActorSurfaceAttachment] = [:]
     @Published public private(set) var availableWindows: [ActorSurfaceWindowCandidate] = []
     @Published public private(set) var screenRecordingGranted: Bool
+    /// The screens friends share with this computer now. Whoever receives them says which.
+    @Published public var shared: [SharedScreen] = []
 
     public let registry: ActorSurfaceProviderRegistry
-    public let virtualDisplays: ActorVirtualDisplayPool
+    public let desktops: AIDesktops
     private let captureBackend: any ActorSurfaceCaptureBackend
 
     private var activeStreams: [String: ActiveStreamEntry] = [:]
     private var frameTimestamps: [String: [Date]] = [:]
     private var reconcileTask: Task<Void, Never>?
     private var currentTargets: [ActorSeen] = []
+    private var currentDesktops: [String] = []
     private var currentTierID: String = "dormant"
     private var currentMaxEdgePx: Int = 0
     private var currentTargetFPS: Int = 0
 
-    public var virtualDisplayAvailable: Bool { virtualDisplays.isAvailable }
     public var activeStreamCount: Int { activeStreams.count }
 
     public init(
         registry: ActorSurfaceProviderRegistry = .shared,
-        virtualDisplays: ActorVirtualDisplayPool? = nil,
+        desktops: AIDesktops? = nil,
         captureBackend: any ActorSurfaceCaptureBackend = ScreenCaptureKitSurfaceBackend.shared
     ) {
         self.registry = registry
-        self.virtualDisplays = virtualDisplays ?? ActorVirtualDisplayPool()
+        self.desktops = desktops ?? .shared
         self.captureBackend = captureBackend
         self.screenRecordingGranted = captureBackend.hasScreenRecordingAccess
     }
 
-    // MARK: - Demand-Tiered Streaming Control
+    // MARK: What is shown
 
-    /// Updates which actors are actively viewed and at what demand tier.
-    /// Passing `tierID == "dormant"` or empty `actors` immediately stops all capture streams (`0 Hz`).
+    /// Says which desktops and which AIs' windows somebody looks at now, how big, and how often.
+    /// `tierID == "dormant"`, or nothing to show, stops every capture at once.
     public func setActiveTargets(
         _ actors: [ActorSeen],
+        desktops desktopIDs: [String] = [],
         tierID: String = "live",
         maxEdgePx: Int = 720,
         targetFPS: Int = 15
@@ -1320,124 +1195,59 @@ public final class ActorSurfaceStreamHub: ObservableObject {
         let tierMaxEdge = tier.map { $0.maxEdgePx > 0 ? min(maxEdgePx, $0.maxEdgePx) : maxEdgePx } ?? maxEdgePx
 
         currentTargets = actors
+        currentDesktops = desktopIDs
         currentTierID = tierID
         currentMaxEdgePx = max(120, tierMaxEdge)
         currentTargetFPS = max(0, tierMaxFPS)
 
-        guard tierEnabled, !actors.isEmpty, currentTargetFPS > 0 else {
-            stopAllStreams(markDormant: true)
+        let shown = Set(actors.map(\.id) + desktopIDs)
+        guard tierEnabled, !shown.isEmpty, currentTargetFPS > 0 else {
+            stopAllStreams()
             return
         }
-
-        let targetIDs = Set(actors.map(\.id))
-        // Immediately stop streams for actors no longer visible.
-        for actorID in Array(activeStreams.keys) where !targetIDs.contains(actorID) {
-            stopStream(for: actorID)
-            feedStates.removeValue(forKey: actorID)
-            frames.removeValue(forKey: actorID)
-        }
+        for id in activeStreams.keys where !shown.contains(id) { stopStream(for: id) }
 
         reconcileTask?.cancel()
-        let snapshotActors = actors
-        let edge = currentMaxEdgePx
-        let fps = currentTargetFPS
-        let resolvedTier = tierID
-        reconcileTask = Task { @MainActor [weak self] in
-            await self?.reconcile(actors: snapshotActors, tierID: resolvedTier, maxEdgePx: edge, targetFPS: fps)
-        }
+        reconcileTask = Task { @MainActor [weak self] in await self?.reconcile() }
     }
 
-    /// Stops every active capture stream immediately (`0 Hz` dormant). Keeps explicit virtual display attachments alive.
+    /// Stops every capture at once. The desktops stay, and so does the last picture of each.
     public func stopAll() {
         currentTargets = []
+        currentDesktops = []
         currentTierID = "dormant"
         currentTargetFPS = 0
-        stopAllStreams(markDormant: true)
+        stopAllStreams()
     }
 
-    /// Stops every stream AND destroys every allocated virtual display (called on app quit).
+    /// For when the app quits: every capture stops and every desktop closes.
     public func shutdown() {
         stopAll()
         attachments.removeAll()
-        virtualDisplays.detachAll()
+        desktops.closeAll()
     }
 
-    // MARK: - Per-Actor Isolated Surface Attachments (Virtual Display / Pinned Background Window)
-
-    /// Allocates an isolated off-screen `CGVirtualDisplay` for `actor` (zero focus stealing)
-    /// and promotes that actor's live feed to `"virtual_display"`.
-    @discardableResult
-    public func attachVirtualDisplay(for actor: ActorSeen, spec: VirtualDisplaySpec? = nil) -> ActorSurfaceAttachment? {
-        let actorID = actor.id
-        guard let handle = virtualDisplays.attach(for: actor, spec: spec, onTerminated: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if self.attachments[actorID]?.providerID == "virtual_display" {
-                    self.attachments.removeValue(forKey: actorID)
-                    self.stopStream(for: actorID)
-                    self.frames.removeValue(forKey: actorID)
-                    self.feedStates[actorID] = ActorSurfaceFeedState(
-                        actorID: actorID,
-                        providerID: self.registry.fallbackProviderID,
-                        tierID: self.currentTierID,
-                        status: .noAttachedSurface(reason: "Virtual display closed"),
-                        isIsolatedDesktop: false
-                    )
-                }
-            }
-        }) else {
-            return nil
-        }
-
-        let attachment = ActorSurfaceAttachment(
-            actorID: actorID,
-            providerID: "virtual_display",
-            displayID: handle.displayID,
-            windowID: nil,
-            label: handle.spec.name,
-            isolatesUserDesktop: true
-        )
-        attachments[actorID] = attachment
-        reconcileCurrentTargetsIfActive()
-        return attachment
-    }
-
-    /// Pins a specific background window (`SCContentFilter.desktopIndependentWindow`) to `actor`
-    /// without activating or raising it.
+    /// Shows this window for an AI, without bringing it to the front.
     @discardableResult
     public func attachWindow(_ candidate: ActorSurfaceWindowCandidate, for actor: ActorSeen) -> ActorSurfaceAttachment {
-        // Release any previously owned virtual display for this actor cleanly.
-        if attachments[actor.id]?.providerID == "virtual_display" {
-            virtualDisplays.detach(actorID: actor.id)
-        }
-        let trimmedTitle = candidate.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = trimmedTitle.isEmpty ? candidate.appName : "\(candidate.appName) · \(trimmedTitle)"
         let attachment = ActorSurfaceAttachment(
-            actorID: actor.id,
-            providerID: "desktop_independent_window",
-            displayID: nil,
-            windowID: candidate.windowID,
-            label: label,
-            isolatesUserDesktop: false
+            actorID: actor.id, providerID: "desktop_independent_window", windowID: candidate.windowID,
+            label: Self.label(candidate), isolatesUserDesktop: false
         )
         attachments[actor.id] = attachment
         reconcileCurrentTargetsIfActive()
         return attachment
     }
 
-    /// Detaches any explicit virtual display or pinned window from `actorID` and tears down owned virtual displays.
+    /// Goes back to the window xDive finds for this AI by itself.
     public func detachSurface(for actorID: String) {
-        let hadVirtual = attachments[actorID]?.providerID == "virtual_display"
         attachments.removeValue(forKey: actorID)
-        if hadVirtual {
-            virtualDisplays.detach(actorID: actorID)
-        }
         stopStream(for: actorID)
         frames.removeValue(forKey: actorID)
         reconcileCurrentTargetsIfActive()
     }
 
-    /// Refreshes the list of selectable open windows (excluding xdive's own chrome) without stealing focus.
+    /// The open windows a person can choose from, without xDive's own.
     public func refreshAvailableWindows() async {
         screenRecordingGranted = captureBackend.hasScreenRecordingAccess
         guard screenRecordingGranted else {
@@ -1448,296 +1258,140 @@ public final class ActorSurfaceStreamHub: ObservableObject {
         availableWindows = ActorSurfaceWindowMatcher.eligibleCandidates(from: all)
     }
 
-    /// Returns a fresh snapshot if the actor already has an active stream frame (zero capture overhead for hover glance).
+    /// What this AI's desktop, or its window, shows now, when a picture that new is already here. It captures nothing.
     public func latestSnapshot(for actorID: String, maxAgeSeconds: TimeInterval = 2.0) -> ActorGlanceSnapshot? {
-        guard let frame = frames[actorID],
+        let desktop = desktops.desktop(ownedBy: actorID).flatMap { frames[$0.id] }
+        guard let frame = desktop ?? frames[actorID],
               Date().timeIntervalSince(frame.capturedAt) <= maxAgeSeconds else {
             return nil
         }
         return frame.asGlanceSnapshot()
     }
 
-    public func hasVirtualDisplay(for actorID: String) -> Bool {
-        attachments[actorID]?.providerID == "virtual_display" && virtualDisplays.displayID(for: actorID) != nil
-    }
-
-    // MARK: - Internal Reconciliation
+    // MARK: Keeping the captures right
 
     private func reconcileCurrentTargetsIfActive() {
-        guard currentTierID != "dormant", !currentTargets.isEmpty, currentTargetFPS > 0 else { return }
-        setActiveTargets(
-            currentTargets,
-            tierID: currentTierID,
-            maxEdgePx: currentMaxEdgePx,
-            targetFPS: currentTargetFPS
+        guard currentTierID != "dormant", currentTargetFPS > 0 else { return }
+        setActiveTargets(currentTargets, desktops: currentDesktops, tierID: currentTierID, maxEdgePx: currentMaxEdgePx, targetFPS: currentTargetFPS)
+    }
+
+    private func stopAllStreams() {
+        reconcileTask?.cancel()
+        reconcileTask = nil
+        for id in Array(activeStreams.keys) { stopStream(for: id) }
+        for (id, was) in feedStates {
+            setState(id, was.providerID, .dormant, label: was.attachmentLabel, tierID: "dormant", lastFrameAt: was.lastFrameAt, frameCount: was.frameCount)
+        }
+    }
+
+    private func stopStream(for id: String) {
+        activeStreams.removeValue(forKey: id)?.token.stop()
+        frameTimestamps.removeValue(forKey: id)
+    }
+
+    private func setState(
+        _ id: String, _ providerID: String, _ status: ActorSurfaceFeedState.Status, label: String? = nil,
+        tierID: String? = nil, lastFrameAt: Date? = nil, frameCount: Int = 0
+    ) {
+        feedStates[id] = ActorSurfaceFeedState(
+            actorID: id, providerID: providerID, tierID: tierID ?? currentTierID, status: status, attachmentLabel: label,
+            isIsolatedDesktop: providerID == "virtual_display", lastFrameAt: lastFrameAt, frameCount: frameCount
         )
     }
 
-    private func stopAllStreams(markDormant: Bool) {
-        reconcileTask?.cancel()
-        reconcileTask = nil
-        let ids = Array(activeStreams.keys)
-        for id in ids {
-            stopStream(for: id)
-        }
-        if markDormant {
-            for actorID in Array(feedStates.keys) {
-                if let existing = feedStates[actorID] {
-                    feedStates[actorID] = ActorSurfaceFeedState(
-                        actorID: actorID,
-                        providerID: existing.providerID,
-                        tierID: "dormant",
-                        status: .dormant,
-                        attachmentLabel: existing.attachmentLabel,
-                        isIsolatedDesktop: existing.isIsolatedDesktop,
-                        lastFrameAt: existing.lastFrameAt,
-                        frameCount: existing.frameCount
-                    )
-                }
-            }
-        }
+    /// No picture, and why. An AI's desktop keeps its last picture; a window that is gone has none.
+    private func noPicture(_ id: String, _ reason: String, keepsLast: Bool = false) {
+        stopStream(for: id)
+        if !keepsLast { frames.removeValue(forKey: id) }
+        setState(id, registry.fallbackProviderID, .noAttachedSurface(reason: reason))
     }
 
-    private func stopStream(for actorID: String) {
-        if let entry = activeStreams.removeValue(forKey: actorID) {
-            entry.token.stop()
-        }
-        frameTimestamps.removeValue(forKey: actorID)
+    private static func label(_ window: ActorSurfaceWindowCandidate) -> String {
+        let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? window.appName : "\(window.appName) · \(title)"
     }
 
-    private func reconcile(actors: [ActorSeen], tierID: String, maxEdgePx: Int, targetFPS: Int) async {
+    private func reconcile() async {
+        let actors = currentTargets, desktopIDs = currentDesktops, edge = currentMaxEdgePx, fps = currentTargetFPS
         screenRecordingGranted = captureBackend.hasScreenRecordingAccess
-        guard !Task.isCancelled else { return }
-
         guard screenRecordingGranted else {
-            for actor in actors {
-                stopStream(for: actor.id)
-                frames.removeValue(forKey: actor.id)
-                feedStates[actor.id] = ActorSurfaceFeedState(
-                    actorID: actor.id,
-                    providerID: registry.fallbackProviderID,
-                    tierID: tierID,
-                    status: .noAttachedSurface(reason: "Screen Recording permission needed for live frames"),
-                    attachmentLabel: attachments[actor.id]?.label,
-                    isIsolatedDesktop: false
-                )
-            }
+            for id in desktopIDs { noPicture(id, "Allow Screen Recording to see this", keepsLast: true) }
+            for actor in actors { noPicture(actor.id, "Allow Screen Recording to see this") }
             return
         }
 
-        // Fetch window candidates once for the entire batch (excluding xdive's own windows).
-        let rawCandidates = await captureBackend.listWindowCandidates()
-        guard !Task.isCancelled else { return }
-        let eligible = ActorSurfaceWindowMatcher.eligibleCandidates(from: rawCandidates)
-        availableWindows = eligible
-
-        // Separate actors with virtual displays from actors that need window resolution.
-        var pinnedWindows: [String: CGWindowID] = [:]
-        var windowResolutionActors: [ActorSeen] = []
-        for actor in actors {
-            if let att = attachments[actor.id], att.providerID == "virtual_display", att.displayID != nil {
-                continue
+        for id in desktopIDs {
+            guard !Task.isCancelled else { return }
+            guard let desktop = desktops[id], let displayID = desktop.displayID else { continue }
+            let key = ActiveStreamKey(displayID: displayID, windowID: nil, maxEdgePx: edge, maxFPS: fps)
+            await run(id, key, provider: "virtual_display", label: desktop.name) { [captureBackend] onFrame, onEnded in
+                await captureBackend.startDisplayStream(
+                    actorID: id, displayID: displayID, label: desktop.name, maxEdgePx: edge, maxFPS: fps, onFrame: onFrame, onEnded: onEnded)
             }
-            if let att = attachments[actor.id], att.providerID == "desktop_independent_window", let wid = att.windowID {
-                pinnedWindows[actor.id] = wid
-            }
-            windowResolutionActors.append(actor)
         }
 
-        let matchedWindows = ActorSurfaceWindowMatcher.matchBatch(
-            for: windowResolutionActors,
-            in: eligible,
-            pinnedWindowIDs: pinnedWindows
-        )
+        guard !actors.isEmpty, !Task.isCancelled else { return }
+        let candidates = await captureBackend.listWindowCandidates()
+        guard !Task.isCancelled else { return }
+        availableWindows = ActorSurfaceWindowMatcher.eligibleCandidates(from: candidates)
+        let matched = ActorSurfaceWindowMatcher.matchBatch(
+            for: actors, in: availableWindows, pinnedWindowIDs: attachments.compactMapValues(\.windowID))
 
         for actor in actors {
             guard !Task.isCancelled else { return }
-
-            // 1. Priority 1: Explicit isolated off-screen Virtual Display.
-            if let att = attachments[actor.id],
-               att.providerID == "virtual_display",
-               let displayID = att.displayID,
-               virtualDisplays.displayID(for: actor.id) == displayID {
-                let desiredKey = ActiveStreamKey(
-                    providerID: "virtual_display",
-                    displayID: displayID,
-                    windowID: nil,
-                    maxEdgePx: maxEdgePx,
-                    maxFPS: targetFPS
-                )
-                if activeStreams[actor.id]?.key == desiredKey {
-                    continue
-                }
-                stopStream(for: actor.id)
-                feedStates[actor.id] = ActorSurfaceFeedState(
-                    actorID: actor.id,
-                    providerID: "virtual_display",
-                    tierID: tierID,
-                    status: .waitingForFirstFrame,
-                    attachmentLabel: att.label,
-                    isIsolatedDesktop: true
-                )
-                let actorID = actor.id
-                let token = await captureBackend.startDisplayStream(
-                    actorID: actorID,
-                    displayID: displayID,
-                    label: att.label,
-                    maxEdgePx: maxEdgePx,
-                    maxFPS: targetFPS,
-                    onFrame: { [weak self] frame in
-                        Task { @MainActor [weak self] in
-                            self?.handleIncomingFrame(frame, tierID: tierID)
-                        }
-                    },
-                    onEnded: { [weak self] reason in
-                        Task { @MainActor [weak self] in
-                            self?.handleStreamEnded(actorID: actorID, tierID: tierID, reason: reason)
-                        }
-                    }
-                )
-                guard !Task.isCancelled else {
-                    token?.stop()
-                    return
-                }
-                if let token {
-                    activeStreams[actorID] = ActiveStreamEntry(key: desiredKey, token: token)
-                } else {
-                    frames.removeValue(forKey: actorID)
-                    feedStates[actorID] = ActorSurfaceFeedState(
-                        actorID: actorID,
-                        providerID: registry.fallbackProviderID,
-                        tierID: tierID,
-                        status: .noAttachedSurface(reason: "Virtual display unavailable to ScreenCaptureKit"),
-                        attachmentLabel: att.label,
-                        isIsolatedDesktop: false
-                    )
-                }
+            let id = actor.id
+            guard let window = matched[id] else {
+                noPicture(id, attachments[id] == nil ? "No desktop yet" : "That window was closed")
                 continue
             }
-
-            // 2. Priority 2: Isolated Desktop-Independent Window (pinned or cleanly matched).
-            if let candidate = matchedWindows[actor.id] {
-                let desiredKey = ActiveStreamKey(
-                    providerID: "desktop_independent_window",
-                    displayID: nil,
-                    windowID: candidate.windowID,
-                    maxEdgePx: maxEdgePx,
-                    maxFPS: targetFPS
-                )
-                if activeStreams[actor.id]?.key == desiredKey {
-                    continue
-                }
-                stopStream(for: actor.id)
-                let trimmedTitle = candidate.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                let label = trimmedTitle.isEmpty ? candidate.appName : "\(candidate.appName) · \(trimmedTitle)"
-                feedStates[actor.id] = ActorSurfaceFeedState(
-                    actorID: actor.id,
-                    providerID: "desktop_independent_window",
-                    tierID: tierID,
-                    status: .waitingForFirstFrame,
-                    attachmentLabel: label,
-                    isIsolatedDesktop: false
-                )
-                let actorID = actor.id
-                let token = await captureBackend.startWindowStream(
-                    actorID: actorID,
-                    candidate: candidate,
-                    maxEdgePx: maxEdgePx,
-                    maxFPS: targetFPS,
-                    onFrame: { [weak self] frame in
-                        Task { @MainActor [weak self] in
-                            self?.handleIncomingFrame(frame, tierID: tierID)
-                        }
-                    },
-                    onEnded: { [weak self] reason in
-                        Task { @MainActor [weak self] in
-                            self?.handleStreamEnded(actorID: actorID, tierID: tierID, reason: reason)
-                        }
-                    }
-                )
-                guard !Task.isCancelled else {
-                    token?.stop()
-                    return
-                }
-                if let token {
-                    activeStreams[actorID] = ActiveStreamEntry(key: desiredKey, token: token)
-                } else {
-                    frames.removeValue(forKey: actorID)
-                    feedStates[actorID] = ActorSurfaceFeedState(
-                        actorID: actorID,
-                        providerID: registry.fallbackProviderID,
-                        tierID: tierID,
-                        status: .noAttachedSurface(reason: "Window could not be captured"),
-                        attachmentLabel: label,
-                        isIsolatedDesktop: false
-                    )
-                }
-                continue
+            let key = ActiveStreamKey(displayID: nil, windowID: window.windowID, maxEdgePx: edge, maxFPS: fps)
+            await run(id, key, provider: "desktop_independent_window", label: Self.label(window)) { [captureBackend] onFrame, onEnded in
+                await captureBackend.startWindowStream(
+                    actorID: id, candidate: window, maxEdgePx: edge, maxFPS: fps, onFrame: onFrame, onEnded: onEnded)
             }
-
-            // 3. Honest fallback: no attached virtual display or matching window -> activity_canvas (zero fake frames).
-            stopStream(for: actor.id)
-            frames.removeValue(forKey: actor.id)
-            let reason: String
-            if let pinned = attachments[actor.id], pinned.providerID == "desktop_independent_window" {
-                reason = "Attached window closed — showing live activity"
-            } else {
-                reason = "No window or virtual display attached — live activity view"
-            }
-            feedStates[actor.id] = ActorSurfaceFeedState(
-                actorID: actor.id,
-                providerID: registry.fallbackProviderID,
-                tierID: tierID,
-                status: .noAttachedSurface(reason: reason),
-                attachmentLabel: nil,
-                isIsolatedDesktop: false
-            )
         }
     }
 
-    private func handleIncomingFrame(_ frame: ActorSurfaceFrame, tierID: String) {
+    /// Starts one capture, unless the same one runs already.
+    private func run(
+        _ id: String, _ key: ActiveStreamKey, provider: String, label: String,
+        start: (@escaping @Sendable (ActorSurfaceFrame) -> Void, @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken?
+    ) async {
+        guard activeStreams[id]?.key != key else { return }
+        stopStream(for: id)
+        setState(id, provider, .waitingForFirstFrame, label: label)
+        let isDesktop = key.displayID != nil
+        let token = await start({ [weak self] frame in
+            Task { @MainActor [weak self] in self?.handleIncomingFrame(frame) }
+        }, { [weak self] reason in
+            Task { @MainActor [weak self] in
+                guard self?.activeStreams[id]?.key == key else { return }
+                self?.noPicture(id, reason, keepsLast: isDesktop)
+            }
+        })
+        guard !Task.isCancelled else {
+            token?.stop()
+            return
+        }
+        guard let token else {
+            noPicture(id, isDesktop ? "This desktop can't be shown right now" : "This window can't be shown", keepsLast: isDesktop)
+            return
+        }
+        activeStreams[id] = ActiveStreamEntry(key: key, token: token)
+    }
+
+    private func handleIncomingFrame(_ frame: ActorSurfaceFrame) {
         guard currentTierID != "dormant" else { return }
         let now = frame.capturedAt
         var history = frameTimestamps[frame.actorID] ?? []
         history.append(now)
-        let cutoff = now.addingTimeInterval(-2.0)
-        history.removeAll { $0 < cutoff }
+        history.removeAll { $0 < now.addingTimeInterval(-2.0) }
         frameTimestamps[frame.actorID] = history
+        let fps = history.count >= 2 ? min(60.0, Double(history.count - 1) / max(0.05, now.timeIntervalSince(history[0]))) : 1.0
 
-        let measuredFPS: Double
-        if history.count >= 2, let first = history.first {
-            let dt = max(0.05, now.timeIntervalSince(first))
-            measuredFPS = min(60.0, Double(history.count - 1) / dt)
-        } else {
-            measuredFPS = 1.0
-        }
-
-        let prevCount = feedStates[frame.actorID]?.frameCount ?? 0
-        let label = attachments[frame.actorID]?.label ?? frame.windowTitle ?? frame.appName
+        let label = desktops[frame.actorID]?.name ?? attachments[frame.actorID]?.label ?? frame.windowTitle ?? frame.appName
         frames[frame.actorID] = frame
-        feedStates[frame.actorID] = ActorSurfaceFeedState(
-            actorID: frame.actorID,
-            providerID: frame.providerID,
-            tierID: tierID,
-            status: .streaming(fps: measuredFPS, width: frame.width, height: frame.height),
-            attachmentLabel: label,
-            isIsolatedDesktop: frame.providerID == "virtual_display",
-            lastFrameAt: now,
-            frameCount: prevCount + 1
-        )
-    }
-
-    private func handleStreamEnded(actorID: String, tierID: String, reason: String) {
-        activeStreams.removeValue(forKey: actorID)
-        frameTimestamps.removeValue(forKey: actorID)
-        frames.removeValue(forKey: actorID)
-        feedStates[actorID] = ActorSurfaceFeedState(
-            actorID: actorID,
-            providerID: registry.fallbackProviderID,
-            tierID: tierID,
-            status: .noAttachedSurface(reason: reason),
-            attachmentLabel: nil,
-            isIsolatedDesktop: false
-        )
+        setState(frame.actorID, frame.providerID, .streaming(fps: fps, width: frame.width, height: frame.height), label: label,
+                 lastFrameAt: now, frameCount: (feedStates[frame.actorID]?.frameCount ?? 0) + 1)
     }
 }

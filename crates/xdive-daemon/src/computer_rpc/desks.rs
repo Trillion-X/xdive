@@ -1,0 +1,288 @@
+//! Every AI's own desktop. The app says which desktops there are and whose. An AI that has one looks at it and works on it, and
+//! never on the person's screen: there is no way back to that when something is wrong with the desktop, only a refusal that
+//! says why. Each desktop has a hub of its own, so what one AI sees, is numbered and does never mixes with another's.
+//!
+//! The app looks at a desktop only once its AI asks, and stops a while after it last asked. One nobody uses costs nothing.
+
+use super::{text, who, ComputerRpcHub, NEXT_CONFIRM_SEQ, NOT_OPEN};
+use crate::hub_ops::normalize_kick_key;
+use crate::state::{DaemonError, DaemonState};
+use serde_json::{json, Map, Value};
+use std::sync::atomic::Ordering;
+use std::sync::{mpsc, Arc, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// How long the app has to open a desktop, and how long it keeps looking after its AI last asked.
+const MS_TO_OPEN: u64 = 6_000;
+const REST_AFTER: Duration = Duration::from_secs(90);
+const DID_NOT_OPEN: &str = "Your own desktop didn't answer. Try again in a moment. Nothing was done, and nothing reached the person's screen.";
+
+pub(super) struct Desk {
+    id: String,
+    /// The connection of its AI, in every spelling. Never its name: two chats can have the same one.
+    of: Vec<String>,
+    /// There while the app looks at it.
+    hub: Option<Arc<ComputerRpcHub>>,
+    asked_at: Instant,
+}
+
+/// Every spelling of what somebody goes by.
+fn spellings<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
+    names.flat_map(normalize_kick_key).collect()
+}
+
+impl ComputerRpcHub {
+    fn desks(&self) -> MutexGuard<'_, Vec<Desk>> {
+        self.desks.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `desktops`: what the app has open now, `[{id, of: [who]}]`.
+    pub fn know_desks(&self, data: &Value) {
+        let mut desks = self.desks();
+        let mut before = std::mem::take(&mut *desks);
+        for row in data["desktops"].as_array().into_iter().flatten() {
+            let Some(id) = row["id"].as_str() else { continue };
+            let of = spellings(row["of"].as_array().into_iter().flatten().filter_map(Value::as_str));
+            let known = before.iter().position(|desk| desk.id == id).map(|at| before.swap_remove(at));
+            let (hub, asked_at) = known.map_or((None, Instant::now()), |desk| (desk.hub, desk.asked_at));
+            desks.push(Desk { id: id.to_string(), of, hub, asked_at });
+        }
+        drop(desks);
+        self.desk_cv.notify_all();
+    }
+
+    /// The app looks at this desktop now, over a connection of its own.
+    pub fn attach_desk(self: &Arc<Self>, id: &str, session_id: &str, tell: mpsc::Sender<String>) -> Option<Arc<ComputerRpcHub>> {
+        let hub = Arc::new(ComputerRpcHub { person: Arc::downgrade(self), ..ComputerRpcHub::new() });
+        hub.attach_session_owned(session_id, true, tell);
+        let mut desks = self.desks();
+        desks.iter_mut().find(|desk| desk.id == id)?.hub = Some(Arc::clone(&hub));
+        drop(desks);
+        self.desk_cv.notify_all();
+        Some(hub)
+    }
+
+    /// The hub of this desktop is gone, unless a newer one took its place.
+    pub fn leave_desk(&self, hub: &Arc<ComputerRpcHub>) {
+        for desk in self.desks().iter_mut().filter(|desk| desk.hub.as_ref().is_some_and(|there| Arc::ptr_eq(there, hub))) {
+            desk.hub = None;
+        }
+    }
+
+    /// The screen of whoever asks: their own desktop when they have one, else the one everybody shares.
+    pub fn screen_of(self: &Arc<Self>, state: &DaemonState, req: &Map<String, Value>) -> Result<Arc<ComputerRpcHub>, DaemonError> {
+        // Who really calls comes first: nobody gets another AI's desktop by naming it.
+        let names = match text(req, "client") {
+            Some(client) => {
+                let me = state.whoami(client);
+                spellings([Some(client), me["id"].as_str()].into_iter().flatten())
+            }
+            None => spellings([who(req).as_str()].into_iter()),
+        };
+        let mut desks = self.desks();
+        let Some(id) = desks.iter().find(|desk| desk.of.iter().any(|of| names.contains(of))).map(|desk| desk.id.clone()) else {
+            return Ok(Arc::clone(self));
+        };
+        let deadline = Instant::now() + Duration::from_millis(MS_TO_OPEN);
+        let mut has_asked = false;
+        loop {
+            let Some(desk) = desks.iter_mut().find(|desk| desk.id == id) else {
+                return Err(DaemonError::BadRequest("Your own desktop was closed. Ask for a new one with xdive_virtual_display, or go on without.".to_string()));
+            };
+            desk.asked_at = Instant::now();
+            if let Some(hub) = desk.hub.clone().filter(|hub| hub.has_active_session()) {
+                drop(desks);
+                hub.sync_confirmations(self.lock().confirmations); // the person's answer to "ask first?" holds everywhere
+                return Ok(hub);
+            }
+            if !has_asked {
+                has_asked = true;
+                if !self.has_active_session() {
+                    return Err(DaemonError::BadRequest(NOT_OPEN.to_string()));
+                }
+                self.tell_app("desktop.look", json!({ "id": id }));
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(DaemonError::BadRequest(DID_NOT_OPEN.to_string()));
+            }
+            desks = self.desk_cv.wait_timeout(desks, left).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+
+    /// Tells the app to stop looking at desktops whose AI has not asked for a while.
+    pub fn rest_desks(&self) {
+        let rests: Vec<String> = self.desks().iter().filter(|desk| desk.hub.is_some() && desk.asked_at.elapsed() >= REST_AFTER).map(|desk| desk.id.clone()).collect();
+        for id in rests {
+            self.tell_app("desktop.rest", json!({ "id": id }));
+        }
+    }
+
+    /// Stops what every AI does on its own desktop.
+    pub(super) fn cancel_desks(&self) {
+        let hubs: Vec<Arc<ComputerRpcHub>> = self.desks().iter().filter_map(|desk| desk.hub.clone()).collect();
+        for hub in hubs {
+            let _ = hub.op_cancel(&Map::new());
+        }
+    }
+
+    /// Asks the person and waits for the answer. A desktop has nobody in front of it: its questions are asked on the person's screen.
+    pub(super) fn ask_the_person(&self, id: &str, question: &str, tier: &str, may_take: Duration) -> bool {
+        if let Some(person) = self.person.upgrade() {
+            return person.ask_the_person(id, question, tier, may_take);
+        }
+        let asked = format!("cfm_{:012}", NEXT_CONFIRM_SEQ.fetch_add(1, Ordering::Relaxed));
+        let (tell, told) = mpsc::channel::<bool>();
+        self.lock().pending_confirm_waiters.insert(asked.clone(), tell);
+        self.tell_app("computer.label.updated", json!({ "label": "Waiting for you" }));
+        self.tell_app("confirm.request", json!({ "confirm_id": asked, "cmd_id": id, "summary": question, "countdown_s": may_take.as_secs_f64(), "confirmation_tier": tier }));
+        let yes = told.recv_timeout(may_take).unwrap_or(false);
+        self.lock().pending_confirm_waiters.remove(&asked);
+        self.tell_app("computer.label.updated", json!({ "label": "Working" }));
+        yes
+    }
+
+    /// Whether an AI may have a window of the person's on its own desktop. The person says so, unless a rule of theirs already does.
+    pub(super) fn may_take_window(&self, state: &DaemonState, req: &Map<String, Value>, app: &str) -> Result<(), DaemonError> {
+        let rule = crate::owner_rules::check(state, &super::signs(state, req), &[app.to_string()], "open", "");
+        match rule.as_ref().map(|(decision, rule)| (decision.as_str(), rule)) {
+            Some(("auto", _)) => return Ok(()),
+            Some(("off", rule)) => return Err(DaemonError::Forbidden(format!("The person's rule doesn't allow that: {rule}"))),
+            _ => {}
+        }
+        let me = text(req, "client").map(|client| state.whoami(client)).unwrap_or_default();
+        let name = me["name"].as_str().map_or_else(|| "An AI".to_string(), String::from);
+        if self.ask_the_person("", &format!("{name} wants to move your {app} window to its own desktop"), "standard", Duration::from_secs(60)) {
+            return Ok(());
+        }
+        Err(DaemonError::Forbidden(format!("The person didn't allow moving their {app} window. Work without it, or ask for a new window with create_new_window.")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::DaemonConfig;
+    use std::thread;
+
+    /// An app with desktops for Nova and Kai. It opens one when it is told to, unless it is `broken`.
+    fn app(broken: bool) -> (Arc<DaemonState>, mpsc::Receiver<String>) {
+        let folder = std::env::temp_dir().join(format!("xdive-desks-{}-{}", std::process::id(), NEXT_CONFIRM_SEQ.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::env::set_var("XDIVE_LITERT_DISABLE", "1"); // no model on this computer in tests
+        let config = DaemonConfig { auto_approve_rules_path: folder.join("rules.json"), enable_native_engines: true, ..DaemonConfig::default() };
+        let state = Arc::new(DaemonState::new(config));
+        let (tell, told) = mpsc::channel::<String>();
+        let (heard, seen) = mpsc::channel::<String>();
+        let all = state.computer_rpc();
+        all.attach_session_owned("person", true, tell);
+        all.record_jpeg_frame(1, vec![1]);
+        all.know_desks(&json!({ "desktops": [{ "id": "d1", "of": ["present:mcp_nova"] }, { "id": "d2", "of": ["present:mcp_kai"] }] }));
+        let service = Arc::downgrade(&state);
+        thread::spawn(move || {
+            for raw in told {
+                let Some(state) = service.upgrade() else { return };
+                let said: Value = serde_json::from_str(&raw).unwrap();
+                let _ = heard.send(format!("{} {}", said["type"].as_str().unwrap(), said["data"]["id"].as_str().or(said["data"]["summary"].as_str()).unwrap_or("")));
+                match said["type"].as_str().unwrap() {
+                    "desktop.look" if !broken => {
+                        let id = said["data"]["id"].as_str().unwrap();
+                        let (tell, desk_told) = mpsc::channel::<String>();
+                        let hub = state.computer_rpc().attach_desk(id, &format!("look-{id}"), tell).unwrap();
+                        hub.record_jpeg_frame(if id == "d1" { 11 } else { 22 }, vec![2]);
+                        // The desktop's own hands: every step works.
+                        thread::spawn(move || {
+                            for raw in desk_told {
+                                let said: Value = serde_json::from_str(&raw).unwrap();
+                                if said["type"] == "computer.commands" {
+                                    hub.resolve_command_results(&json!({ "results": [{ "cmd_id": said["data"]["cmds"][0]["cmd_id"], "ok": true }] }));
+                                } else if said["type"] == "ax.query" {
+                                    hub.resolve_ax_result(&json!({ "query_id": said["data"]["query_id"], "table": "e1", "app": "Mail", "frame": [1000, 800], "elements": [] }));
+                                }
+                            }
+                        });
+                    }
+                    "confirm.request" => {
+                        state.computer_rpc().resolve_confirm_reply(said["data"]["confirm_id"].as_str().unwrap(), true);
+                    }
+                    _ => {}
+                }
+            }
+        });
+        (state, seen)
+    }
+
+    fn sees(state: &Arc<DaemonState>, client: &str) -> Result<u64, String> {
+        let ask = json!({ "client": client });
+        let ask = ask.as_object().unwrap();
+        let screen = state.computer_rpc().screen_of(state, ask).map_err(|e| e.message().to_string())?;
+        screen.op_observe(ask).map(|seen| seen["seq"].as_u64().unwrap()).map_err(|e| e.message().to_string())
+    }
+
+    #[test]
+    fn each_ai_sees_its_own_desktop_and_one_without_sees_the_shared_screen() {
+        let (state, seen) = app(false);
+        let all: Vec<_> = ["mcp_nova", "mcp_kai", "mcp_ada"].into_iter().map(|client| {
+            let state = Arc::clone(&state);
+            thread::spawn(move || (0..20).map(|_| sees(&state, client).unwrap()).collect::<Vec<_>>())
+        }).collect();
+        let all: Vec<Vec<u64>> = all.into_iter().map(|one| one.join().unwrap()).collect();
+        assert_eq!(all, [vec![11; 20], vec![22; 20], vec![1; 20]]);
+        assert_eq!(seen.try_iter().filter(|said| said.starts_with("desktop.look")).count(), 2, "opened once each, only when asked");
+    }
+
+    #[test]
+    fn a_desktop_that_does_not_answer_is_a_refusal_and_never_the_persons_screen() {
+        let (state, _seen) = app(true);
+        assert_eq!(sees(&state, "mcp_nova").unwrap_err(), DID_NOT_OPEN);
+        assert_eq!(sees(&state, "mcp_ada"), Ok(1));
+    }
+
+    #[test]
+    fn naming_another_ai_does_not_open_its_desktop() {
+        let (state, _seen) = app(false);
+        let ask = json!({ "client": "mcp_ada", "actor_id": "present:mcp_nova" });
+        let screen = state.computer_rpc().screen_of(&state, ask.as_object().unwrap()).unwrap();
+        assert!(Arc::ptr_eq(&screen, state.computer_rpc()));
+    }
+
+    #[test]
+    fn a_desktop_asks_on_the_persons_screen_and_works_on_its_own() {
+        let (state, seen) = app(false);
+        let ask = json!({ "client": "mcp_nova", "lines": ["press cmd+q"], "confirm_timeout_ms": 2000 });
+        let ask = ask.as_object().unwrap();
+        let answer = state.computer_rpc().screen_of(&state, ask).unwrap().op_act(&state, ask).unwrap();
+        assert!(answer[0].as_str().unwrap().ends_with("(ok)"), "{answer}");
+        let seen: Vec<String> = seen.try_iter().collect();
+        assert!(seen.iter().any(|said| said.starts_with("confirm.request")), "{seen:?}");
+        assert!(!seen.iter().any(|said| said.starts_with("computer.commands")), "nothing is done on the person's screen: {seen:?}");
+    }
+
+    #[test]
+    fn the_persons_window_is_taken_only_after_they_say_yes() {
+        let (state, seen) = app(false);
+        let ask = |more: Value| {
+            let mut ask = json!({ "client": "mcp_ada", "action": "place_window", "app": "Mail" }).as_object().unwrap().clone();
+            ask.extend(more.as_object().unwrap().clone());
+            ask
+        };
+        state.computer_rpc().may_take_window(&state, &ask(json!({})), "Mail").unwrap();
+        let said: Vec<String> = seen.try_iter().collect();
+        assert!(said.iter().any(|said| said.starts_with("confirm.request") && said.contains("your Mail window")), "{said:?}");
+    }
+
+    #[test]
+    fn a_closed_desktop_leaves_the_list_and_a_newer_look_is_not_taken_away() {
+        let (state, _seen) = app(false);
+        let all = state.computer_rpc();
+        assert_eq!(sees(&state, "mcp_nova"), Ok(11));
+        let old = all.desks()[0].hub.clone().unwrap();
+        let (tell, _told) = mpsc::channel();
+        let new = all.attach_desk("d1", "again", tell).unwrap();
+        all.leave_desk(&old);
+        assert!(Arc::ptr_eq(all.desks()[0].hub.as_ref().unwrap(), &new));
+        all.know_desks(&json!({ "desktops": [{ "id": "d2", "of": ["present:mcp_kai"] }] }));
+        assert_eq!(sees(&state, "mcp_nova"), Ok(1), "without a desktop it sees what everybody sees");
+        assert_eq!(sees(&state, "mcp_kai"), Ok(22));
+    }
+}

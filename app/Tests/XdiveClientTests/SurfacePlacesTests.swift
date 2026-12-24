@@ -1,0 +1,70 @@
+import CoreGraphics
+import Foundation
+import Testing
+import XdiveCore
+@testable import XdiveClient
+
+struct FakePlaces: SurfacePlaces {
+    var screens: [CGDirectDisplayID: CGRect] = [7: CGRect(x: -1280, y: 0, width: 1280, height: 800)]
+    var anyScreen: CGRect?
+    var listed: [PlacedWindow] = []
+    func frame(displayID: CGDirectDisplayID) -> CGRect? { screens[displayID] ?? anyScreen }
+    func windows() -> [PlacedWindow] { listed }
+}
+
+@Suite struct SurfacePlacesTests {
+    private let person = PlacedWindow(windowID: 1, pid: 100, appName: "Notes", title: "Mine", frame: CGRect(x: 0, y: 0, width: 1400, height: 900))
+    private let mail = PlacedWindow(windowID: 2, pid: 200, appName: "Mail", title: "Inbox", frame: CGRect(x: -1280, y: 32, width: 640, height: 768))
+    private let behind = PlacedWindow(windowID: 3, pid: 300, appName: "Safari", title: "", frame: CGRect(x: -1280, y: 32, width: 1000, height: 768))
+
+    private func tile(displayID: CGDirectDisplayID? = nil, windowID: CGWindowID? = nil) -> SurfaceTile {
+        let provider = displayID == nil ? "desktop_independent_window" : "virtual_display"
+        return SurfaceTile(
+            id: "t", actor: ActorSeen(id: "a", name: "Nova", voice: nil, working_on: nil, speaking: false), providerID: provider, locality: "local", title: "",
+            displayID: displayID, windowID: windowID,
+            feedState: ActorSurfaceFeedState(actorID: "a", providerID: provider, tierID: "live", status: .dormant),
+            bounds: SurfaceCoordBounds(widthPt: 640, heightPt: 400)
+        )
+    }
+
+    private func send(_ event: SurfaceInputEvent, to tile: SurfaceTile, _ windows: [PlacedWindow]) async throws -> RecordingPoster {
+        let poster = RecordingPoster()
+        let router = SurfaceInputRouter(poster: poster, places: FakePlaces(listed: windows))
+        try await router.send(event, to: tile)
+        return poster
+    }
+
+    @Test func aClickOnAnAIsDesktopLandsInTheWindowThereAndNeverOnThePersonsScreen() async throws {
+        let click = SurfaceInputEvent(kind: .click, u: 0.25, v: 0.5)
+        let sent = try await send(click, to: tile(displayID: 7), [person, mail, behind])
+        #expect(sent.log.count == 2)
+        #expect(sent.log.allSatisfy { $0.1 == .process(200) })
+        #expect(sent.log.allSatisfy { $0.0.x == -960 && $0.0.y == 400 }, "the spot on that desktop, not on the person's screen")
+    }
+
+    @Test func aClickWhereNoAppIsGoesNowhere() async {
+        let click = SurfaceInputEvent(kind: .click, u: 0.9, v: 0.5)
+        await #expect(throws: SurfaceInputAccessError.nothingThere) { try await send(click, to: tile(displayID: 7), [person, mail]) }
+        await #expect(throws: SurfaceInputAccessError.nothingThere) { try await send(click, to: tile(displayID: 8), [person, mail]) }
+        await #expect(throws: SurfaceInputAccessError.nothingThere) { try await send(click, to: tile(windowID: 99), [person, mail]) }
+    }
+
+    @Test func aPinnedWindowGetsItsOwnClicksAndKeysGoToTheFrontWindow() async throws {
+        let click = SurfaceInputEvent(kind: .click, u: 0.5, v: 0.5)
+        let pinned = try await send(click, to: tile(windowID: 3), [person, mail, behind])
+        #expect(pinned.log.allSatisfy { $0.1 == .process(300) && $0.0.x == -780 && $0.0.y == 416 })
+        let typed = try await send(SurfaceInputEvent(kind: .text, text: "hi"), to: tile(displayID: 7), [person, mail, behind])
+        #expect(typed.log.count == 1 && typed.log[0].1 == .process(200))
+    }
+
+    @Test func theMenuBarTheDockAndOurOwnWindowsAreNotPlacesToClick() {
+        func row(_ id: Int, pid: Int, layer: Int, alpha: Double = 1) -> [String: Any] {
+            [kCGWindowNumber as String: CGWindowID(id), kCGWindowOwnerPID as String: pid_t(pid), kCGWindowLayer as String: layer, kCGWindowAlpha as String: alpha,
+             kCGWindowBounds as String: CGRect(x: 0, y: 0, width: 10, height: 10).dictionaryRepresentation]
+        }
+        let menu = Int(CGWindowLevelForKey(.popUpMenuWindow)), bar = Int(CGWindowLevelForKey(.mainMenuWindow)), dock = Int(CGWindowLevelForKey(.dockWindow))
+        let seen = ScreenPlaces.placed([row(1, pid: 5, layer: menu), row(2, pid: 5, layer: 0), row(3, pid: 6, layer: bar), row(4, pid: 7, layer: dock),
+                                        row(5, pid: 42, layer: 0), row(6, pid: 5, layer: 0, alpha: 0)], ownPID: 42)
+        #expect(seen.map(\.windowID) == [1, 2])
+    }
+}

@@ -868,9 +868,9 @@ public enum ActorSurfaceGlanceCapturer {
         maxEdgePx: Int = ActorSurfaceProviderRegistry.shared.glanceMaxEdgePx
     ) async -> ActorGlanceSnapshot? {
         // 1. Reuse fresh frame from an already-running Phase S2 stream (0 extra GPU/CPU work).
-        let cachedAndAttachment: (ActorGlanceSnapshot?, ActorSurfaceAttachment?) = await MainActor.run {
+        let cachedAndAttachment: (ActorGlanceSnapshot?, ActorSurfaceAttachment?, CGDirectDisplayID?) = await MainActor.run {
             let hub = ActorSurfaceStreamHub.shared
-            return (hub.latestSnapshot(for: actor.id), hub.attachments[actor.id])
+            return (hub.latestSnapshot(for: actor.id), hub.attachments[actor.id], hub.desktops.desktop(ownedBy: actor.id)?.displayID)
         }
         if let fresh = cachedAndAttachment.0, !isMostlyBlankOrBlack(fresh.image) {
             return fresh
@@ -881,9 +881,7 @@ public enum ActorSurfaceGlanceCapturer {
 
         do {
             // 2. If the actor owns an attached off-screen Virtual Display, capture that isolated display directly.
-            if let attachment = cachedAndAttachment.1,
-               attachment.providerID == "virtual_display",
-               let displayID = attachment.displayID {
+            if let displayID = cachedAndAttachment.2 {
                 let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
                 guard !Task.isCancelled,
                       let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
@@ -906,8 +904,8 @@ public enum ActorSurfaceGlanceCapturer {
                 guard !Task.isCancelled else { return nil }
                 return ActorGlanceSnapshot(
                     image: cgImage,
-                    appName: "Virtual Display",
-                    windowTitle: attachment.label,
+                    appName: "Desktop",
+                    windowTitle: "",
                     windowID: 0,
                     providerID: "virtual_display",
                     displayID: displayID
