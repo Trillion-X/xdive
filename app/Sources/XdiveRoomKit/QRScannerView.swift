@@ -1,292 +1,165 @@
+#if os(iOS)
+@preconcurrency import AVFoundation
 import SwiftUI
-#if os(iOS)
-import AVFoundation
 import UIKit
-#endif
 
-/// Native QR scanner sheet using `AVCaptureSession` + `AVCaptureMetadataOutput` (`.qr`) on iOS.
-/// Scans room links (`https://join.goxdive.com/r/...#t=...&k=...` or `xdive://...`), fires haptic feedback,
-/// and invokes `onScanned` once before closing. Styled strictly via `XdiveLookTokens`.
-public struct QRScannerView: View {
+/// The camera that looks for a room's code. It runs only while somebody looks through it.
+@MainActor
+final class RoomCamera: NSObject, ObservableObject {
+    enum State: Equatable { case unasked, looking, refused, none }
+    struct Found: Equatable { let words: String; let corners: [CGPoint] }
+
+    @Published private(set) var state: State
+    @Published private(set) var found: Found?
+    let session = AVCaptureSession()
+    private let line = DispatchQueue(label: "ai.xdive.room.camera")
+    fileprivate weak var layer: AVCaptureVideoPreviewLayer?
+    private var isSetUp = false
+    private var forgetting: Task<Void, Never>?
+
+    override init() {
+        state = Self.now
+        super.init()
+    }
+
+    private static var now: State {
+        guard AVCaptureDevice.default(for: .video) != nil else { return .none }
+        switch AVCaptureDevice.authorizationStatus(for: .video) {
+        case .authorized: return .looking
+        case .notDetermined: return .unasked
+        default: return .refused
+        }
+    }
+
+    /// Starts looking if the person already let it. It never asks by itself.
+    func wake() {
+        state = Self.now
+        if state == .looking { start() }
+    }
+
+    func ask() async {
+        _ = await AVCaptureDevice.requestAccess(for: .video)
+        wake()
+    }
+
+    func sleep() {
+        let session = session
+        line.async { if session.isRunning { session.stopRunning() } }
+    }
+
+    private func start() {
+        let session = session
+        if !isSetUp {
+            isSetUp = true
+            guard let device = AVCaptureDevice.default(for: .video), let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else { state = .none; return }
+            let codes = AVCaptureMetadataOutput()
+            session.beginConfiguration()
+            session.addInput(input)
+            if session.canAddOutput(codes) {
+                session.addOutput(codes)
+                codes.setMetadataObjectsDelegate(self, queue: .main)
+                if codes.availableMetadataObjectTypes.contains(.qr) { codes.metadataObjectTypes = [.qr] }
+            }
+            session.commitConfiguration()
+        }
+        line.async { if !session.isRunning { session.startRunning() } }
+    }
+
+    fileprivate func see(_ words: String, _ corners: [CGPoint]) {
+        found = Found(words: words, corners: corners)
+        // A code that leaves the picture lets the marks go home.
+        forgetting?.cancel()
+        forgetting = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            if !Task.isCancelled { self?.found = nil }
+        }
+    }
+}
+
+extension RoomCamera: AVCaptureMetadataOutputObjectsDelegate {
+    nonisolated func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject], from connection: AVCaptureConnection) {
+        MainActor.assumeIsolated {
+            guard let code = objects.first as? AVMetadataMachineReadableCodeObject, let words = code.stringValue,
+                  let here = layer?.transformedMetadataObject(for: code) as? AVMetadataMachineReadableCodeObject else { return }
+            see(words, here.corners)
+        }
+    }
+}
+
+/// What the camera sees, in a window of its own, with four marks that breathe and then close on the code they find.
+struct QRScannerView: View {
+    @ObservedObject var camera: RoomCamera
+    let side: CGFloat
     @Environment(\.xdiveLook) private var look
-    @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var isStill
+    @ViewState private var breath = false
 
-    public var onScanned: (String) -> Void
-    public var onCancel: (() -> Void)?
-
-    #if os(iOS)
-    @ViewState private var cameraState: QRScannerAvailability = .checking
-    #endif
-
-    public init(onScanned: @escaping (String) -> Void, onCancel: (() -> Void)? = nil) {
-        self.onScanned = onScanned
-        self.onCancel = onCancel
+    var body: some View {
+        let inset: CGFloat = breath ? 34 : 42
+        let home = [CGPoint(x: inset, y: inset), CGPoint(x: inset, y: side - inset), CGPoint(x: side - inset, y: side - inset), CGPoint(x: side - inset, y: inset)]
+        let corners = camera.found.flatMap { $0.corners.count == 4 ? $0.corners : nil } ?? home
+        Lens(camera: camera)
+            .frame(width: side, height: side)
+            .overlay { CodeMarks(corners: corners).stroke(camera.found == nil ? look.inkOnDarkSurfaceColor : look.successColor, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round)) }
+            .clipShape(RoundedRectangle(cornerRadius: 40, style: .continuous))
+            .animation(.room(isStill, 0.34, 0.7), value: camera.found)
+            .onAppear { if !isStill { withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) { breath = true } } }
+            .accessibilityElement()
+            .accessibilityLabel("Camera")
     }
 
-    public var body: some View {
-        ZStack {
-            look.backgroundColor.ignoresSafeArea()
-
-            #if os(iOS)
-            switch cameraState {
-            case .authorized:
-                QRScannerRepresentable(
-                    onScanned: { code in
-                        onScanned(code)
-                        dismiss()
-                    },
-                    onUnavailable: {
-                        cameraState = .unavailable
-                    }
-                )
-                .ignoresSafeArea()
-
-                RoundedRectangle(cornerRadius: look.radiusOuter, style: .continuous)
-                    .stroke(look.brandAccentColor, lineWidth: 2)
-                    .frame(width: 240, height: 240)
-                    .allowsHitTesting(false)
-
-            case .denied:
-                fallbackMessage(
-                    symbol: "camera.fill",
-                    title: "Camera access is off",
-                    detail: "Turn on Camera access for this app in Settings, or go back and paste your room link."
-                )
-
-            case .unavailable:
-                fallbackMessage(
-                    symbol: "qrcode.viewfinder",
-                    title: "Camera unavailable",
-                    detail: "No camera input is available on this device. Copy your room link from your Mac and tap Paste Room Link."
-                )
-
-            case .checking:
-                VStack(spacing: look.spacingMD) {
-                    Image(systemName: "qrcode.viewfinder")
-                        .font(look.font(.symbol(36)))
-                        .foregroundStyle(look.inkSecondaryColor)
-                    Text("Opening camera...")
-                        .font(look.font(.callout))
-                        .foregroundStyle(look.inkSecondaryColor)
-                }
-            }
-            #else
-            fallbackMessage(
-                symbol: "qrcode.viewfinder",
-                title: "Scan on iPhone",
-                detail: "Open this room on your iPhone to scan your Mac's QR code."
-            )
-            #endif
-
-            VStack {
-                HStack {
-                    Text("Scan Mac QR")
-                        .font(look.font(.title))
-                        .foregroundStyle(look.inkColor)
-                    Spacer()
-                    Button {
-                        onCancel?()
-                        dismiss()
-                    } label: {
-                        Text("Close")
-                            .font(look.font(.callout, weight: .semibold))
-                            .foregroundStyle(look.inkColor)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 36)
-                            .background(look.surfaceOverlayColor, in: Capsule())
-                            .overlay(Capsule().stroke(look.hairlineColor, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, look.spacingLG)
-                .padding(.top, look.spacingLG)
-
-                Spacer()
-
-                Text("Open your Mac app, click Share, and point the camera at the QR code.")
-                    .font(look.font(.callout))
-                    .foregroundStyle(look.inkColor)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, look.spacingLG)
-                    .padding(.vertical, look.spacingMD)
-                    .background(look.surfaceOverlayColor, in: RoundedRectangle(cornerRadius: look.radiusInner, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: look.radiusInner, style: .continuous)
-                            .stroke(look.hairlineColor, lineWidth: 1)
-                    )
-                    .padding(.horizontal, look.spacingLG)
-                    .padding(.bottom, look.spacingLG)
-            }
+    private struct Lens: UIViewRepresentable {
+        let camera: RoomCamera
+        final class Glass: UIView {
+            override class var layerClass: AnyClass { AVCaptureVideoPreviewLayer.self }
+            var preview: AVCaptureVideoPreviewLayer { layer as! AVCaptureVideoPreviewLayer }
         }
-        #if os(iOS)
-        .task {
-            let status = AVCaptureDevice.authorizationStatus(for: .video)
-            switch status {
-            case .authorized:
-                cameraState = AVCaptureDevice.default(for: .video) == nil ? .unavailable : .authorized
-            case .notDetermined:
-                let granted = await AVCaptureDevice.requestAccess(for: .video)
-                if granted {
-                    cameraState = AVCaptureDevice.default(for: .video) == nil ? .unavailable : .authorized
-                } else {
-                    cameraState = .denied
-                }
-            case .denied, .restricted:
-                cameraState = .denied
-            @unknown default:
-                cameraState = .denied
-            }
+        func makeUIView(context: Context) -> Glass {
+            let glass = Glass()
+            glass.preview.session = camera.session
+            glass.preview.videoGravity = .resizeAspectFill
+            camera.layer = glass.preview
+            return glass
         }
-        #endif
-    }
-
-    private func fallbackMessage(symbol: String, title: String, detail: String) -> some View {
-        VStack(spacing: look.spacingMD) {
-            Image(systemName: symbol)
-                .font(look.font(.symbol(36)))
-                .foregroundStyle(look.inkSecondaryColor)
-            Text(title)
-                .font(look.font(.title))
-                .foregroundStyle(look.inkColor)
-            Text(detail)
-                .font(look.font(.callout))
-                .foregroundStyle(look.inkSecondaryColor)
-                .multilineTextAlignment(.center)
-                .padding(.horizontal, 32)
-        }
+        func updateUIView(_ glass: Glass, context: Context) {}
     }
 }
 
-#if os(iOS)
-private enum QRScannerAvailability {
-    case checking
-    case authorized
-    case denied
-    case unavailable
-}
+/// Four corners, in order around, that move to any four places.
+struct CodeMarks: Shape {
+    private var places: [CGFloat]
 
-private struct QRScannerRepresentable: UIViewControllerRepresentable {
-    var onScanned: (String) -> Void
-    var onUnavailable: () -> Void
+    init(corners: [CGPoint]) { places = corners.flatMap { [$0.x, $0.y] } }
 
-    func makeUIViewController(context: Context) -> QRScannerController {
-        let controller = QRScannerController()
-        controller.onScanned = onScanned
-        controller.onUnavailable = onUnavailable
-        return controller
+    var animatableData: Numbers {
+        get { Numbers(places) }
+        set { places = newValue.each }
     }
 
-    func updateUIViewController(_ uiViewController: QRScannerController, context: Context) {
-        uiViewController.onScanned = onScanned
-        uiViewController.onUnavailable = onUnavailable
-    }
-}
-
-private final class QRScannerController: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
-    var onScanned: ((String) -> Void)?
-    var onUnavailable: (() -> Void)?
-
-    private let captureSession = AVCaptureSession()
-    private let sessionQueue = DispatchQueue(label: "ai.xdive.room.qr-scanner")
-    private var previewLayer: AVCaptureVideoPreviewLayer?
-    private var hasConfiguredSession = false
-    private var hasDeliveredCode = false
-
-    override func viewDidLoad() {
-        super.viewDidLoad()
-        view.backgroundColor = .clear
-        configureCaptureSession()
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        previewLayer?.frame = view.bounds
-    }
-
-    override func viewWillAppear(_ animated: Bool) {
-        super.viewWillAppear(animated)
-        guard hasConfiguredSession else { return }
-        sessionQueue.async { [weak self] in
-            guard let self, !self.captureSession.isRunning, !self.hasDeliveredCode else { return }
-            self.captureSession.startRunning()
-        }
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        sessionQueue.async { [weak self] in
-            guard let self, self.captureSession.isRunning else { return }
-            self.captureSession.stopRunning()
-        }
-    }
-
-    private func configureCaptureSession() {
-        guard let device = AVCaptureDevice.default(for: .video),
-              let input = try? AVCaptureDeviceInput(device: device),
-              captureSession.canAddInput(input) else {
-            DispatchQueue.main.async { [weak self] in
-                self?.onUnavailable?()
+    func path(in rect: CGRect) -> Path {
+        let corners = stride(from: 0, to: places.count - 1, by: 2).map { CGPoint(x: places[$0], y: places[$0 + 1]) }
+        return Path { path in
+            for index in corners.indices {
+                let here = corners[index], before = corners[(index + corners.count - 1) % corners.count], after = corners[(index + 1) % corners.count]
+                func toward(_ other: CGPoint) -> CGPoint { CGPoint(x: here.x + (other.x - here.x) * 0.2, y: here.y + (other.y - here.y) * 0.2) }
+                path.move(to: toward(before))
+                path.addArc(tangent1End: here, tangent2End: toward(after), radius: 14)
+                path.addLine(to: toward(after))
             }
-            return
-        }
-
-        captureSession.beginConfiguration()
-        captureSession.addInput(input)
-
-        let metadataOutput = AVCaptureMetadataOutput()
-        guard captureSession.canAddOutput(metadataOutput) else {
-            captureSession.commitConfiguration()
-            DispatchQueue.main.async { [weak self] in
-                self?.onUnavailable?()
-            }
-            return
-        }
-        captureSession.addOutput(metadataOutput)
-        metadataOutput.setMetadataObjectsDelegate(self, queue: DispatchQueue.main)
-        if metadataOutput.availableMetadataObjectTypes.contains(.qr) {
-            metadataOutput.metadataObjectTypes = [.qr]
-        }
-        captureSession.commitConfiguration()
-
-        let layer = AVCaptureVideoPreviewLayer(session: captureSession)
-        layer.videoGravity = .resizeAspectFill
-        layer.frame = view.bounds
-        view.layer.addSublayer(layer)
-        previewLayer = layer
-        hasConfiguredSession = true
-
-        sessionQueue.async { [weak self] in
-            self?.captureSession.startRunning()
         }
     }
 
-    func metadataOutput(
-        _ output: AVCaptureMetadataOutput,
-        didOutput metadataObjects: [AVMetadataObject],
-        from connection: AVCaptureConnection
-    ) {
-        guard !hasDeliveredCode,
-              let object = metadataObjects.first as? AVMetadataMachineReadableCodeObject,
-              let raw = object.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !raw.isEmpty else {
-            return
+    struct Numbers: VectorArithmetic {
+        var each: [CGFloat]
+        init(_ each: [CGFloat]) { self.each = each }
+        static var zero: Numbers { Numbers([]) }
+        private static func both(_ one: Numbers, _ other: Numbers, _ how: (CGFloat, CGFloat) -> CGFloat) -> Numbers {
+            Numbers((0..<max(one.each.count, other.each.count)).map { how($0 < one.each.count ? one.each[$0] : 0, $0 < other.each.count ? other.each[$0] : 0) })
         }
-
-        let lower = raw.lowercased()
-        let looksLikeRoomLink = lower.hasPrefix("https://")
-            || lower.hasPrefix("http://")
-            || lower.hasPrefix("xdive://")
-            || lower.contains("#t=")
-        guard looksLikeRoomLink else { return }
-
-        hasDeliveredCode = true
-        let feedback = UINotificationFeedbackGenerator()
-        feedback.notificationOccurred(.success)
-
-        sessionQueue.async { [weak self] in
-            self?.captureSession.stopRunning()
-        }
-        onScanned?(raw)
+        static func + (one: Numbers, other: Numbers) -> Numbers { both(one, other, +) }
+        static func - (one: Numbers, other: Numbers) -> Numbers { both(one, other, -) }
+        mutating func scale(by factor: Double) { each = each.map { $0 * factor } }
+        var magnitudeSquared: Double { each.reduce(0) { $0 + Double($1 * $1) } }
     }
 }
 #endif

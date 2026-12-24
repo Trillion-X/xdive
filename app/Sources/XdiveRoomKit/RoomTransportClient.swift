@@ -127,43 +127,50 @@ public enum RoomTransportError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
-/// Ordered open-DATA transport client handling LAN -> join relay -> custom relay fallback,
-/// `NWPathMonitor` network transitions, offline FIFO replay, `/api/peer-catalog`,
-/// spatial ink, actor steering, `cursor_handoff`, and watch pairing.
+/// Knows one room: who is in it, what this person may do, and whether it is still there. All of it comes from the room
+/// server's own event stream (`RoomFacts`), so nothing here is guessed. The picture, the voices and the drawings are the room
+/// page's (`RoomPage`); this client sends the few things that are not the page's: a cursor that crosses over, words for an
+/// AI, and the answer to what an AI asks.
+///
+/// On the computer's own network it can also talk to the computer beside it, which has no event stream and is asked again
+/// and again.
 @MainActor
 public final class RoomTransportClient: ObservableObject {
     @Published public private(set) var phase: RoomConnectionPhase = .idle
     @Published public private(set) var snapshot: RoomSnapshot?
     @Published public private(set) var catalogPeers: [RoomPeer] = []
-    @Published public private(set) var strokes: [SpatialStroke] = []
-    @Published public private(set) var pings: [PointPing] = []
     @Published public private(set) var activeRoute: ReachabilityRoute?
     @Published public private(set) var isPathSatisfied: Bool = true
-    @Published public private(set) var lastPathSignature: String = "unknown"
     @Published public private(set) var lastErrorMessage: String?
     @Published public private(set) var activeRoomURL: URL?
     @Published public private(set) var lastSpokenText: String?
     @Published public private(set) var lastDeliveryNotice: String?
     @Published public private(set) var lastHandoff: CursorHandoffEvent?
     @Published public private(set) var handoffCount: Int = 0
-    @Published public private(set) var talkAndReadEnabled: Bool = false
     @Published public private(set) var isMicLive: Bool = false
+    /// Why the last room ended, while its end is still on the screen.
+    @Published public private(set) var end: RoomEnd?
 
     public let hostConfig: XdiveHostConfig
     public let actionQueue: SurfaceActionQueue
     public let deviceID: String
     public var onHandoffReceived: ((CursorHandoffEvent) -> Void)?
+    /// What just happened in the room, once each.
+    public var onNews: ((RoomNews) -> Void)?
 
+    private var facts: RoomFacts?
     private var activeLink: RoomFragmentLink?
     private var bearerToken: String?
-    private var customRoutes: [ReachabilityRoute] = []
+    private var routes: [ReachabilityRoute] = []
     private var seenHandoffIDs: [String] = []
-    private var seenHandoffSet: Set<String> = []
     private var pathMonitor: NWPathMonitor?
-    private let pathQueue = DispatchQueue(label: "ai.xdive.room.path-monitor")
+    private var pathSignature = ""
     private let session: URLSession
-    private var pollTask: Task<Void, Never>?
-    private var routeCacheInvalidated = false
+    private let streams: URLSession
+    private var following: Task<Void, Never>?
+
+    /// Made-up people and rooms are only for an app started to be shown (on the phone, on the watch).
+    public static let isDemo = ProcessInfo.processInfo.arguments.contains { $0 == "-xdive-room-demo" || $0 == "-xdive-watch-demo" }
 
     public init(
         hostConfig: XdiveHostConfig = .default,
@@ -174,320 +181,260 @@ public final class RoomTransportClient: ObservableObject {
         self.hostConfig = hostConfig
         self.actionQueue = actionQueue ?? SurfaceActionQueue(appGroupSuite: hostConfig.appGroupSuite)
         self.deviceID = deviceID ?? "dev_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8))"
-        if let session {
-            self.session = session
-        } else {
-            let cfg = URLSessionConfiguration.default
-            cfg.timeoutIntervalForRequest = 8
-            cfg.timeoutIntervalForResource = 20
-            cfg.waitsForConnectivity = true
-            self.session = URLSession(configuration: cfg)
-        }
-        self.customRoutes = Self.defaultRoutes(hostConfig: hostConfig, lanOrigin: nil, roomOrigin: nil)
+        let asks = URLSessionConfiguration.ephemeral
+        asks.timeoutIntervalForRequest = 8
+        asks.timeoutIntervalForResource = 20
+        self.session = session ?? URLSession(configuration: asks)
+        // The server says something every fifteen seconds. Longer than this without a word is a line that is gone.
+        let listens = URLSessionConfiguration.ephemeral
+        listens.timeoutIntervalForRequest = 24
+        self.streams = session ?? URLSession(configuration: listens)
         clearStaleDemoQueueIfIdle()
     }
 
     deinit {
-        pollTask?.cancel()
+        following?.cancel()
         pathMonitor?.cancel()
     }
 
-    /// Builds the ordered open-DATA reachability ladder: LAN -> join relay -> custom relays.
+    /// This phone's own id in the room, from its link.
+    public var myID: String? { facts?.me }
+
+    /// Whose voice one of the room page's connections carries.
+    func person(ofConnection name: String) -> String? { facts?.voices[name] }
+
+    /// Where a room can be reached, in the order it is tried: the computer beside the phone, the room's server, any other.
     public static func defaultRoutes(
         hostConfig: XdiveHostConfig,
         lanOrigin: URL?,
         roomOrigin: URL?
     ) -> [ReachabilityRoute] {
-        var routes: [ReachabilityRoute] = []
-        if let lanOrigin {
-            routes.append(
-                ReachabilityRoute(
-                    id: "lan-direct",
-                    kind: .lan,
-                    origin: lanOrigin,
-                    priority: 5,
-                    label: "Local network"
-                )
-            )
+        let relay = roomOrigin ?? hostConfig.defaultJoinOrigin
+        var routes = lanOrigin.map { [ReachabilityRoute(id: "lan-direct", kind: .lan, origin: $0, priority: 5, label: "Local network")] } ?? []
+        routes.append(ReachabilityRoute(id: "join-relay", kind: .joinRelay, origin: relay, priority: 10, label: relay.host ?? "Relay"))
+        for (index, origin) in hostConfig.relayOrigins.enumerated() where origin != relay {
+            routes.append(ReachabilityRoute(id: "custom-relay-\(index)", kind: .customRelay, origin: origin, priority: 20 + index, label: origin.host ?? "Custom relay"))
         }
-        let relayURL = roomOrigin ?? hostConfig.defaultJoinOrigin
-        routes.append(
-            ReachabilityRoute(
-                id: "join-relay",
-                kind: .joinRelay,
-                origin: relayURL,
-                priority: 10,
-                label: relayURL.host ?? "Relay"
-            )
-        )
-        for (idx, origin) in hostConfig.relayOrigins.enumerated() {
-            if origin == relayURL { continue }
-            routes.append(
-                ReachabilityRoute(
-                    id: "custom-relay-\(idx)",
-                    kind: .customRelay,
-                    origin: origin,
-                    priority: 20 + idx,
-                    label: origin.host ?? "Custom relay"
-                )
-            )
-        }
-        return routes.sorted { $0.priority < $1.priority }
+        return routes
     }
 
-    /// Starts observing Wi-Fi <-> cellular transitions via `NWPathMonitor`.
-    public func startPathMonitoring() {
-        guard pathMonitor == nil else { return }
-        let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self] path in
-            let satisfied = (path.status == .satisfied)
-            let iface: String
-            if path.usesInterfaceType(.wifi) {
-                iface = "wifi"
-            } else if path.usesInterfaceType(.cellular) {
-                iface = "cellular"
-            } else if path.usesInterfaceType(.wiredEthernet) {
-                iface = "ethernet"
-            } else {
-                iface = "other"
-            }
-            let signature = "\(satisfied ? "up" : "down"):\(iface):exp=\(path.isExpensive)"
-            Task { @MainActor [weak self] in
-                self?.handlePathTransition(satisfied: satisfied, signature: signature)
-            }
-        }
-        monitor.start(queue: pathQueue)
-        pathMonitor = monitor
-    }
+    // MARK: Coming in and going
 
-    public func stopPathMonitoring() {
-        pathMonitor?.cancel()
-        pathMonitor = nil
-    }
-
-    private func handlePathTransition(satisfied: Bool, signature: String) {
-        let changed = (signature != lastPathSignature)
-        isPathSatisfied = satisfied
-        lastPathSignature = signature
-        guard changed else { return }
-        routeCacheInvalidated = true
-        if !satisfied {
-            if phase == .connected || phase == .reconnecting {
-                phase = .offline
-            }
-            return
-        }
-        if activeLink != nil || bearerToken != nil {
-            phase = .reconnecting
-            Task {
-                await reconnectAndFlush()
-            }
-        }
-    }
-
-    /// Joins a room using a strict fragment-only `#t=<token>&k=<key>&e=<origin>` link.
+    /// Joins a room by its link. Both secrets are in the part after the #, and are never written or sent anywhere but there.
     public func join(linkString: String, lanOrigin: URL? = nil) async throws {
-        let link = try RoomFragmentLink.parse(linkString, defaultOrigin: hostConfig.defaultJoinOrigin)
-        try await join(link: link, lanOrigin: lanOrigin)
+        try await join(link: RoomFragmentLink.parse(linkString, defaultOrigin: hostConfig.defaultJoinOrigin), lanOrigin: lanOrigin)
     }
 
     public func join(link: RoomFragmentLink, lanOrigin: URL? = nil) async throws {
-        activeLink = link
-        bearerToken = link.token
-        activeRoomURL = link.buildURL()
-        customRoutes = Self.defaultRoutes(hostConfig: hostConfig, lanOrigin: lanOrigin, roomOrigin: link.origin)
-        phase = .connecting
-        lastErrorMessage = nil
-        lastDeliveryNotice = nil
-        startPathMonitoring()
-
-        await reconnectAndFlush()
-        startPollingLoop()
+        await begin(roomID: link.roomID, token: link.token, origin: link.origin, lanOrigin: lanOrigin, link: link)
     }
 
-    /// Joins directly via a host origin + bearer token (used by Watch token vault or LAN sessions).
+    /// Joins with a room's token alone (the watch, a room code). Without the room's key there is no page to show.
     public func connect(roomID: String, origin: URL, bearerToken: String, lanOrigin: URL? = nil) async {
-        let syntheticKey = RoomEnvelopeCrypto.generateRoomKey(byteCount: 32)
-        activeLink = try? RoomFragmentLink(roomID: roomID, token: bearerToken, keyData: syntheticKey, origin: origin)
-        self.bearerToken = bearerToken
-        activeRoomURL = nil
-        customRoutes = Self.defaultRoutes(hostConfig: hostConfig, lanOrigin: lanOrigin, roomOrigin: origin)
-        phase = .connecting
+        await begin(roomID: roomID, token: bearerToken, origin: origin, lanOrigin: lanOrigin, link: nil)
+    }
+
+    private func begin(roomID: String, token: String, origin: URL, lanOrigin: URL?, link: RoomFragmentLink?) async {
+        following?.cancel()
+        activeLink = link
+        bearerToken = token
+        activeRoomURL = link?.pageURL
+        routes = Self.defaultRoutes(hostConfig: hostConfig, lanOrigin: lanOrigin, roomOrigin: origin)
+        facts = RoomFacts(roomID: roomID, token: token)
+        snapshot = facts?.snapshot
+        catalogPeers = []
+        activeRoute = nil
+        end = nil
         lastErrorMessage = nil
         lastDeliveryNotice = nil
+        phase = .connecting
         startPathMonitoring()
-
-        await reconnectAndFlush()
-        startPollingLoop()
+        follow()
+        // Whoever asked waits for the first word from the room, but never long.
+        for _ in 0..<80 where phase == .connecting { try? await Task.sleep(nanoseconds: 50_000_000) }
     }
 
     public func disconnect() {
-        pollTask?.cancel()
-        pollTask = nil
-        activeLink = nil
-        bearerToken = nil
-        activeRoomURL = nil
-        activeRoute = nil
-        phase = .idle
+        forgetRoom()
+        end = nil
         snapshot = nil
-        catalogPeers.removeAll()
-        strokes.removeAll()
-        pings.removeAll()
-        isMicLive = false
+        catalogPeers = []
+        phase = .idle
         lastErrorMessage = nil
         lastDeliveryNotice = nil
         clearStaleDemoQueueIfIdle()
     }
 
-    /// Clears all queued offline actions (e.g. stale preview taps).
-    public func clearOfflineQueue() {
-        actionQueue.clear()
-        lastDeliveryNotice = nil
+    private func forgetRoom() {
+        following?.cancel()
+        following = nil
+        facts = nil
+        activeLink = nil
+        bearerToken = nil
+        activeRoomURL = nil
+        activeRoute = nil
+        isMicLive = false
     }
 
-    private func clearStaleDemoQueueIfIdle() {
-        guard phase == .idle, activeLink == nil, bearerToken == nil else { return }
-        let demoRoomIDs: Set<String> = ["preview-room", "local", "trillion-live-demo"]
-        for roomID in demoRoomIDs {
-            actionQueue.clear(roomID: roomID)
-        }
-    }
-
-    /// Immediately ends and revokes the active room (`DELETE /rooms/:id`).
+    /// Ends the room for everyone (`DELETE /rooms/:id`). Only its host may.
     public func revokeAndLeave() async {
-        guard let roomID = snapshot?.roomID ?? activeLink?.roomID else {
-            disconnect()
-            return
-        }
-        if let route = activeRoute ?? customRoutes.first {
-            let url = route.origin.appendingPathComponent("rooms").appendingPathComponent(roomID)
-            var req = URLRequest(url: url)
-            req.httpMethod = "DELETE"
-            applyAuthHeader(to: &req)
-            _ = try? await session.data(for: req)
+        if let route = activeRoute ?? routes.first, let room = snapshot?.roomID {
+            _ = try? await call(route, "rooms", room, method: "DELETE")
         }
         markRevoked()
     }
 
-    public func markRevoked() {
-        pollTask?.cancel()
-        pollTask = nil
+    public func markRevoked() { ended(.closed) }
+
+    private func ended(_ why: RoomEnd) {
+        guard phase != .revoked else { return }
+        if let room = snapshot?.roomID { actionQueue.clear(roomID: room) }
+        forgetRoom()
+        end = why
         phase = .revoked
-        isMicLive = false
-        strokes.removeAll()
-        pings.removeAll()
-        if var snap = snapshot {
-            snap.revoked = true
-            snap.wakeState = .offline
-            snapshot = snap
-        }
-        activeLink = nil
-        bearerToken = nil
-        activeRoomURL = nil
+        snapshot?.revoked = true
+        snapshot?.wakeState = .offline
+        snapshot?.pendingConfirm = nil
         lastDeliveryNotice = "This share has ended."
+        onNews?(.ended(why))
     }
 
+    // MARK: Staying in
+
+    /// Follows Wi-Fi and cellular as the phone moves between them.
+    public func startPathMonitoring() {
+        guard pathMonitor == nil else { return }
+        let monitor = NWPathMonitor()
+        monitor.pathUpdateHandler = { [weak self] path in
+            let isUp = path.status == .satisfied
+            let signature = "\(isUp) \(path.availableInterfaces.map(\.name).joined(separator: ","))"
+            Task { @MainActor [weak self] in self?.pathMoved(isUp: isUp, signature: signature) }
+        }
+        monitor.start(queue: DispatchQueue(label: "ai.xdive.room.path-monitor"))
+        pathMonitor = monitor
+    }
+
+    private func pathMoved(isUp: Bool, signature: String) {
+        let isFirst = pathSignature.isEmpty, isNew = signature != pathSignature
+        pathSignature = signature
+        isPathSatisfied = isUp
+        guard isNew, !isFirst, bearerToken != nil else { return }
+        if isUp { Task { await reconnectAndFlush() } } else { lost() }
+    }
+
+    /// Opens the line again at once, without waiting its turn (the app is back in front, the network changed).
     public func reconnectAndFlush() async {
-        if routeCacheInvalidated {
-            activeRoute = nil
-            routeCacheInvalidated = false
+        guard bearerToken != nil else { return }
+        if phase != .connecting { phase = .reconnecting }
+        follow()
+    }
+
+    private func follow() {
+        following?.cancel()
+        following = Task { [weak self] in
+            var wait: UInt64 = 250
+            while !Task.isCancelled {
+                let began = Date()
+                await self?.stayOnce()
+                guard !Task.isCancelled, let self, self.bearerToken != nil else { return }
+                self.lost()
+                if Date().timeIntervalSince(began) > 10 { wait = 250 }
+                try? await Task.sleep(nanoseconds: wait * 1_000_000)
+                wait = min(wait * 2, 4000)
+            }
         }
-        guard let route = await selectReachableRoute() else {
-            phase = isPathSatisfied ? .reconnecting : .offline
-            return
+    }
+
+    private func lost() {
+        guard phase != .idle, phase != .revoked else { return }
+        activeRoute = nil
+        phase = isPathSatisfied ? .reconnecting : .offline
+    }
+
+    /// Stays with the first place that answers, until it stops answering.
+    private func stayOnce() async {
+        for route in routes where !Task.isCancelled && bearerToken != nil {
+            do {
+                if route.kind == .lan { try await stayBeside(route) } else { try await listen(to: route) }
+                return
+            } catch {
+                lastErrorMessage = error.localizedDescription
+            }
         }
+    }
+
+    private func listen(to route: ReachabilityRoute) async throws {
+        guard let room = facts?.snapshot.roomID else { return }
+        var request = URLRequest(url: route.origin.appendingPathComponent("rooms").appendingPathComponent(room).appendingPathComponent("events"))
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        applyAuthHeader(to: &request)
+        let (bytes, response) = try await streams.bytes(for: request)
+        try Task.checkCancellation()
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw RoomTransportError.invalidEndpoint }
+        if status == 410 { return ended(.closed) }
+        if status == 403 || status == 404 { return ended(.gone) }
+        guard status == 200 else { throw RoomTransportError.httpStatus(status, "") }
+        var reader = RoomEventReader()
+        for try await line in bytes.lines {
+            try Task.checkCancellation()
+            guard let event = reader.take(line: line) else { continue }
+            take(event)
+            guard bearerToken != nil else { return }
+            if phase != .connected { arrived(by: route) }
+        }
+    }
+
+    private func take(_ event: RoomEvent) {
+        guard var facts else { return }
+        let news = facts.take(event)
+        self.facts = facts
+        if snapshot != facts.snapshot { snapshot = facts.snapshot }
+        for piece in news {
+            switch piece {
+            case let .crossed(handoff): if ingestHandoff(handoff) { onNews?(piece) }
+            case let .ended(why): return ended(why)
+            default: onNews?(piece)
+            }
+        }
+    }
+
+    private func arrived(by route: ReachabilityRoute) {
         activeRoute = route
         phase = .connected
         lastErrorMessage = nil
-        await refreshPeerCatalog()
-        await pollCursorHandoffs()
-        await actionQueue.replay { [weak self] action in
-            guard let self else { throw RoomTransportError.noActiveRoom }
-            try await self.sendQueuedAction(action, over: route)
+        Task {
+            await actionQueue.replay { [weak self] action in
+                guard let self else { throw RoomTransportError.noActiveRoom }
+                try await self.send(action, over: route)
+            }
         }
     }
 
-    private func selectReachableRoute() async -> ReachabilityRoute? {
-        for route in customRoutes {
-            if let ok = try? await probe(route: route), ok {
-                return route
-            }
-        }
-        return nil
-    }
+    // MARK: The computer beside the phone
 
-    private func probe(route: ReachabilityRoute) async throws -> Bool {
-        let healthPaths = route.kind == .lan ? ["health", "healthz"] : ["healthz", "health"]
-        for path in healthPaths {
-            let url = route.origin.appendingPathComponent(path)
-            var req = URLRequest(url: url)
-            req.httpMethod = "GET"
-            req.timeoutInterval = 2.5
-            applyAuthHeader(to: &req)
-            guard let (_, response) = try? await session.data(for: req),
-                  let http = response as? HTTPURLResponse else {
-                continue
-            }
-            if http.statusCode == 410 {
-                markRevoked()
-                throw RoomTransportError.roomRevoked
-            }
-            if http.statusCode == 200 {
-                await fetchPeerCatalogOpportunistically(from: route)
-                return true
-            }
-        }
-        return false
-    }
-
-    private func fetchPeerCatalogOpportunistically(from route: ReachabilityRoute) async {
-        let url = route.origin.appendingPathComponent("api").appendingPathComponent("peer-catalog")
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 2.5
-        applyAuthHeader(to: &req)
-        guard let (data, response) = try? await session.data(for: req),
-              let http = response as? HTTPURLResponse,
-              http.statusCode == 200,
-              let catalog = try? JSONDecoder().decode(PeerCatalogResponse.self, from: data) else {
-            return
-        }
-        catalogPeers = catalog.allPeers
-        if var snap = snapshot, snap.peers.isEmpty {
-            snap.peers = catalogPeers
-            snapshot = snap
-        }
-    }
-
-    /// Loads open-DATA peer entries dynamically from `/api/peer-catalog`.
-    public func refreshPeerCatalog() async {
-        guard let route = activeRoute ?? customRoutes.first else { return }
-        let url = route.origin.appendingPathComponent("api").appendingPathComponent("peer-catalog")
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        applyAuthHeader(to: &req)
-        do {
-            let (data, response) = try await session.data(for: req)
-            guard let http = response as? HTTPURLResponse else { return }
-            if http.statusCode == 410 {
-                markRevoked()
-                return
-            }
-            guard http.statusCode == 200 else { return }
-            let catalog = try JSONDecoder().decode(PeerCatalogResponse.self, from: data)
+    /// The computer on the same network answers questions, but sends no events.
+    private func stayBeside(_ route: ReachabilityRoute) async throws {
+        var isHere = false
+        for path in ["health", "healthz"] where !isHere { isHere = (try? await call(route, path)) != nil }
+        guard isHere else { throw RoomTransportError.invalidEndpoint }
+        arrived(by: route)
+        if let data = try? await call(route, "api", "peer-catalog"), let catalog = try? JSONDecoder().decode(PeerCatalogResponse.self, from: data) {
             catalogPeers = catalog.allPeers
-            if var snap = snapshot {
-                let existingIDs = Set(snap.peers.map(\.id))
-                let merged = snap.peers + catalogPeers.filter { !existingIDs.contains($0.id) }
-                snap.peers = merged
-                snapshot = snap
+        }
+        while !Task.isCancelled {
+            let data = try await call(route, "v1", "surfaces", "cursor-handoff")
+            struct Many: Decodable { let events: [CursorHandoffEvent]?; let handoffs: [CursorHandoffEvent]? }
+            let many = try? JSONDecoder().decode(Many.self, from: data)
+            for event in (try? JSONDecoder().decode(CursorHandoffEvent.self, from: data)).map({ [$0] }) ?? many?.events ?? many?.handoffs ?? [] where ingestHandoff(event) {
+                onNews?(.crossed(event))
             }
-        } catch {
-            lastErrorMessage = error.localizedDescription
+            try await Task.sleep(nanoseconds: 1_500_000_000)
         }
     }
 
-    /// Emits a `cursor_handoff` event to move the cursor smoothly across device bezels.
+    // MARK: The cursor
+
+    /// Brings the cursor over to this phone, or sends it back.
     @discardableResult
     public func emitCursorHandoff(
         toDeviceID: String,
@@ -501,7 +448,7 @@ public final class RoomTransportClient: ObservableObject {
         accentCSS: String? = nil
     ) async -> CursorHandoffEvent {
         let event = CursorHandoffEvent(
-            roomID: snapshot?.roomID ?? activeLink?.roomID,
+            roomID: snapshot?.roomID,
             fromDeviceID: deviceID,
             toDeviceID: toDeviceID,
             fromEdge: fromEdge,
@@ -510,400 +457,220 @@ public final class RoomTransportClient: ObservableObject {
             targetXNorm: targetXNorm,
             targetYNorm: targetYNorm,
             velocityPtS: velocityPtS,
-            peerID: peerID,
+            peerID: peerID ?? myID,
             accentCSS: accentCSS
         )
         ingestHandoff(event)
-
         if let data = try? JSONEncoder().encode(event) {
-            let action = SurfaceAction(
-                id: event.handoffID,
-                roomID: event.roomID ?? "local",
-                kind: .cursorHandoff,
-                payloadJSON: data
-            )
-            await dispatchOrQueue(action)
+            await dispatchOrQueue(SurfaceAction(id: event.handoffID, roomID: event.roomID ?? "local", kind: .cursorHandoff, payloadJSON: data))
         }
         return event
     }
 
-    /// Polls `GET /v1/surfaces/cursor-handoff` and ingests any unseen handoff events.
-    public func pollCursorHandoffs() async {
-        guard let route = activeRoute else { return }
-        let url = route.origin
-            .appendingPathComponent("v1")
-            .appendingPathComponent("surfaces")
-            .appendingPathComponent("cursor-handoff")
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        applyAuthHeader(to: &req)
-        do {
-            let (data, response) = try await session.data(for: req)
-            guard let http = response as? HTTPURLResponse else { return }
-            if http.statusCode == 410 {
-                markRevoked()
-                return
-            }
-            guard http.statusCode == 200 else { return }
-            if let single = try? JSONDecoder().decode(CursorHandoffEvent.self, from: data) {
-                ingestHandoff(single)
-                return
-            }
-            struct Envelope: Decodable {
-                let events: [CursorHandoffEvent]?
-                let handoffs: [CursorHandoffEvent]?
-            }
-            if let env = try? JSONDecoder().decode(Envelope.self, from: data) {
-                for ev in env.events ?? env.handoffs ?? [] {
-                    ingestHandoff(ev)
-                }
-            }
-        } catch {
-            // Keep quiet during transient cellular hiccups.
-        }
-    }
-
-    /// Deduplicates incoming handoffs by `handoff_id` before notifying overlays.
+    /// Takes each crossing once, however many ways it arrives.
     @discardableResult
     public func ingestHandoff(_ event: CursorHandoffEvent) -> Bool {
-        guard !seenHandoffSet.contains(event.handoffID) else { return false }
-        seenHandoffSet.insert(event.handoffID)
-        seenHandoffIDs.append(event.handoffID)
-        if seenHandoffIDs.count > 256 {
-            let dropped = seenHandoffIDs.removeFirst()
-            seenHandoffSet.remove(dropped)
-        }
+        guard !seenHandoffIDs.contains(event.handoffID) else { return false }
+        seenHandoffIDs = seenHandoffIDs.suffix(255) + [event.handoffID]
         lastHandoff = event
         handoffCount += 1
         onHandoffReceived?(event)
         return true
     }
 
-    /// Sends a normalized spatial ink stroke to `POST /rooms/:id/draw` (or queues offline).
-    public func sendStroke(_ stroke: SpatialStroke) async {
-        strokes.append(stroke)
-        if strokes.count > 120 {
-            strokes.removeFirst(strokes.count - 120)
-        }
-        guard let data = try? JSONEncoder().encode(stroke) else { return }
-        let roomID = snapshot?.roomID ?? activeLink?.roomID ?? "local"
-        let action = SurfaceAction(id: stroke.id, roomID: roomID, kind: .spatialStroke, payloadJSON: data)
-        await dispatchOrQueue(action)
-    }
+    // MARK: Words, and answers
 
-    /// Drops an ephemeral 600 ms tap-to-ping ring without clicking host UI.
-    public func sendPing(_ ping: PointPing) async {
-        pings.append(ping)
-        if pings.count > 24 {
-            pings.removeFirst(pings.count - 24)
-        }
-        guard let data = try? JSONEncoder().encode(ping) else { return }
-        let roomID = snapshot?.roomID ?? activeLink?.roomID ?? "local"
-        let action = SurfaceAction(id: ping.id, roomID: roomID, kind: .pointPing, payloadJSON: data)
-        await dispatchOrQueue(action)
-    }
-
-    public func pruneExpiredInk(nowMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000), ephemeralMs: Int64 = 4500) {
-        strokes.removeAll { !$0.pinned && (nowMs - $0.createdAtMs) > ephemeralMs }
-        pings.removeAll { (nowMs - $0.createdAtMs) > 750 }
-    }
-
-    /// Sends a broadcast or targeted `actor_steer` payload (queued FIFO only when connected to a room).
+    /// Sends words to the AIs of the room, or to the ones named.
     public func sendActorSteer(targetIDs: [String]?, text: String, modality: String = "voice") async {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         lastSpokenText = trimmed
-
-        guard activeLink != nil || bearerToken != nil else {
-            lastDeliveryNotice = "Heard: '\(trimmed)' — scan Mac QR to connect"
+        guard bearerToken != nil else {
+            lastDeliveryNotice = "Not in a room, so nobody got “\(trimmed)”."
             return
         }
-
-        struct SteerPayload: Codable {
-            let room_id: String
-            let actor_ids: [String]?
-            let text: String
-            let modality: String
-            let from_device_id: String
-        }
-        let roomID = snapshot?.roomID ?? activeLink?.roomID ?? "local"
-        let payload = SteerPayload(
-            room_id: roomID,
-            actor_ids: targetIDs,
-            text: trimmed,
-            modality: modality,
-            from_device_id: deviceID
-        )
-        guard let data = try? JSONEncoder().encode(payload) else { return }
-        let action = SurfaceAction(roomID: roomID, kind: .voiceSteer, payloadJSON: data)
-        await dispatchOrQueue(action)
+        let words = Steer(actor_ids: targetIDs, text: trimmed, modality: modality, from_device_id: deviceID)
+        guard let data = try? JSONEncoder().encode(words) else { return }
+        await dispatchOrQueue(SurfaceAction(roomID: snapshot?.roomID ?? "local", kind: .voiceSteer, payloadJSON: data))
     }
 
-    /// Submits an Allow or Pause decision for a pending confirm pill.
+    /// Answers what an AI asked: go on, or stop.
     public func respondToConfirm(item: ConfirmActionItem, allow: Bool) async {
-        struct ConfirmPayload: Codable {
-            let action_id: String
-            let allow: Bool
-            let device_id: String
-        }
-        let roomID = snapshot?.roomID ?? activeLink?.roomID ?? "local"
-        let payload = ConfirmPayload(action_id: item.id, allow: allow, device_id: deviceID)
-        if var snap = snapshot, snap.pendingConfirm?.id == item.id {
-            snap.pendingConfirm = nil
-            snapshot = snap
-        }
-        guard let data = try? JSONEncoder().encode(payload) else { return }
-        let action = SurfaceAction(roomID: roomID, kind: .confirmDecision, payloadJSON: data)
-        await dispatchOrQueue(action)
+        facts?.answered(item.id)
+        if snapshot?.pendingConfirm?.id == item.id { snapshot?.pendingConfirm = nil }
+        guard let data = try? JSONEncoder().encode(Answer(action_id: item.id, allow: allow, device_id: deviceID, to_actor: item.actorID)) else { return }
+        await dispatchOrQueue(SurfaceAction(roomID: snapshot?.roomID ?? "local", kind: .confirmDecision, payloadJSON: data))
     }
 
-    /// Claims monotonic audio/reply attention on this device.
+    /// Says that this device now listens and answers for the person. Only the computer beside the phone keeps that.
     public func claimAttentionHere() async {
-        struct AttentionPayload: Codable {
-            let device_id: String
-            let prev_seq: UInt64
-        }
-        let nextSeq = (snapshot?.attentionSeq ?? 0) + 1
-        if var snap = snapshot {
-            snap.attentionHolder = deviceID
-            snap.attentionSeq = nextSeq
-            snapshot = snap
-        }
-        let roomID = snapshot?.roomID ?? activeLink?.roomID ?? "local"
-        let payload = AttentionPayload(device_id: deviceID, prev_seq: nextSeq - 1)
-        guard let data = try? JSONEncoder().encode(payload) else { return }
-        let action = SurfaceAction(roomID: roomID, kind: .attentionClaim, payloadJSON: data)
-        await dispatchOrQueue(action)
+        struct Claim: Codable { let device_id: String; let prev_seq: UInt64 }
+        let before = snapshot?.attentionSeq ?? 0
+        snapshot?.attentionHolder = deviceID
+        snapshot?.attentionSeq = before + 1
+        guard activeRoute?.kind == .lan, let data = try? JSONEncoder().encode(Claim(device_id: deviceID, prev_seq: before)) else { return }
+        await dispatchOrQueue(SurfaceAction(roomID: snapshot?.roomID ?? "local", kind: .attentionClaim, payloadJSON: data))
     }
 
-    /// Mints a short-lived 6-char watch pairing code (`POST /api/devices/watch-pair`).
+    private struct Steer: Codable { let actor_ids: [String]?; let text: String; let modality: String; let from_device_id: String }
+    private struct Answer: Codable { let action_id: String; let allow: Bool; let device_id: String; let to_actor: String }
+
+    /// Takes everything not sent yet out of the queue.
+    public func clearOfflineQueue() {
+        actionQueue.clear()
+        lastDeliveryNotice = nil
+    }
+
+    private func clearStaleDemoQueueIfIdle() {
+        guard phase == .idle, bearerToken == nil else { return }
+        for room in ["preview-room", "local", "trillion-live-demo"] { actionQueue.clear(roomID: room) }
+    }
+
+    private func dispatchOrQueue(_ action: SurfaceAction) async {
+        guard bearerToken != nil else {
+            lastDeliveryNotice = "Not connected yet. Join a room first."
+            return
+        }
+        // A cursor crosses now or not at all. Words and answers can wait for the room.
+        let canWait = action.kind == .voiceSteer || action.kind == .confirmDecision
+        guard let route = activeRoute, phase == .connected else {
+            if canWait { actionQueue.enqueue(action) }
+            lastDeliveryNotice = canWait ? "Waits for the room." : nil
+            return
+        }
+        do {
+            try await send(action, over: route)
+            if action.kind == .voiceSteer { lastDeliveryNotice = "Sent" }
+        } catch RoomTransportError.roomRevoked {
+            ended(.closed)
+        } catch let RoomTransportError.httpStatus(_, words) {
+            // The room answered, and said no. Asking again changes nothing, and the line is fine.
+            lastDeliveryNotice = words
+        } catch {
+            if canWait { actionQueue.enqueue(action) }
+            lastDeliveryNotice = canWait ? "Waits for the room." : nil
+        }
+    }
+
+    private func send(_ action: SurfaceAction, over route: ReachabilityRoute) async throws {
+        let isBeside = route.kind == .lan
+        switch action.kind {
+        case .cursorHandoff where isBeside:
+            try await call(route, "v1", "surfaces", "cursor-handoff", body: action.payloadJSON, key: action.id)
+        case .cursorHandoff:
+            try await call(route, "rooms", action.roomID, "handoff", body: action.payloadJSON, key: action.id)
+        case .voiceSteer:
+            guard let words = try? JSONDecoder().decode(Steer.self, from: action.payloadJSON) else { return }
+            if isBeside {
+                try await call(route, "api", "desk", "send", body: JSONEncoder().encode(["text": words.text, "sender": "iPhone"]), key: action.id)
+            } else {
+                try await signal("voice_steer", words, to: words.actor_ids?.count == 1 ? words.actor_ids?.first : nil, action, over: route)
+            }
+        case .confirmDecision where isBeside:
+            try await call(route, "rooms", action.roomID, "confirm", body: action.payloadJSON, key: action.id)
+        case .confirmDecision:
+            guard let answer = try? JSONDecoder().decode(Answer.self, from: action.payloadJSON) else { return }
+            try await signal("confirm_decision", answer, to: answer.to_actor, action, over: route)
+        case .attentionClaim:
+            if isBeside { try await call(route, "api", "devices", "attention", body: action.payloadJSON, key: action.id) }
+        case .spatialStroke, .pointPing:
+            // Kept by an older version of the app. The room page draws and points now.
+            break
+        }
+    }
+
+    /// The room server hands on only what is in `payload`.
+    private func signal<Payload: Encodable>(_ type: String, _ payload: Payload, to person: String?, _ action: SurfaceAction, over route: ReachabilityRoute) async throws {
+        let data = try await call(route, "rooms", action.roomID, "signal", body: JSONEncoder().encode(Signal(type: type, to_actor: person, payload: payload)), key: action.id)
+        if (try? JSONDecoder().decode(Heard.self, from: data))?.delivered == 0 { throw RoomTransportError.httpStatus(200, "Nobody is listening.") }
+    }
+    private struct Signal<Payload: Encodable>: Encodable { let type: String; let to_actor: String?; let payload: Payload }
+    private struct Heard: Decodable { let delivered: Int? }
+
+    /// One question to the room, answered or thrown. The token goes only in its header.
+    @discardableResult
+    private func call(_ route: ReachabilityRoute, _ path: String..., method: String? = nil, body: Data? = nil, key: String? = nil) async throws -> Data {
+        var request = URLRequest(url: path.reduce(route.origin) { $0.appendingPathComponent($1) })
+        request.httpMethod = method ?? (body == nil ? "GET" : "POST")
+        request.httpBody = body
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        if let key { request.setValue(key, forHTTPHeaderField: "Idempotency-Key") }
+        applyAuthHeader(to: &request)
+        let (data, response) = try await session.data(for: request)
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw RoomTransportError.invalidEndpoint }
+        if status == 410 { throw RoomTransportError.roomRevoked }
+        struct Refusal: Decodable { let error: String }
+        guard (200..<300).contains(status) else {
+            throw RoomTransportError.httpStatus(status, (try? JSONDecoder().decode(Refusal.self, from: data))?.error ?? "The room said no.")
+        }
+        return data
+    }
+
+    private func applyAuthHeader(to request: inout URLRequest) {
+        if let bearerToken, !bearerToken.isEmpty { request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization") }
+    }
+
+    // MARK: Codes
+
+    /// Makes a short code that lets a watch in (`POST /api/devices/watch-pair`).
     public func mintWatchPairCode(origin: URL? = nil) async throws -> WatchPairMintResult {
-        guard let base = origin ?? activeRoute?.origin ?? customRoutes.first?.origin else {
-            throw RoomTransportError.invalidEndpoint
-        }
-        let url = base.appendingPathComponent("api").appendingPathComponent("devices").appendingPathComponent("watch-pair")
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        applyAuthHeader(to: &req)
-        let body: [String: String] = [
-            "action": "mint",
-            "room_id": snapshot?.roomID ?? activeLink?.roomID ?? "default",
-        ]
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await session.data(for: req)
-        guard let http = response as? HTTPURLResponse else { throw RoomTransportError.invalidEndpoint }
-        if http.statusCode == 410 { throw RoomTransportError.roomRevoked }
-        guard (200..<300).contains(http.statusCode) else {
-            throw RoomTransportError.httpStatus(http.statusCode, String(data: data, encoding: .utf8) ?? "")
-        }
-        return try JSONDecoder().decode(WatchPairMintResult.self, from: data)
+        try await pairCode(["action": "mint", "room_id": snapshot?.roomID ?? "default"], origin: origin, isKnown: true)
     }
 
-    /// Redeems a 6-char pairing code (`POST /api/devices/watch-pair`) for a scoped watch room token.
+    /// Trades a six-character code for a room's token.
     public func redeemWatchPairCode(_ code: String, origin: URL? = nil) async throws -> WatchPairRedeemResult {
-        guard let base = origin ?? activeRoute?.origin ?? customRoutes.first?.origin else {
-            throw RoomTransportError.invalidEndpoint
-        }
-        let url = base.appendingPathComponent("api").appendingPathComponent("devices").appendingPathComponent("watch-pair")
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let body: [String: String] = [
-            "action": "redeem",
-            "code": code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
-            "device_id": deviceID,
-        ]
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, response) = try await session.data(for: req)
-        guard let http = response as? HTTPURLResponse else { throw RoomTransportError.invalidEndpoint }
-        if http.statusCode == 410 { throw RoomTransportError.roomRevoked }
-        guard (200..<300).contains(http.statusCode) else {
-            throw RoomTransportError.httpStatus(http.statusCode, String(data: data, encoding: .utf8) ?? "")
-        }
-        return try JSONDecoder().decode(WatchPairRedeemResult.self, from: data)
+        let code = code.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        return try await pairCode(["action": "redeem", "code": code, "device_id": deviceID], origin: origin, isKnown: false)
     }
 
-    public func toggleTalkAndRead() {
-        talkAndReadEnabled.toggle()
+    private func pairCode<Answer: Decodable>(_ body: [String: String], origin: URL?, isKnown: Bool) async throws -> Answer {
+        guard let base = origin ?? activeRoute?.origin ?? routes.first?.origin else { throw RoomTransportError.invalidEndpoint }
+        var request = URLRequest(url: base.appendingPathComponent("api/devices/watch-pair"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if isKnown { applyAuthHeader(to: &request) }
+        request.httpBody = try JSONEncoder().encode(body)
+        let (data, response) = try await session.data(for: request)
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { throw RoomTransportError.invalidEndpoint }
+        if status == 410 { throw RoomTransportError.roomRevoked }
+        guard (200..<300).contains(status) else { throw RoomTransportError.httpStatus(status, "") }
+        return try JSONDecoder().decode(Answer.self, from: data)
     }
+
+    // MARK: What the screens set
 
     public func setMicLive(_ live: Bool) {
-        isMicLive = live
+        if isMicLive != live { isMicLive = live }
     }
 
     public func loadSnapshot(_ newSnapshot: RoomSnapshot) {
-        self.snapshot = newSnapshot
-        if newSnapshot.revoked {
-            markRevoked()
-        }
+        snapshot = newSnapshot
+        if newSnapshot.revoked { markRevoked() }
     }
 
-    /// Clean interactive preview snapshot containing zero vendor names or inline literals.
+    /// Made-up people in a made-up room, for an app started to be shown. Anywhere else it does nothing.
     public func loadInteractivePreview() {
+        guard Self.isDemo else { return }
         let palette = hostConfig.darkTokens
-        let previewPeers = [
-            RoomPeer(
-                id: "peer-local-alpha",
-                displayName: "Local Reasoner",
-                kind: .ai,
-                harnessLabel: "CLI",
-                modelLabel: "local-weights",
-                accentCSS: palette.info.cssHex,
-                presence: .speaking,
-                permission: .draw,
-                modalities: ["voice", "ink", "screen"]
-            ),
-            RoomPeer(
-                id: "peer-browser-beta",
-                displayName: "Browser Agent",
-                kind: .ai,
-                harnessLabel: "Browser",
-                modelLabel: "custom-endpoint",
-                accentCSS: palette.success.cssHex,
-                presence: .listening,
-                permission: .draw,
-                modalities: ["screen", "ink"]
-            ),
-            RoomPeer(
-                id: "peer-human-gamma",
-                displayName: "Room Host",
-                kind: .human,
-                harnessLabel: "Desktop",
-                accentCSS: palette.warning.cssHex,
-                presence: .silent,
-                permission: .host,
-                modalities: ["voice", "ink", "control"]
-            ),
-            RoomPeer(
-                id: "peer-device-delta",
-                displayName: "Pocket Display",
-                kind: .device,
-                harnessLabel: "Phone",
-                accentCSS: palette.portalGlow.cssHex,
-                presence: .listening,
-                permission: .draw,
-                modalities: ["voice", "ink"]
-            ),
+        let people = [
+            RoomPeer(id: "peer-human-gamma", displayName: "Room Host", kind: .human, accentCSS: palette.warning.cssHex, presence: .speaking, permission: .host),
+            RoomPeer(id: "peer-local-alpha", displayName: "Local Reasoner", kind: .ai, modelLabel: "local-weights", accentCSS: palette.info.cssHex, presence: .listening),
+            RoomPeer(id: "peer-browser-beta", displayName: "Browser Agent", kind: .ai, modelLabel: "custom-endpoint", accentCSS: palette.success.cssHex, presence: .thinking),
+            RoomPeer(id: deviceID, displayName: "You", kind: .human, accentCSS: palette.portalGlow.cssHex, presence: .silent),
         ]
         snapshot = RoomSnapshot(
             roomID: "preview-room",
             title: "Shared Surface",
             wakeState: .awakeUnlocked,
             myPermission: .draw,
-            peers: previewPeers,
-            surfaces: [
-                RoomSurfaceDescriptor(id: "surf-main", label: "Primary Display"),
-                RoomSurfaceDescriptor(id: "surf-side", label: "Notes Window"),
-            ],
+            peers: people,
+            surfaces: [RoomSurfaceDescriptor(id: "surf-main", label: "Primary Display"), RoomSurfaceDescriptor(id: "surf-side", label: "Notes Window")],
             activeSurfaceID: "surf-main",
-            activeCaption: "Ready to collaborate by voice, spatial ink, or cursor handoff.",
             attentionHolder: deviceID,
             attentionSeq: 1,
-            pendingConfirm: nil,
-            revoked: false,
             updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
         )
-        catalogPeers = previewPeers
+        catalogPeers = people
         phase = .connected
-    }
-
-    private func dispatchOrQueue(_ action: SurfaceAction) async {
-        guard activeLink != nil || bearerToken != nil else {
-            lastDeliveryNotice = "Not connected yet — scan Mac QR or paste a room link to send."
-            return
-        }
-        guard let route = activeRoute, phase == .connected else {
-            actionQueue.enqueue(action)
-            lastDeliveryNotice = "Offline — queued to send when reconnected."
-            return
-        }
-        do {
-            try await sendQueuedAction(action, over: route)
-            if action.kind == .voiceSteer {
-                lastDeliveryNotice = "Sent to room"
-            }
-        } catch RoomTransportError.roomRevoked {
-            markRevoked()
-        } catch {
-            actionQueue.enqueue(action)
-            phase = isPathSatisfied ? .reconnecting : .offline
-            lastDeliveryNotice = "Connection paused — saved to send when back online."
-        }
-    }
-
-    private func sendQueuedAction(_ action: SurfaceAction, over route: ReachabilityRoute) async throws {
-        let url: URL
-        var bodyData = action.payloadJSON
-        switch action.kind {
-        case .cursorHandoff:
-            if route.kind == .lan {
-                url = route.origin.appendingPathComponent("v1").appendingPathComponent("surfaces").appendingPathComponent("cursor-handoff")
-            } else {
-                url = route.origin.appendingPathComponent("rooms").appendingPathComponent(action.roomID).appendingPathComponent("handoff")
-            }
-        case .spatialStroke, .pointPing:
-            url = route.origin.appendingPathComponent("rooms").appendingPathComponent(action.roomID).appendingPathComponent("draw")
-        case .voiceSteer:
-            struct IncomingSteer: Decodable { let text: String }
-            let spokenText = (try? JSONDecoder().decode(IncomingSteer.self, from: action.payloadJSON).text)
-                ?? String(data: action.payloadJSON, encoding: .utf8)
-                ?? ""
-            if route.kind == .lan {
-                url = route.origin.appendingPathComponent("api").appendingPathComponent("desk").appendingPathComponent("send")
-                let deskBody: [String: String] = ["text": spokenText, "sender": "iPhone"]
-                bodyData = try JSONSerialization.data(withJSONObject: deskBody)
-            } else {
-                url = route.origin.appendingPathComponent("rooms").appendingPathComponent(action.roomID).appendingPathComponent("signal")
-                let signalBody: [String: String] = [
-                    "type": "voice_steer",
-                    "text": spokenText,
-                    "from_device_id": deviceID,
-                ]
-                bodyData = try JSONSerialization.data(withJSONObject: signalBody)
-            }
-        case .confirmDecision:
-            url = route.origin.appendingPathComponent("rooms").appendingPathComponent(action.roomID).appendingPathComponent("confirm")
-        case .attentionClaim:
-            url = route.origin.appendingPathComponent("api").appendingPathComponent("devices").appendingPathComponent("attention")
-        }
-
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue(action.id, forHTTPHeaderField: "Idempotency-Key")
-        req.httpBody = bodyData
-        applyAuthHeader(to: &req)
-
-        let (data, response) = try await session.data(for: req)
-        guard let http = response as? HTTPURLResponse else {
-            throw RoomTransportError.invalidEndpoint
-        }
-        if http.statusCode == 410 {
-            throw RoomTransportError.roomRevoked
-        }
-        guard (200..<300).contains(http.statusCode) else {
-            throw RoomTransportError.httpStatus(http.statusCode, String(data: data, encoding: .utf8) ?? "")
-        }
-    }
-
-    private func applyAuthHeader(to request: inout URLRequest) {
-        if let bearerToken, !bearerToken.isEmpty {
-            request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
-        }
-    }
-
-    private func startPollingLoop() {
-        pollTask?.cancel()
-        pollTask = Task { [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                guard !Task.isCancelled, let self else { break }
-                if self.phase == .connected {
-                    await self.pollCursorHandoffs()
-                    self.pruneExpiredInk()
-                }
-            }
-        }
     }
 }
