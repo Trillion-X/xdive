@@ -274,7 +274,7 @@ extension OnboardingView {
                         ? "Connecting \(max(1, connectingCount)) AI \(max(1, connectingCount) == 1 ? "app" : "apps")…"
                         : (allConnected
                             ? "xdive MCP installed in every detected app below"
-                            : "Installs xdive MCP in all \(connectableApps.count) apps below at once"))
+                            : connectProblem ?? "Installs xdive MCP in all \(connectableApps.count) apps below at once"))
                         .font(T.callout)
                         .foregroundStyle(allConnected ? OB.ok : P.ink2)
                         .lineLimit(1)
@@ -451,6 +451,7 @@ extension OnboardingView {
                 try? await Task.sleep(for: .milliseconds(Int((0.18 - elapsed) * 1000)))
             }
         }
+        connectProblem = outcome.configPath == nil ? nil : outcome.note
         if outcome.connected {
             connectedAgentIDs.insert(app.harnessID)
         } else if outcome.configPath == nil {

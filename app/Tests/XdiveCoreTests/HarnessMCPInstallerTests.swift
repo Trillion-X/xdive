@@ -34,12 +34,7 @@ import Testing
             == HarnessMCPInstaller.configPath(for: "codex", home: tmpHome.path)
     )
 
-    // Default command MUST be native 34-tool pure-Rust `xdive-daemon mcp` (fallback `xdive mcp`), never Python.
-    let defaultCmd = HarnessMCPInstaller.defaultMCPCommand(home: tmpHome.path)
-    #expect(defaultCmd.args == ["mcp"])
-    #expect(!defaultCmd.command.contains("python"))
-
-    let nativeCmd = ("/Applications/xdive.app/Contents/MacOS/xdive-daemon", ["mcp"])
+    let nativeCmd = (try somewhere("xdive.app", in: tmpHome), ["mcp"])
     let outcomes = HarnessMCPInstaller.connectAll(
         harnessIDs: ids,
         home: tmpHome.path,
@@ -100,4 +95,30 @@ import Testing
     let customRaw = try String(contentsOfFile: customConfigPath, encoding: .utf8)
     #expect(customRaw.contains("xdive-daemon"))
     #expect(!customRaw.contains("xdive.cli"))
+}
+
+/// An app folder with a program in it that can be started.
+private func somewhere(_ app: String, in folder: URL) throws -> String {
+    let program = folder.appendingPathComponent("\(app)/Contents/MacOS/xdive-daemon")
+    try FileManager.default.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)
+    #expect(FileManager.default.createFile(atPath: program.path, contents: Data("#!/bin/sh\n".utf8), attributes: [.posixPermissions: 0o755]))
+    return program.path
+}
+
+/// Opened from the disk image, xdive wrote a path that was gone once the image was ejected, and went on saying Connected.
+@Test func connectWritesOnlyAPlaceXdiveStaysAndNoticesWhenItIsGone() throws {
+    #expect(!HarnessMCPInstaller.stays("/Volumes/xdive/xdive.app"))
+    #expect(!HarnessMCPInstaller.stays("/private/var/folders/x/T/AppTranslocation/1A2B/d/xdive.app"))
+    #expect(HarnessMCPInstaller.stays(NSHomeDirectory() + "/Downloads/xdive.app"))
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-connect-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: home) }
+    let program = try somewhere("Downloads/xdive.app", in: home)
+    #expect(HarnessMCPInstaller.defaultMCPCommand(bundlePath: home.path + "/Downloads/xdive.app", home: home.path)?.command.hasSuffix("/xdive.app/Contents/MacOS/xdive-daemon") == true)
+    for id in ["claude-code", "codex", "t3-code", "opencode"] {
+        #expect(HarnessMCPInstaller.connect(harnessID: id, home: home.path, commandOverride: (program, ["mcp"])).connected, "\(id)")
+    }
+    try FileManager.default.removeItem(at: home.appendingPathComponent("Downloads"))
+    for id in ["claude-code", "codex", "t3-code", "opencode"] {
+        #expect(!HarnessMCPInstaller.isConnected(harnessID: id, home: home.path), "\(id) still says Connected")
+    }
 }

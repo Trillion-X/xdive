@@ -43,29 +43,20 @@ fn is_executable_file(path: &Path) -> bool {
     meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
 }
 
-pub fn resolve_mcp_command(
-    bundled_daemon: Option<&Path>,
-    executable: Option<&str>,
-) -> (String, Vec<String>) {
-    let args: Vec<String> = MCP_ARGS.iter().map(|s| (*s).to_string()).collect();
-    if let Some(explicit) = bundled_daemon {
-        if is_executable_file(explicit) {
-            return (explicit.to_string_lossy().into_owned(), args);
-        }
-    }
-    let system_daemon = PathBuf::from(BUNDLED_APP_DAEMON);
-    if is_executable_file(&system_daemon) {
-        return (system_daemon.to_string_lossy().into_owned(), args);
-    }
-    let user_daemon = default_home_dir().join("Applications/xdive.app/Contents/MacOS/xdive-daemon");
-    if is_executable_file(&user_daemon) {
-        return (user_daemon.to_string_lossy().into_owned(), args);
-    }
-    let fallback = executable
-        .filter(|s| !s.trim().is_empty())
-        .map(String::from)
-        .unwrap_or_else(|| "xdive".to_string());
-    (fallback, args)
+/// A disk image is ejected, and macOS runs a fresh download from a folder it makes up.
+fn stays(path: &Path) -> bool {
+    path.is_absolute() && !path.starts_with("/Volumes") && !path.components().any(|part| part.as_os_str() == "AppTranslocation")
+}
+
+/// How an AI app starts xdive's tools: this program, where the app stays.
+pub fn resolve_mcp_command(bundled_daemon: Option<&Path>, executable: Option<&str>) -> Result<(String, Vec<String>), String> {
+    let in_home = default_home_dir().join("Applications/xdive.app/Contents/MacOS/xdive-daemon");
+    [bundled_daemon.map(PathBuf::from), Some(PathBuf::from(BUNDLED_APP_DAEMON)), Some(in_home), executable.map(PathBuf::from), env::current_exe().ok()]
+        .into_iter()
+        .flatten()
+        .find(|program| stays(program) && is_executable_file(program))
+        .map(|program| (program.to_string_lossy().into_owned(), MCP_ARGS.iter().map(|s| (*s).to_string()).collect()))
+        .ok_or_else(|| "Move xdive to Applications, then connect.".to_string())
 }
 
 pub fn invite_chat_line(port: u16) -> String {
@@ -1228,7 +1219,7 @@ pub fn attach_all_harnesses(
     extra_roots: &[PathBuf],
 ) -> Result<Value, String> {
     let root = home.map(PathBuf::from).unwrap_or_else(default_home_dir);
-    let (command, args) = resolve_mcp_command(bundled_python, executable);
+    let (command, args) = resolve_mcp_command(bundled_python, executable)?;
     let only: Option<HashSet<String>> = harnesses.and_then(|list| {
         let set: HashSet<String> = list
             .iter()
@@ -3010,8 +3001,10 @@ pub fn dispatch_harness_op(op: &str, req: &Value) -> Option<Value> {
                 .filter(|s| !s.is_empty())
                 .map(PathBuf::from);
             let executable = req.get("executable").and_then(|v| v.as_str());
-            let (cmd, args) = resolve_mcp_command(bundled.as_deref(), executable);
-            Some(json!({ "ok": true, "command": cmd, "args": args }))
+            Some(match resolve_mcp_command(bundled.as_deref(), executable) {
+                Ok((cmd, args)) => json!({ "ok": true, "command": cmd, "args": args }),
+                Err(why) => json!({ "ok": false, "error": why }),
+            })
         }
         "bootstrap_plan" | "bootstrap_apply" | "bootstrap_verify" | "bootstrap_rollback" => {
             let mut opts = bootstrap_workspace::BootstrapOptions::default();
@@ -3612,5 +3605,15 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn connect_writes_only_a_place_xdive_stays() {
+        assert!(!stays(Path::new("/Volumes/xdive/xdive.app/Contents/MacOS/xdive-daemon")));
+        assert!(!stays(Path::new("/private/var/folders/x/T/AppTranslocation/1A2B/d/xdive.app/Contents/MacOS/xdive-daemon")));
+        assert!(!stays(Path::new("xdive")));
+        let (command, args) = resolve_mcp_command(None, Some("xdive")).unwrap();
+        assert!(is_executable_file(Path::new(&command)), "{command} is not there");
+        assert_eq!(args, ["mcp"]);
     }
 }
