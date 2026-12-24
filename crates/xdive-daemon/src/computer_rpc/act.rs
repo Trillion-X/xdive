@@ -15,6 +15,8 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
+/// How long the first step after a rest waits for a picture of how the screen is before it.
+const WAITS_FOR_THE_SCREEN: Duration = Duration::from_secs(1);
 /// How long one line may take, and how long the person has for a question.
 const MS_FOR_A_LINE: u64 = 5_000;
 const MS_FOR_THE_PERSON: u64 = 60_000;
@@ -395,6 +397,9 @@ impl Call<'_> {
         if let Some((list, n)) = &aim.handle {
             command["element"] = json!({ "table": list, "n": n });
             command["action"] = json!(aim.action);
+        }
+        if self.frame_seq.is_none() && !line.is_harmless() {
+            self.frame_seq = self.hub.picture_before_a_step(WAITS_FOR_THE_SCREEN);
         }
         if let Some(seq) = self.frame_seq {
             command["seq"] = json!(seq);

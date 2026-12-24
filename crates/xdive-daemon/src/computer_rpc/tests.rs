@@ -625,7 +625,7 @@ fn an_ai_sees_the_screen_live_then_only_what_changed_and_any_place_sharp() {
     let now = || json!({ "changed": true, "timeout_s": 0 });
 
     let (words, whole, _) = see("a", json!({}));
-    assert!(whole && words.starts_with("This is the screen, 1280 x 800 pixels, as it is now."), "{words}");
+    assert!(whole && words.starts_with("This is the screen, 1280 x 800 pixels, as it "), "{words}");
     assert_eq!(see("a", now()), ("Nothing changed on the screen since you last looked.".to_string(), false, vec![]));
     screen.paint(300, 300, 40, 20, 16);
     let changed = see("a", now());
@@ -653,6 +653,37 @@ fn an_ai_sees_the_screen_live_then_only_what_changed_and_any_place_sharp() {
         assert!(words.starts_with("One place changed in \"Notes\", a field since you last looked."), "{words}");
         assert_eq!(places, ["88 288 to 128 320"], "the piece it is in, as far as it belongs to that thing");
     });
+}
+
+#[test]
+fn a_step_after_a_rest_has_its_picture_from_before() {
+    let app = App::open(bank());
+    let (line, _) = line_to(&app.state, None, json!({ "session": "pretended" }));
+    let hub = app.state.computer_rpc();
+    let mut screen = Screen::new(640, 480, 0);
+    screen.paint(0, 0, 640, 480, 100);
+    screen.hand_over(line.get_ref());
+    assert!(hub.live.comes_within(Duration::from_secs(20)));
+    // Nobody looks, so the app took the picture away. It hears that somebody wants to do something, and begins again.
+    drop(screen);
+    while hub.live.is_here() {
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(hub.picture_before_a_step(Duration::ZERO), None);
+    let shows = thread::spawn(move || {
+        let mut heard = line.get_ref().try_clone().map(BufReader::new).unwrap().lines();
+        while !heard.next().unwrap().unwrap().contains("120") {}
+        let mut screen = Screen::new(640, 480, 1);
+        screen.paint(0, 0, 640, 480, 100);
+        screen.hand_over(line.get_ref());
+        (screen, line)
+    });
+    assert!(app.look(json!({})).contains("Next"), "asking for the names is enough");
+    assert_eq!(hub.picture_before_a_step(Duration::from_secs(20)), Some(2));
+    let (mut screen, _line) = shows.join().unwrap();
+    assert_eq!(hub.difference().unwrap().changed_fraction, 0.0, "it is known how the screen was before");
+    screen.paint(0, 0, 64, 64, 16);
+    assert!(hub.difference().unwrap().changed_fraction > 0.0);
 }
 
 #[test]

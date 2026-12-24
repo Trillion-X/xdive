@@ -119,6 +119,16 @@ impl ComputerRpcHub {
         g.before_act = look.or_else(|| g.latest_frame.as_ref().map(|sent| Before::Sent(Arc::clone(&sent.jpeg_bytes))));
     }
 
+    /// The number of the picture from right before a step. After a rest the app has only begun to take them again, so the step
+    /// waits at most `most` for the first one. Not where there never was one: a step by name needs none.
+    pub(super) fn picture_before_a_step(&self, most: Duration) -> Option<u32> {
+        let was_here = self.live.can_show() && self.live.size().is_some();
+        if was_here && !self.live.is_here() && self.live.comes_within(most) {
+            self.remember_before();
+        }
+        self.picture_number()
+    }
+
     /// Waits until the screen has had `settle` to show what was done at `acted_ms`, at most `most` long.
     pub(super) fn let_it_show(&self, before: u32, acted_ms: i64, settle: Duration, most: Duration) {
         let (from, end) = (acted_ms + settle.as_millis() as i64, Instant::now() + most);
