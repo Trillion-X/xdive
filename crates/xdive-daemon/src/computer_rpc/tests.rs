@@ -911,3 +911,54 @@ fn op_resolve_ladder_accepts_action_and_available_rungs_aliases() {
         "expected screen_pixel in {res}"
     );
 }
+
+/// Words from somewhere untrusted ask, whatever is off or missing: a harmless step, a risky one, and while the compiled
+/// rules are gone because new ones are being saved.
+#[test]
+fn untrusted_words_always_ask() {
+    let state = Arc::new(DaemonState::new(DaemonConfig { enable_native_engines: true, ..DaemonConfig::default() }));
+    let (tx, rx) = mpsc::channel::<String>();
+    state.computer_rpc().attach_session_owned("untrusted-words", true, tx);
+    state.computer_rpc().sync_confirmations(false);
+    let app = Arc::clone(&state);
+    let asked = thread::spawn(move || {
+        let mut asked = 0;
+        while let Ok(raw) = rx.recv_timeout(Duration::from_secs(20)) {
+            let said: Value = serde_json::from_str(&raw).unwrap();
+            let data = &said["data"];
+            if said["type"] == "confirm.request" {
+                asked += 1;
+                app.computer_rpc().resolve_confirm_reply(data["confirm_id"].as_str().unwrap(), false);
+            } else if said["type"] == "ax.query" {
+                app.computer_rpc().resolve_ax_result(&json!({ "query_id": data["query_id"], "elements": [] }));
+            } else if said["type"] == "computer.commands" {
+                panic!("it was done without asking: {said}");
+            } else if data == "done" {
+                break;
+            }
+        }
+        asked
+    });
+    let step = |line: &str| {
+        let ask = json!({ "lines": [line], "taint_sources": ["untrusted_web"], "allow_raw_coords": true, "confirm_timeout_ms": 5000, "timeout_ms": 1000 });
+        let did = state.computer_rpc().op_act(&state, ask.as_object().unwrap()).unwrap();
+        assert!(did.to_string().contains("(declined)"), "{line}: {did}");
+    };
+    step("press return");
+    step("press cmd+delete");
+    for known in state.policy_op(&json!({ "op": "list" })).unwrap()["policy_ids"].as_array().unwrap() {
+        state.policy_op(&json!({ "op": "drop", "policy_id": known })).unwrap();
+    }
+    step("press return");
+    state.computer_rpc().inner.lock().unwrap().active_session.as_ref().unwrap().outbound_tx.send(json!({ "data": "done" }).to_string()).unwrap();
+    assert_eq!(asked.join().unwrap(), 3);
+}
+
+#[test]
+fn without_the_engine_untrusted_words_are_judged_as_such() {
+    let state = DaemonState::new(DaemonConfig { enable_native_engines: false, ..DaemonConfig::default() });
+    let why = |action: Value| state.evaluate_auto_approve(&action).unwrap()["reason"].as_str().unwrap().to_string();
+    assert!(why(json!({ "pattern": "press return", "taint_sources": ["untrusted_web"] })).starts_with("taint_firewall:"));
+    assert!(why(json!({ "pattern": "press return", "taint": "untrusted_data" })).starts_with("taint_firewall:"));
+    assert_eq!(why(json!({ "pattern": "press return", "taint_sources": [] })), "native_policy_engine_unavailable");
+}

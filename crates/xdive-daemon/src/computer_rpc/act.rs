@@ -335,11 +335,12 @@ impl Call<'_> {
                 described[key] = value.clone();
             }
         }
-        let mut is_tainted = false;
         let auto = self.state.evaluate_auto_approve(&described)?;
         let why = auto["reason"].as_str().unwrap_or("");
-        if why.starts_with("taint_firewall:") && action == "allow" {
-            (action, reason, is_tainted) = ("confirm".to_string(), why.to_string(), true);
+        // Also when it is risky anyway: with xDive's own questions off, that alone would let it through.
+        let is_tainted = why.starts_with("taint_firewall:");
+        if is_tainted && action == "allow" {
+            (action, reason) = ("confirm".to_string(), why.to_string());
         } else if action == "confirm" && !closes && auto["auto_execute"] == true {
             (action, reason) = ("allow".to_string(), why.to_string());
         }

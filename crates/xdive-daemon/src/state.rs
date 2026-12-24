@@ -7493,8 +7493,9 @@ impl DaemonState {
     /// Evaluate an open action descriptor via canonical `libaction_gate.dylib` (`auto_approve_op_json`)
     /// using the Decide-Once compiled policy cached from `auto-approve-rules.json`.
     pub fn evaluate_auto_approve(&self, action: &Value) -> Result<Value, DaemonError> {
+        let action = Self::normalize_action_taint_provenance(action);
         let known = self.inner.read().unwrap_or_else(|e| e.into_inner()).compiled_policy_id.clone();
-        let mut ask = json!({ "op": "evaluate", "policy_id": known, "action": Self::normalize_action_taint_provenance(action) });
+        let mut ask = json!({ "op": "evaluate", "policy_id": known, "action": action });
         let mut said = known.and_then(|_| self.dispatch_policy_dylib(&ask));
         if !matches!(&said, Some(Ok(answer)) if answer["ok"] == true) {
             // Compiled rules belong to the whole program, so somebody else may have dropped them. They are compiled again then.
@@ -7505,7 +7506,7 @@ impl DaemonState {
             Some(Ok(answer)) if answer["ok"] == true => Ok(answer),
             Some(Ok(answer)) => Err(DaemonError::Internal(format!("action_gate: {}", answer["error"]))),
             Some(Err(e)) => Err(DaemonError::Internal(format!("action_gate ffi error: {e}"))),
-            // Fails closed when the library is not there.
+            // Fails closed when the library is not there. What came from somewhere untrusted then asks, as if it had been judged so.
             None => Ok(json!({
                 "ok": true,
                 "verdict": "needs_person",
@@ -7513,7 +7514,10 @@ impl DaemonState {
                 "needs_person": true,
                 "matched": false,
                 "rule_id": Value::Null,
-                "reason": "native_policy_engine_unavailable",
+                "reason": if ["taint", "taint_sources"].into_iter().any(|key| {
+                    let said = action.get(key).or_else(|| action["attributes"].get(key));
+                    said.is_some_and(|said| ![json!(null), json!(""), json!("trusted"), json!([])].contains(said))
+                }) { "taint_firewall:nobody_could_judge_it" } else { "native_policy_engine_unavailable" },
             })),
         }
     }
