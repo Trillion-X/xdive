@@ -88,8 +88,8 @@ for fw in $NEEDS; do
   ls "$APP/Contents/Resources/licences/$fw"/LICENSE* >/dev/null 2>&1 || fail "no licence for $fw in the app"
   otool -l "$APP_BIN" | grep -q '@executable_path/../Frameworks' || fail "xdive does not look in its own Frameworks"
 done
-for part in rust onnxruntime; do
-  [ "$part" = rust ] || [ -f "$APP/Contents/Frameworks/lib$part.dylib" ] || continue
+for part in xdive rust onnxruntime; do
+  [ "$part" != onnxruntime ] || [ -f "$APP/Contents/Frameworks/lib$part.dylib" ] || continue
   ls "$APP/Contents/Resources/licences/$part"/LICENSE* >/dev/null 2>&1 || fail "no licence for $part in the app"
 done
 echo "   ${NEEDS:-none needed}"

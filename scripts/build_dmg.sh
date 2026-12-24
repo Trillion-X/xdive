@@ -122,6 +122,13 @@ step "The voice (xdive-voice)"
 [ -f "$APP/Contents/Frameworks/libonnxruntime.dylib" ] ||
   echo "    note: ONNX Runtime was not found, so speech on this Mac stays off. brew install onnxruntime, then build again."
 
+step "Licences of xdive and of the code it is built on"
+OWN="$APP/Contents/Resources/licences/xdive"
+mkdir -p "$OWN"
+cp "$ROOT/LICENSE" "$ROOT/LICENSE-UPSTREAM-FREEFALL-MIT" "$ROOT/tools/agent-cursor/LICENSE-OpenSkydive" \
+  "$ROOT/docs/THIRD_PARTY_NOTICES_PHONE_CONTROL.md" "$OWN/"
+cp "$ROOT/tools/read-silently-mouthed-words-from-headphone-motion/do-work/third-party-licences.txt" "$OWN/LICENSE-silent-speech.txt"
+
 step "Tool data the app reads at runtime"
 "$ROOT/scripts/stage-tool-data.sh" "$APP"
 
