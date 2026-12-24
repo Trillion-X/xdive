@@ -216,6 +216,16 @@ public struct StretchyArmGeometry: Equatable, Sendable {
             && upperArmWidth.isFinite && forearmWidth.isFinite
             && stretchRatio.isFinite && pokeOffset.isFinite
     }
+
+    /// The same arm in the points of another screen or view.
+    public func offset(dx: CGFloat, dy: CGFloat) -> StretchyArmGeometry {
+        let moved = { (point: CGPoint) in CGPoint(x: point.x + dx, y: point.y + dy) }
+        return StretchyArmGeometry(
+            edge: edge, shoulder: moved(shoulder), elbow: moved(elbow), wrist: moved(wrist), handOrigin: moved(handOrigin), tip: moved(tip),
+            cuffAngle: cuffAngle, handAngle: handAngle, cuffWidth: cuffWidth, upperArmWidth: upperArmWidth, forearmWidth: forearmWidth,
+            stretchRatio: stretchRatio, pokeOffset: pokeOffset, pokeRingProgress: pokeRingProgress
+        )
+    }
 }
 
 /// Stateful per-actor elastic spring solver for the 3-part Stretchy Pointing Arm.
@@ -466,19 +476,6 @@ public struct StretchyPointingArmView: View {
         self.geometry = geometry
         self.accent = accent
         self.actorLabel = actorLabel
-    }
-
-    /// Deterministic Screen-Look accent color for any actor ID (human or AI — zero branching by actor kind).
-    public static func accentColor(for actorID: String) -> Color {
-        let palette: [Color] = [
-            Theme.Palette.prismCobalt,
-            Theme.Palette.canopy,
-            Theme.Palette.prismWarm,
-            Theme.Palette.hold,
-            Theme.Palette.landed,
-        ]
-        let hash = actorID.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
-        return palette[abs(hash) % palette.count]
     }
 
     public var body: some View {

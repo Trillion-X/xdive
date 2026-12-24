@@ -85,113 +85,62 @@ public struct Flight: Equatable, Sendable {
     }
 }
 
-/// Persistent smooth-gliding state for one on-screen multiplayer cursor.
-/// Glides smoothly to target coordinates via cubic Bezier / critically-damped interpolation,
-/// performs a crisp pointer press bounce on click arrival, and stays visibly parked on screen.
+/// How one cursor moves: a flight along an arc to a new place, or a pull after something that moves: soft after a window
+/// that is dragged, close behind a friend's hand.
 public struct CursorGlideState: Equatable, Sendable {
-    public var current: CGPoint
-    public var target: CGPoint
-    public var velocity: CGPoint = .zero
-    public var flight: Flight?
-    public var triggerPressOnArrival: Bool = false
-    public var pressStart: Double?
+    public private(set) var current: CGPoint
+    public private(set) var target: CGPoint
+    private var velocity = CGPoint.zero
+    private var flight: Flight?
+    /// How many seconds it stays behind what it follows.
+    private var behind = 0.0
 
     public init(initialPoint: CGPoint) {
-        self.current = initialPoint
-        self.target = initialPoint
+        current = initialPoint
+        target = initialPoint
     }
 
-    /// Starts a smooth glide toward `destination`, parking permanently at `destination` upon arrival.
-    public mutating func glide(
-        to destination: CGPoint,
-        at time: Double,
-        triggerPressOnArrival: Bool = false,
-        reduceMotion: Bool = Theme.Motion.reduce
-    ) {
+    public var isMoving: Bool { flight != nil || current != target }
+
+    /// Flies to `destination`. With reduced motion it is there at once.
+    public mutating func glide(to destination: CGPoint, at time: Double, reduceMotion: Bool = Theme.Motion.reduce) {
+        guard destination.x.isFinite, destination.y.isFinite, destination != target else { return }
+        target = destination
+        velocity = .zero
+        let isNear = hypot(destination.x - current.x, destination.y - current.y) < 1.5
+        if reduceMotion || isNear { current = destination }
+        flight = current == destination ? nil : Flight.plan(from: current, to: destination, at: time)
+    }
+
+    /// Goes along with something that moves, some seconds behind it. A flight on its way lands at the new place.
+    public mutating func follow(to destination: CGPoint, behind seconds: Double, reduceMotion: Bool = Theme.Motion.reduce) {
         guard destination.x.isFinite, destination.y.isFinite else { return }
         target = destination
-        let dist = hypot(destination.x - current.x, destination.y - current.y)
-        if reduceMotion || dist < 1.5 {
-            current = destination
-            velocity = .zero
-            flight = nil
-            self.triggerPressOnArrival = false
-            if triggerPressOnArrival {
-                pressStart = time
-            }
-            return
-        }
-        self.triggerPressOnArrival = triggerPressOnArrival
-        velocity = .zero
-        flight = Flight.plan(from: current, to: destination, at: time)
+        behind = seconds
+        if reduceMotion { current = destination }
+        flight?.end = destination
     }
 
-    /// Triggers an immediate crisp pointer press scale bounce at the cursor's current location.
-    public mutating func triggerPress(at time: Double) {
-        pressStart = time
-    }
-
-    /// Advances the cursor glide & click press bounce by `dt` seconds at `time`.
-    /// Returns the rendered point, pointer press scale, and whether another animation frame is needed.
-    public mutating func advance(
-        dt: Double,
-        now time: Double,
-        reduceMotion: Bool = Theme.Motion.reduce
-    ) -> (point: CGPoint, pressScale: CGFloat, animating: Bool) {
-        var animating = false
-
-        if let f = flight {
-            let pz = f.pose(at: time)
-            current = pz.point
-            if f.finished(at: time) {
-                current = f.end
-                target = f.end
-                flight = nil
-                velocity = .zero
-                if triggerPressOnArrival {
-                    triggerPressOnArrival = false
-                    pressStart = time
-                    animating = !reduceMotion
-                }
-            } else {
-                animating = true
-            }
-        } else {
-            let dx = target.x - current.x
-            let dy = target.y - current.y
-            let dist = hypot(dx, dy)
-            if dist > 0.35 {
-                if reduceMotion || dt <= 0 || !dt.isFinite {
-                    current = target
-                    velocity = .zero
-                } else {
-                    let step = min(0.05, dt)
-                    let k = 180.0
-                    let damp = 2.0 * sqrt(k) * 0.92
-                    let ax = k * Double(dx) - damp * Double(velocity.x)
-                    let ay = k * Double(dy) - damp * Double(velocity.y)
-                    velocity = CGPoint(x: Double(velocity.x) + ax * step, y: Double(velocity.y) + ay * step)
-                    current = CGPoint(x: Double(current.x) + Double(velocity.x) * step, y: Double(current.y) + Double(velocity.y) * step)
-                    animating = true
-                }
-            } else if dist > 0 {
+    /// Moves on by `dt` seconds, to where it is at `time`.
+    public mutating func advance(dt: Double, now time: Double) {
+        if let flight {
+            current = flight.pose(at: time).point
+            if flight.finished(at: time) {
                 current = target
-                velocity = .zero
+                self.flight = nil
             }
-        }
-
-        var scale: CGFloat = 1.0
-        if let start = pressStart {
-            let elapsed = time - start
-            if elapsed >= Flight.clickPressDuration || reduceMotion {
-                pressStart = nil
-                scale = 1.0
-            } else {
-                scale = Flight.clickPressScale(elapsed: elapsed, reduceMotion: reduceMotion)
-                animating = true
+        } else if hypot(target.x - current.x, target.y - current.y) <= 0.35 || dt <= 0 || behind <= 0 {
+            current = target
+            velocity = .zero
+        } else {
+            // A spring that never swings past, worked out exactly, so it is the same at any frame rate.
+            let pull = 2 / behind, left = exp(-pull * dt)
+            func pulled(_ at: CGFloat, _ speed: CGFloat, to target: CGFloat) -> (CGFloat, CGFloat) {
+                let away = at - target, push = (speed + pull * away) * dt
+                return (target + (away + push) * left, (speed - pull * push) * left)
             }
+            (current.x, velocity.x) = pulled(current.x, velocity.x, to: target.x)
+            (current.y, velocity.y) = pulled(current.y, velocity.y, to: target.y)
         }
-
-        return (current, scale, animating)
     }
 }

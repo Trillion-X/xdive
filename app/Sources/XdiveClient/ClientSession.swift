@@ -1467,7 +1467,6 @@ public final class ClientSession {
             }
         case EventType.placedUpdated:
             if let p = try? env.payload(PlacedUpdated.self) {
-                overlay?.model.setPlacedItems(p.items)
                 overlay?.screenLayer.syncPlacedItems(p.items)
                 events.placed(p.items)
             }

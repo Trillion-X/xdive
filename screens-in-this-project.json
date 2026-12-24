@@ -117,18 +117,6 @@
       "part_of": "screen:xdive/settings"
     },
     {
-      "symbol": "FloatingActorActionHostView",
-      "part_of": "screen:xdive/actor-quick-action-card"
-    },
-    {
-      "symbol": "FloatingActorCursorBadge",
-      "part_of": "screen:xdive/screen-overlay"
-    },
-    {
-      "symbol": "FloatingActorStrip",
-      "part_of": "screen:xdive/screen-overlay"
-    },
-    {
       "symbol": "FloatingListeningWaveView",
       "part_of": "screen:xdive/screen-overlay"
     },
@@ -309,7 +297,15 @@
       "part_of": "screen:xdive/onboarding-express"
     },
     {
-      "symbol": "PersistentMultiplayerCursorView",
+      "symbol": "LiveCursorFigure",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "LiveCursorView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "LiveCursorsView",
       "part_of": "screen:xdive/screen-overlay"
     },
     {
@@ -571,10 +567,6 @@
     {
       "symbol": "XdiveMark",
       "part_of": "screen:xdive/onboarding"
-    },
-    {
-      "symbol": "XdivePointerView",
-      "part_of": "screen:xdive/screen-overlay"
     },
     {
       "symbol": "XdiveTooltip",
@@ -1069,7 +1061,7 @@
       "opens_on": [
         "mac"
       ],
-      "opened_by": "Hover an actor chip for 180 ms or more"
+      "opened_by": "Rest on an actor chip, or click an AI's cursor"
     },
     {
       "address": "screen:xdive/actor-open-in-popover",
@@ -1083,19 +1075,6 @@
         "mac"
       ],
       "opened_by": "Open in button on an actor card"
-    },
-    {
-      "address": "screen:xdive/actor-quick-action-card",
-      "title": "Actor quick actions",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveClient/UI/ActorQuickActions.swift",
-        "symbol": "ActorQuickActionCard"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Shown next to an on-screen actor cursor or avatar pill"
     },
     {
       "address": "screen:xdive/screen-overlay",

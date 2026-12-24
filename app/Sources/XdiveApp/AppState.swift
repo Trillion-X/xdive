@@ -682,8 +682,7 @@ final class AppState: ObservableObject {
         didSet {
             guard pointerStyle != oldValue else { return }
             pointerStyle.save(to: defaults)
-            overlay.model.setPointerStyle(pointerStyle, persist: false)
-            overlay.screenLayer.setPointerStyle(pointerStyle)
+            overlay.setPointerStyle(pointerStyle)
         }
     }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
@@ -889,6 +888,7 @@ final class AppState: ObservableObject {
     private var previousActiveActorWork: [String: String] = [:]
     private var daemonActivityWSTask: URLSessionWebSocketTask?
     private var daemonActivityWSSession: URLSession?
+    private var timesAskedWho: [String: Int] = [:]
     var hasCompletedInitialDecisionPoll: Bool = false
     /// Optional hook for unit testing sound cue dispatches cleanly without hardware audio.
     var onSoundCue: ((SoundCueEvent) -> Void)?
@@ -1030,14 +1030,7 @@ final class AppState: ObservableObject {
     }
 
     private func syncOverlayActors() {
-        let connected = connectedActorNames
-        if overlay.model.connectedActorNames != connected {
-            overlay.model.connectedActorNames = connected
-        }
-        if overlay.model.activeActors != actors {
-            overlay.model.activeActors = actors
-        }
-        overlay.floatingActorActions.syncActors(actors, connectedNames: connected)
+        MainActor.assumeIsolated { overlay.cursors.know(actors, connected: connectedActorNames) }
     }
     /// xdive's own planner speaks under this name (the brain's PLANNER_NAME), so it has a voice of its own too.
     static let ownAgentName = "xdive"
@@ -1360,10 +1353,9 @@ final class AppState: ObservableObject {
         Theme.Buddy.speed = cursorSpeed  // didSet does not run in init
         overlay.model.visible = showFloatingVoiceOrb
         overlay.model.followPointer = followCursor
-        overlay.model.setPointerStyle(pointerStyle, persist: false)
+        overlay.setPointerStyle(pointerStyle)
         let initialPreset = Theme.selectLook(screenLookID, notify: false)
         overlay.screenLayer.setTheme(Theme.webThemePayload(for: initialPreset.id, isDark: effectiveIsDark))
-        overlay.screenLayer.setPointerStyle(pointerStyle)
         overlay.screenLayer.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.screenLayer.setPaused(true) }
         ActorAudioPreferencesStore.shared.onActorAudioChanged = { [weak self] actor, levels in
@@ -1421,6 +1413,9 @@ final class AppState: ObservableObject {
         }
         overlay.model.onResume = { [weak self] in
             self?.resumeTalkingFromPill()
+        }
+        MainActor.assumeIsolated {
+            overlay.cursors.ask = { [weak self] id in await self?.exactWork(of: id) ?? [] }
         }
         overlay.actorActions = FloatingActorActionHandlers(
             onLoadHarnesses: { [weak self] actor in
@@ -2369,11 +2364,6 @@ final class AppState: ObservableObject {
             var seats: [String: SeatSeen] = [:]
             for agent in agents { if let seat = agent.seat { seats[agent.name ?? agent.kind ?? agent.id] = seat } }
             if self.seatsByAgent != seats { self.seatsByAgent = seats }
-            // The cursor shows the names of the AIs connected now.
-            let nextSeatLabel = agents.compactMap { $0.seat?.name }.joined(separator: "  ·  ")
-            if self.overlay.model.seatLabel != nextSeatLabel {
-                self.overlay.model.seatLabel = nextSeatLabel
-            }
         }
         s.events.actors = { [weak self, weak s] actors in
             guard let self, let s, self.session === s else { return }
@@ -2586,6 +2576,11 @@ final class AppState: ObservableObject {
                 applyHydratedActors(Self.parseActors(from: actorRows))
             }
 
+        case "ais:doing":
+            let rows = AIAtWork.rows(in: payload)
+            MainActor.assumeIsolated { overlay.cursors.hear(rows, now: BuddyModel.now) }
+            meetNewcomers(in: rows)
+
         case "actor:update":
             let actorDict = (payload["actor"] as? [String: Any]) ?? payload
             let actorID = (actorDict["id"] as? String) ?? (actorDict["actor_id"] as? String) ?? ""
@@ -2758,6 +2753,22 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Somebody started work whom this app has not met: ask who they are. A few times at most, for one nobody can name.
+    private func meetNewcomers(in rows: [AIAtWork]) {
+        let strangers = rows.filter { row in !row.isDone && !actors.contains(where: row.isWork) }.map(\.id)
+        timesAskedWho = timesAskedWho.filter { strangers.contains($0.key) }
+        guard strangers.contains(where: { timesAskedWho[$0, default: 0] < 4 }) else { return }
+        for id in strangers { timesAskedWho[id, default: 0] += 1 }
+        Task { @MainActor [weak self] in await self?.refreshActors() }
+    }
+
+    /// What one AI is doing exactly, for the lines under its word. The service answers only this app.
+    private func exactWork(of id: String) async -> [String] {
+        struct Answer: Decodable { let ai: AIAtWork.Detail? }
+        guard let data = await askDaemon("api/ais-at-work", [URLQueryItem(name: "about", value: id)]) else { return [] }
+        return (try? JSONDecoder().decode(Answer.self, from: data))?.ai?.lines() ?? []
+    }
+
     private func observeActorWorkTransitions(_ nextActors: [ActorSeen]) {
         var nextWork: [String: String] = [:]
         for actor in nextActors {
@@ -2820,6 +2831,8 @@ final class AppState: ObservableObject {
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.daemonActivityWSTask === wsTask else { return }
                     self.stopDaemonActivityWebSocket()
+                    MainActor.assumeIsolated { self.overlay.cursors.hear([], now: BuddyModel.now) }  // nobody says any more what they do
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.startDaemonActivityWebSocketIfNeeded() }
                 }
             }
         }
@@ -2946,26 +2959,28 @@ final class AppState: ObservableObject {
     /// popover strip is always populated immediately on launch, reconnect, or daemon restart.
     @MainActor
     func refreshActors() async {
-        guard decisionsTransport == nil else { return }
-        let url = ScreenLayerHostController.daemonURL().appendingPathComponent("api/actors")
-        var req = URLRequest(url: url)
-        req.httpMethod = "GET"
-        req.timeoutInterval = 1.2
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.timeoutIntervalForRequest = 1.2
-        cfg.timeoutIntervalForResource = 1.5
-        cfg.connectionProxyDictionary = [:]
-        let urlSession = URLSession(configuration: cfg)
-        defer { urlSession.finishTasksAndInvalidate() }
-        guard let (data, resp) = try? await urlSession.data(for: req),
-              let http = resp as? HTTPURLResponse,
-              (200..<300).contains(http.statusCode),
+        guard let data = await askDaemon("api/actors"),
               let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let rows = root["actors"] as? [[String: Any]] else {
             return
         }
         applyHydratedActors(Self.parseActors(from: rows))
+    }
+
+    /// One quick question to the service on this computer. Nil when it does not answer, and always in tests.
+    private func askDaemon(_ path: String, _ query: [URLQueryItem] = []) async -> Data? {
+        guard decisionsTransport == nil else { return nil }
+        var url = ScreenLayerHostController.daemonURL().appendingPathComponent(path)
+        if !query.isEmpty { url.append(queryItems: query) }
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 1.2
+        config.timeoutIntervalForResource = 1.5
+        config.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        guard let (data, reply) = try? await session.data(from: url),
+              let http = reply as? HTTPURLResponse, (200..<300).contains(http.statusCode) else { return nil }
+        return data
     }
 
     /// Finalizes and clears any active voice assistant bubble tracker before a new user turn begins

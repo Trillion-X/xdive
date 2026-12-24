@@ -157,8 +157,8 @@ struct StickersAndStretchyArmTests {
         #expect(pasted.dataURI.hasPrefix("data:image/png;base64,"))
     }
 
-    @Test("StickerPlacement round-trips through canonical PlacedItem and emits sync payloads")
-    func stickerPlacedItemRoundTripAndBridgeScripts() throws {
+    @Test("StickerPlacement emits its socket and bridge payloads")
+    func stickerSocketAndBridgeScripts() throws {
         let entry = try #require(StickerCatalog.entry(idOrSlug: "unhinged-meme-stickers:meme-let-him-cook"))
         let sticker = StickerPlacement(
             id: "sticker:unit-42",
@@ -171,15 +171,6 @@ struct StickersAndStretchyArmTests {
             rotationDegrees: -4.5,
             stickerID: entry.id
         )
-
-        let placed = sticker.toPlacedItem()
-        #expect(placed.kind == "sticker")
-        #expect(placed.item_id == "sticker:unit-42")
-        #expect(placed.payload["transparent"] == .bool(true))
-        #expect(placed.at == PlacedPoint(x: 310, y: 220))
-
-        let decoded = try #require(StickerPlacement(placedItem: placed))
-        #expect(decoded == sticker)
 
         let sock = sticker.toSocketPlacePayload()
         #expect(sock["op"] as? String == "place_sticker")
@@ -218,7 +209,6 @@ struct StickersAndStretchyArmTests {
             pointer: CGPoint(x: 700, y: 450),
             visible: true,
             pillRect: CGRect(x: 640, y: 820, width: 120, height: 30),
-            actorBadgeRects: [:],
             isDraggingPill: false
         )
         #expect(capturesEmpty == false)
@@ -285,8 +275,8 @@ struct StickersAndStretchyArmTests {
         #expect(settled.pokeRingProgress >= 0.99)
     }
 
-    @Test("Stretchy Arm handles NaN/Inf inputs safely and treats human & AI actors uniformly")
-    func stretchyArmSafetyAndUniformActorParity() {
+    @Test("Stretchy Arm handles NaN/Inf inputs safely and follows the pointer")
+    func stretchyArmSafety() {
         let viewport = CGRect(x: 0, y: 0, width: 1280, height: 800)
         var bad = StretchyArmSpringState()
         let gBad = bad.advance(
@@ -296,28 +286,13 @@ struct StickersAndStretchyArmTests {
         )
         #expect(gBad.isFinite)
 
-        // Human & AI actors run the exact same solver with zero branching
         let defaults = UserDefaults(suiteName: "xdive.test.pointer.\(UUID().uuidString)")!
         let model = BuddyModel(defaults: defaults)
         model.setPointerStyle(.stretchyArm, persist: true)
         #expect(PointerStyle.load(from: defaults) == .stretchyArm)
-
-        let human = ActorSeen(id: "actor:brian", name: "Brian", voice: nil, working_on: "Reviewing canvas", speaking: false)
-        let ai = ActorSeen(id: "actor:claude", name: "Claude", voice: nil, working_on: "Polishing layout", speaking: false, provider: "anthropic")
-        model.activeActors = [human, ai]
-        model.connectedActorNames = ["Brian", "Claude"]
-        model.actorCursorAnchors = [
-            human.id: CGPoint(x: 340, y: 360),
-            ai.id: CGPoint(x: 920, y: 360),
-        ]
-        model.triggerActorPoke(actorID: ai.id, strength: 1.0)
         model.advance(pointer: CGPoint(x: 640, y: 400), now: 100.0)
         model.advance(pointer: CGPoint(x: 640, y: 400), now: 100.016)
-
         #expect(model.companionArmGeometry?.isFinite == true)
-        #expect(model.actorArmGeometries[human.id]?.isFinite == true)
-        #expect(model.actorArmGeometries[ai.id]?.isFinite == true)
-        #expect((model.actorArmGeometries[ai.id]?.pokeOffset ?? 0) > 0)
     }
 
     @Test("Render 2x visual proof PNG when XDIVE_RENDER_STICKER_ARM_PROOF_PATH is set")
