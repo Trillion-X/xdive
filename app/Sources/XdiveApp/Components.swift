@@ -77,40 +77,9 @@ struct ModeSegments: View {
         let isDark = colorScheme == .dark
         let trackInset: CGFloat = 2
         let trackShape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-        let segmentRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: trackInset)
 
         HStack(spacing: 2) {
-            ForEach(modes, id: \.self) { m in
-                let selected = mode == m
-                let disabled = m == .drive && !driveAllowed
-                Button { if !disabled { mode = m } } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: m.symbol)
-                            .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-                        Text(m.plainLabel)
-                            .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
-                            .lineLimit(1)
-                    }
-                    .foregroundStyle(disabled ? P.ink3.opacity(0.6) : (selected ? P.ink : P.ink2))
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 24)
-                    .background {
-                        if selected {
-                            TactileButtonFace(primary: false, pressed: false, cornerRadius: segmentRadius)
-                        } else if hovered == m && !disabled {
-                            RoundedRectangle(cornerRadius: segmentRadius, style: .continuous)
-                                .fill(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
-                        }
-                    }
-                    .contentShape(RoundedRectangle(cornerRadius: segmentRadius, style: .continuous))
-                }
-                .buttonStyle(TactilePressStyle())
-                .disabled(disabled)
-                .onHover { isOver in hovered = isOver ? m : (hovered == m ? nil : hovered) }
-                .xdiveTooltip(disabled ? "Enable Take over in Settings first" : m.note, visibleTriggerLabel: m.plainLabel)
-                .accessibilityLabel(m.plainLabel)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-            }
+            ForEach(modes, id: \.self, content: segment)
         }
         .padding(trackInset)
         .frame(height: TactileButtonStyle.height)
@@ -121,6 +90,41 @@ struct ModeSegments: View {
             trackShape.strokeBorder(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.06), lineWidth: 0.5)
         )
         .animation(Theme.Motion.snappy, value: mode)
+    }
+
+    private func segment(_ m: InputMode) -> some View {
+        let segmentRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 2)
+        let over: Color = colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)
+        let selected = mode == m
+        let disabled = m == .drive && !driveAllowed
+        let ink: Color = disabled ? P.ink3.opacity(0.6) : (selected ? P.ink : P.ink2)
+        return Button { if !disabled { mode = m } } label: {
+            HStack(spacing: 5) {
+                Image(systemName: m.symbol)
+                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                Text(m.plainLabel)
+                    .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
+                    .lineLimit(1)
+            }
+            .foregroundStyle(ink)
+            .frame(maxWidth: .infinity)
+            .frame(height: 24)
+            .background {
+                if selected {
+                    TactileButtonFace(primary: false, pressed: false, cornerRadius: segmentRadius)
+                } else if hovered == m && !disabled {
+                    RoundedRectangle(cornerRadius: segmentRadius, style: .continuous)
+                        .fill(over)
+                }
+            }
+            .contentShape(RoundedRectangle(cornerRadius: segmentRadius, style: .continuous))
+        }
+        .buttonStyle(TactilePressStyle())
+        .disabled(disabled)
+        .onHover { isOver in hovered = isOver ? m : (hovered == m ? nil : hovered) }
+        .xdiveTooltip(disabled ? "Enable Take over in Settings first" : m.note, visibleTriggerLabel: m.plainLabel)
+        .accessibilityLabel(m.plainLabel)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
