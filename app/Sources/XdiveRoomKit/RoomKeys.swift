@@ -26,7 +26,7 @@ public struct RoomKeys: View {
                 key(.draw, "Draw", isOn: room.isDrawing) { room.pressDraw() } face: { Image(systemName: "scribble.variable") }
                 key(.voice, "Microphone", isOn: room.isVoiceOn, width: isUpright ? 56 : 120) { room.pressVoice() } face: {
                     if room.isVoiceOn {
-                        VoiceLine(level: { room.page.voices.level(of: room.me, at: $0) }, colour: look.brandAccentColor)
+                        OwnVoice(room: room, colour: look.brandAccentColor)
                             .padding(.horizontal, isUpright ? 8 : 16).transition(.opacity.combined(with: .scale(scale: 0.6)))
                     } else {
                         Image(systemName: "mic.slash").transition(.opacity.combined(with: .scale(scale: 0.6)))
@@ -62,6 +62,19 @@ public struct RoomKeys: View {
     }
 
     private func way(_ title: String, _ symbol: String, _ act: @escaping () -> Void) -> some View { RoomWay(title, symbol) { act(); behind = nil } }
+}
+
+/// This person's own voice as a line, for an app whose bar has a key of its own for the microphone.
+public struct OwnVoice: View {
+    let room: LiveRoom
+    let colour: Color
+
+    public init(room: LiveRoom, colour: Color) {
+        self.room = room
+        self.colour = colour
+    }
+
+    public var body: some View { VoiceLine(level: { room.page.voices.level(of: room.me, at: $0) }, colour: colour) }
 }
 
 /// One key by the thumb, lit from within while it is on. A quick press does its one thing, a hold opens what is behind it.

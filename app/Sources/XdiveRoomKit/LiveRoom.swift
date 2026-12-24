@@ -49,6 +49,7 @@ public final class LiveRoom: ObservableObject {
     /// People who came in just now: their names show for a moment.
     @Published private(set) var fresh: Set<String> = []
 
+    private var isVoiceResting = false
     private var marks: [String] = []
     private var holds: Set<AnyCancellable> = []
     private var showing: Task<Void, Never>?
@@ -69,6 +70,7 @@ public final class LiveRoom: ObservableObject {
             hasInk = false
             isDrawing = false
             isQuiet = false
+            isVoiceResting = false
             opened = nil
             held = nil
             word = nil
@@ -86,7 +88,7 @@ public final class LiveRoom: ObservableObject {
         page.$isVoiceOn.removeDuplicates().dropFirst().sink { [weak self] isOn in
             self?.transport.setMicLive(isOn)
             self?.usesMicrophone(isOn)
-            self?.feel(isOn ? .voiceOn : .voiceOff)
+            if self?.isVoiceResting != true { self?.feel(isOn ? .voiceOn : .voiceOff) }
         }.store(in: &holds)
         page.$said.compactMap { $0 }.sink { [weak self] in self?.pageSaid($0) }.store(in: &holds)
     }
@@ -135,6 +137,17 @@ public final class LiveRoom: ObservableObject {
         if !page.isVoiceOn { usesMicrophone(true) }
         page.pressVoice()
         if page.isMicrophoneRefused { usesMicrophone(false); feel(.wrong) }
+    }
+
+    /// While the person talks to somebody else, the room doesn't hear them. It hears them again after, if it did before.
+    public func rest(_ isResting: Bool) {
+        if isResting, isVoiceOn {
+            isVoiceResting = true
+            pressVoice()
+        } else if !isResting, isVoiceResting {
+            isVoiceResting = false
+            if !isVoiceOn { pressVoice() }
+        }
     }
 
     public func pressDraw() {

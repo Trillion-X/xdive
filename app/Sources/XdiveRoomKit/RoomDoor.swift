@@ -12,9 +12,6 @@ struct RoomDoor: View {
     let leave: (() -> Void)?
     @StateObject private var camera = RoomCamera()
     @StateObject private var copied = CopiedLink()
-    @ViewState private var code = ""
-    @ViewState private var wrongs = 0
-    @ViewState private var isTyping = false
     @ViewState private var isBusy = false
     @ViewState private var problem: String?
     @ViewState private var refusedCode: String?
@@ -26,25 +23,22 @@ struct RoomDoor: View {
 
     var body: some View {
         RoomMiddle {
-            if !isTyping { window.transition(.scale(scale: 0.7).combined(with: .opacity)) }
+            window
         } words: {
             VStack(spacing: 24) {
                 Text(problem ?? title).font(look.font(.display)).foregroundStyle(look.inkColor).multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true).contentTransition(.opacity).id(problem ?? title).transition(.blurReplace)
-                if isTyping { CodeField(code: $code, wrongs: wrongs, isBusy: isBusy).onChange(of: code) { if code.count == 6 { Task { await enter() } } } }
                 main
                 if isSideways { others }
             }
         }
         .safeAreaInset(edge: .bottom) { if !isSideways { others.padding(.horizontal, 16).padding(.bottom, 12) } }
-        .aboveKeyboard()
         .overlay(alignment: .topTrailing) {
             if let leave {
                 Button(action: leave) { Image(systemName: "xmark").font(look.font(.symbol(17))).foregroundStyle(look.inkColor).frame(width: 48, height: 48).modifier(RoomGlass(isPressable: true)) }
                     .buttonStyle(RoomPress()).accessibilityLabel("Close").padding(16)
             }
         }
-        .animation(.room(isStill), value: isTyping)
         .animation(.room(isStill), value: camera.state)
         .animation(.room(isStill), value: copied.isThere)
         .animation(.room(isStill), value: problem)
@@ -69,7 +63,6 @@ struct RoomDoor: View {
     }
 
     private var title: String {
-        if isTyping { return "The code from your Mac" }
         switch camera.state {
         case .unasked: return "Look at the code on your Mac"
         case .looking: return "Point at the code on your Mac"
@@ -80,12 +73,10 @@ struct RoomDoor: View {
 
     @ViewBuilder
     private var main: some View {
-        if !isTyping {
-            switch camera.state {
-            case .unasked: RoomButton("Open the camera") { Task { await camera.ask() } }
-            case .refused: RoomButton("Open Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
-            case .looking, .none: EmptyView()
-            }
+        switch camera.state {
+        case .unasked: RoomButton("Open the camera") { Task { await camera.ask() } }
+        case .refused: RoomButton("Open Settings") { if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) } }
+        case .looking, .none: EmptyView()
         }
     }
 
@@ -105,16 +96,11 @@ struct RoomDoor: View {
                 .modifier(RoomGlass(corner: look.radiusOuter))
                 .transition(isStill ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
-            HStack(spacing: 8) {
-                quiet(!isTyping ? "Type a code" : camera.state == .none ? "Use a link" : "Use the camera") { isTyping.toggle(); problem = nil; code = "" }
-                if let controlPhone { quiet("Control this phone", controlPhone) }
+            if let controlPhone {
+                Button(action: controlPhone) { Text("Control this phone").font(look.font(.callout)).foregroundStyle(look.inkSecondaryColor).padding(.horizontal, 12).frame(minHeight: 44) }.buttonStyle(RoomPress())
             }
         }
         .frame(maxWidth: 400)
-    }
-
-    private func quiet(_ title: String, _ act: @escaping () -> Void) -> some View {
-        Button(action: act) { Text(title).font(look.font(.callout)).foregroundStyle(look.inkSecondaryColor).padding(.horizontal, 12).frame(minHeight: 44) }.buttonStyle(RoomPress())
     }
 
     // MARK: Going in
@@ -145,33 +131,13 @@ struct RoomDoor: View {
         do { try await room.transport.join(linkString: words) } catch { wrong("That link isn't a room's") }
     }
 
-    private func enter() async {
-        isBusy = true
-        defer { isBusy = false }
-        do {
-            let answer = try await room.transport.redeemWatchPairCode(code, origin: config.defaultJoinOrigin)
-            guard let origin = URL(string: answer.originURL) else { throw RoomTransportError.invalidEndpoint }
-            // With the room's key there is a page to show. Without it, the phone is in the room but sees no picture.
-            if let key = answer.e2eeKeyBase64URL.flatMap(RoomFragmentLink.base64URLDecode), let link = try? RoomFragmentLink(roomID: answer.roomID, token: answer.watchRoomToken, keyData: key, origin: origin) {
-                try await room.transport.join(link: link)
-            } else {
-                await room.transport.connect(roomID: answer.roomID, origin: origin, bearerToken: answer.watchRoomToken)
-            }
-        } catch is URLError {
-            wrong("No internet. Try again when it is back.")
-        } catch {
-            wrong("That code opens no room")
-        }
-    }
-
     /// What was wrong is said for a moment. It stays when it is why this door is here at all: the link they tapped opened no room.
     private func wrong(_ words: String, stays: Bool = false) {
         problem = words
-        wrongs += 1
         room.feel(.wrong)
         if !stays { Task {
             try? await Task.sleep(nanoseconds: 2_800_000_000)
-            if problem == words { problem = nil; code = "" }
+            if problem == words { problem = nil }
         } }
     }
 }
