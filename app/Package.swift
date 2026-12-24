@@ -87,7 +87,7 @@ let package = Package(
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
                 .product(name: "TrillionScreens", package: "ScreenLookMacChrome"),
             ],
-            resources: [.process("Resources"), .copy("AvatarPacks")],
+            resources: [.process("Resources"), .copy("AvatarPacks"), .copy("mac-look"), .copy("mac-look-app")],
             swiftSettings: v5,
             linkerSettings: [
                 .linkedFramework("ScreenCaptureKit"),

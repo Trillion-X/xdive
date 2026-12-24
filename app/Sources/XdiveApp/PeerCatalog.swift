@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import Foundation
 import SwiftUI
 import XdiveClient

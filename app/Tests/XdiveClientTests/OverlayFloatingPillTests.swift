@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import CoreGraphics
 import Foundation
 import SwiftUI
@@ -375,10 +376,9 @@ import XdiveCore
     }
 
     @Test func tactilePressStyleAndPopoverScaleAnchorFollowDesignSystemMotionContract() {
-        let textPress = TactilePressStyle()
-        let iconPress = TactilePressStyle(isIcon: true)
-        #expect(textPress.pressedScale == 0.97)
-        #expect(iconPress.pressedScale == 0.95)
+        let press = MacLook.current.rows(PressLook.self)
+        #expect(press.pressScale.text == 0.97)
+        #expect(press.pressScale.icon == 0.95)
         #expect(Theme.Duration.press == 0.08)
         #expect(Theme.Duration.release == 0.15)
         #expect(Theme.Duration.overlayEnter == 0.25)

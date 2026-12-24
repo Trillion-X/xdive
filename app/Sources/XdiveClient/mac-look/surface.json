@@ -1,0 +1,103 @@
+{
+  "_about": "Family surface: wells, glass faces, hairline dividers, prism light, edge fades and the settings top scrim. These rows are the app's look. A colour is {light, dark} or one string: a key of screen-look-palette.json, or #RRGGBB, #RRGGBBAA or gray:N, with an optional @opacity. Stops: location runs 0 (top or start) to 1 (bottom or end); a fade's value is how far it dims (the mask is 1 - value x progress) or how opaque its wash is (0 is clear).",
+  "well": {
+    "cornerRadius": 12,
+    "rest": { "light": "#000000@0.045", "dark": "#FFFFFF@0.07" },
+    "focused": { "light": "#000000@0.06", "dark": "#FFFFFF@0.095" },
+    "lifted": { "light": "#000000@0.072", "dark": "#FFFFFF@0.115" },
+    "error": { "light": "cutaway@0.10", "dark": "cutaway@0.15" },
+    "focusMotion": null
+  },
+  "glass": {
+    "cornerRadius": 8,
+    "well": "glass_well",
+    "hover": "glass_hover",
+    "activeOverlay": null,
+    "raisedFaceFollowsHover": false
+  },
+  "hairline": {
+    "thickness": 0.5,
+    "colour": "hairline"
+  },
+  "prism": {
+    "boost": 0.65,
+    "height": 148,
+    "referenceWidth": 548,
+    "minimumScale": 1,
+    "spacing": -26,
+    "offsetX": 8,
+    "offsetY": -24,
+    "glows": [
+      { "colour": "prism_warm", "width": 124, "height": 76, "blur": 34 },
+      { "colour": "prism_coral", "width": 108, "height": 72, "blur": 36 },
+      { "colour": "prism_violet", "width": 104, "height": 74, "blur": 36 },
+      { "colour": "prism_cobalt", "width": 120, "height": 76, "blur": 34 }
+    ],
+    "maskStops": [
+      { "location": 0, "value": 1 },
+      { "location": 0.16, "value": 0.92 },
+      { "location": 0.46, "value": 0.46 },
+      { "location": 0.78, "value": 0.1 },
+      { "location": 1, "value": 0 }
+    ]
+  },
+  "scrollFade": {
+    "topHeight": 46,
+    "bottomHeight": 44,
+    "startOverflow": 2,
+    "fullOverflow": 24,
+    "scrollableFloor": 0,
+    "scrollableSlack": 4,
+    "steps": 20,
+    "progressMotion": { "spring": { "response": 0.28, "damping": 0.82 } },
+    "topStops": [
+      { "location": 0, "value": 1 },
+      { "location": 0.18, "value": 1 },
+      { "location": 0.38, "value": 0.88 },
+      { "location": 0.62, "value": 0.54 },
+      { "location": 0.84, "value": 0.18 },
+      { "location": 1, "value": 0 }
+    ],
+    "bottomStops": [
+      { "location": 0, "value": 0 },
+      { "location": 0.16, "value": 0.18 },
+      { "location": 0.38, "value": 0.54 },
+      { "location": 0.62, "value": 0.88 },
+      { "location": 0.82, "value": 1 },
+      { "location": 1, "value": 1 }
+    ]
+  },
+  "edgeFeather": {
+    "colour": "popover_glass_backing",
+    "topStops": [
+      { "location": 0, "value": 0.96 },
+      { "location": 0.36, "value": 0.86 },
+      { "location": 0.66, "value": 0.48 },
+      { "location": 0.86, "value": 0.14 },
+      { "location": 1, "value": 0 }
+    ],
+    "bottomStops": [
+      { "location": 0, "value": 0 },
+      { "location": 0.14, "value": 0.14 },
+      { "location": 0.34, "value": 0.48 },
+      { "location": 0.64, "value": 0.86 },
+      { "location": 1, "value": 0.96 }
+    ]
+  },
+  "topScrim": {
+    "height": 62,
+    "scrollStart": 16,
+    "scrollFull": 48,
+    "materialStops": [
+      { "location": 0, "value": 0.9 },
+      { "location": 0.55, "value": 0.55 },
+      { "location": 1, "value": 0 }
+    ],
+    "tintStops": [
+      { "location": 0, "value": 0.76 },
+      { "location": 0.45, "value": 0.48 },
+      { "location": 0.78, "value": 0.16 },
+      { "location": 1, "value": 0 }
+    ]
+  }
+}

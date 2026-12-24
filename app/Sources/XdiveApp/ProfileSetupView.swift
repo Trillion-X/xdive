@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import AVFoundation
 import CoreImage
 import Darwin
@@ -1303,7 +1304,7 @@ struct ProfileSetupView: View {
             liveListeningSection
             ProfileTriggersSettingsSection(store: state.profileTriggers)
             MultimodalGazeGesturesSection()
-            ChimesAndSchedulesSettingsSection(store: state.chimesAndSchedules)
+            ChimesAndSchedulesSettingsSection(store: state.chimesAndSchedules, actors: state.actors)
             if let error = controller.errorMessage {
                 Text(error)
                     .font(T.callout)

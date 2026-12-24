@@ -1,0 +1,456 @@
+{
+  "what_this_is": "Quiet-hours cases shared by the rules side (JavaScript: do-work/quiet-hours.mjs) and the Mac sound player (Swift: ScreenLookMacChrome/QuietHours.swift). Each case gives rows, the instant (with its UTC offset), and the time zone the clock is read in. expect_id is the first active row's id, or null. voice_schedule_cases check the voice app's schedule reader.",
+  "row_shape": {
+    "id": "text",
+    "label": "text",
+    "days": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7
+    ],
+    "start": "HH:MM",
+    "end": "HH:MM (exclusive)",
+    "enabled": true,
+    "note": "days are ISO weekdays, 1 = Monday ... 7 = Sunday; a row whose end is earlier than its start runs past midnight and belongs to the day it started"
+  },
+  "cases": [
+    {
+      "name": "overnight window, before midnight",
+      "time_zone": "America/Toronto",
+      "now": "2026-12-23T23:30:00-05:00",
+      "rows": [
+        {
+          "id": "night",
+          "label": "Night",
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "start": "22:00",
+          "end": "08:00",
+          "enabled": true
+        }
+      ],
+      "expect_id": "night"
+    },
+    {
+      "name": "overnight window, after midnight, started the day before",
+      "time_zone": "America/Toronto",
+      "now": "2026-12-23T02:00:00-05:00",
+      "rows": [
+        {
+          "id": "night",
+          "label": "Night",
+          "days": [
+            2
+          ],
+          "start": "22:00",
+          "end": "08:00",
+          "enabled": true
+        }
+      ],
+      "expect_id": "night"
+    },
+    {
+      "name": "after midnight, but the day before is not listed",
+      "time_zone": "America/Toronto",
+      "now": "2026-12-23T02:00:00-05:00",
+      "rows": [
+        {
+          "id": "night",
+          "label": "Night",
+          "days": [
+            3
+          ],
+          "start": "22:00",
+          "end": "08:00",
+          "enabled": true
+        }
+      ],
+      "expect_id": null
+    },
+    {
+      "name": "one minute before the start",
+      "time_zone": "America/Toronto",
+      "now": "2026-12-23T21:59:00-05:00",
+      "rows": [
+        {
+          "id": "night",
+          "label": "Night",
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "start": "22:00",
+          "end": "08:00",
+          "enabled": true
+        }
+      ],
+      "expect_id": null
+    },
+    {
+      "name": "the start minute is inside",
+      "time_zone": "America/Toronto",
+      "now": "2026-12-23T22:00:00-05:00",
+      "rows": [
+        {
+          "id": "night",
+          "label": "Night",
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "start": "22:00",
+          "end": "08:00",
+          "enabled": true
+        }
+      ],
+      "expect_id": "night"
+    },
+    {
+      "name": "the end minute is outside",
+      "time_zone": "America/Toronto",
+      "now": "2026-12-24T08:00:00-05:00",
+      "rows": [
+        {
+          "id": "night",
+          "label": "Night",
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "start": "22:00",
+          "end": "08:00",
+          "enabled": true
+        }
+      ],
+      "expect_id": null
+    },
+    {
+      "name": "a disabled row is never active",
+      "time_zone": "America/Toronto",
+      "now": "2026-12-23T23:30:00-05:00",
+      "rows": [
+        {
+          "id": "night",
+          "label": "Night",
+          "days": [
+            3
+          ],
+          "start": "22:00",
+          "end": "08:00",
+          "enabled": false
+        }
+      ],
+      "expect_id": null
+    },
+    {
+      "name": "same-day window, inside",
+      "time_zone": "America/Toronto",
+      "now": "2026-12-23T10:00:00-05:00",
+      "rows": [
+        {
+          "id": "focus",
+          "label": "Focus",
+          "days": [
+            3
+          ],
+          "start": "09:00",
+          "end": "11:30",
+          "enabled": true
+        }
+      ],
+      "expect_id": "focus"
+    },
+    {
+      "name": "same-day window, the end minute is outside",
+      "time_zone": "America/Toronto",
+      "now": "2026-12-23T11:30:00-05:00",
+      "rows": [
+        {
+          "id": "focus",
+          "label": "Focus",
+          "days": [
+            3
+          ],
+          "start": "09:00",
+          "end": "11:30",
+          "enabled": true
+        }
+      ],
+      "expect_id": null
+    },
+    {
+      "name": "a time that is not HH:MM is never active",
+      "time_zone": "America/Toronto",
+      "now": "2026-12-23T23:30:00-05:00",
+      "rows": [
+        {
+          "id": "bad",
+          "label": "Bad",
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "start": "25:00",
+          "end": "08:00",
+          "enabled": true
+        }
+      ],
+      "expect_id": null
+    },
+    {
+      "name": "no rows",
+      "time_zone": "America/Toronto",
+      "now": "2026-12-23T23:30:00-05:00",
+      "rows": [],
+      "expect_id": null
+    },
+    {
+      "name": "the time zone decides the day: Tokyo is outside",
+      "time_zone": "Asia/Tokyo",
+      "now": "2026-12-24T03:30:00Z",
+      "rows": [
+        {
+          "id": "night",
+          "label": "Night",
+          "days": [
+            3
+          ],
+          "start": "22:00",
+          "end": "08:00",
+          "enabled": true
+        }
+      ],
+      "expect_id": null
+    },
+    {
+      "name": "the same instant in Toronto is inside",
+      "time_zone": "America/Toronto",
+      "now": "2026-12-24T03:30:00Z",
+      "rows": [
+        {
+          "id": "night",
+          "label": "Night",
+          "days": [
+            3
+          ],
+          "start": "22:00",
+          "end": "08:00",
+          "enabled": true
+        }
+      ],
+      "expect_id": "night"
+    },
+    {
+      "name": "the first active row in list order wins",
+      "time_zone": "America/Toronto",
+      "now": "2026-12-23T23:30:00-05:00",
+      "rows": [
+        {
+          "id": "late",
+          "label": "Late",
+          "days": [
+            3
+          ],
+          "start": "23:00",
+          "end": "23:59",
+          "enabled": true
+        },
+        {
+          "id": "night",
+          "label": "Night",
+          "days": [
+            3
+          ],
+          "start": "22:00",
+          "end": "08:00",
+          "enabled": true
+        }
+      ],
+      "expect_id": "late"
+    }
+  ],
+  "voice_schedule_cases": [
+    {
+      "name": "a window that asks for quiet is kept, and a disabled window stays disabled",
+      "doc": {
+        "schedules": [
+          {
+            "id": "sched-night-dnd",
+            "label": "Quiet hours",
+            "days": [
+              "mon",
+              "tue",
+              "wed",
+              "thu",
+              "fri",
+              "sat",
+              "sun"
+            ],
+            "start_hhmm": "22:00",
+            "end_hhmm": "08:00",
+            "posture": "dnd",
+            "enabled": false
+          }
+        ]
+      },
+      "expect_rows": [
+        {
+          "id": "sched-night-dnd",
+          "label": "Quiet hours",
+          "days": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "start": "22:00",
+          "end": "08:00",
+          "enabled": false
+        }
+      ]
+    },
+    {
+      "name": "open postures are not quiet",
+      "doc": {
+        "schedules": [
+          {
+            "id": "open",
+            "label": "Open",
+            "days": [
+              "mon"
+            ],
+            "start_hhmm": "09:00",
+            "end_hhmm": "10:00",
+            "posture": "Open",
+            "enabled": true
+          },
+          {
+            "id": "knock",
+            "label": "Knock",
+            "days": [
+              "mon"
+            ],
+            "start_hhmm": "09:00",
+            "end_hhmm": "10:00",
+            "posture": "knock",
+            "enabled": true
+          }
+        ]
+      },
+      "expect_rows": []
+    },
+    {
+      "name": "a short clock is padded and days come out sorted and unique",
+      "doc": {
+        "schedules": [
+          {
+            "id": "focus",
+            "label": "Focus",
+            "days": [
+              "fri",
+              "mon",
+              "Mon"
+            ],
+            "start_hhmm": "9:00",
+            "end_hhmm": "11:30",
+            "posture": "lock",
+            "enabled": true
+          }
+        ]
+      },
+      "expect_rows": [
+        {
+          "id": "focus",
+          "label": "Focus",
+          "days": [
+            1,
+            5
+          ],
+          "start": "09:00",
+          "end": "11:30",
+          "enabled": true
+        }
+      ]
+    },
+    {
+      "name": "unknown days and bad clocks are dropped; a missing id gets quiet-1",
+      "doc": {
+        "schedules": [
+          {
+            "days": [
+              "xyz"
+            ],
+            "start_hhmm": "09:00",
+            "end_hhmm": "10:00",
+            "posture": "dnd"
+          },
+          {
+            "days": [
+              "sat",
+              "sun"
+            ],
+            "start_hhmm": "25:00",
+            "end_hhmm": "10:00",
+            "posture": "dnd"
+          },
+          {
+            "days": [
+              "sun",
+              "sat"
+            ],
+            "start_hhmm": "23:00",
+            "end_hhmm": "06:00",
+            "posture": "dnd"
+          }
+        ]
+      },
+      "expect_rows": [
+        {
+          "id": "quiet-1",
+          "label": "Quiet hours",
+          "days": [
+            6,
+            7
+          ],
+          "start": "23:00",
+          "end": "06:00",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

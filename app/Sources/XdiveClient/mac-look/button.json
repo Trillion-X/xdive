@@ -1,0 +1,105 @@
+{
+  "cornerRadius": 8,
+  "primary": {
+    "fill": {
+      "rest": "canopy",
+      "hover": "canopy_hi",
+      "pressed": "canopy_deep"
+    },
+    "sheenTop": {
+      "rest": "#FFFFFF@0.16",
+      "hover": "#FFFFFF@0.24"
+    },
+    "sheenBottom": "#000000@0.10",
+    "highlight": {
+      "rest": "#FFFFFF@0.30",
+      "hover": "#FFFFFF@0.42",
+      "pressed": "#000000@0.12"
+    },
+    "edge": "#000000@0.22",
+    "contact": "#191919@0.16",
+    "drop": "#191919@0.14"
+  },
+  "secondary": {
+    "fill": {
+      "rest": {
+        "light": "#FFFFFF",
+        "dark": "gray:0.21"
+      },
+      "hover": {
+        "light": "gray:0.98",
+        "dark": "gray:0.26"
+      },
+      "pressed": {
+        "light": "gray:0.96",
+        "dark": "gray:0.17"
+      }
+    },
+    "sheenTop": {
+      "rest": {
+        "light": "#FFFFFF@0",
+        "dark": "#FFFFFF@0.06"
+      },
+      "hover": {
+        "light": "#FFFFFF@0",
+        "dark": "#FFFFFF@0.11"
+      }
+    },
+    "sheenBottom": {
+      "light": "#000000@0.025",
+      "dark": "#000000@0.08"
+    },
+    "highlight": {
+      "rest": {
+        "light": "#000000@0.09",
+        "dark": "#FFFFFF@0.24"
+      },
+      "hover": {
+        "light": "#000000@0.14",
+        "dark": "#FFFFFF@0.32"
+      },
+      "pressed": {
+        "light": "#000000@0.04",
+        "dark": "#FFFFFF@0.10"
+      }
+    },
+    "edge": {
+      "light": "#000000@0.14",
+      "dark": "#000000@0.45"
+    },
+    "contact": {
+      "light": "#000000@0.07",
+      "dark": "#000000@0.45"
+    },
+    "drop": {
+      "rest": {
+        "light": "#000000@0.06",
+        "dark": "#000000@0.30"
+      },
+      "hover": {
+        "light": "#000000@0.06",
+        "dark": "#000000@0.38"
+      }
+    }
+  },
+  "contactShadow": {
+    "radius": 0.5,
+    "y": 1
+  },
+  "dropShadow": {
+    "rest": {
+      "radius": 4,
+      "y": 3
+    },
+    "hover": {
+      "radius": 5.5,
+      "y": 3.5
+    }
+  },
+  "hoverMotion": {
+    "spring": {
+      "response": 0.28,
+      "damping": 0.82
+    }
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "keycap": {
+    "fontSize": 11,
+    "fontWeight": "semibold",
+    "horizontalPadding": 6,
+    "height": 20,
+    "cornerRadius": 6,
+    "text": "ink_2",
+    "fill": "glass_well",
+    "stroke": "glass_border",
+    "strokeWidth": 0.5,
+    "lit": {
+      "text": "canopy",
+      "fill": "canopy_soft",
+      "stroke": "canopy",
+      "strokeWidth": 1.0
+    },
+    "raised": {
+      "fontSize": 13.5,
+      "fontWeight": "semibold",
+      "rounded": true,
+      "text": "ink",
+      "horizontalPadding": 11,
+      "minWidth": 40,
+      "minHeight": 32
+    }
+  },
+  "wrap": {
+    "horizontalSpacing": 4,
+    "verticalSpacing": 4,
+    "fillsProposal": true,
+    "gapAfterEmpty": true,
+    "placementTolerance": 0.5
+  },
+  "dragGrip": {
+    "width": 12,
+    "height": 18,
+    "rows": 3,
+    "columns": 2,
+    "dotSize": 2.2,
+    "dotSpacing": 2.5,
+    "dot": "ink_3",
+    "opacity": {
+      "dragging": 0.95,
+      "visible": 0.72,
+      "hidden": 0.28
+    },
+    "minimumDistance": 2,
+    "visibilityMotion": {
+      "spring": {
+        "response": 0.28,
+        "damping": 0.82
+      }
+    }
+  },
+  "progressRing": {
+    "diameter": 24,
+    "lineWidth": 2.2,
+    "track": {
+      "light": "#000000@0.1185882353",
+      "dark": "#FFFFFF@0.1185882353"
+    },
+    "labelFontSize": 9.5,
+    "labelFontWeight": "semibold",
+    "label": "ink_2",
+    "inset": 2
+  }
+}

@@ -1,0 +1,30 @@
+{
+  "pressScale": {
+    "text": 0.97,
+    "icon": 0.95
+  },
+  "hoverScale": null,
+  "hoverBrightness": 0,
+  "pressedOpacity": 0.86,
+  "gatedByEnabled": true,
+  "pressMotion": {
+    "easeOut": {
+      "seconds": 0.08
+    }
+  },
+  "releaseMotion": {
+    "curve": {
+      "x1": 0.22,
+      "y1": 1,
+      "x2": 0.36,
+      "y2": 1,
+      "seconds": 0.15
+    }
+  },
+  "hoverMotion": {
+    "spring": {
+      "response": 0.28,
+      "damping": 0.82
+    }
+  }
+}

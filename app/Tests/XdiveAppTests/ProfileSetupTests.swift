@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import CoreVideo
 import Foundation
 import SharedCameraBus

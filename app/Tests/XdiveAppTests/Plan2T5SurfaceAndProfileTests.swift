@@ -279,12 +279,11 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         defer { defaults.removePersistentDomain(forName: suite) }
         let engine = SoundFeedbackEngine(defaults: defaults)
         engine.globalPlayRule = "always"
-        var played: [SoundCueResolvedSource] = []
-        engine.playbackHook = { _, source, _ in played.append(source); return true }
+        engine.checkOnly = true
 
         #expect(engine.trigger(.agentFinished, chime: store.chime(for: .agentFinished, actor: ["Tester"])))
-        guard case .chime(let preset)? = played.last else { Issue.record("played \(played)"); return }
-        #expect(preset.id == "chime:water-drop")
+        guard case .wouldPlay(let label, nil, _)? = engine.lastAnswer else { Issue.record("answered \(String(describing: engine.lastAnswer))"); return }
+        #expect(label == "Water Drop")
         #expect(!engine.trigger(.agentFinished, chime: store.chime(for: .agentFinished, actor: ["builder"])), "silent for Builder")
         done.enabled = false
         store.updateChime(done)

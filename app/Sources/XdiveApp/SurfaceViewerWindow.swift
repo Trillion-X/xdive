@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import Combine
 import CoreGraphics
 import SwiftUI

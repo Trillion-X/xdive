@@ -61,10 +61,6 @@
       "part_of": "screen:xdive/pane-general"
     },
     {
-      "symbol": "BorderlessTonalGlassWell",
-      "part_of": "screen:xdive/onboarding"
-    },
-    {
       "symbol": "BuddyGlyph",
       "part_of": "screen:xdive/screen-overlay"
     },
@@ -75,10 +71,6 @@
     {
       "symbol": "BuddyView",
       "part_of": "screen:xdive/screen-overlay"
-    },
-    {
-      "symbol": "CanopySwitchTrack",
-      "part_of": "screen:xdive/settings"
     },
     {
       "symbol": "CapabilityToggleCell",
@@ -169,10 +161,6 @@
       "part_of": "screen:xdive/pane-general"
     },
     {
-      "symbol": "GlassSurfaceBackground",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
       "symbol": "GlobsAvatarView",
       "part_of": "screen:xdive/pane-general"
     },
@@ -211,10 +199,6 @@
     {
       "symbol": "InlineHarnessSetupDrawer",
       "part_of": "screen:xdive/pane-harnesses"
-    },
-    {
-      "symbol": "Keycap",
-      "part_of": "screen:xdive/settings"
     },
     {
       "symbol": "LabelPill",
@@ -425,10 +409,6 @@
       "part_of": "screen:xdive/settings"
     },
     {
-      "symbol": "SectionHeader",
-      "part_of": "screen:xdive/settings"
-    },
-    {
       "symbol": "SettingHelpAnimatedPanelRoot",
       "part_of": "screen:xdive/setting-help"
     },
@@ -527,10 +507,6 @@
     {
       "symbol": "SupplementalProviderCircleBadge",
       "part_of": "screen:xdive/pane-general"
-    },
-    {
-      "symbol": "TactileButtonFace",
-      "part_of": "screen:xdive/menu-bar-popover"
     },
     {
       "symbol": "TactileDestructiveButtonFace",

@@ -1,0 +1,19 @@
+{
+  "keycap": {
+    "fontWeight": "regular",
+    "height": 20,
+    "lit": {
+      "text": "ink_2",
+      "fill": "glass_well",
+      "stroke": "canopy",
+      "strokeWidth": 1.25
+    }
+  },
+  "wrap": {
+    "horizontalSpacing": 3.5,
+    "verticalSpacing": 2,
+    "fillsProposal": false,
+    "gapAfterEmpty": false,
+    "placementTolerance": 0
+  }
+}

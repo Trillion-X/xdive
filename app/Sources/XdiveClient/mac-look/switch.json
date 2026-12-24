@@ -1,0 +1,68 @@
+{
+  "trackWidth": 44,
+  "trackHeight": 22,
+  "trackCornerRadius": 7,
+  "trackInset": 2,
+  "thumbWidth": 22,
+  "thumbHeight": 18,
+  "thumbCornerRadius": 5,
+  "gradientScale": 2.8,
+  "offBorderWidth": 0.5,
+  "onStrokeWidth": 1,
+  "accent": "canopy",
+  "muted": {
+    "light": "#000000@0.14",
+    "dark": "#FFFFFF@0.16"
+  },
+  "onStroke": "#000000@0.05",
+  "offBorder": {
+    "light": "#000000@0.08",
+    "dark": "#FFFFFF@0.08"
+  },
+  "thumbFill": "#FFFFFF",
+  "thumbShadows": [
+    {
+      "radius": 0.5,
+      "y": 0,
+      "on": "#000000@0.08",
+      "off": "#000000@0.06"
+    },
+    {
+      "radius": 1,
+      "y": 1,
+      "on": "#000000@0.12",
+      "off": "#000000@0.10"
+    },
+    {
+      "radius": 2,
+      "y": 1.2,
+      "on": "#000000@0.18",
+      "off": "#000000@0.12"
+    }
+  ],
+  "onInnerShadow": {
+    "colour": "#000000@0.10",
+    "lineWidth": 1.5,
+    "blur": 1,
+    "offsetY": 1.5
+  },
+  "disabledOpacity": 0.5,
+  "onMotion": {
+    "curve": {
+      "x1": 0.26,
+      "y1": 0.75,
+      "x2": 0.38,
+      "y2": 0.45,
+      "seconds": 0.25
+    }
+  },
+  "offMotion": {
+    "curve": {
+      "x1": 0.26,
+      "y1": 0.75,
+      "x2": 0.38,
+      "y2": 0.45,
+      "seconds": 0.125
+    }
+  }
+}

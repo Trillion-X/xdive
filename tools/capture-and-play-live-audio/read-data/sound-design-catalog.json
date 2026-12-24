@@ -38,7 +38,8 @@
       ".mp3",
       ".aiff",
       ".m4a",
-      ".caf"
+      ".caf",
+      ".aif"
     ],
     "default_pack": "crisp-glass",
     "default_volume": 0.72,
@@ -51,7 +52,8 @@
       "short_label": "Chat closed",
       "description": "Only when chat is closed or you're away",
       "symbol": "eye.slash",
-      "predicate": "!ui.chat_visible && !schedule.dnd_active"
+      "predicate": "!ui.chat_visible && !schedule.dnd_active",
+      "plain_predicate": "!chat expanded && !do not disturb"
     },
     {
       "id": "when_chat_open",
@@ -59,7 +61,8 @@
       "short_label": "Chat open",
       "description": "Only while Coordinator chat is open",
       "symbol": "eye",
-      "predicate": "ui.chat_visible && !schedule.dnd_active"
+      "predicate": "ui.chat_visible && !schedule.dnd_active",
+      "plain_predicate": "chat expanded && !do not disturb"
     },
     {
       "id": "always",
@@ -67,7 +70,8 @@
       "short_label": "Always",
       "description": "Play whether chat is open or closed",
       "symbol": "speaker.wave.2",
-      "predicate": "!schedule.dnd_active"
+      "predicate": "!schedule.dnd_active",
+      "plain_predicate": "!do not disturb"
     },
     {
       "id": "off",
@@ -75,7 +79,8 @@
       "short_label": "Off",
       "description": "Muted for this event",
       "symbol": "speaker.slash",
-      "predicate": "false"
+      "predicate": "false",
+      "plain_predicate": "false"
     }
   ],
   "sound_cue_events": [
@@ -533,6 +538,365 @@
       "description": "Explicitly mute audio feedback for the matched actor and event."
     }
   },
+  "stream_chime_presets": [
+    {
+      "uri": "chime:soft-marimba",
+      "label": "Soft Marimba",
+      "description": "Warm two-note major third chime",
+      "listed": true,
+      "notes": [
+        {
+          "freq_hz": 523.25,
+          "start_ms": 0,
+          "duration_ms": 115,
+          "gain": 0.7,
+          "attack_ms": 4,
+          "decay_ms": 75,
+          "harmonics": [
+            {
+              "ratio": 2.0,
+              "gain": 0.18
+            },
+            {
+              "ratio": 4.0,
+              "gain": 0.05
+            }
+          ]
+        },
+        {
+          "freq_hz": 659.25,
+          "start_ms": 58,
+          "duration_ms": 150,
+          "gain": 0.78,
+          "attack_ms": 4,
+          "decay_ms": 95,
+          "harmonics": [
+            {
+              "ratio": 2.0,
+              "gain": 0.16
+            },
+            {
+              "ratio": 4.0,
+              "gain": 0.04
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "uri": "chime:gentle-bell",
+      "label": "Gentle Bell",
+      "description": "Clear crystalline bell ping",
+      "listed": true,
+      "notes": [
+        {
+          "freq_hz": 783.99,
+          "start_ms": 0,
+          "duration_ms": 195,
+          "gain": 0.76,
+          "attack_ms": 3,
+          "decay_ms": 135,
+          "harmonics": [
+            {
+              "ratio": 2.0,
+              "gain": 0.22
+            },
+            {
+              "ratio": 2.76,
+              "gain": 0.1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "uri": "chime:crisp-drop",
+      "label": "Crisp Drop",
+      "description": "Clean rising droplet tone",
+      "listed": true,
+      "aliases": [
+        "chime:water-drop"
+      ],
+      "notes": [
+        {
+          "freq_hz": 587.33,
+          "freq_end_hz": 880.0,
+          "start_ms": 0,
+          "duration_ms": 92,
+          "gain": 0.74,
+          "attack_ms": 3,
+          "decay_ms": 55,
+          "harmonics": [
+            {
+              "ratio": 2.0,
+              "gain": 0.12
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "uri": "chime:subtle-tick",
+      "label": "Subtle Tick",
+      "description": "Ultra-short tactile click",
+      "listed": true,
+      "notes": [
+        {
+          "freq_hz": 1180.0,
+          "freq_end_hz": 980.0,
+          "start_ms": 0,
+          "duration_ms": 26,
+          "gain": 0.54,
+          "attack_ms": 1,
+          "decay_ms": 14,
+          "harmonics": [
+            {
+              "ratio": 2.0,
+              "gain": 0.08
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "uri": "chime:warm-chord",
+      "label": "Warm Chord",
+      "description": "Soft ascending triad for VIPs and milestones",
+      "listed": true,
+      "notes": [
+        {
+          "freq_hz": 523.25,
+          "start_ms": 0,
+          "duration_ms": 150,
+          "gain": 0.56,
+          "attack_ms": 4,
+          "decay_ms": 95,
+          "harmonics": [
+            {
+              "ratio": 2.0,
+              "gain": 0.14
+            }
+          ]
+        },
+        {
+          "freq_hz": 659.25,
+          "start_ms": 42,
+          "duration_ms": 170,
+          "gain": 0.6,
+          "attack_ms": 4,
+          "decay_ms": 110,
+          "harmonics": [
+            {
+              "ratio": 2.0,
+              "gain": 0.14
+            }
+          ]
+        },
+        {
+          "freq_hz": 783.99,
+          "start_ms": 84,
+          "duration_ms": 210,
+          "gain": 0.64,
+          "attack_ms": 4,
+          "decay_ms": 135,
+          "harmonics": [
+            {
+              "ratio": 2.0,
+              "gain": 0.12
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "uri": "chime:sonar-ping",
+      "label": "Sonar Ping",
+      "description": "Calm resonant studio ping",
+      "listed": true,
+      "notes": [
+        {
+          "freq_hz": 880.0,
+          "start_ms": 0,
+          "duration_ms": 220,
+          "gain": 0.68,
+          "attack_ms": 5,
+          "decay_ms": 155,
+          "harmonics": [
+            {
+              "ratio": 2.0,
+              "gain": 0.1
+            }
+          ]
+        },
+        {
+          "freq_hz": 1318.5,
+          "start_ms": 90,
+          "duration_ms": 180,
+          "gain": 0.42,
+          "attack_ms": 6,
+          "decay_ms": 120,
+          "harmonics": []
+        }
+      ]
+    },
+    {
+      "uri": "chime:low-pulse",
+      "label": "Low Pulse",
+      "description": "Calm descending alert tone",
+      "listed": false,
+      "notes": [
+        {
+          "freq_hz": 329.63,
+          "start_ms": 0,
+          "duration_ms": 95,
+          "gain": 0.72,
+          "attack_ms": 5,
+          "decay_ms": 65,
+          "harmonics": [
+            {
+              "ratio": 2.0,
+              "gain": 0.12
+            }
+          ]
+        },
+        {
+          "freq_hz": 261.63,
+          "start_ms": 72,
+          "duration_ms": 130,
+          "gain": 0.7,
+          "attack_ms": 5,
+          "decay_ms": 90,
+          "harmonics": [
+            {
+              "ratio": 2.0,
+              "gain": 0.1
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "uri": "chime:wood-knock",
+      "label": "Wood Knock",
+      "description": "Subtle double percussive tap",
+      "listed": false,
+      "notes": [
+        {
+          "freq_hz": 440.0,
+          "start_ms": 0,
+          "duration_ms": 48,
+          "gain": 0.8,
+          "attack_ms": 1.5,
+          "decay_ms": 28,
+          "harmonics": [
+            {
+              "ratio": 1.58,
+              "gain": 0.24
+            }
+          ]
+        },
+        {
+          "freq_hz": 493.88,
+          "start_ms": 78,
+          "duration_ms": 52,
+          "gain": 0.78,
+          "attack_ms": 1.5,
+          "decay_ms": 30,
+          "harmonics": [
+            {
+              "ratio": 1.58,
+              "gain": 0.2
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "uri": "chime:rising-third",
+      "label": "Rising Third",
+      "description": "Airy ascending interval",
+      "listed": false,
+      "notes": [
+        {
+          "freq_hz": 440.0,
+          "start_ms": 0,
+          "duration_ms": 95,
+          "gain": 0.64,
+          "attack_ms": 4,
+          "decay_ms": 65,
+          "harmonics": [
+            {
+              "ratio": 2.0,
+              "gain": 0.15
+            }
+          ]
+        },
+        {
+          "freq_hz": 554.37,
+          "start_ms": 55,
+          "duration_ms": 125,
+          "gain": 0.7,
+          "attack_ms": 4,
+          "decay_ms": 85,
+          "harmonics": [
+            {
+              "ratio": 2.0,
+              "gain": 0.14
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "synth_profiles": {
+    "stream": {
+      "shape": "stream",
+      "sample_rate_hz": 48000,
+      "level": 0.45,
+      "tail_fade_frames": 120,
+      "peak_ceiling": 0.78,
+      "pad_ms": 25,
+      "min_frames": 256,
+      "min_attack_s": 0.0008,
+      "min_decay_s": 0.005,
+      "min_duration_s": 0.001
+    },
+    "voice_chime": {
+      "shape": "voice",
+      "sample_rate_hz": 24000,
+      "level": 0.55,
+      "clamp": 0.98,
+      "pad_samples": 120,
+      "default_attack_ms": 3.0,
+      "default_decay_fraction": 0.7
+    },
+    "voice_event": {
+      "shape": "voice",
+      "sample_rate_hz": 48000,
+      "level": 0.52,
+      "clamp": 0.98,
+      "pad_samples": 120,
+      "default_attack_ms": 3.0,
+      "default_decay_fraction": 0.7
+    }
+  },
+  "chime_sets": {
+    "voice": {
+      "presets": "chime_presets",
+      "profile": "voice_chime",
+      "event_profile": "voice_event"
+    },
+    "stream": {
+      "presets": "stream_chime_presets",
+      "profile": "stream",
+      "event_profile": "stream"
+    }
+  },
+  "sound_pack_order": [
+    "crisp-glass",
+    "soft-tactile",
+    "retro-synth"
+  ],
   "generator_protocols": {
     "diffusers-audio": {
       "label": "Local Diffusers.js Audio Generator",

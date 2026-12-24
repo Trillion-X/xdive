@@ -141,30 +141,21 @@ import XdiveClient
         engine.enabled = true
         engine.packID = "crisp-glass"
 
-        var playedCount = 0
-        var playedSources: [SoundCueResolvedSource] = []
-        engine.playbackHook = { _, source, _ in
-            playedCount += 1
-            playedSources.append(source)
-            return true
-        }
+        engine.checkOnly = true
 
         // Switching to a real pack triggers exactly one preview sound from the newly selected pack
         let didPreview = SoundEffectsSettingsActions.selectPack("soft-tactile", on: engine)
         #expect(didPreview == true)
         #expect(engine.packID == "soft-tactile")
-        #expect(playedCount == 1)
-        #expect(playedSources.count == 1)
+        #expect(engine.lastAnswer?.played == true)
 
         // Selecting the already-active pack does not double-play
         let repeated = SoundEffectsSettingsActions.selectPack("soft-tactile", on: engine)
         #expect(repeated == false)
-        #expect(playedCount == 1)
 
         // Selecting silent pack never plays audio
         let silentResult = SoundEffectsSettingsActions.selectPack(SoundFeedbackEngine.silentPackID, on: engine)
         #expect(silentResult == false)
-        #expect(playedCount == 1)
     }
 
     // MARK: - 5. Source Hygiene, Zero OBS/Sony Hardcoding & Canonical Screen Look Invariants

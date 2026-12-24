@@ -2495,7 +2495,7 @@ final class AppState: ObservableObject {
             appIsActive: NSApp?.isActive ?? false
         )
         Task { @MainActor in
-            SoundCuePlayer.shared.context = ctx
+            SoundFeedbackEngine.shared.context = ctx
         }
     }
 
@@ -2522,20 +2522,14 @@ final class AppState: ObservableObject {
             let chime = chimesAndSchedules.chime(for: event, actor: names)
             // Sound packs have nothing for these two or for an event an AI names; only a chime does.
             if chime == nil, [.partyKnock, .dropArrived].contains(event) || !SoundCueEvent.allCases.contains(event) { return }
-            SoundCuePlayer.shared.context = ctx
+            SoundFeedbackEngine.shared.context = ctx
+            var actorGain = 1.0
             if let actorID, !actorID.isEmpty {
                 let actorAudio = ActorAudioPreferencesStore.shared.levels(for: actorID)
                 guard !actorAudio.isSfxEffectivelyMuted else { return }
-                let priorVol = SoundCuePlayer.shared.volume
-                let scaled = max(0.0, min(1.0, priorVol * actorAudio.sfxVolume))
-                if abs(scaled - priorVol) > 0.005 {
-                    SoundCuePlayer.shared.volume = scaled
-                    _ = SoundCuePlayer.shared.trigger(event, chime: chime, contextOverride: ctx)
-                    SoundCuePlayer.shared.volume = priorVol
-                    return
-                }
+                actorGain = actorAudio.sfxVolume
             }
-            _ = SoundCuePlayer.shared.trigger(event, chime: chime, contextOverride: ctx)
+            _ = SoundFeedbackEngine.shared.trigger(event, chime: chime, contextOverride: ctx, actorGain: actorGain)
         }
     }
 

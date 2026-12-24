@@ -1,4 +1,5 @@
 import SwiftUI
+import ScreenLookMacChrome
 
 /// Geometry every xdive button shares, so one control can never outgrow its neighbours.
 public enum ScreenLookControlMetrics {

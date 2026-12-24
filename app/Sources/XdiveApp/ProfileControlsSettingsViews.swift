@@ -758,9 +758,54 @@ enum SoundEffectsSettingsActions {
 struct ChimesAndSchedulesSettingsSection: View {
     @ObservedObject var store: ChimesAndSchedulesStore
     @ObservedObject var engine: SoundFeedbackEngine = .shared
+    var actors: [ActorSeen] = []
 
-    @ViewState private var presets: [ChimePresetDescriptor] = ChimeAudioCatalog.loadPresets()
-    @ViewState private var localSoundFiles: [DiscoveredSoundFile] = ChimeAudioCatalog.discoverLocalSoundFiles()
+    private static let snoozeChoices: [(value: String, label: String, seconds: TimeInterval)] = [
+        ("off", "Off", 0),
+        ("30m", "30 minutes", 1_800),
+        ("1h", "1 hour", 3_600),
+        ("4h", "4 hours", 14_400),
+    ]
+
+    private var outputOptions: [ScreenLookDropdownOption<String>] {
+        [ScreenLookDropdownOption(value: "", label: "System default", symbol: "speaker.wave.2")]
+            + engine.player.outputDevices.map { device in
+                ScreenLookDropdownOption(
+                    value: device.uid,
+                    label: device.name,
+                    symbol: device.transport == "bluetooth" || device.transport == "wired_headphones" ? "headphones" : "speaker.wave.2"
+                )
+            }
+    }
+
+    private var snoozeValue: String {
+        guard let until = engine.snoozedUntil, until > Date() else { return "off" }
+        return "active"
+    }
+
+    private var snoozeOptions: [ScreenLookDropdownOption<String>] {
+        var options = Self.snoozeChoices.map { ScreenLookDropdownOption(value: $0.value, label: $0.label) }
+        if let until = engine.snoozedUntil, until > Date() {
+            let time = DateFormatter.localizedString(from: until, dateStyle: .none, timeStyle: .short)
+            options.append(ScreenLookDropdownOption(value: "active", label: "Until \(time)", isEnabled: false))
+        }
+        return options
+    }
+
+    private func setSnooze(_ value: String) {
+        guard let choice = Self.snoozeChoices.first(where: { $0.value == value }), choice.seconds > 0 else {
+            engine.clearSnooze()
+            return
+        }
+        engine.snooze(for: choice.seconds)
+    }
+
+    private var aiOptions: [ScreenLookDropdownOption<String>] {
+        actors.map { ScreenLookDropdownOption(value: $0.name, label: $0.name) }
+    }
+
+    @ViewState private var presets: [ChimePresetDescriptor] = SoundFeedbackEngine.shared.chimePresets
+    @ViewState private var localSoundFiles: [DiscoveredSoundFile] = SoundFeedbackEngine.shared.localSoundFiles
     @ViewState private var previewingRuleID: String? = nil
     @ViewState private var soundPickerRuleID: String? = nil
 
@@ -845,7 +890,7 @@ struct ChimesAndSchedulesSettingsSection: View {
 
     private func displayAssetLabel(for rule: ChimeRuleItem) -> String {
         if rule.sound_mode == "silent" { return "Silent" }
-        let canonical = ChimeAudioCatalog.canonicalPresetID(for: rule.sound_asset)
+        let canonical = engine.chimeURI(forSavedName: rule.sound_asset) ?? rule.sound_asset
         if let preset = presets.first(where: { $0.id == canonical }) {
             return preset.label
         }
@@ -934,6 +979,44 @@ struct ChimesAndSchedulesSettingsSection: View {
                 .disabled(isMuted)
                 .opacity(isMuted ? 0.52 : 1.0)
 
+                SettingsRow(title: "Speaker") {
+                    ScreenLookDropdown(
+                        selection: Binding(
+                            get: { engine.outputDeviceUID },
+                            set: { engine.selectOutput(uid: $0) }
+                        ),
+                        options: outputOptions,
+                        placeholder: "System default",
+                        minWidth: 168,
+                        maxWidth: 236,
+                        popoverMinWidth: 264,
+                        accessibilityLabel: "Speaker for sound effects"
+                    )
+                }
+                .disabled(isMuted)
+                .opacity(isMuted ? 0.52 : 1.0)
+
+                SettingsToggleRow(title: "Only with headphones on", isOn: $engine.headphonesOnly)
+                    .disabled(isMuted)
+                    .opacity(isMuted ? 0.52 : 1.0)
+
+                SettingsRow(title: "Snooze") {
+                    ScreenLookDropdown(
+                        selection: Binding(
+                            get: { snoozeValue },
+                            set: { setSnooze($0) }
+                        ),
+                        options: snoozeOptions,
+                        placeholder: "Off",
+                        minWidth: 168,
+                        maxWidth: 236,
+                        popoverMinWidth: 264,
+                        accessibilityLabel: "Snooze sound effects"
+                    )
+                }
+                .disabled(isMuted)
+                .opacity(isMuted ? 0.52 : 1.0)
+
                 ForEach(engine.catalogEvents) { eventDesc in
                     soundCueEventRow(for: eventDesc, muted: isMuted)
                 }
@@ -950,8 +1033,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                             tooltip: "Reload custom packs and audio files"
                         ) {
                             engine.refreshAvailablePacks()
-                            engine.preloadActivePack()
-                            localSoundFiles = ChimeAudioCatalog.discoverLocalSoundFiles()
+                            localSoundFiles = engine.localSoundFiles
                         }
                         ScreenLookTactileButton(
                             title: "Open folder",
@@ -969,6 +1051,24 @@ struct ChimesAndSchedulesSettingsSection: View {
             }
 
             SettingsSection(title: "Actor & custom event chimes") {
+                SettingsRow(title: "Sound for one AI") {
+                    ScreenLookDropdown(
+                        selection: Binding(
+                            get: { "" },
+                            set: { name in
+                                guard !name.isEmpty else { return }
+                                store.addChime(eventKind: "task_finished", actorScope: name, soundMode: "preconfigured", soundAsset: "chime:soft-marimba")
+                            }
+                        ),
+                        options: aiOptions,
+                        placeholder: "Choose an AI",
+                        minWidth: 168,
+                        maxWidth: 236,
+                        popoverMinWidth: 264,
+                        accessibilityLabel: "Sound for one AI"
+                    )
+                }
+
                 ForEach(store.chimes) { rule in
                     let isSilent = rule.sound_mode == "silent"
                     let isPlaying = previewingRuleID == rule.id
@@ -1018,7 +1118,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                                     tooltip: "Choose a chime or a sound file",
                                     accessibilityLabelText: "Choose sound for \(rule.event_kind)"
                                 ) {
-                                    localSoundFiles = ChimeAudioCatalog.discoverLocalSoundFiles()
+                                    localSoundFiles = engine.localSoundFiles
                                     soundPickerRuleID = (soundPickerRuleID == rule.id) ? nil : rule.id
                                 }
                                 .popover(
@@ -1205,7 +1305,7 @@ struct ChimesAndSchedulesSettingsSection: View {
     }
 
     private func soundLibraryPopover(for rule: ChimeRuleItem) -> some View {
-        let canonical = ChimeAudioCatalog.canonicalPresetID(for: rule.sound_asset)
+        let canonical = engine.chimeURI(forSavedName: rule.sound_asset) ?? rule.sound_asset
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text("Sound library")
@@ -1339,12 +1439,11 @@ struct ChimesAndSchedulesSettingsSection: View {
     @ViewBuilder
     private func soundCueEventRow(for eventDesc: SoundCueEventDescriptor, muted: Bool) -> some View {
         let event = eventDesc.eventID
-        let source = engine.resolveSource(for: event)
         let hasCustomFile = engine.customEventFiles[event.rawValue] != nil
         let hasOverride = engine.hasCustomOverride(for: event)
         ScreenLookSettingsRow(
             title: eventDesc.label,
-            subtitle: hasCustomFile ? source.displayLabel : nil,
+            subtitle: engine.sourceLabel(for: event),
             preventTitleTruncation: true
         ) {
             HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {

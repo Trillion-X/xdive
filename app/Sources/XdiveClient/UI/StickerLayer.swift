@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import CoreGraphics
 import Foundation
 import ImageIO

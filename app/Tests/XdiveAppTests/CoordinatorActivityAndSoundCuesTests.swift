@@ -1,5 +1,7 @@
 import AppKit
+import AVFoundation
 import Foundation
+import ScreenLookMacChrome
 import SwiftUI
 import Testing
 @testable import XdiveApp
@@ -184,7 +186,7 @@ struct CoordinatorActivityAndSoundCuesTests {
         #expect(!popoverSource.contains("to talk\")"), "PopoverView must never show 'Hold <shortcut> to talk' regression")
     }
 
-    // MARK: - 3. SoundCuePlayer Context Gating, Drop-In Files & Custom Pack Discovery
+    // MARK: - 3. Sound Context Gating, Drop-In Files & Custom Pack Discovery (answered by the shared player, no sound made)
 
     @MainActor
     @Test func soundCueContextGatingHonorsChatOpenChatClosedAlwaysAndOff() throws {
@@ -195,12 +197,8 @@ struct CoordinatorActivityAndSoundCuesTests {
         try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let player = SoundCuePlayer(defaults: defaults, userSoundsDir: tempRoot)
-        var playedEvents: [(SoundCueEvent, SoundCueResolvedSource)] = []
-        player.playbackHook = { event, source, _ in
-            playedEvents.append((event, source))
-            return true
-        }
+        let player = SoundFeedbackEngine(defaults: defaults, userSoundsDir: tempRoot)
+        player.checkOnly = true
 
         let chatClosedCtx = SoundCueContext(popoverIsOpen: false, coordinatorChatExpanded: false, deskWindowVisible: false, appIsActive: false)
         let popoverOpenChatCollapsedCtx = SoundCueContext(popoverIsOpen: true, coordinatorChatExpanded: false, deskWindowVisible: false, appIsActive: true)
@@ -244,7 +242,7 @@ struct CoordinatorActivityAndSoundCuesTests {
         player.enabled = false
         #expect(player.trigger(.decisionNeedsYou, contextOverride: chatClosedCtx) == false)
         player.enabled = true
-        player.packID = SoundCuePlayer.silentPackID
+        player.packID = SoundFeedbackEngine.silentPackID
         #expect(player.trigger(.decisionNeedsYou, contextOverride: chatClosedCtx) == false)
     }
 
@@ -258,41 +256,39 @@ struct CoordinatorActivityAndSoundCuesTests {
         try FileManager.default.createDirectory(at: customPackDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
-        let tinyWAV = ChimeAudioPreviewPlayer.synthesizeWAV(
-            notes: SoundCuePlayer.proceduralNotes(for: .coordinatorReply, packID: "crisp-glass"),
-            sampleRate: 24_000,
-            volume: 0.4
-        )
-        #expect(!tinyWAV.isEmpty)
-
-        // Create a custom pack in ~/.xdive/sounds/packs/arcade-custom/
+        // Created sound files: a real WAV, so the shared player can read it.
         let packManifest = #"{"id":"arcade-custom","label":"Arcade Custom","description":"My custom pack"}"#
         try packManifest.write(to: customPackDir.appendingPathComponent("pack.json"), atomically: true, encoding: .utf8)
         let packCueURL = customPackDir.appendingPathComponent("coordinator.reply.wav")
-        try tinyWAV.write(to: packCueURL)
+        try writeSilentWAV(to: packCueURL)
 
-        let player = SoundCuePlayer(defaults: defaults, userSoundsDir: tempRoot)
+        let player = SoundFeedbackEngine(defaults: defaults, userSoundsDir: tempRoot)
+        player.checkOnly = true
         #expect(player.availablePacks.contains(where: { $0.id == "user:arcade-custom" && $0.label == "Arcade Custom" }))
 
-        // Select custom pack -> resolves pack file
+        // Select custom pack -> the pack's file is the sound
         player.packID = "user:arcade-custom"
-        #expect(player.resolveSource(for: .coordinatorReply) == .packFile(packID: "user:arcade-custom", url: packCueURL))
+        _ = player.preview(.coordinatorReply)
+        #expect(answeredFile(player.lastAnswer) == packCueURL.path)
 
         // Drop-in override in ~/.xdive/sounds/coordinator.reply.wav takes precedence over pack
         let dropInURL = tempRoot.appendingPathComponent("coordinator.reply.wav")
-        try tinyWAV.write(to: dropInURL)
-        #expect(player.resolveSource(for: .coordinatorReply) == .dropInFile(dropInURL))
+        try writeSilentWAV(to: dropInURL)
+        _ = player.preview(.coordinatorReply)
+        #expect(answeredFile(player.lastAnswer) == dropInURL.path)
 
         // Explicit NSOpenPanel chosen file takes highest precedence
         let explicitURL = tempRoot.appendingPathComponent("my-chosen-chime.wav")
-        try tinyWAV.write(to: explicitURL)
+        try writeSilentWAV(to: explicitURL)
         player.setCustomFile(explicitURL, for: .coordinatorReply)
-        #expect(player.resolveSource(for: .coordinatorReply) == .customFile(explicitURL))
+        _ = player.preview(.coordinatorReply)
+        #expect(answeredFile(player.lastAnswer) == explicitURL.path)
 
         // Reset restores default rule and clears explicit custom file
         player.resetEvent(.coordinatorReply)
         #expect(player.customEventFiles[SoundCueEvent.coordinatorReply.rawValue] == nil)
-        #expect(player.resolveSource(for: .coordinatorReply) == .dropInFile(dropInURL))
+        _ = player.preview(.coordinatorReply)
+        #expect(answeredFile(player.lastAnswer) == dropInURL.path)
     }
 
     @MainActor
@@ -312,13 +308,13 @@ struct CoordinatorActivityAndSoundCuesTests {
         #expect(catalogPacks["retro-synth"] != nil)
         #expect(catalogPacks["silent"] != nil)
 
-        let packsDir = repoRoot.appendingPathComponent("tools/capture-and-play-live-audio/read-data/sound-packs")
         let suiteName = "ai.xdive.test.builtinpacks.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
         let emptyUserDir = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName)
 
-        let engine = SoundFeedbackEngine(defaults: defaults, userSoundsDir: emptyUserDir, builtInPacksDir: packsDir, catalogURL: catalogURL)
+        let engine = SoundFeedbackEngine(defaults: defaults, userSoundsDir: emptyUserDir, catalogURL: catalogURL)
+        engine.checkOnly = true
         let coreWavEvents: [SoundCueEventID] = [
             .coordinatorReply,
             .coordinatorThinking,
@@ -331,19 +327,19 @@ struct CoordinatorActivityAndSoundCuesTests {
         for packID in ["crisp-glass", "soft-tactile", "retro-synth"] {
             engine.packID = packID
             for event in coreWavEvents {
-                let resolved = engine.resolveSource(for: event)
-                if case .packFile(let resolvedPack, let url) = resolved {
-                    #expect(resolvedPack == packID)
-                    #expect(FileManager.default.fileExists(atPath: url.path))
+                _ = engine.preview(event)
+                if let file = answeredFile(engine.lastAnswer) {
+                    #expect(file.contains("/sound-packs/\(packID)/"))
+                    #expect(FileManager.default.fileExists(atPath: file))
                 } else {
-                    Issue.record("Expected built-in pack WAV for \(packID)/\(event.rawValue), got \(resolved)")
+                    Issue.record("Expected built-in pack WAV for \(packID)/\(event.rawValue), got \(String(describing: engine.lastAnswer))")
                 }
             }
         }
     }
 
     @MainActor
-    @Test func openDataCustomEventCustomPredicateAndDndGatingWorkWithoutRecompilation() throws {
+    @Test func openDataCustomEventAndDndGatingWorkWithoutRecompilation() throws {
         let suiteName = "ai.xdive.test.opendata.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suiteName)!
         defaults.removePersistentDomain(forName: suiteName)
@@ -352,24 +348,16 @@ struct CoordinatorActivityAndSoundCuesTests {
         defer { try? FileManager.default.removeItem(at: tempRoot) }
 
         // Drop a brand-new custom event WAV (`custom.deploy_green.wav`) not hardcoded in any enum
-        let wav = SoundFeedbackEngine.synthesizeWAV(
-            notes: [ChimeNoteSpec(freq_hz: 660, freq_end_hz: 880, start_ms: 0, duration_ms: 90, gain: 0.6, attack_ms: 2, decay_ms: 45, harmonics: nil)],
-            sampleRate: 24_000,
-            volume: 0.5
-        )
         let dropInURL = tempRoot.appendingPathComponent("custom.deploy_green.wav")
-        try wav.write(to: dropInURL)
+        try writeSilentWAV(to: dropInURL)
 
         let customEvent = SoundCueEventID("custom.deploy_green")
         let engine = SoundFeedbackEngine(defaults: defaults, userSoundsDir: tempRoot)
-        var captured: [(SoundCueEventID, SoundCueResolvedSource)] = []
-        engine.playbackHook = { ev, src, _ in
-            captured.append((ev, src))
-            return true
-        }
+        engine.checkOnly = true
 
-        // Resolves custom drop-in file immediately without any enum case
-        #expect(engine.resolveSource(for: customEvent) == .dropInFile(dropInURL))
+        // Resolves the custom drop-in file immediately without any enum case
+        _ = engine.preview(customEvent)
+        #expect(answeredFile(engine.lastAnswer) == dropInURL.path)
 
         // Honors global `when_chat_closed` AND respects DND schedule suppression
         let closedCtx = SoundCueContext(popoverIsOpen: false, coordinatorChatExpanded: false, deskWindowVisible: false, appIsActive: false, dndActive: false)
@@ -380,31 +368,10 @@ struct CoordinatorActivityAndSoundCuesTests {
         #expect(engine.trigger(eventID: "custom.deploy_green", contextOverride: openCtx) == false)
         #expect(engine.trigger(eventID: "custom.deploy_green", contextOverride: dndCtx) == false)
 
-        // Custom open-DATA predicate (`!ui.app_active && !schedule.dnd_active`) evaluates dynamically
-        let inactiveRule = SoundCuePlayRuleDescriptor(
-            id: "when_app_backgrounded",
-            label: "When backgrounded",
-            shortLabel: "Backgrounded",
-            description: "Only when xdive is not frontmost",
-            symbol: "app.dashed",
-            predicate: "!ui.app_active && !schedule.dnd_active"
-        )
-        #expect(SoundFeedbackEngine.shouldPlay(
-            masterEnabled: true,
-            packID: "crisp-glass",
-            volume: 0.7,
-            effectiveRule: inactiveRule.ruleID,
-            context: closedCtx,
-            playRules: [inactiveRule]
-        ) == true)
-        #expect(SoundFeedbackEngine.shouldPlay(
-            masterEnabled: true,
-            packID: "crisp-glass",
-            volume: 0.7,
-            effectiveRule: inactiveRule.ruleID,
-            context: openCtx,
-            playRules: [inactiveRule]
-        ) == false)
+        // The screen's words decide: "always" plays with chat open, and still stops in do-not-disturb
+        engine.globalPlayRule = .always
+        #expect(engine.trigger(eventID: "custom.deploy_green", contextOverride: openCtx) == true)
+        #expect(engine.trigger(eventID: "custom.deploy_green", contextOverride: dndCtx) == false)
     }
 
     // MARK: - 4. Separate Mic Mute vs AI Voice+SFX Mixer & Non-Jargon Live Tooltip (Phase 2.4)
@@ -555,5 +522,24 @@ struct CoordinatorActivityAndSoundCuesTests {
         )
         #expect(chimed.contains(.agentFinished))
         #expect(state.sixSurfaceSnapshot.isWorking == false)
+    }
+}
+
+
+/// The file a checked answer would play, or nil when it is held or made up.
+private func answeredFile(_ answer: SoundAnswer?) -> String? {
+    if case .wouldPlay(_, let file, _)? = answer { return file }
+    return nil
+}
+
+/// A silent, valid WAV file, to stand in for a sound the person put in their folder.
+private func writeSilentWAV(to url: URL) throws {
+    let format = AVAudioFormat(standardFormatWithSampleRate: 24_000, channels: 1)!
+    let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2_400)!
+    buffer.frameLength = 2_400
+    try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    do {
+        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        try file.write(from: buffer)
     }
 }

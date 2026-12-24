@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import AVFoundation
 import Foundation
 import SwiftUI

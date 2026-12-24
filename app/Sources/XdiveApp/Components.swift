@@ -62,20 +62,6 @@ struct DropMark: View {
     }
 }
 
-struct Keycap: View {
-    let text: String
-    var lit = false
-    var body: some View {
-        Text(text)
-            .font(T.mono)
-            .foregroundStyle(P.ink2)
-            .padding(.horizontal, 6)
-            .frame(height: 20)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.keycap, style: .continuous).fill(P.glassWell))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.keycap, style: .continuous).stroke(lit ? P.canopy : P.glassBorder, lineWidth: lit ? 1.25 : 0.5))
-    }
-}
-
 /// Single-row balanced mode selector on a recessed neutral track with lifted tactile thumb.
 /// Zero dead whitespace, zero internal jargon ("Keep mouse", "Guide", "Take over").
 /// Concentric geometry: 8pt track − 2pt padding = 6pt segments, total height 28pt (parity with `PrimaryButton` / `SecondaryButton`).
@@ -211,18 +197,6 @@ struct StepGlyph: View {
     }
 }
 
-struct SectionHeader: View {
-    let text: String
-    var trailing: AnyView? = nil
-    var body: some View {
-        HStack {
-            Text(text).font(T.caption).foregroundStyle(P.ink3)
-            Spacer()
-            trailing
-        }
-    }
-}
-
 /// Shared structural metrics for `PrimaryButton` and `SecondaryButton` so it is
 /// structurally impossible for Primary and Secondary buttons to ever diverge in height,
 /// horizontal padding, or tactile anatomy — only color tokens change.
@@ -307,33 +281,6 @@ struct TactileDestructiveButtonFace: View {
                 .mask(shape)
             shape.strokeBorder(outerEdge, lineWidth: 1)
         }
-    }
-}
-
-/// Canonical borderless Screen Look glass well for inline composers, inputs, and tonal containers:
-/// pure translucent glass fill (`white 7%` dark / `black 4.5%` light, brightening subtly on focus)
-/// with ZERO stroke border and ZERO sunken black fill.
-struct BorderlessTonalGlassWell: View {
-    var cornerRadius: CGFloat = Theme.Radius.card
-    var focused: Bool = false
-    var lifted: Bool = false
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let isDark = colorScheme == .dark
-        let baseFill: Color = {
-            if lifted {
-                return isDark ? Color.white.opacity(0.115) : Color.black.opacity(0.072)
-            }
-            if isDark {
-                return Color.white.opacity(focused ? 0.095 : 0.07)
-            }
-            return Color.black.opacity(focused ? 0.06 : 0.045)
-        }()
-
-        shape.fill(baseFill)
     }
 }
 
@@ -569,114 +516,34 @@ extension UnifiedActionRow where Icon == SettingsSidebarIconTile, Trailing == Un
     }
 }
 
-/// Canonical concentric rounded-square Trillion switch track matching `Theme.Radius.button`:
-/// 44×22pt `RoundedRectangle(cornerRadius: 7, style: .continuous)` track with 2pt inset,
-/// concentric 22×18pt `RoundedRectangle(cornerRadius: 5, style: .continuous)` thumb
-/// (`outerRadius 7 - inset 2 = innerRadius 5`) translating 0 ↔ 18pt, 2.8× sliding two-stop
-/// gradient track, crisp outlined off-track + dimmed flat off-thumb, layered on-thumb
-/// elevation shadows, and cubic-bezier(0.26, 0.75, 0.38, 0.45) motion (250ms on / 125ms off).
-struct CanopySwitchTrack: View {
-    let isOn: Bool
-
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isEnabled) private var isEnabled
-
-    private var switchMuted: Color {
-        colorScheme == .dark ? Color.white.opacity(0.16) : Color.black.opacity(0.14)
-    }
-
-    private var offBorder: Color {
-        colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.08)
-    }
-
-    private var thumbFill: Color {
-        Color(.sRGB, red: 1, green: 1, blue: 1, opacity: 1)
-    }
-
-    private var gradientOffsetX: CGFloat {
-        isOn ? 0 : -(CanopySwitch.trackWidth * (CanopySwitch.gradientScale - 1))
-    }
-
-    private var thumbOffsetX: CGFloat {
-        isOn ? CanopySwitch.thumbTravel : 0
-    }
-
-    var body: some View {
-        let trackShape = RoundedRectangle(cornerRadius: CanopySwitch.trackCornerRadius, style: .continuous)
-        let thumbShape = RoundedRectangle(cornerRadius: CanopySwitch.thumbCornerRadius, style: .continuous)
-        let motion = CanopySwitch.motion(isOn: isOn, reduceMotion: reduceMotion)
-
-        ZStack(alignment: .leading) {
-            // Sliding 2.8× two-stop gradient track (switchColor 35% -> switchMuted 65%)
-            LinearGradient(
-                stops: [
-                    .init(color: P.canopy, location: 0.35),
-                    .init(color: switchMuted, location: 0.65),
-                ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(width: CanopySwitch.trackWidth * CanopySwitch.gradientScale, height: CanopySwitch.trackHeight)
-            .offset(x: gradientOffsetX)
-            .frame(width: CanopySwitch.trackWidth, height: CanopySwitch.trackHeight, alignment: .leading)
-            .clipShape(trackShape)
-
-            // Track inset bevel/shadow (on) vs ultra-subtle 0.5pt hairline (off)
-            if isOn {
-                trackShape
-                    .strokeBorder(Color.black.opacity(0.05), lineWidth: 1)
-                    .frame(width: CanopySwitch.trackWidth, height: CanopySwitch.trackHeight)
-                trackShape
-                    .stroke(Color.black.opacity(0.10), lineWidth: 1.5)
-                    .blur(radius: 1.0)
-                    .offset(y: 1.5)
-                    .frame(width: CanopySwitch.trackWidth, height: CanopySwitch.trackHeight)
-                    .mask(trackShape.frame(width: CanopySwitch.trackWidth, height: CanopySwitch.trackHeight))
-            } else {
-                trackShape
-                    .strokeBorder(offBorder, lineWidth: CanopySwitch.offBorderWidth)
-                    .frame(width: CanopySwitch.trackWidth, height: CanopySwitch.trackHeight)
-            }
-
-            // Concentric 22×18pt rounded-square crisp white thumb (r = 5pt inside r = 7pt track with 2pt inset)
-            thumbShape
-                .fill(thumbFill)
-                .frame(width: CanopySwitch.thumbWidth, height: CanopySwitch.thumbHeight)
-                .shadow(color: .black.opacity(isOn ? 0.08 : 0.06), radius: 0.5, x: 0, y: 0)
-                .shadow(color: .black.opacity(isOn ? 0.12 : 0.10), radius: 1, x: 0, y: 1)
-                .shadow(color: .black.opacity(isOn ? 0.18 : 0.12), radius: 2.0, x: 0, y: 1.2)
-                .padding(.leading, CanopySwitch.trackInset)
-                .offset(x: thumbOffsetX)
-        }
-        .frame(width: CanopySwitch.trackWidth, height: CanopySwitch.trackHeight, alignment: .leading)
-        .contentShape(trackShape)
-        .opacity(isEnabled ? 1.0 : 0.5)
-        .animation(motion, value: isOn)
-    }
-}
-
 /// Canonical concentric rounded-square Trillion switch tinted Canopy in every window state.
 struct CanopySwitch: ToggleStyle {
-    static let trackWidth: CGFloat = 44
-    static let trackHeight: CGFloat = 22
-    static let trackCornerRadius: CGFloat = 7
-    static let thumbWidth: CGFloat = 22
-    static let thumbHeight: CGFloat = 18
-    static let trackInset: CGFloat = 2
-    static let thumbCornerRadius: CGFloat = Theme.Radius.concentricInner(outer: trackCornerRadius, inset: trackInset)
-    static let gradientScale: CGFloat = 2.8
-    static let offBorderWidth: CGFloat = 0.5
-    static let onDuration: Double = 0.25
-    static let offDuration: Double = 0.125
+    /// The switch's numbers, from the look's `switch` rows (the app's own rows over the shared base).
+    private static var rows: SwitchLook { MacLook.current.rows(SwitchLook.self) }
+    static var trackWidth: CGFloat { CGFloat(rows.trackWidth) }
+    static var trackHeight: CGFloat { CGFloat(rows.trackHeight) }
+    static var trackCornerRadius: CGFloat { CGFloat(rows.trackCornerRadius) }
+    static var thumbWidth: CGFloat { CGFloat(rows.thumbWidth) }
+    static var thumbHeight: CGFloat { CGFloat(rows.thumbHeight) }
+    static var trackInset: CGFloat { CGFloat(rows.trackInset) }
+    static var thumbCornerRadius: CGFloat { CGFloat(rows.thumbCornerRadius) }
+    static var gradientScale: CGFloat { CGFloat(rows.gradientScale) }
+    static var offBorderWidth: CGFloat { CGFloat(rows.offBorderWidth) }
+    static var onDuration: Double { seconds(rows.onMotion) }
+    static var offDuration: Double { seconds(rows.offMotion) }
 
     static var thumbTravel: CGFloat {
         trackWidth - thumbWidth - (trackInset * 2)
     }
 
+    private static func seconds(_ motion: AnimationLook) -> Double {
+        if case .curve(_, _, _, _, let seconds) = motion { return seconds }
+        return 0
+    }
+
     static func motion(isOn: Bool, reduceMotion: Bool) -> Animation? {
         guard !reduceMotion else { return nil }
-        return .timingCurve(0.26, 0.75, 0.38, 0.45, duration: isOn ? onDuration : offDuration)
+        return (isOn ? rows.onMotion : rows.offMotion).animation()
     }
 
     func makeBody(configuration: Configuration) -> some View {

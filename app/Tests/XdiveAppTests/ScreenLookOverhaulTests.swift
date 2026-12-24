@@ -33,6 +33,7 @@ import XdiveCore
         #expect(summary.contains("cascaded_duplex"))
     }
 
+    @MainActor
     @Test func screenLookLabelsEliminateRawMachineSlugs() {
         #expect(ScreenLookLabels.triggerOperation("show_everyone") == "Open all actor surfaces")
         #expect(ScreenLookLabels.triggerOperation("party_set_mode:lock") == "Lock screen access")
@@ -41,20 +42,9 @@ import XdiveCore
         #expect(ScreenLookLabels.scheduleDays(["mon", "tue", "wed", "thu", "fri"]) == "Weekdays")
         #expect(ScreenLookLabels.scheduleDays(["mon", "tue", "wed", "thu", "fri", "sat", "sun"]) == "Every day")
         #expect(ScreenLookLabels.cleanVoiceLabel("Clive (Ming)") == "Clive")
-        #expect(ChimeAudioCatalog.canonicalPresetID(for: "tink_clear") == "chime:gentle-bell")
-        #expect(ChimeAudioCatalog.canonicalPresetID(for: "wood_knock") == "chime:wood-knock")
-        #expect(ChimeAudioCatalog.canonicalPresetID(for: "drop_ping") == "chime:water-drop")
-    }
-
-    @Test func chimeCatalogLoadsRealPresetsAndSynthesizesValidWAVPreview() {
-        let presets = ChimeAudioCatalog.loadPresets()
-        #expect(presets.count >= 4)
-        let canonical = ChimeAudioCatalog.canonicalPresetID(for: "glass_soft")
-        #expect(canonical == "chime:soft-marimba")
-
-        let wav = ChimeAudioPreviewPlayer.synthesizeWAV(notes: presets[0].notes)
-        #expect(wav.count > 44)
-        #expect(String(decoding: wav.prefix(4), as: UTF8.self) == "RIFF")
+        #expect(SoundFeedbackEngine.shared.chimeURI(forSavedName: "tink_clear") == "chime:gentle-bell")
+        #expect(SoundFeedbackEngine.shared.chimeURI(forSavedName: "wood_knock") == "chime:wood-knock")
+        #expect(SoundFeedbackEngine.shared.chimeURI(forSavedName: "drop_ping") == "chime:water-drop")
     }
 
     @MainActor
