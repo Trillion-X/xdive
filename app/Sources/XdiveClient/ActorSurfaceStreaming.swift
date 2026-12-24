@@ -121,6 +121,15 @@ public protocol VirtualDisplayBackend: Sendable {
     func destroyDisplay(_ handle: VirtualDisplayHandle)
 }
 
+public enum AIDesktops {
+    /// Whether AIs get desktops in this version: the one line in `ai-desktops.json`, which the service reads too. While it says no,
+    /// no screen is ever made, whoever asks.
+    public static let areOn: Bool = {
+        struct Switch: Decodable { let are_on: Bool }
+        return ThemeTokens.loadBundledJSON(named: "ai-desktops").flatMap { try? JSONDecoder().decode(Switch.self, from: $0) }?.are_on == true
+    }()
+}
+
 /// Safe dynamic Objective-C runtime bridge to macOS `CGVirtualDisplay` APIs.
 /// Zero private header imports, zero focus stealing, and clean ARC ownership of every created display.
 public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @unchecked Sendable {
@@ -131,7 +140,8 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
     public init() {}
 
     public var isAvailable: Bool {
-        NSClassFromString("CGVirtualDisplay") != nil
+        AIDesktops.areOn
+            && NSClassFromString("CGVirtualDisplay") != nil
             && NSClassFromString("CGVirtualDisplayDescriptor") != nil
             && NSClassFromString("CGVirtualDisplaySettings") != nil
             && NSClassFromString("CGVirtualDisplayMode") != nil
@@ -142,7 +152,7 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
         spec: VirtualDisplaySpec,
         onTerminated: (@Sendable () -> Void)? = nil
     ) -> VirtualDisplayHandle? {
-        guard let descriptorClass: AnyClass = NSClassFromString("CGVirtualDisplayDescriptor"),
+        guard isAvailable, let descriptorClass: AnyClass = NSClassFromString("CGVirtualDisplayDescriptor"),
               let settingsClass: AnyClass = NSClassFromString("CGVirtualDisplaySettings"),
               let modeClass: AnyClass = NSClassFromString("CGVirtualDisplayMode"),
               let displayClass: AnyClass = NSClassFromString("CGVirtualDisplay") else {

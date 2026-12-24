@@ -29,6 +29,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
+/// Whether AIs get desktops in this version. The app reads the same file.
+pub fn desktops_are_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        serde_json::from_str::<Value>(include_str!("../../../app/Sources/XdiveClient/Resources/Tokens/ai-desktops.json")).is_ok_and(|file| file["are_on"] == true)
+    })
+}
+
+pub(crate) const NO_DESKTOPS: &str = "AIs can't have a desktop of their own in this version. Work on the person's screen.";
+
 const ESCALATION_POLICY_REL_PATH: &str =
     "tools/operate-a-computer-screen/read-data/escalation-policy.json";
 const BUNDLE_ESCALATION_POLICY_REL_PATH: &str =
@@ -3144,6 +3154,16 @@ mod tests {
     fn tell_what_is_there(hub: &ComputerRpcHub, asked: &Value, elements: &Value) {
         if asked["type"] == "ax.query" {
             hub.resolve_ax_result(&json!({ "query_id": asked["data"]["query_id"], "elements": elements }));
+        }
+    }
+
+    /// An AI whose list of tools is from before still asks. When desktops are ready this test goes.
+    #[test]
+    fn whoever_asks_for_a_desktop_hears_that_there_are_none_yet() {
+        let state = DaemonState::new(DaemonConfig::default());
+        for action in ["attach", "place_window"] {
+            let answer = crate::socket::dispatch_op(&state, "virtual_display", json!({ "action": action }).as_object().unwrap(), Some("mcp_nova"), None);
+            assert_eq!(answer.unwrap_err().message(), NO_DESKTOPS);
         }
     }
 

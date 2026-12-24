@@ -1882,7 +1882,7 @@ struct ActorSurfaceTileView: View {
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .xdiveTooltip("Choose isolated virtual display or background window for \(projection.spokenName)")
+        .xdiveTooltip("Choose \(virtualDisplayAvailable ? "an isolated virtual display or a" : "a") background window for \(projection.spokenName)")
         .accessibilityLabel("Surface source for \(projection.spokenName)")
     }
 

@@ -187,7 +187,15 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
 
     @Test func coreGraphicsVirtualDisplayRuntimeClassesAreDiscoverableWithoutCreatingDisplays() {
         // Pure read-only NSClassFromString availability check — creates 0 displays, steals 0 focus.
-        #expect(CoreGraphicsVirtualDisplayBackend.shared.isAvailable == true)
+        #expect(CoreGraphicsVirtualDisplayBackend.shared.isAvailable == AIDesktops.areOn)
+    }
+
+    /// Too many screens that come and go hold up the whole Mac (Dec 24 2026). When they are ready, `ai-desktops.json` says so and
+    /// this test goes.
+    @Test func noReleaseMakesAScreenBeforeDesktopsAreReady() {
+        let mac = CoreGraphicsVirtualDisplayBackend()
+        #expect(!AIDesktops.areOn && !mac.isAvailable)
+        #expect(mac.createDisplay(actorID: "nova", spec: VirtualDisplaySpec(name: "x", width: 1280, height: 800, serialNumber: 1)) == nil)
     }
 
     @MainActor
