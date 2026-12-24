@@ -65,15 +65,15 @@ def is_macho(path: Path) -> bool:
         return f.read(4) in MACHO_MAGIC
 
 
-def brain_entitlements(adhoc: bool, out_dir: Path) -> Path:
-    """The service's own entitlements. With a Developer ID every library shares
-    the team ID, so library validation stays on; an ad-hoc signature has no
-    team ID, so the ad-hoc build turns it off for the brain only."""
-    base = plistlib.loads((ROOT / "app/Resources/Brain.entitlements").read_bytes())
-    if adhoc:
+def entitlements_for(name: str, no_team: bool, out_dir: Path) -> Path:
+    """`app/Resources/NAME.entitlements`. With a Developer ID every library shares
+    the team ID, so library validation stays on. Without one there is no team ID and
+    macOS refuses the libraries, so it is off for the programs that load some."""
+    base = plistlib.loads((ROOT / f"app/Resources/{name}.entitlements").read_bytes())
+    if no_team:
         base["com.apple.security.cs.disable-library-validation"] = True
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / ("Brain-adhoc.entitlements" if adhoc else "Brain.entitlements")
+    path = out_dir / f"{name}.entitlements"
     path.write_bytes(plistlib.dumps(base))
     return path
 
@@ -183,9 +183,13 @@ def stage_native_engines(app: Path, root: Path = ROOT) -> list[str]:
 
 
 def sign(app: Path, identity: str | None, work: Path, local: bool = False) -> None:
-    libs = [p for p in sorted((app / "Contents" / "Frameworks").rglob("*")) if is_macho(p)]
+    # A framework is signed as a whole, not file by file.
+    folder = app / "Contents" / "Frameworks"
+    frameworks = sorted(folder.glob("*.framework"))
+    libs = frameworks + [p for p in sorted(folder.glob("*")) if is_macho(p)]
     # A local identity has no team ID either, so the libraries cannot share one.
-    ents = brain_entitlements(identity is None or local, work)
+    no_team = not identity or local
+    ents = entitlements_for("Brain", no_team, work)
     for chunk in range(0, len(libs), 64):
         subprocess.run(
             codesign_args(identity, local=local) + [str(p) for p in libs[chunk : chunk + 64]],
@@ -199,7 +203,7 @@ def sign(app: Path, identity: str | None, work: Path, local: bool = False) -> No
         subprocess.run(
             codesign_args(identity, ents, local) + [str(p) for p in exes], check=True, stderr=subprocess.DEVNULL
         )
-    app_ents = ROOT / "app/Resources/xdive.entitlements"
+    app_ents = entitlements_for("xdive", no_team and bool(frameworks), work)
     subprocess.run(codesign_args(identity, app_ents, local) + [str(app)], check=True, stderr=subprocess.DEVNULL)
     subprocess.run(["codesign", "--verify", "--strict", "--deep", str(app)], check=True)
     kind = "local identity" if local else "Developer ID" if identity else "ad-hoc"

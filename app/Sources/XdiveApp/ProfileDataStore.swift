@@ -207,7 +207,7 @@ struct ToolGateRuleItem: Codable, Equatable, Identifiable, Sendable {
 
     var id: String
     var actor_scope: String   // e.g. "*", "all", or specific actor name/ID
-    var tool_id: String       // e.g. "shell", "browser", "email_send", "payments", "screen_drop", or any custom tool
+    var tool_id: String       // "payments", "message_send", or part of an app's name
     var label: String
     var decision: String      // "auto" | "ask" | "off" (open string)
 
@@ -225,52 +225,19 @@ struct ToolGateRuleItem: Codable, Equatable, Identifiable, Sendable {
         self.decision = decision
     }
 
+    /// The service uses the same starters until rules are saved (`crates/xdive-daemon/read-data/action-rules.json`).
     static let starterRules: [ToolGateRuleItem] = [
-        ToolGateRuleItem(id: "gate-read-files", actor_scope: "*", tool_id: "files_read", label: "Read files & inspect", decision: decisionAuto),
-        ToolGateRuleItem(id: "gate-shell", actor_scope: "*", tool_id: "shell_exec", label: "Run shell commands", decision: decisionAsk),
-        ToolGateRuleItem(id: "gate-messages", actor_scope: "*", tool_id: "message_send", label: "Send emails & messages", decision: decisionAsk),
-        ToolGateRuleItem(id: "gate-payments", actor_scope: "*", tool_id: "payments", label: "Purchases & billing", decision: decisionOff),
-        ToolGateRuleItem(id: "gate-screen-drop", actor_scope: "*", tool_id: "screen_drop", label: "Drop notes on screen", decision: decisionAuto),
+        ToolGateRuleItem(id: "gate-payments", tool_id: "payments", label: "Purchases & billing", decision: decisionAsk),
+        ToolGateRuleItem(id: "gate-messages", tool_id: "message_send", label: "Send emails & messages", decision: decisionAuto),
     ]
+
+    /// Starters of older versions for things xdive never sees an AI do. They could not be enforced.
+    static let retiredIDs: Set<String> = ["gate-read-files", "gate-shell", "gate-screen-drop"]
 }
 
-struct SpendCapConfig: Codable, Equatable, Sendable {
-    var enabled: Bool
-    var daily_usd: Double
-    var weekly_usd: Double
-    var monthly_usd: Double
-    var currency: String
-
-    enum CodingKeys: String, CodingKey {
-        case enabled, daily_usd, weekly_usd, monthly_usd, currency
-    }
-
-    init(enabled: Bool = true, daily_usd: Double = 10, weekly_usd: Double = 40, monthly_usd: Double = 120, currency: String = "USD") {
-        self.enabled = enabled
-        self.daily_usd = max(0, daily_usd)
-        self.weekly_usd = max(0, weekly_usd)
-        self.monthly_usd = max(0, monthly_usd)
-        self.currency = currency
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
-        self.daily_usd = max(0, try c.decodeIfPresent(Double.self, forKey: .daily_usd) ?? 10)
-        self.weekly_usd = max(0, try c.decodeIfPresent(Double.self, forKey: .weekly_usd) ?? 40)
-        self.monthly_usd = max(0, try c.decodeIfPresent(Double.self, forKey: .monthly_usd) ?? 120)
-        self.currency = try c.decodeIfPresent(String.self, forKey: .currency) ?? "USD"
-    }
-}
-
-struct PermissionsAndSpendDocument: Codable, Equatable, Sendable {
+/// `~/.xdive/action-gate-rules.json`. The service reads it before each click or key press (`owner_rules.rs`).
+struct ToolRulesDocument: Codable, Equatable, Sendable {
     var rules: [ToolGateRuleItem]
-    var spend_caps: SpendCapConfig
-
-    static let starter = PermissionsAndSpendDocument(
-        rules: ToolGateRuleItem.starterRules,
-        spend_caps: SpendCapConfig()
-    )
 }
 
 // MARK: - Tool DATA Discovery Helper
@@ -598,39 +565,30 @@ final class ChimesAndSchedulesStore: ObservableObject {
     }
 }
 
-// MARK: - Permissions & Spend (3-State Gate) Store
+// MARK: - Tool Rules Store
 
 @MainActor
-final class PermissionsAndSpendStore: ObservableObject {
-    typealias ControlTransport = @Sendable ([String: Any]) async throws -> [String: Any]
-
+final class ToolRulesStore: ObservableObject {
     @Published var rules: [ToolGateRuleItem]
-    @Published var spendCaps: SpendCapConfig
 
     let fileURL: URL
-    private let transport: ControlTransport
 
     nonisolated static var defaultFileURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent(".xdive/action-gate-rules.json")
     }
 
-    init(
-        fileURL: URL = PermissionsAndSpendStore.defaultFileURL,
-        transport: @escaping ControlTransport
-    ) {
+    init(fileURL: URL = ToolRulesStore.defaultFileURL) {
         self.fileURL = fileURL
-        self.transport = transport
-        let loaded = Self.load(from: fileURL) ?? .starter
-        self.rules = loaded.rules
-        self.spendCaps = loaded.spend_caps
+        let saved = (try? Data(contentsOf: fileURL)).flatMap { try? JSONDecoder().decode(ToolRulesDocument.self, from: $0) }
+        rules = saved?.rules.filter { !ToolGateRuleItem.retiredIDs.contains($0.id) } ?? ToolGateRuleItem.starterRules
     }
 
     func setDecision(ruleID: String, decision: String) {
         let cleaned = decision.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !cleaned.isEmpty, let idx = rules.firstIndex(where: { $0.id == ruleID }) else { return }
         rules[idx].decision = cleaned
-        saveAndSync()
+        save()
     }
 
     func addRule(actorScope: String, toolID: String, label: String, decision: String) {
@@ -647,57 +605,20 @@ final class PermissionsAndSpendStore: ObservableObject {
             decision: cleanDecision.isEmpty ? ToolGateRuleItem.decisionAsk : cleanDecision
         )
         rules.append(item)
-        saveAndSync()
+        save()
     }
 
     func removeRule(id: String) {
         rules.removeAll { $0.id == id }
-        saveAndSync()
+        save()
     }
 
-    func setSpendCapsEnabled(_ enabled: Bool) {
-        spendCaps = SpendCapConfig(
-            enabled: enabled,
-            daily_usd: spendCaps.daily_usd,
-            weekly_usd: spendCaps.weekly_usd,
-            monthly_usd: spendCaps.monthly_usd,
-            currency: spendCaps.currency
-        )
-        saveAndSync()
-    }
-
-    func updateSpendCaps(daily: Double, weekly: Double, monthly: Double, enabled: Bool? = nil) {
-        spendCaps = SpendCapConfig(
-            enabled: enabled ?? spendCaps.enabled,
-            daily_usd: max(0, daily),
-            weekly_usd: max(0, weekly),
-            monthly_usd: max(0, monthly),
-            currency: spendCaps.currency
-        )
-        saveAndSync()
-    }
-
-    private func saveAndSync() {
-        let doc = PermissionsAndSpendDocument(rules: rules, spend_caps: spendCaps)
-        let dir = fileURL.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    private func save() {
+        try? FileManager.default.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(doc) {
-            try? data.write(to: fileURL, options: .atomic)
-        }
-        Task {
-            guard let data = try? JSONEncoder().encode(doc),
-                  let raw = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return }
-            var payload = raw
-            payload["op"] = "action_gate_set_rules"
-            _ = try? await transport(payload)
-        }
-    }
-
-    private static func load(from url: URL) -> PermissionsAndSpendDocument? {
-        guard let data = try? Data(contentsOf: url) else { return nil }
-        return try? JSONDecoder().decode(PermissionsAndSpendDocument.self, from: data)
+        guard let data = try? enc.encode(ToolRulesDocument(rules: rules)) else { return }
+        try? data.write(to: fileURL, options: .atomic)
     }
 }
 

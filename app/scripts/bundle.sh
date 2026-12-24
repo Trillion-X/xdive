@@ -45,15 +45,21 @@ if [ -z "$SIGN_ID" ] && [ "$SIGNING" = stable ]; then
   echo "    your list is put back when the build ends."
 fi
 
-sign() {
-  if [ -n "$SIGN_KC" ]; then codesign --keychain "$SIGN_KC" "$@"; else codesign "$@"; fi
+sign_code() {  # [--entitlements FILE] PATH
+  if [ -z "$SIGN_ID" ]; then
+    codesign --force --options runtime --sign - "$@"
+  elif [ -n "$SIGN_KC" ]; then
+    codesign --keychain "$SIGN_KC" --force --options runtime "$TIMESTAMP" --sign "$SIGN_ID" "$@"
+  else
+    codesign --force --options runtime "$TIMESTAMP" --sign "$SIGN_ID" "$@"
+  fi
 }
 
 REPO_ROOT="$(cd .. && pwd)"
 REPO_ROOT_P="$(cd .. && pwd -P)"
 HOME_P="$(cd "$HOME" && pwd -P)"
-SWIFT_BUILD_FLAGS=""
-SCRATCH_ARGS=""
+# Where the finished app keeps frameworks from packages (WebRTC).
+FRAMEWORKS_PATH="-Xlinker -rpath -Xlinker @executable_path/../Frameworks"
 if [ "$CONFIG" = release ]; then
   # Keep SwiftPM's build scratch outside $HOME and $REPO_ROOT so synthesized
   # resource_bundle_accessor.swift never embeds build-machine paths into the binary.
@@ -69,13 +75,15 @@ if [ "$CONFIG" = release ]; then
     -Xswiftc -debug-prefix-map -Xswiftc "$HOME=/build" \
     -Xswiftc -debug-prefix-map -Xswiftc "$HOME_P=/build"
   echo "==> swift build -c $CONFIG (XdiveApp, FixtureApp, xdive-client; scratch=$SCRATCH_DIR)"
-  swift build -c "$CONFIG" "$@" --product XdiveApp
+  # shellcheck disable=SC2086
+  swift build -c "$CONFIG" "$@" $FRAMEWORKS_PATH --product XdiveApp
   swift build -c "$CONFIG" "$@" --product FixtureApp
   swift build -c "$CONFIG" "$@" --product xdive-client
   BIN="$(swift build -c "$CONFIG" --scratch-path "$SCRATCH_DIR" --show-bin-path)"
 else
   echo "==> swift build -c $CONFIG (XdiveApp, FixtureApp, xdive-client)"
-  swift build -c "$CONFIG" --product XdiveApp
+  # shellcheck disable=SC2086
+  swift build -c "$CONFIG" $FRAMEWORKS_PATH --product XdiveApp
   swift build -c "$CONFIG" --product FixtureApp
   swift build -c "$CONFIG" --product xdive-client
   BIN="$(swift build -c "$CONFIG" --show-bin-path)"
@@ -111,14 +119,29 @@ make_app() {
       [ -d "$bundle" ] || continue
       ditto "$bundle" "$app/Contents/Resources/$(basename "$bundle")"
     done
+    # Frameworks from packages (WebRTC): this chip only, no headers, with their licence.
+    for framework in "$BIN"/*.framework; do
+      [ -d "$framework" ] || continue
+      fw="$(basename "$framework" .framework)"
+      to="$app/Contents/Frameworks/$fw.framework"
+      ditto --arch "$(uname -m)" "$framework" "$to"
+      rm -rf "$to/Headers" "$to/Modules" "$to"/Versions/*/Headers "$to"/Versions/*/Modules
+      mkdir -p "$app/Contents/Resources/licences/$fw"
+      cp "$BIN/../../checkouts/$fw"/LICENSE* "$app/Contents/Resources/licences/$fw/"
+      sign_code "$to"
+    done
+    if ls -d "$app/Contents/Frameworks"/*.framework >/dev/null 2>&1; then
+      # Without a Developer ID there is no team ID, and macOS then refuses the app's own frameworks.
+      if [ -z "$SIGN_ID" ] || [ -n "$SIGN_KC" ]; then
+        cp "$ents" "$OUT/$name-local.entitlements"
+        ents="$OUT/$name-local.entitlements"
+        /usr/libexec/PlistBuddy -c "Add :com.apple.security.cs.disable-library-validation bool true" "$ents"
+      fi
+    fi
   fi
   printf 'APPL????' > "$app/Contents/PkgInfo"
-  if [ -n "$SIGN_ID" ]; then
-    sign --force --options runtime "$TIMESTAMP" --entitlements "$ents" --sign "$SIGN_ID" "$app"
-  else
-    codesign --force --options runtime --entitlements "$ents" --sign - "$app"
-  fi
-  codesign --verify --strict "$app"
+  sign_code --entitlements "$ents" "$app"
+  codesign --verify --strict --deep "$app"
   echo "    built $app ($(codesign -dv "$app" 2>&1 | grep -E '^(Identifier|Signature)' | tr '\n' ' '))"
 }
 
@@ -127,11 +150,7 @@ make_app "xdive" XdiveApp Resources/xdive-Info.plist Resources/xdive.entitlement
 make_app "FixtureApp" FixtureApp Resources/FixtureApp-Info.plist Resources/FixtureApp.entitlements
 # Headless client next to the apps, same signature.
 cp "$BIN/xdive-client" "$OUT/xdive-client"
-if [ -n "$SIGN_ID" ]; then
-  sign --force --options runtime "$TIMESTAMP" --sign "$SIGN_ID" "$OUT/xdive-client"
-else
-  codesign --force --options runtime --sign - "$OUT/xdive-client"
-fi
+sign_code "$OUT/xdive-client"
 
 plutil -lint "$OUT/xdive.app/Contents/Info.plist" "$OUT/FixtureApp.app/Contents/Info.plist" >/dev/null
 echo "==> done: $OUT/xdive.app $OUT/FixtureApp.app $OUT/xdive-client"

@@ -81,6 +81,15 @@ else
   echo "   optional CoreML ANE dylib: absent"
 fi
 
+echo "== the frameworks xdive needs are inside, with their licences"
+NEEDS="$(otool -L "$APP_BIN" | sed -n 's|^[[:space:]]*@rpath/\([^/ ]*\)\.framework/.*|\1|p')"
+for fw in $NEEDS; do
+  [ -f "$APP/Contents/Frameworks/$fw.framework/$fw" ] || fail "xdive needs $fw.framework, which is not in the app"
+  ls "$APP/Contents/Resources/licences/$fw"/LICENSE* >/dev/null 2>&1 || fail "no licence for $fw in the app"
+  otool -l "$APP_BIN" | grep -q '@executable_path/../Frameworks' || fail "xdive does not look in its own Frameworks"
+done
+echo "   ${NEEDS:-none needed}"
+
 echo "== verify Tahoe-clean 2-step DMG contents (zero .command/.sh/.webloc)"
 if find "$MNT" -maxdepth 2 \( -name '*.command' -o -name '*.sh' -o -name '*.webloc' \) | grep -q .; then
   fail "forbidden .command/.sh/.webloc file found in mounted DMG"

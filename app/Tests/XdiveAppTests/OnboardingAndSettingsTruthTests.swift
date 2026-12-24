@@ -51,7 +51,6 @@ import XdiveCore
             note: "Connected via xdive-daemon bootstrap"
         )
         #expect(OnboardingView.shouldCompleteExpressApply(outcome: okOutcome, permissionsGranted: false) == false)
-        #expect(OnboardingView.shouldCompleteExpressApply(outcome: okOutcome, unifyError: "Rollback triggered", permissionsGranted: true) == false)
         #expect(OnboardingView.shouldCompleteExpressApply(outcome: okOutcome, permissionsGranted: true) == true)
     }
 

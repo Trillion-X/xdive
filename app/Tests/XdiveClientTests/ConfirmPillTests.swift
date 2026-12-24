@@ -6,7 +6,7 @@ import Testing
 @testable import XdiveClient
 import XdiveCore
 
-/// The confirmation pill never says yes on its own: Now has no Return shortcut,
+/// The confirmation pill never says yes on its own: Allow has no Return shortcut,
 /// ignores the first 0.5 s, ignores input Freefall posted (tagged, or while
 /// the executor acts), and every approval is logged with its source. No
 /// event is posted: CGEvents are built only to read their fields.
@@ -71,7 +71,16 @@ import XdiveCore
         #expect(b.log.isEmpty)
     }
 
-    /// Return still on its way from the agent's typed line must not press Now:
+    /// The words said "in 10 seconds", as if it would go ahead by itself.
+    @Test func noAnswerMeansNoAndTheWordsSaySo() {
+        let (m, b) = model()
+        m.advance(pointer: .zero, now: 111)
+        #expect(b.answers.map(\.1) == [false])
+        #expect(BuddyModel.confirmWords("Press Send", seconds: 10)
+            == "xdive wants your OK to press send. It is canceled in 10 seconds if you do nothing.")
+    }
+
+    /// Return still on its way from the agent's typed line must not press Allow:
     /// the pill has Esc for Cancel and no default action. (Read from the
     /// source: SwiftUI does not expose a view's shortcuts.)
     @Test func nowHasNoReturnShortcut() throws {

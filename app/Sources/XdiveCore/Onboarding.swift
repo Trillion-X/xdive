@@ -275,7 +275,6 @@ public struct BootstrapManifestData: Codable, Equatable, Sendable {
 
     public struct ContextDiscovery: Codable, Equatable, Sendable {
         public let mode: String
-        public let unifyHarnessesByDefault: Bool?
         public let perHarnessOptInOnly: Bool?
         public let maxDiscoveryMs: Int?
         public let denyGlobs: [String]?
@@ -283,7 +282,6 @@ public struct BootstrapManifestData: Codable, Equatable, Sendable {
 
         enum CodingKeys: String, CodingKey {
             case mode
-            case unifyHarnessesByDefault = "unify_harnesses_by_default"
             case perHarnessOptInOnly = "per_harness_opt_in_only"
             case maxDiscoveryMs = "max_discovery_ms"
             case denyGlobs = "deny_globs"
@@ -544,8 +542,6 @@ public struct ExpressOnboardingSnapshot: Equatable, Sendable {
     public static let readyHandoffTitle = "Your stack & harnesses are already locked in — Ready!"
     public static let primaryConnectCTA = "Connect selected & lock in my stack"
     public static let copyPromptCTA = "Copy setup prompt for my AI"
-    public static let unifyRulesLabel = "Unify rules across selected harnesses"
-    public static let unifyRollbackNote = "Opt-in only. Saves a verified backup in ~/.xdive/backups before linking — reversible anytime."
 
     public var receipt: BootstrapReceiptData?
     public var discoveryMs: Int
@@ -554,8 +550,6 @@ public struct ExpressOnboardingSnapshot: Equatable, Sendable {
     public var harnesses: [ExpressHarnessItem]
     /// Individual per-harness opt-in selection — users toggle each harness independently.
     public var selectedHarnessIDs: Set<String>
-    /// Strictly OFF by default (never forces unifying harness rules).
-    public var unifyHarnesses: Bool = false
     /// Canonical AI setup prompt loaded from `bootstrap-manifest.json`.
     public var aiSetupPrompt: String
     public var disclosureSummary: String
@@ -567,7 +561,6 @@ public struct ExpressOnboardingSnapshot: Equatable, Sendable {
         contextPointers: [ExpressContextPointerItem] = [],
         harnesses: [ExpressHarnessItem] = [],
         selectedHarnessIDs: Set<String> = [],
-        unifyHarnesses: Bool = false,
         aiSetupPrompt: String = "",
         disclosureSummary: String = ""
     ) {
@@ -577,7 +570,6 @@ public struct ExpressOnboardingSnapshot: Equatable, Sendable {
         self.contextPointers = contextPointers
         self.harnesses = harnesses
         self.selectedHarnessIDs = selectedHarnessIDs
-        self.unifyHarnesses = unifyHarnesses
         self.aiSetupPrompt = aiSetupPrompt
         self.disclosureSummary = disclosureSummary
     }
@@ -715,7 +707,6 @@ public enum ExpressOnboardingEngine {
         let prompt = manifest?.aiSetupPrompt ?? ""
         let disclosureSummary = manifest?.expressOnboarding.disclosureSummary
             ?? "Each AI harness keeps its own rules and config untouched. Existing rules and skills stay in place and are mounted read-only by live pointer — unifying harnesses is strictly opt-in."
-        let unifyDefault = manifest?.contextDiscovery.unifyHarnessesByDefault ?? false
 
         return ExpressOnboardingSnapshot(
             receipt: receipt,
@@ -724,7 +715,6 @@ public enum ExpressOnboardingEngine {
             contextPointers: pointers,
             harnesses: harnesses,
             selectedHarnessIDs: selected,
-            unifyHarnesses: unifyDefault,
             aiSetupPrompt: prompt,
             disclosureSummary: disclosureSummary
         )

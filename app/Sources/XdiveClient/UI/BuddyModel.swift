@@ -723,7 +723,12 @@ public final class BuddyModel: ObservableObject {
             confirmationTier: confirmationTier
         )
         set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce("xdive wants to \(summary.lowercased()) in \(Int(countdown)) seconds", high: true)
+        Announcer.shared.announce(Self.confirmWords(summary, seconds: Int(countdown)), high: true)
+    }
+
+    /// For screen readers. No answer means no, so it must not sound like it goes ahead by itself.
+    static func confirmWords(_ summary: String, seconds: Int) -> String {
+        "xdive wants your OK to \(summary.lowercased()). It is canceled in \(seconds) seconds if you do nothing."
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the

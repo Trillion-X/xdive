@@ -193,14 +193,13 @@ let expectedLabels: [OnboardingStep: [String]] = [
 // MARK: - Phase 4C.3: <12s / 0-Click Express Onboarding Tests
 
 @MainActor
-@Test func expressOnboardingZeroClickReceiptHandoffPerHarnessOptInAndUnifyFalseDefault() throws {
+@Test func expressOnboardingZeroClickReceiptHandoffPerHarnessOptIn() throws {
     _ = NSApplication.shared
 
-    // 1. Canonical bootstrap-manifest.json loads with zero hardcoded prompt copy & unify == false default.
+    // 1. Canonical bootstrap-manifest.json loads with zero hardcoded prompt copy.
     let manifest = try #require(BootstrapManifestLoader.load(), "bootstrap-manifest.json must resolve from canonical tool DATA")
     #expect(manifest.schema == "trillion.bootstrap-manifest.v1")
     #expect(!manifest.aiSetupPrompt.isEmpty)
-    #expect(manifest.contextDiscovery.unifyHarnessesByDefault == false)
     #expect(manifest.contextDiscovery.perHarnessOptInOnly == true)
     #expect(BootstrapManifestLoader.canonicalSetupPrompt() == manifest.aiSetupPrompt)
 
@@ -221,14 +220,13 @@ let expectedLabels: [OnboardingStep: [String]] = [
     try "# How our stack works\n".write(to: tmpWorkspace.appendingPathComponent("how-our-stack-works.md"), atomically: true, encoding: .utf8)
     try "SECRET=nope\n".write(to: tmpWorkspace.appendingPathComponent(".env"), atomically: true, encoding: .utf8)
 
-    // 3. Standard 1-click Express discovery (<80ms, read-only pointers, unify == false default, per-harness toggles).
+    // 3. Standard 1-click Express discovery (<80ms, read-only pointers, per-harness toggles).
     var snap = ExpressOnboardingEngine.discover(
         home: tmpHome.path,
         dataDir: tmpData,
         workspace: tmpWorkspace.path
     )
     #expect(snap.isZeroClickHandoffReady == false)
-    #expect(snap.unifyHarnesses == false, "Unifying harnesses must NEVER be forced ON by default")
     #expect(snap.aiSetupPrompt == manifest.aiSetupPrompt)
     #expect(snap.contextPointers.contains { $0.displayName.contains("CLAUDE.md") })
     #expect(snap.contextPointers.contains { $0.displayName.contains("AGENTS.md") })
@@ -275,7 +273,6 @@ let expectedLabels: [OnboardingStep: [String]] = [
     #expect(expressLabels.contains("Lock in your stack"))
     #expect(expressLabels.contains(ExpressOnboardingSnapshot.primaryConnectCTA))
     #expect(expressLabels.contains(ExpressOnboardingSnapshot.copyPromptCTA))
-    #expect(expressLabels.contains(ExpressOnboardingSnapshot.unifyRulesLabel))
     #expect(expressLabels.contains("Hide customize"))
     #expect(expressLabels.contains("Connect Claude Code"))
     #expect(expressLabels.contains("Connect Codex CLI"))
@@ -330,7 +327,6 @@ let expectedLabels: [OnboardingStep: [String]] = [
         workspace: tmpWorkspace.path
     )
     #expect(handoffSnap.isZeroClickHandoffReady == true)
-    #expect(handoffSnap.unifyHarnesses == false)
 
     OBAccessibilityLog.entries = []
     OBAccessibilityLog.recording = true

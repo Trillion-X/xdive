@@ -421,7 +421,7 @@ struct SettingsView: View {
             case .models:
                 return ["models", "model", "provider", "openai", "claude", "anthropic", "gemini", "ollama", "lm studio", "mlx", "byo", "api key", "keychain", "chatgpt", "brain"]
             case .safety:
-                return ["safety", "confirm", "risky", "countdown", "drive", "esc", "stop", "pointer tolerance", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "budget", "cap"]
+                return ["safety", "confirm", "risky", "countdown", "drive", "esc", "stop", "pointer tolerance", "permissions", "auto", "auto-approve", "auto approve", "ask", "off", "spend", "purchase", "buy", "app"]
             case .shortcuts:
                 return ["shortcuts", "keys", "hotkey", "push to talk", "command box", "stop"]
             case .privacy:
@@ -1012,7 +1012,7 @@ struct SettingsView: View {
                 }
             }
 
-            PermissionsAndSpendSettingsSection(store: state.permissionsAndSpend)
+            ToolRulesSettingsSection(store: state.toolRules)
         }
     }
 

@@ -4,6 +4,7 @@
 own keychain by app/scripts/local-identity.sh. The DMG for other Macs never
 uses it. `security` is a stub here; nothing touches a real keychain."""
 
+import plistlib
 import shutil
 import subprocess
 from pathlib import Path
@@ -114,3 +115,71 @@ def test_the_build_output_says_what_it_did_and_how_to_undo_it():
     assert "Undo: make app-adhoc" in text
     assert "Remove the local identity: make forget-signing" in text
     assert "signing: ad hoc. Each rebuild drops macOS permissions" in text
+
+
+@pytest.mark.skipif(shutil.which("swiftc") is None, reason="needs the Swift compiler on a Mac")
+def test_a_package_framework_ships_signed_with_its_licence_and_the_app_starts(tmp_path):
+    """WebRTC comes as a framework. macOS refuses to start the app when the framework is missing, when the
+    app does not look for it, or when the two signatures have no team ID and no exception."""
+    app = tmp_path / "app"
+    shutil.copytree(ROOT / "app" / "scripts", app / "scripts")
+    shutil.copytree(ROOT / "app" / "Resources", app / "Resources")
+    out = tmp_path / "scratch" / "arm64-apple-macosx" / "release"
+    version = out / "Demo.framework" / "Versions" / "A"
+    version.mkdir(parents=True)
+    (version / "Headers").mkdir()
+    (version / "Resources").mkdir()
+    info = {"CFBundleExecutable": "Demo", "CFBundleIdentifier": "test.demo", "CFBundlePackageType": "FMWK"}
+    (version / "Resources" / "Info.plist").write_bytes(plistlib.dumps(info))
+    licence = tmp_path / "scratch" / "checkouts" / "Demo"
+    licence.mkdir(parents=True)
+    (licence / "LICENSE.md").write_text("BSD", encoding="utf-8")
+
+    def run(*args: object) -> str:
+        done = subprocess.run([str(a) for a in args], cwd=app, env=env, capture_output=True, text=True)
+        assert done.returncode == 0, done.stderr
+        return done.stdout
+
+    env = {"PATH": "/usr/bin:/bin:/usr/sbin:/usr/libexec", "HOME": str(tmp_path)}
+    (tmp_path / "lib.swift").write_text('public func demo() -> String { "framework loaded" }', encoding="utf-8")
+    (tmp_path / "main.swift").write_text("import Demo\nprint(demo())", encoding="utf-8")
+    name = "@rpath/Demo.framework/Demo"
+    run("swiftc", "-emit-library", "-emit-module", "-module-name", "Demo", tmp_path / "lib.swift",
+        "-emit-module-path", tmp_path / "Demo.swiftmodule", "-o", version / "Demo",
+        "-Xlinker", "-install_name", "-Xlinker", name)  # fmt: skip
+    (out / "Demo.framework" / "Versions" / "Current").symlink_to("A")
+    for link in ("Demo", "Headers", "Resources"):
+        (out / "Demo.framework" / link).symlink_to(f"Versions/Current/{link}")
+    for other in ("FixtureApp", "xdive-client"):
+        shutil.copy("/usr/bin/true", out / other)
+
+    fake = tmp_path / "bin" / "swift"
+    fake.parent.mkdir()
+    # Links the app with the linker flags bundle.sh asks for, as `swift build` does.
+    fake.write_text(
+        f"""#!/bin/sh
+case "$*" in
+  *--show-bin-path*) echo "{out}" ;;
+  *"--product XdiveApp"*)
+    link=""
+    while [ $# -gt 0 ]; do [ "$1" = -Xlinker ] && link="$link -Xlinker $2" && shift; shift; done
+    swiftc "{tmp_path}/main.swift" -I "{tmp_path}" "{version}/Demo" -o "{out}/XdiveApp" $link ;;
+esac
+""",
+        encoding="utf-8",
+    )
+    fake.chmod(0o755)
+    env["PATH"] = f"{fake.parent}:{env['PATH']}"
+    env["XDIVE_SWIFT_SCRATCH"] = str(tmp_path / "scratch")
+    run("sh", "scripts/bundle.sh")
+
+    built = app / "build" / "xdive.app" / "Contents"
+    shutil.rmtree(out)
+    assert run(built / "MacOS" / "xdive").strip() == "framework loaded"
+    assert (built / "Resources" / "licences" / "Demo" / "LICENSE.md").read_text(encoding="utf-8") == "BSD"
+    assert not (built / "Frameworks" / "Demo.framework" / "Headers").exists()
+
+    # The download is signed again at the end, by dmg_brain.py.
+    helper = ROOT / "scripts" / "dmg_brain.py"
+    run("python3", helper, "sign", "--app", built.parent, "--identity", "", "--work", tmp_path / "work")
+    assert run(built / "MacOS" / "xdive").strip() == "framework loaded"

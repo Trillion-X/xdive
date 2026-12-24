@@ -790,11 +790,8 @@ enum ScreenLookLabels {
 
     static func toolCategory(_ raw: String) -> String {
         switch raw.lowercased() {
-        case "files_read": return "Files"
-        case "shell_exec": return "Terminal"
         case "message_send": return "Messages & email"
         case "payments": return "Payments"
-        case "screen_drop": return "Screen notes"
         default: return humanizeSlug(raw)
         }
     }

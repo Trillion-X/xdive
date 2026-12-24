@@ -1,0 +1,14 @@
+{
+  "_what": "The rules in Settings > Auto-approve & tool rules. `kinds` says which button words make a click a purchase or a message; `starter` is used until the owner saves their own rules in ~/.xdive/action-gate-rules.json.",
+  "press_verbs": ["press", "click", "double", "el_press"],
+  "kinds": {
+    "payments": ["pay", "buy", "purchase", "checkout", "check out", "place order", "place your order", "order now", "complete order", "confirm order", "subscribe", "start subscription", "donate", "add funds", "top up", "send money", "transfer money"],
+    "message_send": ["send", "post", "reply all", "publish", "tweet"]
+  },
+  "starter": {
+    "rules": [
+      { "id": "gate-payments", "actor_scope": "*", "tool_id": "payments", "label": "Purchases & billing", "decision": "ask" },
+      { "id": "gate-messages", "actor_scope": "*", "tool_id": "message_send", "label": "Send emails & messages", "decision": "auto" }
+    ]
+  }
+}

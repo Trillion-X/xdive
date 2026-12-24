@@ -937,17 +937,14 @@ final class AppState: ObservableObject {
     @MainActor lazy var surfaceShare: LiveSurfaceShareController = LiveSurfaceShareController(appState: self)
     @MainActor lazy var actorSurfaceHub: ActorSurfaceStreamHub = .shared
 
-    /// Plan 2 thin open-DATA controllers (Party presence, Profile triggers, Chimes & schedules, 3-state Gate & spend, Spatial chrome placement).
+    /// Plan 2 thin open-DATA controllers (Party presence, Profile triggers, Chimes & schedules, Tool rules, Spatial chrome placement).
     @MainActor lazy var partyPresence: PartyPresenceController = PartyPresenceController { [weak self] payload in
         guard let self else { return [:] }
         return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)
     }
     @MainActor lazy var profileTriggers = ProfileTriggersStore()
     @MainActor lazy var chimesAndSchedules = ChimesAndSchedulesStore()
-    @MainActor lazy var permissionsAndSpend: PermissionsAndSpendStore = PermissionsAndSpendStore { [weak self] payload in
-        guard let self else { return [:] }
-        return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)
-    }
+    @MainActor lazy var toolRules = ToolRulesStore()
     lazy var surfacePlacementStore: SurfacePlacementStore = SurfacePlacementStore { [weak self] payload in
         guard let self else { return [:] }
         return try await self.controlSocketSend(self.controlSocketPath, payload, 4.0)

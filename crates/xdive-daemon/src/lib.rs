@@ -25,6 +25,7 @@ pub mod mcp_ops;
 pub mod mcp_stdio;
 pub mod memory_store;
 pub mod moment_tours;
+pub mod owner_rules;
 pub mod platform;
 pub mod profiles;
 pub mod screen_audio_share;

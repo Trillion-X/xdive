@@ -392,7 +392,7 @@ public struct LabelPill: View {
     }
 }
 
-/// Countdown ring + summary + Cancel / Now in sleek tonal Liquid Glass (zero divider clutter).
+/// Countdown ring + summary + Cancel / Allow in sleek tonal Liquid Glass (zero divider clutter).
 public struct ConfirmPill: View {
     public let summary: String
     public let remaining: Double
@@ -424,13 +424,13 @@ public struct ConfirmPill: View {
             }
             .frame(width: 22, height: 22)
             Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
-            Text("in \(secs) s").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
+            Text("\(secs) s left").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Button("Cancel", action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink2, filled: false))
                 .keyboardShortcut(.cancelAction)
             // No Return shortcut: a Return still on its way from the agent's
             // own typed line must never approve. Esc still cancels.
-            Button("Now") { onApprove(Self.buttonSource()) }
+            Button("Allow") { onApprove(Self.buttonSource()) }
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
         }
         .padding(.leading, 7)
@@ -439,9 +439,9 @@ public struct ConfirmPill: View {
         .modifier(LiquidOverlaySurface(shape: Capsule(), material: .ultraThinMaterial, radius: 18))
         .fixedSize()
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("xdive wants to \(summary.lowercased()) in \(secs) seconds")
+        .accessibilityLabel(BuddyModel.confirmWords(summary, seconds: secs))
         .accessibilityAction(named: "Cancel", onCancel)
-        .accessibilityAction(named: "Do it now") { onApprove(.accessibility) }
+        .accessibilityAction(named: "Allow") { onApprove(.accessibility) }
     }
 
     /// A click, or a key on the focused button (full keyboard access).

@@ -406,7 +406,6 @@ struct ActionGateDylib {
     path: PathBuf,
     auto_approve_op_json: JsonFfiFn,
     action_gate_eval_json: Option<JsonFfiFn>,
-    evaluate_tool_policy_json: Option<JsonFfiFn>,
     free_string: FreeStringFn,
 }
 
@@ -452,7 +451,6 @@ impl ActionGateDylib {
                     }
                 };
                 let s_eval = dlsym(handle, c"action_gate_eval_json".as_ptr());
-                let s_tool_policy = dlsym(handle, c"evaluate_tool_policy_json".as_ptr());
                 let s_free = dlsym(handle, c"action_gate_free_string".as_ptr());
                 if s_op.is_null() || s_free.is_null() {
                     dlclose(handle);
@@ -466,11 +464,6 @@ impl ActionGateDylib {
                         None
                     } else {
                         Some(std::mem::transmute::<*mut c_void, JsonFfiFn>(s_eval))
-                    },
-                    evaluate_tool_policy_json: if s_tool_policy.is_null() {
-                        None
-                    } else {
-                        Some(std::mem::transmute::<*mut c_void, JsonFfiFn>(s_tool_policy))
                     },
                     free_string: std::mem::transmute::<*mut c_void, FreeStringFn>(s_free),
                 });
@@ -508,26 +501,6 @@ impl ActionGateDylib {
             let raw = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
             (self.free_string)(out_ptr);
             serde_json::from_str::<Value>(&raw).map_err(|e| format!("parse gate resp: {e}"))
-        }
-    }
-
-    fn eval_tool_policy(&self, req: &Value) -> Result<Value, String> {
-        let func = self
-            .evaluate_tool_policy_json
-            .ok_or_else(|| "evaluate_tool_policy_json symbol unavailable".to_string())?;
-        let payload =
-            serde_json::to_string(req).map_err(|e| format!("serialize tool_policy req: {e}"))?;
-        let c_in =
-            CString::new(payload).map_err(|e| format!("nul byte in tool_policy req: {e}"))?;
-        unsafe {
-            let out_ptr = func(c_in.as_ptr());
-            if out_ptr.is_null() {
-                return Err("evaluate_tool_policy_json returned null pointer".to_string());
-            }
-            let raw = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
-            (self.free_string)(out_ptr);
-            serde_json::from_str::<Value>(&raw)
-                .map_err(|e| format!("parse tool_policy resp: {e}"))
         }
     }
 }
@@ -7545,62 +7518,6 @@ impl DaemonState {
             },
             "confirmation_tier": "standard",
             "closes_reason": Value::Null,
-        }))
-    }
-
-    /// Zero-bypass 3-state (`auto | ask | off`) tool policy evaluator via `libaction_gate.dylib`
-    /// (`evaluate_tool_policy_json`). Fail-closed when dylib is absent: read-only tools allow,
-    /// mutating tools require confirmation (`ask`), and tainted unverified mutating tools deny (`off`).
-    pub fn evaluate_tool_policy(&self, policy_req: &Value) -> Result<Value, DaemonError> {
-        if let Some(gate) = &self.engines.action_gate {
-            if gate.evaluate_tool_policy_json.is_some() {
-                return gate.eval_tool_policy(policy_req).map_err(|e| {
-                    DaemonError::Internal(format!("evaluate_tool_policy ffi error: {e}"))
-                });
-            }
-        }
-        let mutating = policy_req
-            .get("mutating")
-            .and_then(|v| v.as_bool())
-            .unwrap_or_else(|| {
-                policy_req
-                    .get("verb")
-                    .and_then(|v| v.as_str())
-                    .map(|v| !v.eq_ignore_ascii_case("read_only"))
-                    .unwrap_or(true)
-            });
-        let has_taint = policy_req
-            .get("taint_sources")
-            .and_then(|v| v.as_array())
-            .map(|a| !a.is_empty())
-            .unwrap_or(false);
-        let speaker_verified = policy_req
-            .get("speaker_verified")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        let avail = policy_req
-            .get("availability_state")
-            .and_then(|v| v.as_str())
-            .unwrap_or("open")
-            .to_ascii_lowercase();
-        let (decision, reason) = if mutating && (avail == "dnd" || avail == "lock") {
-            ("off", format!("blocked while availability_state={avail}"))
-        } else if mutating && has_taint && !speaker_verified {
-            (
-                "off",
-                "mutating tool denied under untrusted taint without verified owner speaker".to_string(),
-            )
-        } else if mutating {
-            ("ask", "action_gate_dylib_unavailable_fail_closed".to_string())
-        } else {
-            ("auto", "read_only_allowed".to_string())
-        };
-        Ok(json!({
-            "decision": decision,
-            "matched_rule_id": Value::Null,
-            "budget_remaining": {},
-            "reason": reason,
-            "elapsed_us": 1,
         }))
     }
 

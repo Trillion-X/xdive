@@ -2791,7 +2791,7 @@ struct PopoverView: View {
                     Spacer(minLength: 8)
 
                     if needsApproval {
-                        Text("in \(countdownSecs) s")
+                        Text("\(countdownSecs) s left")
                             .font(.system(size: 11.5, weight: .semibold).monospacedDigit())
                             .foregroundStyle(P.hold)
                             .fixedSize()
@@ -2849,7 +2849,7 @@ struct PopoverView: View {
                             state.approvePendingAction(source: .click)
                         }
                         .accessibilityLabel("Allow")
-                        .xdiveTooltip("Approve now (auto-runs in \(countdownSecs) s)", visibleTriggerLabel: "Allow")
+                        .xdiveTooltip("Allow this. It is canceled in \(countdownSecs) s if you do nothing", visibleTriggerLabel: "Allow")
 
                         ScreenLookTactileButton(title: "Stop", variant: .subtle) { state.stop() }
                         .accessibilityLabel("Stop task")

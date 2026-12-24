@@ -370,19 +370,14 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         #expect(chimes.chimes.contains { $0.event_kind == "deploy_green" && $0.sound_asset == "/tmp/victory.wav" })
         #expect(chimes.schedules.contains { $0.label == "Cafe deep work" && $0.posture == "cafe_silent" })
 
-        let gate = PermissionsAndSpendStore(fileURL: tempDir.appendingPathComponent("gate.json")) { _ in ["ok": true] }
+        let gate = ToolRulesStore(fileURL: tempDir.appendingPathComponent("gate.json"))
         gate.addRule(actorScope: "QA Reviewer", toolID: "git_push", label: "Git push", decision: ToolGateRuleItem.decisionAsk)
         let added = try #require(gate.rules.first { $0.tool_id == "git_push" })
         gate.setDecision(ruleID: added.id, decision: ToolGateRuleItem.decisionAuto)
         #expect(gate.rules.first { $0.id == added.id }?.decision == "auto")
-        gate.updateSpendCaps(daily: 15, weekly: 50, monthly: 150)
-        #expect(gate.spendCaps.daily_usd == 15)
-        #expect(gate.spendCaps.weekly_usd == 50)
-        #expect(gate.spendCaps.monthly_usd == 150)
 
         // Reload from disk proves pure JSON round-trip
-        let reloadedGate = PermissionsAndSpendStore(fileURL: tempDir.appendingPathComponent("gate.json")) { _ in ["ok": true] }
-        #expect(reloadedGate.spendCaps.monthly_usd == 150)
+        let reloadedGate = ToolRulesStore(fileURL: tempDir.appendingPathComponent("gate.json"))
         #expect(reloadedGate.rules.contains { $0.tool_id == "git_push" && $0.decision == "auto" })
 
         // Render all 3 new Settings sections in both color schemes
@@ -390,7 +385,7 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
             let stack = VStack(spacing: 16) {
                 ProfileTriggersSettingsSection(store: triggers)
                 ChimesAndSchedulesSettingsSection(store: chimes)
-                PermissionsAndSpendSettingsSection(store: gate)
+                ToolRulesSettingsSection(store: gate)
             }
             .padding(16)
             .frame(width: 580)

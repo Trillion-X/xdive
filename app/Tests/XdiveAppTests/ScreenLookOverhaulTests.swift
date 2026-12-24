@@ -151,13 +151,20 @@ import XdiveCore
         #expect(kept["coordinator_voice_engine_id"] as? String == "kokoro")
         #expect(kept["livestream_camera_quiet_mode"] as? Bool == false)
 
+        // The service reads this file, and starts from the same rules.
         let gateURL = tempDir.appendingPathComponent("gate.json")
-        let gate = PermissionsAndSpendStore(fileURL: gateURL) { _ in ["ok": true] }
-        #expect(gate.spendCaps.enabled == true)
-        gate.setSpendCapsEnabled(false)
-        #expect(gate.spendCaps.enabled == false)
-        let reloadedGate = PermissionsAndSpendStore(fileURL: gateURL) { _ in ["ok": true] }
-        #expect(reloadedGate.spendCaps.enabled == false)
+        let gate = ToolRulesStore(fileURL: gateURL)
+        let service = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appendingPathComponent("../../../crates/xdive-daemon/read-data/action-rules.json")
+        struct ServiceRules: Decodable { let starter: ToolRulesDocument }
+        #expect(try JSONDecoder().decode(ServiceRules.self, from: Data(contentsOf: service)).starter.rules == gate.rules)
+        gate.setDecision(ruleID: "gate-payments", decision: ToolGateRuleItem.decisionOff)
+        #expect(ToolRulesStore(fileURL: gateURL).rules.first?.decision == "off")
+
+        // Older versions also saved rules nothing could enforce.
+        try Data(#"{"rules": [{"id": "gate-shell", "actor_scope": "*", "tool_id": "shell_exec", "label": "Run shell commands", "decision": "ask"}], "spend_caps": {"enabled": true}}"#.utf8)
+            .write(to: gateURL)
+        #expect(ToolRulesStore(fileURL: gateURL).rules.isEmpty)
     }
 
     @MainActor

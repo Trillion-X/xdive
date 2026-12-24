@@ -1122,6 +1122,20 @@ impl ComputerRpcHub {
 
     /// `act`: Execute validated command lines over active `/v1/session` `computer.commands`,
     /// passing every mutating line through `libaction_gate.dylib` + `confirm.request`/`confirm.reply`.
+    /// The name of the smallest element under a click given as plain coordinates.
+    fn label_at(&self, point: Option<(f64, f64)>) -> Option<String> {
+        let (x, y) = point?;
+        let g = self.inner.lock().ok()?;
+        let inside = |at: f64, from: i32, size: i32| at >= f64::from(from) && at < f64::from(from + size);
+        g.element_store
+            .latest()?
+            .elements
+            .iter()
+            .filter(|el| inside(x, el.x, el.w) && inside(y, el.y, el.h) && !el.display_name().is_empty())
+            .min_by_key(|el| i64::from(el.w) * i64::from(el.h))
+            .map(|el| el.display_name().to_string())
+    }
+
     pub fn op_act(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let lines: Vec<String> = req
             .get("lines")
@@ -1519,6 +1533,9 @@ impl ComputerRpcHub {
                         cmd_input["has_element"] = json!(resolved_handle.is_some());
                     }
                     let mut started_data = json!({ "cmd_id": cmd_id });
+                    let clicked_at = target_pt
+                        .as_ref()
+                        .and_then(|t| Some((t["x"].as_f64()?, t["y"].as_f64()?)));
                     if let Some(t) = target_pt {
                         started_data["target"] = t;
                     }
@@ -1606,6 +1623,25 @@ impl ComputerRpcHub {
                         && closes_reason.is_none()
                     {
                         action = "allow".to_string();
+                    }
+
+                    // The owner's own rules come last: nothing above can loosen them.
+                    if action != "deny" {
+                        let who = ["actor_id", "actor", "client", "kind"]
+                            .iter()
+                            .filter_map(|k| req.get(*k).and_then(|v| v.as_str()))
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let app = frontmost_app.as_deref().unwrap_or("");
+                        let verb = cmd_input["verb"].as_str().unwrap_or("");
+                        let label = match cmd_input["element"]["name"].as_str() {
+                            Some(name) => name.to_string(),
+                            None => self.label_at(clicked_at).unwrap_or_default(),
+                        };
+                        if let Some((decision, rule)) = crate::owner_rules::check(state, &who, app, verb, &label) {
+                            action = if decision == "off" { "deny" } else { "confirm" }.to_string();
+                            reason = format!("your rule: {rule}");
+                        }
                     }
 
                     if action == "deny" {
@@ -3568,6 +3604,75 @@ mod tests {
         );
         let arr = res.as_array().unwrap();
         assert!(arr[0].as_str().unwrap().contains("declined"), "got {res}");
+    }
+
+    #[test]
+    fn the_owners_rules_block_an_app_and_ask_before_a_purchase() {
+        let dir = std::env::temp_dir().join(format!("xdive-act-rules-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(crate::owner_rules::RULES_FILE),
+            r#"{"rules":[
+                {"actor_scope":"*","tool_id":"Terminal","label":"No Terminal","decision":"off"},
+                {"actor_scope":"*","tool_id":"payments","label":"Purchases","decision":"ask"}]}"#,
+        )
+        .unwrap();
+        let state = Arc::new(DaemonState::new(DaemonConfig {
+            auto_approve_rules_path: dir.join("auto-approve-rules.json"),
+            ..DaemonConfig::default()
+        }));
+        let hub = state.computer_rpc();
+        // The owner turned off xdive's own questions; their rules still count.
+        hub.sync_confirmations(false);
+        let (out_tx, out_rx) = mpsc::channel::<String>();
+        hub.attach_session_owned("test-rules", true, out_tx);
+
+        // Declines every question, lets every command through, and lists what reached the app.
+        let state_bg = Arc::clone(&state);
+        let app = thread::spawn(move || {
+            let mut seen = Vec::new();
+            while let Ok(raw) = out_rx.recv_timeout(Duration::from_millis(1500)) {
+                let env: Value = serde_json::from_str(&raw).unwrap();
+                match env["type"].as_str() {
+                    Some("confirm.request") => {
+                        seen.push("asked".to_string());
+                        let id = env["data"]["confirm_id"].as_str().unwrap();
+                        state_bg.computer_rpc().resolve_confirm_reply(id, false);
+                    }
+                    Some("computer.commands") => {
+                        seen.push("done".to_string());
+                        let id = env["data"]["cmds"][0]["cmd_id"].as_str().unwrap();
+                        state_bg
+                            .computer_rpc()
+                            .resolve_command_results(&json!({ "results": [{ "cmd_id": id, "ok": true }] }));
+                    }
+                    _ => {}
+                }
+            }
+            seen
+        });
+        let act = |line: &str| {
+            let req = json!({ "client": "claude-code", "lines": [line], "confirm_timeout_ms": 1000, "timeout_ms": 1000 });
+            hub.op_act(&state, req.as_object().unwrap()).unwrap()[0].as_str().unwrap().to_string()
+        };
+
+        hub.sync_session_config(Some("drive"), Some("Terminal"), Some(true));
+        assert_eq!(act("type \"ls\""), "type \"ls\" (blocked: your rule: No Terminal)");
+
+        hub.sync_session_config(Some("drive"), Some("Safari"), Some(true));
+        hub.resolve_ax_result(&json!({
+            "table": "shop", "seq": 1,
+            "elements": [
+                { "n": 1, "role": "AXButton", "title": "Buy now", "x": 100, "y": 100, "w": 80, "h": 30 },
+                { "n": 2, "role": "AXButton", "title": "Details", "x": 100, "y": 200, "w": 80, "h": 30 }
+            ]
+        }));
+        assert_eq!(act("press #1"), "press #1 (declined)");
+        assert_eq!(act("press #2"), "press #2 (ok)");
+        assert_eq!(hub.label_at(Some((120.0, 110.0))).as_deref(), Some("Buy now"));
+
+        assert_eq!(app.join().unwrap(), ["asked", "done"]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

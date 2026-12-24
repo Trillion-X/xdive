@@ -317,7 +317,7 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
-      "symbol": "PermissionsAndSpendSettingsSection",
+      "symbol": "ToolRulesSettingsSection",
       "part_of": "screen:xdive/pane-safety"
     },
     {

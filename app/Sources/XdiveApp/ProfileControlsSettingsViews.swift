@@ -1426,10 +1426,10 @@ struct ChimesAndSchedulesSettingsSection: View {
     }
 }
 
-// MARK: - Settings Section 3: Tool Permissions (Auto-Approve Rules) & Clarified Spend Caps
+// MARK: - Settings Section 3: Tool Rules
 
-struct PermissionsAndSpendSettingsSection: View {
-    @ObservedObject var store: PermissionsAndSpendStore
+struct ToolRulesSettingsSection: View {
+    @ObservedObject var store: ToolRulesStore
 
     @ViewState private var showingAddRule = false
     @ViewState private var ruleActorDraft = "*"
@@ -1443,50 +1443,14 @@ struct PermissionsAndSpendSettingsSection: View {
         (ToolGateRuleItem.decisionOff, "Off"),
     ]
 
-    private var autoApproveCount: Int {
-        store.rules.filter { $0.decision == ToolGateRuleItem.decisionAuto }.count
-    }
-
-    private var askCount: Int {
-        store.rules.filter { $0.decision == ToolGateRuleItem.decisionAsk }.count
-    }
-
-    private var offCount: Int {
-        store.rules.filter { $0.decision == ToolGateRuleItem.decisionOff }.count
-    }
-
-    private var allReadOnlyAutoApproved: Bool {
-        store.rules
-            .filter { $0.tool_id == "files_read" || $0.tool_id == "screen_drop" }
-            .allSatisfy { $0.decision == ToolGateRuleItem.decisionAuto }
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
             SettingsSection(title: "Auto-approve & tool rules") {
-                ScreenLookSettingsRow(
-                    title: "Auto-approve safe read-only actions",
-                    subtitle: "\(autoApproveCount) auto · \(askCount) ask first · \(offCount) off"
-                ) {
-                    ScreenLookSwitchButton(
-                        isOn: Binding(
-                            get: { allReadOnlyAutoApproved },
-                            set: { on in
-                                let decision = on ? ToolGateRuleItem.decisionAuto : ToolGateRuleItem.decisionAsk
-                                for rule in store.rules where rule.tool_id == "files_read" || rule.tool_id == "screen_drop" {
-                                    store.setDecision(ruleID: rule.id, decision: decision)
-                                }
-                            }
-                        ),
-                        accessibilityLabel: "Auto-approve safe read-only actions"
-                    )
-                }
-
                 ForEach(store.rules) { rule in
                     ScreenLookSettingsRow(
                         title: rule.label,
                         subtitle: rule.actor_scope == "*"
-                            ? "\(ScreenLookLabels.toolCategory(rule.tool_id)) · All actors"
+                            ? "\(ScreenLookLabels.toolCategory(rule.tool_id)) · All AIs"
                             : "\(ScreenLookLabels.toolCategory(rule.tool_id)) · \(rule.actor_scope)"
                     ) {
                         HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
@@ -1515,9 +1479,9 @@ struct PermissionsAndSpendSettingsSection: View {
                 if showingAddRule {
                     VStack(alignment: .leading, spacing: 8) {
                         HStack(spacing: 8) {
-                            ScreenLookTextField(placeholder: "Actor (* = all)", text: $ruleActorDraft)
+                            ScreenLookTextField(placeholder: "AI (* = all)", text: $ruleActorDraft)
                                 .frame(width: 120)
-                            ScreenLookTextField(placeholder: "Tool name (e.g. Terminal)", text: $ruleToolDraft)
+                            ScreenLookTextField(placeholder: "App (e.g. Terminal)", text: $ruleToolDraft)
                             ScreenLookTextField(placeholder: "Label", text: $ruleLabelDraft)
                         }
                         HStack(spacing: 8) {
@@ -1550,13 +1514,13 @@ struct PermissionsAndSpendSettingsSection: View {
                 } else {
                     ScreenLookSettingsRow(
                         title: "Custom rule",
-                        subtitle: "Set Auto, Ask, or Off for any actor and tool"
+                        subtitle: "Auto, Ask or Off when an AI clicks or types in an app"
                     ) {
                         ScreenLookTactileButton(
                             title: "Add rule",
                             symbol: "plus",
                             variant: .secondary,
-                            tooltip: "Add a custom 3-state permission rule"
+                            tooltip: "Add a rule for an app"
                         ) {
                             ruleActorDraft = "*"
                             ruleToolDraft = ""
@@ -1567,61 +1531,6 @@ struct PermissionsAndSpendSettingsSection: View {
                     }
                 }
             }
-
-            SettingsSection(title: "Spend caps") {
-                ScreenLookSettingsRow(
-                    title: "Pause before spending",
-                    subtitle: "Pause before an AI spends your money on paid API calls or web purchases"
-                ) {
-                    ScreenLookSwitchButton(
-                        isOn: Binding(
-                            get: { store.spendCaps.enabled },
-                            set: { store.setSpendCapsEnabled($0) }
-                        ),
-                        accessibilityLabel: "Enable spend caps"
-                    )
-                }
-
-                spendRow(
-                    title: "Daily limit",
-                    subtitle: "Resets every day",
-                    value: store.spendCaps.daily_usd
-                ) { next in
-                    store.updateSpendCaps(daily: next, weekly: store.spendCaps.weekly_usd, monthly: store.spendCaps.monthly_usd)
-                }
-                spendRow(
-                    title: "Weekly limit",
-                    subtitle: "Resets every Monday",
-                    value: store.spendCaps.weekly_usd
-                ) { next in
-                    store.updateSpendCaps(daily: store.spendCaps.daily_usd, weekly: next, monthly: store.spendCaps.monthly_usd)
-                }
-                spendRow(
-                    title: "Monthly limit",
-                    subtitle: "Resets on the 1st of each month",
-                    value: store.spendCaps.monthly_usd
-                ) { next in
-                    store.updateSpendCaps(daily: store.spendCaps.daily_usd, weekly: store.spendCaps.weekly_usd, monthly: next)
-                }
-            }
         }
-    }
-
-    private func spendRow(title: String, subtitle: String, value: Double, onCommit: @escaping (Double) -> Void) -> some View {
-        ScreenLookSettingsRow(title: title, subtitle: subtitle) {
-            ScreenLookNumericField(
-                title: title,
-                value: Binding(
-                    get: { value },
-                    set: { onCommit(max(0, $0)) }
-                ),
-                prefix: "$",
-                suffix: store.spendCaps.currency,
-                fieldWidth: 72,
-                accessibilityLabel: title
-            )
-            .disabled(!store.spendCaps.enabled)
-        }
-        .opacity(store.spendCaps.enabled ? 1.0 : 0.55)
     }
 }

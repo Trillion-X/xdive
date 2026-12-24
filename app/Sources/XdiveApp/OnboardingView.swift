@@ -1198,19 +1198,6 @@ struct OnboardingView: View {
                 .padding(.horizontal, cardInset)
             }
 
-            Rectangle()
-                .fill(P.hairline)
-                .frame(height: 0.5)
-                .padding(.horizontal, 10)
-
-            OBSwitch(
-                title: ExpressOnboardingSnapshot.unifyRulesLabel,
-                detail: ExpressOnboardingSnapshot.unifyRollbackNote,
-                isOn: $expressSnapshot.unifyHarnesses,
-                hint: "Optional. Off by default so every AI app keeps its own rules untouched."
-            )
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassControlFace(elevated: false, cornerRadius: ExpressOnboardingMetrics.cardRadius)
@@ -1350,22 +1337,17 @@ struct OnboardingView: View {
 
     static func shouldCompleteExpressApply(
         outcome: ExpressOnboardingEngine.ApplyOutcome,
-        unifyError: String? = nil,
         permissionsGranted: Bool
     ) -> Bool {
-        outcome.ok && unifyError == nil && permissionsGranted
+        outcome.ok && permissionsGranted
     }
 
     static func expressApplyStatusNote(
         outcome: ExpressOnboardingEngine.ApplyOutcome,
-        unifyError: String? = nil,
         permissionsGranted: Bool
     ) -> (note: String?, failed: Bool) {
         if !outcome.ok {
             return (outcome.note ?? "Could not connect selected AI apps. Try again or use Full wizard.", true)
-        }
-        if let unifyError, !unifyError.isEmpty {
-            return (unifyError, true)
         }
         if !permissionsGranted {
             return ("Allow required permissions to finish.", false)
@@ -1395,39 +1377,22 @@ struct OnboardingView: View {
         expressApplyFailed = false
         Task.detached(priority: .userInitiated) {
             let outcome = ExpressOnboardingEngine.apply(snapshot: snapshot)
-            var unifyError: String?
-            if outcome.ok && snapshot.unifyHarnesses {
-                // Opt-in only: invoke daemon transactional unification (keeps pre-state backup for rollback).
-                let socketPath = await MainActor.run { state.controlSocketPath }
-                let send = await MainActor.run { state.controlSocketSend }
-                do {
-                    let reply = try await send(socketPath, ["op": "context_unify_apply", "harnesses": snapshot.sortedSelectedHarnesses], 6.0)
-                    if (reply["ok"] as? Bool) == false {
-                        unifyError = (reply["error"] as? String) ?? "Could not unify harness rules."
-                    }
-                } catch {
-                    unifyError = error.localizedDescription
-                }
-            }
-            let resolvedUnifyError = unifyError
             await MainActor.run {
                 expressApplying = false
                 let permsNow = grantedCount == 3
                 let status = Self.expressApplyStatusNote(
                     outcome: outcome,
-                    unifyError: resolvedUnifyError,
                     permissionsGranted: permsNow
                 )
                 expressApplyNote = status.note
                 expressApplyFailed = status.failed
                 if Self.shouldCompleteExpressApply(
                     outcome: outcome,
-                    unifyError: resolvedUnifyError,
                     permissionsGranted: permsNow
                 ) {
                     state.acceptDisclosure()
                     complete()
-                } else if outcome.ok && resolvedUnifyError == nil && !permsNow {
+                } else if outcome.ok && !permsNow {
                     withAnimation(Theme.Motion.snappy) {
                         expressCustomizeOpen = true
                         expressCustomizeSection = .permissions

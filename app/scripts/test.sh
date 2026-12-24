@@ -13,13 +13,28 @@ set -eu
 # KeychainStore.service still reads and writes a throwaway one.
 export FREEFALL_KEYCHAIN_SERVICE="${FREEFALL_KEYCHAIN_SERVICE:-ai.freefall.tests}"
 cd "$(dirname "$0")/.."
+
+# macOS keeps an empty 42-byte file for every settings suite a test makes and removes.
+# Delete the empty ones made since the first run in this checkout; the system writes some
+# of them late, so the next run takes the last few.
+stamp=.build/test-settings-since
+mkdir -p .build
+[ -f "$stamp" ] || touch "$stamp"
+uuid='[0-9A-F]*-[0-9A-F]*-[0-9A-F]*-[0-9A-F]*-[0-9A-F]*'
+clean_settings() {
+  find "$HOME/Library/Preferences" -maxdepth 1 -type f -size 42c -newer "$stamp" \
+    \( -name "ai.xdive.*$uuid.plist" -o -name "freefall.*$uuid.plist" \) -delete
+}
+trap clean_settings EXIT
+
 CLT_FW=/Library/Developer/CommandLineTools/Library/Developer/Frameworks
 CLT_LIB=/Library/Developer/CommandLineTools/Library/Developer/usr/lib
 if [ -d "$CLT_FW/Testing.framework" ] && ! xcrun --show-sdk-platform-path >/dev/null 2>&1; then
-  exec swift test \
+  swift test \
     -Xswiftc -F -Xswiftc "$CLT_FW" \
     -Xlinker -rpath -Xlinker "$CLT_FW" \
     -Xlinker -rpath -Xlinker "$CLT_LIB" \
     "$@"
+else
+  swift test "$@"
 fi
-exec swift test "$@"
