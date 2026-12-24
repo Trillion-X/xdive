@@ -1560,9 +1560,8 @@ function initViewer() {
   }
 
   function reportNotSent(track) {
-    toast(track?.kind === 'audio'
-      ? 'Your voice was not sent. This browser cannot lock it for the room.'
-      : 'Your screen was not sent. This browser cannot lock it for the room.');
+    const what = track?.kind !== 'audio' ? 'screen' : track === micTrack() ? 'voice' : 'sound';
+    toast(`Your ${what} was not sent. This browser cannot lock it for the room.`);
   }
 
   // Our own board events, kept so that a channel which opens later, or a person who joins later, gets
@@ -1612,7 +1611,9 @@ function initViewer() {
   const SMALL_SIDE = 320;
   const SMALL = { maxFramerate: 5, maxBitrate: 100_000 };
   const FULL = { maxFramerate: undefined, maxBitrate: 20_000_000 };
+  const SOUND = { maxFramerate: undefined, maxBitrate: 128_000 }; // music, not only a voice
   function howItIsSent(entry, id, track) {
+    if (track.kind === 'audio') return { active: !entry.notWatching.has(id), ...SOUND };
     const { width = 0, height = 0 } = track.getSettings();
     const isSmall = entry.small.has(id);
     return {
@@ -1627,19 +1628,19 @@ function initViewer() {
     entry.settingWatched = true;
     while (entry.watchedChanged) {
       entry.watchedChanged = false;
-      for (const [id, stream] of localStreams) {
-        const sender = entry.pc.getSenders().find((s) => s.track && stream.getVideoTracks().includes(s.track));
-        const settings = sender?.getParameters();
-        if (!settings?.encodings?.length) continue;
+      for (const sender of entry.pc.getSenders()) {
+        const [id] = [...localStreams].find(([, stream]) => stream.getTracks().includes(sender.track)) ?? [VOICE_KEY];
+        const settings = sender.getParameters();
+        if (id === VOICE_KEY || !settings.encodings?.length) continue;
         const want = howItIsSent(entry, id, sender.track);
         const isSo = (e) => (e.active ?? true) === want.active && e.maxFramerate === want.maxFramerate && e.maxBitrate === want.maxBitrate
-          && Math.abs((e.scaleResolutionDownBy ?? 1) - want.scaleResolutionDownBy) < 0.01;
+          && Math.abs((e.scaleResolutionDownBy ?? 1) - (want.scaleResolutionDownBy ?? 1)) < 0.01;
         if (settings.encodings.every(isSo)) continue;
         for (const encoding of settings.encodings) {
           Object.assign(encoding, want);
           if (!want.maxFramerate) delete encoding.maxFramerate;
         }
-        settings.degradationPreference = 'maintain-resolution'; // on a slow line, words stay sharp
+        if (sender.track?.kind === 'video') settings.degradationPreference = 'maintain-resolution'; // on a slow line, words stay sharp
         await sender.setParameters(settings).catch(() => {});
       }
     }
@@ -2510,6 +2511,17 @@ function initViewer() {
       copyText(buildAiData().bridgeJson).then(() => toast('Copied config')).catch((e) => toast(e.message));
   }
 
+  // The sound comes with a shared tab or screen where the browser can give it, as it is and not cleaned up like a voice.
+  // This page plays the friends' voices, and a whole computer's sound has them in it: it is only asked for where the browser
+  // can leave this page out, or everybody would hear themselves.
+  function soundOfAShare() {
+    const canLeaveUsOut = Boolean(navigator.mediaDevices.getSupportedConstraints?.().restrictOwnAudio);
+    return {
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, ...(canLeaveUsOut && { restrictOwnAudio: true }) },
+      systemAudio: canLeaveUsOut ? 'include' : 'exclude',
+    };
+  }
+
   // Anyone who may share (not view-only) presses Share. The room key exists before the first
   // track is added, so the picture and the offer are encrypted and signed from the start.
   btnShareSurface.onclick = async () => {
@@ -2520,9 +2532,11 @@ function initViewer() {
       await ensureRoomKeys();
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: 60, max: 60 } },
-        audio: false,
+        ...soundOfAShare(),
       });
       const track = stream.getVideoTracks()[0];
+      const [sound] = stream.getAudioTracks();
+      if (sound) sound.contentHint = 'music';
       const settings = track.getSettings();
       const surfaceId = `surf-${Math.random().toString(16).slice(2, 8)}`;
       const pub = await api(`/rooms/${encodeURIComponent(roomId)}/surfaces`, {
@@ -2542,7 +2556,7 @@ function initViewer() {
       surfacesChanged(pub.surface.surface_id);
       // The share message goes first: a track that could not be sent reports itself during the sync, and
       // that message must be the one left on screen.
-      toast(`Sharing ${pub.surface.title}`);
+      toast(`Sharing ${pub.surface.title}${sound ? '' : ', without sound'}`);
       syncTracksAll();
       for (const peer of roomPeers.values()) announcePeer(peer);
     } catch (err) {

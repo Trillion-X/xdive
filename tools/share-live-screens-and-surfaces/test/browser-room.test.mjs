@@ -1097,8 +1097,10 @@ async function audioCounters(page) {
       const stats = await pc.getStats();
       let row = null;
       stats.forEach((s) => {
-        if (s.type === 'inbound-rtp' && s.kind === 'audio') {
+        // The voice comes first in these tests; a shared screen's own sound is a later line of the call.
+        if (s.type === 'inbound-rtp' && s.kind === 'audio' && !(row?.mid < Number(s.mid))) {
           row = {
+            mid: Number(s.mid),
             energy: s.totalAudioEnergy || 0,
             dur: s.totalSamplesDuration || 0,
             lost: s.packetsLost || 0,
@@ -1395,6 +1397,90 @@ test('voice 6. voice still works after 5 minutes', { timeout: 600000, skip: SKIP
       assert.ok(r.anaFromBen > LOUD, `at ${r.t} s Ana hears Ben (RMS ${r.anaFromBen.toFixed(3)})`);
     }
     assert.ok(await voiceButton(ana.page).then((b) => b.on), 'Ana\'s Voice is still on after 5 minutes');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// voice 8. A shared tab brings its sound, beside the voice, and it goes when the screen goes.
+// ---------------------------------------------------------------------------------------------
+test('voice 8. the sound of a shared screen is heard beside the voice, and stops with the screen', { timeout: 240000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(await env.micBrowser(3), env.relay, 'host', COMPUTER);
+    people.push(host);
+    // A share with a steady tone, or without any sound the second time, as when the browser gives none.
+    await host.context.addInitScript(() => {
+      navigator.mediaDevices.getDisplayMedia = async (asked) => {
+        (window.__asked ||= []).push(asked);
+        const canvas = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 });
+        const pen = canvas.getContext('2d');
+        setInterval(() => { pen.fillStyle = `hsl(${Date.now() % 360} 90% 50%)`; pen.fillRect(0, 0, 1280, 720); }, 50);
+        const stream = canvas.captureStream(20);
+        if (window.__asked.length === 1) {
+          const sound = new AudioContext();
+          const tone = new OscillatorNode(sound, { frequency: 880 });
+          const out = sound.createMediaStreamDestination();
+          tone.connect(new GainNode(sound, { gain: 0.5 })).connect(out);
+          tone.start();
+          stream.addTrack(out.stream.getAudioTracks()[0]);
+        }
+        (window.__shares ||= []).push(stream);
+        return stream;
+      };
+    });
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnVoiceDesktop', { state: 'visible', timeout: 10000 });
+    const phone = await newPerson(await env.micBrowser(0), env.relay, 'phone', PHONE, { mobile: true });
+    people.push(phone);
+    await phone.page.goto(await inviteByHost(host, 'Ana Phone'));
+    assert.ok(await waitPeers(host.page, 2), 'the phone is in');
+
+    // Every sound the phone receives, one level each, loudest first.
+    const sounds = async () => {
+      const read = () => phone.page.evaluate(async () => {
+        const rows = {};
+        for (const pc of window.__pcs) {
+          if (pc.connectionState === 'closed') continue;
+          (await pc.getStats()).forEach((s) => {
+            if (s.type === 'inbound-rtp' && s.kind === 'audio') rows[s.id] = [s.totalAudioEnergy || 0, s.totalSamplesDuration || 0];
+          });
+        }
+        return rows;
+      });
+      const before = await read();
+      await sleep(700);
+      return Object.entries(await read())
+        .map(([id, [energy, time]]) => Math.sqrt((energy - (before[id]?.[0] ?? 0)) / Math.max(0.01, time - (before[id]?.[1] ?? 0))))
+        .filter((level) => level > LOUD).length;
+    };
+    await shareScreen(host.page);
+    assert.ok(await until(async () => await sounds() === 1, { timeout: 12000 }), 'the phone hears the shared screen');
+    assert.match(await toastText(host.page), /^Sharing /);
+    assert.doesNotMatch(await toastText(host.page), /without sound/);
+    const [asked] = await host.page.evaluate(() => window.__asked);
+    assert.equal(asked.systemAudio === 'include', asked.audio.restrictOwnAudio === true, 'the whole computer is only heard without this page');
+
+    await host.page.click('#btnVoiceDesktop');
+    assert.ok(await until(async () => await sounds() === 2, { timeout: 12000 }), 'the phone hears the voice and the screen');
+    const playing = await playingVoices(phone.page);
+    assert.equal(playing.filter((v) => !v.paused && v.t > 0).length, 2, 'both are played');
+
+    await host.page.evaluate(() => {
+      const [track] = window.__shares.at(-1).getVideoTracks();
+      track.stop();
+      track.dispatchEvent(new Event('ended'));
+    });
+    assert.ok(await until(async () => await sounds() === 1, { timeout: 8000 }), 'only the voice is left');
+    assert.equal(await host.page.evaluate(() => window.__shares[0].getAudioTracks()[0].readyState), 'ended', 'the sound is no longer taken');
+
+    await shareScreen(host.page);
+    assert.ok(await until(async () => /, without sound$/.test(await toastText(host.page)), { timeout: 5000 }), 'it says when there is no sound');
     assertNoPageErrors(people);
   } finally {
     for (const p of people) await p.context.close().catch(() => {});
@@ -2052,7 +2138,9 @@ function syntheticMedia() {
   };
   try {
     // Replaces the device object itself: in WebKit, assigning to the method on the real object does not hold.
-    const fake = Object.create(navigator.mediaDevices);
+    const real = navigator.mediaDevices;
+    const fake = Object.create(real);
+    fake.getSupportedConstraints = () => real.getSupportedConstraints();
     fake.getUserMedia = async (c = {}) => {
       const s = new MediaStream();
       if (c.video) picture().getVideoTracks().forEach((t) => s.addTrack(t));

@@ -174,8 +174,9 @@ Other values of `event_type` are stickers and cards on the board. Whatever you d
 They are plain WebRTC tracks, locked between the two of you by WebRTC itself.
 
 - **To get them:** answer the offers that bring them. Take VP8 and H.264 pictures and Opus sound; more kinds are welcome.
-  An audio track is their voice. A video track is a shared screen, and a person may send more than one. Its stream id (the first word
-  after `a=msid:`) is the `surface_id`, so you know which picture is which.
+  A video track is a shared screen, and a person may send more than one. Its stream id (the first word after `a=msid:`) is the
+  `surface_id`, so you know which picture is which. An audio track with a screen's id is that screen's sound; any other is their
+  voice. Play every one.
 - **To send them:** only after an offer or answer between you two was checked. Add the track, then offer again. Give
   a screen's stream the `surface_id` as its id. If your WebRTC library picks the id itself, replace it in the text you sign and send.
 - **To save your line:** say which screens you do not show, and which you show small, on the control lane:
@@ -183,8 +184,8 @@ They are plain WebRTC tracks, locked between the two of you by WebRTC itself.
   kind, and send the second at up to 320 pixels on the longest side, 5 pictures and 100 kbit a second. Each message replaces the one before. A
   screen in neither list is sent in full. Say it again when somebody new connects.
 - **To share a screen:** `POST /rooms/<room id>/surfaces` first, then add the track. To stop, remove the track and
-  `DELETE /rooms/<room id>/surfaces/<surface id>`.
-- **To speak:** add one audio track. To mute, send silence and keep the track.
+  `DELETE /rooms/<room id>/surfaces/<surface id>`. Its sound, if you have it, is an audio track in the same stream.
+- **To speak:** add one audio track in a stream of its own. To mute, send silence and keep the track.
 
 A connection whose `conn_kind` is not `p2p` goes through a server and needs one more lock on every picture. No room makes one
 today. Don't send pictures or sound on it.
