@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Combine
 import ScreenLookMacChrome
 import SwiftUI
@@ -128,6 +129,9 @@ final class LiveSurfaceShareController: ObservableObject {
     /// Where joining stands, beside the box the link was pasted in.
     @Published private(set) var joinNote: String?
     private let guestRoom: RoomVideoSender
+    /// The friend's room hears this Mac's microphone.
+    @Published private(set) var isTalking = false
+    private let mayHearMe: @MainActor () async -> Bool
 
     func clearJoinError() {
         if joinError != nil {
@@ -159,12 +163,15 @@ final class LiveSurfaceShareController: ObservableObject {
         policyRegistry: SharingPolicyRegistry = .shared,
         videoSender: RoomVideoSender? = nil,
         guestRoom: RoomVideoSender? = nil,
+        mayHearMe: @escaping @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) },
         transport: Transport? = nil,
         openURL: @escaping URLOpener = { NSWorkspace.shared.open($0) }
     ) {
         self.appState = appState
         self.policyRegistry = policyRegistry
-        self.guestRoom = guestRoom ?? RoomVideoSender()
+        self.guestRoom = guestRoom ?? RoomVideoSender(
+            guestKeys: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/room-guest-keys"))
+        self.mayHearMe = mayHearMe
         self.videoSender = videoSender ?? RoomVideoSender(
             personKeyFile: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/room-person-key.json"))
         // Every sender gets the room's bitrate ceiling, so nothing runs at WebRTC's default.
@@ -845,8 +852,12 @@ final class LiveSurfaceShareController: ObservableObject {
             guard let self, let appState else { return }
             appState.actorSurfaceHub.shared = screens.map { screen in
                 let name = screen.name ?? "Your friend"
-                guard let size = screen.size else { return SharedScreen(id: screen.id, name: name) { RoomScreenView(screen) } }
-                return SharedScreen(id: screen.id, name: name, size: size) { RoomScreenView(screen) }
+                let view = { [guestRoom = self.guestRoom] in
+                    RoomPointerView(RoomScreenView(screen), others: guestRoom.others, surfaceID: screen.surfaceID,
+                                    mayPoint: { guestRoom.mayPoint }, show: { guestRoom.show($0, on: screen) })
+                }
+                guard let size = screen.size else { return SharedScreen(id: screen.id, name: name, view: view) }
+                return SharedScreen(id: screen.id, name: name, size: size, view: view)
             }
             guard !hasShown, !screens.isEmpty else { return }
             hasShown = true
@@ -868,8 +879,22 @@ final class LiveSurfaceShareController: ObservableObject {
         joinNote = "Joining. The screen opens as soon as somebody shares one."
     }
 
+    /// Talk, or stop talking. macOS asks for the microphone the first time.
+    func toggleTalking() async {
+        let wanted = !isTalking
+        guard isInFriendsRoom else { return }
+        if wanted, await !mayHearMe() {
+            joinError = "xDive can't use your microphone. Turn it on in System Settings > Privacy & Security > Microphone."
+            return
+        }
+        guestRoom.setTalking(wanted)
+        isTalking = guestRoom.isTalking
+        joinError = wanted && !isTalking ? "Your link only lets you watch and listen. Ask for one that lets you join in." : nil
+    }
+
     func leaveRoom() {
         guestRoom.stop()
+        isTalking = false
         appState?.actorSurfaceHub.shared = []
         isInFriendsRoom = false
         joinNote = nil
@@ -1574,6 +1599,12 @@ struct LiveSurfaceShareView: View {
                     SettingHelpButton(LiveShareHelp.joinShared)
 
                     if controller.isInFriendsRoom {
+                        ScreenLookTactileButton(
+                            title: controller.isTalking ? "Mute" : "Talk", variant: .secondary,
+                            accessibilityLabelText: controller.isTalking ? "Turn your microphone off" : "Talk to the room"
+                        ) {
+                            Task { await controller.toggleTalking() }
+                        }
                         ScreenLookTactileButton(title: "Leave", variant: .secondary, accessibilityLabelText: "Leave the room") {
                             controller.leaveRoom()
                         }

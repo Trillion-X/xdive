@@ -85,6 +85,10 @@
       "part_of": "screen:xdive/step-back"
     },
     {
+      "symbol": "OthersCursors",
+      "part_of": "screen:xdive/pane-sharing"
+    },
+    {
       "symbol": "RoomLight",
       "part_of": "screen:xdive/step-back"
     },

@@ -401,6 +401,24 @@ private let roomKey = String(repeating: "A", count: 43)
     }
 
     @MainActor
+    @Test func talkingNeedsTheMicrophoneAndALinkThatLetsYouJoinIn() async {
+        var mayHearMe = false
+        let share = LiveSurfaceShareController(
+            guestRoom: RoomVideoSender(room: QuietRoom()), mayHearMe: { mayHearMe }, transport: { _ in [:] }, openURL: { _ in false })
+        await share.toggleTalking()
+        #expect(!share.isTalking && share.joinError == nil) // in no room
+        share.joinLinkDraft = "https://join.example/r/room-1#t=pass&k=\(roomKey)"
+        #expect(share.joinSharedScreen())
+        await share.toggleTalking()
+        #expect(!share.isTalking && share.joinError?.contains("microphone") == true)
+        // The room has not said that this person may join in.
+        mayHearMe = true
+        await share.toggleTalking()
+        #expect(!share.isTalking && share.joinError?.contains("only lets you watch") == true)
+        share.leaveRoom()
+    }
+
+    @MainActor
     @Test func aFriendsScreenOpensTheViewerOnceAndIsGoneAfterLeaving() {
         let own = FileManager.default.temporaryDirectory.appendingPathComponent("friends-screen-\(UUID())")
         let store = UserDefaults(suiteName: own.lastPathComponent)!
