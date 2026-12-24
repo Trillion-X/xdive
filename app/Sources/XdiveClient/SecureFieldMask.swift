@@ -65,6 +65,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         case webPageTooLarge = "frame held: the web page is too large to check for password fields"
         case webPageHidden = "frame held: the web page shows no content to Accessibility"
         case appUnknown = "frame held: an app on the screen could not be checked for password fields yet"
+        case onItsWay = "frame held: a password field is being moved"
 
         /// What the overlay says: "a password field" only when one is focused.
         public var overlayText: String {
@@ -76,6 +77,7 @@ public final class SecureFieldMask: @unchecked Sendable {
             case .webPageTooLarge: return "This page is too large to check for password fields. Click into a field to continue."
             case .webPageHidden: return "xdive can't see this page's content, so it can't check it for password fields."
             case .appUnknown: return "Screen paused: checking an app for password fields"
+            case .onItsWay: return "Screen paused: a password field is being moved"
             }
         }
     }
@@ -108,6 +110,15 @@ public final class SecureFieldMask: @unchecked Sendable {
 
     /// Every window on the screen, front to back. None: nobody knows.
     var windows: () -> [Window] = { SecureFieldMask.windowsOnScreen() }
+    /// One of them.
+    var window: (CGWindowID) -> Window? = { SecureFieldMask.window($0) }
+    /// Runs this again and again, until it says false.
+    var often: (@escaping () -> Bool) -> Void = { step in
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "ai.xdive.follows-a-password", qos: .userInteractive))
+        timer.schedule(deadline: .now(), repeating: 0.016, leeway: .milliseconds(2))
+        timer.setEventHandler { if !step() { timer.cancel() } }
+        timer.resume()
+    }
     var isRunning: (pid_t) -> Bool = { kill($0, 0) == 0 || errno != ESRCH }
     /// The longest anybody waits for the first scan of an app, when somebody else is at it.
     private static let firstWait = 0.3
@@ -142,11 +153,13 @@ public final class SecureFieldMask: @unchecked Sendable {
     private var pageChecks: [Int: (at: Double, result: PageCheck)] = [:]
     private var pageChecking = Set<Int>()
     private var trust: (at: Double, ok: Bool)?
+    /// When somebody looked the last time, and whether the passwords that can be read are followed since.
+    private var lookedLast = -Double.infinity, isFollowing = false
 
     /// All that is known now. `known`: the password fields, also when the frame is held. `servesOnce`: one of them shows its
     /// letters or is on its way, so this serves only for the picture it was asked about. `hidden`: where letters are behind
-    /// something, so this serves for no picture in which that place changed. `isTooOld`: one was found only after the screen showed
-    /// that picture, so nobody knows where it was then.
+    /// something, so this serves for no picture in which that place changed. `isTooOld`: nobody knows where one was when the screen
+    /// showed that picture, because it was found only after that, or nobody looked at it often enough right then.
     public struct Found: Equatable, Sendable {
         public var verdict: Verdict
         public var known: [CGRect] = []
@@ -158,7 +171,11 @@ public final class SecureFieldMask: @unchecked Sendable {
         static func hold(_ why: Hold) -> Found { Found(verdict: .hold(why)) }
     }
 
-    public func verdict(_ scope: Scope) -> Verdict { look(scope).verdict }
+    /// For a picture that the screen showed at `shown`, or now.
+    public func verdict(_ scope: Scope, shown: Double? = nil) -> Verdict {
+        let found = look(scope, since: shown)
+        return found.isTooOld ? .hold(.onItsWay) : found.verdict
+    }
 
     /// For a picture that the screen showed at `since`, or now: whatever could be seen from shortly before that on is covered.
     /// `changed`: where the screen changed since the look before. Nil: anywhere. `without`: the windows that are not in it, so that
@@ -346,6 +363,10 @@ public final class SecureFieldMask: @unchecked Sendable {
     static let onItsWay = 0.2, mostOnItsWay = 2.0
     /// What an app says of a field that moves may be this late. The picture is ahead of it then.
     static let late = 0.05
+    /// Three looks in this time, one of them after a picture, tell where something was in it, even when it shakes.
+    static let threeLooks = 0.08
+    /// When an app says nothing for this long, its window is black as long as a password in it could be read.
+    static let longestSilent = 0.5
 
     /// A text field of an app.
     struct Field: @unchecked Sendable {
@@ -370,16 +391,18 @@ public final class SecureFieldMask: @unchecked Sendable {
         var left: Double?
         /// Since then that is known, so only the pictures from before are covered. Some may still be on their way.
         var ended: Double?
+        /// When its letters could be read the last time.
+        var readable = -Double.infinity
         /// The window it is in.
         var home: Window?
-        /// Its app doesn't answer, so it isn't asked before then.
-        var quietUntil = -Double.infinity
+        /// Since when its app doesn't answer, and until when it isn't asked again.
+        var silent: Double?, quietUntil = -Double.infinity
         /// Nil: nobody may ask it. It is where the last scan found it.
         var now: (() -> Now)?
         /// Whether its own app says that it can be seen where it is.
         var isSeen: () -> Bool = { true }
-        /// Where it was lately, up to now.
-        private var trail: [(at: Double, rect: CGRect)]
+        /// Where it was lately, up to now, and when its app said so.
+        private var trail: [(at: Double, rect: CGRect)], looks: [Double] = []
 
         init(pid: pid_t, drawnBy: pid_t? = nil, id: Int, isSecure: Bool, isNamedSo: Bool = false, rect: CGRect, now: (() -> Now)? = nil, isSeen: @escaping () -> Bool = { true }) {
             (self.pid, self.drawnBy, self.id, self.isSecure, self.isNamedSo, self.now, self.isSeen) = (pid, drawnBy ?? pid, id, isSecure, isNamedSo, now, isSeen)
@@ -387,10 +410,20 @@ public final class SecureFieldMask: @unchecked Sendable {
         }
 
         /// It is known from now on, and not where it was before.
-        mutating func isFound(at t: Double) { trail = [(t, rect)] }
+        mutating func isFound(at t: Double) { (trail, looks) = ([(t, rect)], [t]) }
         func isKnown(at t: Double) -> Bool { trail[0].at <= t }
 
         var rect: CGRect { trail[trail.count - 1].rect }
+        func isIn(_ window: Window) -> Bool { [pid, drawnBy].contains(window.pid) && window.rect.intersects(rect) }
+        /// Whether nobody can tell where it was when the screen showed a picture at `shown`. Its dots tell nobody anything.
+        func isLost(at shown: Double, _ t: Double) -> Bool {
+            guard now != nil, left == nil, t - readable < SecureFieldMask.mostOnItsWay else { return false }
+            let next = looks.firstIndex { $0 >= shown } ?? looks.count
+            return next < 2 || (next < looks.count ? looks[next] : t) - looks[next - 2] > SecureFieldMask.threeLooks
+        }
+        /// Whether somebody has to look at it all the time.
+        func isFollowed(_ t: Double) -> Bool { now != nil && left == nil && t >= quietUntil && t - min(readable, seen) < SecureFieldMask.mostOnItsWay }
+
         /// It moved a moment ago, so by the next picture it may be somewhere else.
         func isMoving(_ t: Double) -> Bool { trail.contains { $0.rect != rect && t - $0.at < SecureFieldMask.onItsWay } }
 
@@ -400,17 +433,37 @@ public final class SecureFieldMask: @unchecked Sendable {
             trail.append((t, rect))
         }
 
-        /// Its window moved, and it doesn't say where it is by now.
-        mutating func went(with window: Window?, at t: Double) {
-            guard let window, let home, home.id == window.id, home.rect.origin != window.rect.origin else { return }
-            went(to: rect.offsetBy(dx: window.rect.minX - home.rect.minX, dy: window.rect.minY - home.rect.minY), at: t)
+        /// Its app was asked at `t`: what it says of it, if anything, and the window it is in, as that one is now.
+        mutating func heard(_ answer: Now?, in window: Window?, at t: Double) {
+            guard t >= trail[trail.count - 1].at else { return }  // somebody else asked after that
+            // What its app says may come later than its window moves, or not at all.
+            if let window, let old = home, old.id == window.id {
+                let (x, y) = (window.rect.minX - old.rect.minX, window.rect.minY - old.rect.minY)
+                if x != 0 || y != 0 { went(to: rect.offsetBy(dx: x, dy: y), at: t) }
+                home = window
+            }
+            switch answer {
+            case .here(let rect, let isSecure):
+                (self.isSecure, silent) = (isSecure, nil)
+                went(to: rect, at: t)
+                looks.removeFirst(looks.lastIndex { t - $0 >= SecureFieldMask.mostOnItsWay } ?? 0)
+                looks.append(t)
+            case .silent: silent = silent ?? t
+            case .gone: left = t
+            case nil: break
+            }
+            if !isSecure, left == nil { readable = t }
         }
 
         /// It stands where `former` stood. There may have been more than one, one after the other.
         mutating func follows(_ former: Field, at t: Double) {
-            (home, isInSight, seen) = (former.home, isInSight || former.isInSight, max(seen, former.seen))
+            (home, isInSight, seen, readable) = (former.home, isInSight || former.isInSight, max(seen, former.seen), max(readable, former.readable))
+            looks = (former.looks + looks).sorted()
             trail = (former.trail + trail.dropLast()).sorted { $0.at < $1.at } + [(t, rect)]
         }
+
+        /// Where it was a moment before `t`, up to now.
+        func places(at t: Double) -> [CGRect] { trail.filter { t - $0.at < SecureFieldMask.onItsWay }.map(\.rect) + [rect] }
 
         /// Every place where a picture that the screen showed at `since` may show it: where it was from then on, what lies between,
         /// and where it is by now if it goes on like that.
@@ -418,7 +471,7 @@ public final class SecureFieldMask: @unchecked Sendable {
             let trail = trail[(trail.lastIndex { $0.at <= since } ?? 0)...]
             var all = [trail[trail.startIndex].rect]
             for (from, to) in zip(trail, trail.dropFirst()) where to.rect != from.rect {
-                let on = SecureFieldMask.late / max(to.at - from.at, 0.008)
+                let on = to.at > from.at ? SecureFieldMask.late / max(to.at - from.at, 0.008) : 0
                 func further(_ by: CGFloat) -> CGFloat { min(100, max(-100, by * on)) }
                 let next = to.rect.offsetBy(dx: further(to.rect.minX - from.rect.minX), dy: further(to.rect.minY - from.rect.minY))
                 all.append(from.rect.union(to.rect).union(next))
@@ -435,58 +488,83 @@ public final class SecureFieldMask: @unchecked Sendable {
         var left = Set<pid_t>()
     }
 
+    /// Changes what is known of a field, whoever else changed it meanwhile. One that isn't known any more is changed only here.
+    private func change(_ field: inout Field, _ how: (inout Field) -> Void) {
+        lock.withLock {
+            let at = kept[field.pid]?.fields.firstIndex { [id = field.id] in $0.id == id }
+            if let at, let its = kept[field.pid]?.fields[at] { field = its }
+            how(&field)
+            if let at { kept[field.pid]?.fields[at] = field }
+        }
+    }
+
+    /// Asks where a field is now. `window`: the one it is in, as it is now.
+    private func ask(_ field: inout Field, in window: Window?) -> Field.Now? {
+        let t = now(), answer = field.left == nil && t >= field.quietUntil ? field.now?() : nil
+        change(&field) { $0.heard(answer, in: window, at: t) }
+        lock.withLock {
+            guard answer == .gone, var its = kept[field.pid] else { return }
+            // What stands there now has to be known before anybody sees it.
+            (its.isScanned, its.next, its.scans) = (false, -.infinity, 0)
+            kept[field.pid] = its
+        }
+        return answer
+    }
+
+    /// While somebody looks, a password that can be read is asked about all the time. So it is known where it was in every picture,
+    /// however few there are. False: nobody looks any more, or there is none.
+    private func follow() -> Bool {
+        let t = now()
+        let fields = lock.withLock { () -> [Field] in
+            let its = t - lookedLast < 1 ? kept.values.flatMap(\.fields).filter { $0.isFollowed(t) } : []
+            isFollowing = !its.isEmpty
+            return its
+        }
+        for var field in fields where ask(&field, in: field.home.flatMap { window($0.id) }) == .gone { scanIfDue(field.pid) }
+        return !fields.isEmpty
+    }
+
     /// Where the known fields are and were a moment ago, because a picture on its way may show either. It counts for every app
     /// that can be seen, not only the one in front.
     private func places(_ scope: Scope, _ pid: pid_t?, _ shown: Double, _ isLeftOut: (Window) -> Bool) -> Places {
         let t = now()
         lock.lock()
+        lookedLast = t
         var fields = pid.flatMap { kept[$0]?.fields } ?? []
         if case .screen = scope { fields += kept.flatMap { $0.key == pid ? [] : $0.value.fields } }
         lock.unlock()
-        var out = Places()
+        var out = Places(), isFollowed = false
         guard !fields.isEmpty else { return out }
-        let all = if case .screen = scope { self.windows() } else { [Window]() }
-        let windows = all.isEmpty ? nil : all.filter { !isLeftOut($0) }
-        /// Asks where it is now, and whether something of it can be seen there.
-        func ask(_ field: inout Field) {
-            let isBehind = field.pid != pid, wasInSight = field.isInSight, wasThere = field.left == nil
-            var answers = t >= field.quietUntil && wasThere
-            if answers, let now = field.now {
-                switch now() {
-                case .here(let rect, let isSecure):
-                    field.isSecure = isSecure
-                    field.went(to: rect, at: t)
-                case .silent:
-                    answers = false
-                    if isBehind { field.quietUntil = t + 2 }  // a program that hangs holds up nobody else's pictures
-                case .gone: (field.left, answers) = (t, false)
-                }
-            }
-            if !answers { field.went(with: windows?.first { $0.id == field.home?.id }, at: t) }
-            let (isInSight, home) = Self.sight(of: field, windows) { !answers || field.isSeen() }
-            (field.isInSight, field.home) = (isInSight, home)
-            if isInSight || wasInSight { field.seen = t }
-            lock.withLock {
-                guard var its = kept[field.pid], let i = its.fields.firstIndex(where: { $0.id == field.id }) else { return }
-                its.fields[i] = field
-                // What stands there now has to be known before anybody sees it.
-                if wasThere, field.left != nil { (its.isScanned, its.next, its.scans) = (false, -.infinity, 0) }
-                kept[field.pid] = its
-            }
-            if field.left != nil { out.left.insert(field.pid) }
-            if isInSight {
-                if !field.isSecure || field.isMoving(t) || field.left != nil { out.servesOnce = true }
-            } else if !field.isSecure, field.left == nil {
-                out.hidden.append(field.rect)
-            }
-        }
+        let all = self.windows()
+        let windows: [Window]? = if case .screen = scope, !all.isEmpty { all.filter { !isLeftOut($0) } } else { nil }
         for var field in fields {
-            if field.ended == nil { ask(&field) }
+            if field.ended == nil {
+                let answer = ask(&field, in: all.first { $0.id == field.home?.id })
+                let (isInSight, home) = Self.sight(of: field, windows) { if case .here = answer { field.isSeen() } else { true } }
+                change(&field) {
+                    if isInSight || $0.isInSight { $0.seen = t }
+                    $0.isInSight = isInSight
+                    let its = windows == nil ? all.first(where: $0.isIn) : home
+                    if its?.id != $0.home?.id { $0.home = its }
+                    if answer == .silent, $0.pid != pid { $0.quietUntil = t + 2 }  // a program that hangs holds up nobody else's pictures
+                }
+                if field.left != nil { out.left.insert(field.pid) }
+                if isInSight {
+                    if !field.isSecure || field.isMoving(t) || field.left != nil { out.servesOnce = true }
+                } else if !field.isSecure, field.left == nil {
+                    out.hidden.append(field.rect)
+                }
+                isFollowed = isFollowed || field.isFollowed(t)
+            }
             // Nobody looked at one that was found only now, so it may have been in sight then.
             guard field.seen > shown - Self.onItsWay || !field.isKnown(at: shown) else { continue }
             out.rects += field.places(since: shown - Self.onItsWay).filter { !out.rects.contains($0) }
             if !field.isKnown(at: shown) { out.isTooOld = true }
+            guard field.isLost(at: shown, t) else { continue }
+            out.servesOnce = true
+            if let silent = field.silent, t - silent >= Self.longestSilent, let home = field.home { out.rects.append(home.rect) } else { out.isTooOld = true }
         }
+        if isFollowed, lock.withLock({ defer { isFollowing = true }; return !isFollowing }) { often { [weak self] in self?.follow() ?? false } }
         return out
     }
 
@@ -494,7 +572,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// says so. That is asked when it may be behind another tab, or another window of the same app. Without windows only that counts.
     private static func sight(of field: Field, _ windows: [Window]?, _ asIts: () -> Bool) -> (Bool, Window?) {
         guard let windows else { return (field.isFound || asIts(), field.home) }
-        let its = windows.indices.filter { [field.pid, field.drawnBy].contains(windows[$0].pid) && windows[$0].rect.intersects(field.rect) }
+        let its = windows.indices.filter { field.isIn(windows[$0]) }
         guard let front = its.first else { return (false, nil) }
         let rest = windows[..<front].flatMap(\.hidden).reduce([field.rect]) { rest, hidden in rest.flatMap { PictureGate.outside($0, hidden) } }
         return (!rest.isEmpty && (field.isFound && its.count == 1 || asIts()), windows[front])
@@ -524,11 +602,9 @@ public final class SecureFieldMask: @unchecked Sendable {
         var new = found.fields.filter { field in !known.contains { $0.id == field.id && $0.left == nil } }, successors = Set<Int>()
         for i in new.indices { new[i].isFound(at: t) }
         for former in known where former.left != nil {
-            func far(_ i: Int) -> CGFloat {
-                let (a, b) = (former.rect, new[i].rect)
-                return abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width)
-            }
-            // Its window may have moved since the last look.
+            // While it moves, what its app says of it may be a little late.
+            let lately = former.places(at: t)
+            func far(_ i: Int) -> CGFloat { lately.map { a in abs(a.minX - new[i].rect.minX) + abs(a.minY - new[i].rect.minY) + abs(a.width - new[i].rect.width) }.min() ?? .infinity }
             let near = former.ended != nil ? [] : new.indices.filter { !ordinary.contains(new[$0].id) && far($0) < 40 }
             guard let i = new.firstIndex(where: { $0.id == former.id }) ?? near.min(by: { far($0) < far($1) }) else { continue }
             new[i].follows(former, at: t)
@@ -1271,9 +1347,11 @@ public final class SecureFieldMask: @unchecked Sendable {
 
     /// Every window on the screen, front to back. Only ordinary ones hide what is behind them: many apps have a clear one over
     /// the whole screen.
-    static func windowsOnScreen() -> [Window] {
-        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        return all.compactMap { w in
+    static func windowsOnScreen() -> [Window] { windows([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) }
+    static func window(_ id: CGWindowID) -> Window? { windows(.optionIncludingWindow, id).first }
+
+    private static func windows(_ which: CGWindowListOption, _ id: CGWindowID) -> [Window] {
+        (CGWindowListCopyWindowInfo(which, id) as? [[String: Any]] ?? []).compactMap { w in
             guard let id = w[kCGWindowNumber as String] as? CGWindowID, let pid = w[kCGWindowOwnerPID as String] as? pid_t,
                   let bounds = w[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
             let layer = w[kCGWindowLayer as String] as? Int ?? -1

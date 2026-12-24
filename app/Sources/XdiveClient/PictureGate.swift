@@ -93,12 +93,19 @@ final class PictureGate {
     var pass: (Picture, _ cover: [LiveArea]) -> Void = { _, _ in }
     /// A picture that nobody will see, so nobody knows what changed in it.
     var lost: () -> Void = {}
+    /// Takes a picture of how it looks now and brings it here. By itself none comes while nothing changes.
+    var getNewer: (() -> Void)?
+    /// How long one that comes by itself is waited for, and how soon it is asked for once more.
+    static let newerAfter = 0.03, newerEvery = 0.1
     var now: () -> Double = { ProcessInfo.processInfo.systemUptime }
     var beside = DispatchQueue(label: "ai.xdive.what-to-hide", qos: .userInteractive)
 
     /// The newest picture nobody asked about yet, and the one that is asked about.
     private var next: Picture?
     private var asked: Picture?
+    /// One that nobody may see. Only what changed in it counts, for the one after it.
+    private var dropped: Picture?
+    private var waitsForNewer = false
     private var answer: (value: Answer, in: Moment, at: Double)?
     private var changed: [CGRect]?
     private var isAsking = false
@@ -108,6 +115,8 @@ final class PictureGate {
     private var took = 0.0
     /// So many pictures in a row were too old for what was found out about them.
     private var tooOld = 0
+    /// When the screen showed the newest picture that came.
+    private var newest: UInt64 = 0
     private var round = 0
     /// What went through last.
     private var last: (picture: Picture, cover: [LiveArea], at: Double)?
@@ -121,10 +130,13 @@ final class PictureGate {
     deinit { SecureFieldMask.shared.news(for: self, nil) }
 
     /// Every picture before this one went through.
-    var isEmpty: Bool { next == nil && asked == nil }
+    var isEmpty: Bool { next == nil && asked == nil && dropped == nil }
 
     func take(_ picture: Picture) {
-        next = next.map { Self.after($0, picture) } ?? picture
+        guard picture.shownAt >= newest else { return }  // one that was asked for took longer than the one that came by itself
+        newest = picture.shownAt
+        if dropped != nil { notBefore = 0 }
+        (next, dropped) = ((next ?? dropped).map { Self.after($0, picture) } ?? picture, nil)
         changed = changed.flatMap { all in Self.changes(in: picture).map { all + $0 } }.flatMap { $0.count > 200 ? nil : $0 }
         go()
     }
@@ -132,8 +144,8 @@ final class PictureGate {
     /// Nobody looks any more. What comes next begins anew.
     func rest() {
         round += 1
-        (next, asked, last, answer, changed) = (nil, nil, nil, nil, nil)
-        (isAsking, asksAgain, watchesRest, notBefore) = (false, false, false, 0)
+        (next, asked, dropped, last, answer, changed, newest) = (nil, nil, nil, nil, nil, nil, 0)
+        (isAsking, asksAgain, watchesRest, waitsForNewer, notBefore) = (false, false, false, false, 0)
     }
 
     private func go() {
@@ -166,12 +178,16 @@ final class PictureGate {
                 self.took = self.now() - t
                 if let picture = self.asked {
                     self.asked = nil
-                    // A newer one is here already. If not, nothing moved since.
-                    self.tooOld = value.found.isTooOld && self.next != nil && self.tooOld < 3 ? self.tooOld + 1 : 0
-                    if self.tooOld > 0 {
-                        self.next = self.next.map { Self.after(picture, $0) }
-                    } else if !self.show(picture, value) {
-                        self.hold(picture)
+                    // Only a newer one may be seen then. Where nobody can take one, this one is, when none came (nothing moved since), or the
+                    // fourth in a row.
+                    self.tooOld = value.found.isTooOld && (self.getNewer != nil || self.next != nil && self.tooOld < 3) ? self.tooOld + 1 : 0
+                    if self.tooOld == 0 {
+                        if !self.show(picture, value) { self.hold(picture) }
+                    } else if let next = self.next {
+                        (self.next, self.notBefore) = (Self.after(picture, next), 0)
+                    } else {
+                        self.dropped = picture
+                        if !self.waitsForNewer { self.wait(Self.newerAfter) }
                     }
                 } else if self.next == nil {
                     self.mend(value)
@@ -179,6 +195,18 @@ final class PictureGate {
                 self.go()
                 if self.asksAgain { self.askAgain() }
             }
+        }
+    }
+
+    /// For a newer picture than the one that was dropped.
+    private func wait(_ seconds: Double) {
+        waitsForNewer = true
+        later(seconds) { [weak self] in
+            guard let self else { return }
+            self.waitsForNewer = false
+            guard self.dropped != nil else { return }
+            self.getNewer?()
+            self.wait(Self.newerEvery)
         }
     }
 
