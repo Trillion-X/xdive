@@ -378,6 +378,54 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(share.statusNote == "Sharing stopped because the room closed. Start again for a new link.")
     }
 
+    /// The owner adds a window to the room beside the screen, and stops only that one.
+    @MainActor
+    @Test func theHostSharesOneMoreWindowAndStopsOnlyThat() async throws {
+        let screen = MockCaptureBackend()
+        func window(_ id: UInt32, _ app: String, _ title: String) -> ActorSurfaceWindowCandidate {
+            ActorSurfaceWindowCandidate(windowID: id, appName: app, bundleIdentifier: "test.\(app)", title: title,
+                                        bounds: CGRect(x: 0, y: 0, width: 800, height: 600))
+        }
+        screen.openWindows = [window(7, "Notes", "Diary"), window(8, "Maps", "")]
+        let video = RoomVideoSender(captureBackend: screen, room: QuietRoom())
+        let share = LiveSurfaceShareController(
+            videoSender: video, openWindows: { screen.openWindows },
+            transport: { _ in
+                ["ok": true, "room_id": "room-1", "signal_url": "https://join.example", "host_token": "h",
+                 "public_url": "https://join.example/r/room-1#t=p", "reach_scope": "global", "e2ee_key": roomKey]
+            }
+        )
+        await share.refreshMoreToShare()
+        #expect(share.moreToShare.isEmpty, "nothing to add before the room is open")
+        #expect(await share.startSharing())
+        for _ in 0..<40 where !share.isStreamingMedia { try await Task.sleep(for: .milliseconds(50)) }
+        await share.refreshMoreToShare()
+        #expect(share.moreToShare.filter { $0.scopeID == "window" }.map(\.name) == ["Notes: Diary", "Maps"])
+        let notes = try #require(share.moreToShare.first { $0.target == "7" })
+        #expect(notes.title == "Notes", "friends never see a window's own title")
+
+        for _ in 0..<40 where share.alsoShared.isEmpty { // the room is still being joined at first
+            await share.alsoShare(notes)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(share.alsoShared.map(\.what) == [notes] && share.alsoShareNote == nil)
+        #expect(!share.moreToShare.contains(notes), "what is shown already is not offered again")
+
+        await share.stopAlsoSharing(try #require(share.alsoShared.first))
+        #expect(share.alsoShared.isEmpty && share.isSharing && share.isStreamingMedia, "the first screen goes on")
+        #expect(share.moreToShare.contains(notes))
+
+        await share.alsoShare(notes)
+        screen.windowEnded?("closed")
+        for _ in 0..<40 where !share.alsoShared.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(share.alsoShared.isEmpty && share.isSharing)
+        #expect(share.alsoShareNote == "Notes: Diary closed, so it isn't shared any more.")
+
+        await share.alsoShare(notes)
+        #expect(await share.stopSharing())
+        #expect(share.alsoShared.isEmpty && share.moreToShare.isEmpty && share.alsoShareNote == nil && !video.isRunning)
+    }
+
     @MainActor
     @Test func aRoomLinkOpensHereAndAnyOtherLinkInTheBrowser() async throws {
         var opened: [URL] = []
