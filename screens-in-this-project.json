@@ -97,6 +97,14 @@
       "part_of": "screen:xdive/step-back"
     },
     {
+      "symbol": "SeenRow",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "SeenRows",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
       "symbol": "SomebodysPicture",
       "part_of": "screen:xdive/step-back"
     },

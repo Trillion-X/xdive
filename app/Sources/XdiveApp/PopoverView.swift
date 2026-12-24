@@ -1907,8 +1907,10 @@ struct PopoverView: View {
                     onViewSurface: { actor in
                         openSurfaceViewer([actor])
                     },
+                    // Read when it is asked for: a tile that wasn't built again still has the menu it was built with.
                     onViewAllSurfaces: {
-                        openSurfaceViewer(visible)
+                        let shown = RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter)
+                        openSurfaceViewer(RoomKindFilter.orderedForVoiceMode(shown, mode: state.voiceCaptureMode))
                     },
                     onDropNote: { actor in
                         quickDropText = ""

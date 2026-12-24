@@ -511,6 +511,10 @@ public struct LivingActorAvatar: View {
         let mouth = resolvedMouth(traits: tTraits, now: now, paused: paused)
 
         Canvas(opaque: false, colorMode: .linear, rendersAsynchronously: false) { context, canvasSize in
+            #if DEBUG
+            let began = CACurrentMediaTime()
+            defer { DrawProbe.faces += 1; DrawProbe.faceSeconds += CACurrentMediaTime() - began }
+            #endif
             switch activeKind {
             case .illustratedCharacter:
                 Self.drawCharacter(

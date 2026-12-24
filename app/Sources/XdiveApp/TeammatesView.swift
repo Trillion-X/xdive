@@ -229,10 +229,6 @@ struct TeammatesView: View {
                         hoverGlance.onRename = onRename
                         hoverGlance.onRenameInline = onRenameInline
                         hoverGlance.onViewSurface = onViewSurface
-                        hoverGlance.state.installedHarnesses = installedHarnesses
-                        hoverGlance.state.loadingHarnesses = loadingHarnesses
-                        hoverGlance.state.inviteCopied = inviteCopied
-                        hoverGlance.state.mutedActorIDs = mutedActorIDs
                         if isHovering {
                             hoverGlance.beginHover(
                                 actor: actor,
@@ -312,7 +308,8 @@ struct TeammatesView: View {
                     onDropNote: onDropNote.map { cb in { actor in
                         hoverGlance.dismissImmediately()
                         cb(actor)
-                    }}
+                    }},
+                    onScrollStart: { hoverGlance.dismissImmediately() }
                 )
                 .equatable()
 
@@ -336,29 +333,23 @@ struct TeammatesView: View {
                     )
                 }
             }
-            .onChange(of: installedHarnesses) { _, next in
+            // Kept up to date here, not set from a hover: a tile that wasn't built again holds what was true when it was.
+            .onChange(of: installedHarnesses, initial: true) { _, next in
                 hoverGlance.state.installedHarnesses = next
             }
-            .onChange(of: loadingHarnesses) { _, next in
+            .onChange(of: loadingHarnesses, initial: true) { _, next in
                 hoverGlance.state.loadingHarnesses = next
             }
-            .onChange(of: inviteCopied) { _, next in
+            .onChange(of: inviteCopied, initial: true) { _, next in
                 hoverGlance.state.inviteCopied = next
             }
-            .onChange(of: mutedActorIDs) { _, next in
+            .onChange(of: mutedActorIDs, initial: true) { _, next in
                 hoverGlance.state.mutedActorIDs = next
             }
             .onChange(of: actors) { _, next in
                 if let currentID = hoverGlance.state.actor?.id,
                    let updated = next.first(where: { $0.id == currentID }) {
                     hoverGlance.state.actor = updated
-                    let ordered = isLiveDuplex
-                        ? strip.visible.filter { ActorCapabilities.supportsLiveStream($0) } + strip.visible.filter { !ActorCapabilities.supportsLiveStream($0) }
-                        : strip.visible
-                    let keys = PopoverView.distinctAvatarKeys(for: ordered)
-                    if let stableKey = keys[currentID] {
-                        hoverGlance.state.avatarKey = stableKey
-                    }
                 }
             }
             .onDisappear {
@@ -367,6 +358,101 @@ struct TeammatesView: View {
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Active agents")
         }
+    }
+}
+
+/// What one tile shows. A tile is built again only when this changes, so what its menu offers is part of it too.
+private struct ActorRow: Identifiable, Equatable {
+    var actor: ActorSeen
+    var face: String
+    var isOnCall: Bool
+    var needsAttention: Bool
+    var speechLevel: Double
+    var selected: Bool
+    var targeted: Bool
+    var hasAnyTargets: Bool
+    var tall: Bool
+    var disabled: Bool
+    var offers: [Bool]
+
+    var id: String { actor.id }
+
+    static func == (lhs: ActorRow, rhs: ActorRow) -> Bool {
+        // The service counts on how long an AI has been quiet with every list it sends. No tile shows it.
+        var actor = lhs.actor
+        actor.idleSeconds = rhs.actor.idleSeconds
+        return actor == rhs.actor && lhs.face == rhs.face && lhs.isOnCall == rhs.isOnCall
+            && lhs.needsAttention == rhs.needsAttention && lhs.speechLevel == rhs.speechLevel && lhs.selected == rhs.selected
+            && lhs.targeted == rhs.targeted && lhs.hasAnyTargets == rhs.hasAnyTargets && lhs.tall == rhs.tall
+            && lhs.disabled == rhs.disabled && lhs.offers == rhs.offers
+    }
+}
+
+/// What the list keeps while it is open: where each AI sits, the face it was given and how wide its tile is. Nobody changes
+/// places or faces under somebody's eyes: a new AI joins at the end, and the list is put in order again when the menu is
+/// next opened. No card opens for a tile that is only passing under the pointer.
+@MainActor final class ListMemory {
+    private var seats: [String: Int] = [:]
+    private var faces: [String: String] = [:]
+    private var sizes: [String: (row: ActorRow, tile: CGFloat, text: CGFloat)] = [:]
+    private var isScrolling = false
+    /// The tile the pointer came to while the list was moving.
+    private var passing: (id: String, show: () -> Void)?
+
+    func seated(_ actors: [ActorSeen]) -> [ActorSeen] {
+        for actor in actors where seats[actor.id] == nil { seats[actor.id] = seats.count }
+        return actors.sorted { seats[$0.id, default: 0] < seats[$1.id, default: 0] }
+    }
+
+    func faces(for actors: [ActorSeen]) -> [String: String] {
+        if actors.contains(where: { faces[$0.id] == nil }) {
+            for (id, face) in PopoverView.distinctAvatarKeys(for: actors) where faces[id] == nil { faces[id] = face }
+        }
+        return faces
+    }
+
+    fileprivate func size(of row: ActorRow) -> (tile: CGFloat, text: CGFloat) {
+        if let known = sizes[row.id], known.row == row { return (known.tile, known.text) }
+        let size = ActorChip.size(of: row)
+        sizes[row.id] = (row, size.tile, size.text)
+        return size
+    }
+
+    func pointer(
+        _ inside: Bool,
+        on actor: ActorSeen,
+        face: String,
+        at anchor: ActorHoverAnchorBox,
+        tell: @escaping (ActorSeen, String, Bool, CGRect?) -> Void
+    ) {
+        guard isScrolling else { return tell(actor, face, inside, inside ? anchor.quartzScreenRect() : nil) }
+        if inside {
+            passing = (actor.id, { tell(actor, face, true, anchor.quartzScreenRect()) })
+        } else if passing?.id == actor.id {
+            passing = nil
+        }
+    }
+
+    func scrolling(_ isNow: Bool) {
+        isScrolling = isNow
+        if !isNow {
+            passing?.show()
+            passing = nil
+        }
+    }
+}
+
+/// How wide a line of the app's own type is, to the half point, as SwiftUI lays it out.
+@MainActor enum TextWidth {
+    private static var known: [String: CGFloat] = [:]
+
+    static func of(_ text: String, size: CGFloat, weight: NSFont.Weight) -> CGFloat {
+        let key = "\(size) \(weight.rawValue) \(text)"
+        if let width = known[key] { return width }
+        let width = (text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width
+        if known.count > 4000 { known = [:] }
+        known[key] = width.rounded(.up)  // whole points, as a screen that is not Retina draws it
+        return known[key, default: 0]
     }
 }
 
@@ -405,6 +491,8 @@ struct TeammatesScrollStripView: View, Equatable {
     var onViewSurface: ((ActorSeen) -> Void)? = nil
     var onViewAllSurfaces: (() -> Void)? = nil
     var onDropNote: ((ActorSeen) -> Void)? = nil
+    var onScrollStart: (() -> Void)? = nil
+    @ViewState var memory = ListMemory()
 
     static func == (lhs: TeammatesScrollStripView, rhs: TeammatesScrollStripView) -> Bool {
         lhs.visible == rhs.visible
@@ -441,51 +529,86 @@ struct TeammatesScrollStripView: View, Equatable {
         visible.contains { ActiveActors.tileRows(for: $0).title != nil } ? 44 : 28
     }
 
-    private var chipRow: some View {
+    private var rows: [ActorRow] {
+        let seated = memory.seated(visible)
         let ordered = isLiveDuplex
-            ? visible.filter { ActorCapabilities.supportsLiveStream($0) } + visible.filter { !ActorCapabilities.supportsLiveStream($0) }
-            : visible
-        let avatarKeys = PopoverView.distinctAvatarKeys(for: ordered)
+            ? seated.filter { ActorCapabilities.supportsLiveStream($0) } + seated.filter { !ActorCapabilities.supportsLiveStream($0) }
+            : seated
+        let faces = memory.faces(for: ordered)
+        let tall = stripHeight > 30
+        let offers = [hasOpenIn, hasMessage, hasInvite, hasLeave, hasRename, hasViewSurface, hasViewAllSurfaces,
+                      onSetRole != nil, onClearRole != nil, onDropNote != nil]
+        return ordered.map { actor in
+            let isTargeted = targetedActorIDs.contains(actor.id)
+            let turnOnlyDisabled = isLiveDuplex && !ActorCapabilities.supportsLiveStream(actor)
+            return ActorRow(
+                actor: actor,
+                face: faces[actor.id] ?? PopoverView.avatarIdentityKey(for: actor),
+                isOnCall: ActiveActors.isOnCall(actor, connectedNames: connectedNames),
+                needsAttention: attentionActorID == actor.id,
+                speechLevel: actor.speaking ? speakingSpeechLevel : 0,
+                selected: !turnOnlyDisabled && (isTargeted || focusedActorID == actor.id),
+                targeted: !turnOnlyDisabled && isTargeted,
+                hasAnyTargets: !targetedActorIDs.isEmpty,
+                tall: tall,
+                disabled: turnOnlyDisabled,
+                offers: offers
+            )
+        }
+    }
+
+    private func chip(_ row: ActorRow) -> some View {
+        let actor = row.actor
+        return ActorChip(
+            actor: actor,
+            avatarKey: row.face,
+            textWidth: memory.size(of: row).text,
+            isOnCall: row.isOnCall,
+            speechLevel: row.speechLevel,
+            needsAttention: row.needsAttention,
+            selected: row.selected,
+            targeted: row.targeted,
+            hasAnyTargets: row.hasAnyTargets,
+            tallTile: row.tall,
+            shotStatic: shotStatic,
+            onTap: {
+                guard !row.disabled else { return }
+                onTap(actor)
+            },
+            onHoverChange: onHoverActor.map { cb in
+                { inside, anchor in memory.pointer(inside, on: actor, face: row.face, at: anchor, tell: cb) }
+            },
+            onToggleTarget: row.disabled ? nil : onToggleTarget.map { cb in { cb(actor) } },
+            onClearTargets: onClearTargets,
+            onOpenIn: hasOpenIn ? { onOpenIn(actor) } : nil,
+            onMessage: hasMessage ? { onMessage(actor) } : nil,
+            onInvite: (!row.isOnCall && hasInvite) ? { onInvite(actor) } : nil,
+            onLeave: (row.isOnCall && hasLeave) ? { onLeave(actor) } : nil,
+            onRename: hasRename ? { onRename(actor) } : nil,
+            onSetRole: onSetRole.map { cb in { cb(actor) } },
+            onClearRole: (onClearRole != nil && (actor.ephemeralRole?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false))
+                ? { onClearRole?(actor) }
+                : nil,
+            onViewSurface: hasViewSurface ? { onViewSurface?(actor) } : nil,
+            onViewAllSurfaces: hasViewAllSurfaces ? { onViewAllSurfaces?() } : nil,
+            onDropNote: onDropNote.map { cb in { cb(actor) } }
+        )
+        .opacity(row.disabled ? 0.42 : 1.0)
+    }
+
+    private var chipRow: some View {
         let rowHeight = stripHeight
         return HStack(spacing: ScreenLookControlMetrics.gap) {
-            ForEach(ordered, id: \.id) { actor in
-                let isOnCall = ActiveActors.isOnCall(actor, connectedNames: connectedNames)
-                let avatarKey = avatarKeys[actor.id] ?? PopoverView.avatarIdentityKey(for: actor)
-                let isTargeted = targetedActorIDs.contains(actor.id)
-                let turnOnlyDisabled = isLiveDuplex && !ActorCapabilities.supportsLiveStream(actor)
-                ActorChip(
-                    actor: actor,
-                    avatarKey: avatarKey,
-                    isOnCall: isOnCall,
-                    speechLevel: actor.speaking ? speakingSpeechLevel : 0,
-                    needsAttention: attentionActorID == actor.id,
-                    selected: !turnOnlyDisabled && (isTargeted || focusedActorID == actor.id),
-                    targeted: !turnOnlyDisabled && isTargeted,
-                    hasAnyTargets: !targetedActorIDs.isEmpty,
-                    tallTile: rowHeight > 30,
-                    shotStatic: shotStatic,
-                    onTap: {
-                        guard !turnOnlyDisabled else { return }
-                        onTap(actor)
-                    },
-                    onHoverChange: onHoverActor.map { cb in { inside, rect in cb(actor, avatarKey, inside, rect) } },
-                    onToggleTarget: turnOnlyDisabled ? nil : onToggleTarget.map { cb in { cb(actor) } },
-                    onClearTargets: onClearTargets,
-                    onOpenIn: hasOpenIn ? { onOpenIn(actor) } : nil,
-                    onMessage: hasMessage ? { onMessage(actor) } : nil,
-                    onInvite: (!isOnCall && hasInvite) ? { onInvite(actor) } : nil,
-                    onLeave: (isOnCall && hasLeave) ? { onLeave(actor) } : nil,
-                    onRename: hasRename ? { onRename(actor) } : nil,
-                    onSetRole: onSetRole.map { cb in { cb(actor) } },
-                    onClearRole: (onClearRole != nil && (actor.ephemeralRole?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false))
-                        ? { onClearRole?(actor) }
-                        : nil,
-                    onViewSurface: hasViewSurface ? { onViewSurface?(actor) } : nil,
-                    onViewAllSurfaces: hasViewAllSurfaces ? { onViewAllSurfaces?() } : nil,
-                    onDropNote: onDropNote.map { cb in { cb(actor) } }
-                )
-                .opacity(turnOnlyDisabled ? 0.42 : 1.0)
-            }
+            SeenRows(
+                rows,
+                spacing: ScreenLookControlMetrics.gap,
+                length: { memory.size(of: $0).tile },
+                onScrolling: { isNow in
+                    memory.scrolling(isNow)
+                    if isNow { onScrollStart?() }
+                },
+                content: { chip($0) }
+            )
             if overflowCount > 0 {
                 Text("+\(overflowCount)")
                     .font(.system(size: 11, weight: .medium).monospacedDigit())
@@ -531,6 +654,8 @@ struct TeammatesScrollStripView: View, Equatable {
 private struct ActorChip: View {
     let actor: ActorSeen
     var avatarKey: String? = nil
+    /// How wide its words are. Said from outside, so the list knows every tile's width before it builds one.
+    var textWidth: CGFloat = 0
     var isOnCall: Bool = false
     var speechLevel: Double = 0
     var needsAttention = false
@@ -540,7 +665,7 @@ private struct ActorChip: View {
     var tallTile = false
     var shotStatic = false
     var onTap: () -> Void = {}
-    var onHoverChange: ((Bool, CGRect?) -> Void)? = nil
+    var onHoverChange: ((Bool, ActorHoverAnchorBox) -> Void)? = nil
     var onToggleTarget: (() -> Void)? = nil
     var onClearTargets: (() -> Void)? = nil
     var onOpenIn: (() -> Void)? = nil
@@ -568,7 +693,35 @@ private struct ActorChip: View {
         ActiveActors.status(for: actor, needsAttention: needsAttention)
     }
 
+    static func size(of row: ActorRow) -> (tile: CGFloat, text: CGFloat) {
+        let actor = row.actor
+        let brands = ActiveActors.harnessAndModel(for: actor)
+        let icons = ActorIdentityStack(
+            actorId: row.face,
+            size: row.tall ? 20 : 22,
+            status: ActiveActors.status(for: actor, needsAttention: row.needsAttention),
+            provider: ActiveActors.provider(for: actor),
+            harness: brands.harness,
+            model: brands.model
+        ).totalWidth
+        let (label, title) = ActiveActors.tileRows(for: actor)
+        let isRaised = row.selected || actor.speaking || row.needsAttention || row.isOnCall
+        let name = label.map { TextWidth.of($0, size: 11.5, weight: isRaised ? .semibold : .medium) }
+        if row.tall {
+            let wanted = max(icons + (name.map { 6 + $0 } ?? 0), title.map { TextWidth.of($0, size: 10, weight: .regular) } ?? 0)
+            let text = min(164, max(104, wanted))
+            return (text + 16, text)
+        }
+        guard let name else { return (icons + 6, 0) }
+        let text = min(110, name)
+        return (icons + 6 + text + 12, text)
+    }
+
     var body: some View {
+        #if DEBUG
+        DrawProbe.built.append(actor.id)
+        DrawProbe.places[actor.id] = { [hoverAnchor] in hoverAnchor.quartzScreenRect() }
+        #endif
         let isRaised = selected || actor.speaking || needsAttention || isOnCall
         let hm = ActiveActors.harnessAndModel(for: actor)
         let (chipLabel, sessionTitle) = ActiveActors.tileRows(for: actor)
@@ -604,7 +757,7 @@ private struct ActorChip: View {
                                 .truncationMode(.tail)
                         }
                     }
-                    .frame(minWidth: 104, maxWidth: 164, alignment: .leading)
+                    .frame(width: textWidth, alignment: .leading)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                 } else if let label = chipLabel {
@@ -624,7 +777,7 @@ private struct ActorChip: View {
                             .foregroundStyle(isRaised ? P.ink : P.ink2)
                             .lineLimit(1)
                             .truncationMode(.tail)
-                            .frame(maxWidth: 110, alignment: .leading)
+                            .frame(width: textWidth, alignment: .leading)
                     }
                     // Equal leading & vertical inset around the 22pt avatar inside the 28pt chip (`(28 - 22) / 2 == 3pt`).
                     .padding(.leading, 3)
@@ -660,7 +813,7 @@ private struct ActorChip: View {
         .buttonStyle(TactilePressStyle())
         .onHover { isInside in
             hovered = isInside
-            onHoverChange?(isInside, isInside ? hoverAnchor.quartzScreenRect() : nil)
+            onHoverChange?(isInside, hoverAnchor)
         }
         .contextMenu {
             if let onToggleTarget {

@@ -2929,7 +2929,10 @@ final class AppState: ObservableObject {
         }
         let enriched = ActiveActors.presentable(parsed, metadata: snapshot)
         observeActorWorkTransitions(enriched)
-        if self.actors != enriched {
+        // The service counts on every AI's quiet seconds with each list it sends, and nothing shows them. By themselves
+        // they are no change, or the whole popover would be drawn again for every list.
+        func shown(_ actors: [ActorSeen]) -> [ActorSeen] { actors.map { var actor = $0; actor.idleSeconds = nil; return actor } }
+        if shown(self.actors) != shown(enriched) {
             self.actors = enriched
         }
     }

@@ -1595,10 +1595,10 @@ public struct AmbientAvatarActivityRing: View {
                 speechLevel: speechLevel,
                 reduceMotion: false
             ).frameInterval
-            TimelineView(.periodic(from: .now, by: max(1.0 / 30.0, interval))) { ctx in
+            TimelineWhileSeen(framesPerSecond: min(30, 1 / interval)) { date in
                 let spec = ActorAmbientRingSpec.sample(
                     status: status,
-                    time: ctx.date.timeIntervalSinceReferenceDate,
+                    time: date.timeIntervalSinceReferenceDate,
                     speechLevel: speechLevel,
                     reduceMotion: false
                 )
