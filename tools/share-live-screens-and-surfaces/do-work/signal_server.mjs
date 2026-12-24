@@ -39,6 +39,7 @@ const SCREEN_LAYER_JS_LOCAL_PATH = new URL('../show/screen-layer-host.js', impor
 const SCREEN_LAYER_CSS_BUILT_PATH = new URL('../../screens/show/built/screen-layer-host.css', import.meta.url);
 const SCREEN_LAYER_CSS_LOCAL_PATH = new URL('../show/screen-layer-host.css', import.meta.url);
 const E2EE_JS_PATH = new URL('./e2ee_crypto.mjs', import.meta.url);
+const PERSON_KEY_PATH = new URL('./person_key.mjs', import.meta.url);
 const SFRAME_WORKER_PATH = new URL('./sframe_worker.mjs', import.meta.url);
 
 function readWithFallback(primaryUrl, fallbackUrl) {
@@ -528,6 +529,11 @@ export function createSignalServer({
         logFinish(200);
         return;
       }
+      if (req.method === 'GET' && path === '/assets/person_key.mjs') {
+        sendJs(res, readFileSync(PERSON_KEY_PATH, 'utf8'));
+        logFinish(200);
+        return;
+      }
       if (req.method === 'GET' && path === '/assets/sframe_worker.mjs') {
         sendJs(res, sframeWorkerProvider());
         logFinish(200);
@@ -586,6 +592,8 @@ export function createSignalServer({
           room_id: created.room.room_id,
           host_actor: created.room.host_actor,
           host_token: created.host_token,
+          // The app puts the host's fingerprint in its links only where the proof is passed on.
+          carries_person_proof: true,
           host_url: created.host_url,
           status: created.link_status,
           guidance: created.guidance,
@@ -889,6 +897,9 @@ export function createSignalServer({
           surface_id: body.surface_id || room.active_surface_id,
           sdp: body.sdp,
           sdp_sig: body.sdp_sig || null,
+          // Who signed it (person_key.mjs). Passed on unchanged, like the rest.
+          person_key: body.person_key || null,
+          person_sig: body.person_sig || null,
           // Released pages (20298e8) check this key-based MAC before they set a remote description.
           // The server passes it on unchanged; the page that reads it decides what it means.
           sdp_mac: body.sdp_mac || null,

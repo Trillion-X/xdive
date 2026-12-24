@@ -35,6 +35,29 @@ test('a guest with a good link cannot answer as the host', async () => {
   assert.equal(await person.connectionSignedBy(host.publicKey, 'room-1', sdp_sig, real), true);
 });
 
+test('whoever answers as the host must prove it when the link names the host; anyone else may leave it out', async () => {
+  const [host, guest] = [await person.newPersonKey(), await person.newPersonKey()];
+  const check = (from, proof, hostFingerprint = host.fingerprint) => person.checkConnectionProof({
+    roomId: 'room-1', hostId: 'ana', hostFingerprint, message: { from_actor: from, sdp_sig: 'sig-1', ...proof },
+  });
+  const by = (key, sdpSig = 'sig-1') => person.connectionProof(key, 'room-1', sdpSig);
+  const refused = (code) => ({ name: 'E2eeSecurityError', code });
+
+  assert.equal(await check('ana', await by(host)), host.fingerprint);
+  assert.equal(await check('maya', await by(guest)), guest.fingerprint);
+  assert.equal(await check('maya', {}), null, 'an older app or page');
+  assert.equal(await check('ana', {}, ''), null, 'an older link names nobody');
+
+  await assert.rejects(check('ana', await by(guest)), refused('HOST_NOT_PROVED'));
+  await assert.rejects(check('ana', {}), refused('HOST_NOT_PROVED'), 'a server that drops the proof gains nothing');
+  await assert.rejects(check('ana', { ...await by(guest), person_key: host.publicKey }), refused('PERSON_SIGNATURE_WRONG'));
+  await assert.rejects(check('ana', await by(host, 'sig-0')), refused('PERSON_SIGNATURE_WRONG'), 'a proof from another connection');
+  for (const half of [{ person_key: guest.publicKey }, { person_sig: (await by(guest)).person_sig }]) {
+    await assert.rejects(check('maya', half), refused('PERSON_SIGNATURE_WRONG'));
+  }
+  assert.deepEqual(await person.connectionProof(null, 'room-1', 'sig-1'), {}, 'a browser that cannot make a key');
+});
+
 test('a signature is good for one room, one connection and one purpose', async () => {
   const key = await person.newPersonKey();
   const signature = await person.signConnection(key, 'room-1', 'sig-1');

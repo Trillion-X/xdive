@@ -157,7 +157,8 @@ final class LiveSurfaceShareController: ObservableObject {
     ) {
         self.appState = appState
         self.policyRegistry = policyRegistry
-        self.videoSender = videoSender ?? RoomVideoSender()
+        self.videoSender = videoSender ?? RoomVideoSender(
+            personKeyFile: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/room-person-key.json"))
         // Every sender gets the room's bitrate ceiling, so nothing runs at WebRTC's default.
         self.videoSender.maxBitrateBps = policyRegistry.videoMaxBitrateBps
         self.customTransport = transport

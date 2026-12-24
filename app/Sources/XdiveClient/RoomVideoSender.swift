@@ -566,6 +566,8 @@ public final class RoomVideoSender {
     private let captureBackend: any ActorSurfaceBufferCaptureBackend
     private let room: any RoomVideoRoomTransport
     private let factory: RTCPeerConnectionFactory
+    /// Proves that this Mac is the host its links name. Read off the main thread, once.
+    private let personKey: Task<RoomPersonKey?, Never>
 
     private var run: UUID?
     private var target: Target?
@@ -612,9 +614,11 @@ public final class RoomVideoSender {
 
     public init(
         captureBackend: any ActorSurfaceBufferCaptureBackend = ScreenCaptureKitSurfaceBackend.shared,
-        room: any RoomVideoRoomTransport = URLSessionRoomVideoTransport()
+        room: any RoomVideoRoomTransport = URLSessionRoomVideoTransport(),
+        personKeyFile: URL? = nil
     ) {
         _ = Self.sslReady
+        personKey = Task.detached { personKeyFile.flatMap { try? RoomPersonKey.kept(in: $0) } }
         self.captureBackend = captureBackend
         self.room = room
         self.factory = RTCPeerConnectionFactory(
@@ -1144,9 +1148,10 @@ public final class RoomVideoSender {
                                kind: "p2p", connID: link.connectionID, offerSig: nil, sdp: offer.sdp),
                 rootKey: target.e2eeKey
             )
+            let proof = await proof(roomID: target.roomID, sdpSig: sig)
             guard stillLinked(link) else { return }
             link.offerSig = sig
-            _ = try await post(target, "offer", [
+            _ = try await post(target, "offer", proof.merging([
                 "to_actor": link.remoteID,
                 "surface_id": target.surfaceID,
                 "sdp": ["type": "offer", "sdp": offer.sdp],
@@ -1154,13 +1159,19 @@ public final class RoomVideoSender {
                 "conn_id": link.connectionID,
                 "conn_kind": "p2p",
                 "offer_sig": NSNull(),
-            ])
+            ] as [String: Any]) { _, own in own })
             armOfferWatch(link, ms: 6000)
         } catch is RoomVideoRoomGone {
             if let owned { end(owned, because: Self.roomClosed) }
         } catch {
             armOfferWatch(link, ms: 1500)
         }
+    }
+
+    /// What goes beside `sdp_sig` to say whose offer or answer it is.
+    private func proof(roomID: String, sdpSig: String) async -> [String: Any] {
+        guard let key = await personKey.value, let signature = try? key.signConnection(roomID: roomID, sdpSig: sdpSig) else { return [:] }
+        return ["person_key": key.publicKey, "person_sig": signature]
     }
 
     /// No answer in time: offer again. A person who never answers is offered to a few times, then left alone.
@@ -1193,6 +1204,7 @@ public final class RoomVideoSender {
         } catch {
             return
         }
+        guard RoomPersonProof.isTrue(in: data, roomID: target.roomID) else { return }
         // Which connection this offer belongs to is settled before the ledger sees it. A working connection of the same session is kept.
         let fromSession = data["from_session"] as? String
         let choice = RoomPeerRules.connectionChoice(
@@ -1234,21 +1246,19 @@ public final class RoomVideoSender {
                 link.answering = false
                 return
             }
-            let body: [String: Any] = try {
-                let sigOut = try RoomSdpSigner.sdpSignature(
-                    RoomSdpMessage(roomID: target.roomID, fromActor: selfID, toActor: from, direction: "answer",
-                                   kind: kind, connID: connID, offerSig: sig, sdp: answer.sdp),
-                    rootKey: target.e2eeKey
-                )
-                return [
-                    "to_actor": from,
-                    "sdp": ["type": "answer", "sdp": answer.sdp],
-                    "sdp_sig": sigOut,
-                    "conn_id": connID,
-                    "conn_kind": kind,
-                    "offer_sig": sig,
-                ]
-            }()
+            let sigOut = try RoomSdpSigner.sdpSignature(
+                RoomSdpMessage(roomID: target.roomID, fromActor: selfID, toActor: from, direction: "answer",
+                               kind: kind, connID: connID, offerSig: sig, sdp: answer.sdp),
+                rootKey: target.e2eeKey
+            )
+            let body = await proof(roomID: target.roomID, sdpSig: sigOut).merging([
+                "to_actor": from,
+                "sdp": ["type": "answer", "sdp": answer.sdp],
+                "sdp_sig": sigOut,
+                "conn_id": connID,
+                "conn_kind": kind,
+                "offer_sig": sig,
+            ] as [String: Any]) { _, own in own }
             offers.finish(connID, sig, answer: body)
             answered = true
             if stillLinked(link) { _ = try? await post(target, "answer", body) }
@@ -1276,6 +1286,7 @@ public final class RoomVideoSender {
         do {
             try RoomSdpSigner.verify(message, sdpSig: data["sdp_sig"] as? String, expectOfferSig: link.offerSig,
                                      selfActor: selfID, rootKey: target.e2eeKey)
+            guard RoomPersonProof.isTrue(in: data, roomID: target.roomID) else { return }
             try await link.pc.setRemote(RTCSessionDescription(type: .answer, sdp: sdp))
         } catch {
             return

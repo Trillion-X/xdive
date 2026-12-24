@@ -1331,6 +1331,43 @@ function setAccess(relay, roomId, hostToken, change) {
   });
 }
 
+test('R6: a link that names its host connects to that host only, also after a reload', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    const [hosts, another] = await host.page.evaluate(async (roomId) => {
+      const { myKeyFor, newPersonKey } = await import('/assets/person_key.mjs');
+      return [(await myKeyFor(`room:${roomId}`)).fingerprint, (await newPersonKey()).fingerprint];
+    }, room.roomId);
+
+    const friend = await newPerson(env.browser, env.relay, 'friend', PHONE, { mobile: true });
+    people.push(friend);
+    await friend.page.goto(`${await inviteByHost(host, 'Maya Friend')}&f=${hosts}`);
+    assert.ok(await waitLive(friend.page, 20000), 'the picture from the host the link names');
+    await friend.page.reload();
+    assert.ok(await waitLive(friend.page, 20000), 'and after a reload');
+
+    // For this friend, whoever answers as the host is not who made the link.
+    const fooled = await newPerson(env.browser, env.relay, 'fooled', TABLET, { mobile: true });
+    people.push(fooled);
+    await fooled.page.goto(`${await inviteByHost(host, 'Owen Tablet')}&f=${another}`);
+    assert.ok(await until(() => fooled.page.evaluate(() => document.getElementById('emptyTitle').textContent.includes('your link came from')), { timeout: 20000 }), 'they are told');
+    await sleep(3000);
+    assert.equal((await videoNow(fooled.page)).w, 0, 'and get no picture');
+    assert.ok(await isLive(friend.page), 'the other friend is not disturbed');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
 test('R2: a room without a key sends no picture and no sound', { timeout: 300000, skip: SKIP }, async () => {
   const env = await setupEnv();
   const people = [];

@@ -31,6 +31,7 @@ import {
   signSdpMessage,
   verifySdpMessage,
 } from '/assets/e2ee_crypto.mjs';
+import { checkConnectionProof, connectionProof, myKeyFor } from '/assets/person_key.mjs';
 
 // The kind this page opens every connection as. Direct links (a TURN relay included) are "p2p".
 const LOCAL_CONNECTION_KIND = 'p2p';
@@ -163,9 +164,9 @@ function readRoomSession(roomId) {
   }
 }
 
-function writeRoomSession(roomId, t, k) {
+function writeRoomSession(roomId, t, k, f) {
   try {
-    globalThis.sessionStorage.setItem(`xdive:room:${roomId}`, JSON.stringify({ t, k: k || '' }));
+    globalThis.sessionStorage.setItem(`xdive:room:${roomId}`, JSON.stringify({ t, k: k || '', f: f || '' }));
   } catch {}
 }
 
@@ -189,6 +190,7 @@ export function extractRoomAndFragmentSecrets(loc = globalThis.location, hist = 
     roomId,
     token: frag.token,
     e2eeKey: frag.e2ee_key,
+    hostFingerprint: frag.host_fingerprint,
     mode: frag.mode,
   };
 }
@@ -201,6 +203,11 @@ function initViewer() {
   const cleanPathname = window.location.pathname;
   let token = secrets.token;
   let e2eeKey = secrets.e2eeKey;
+  // The host's key as the link names it: whoever is the host here must sign with it.
+  let hostFingerprint = secrets.hostFingerprint;
+  let hostId = null;
+  // This person's own key. A browser that cannot make one still gets in, unproved.
+  let myKey = null;
   const mode = secrets.mode;
   const origin = window.location.origin;
   if (!token && roomId) {
@@ -208,6 +215,7 @@ function initViewer() {
     if (saved) {
       token = saved.t;
       e2eeKey = saved.k || '';
+      hostFingerprint = saved.f || '';
     }
   }
 
@@ -1683,6 +1691,7 @@ function initViewer() {
         surface_id: activeSurfaceId,
         sdp: desc,
         sdp_sig: entry.pendingOfferSig,
+        ...(await connectionProof(myKey, roomId, entry.pendingOfferSig)),
         conn_id: entry.connId,
         conn_kind: entry.kind,
         offer_sig: null,
@@ -1715,6 +1724,18 @@ function initViewer() {
     }
   }
 
+  async function checkWhoSigned(message) {
+    try {
+      await checkConnectionProof({ roomId, message, hostId, hostFingerprint });
+    } catch (err) {
+      if (err.code === 'HOST_NOT_PROVED') {
+        emptyTitle.textContent = 'This isn\'t the person your link came from';
+        emptySub.textContent = 'You weren\'t connected. Ask them for a new link.';
+      }
+      throw err;
+    }
+  }
+
   // Checked before anything is applied: who sent it and to whom, the kind, the connection and the exact
   // SDP. An offer already answered gets the same answer again; any other old offer is refused.
   async function onRemoteOffer(data) {
@@ -1733,6 +1754,7 @@ function initViewer() {
         sdp: data.sdp?.sdp,
         sdpSig: data.sdp_sig,
       });
+      await checkWhoSigned(data);
     }
     // An offer from another connection of the same page session never ends a working one (a replayed
     // offer from an earlier session has no place here). See offerConnectionAction.
@@ -1773,6 +1795,7 @@ function initViewer() {
         to_actor: remoteId,
         sdp: desc,
         sdp_sig: signed?.sdp_sig ?? null,
+        ...(await connectionProof(myKey, roomId, signed?.sdp_sig)),
         conn_id: entry.connId,
         conn_kind: entry.kind,
         offer_sig: data.sdp_sig ?? null,
@@ -1833,6 +1856,7 @@ function initViewer() {
         sdp: data.sdp?.sdp,
         sdpSig: data.sdp_sig,
       });
+      await checkWhoSigned(data);
       agreeKind(entry, verified.kind);
     }
     entry.pendingOfferSig = null;
@@ -2383,7 +2407,7 @@ function initViewer() {
     if (roomKeys) return roomKeys;
     if (!e2eeKey) e2eeKey = generateE2eeRootKey();
     roomKeys = await deriveRoomKeys(e2eeKey, roomId);
-    writeRoomSession(roomId, token, e2eeKey);
+    writeRoomSession(roomId, token, e2eeKey, hostFingerprint);
     if (securityBadge) securityBadge.textContent = 'End-to-end encrypted';
     return roomKeys;
   }
@@ -2613,7 +2637,8 @@ function initViewer() {
     } else if (securityBadge) {
       securityBadge.textContent = 'Encrypted in transit';
     }
-    writeRoomSession(roomId, token, e2eeKey);
+    writeRoomSession(roomId, token, e2eeKey, hostFingerprint);
+    myKey = await myKeyFor(hostFingerprint || `room:${roomId}`).catch(() => null);
 
     // The event stream opens before the join, so nothing announced during the join is missed.
     runRoomEvents();
@@ -2621,6 +2646,7 @@ function initViewer() {
     const joined = await api(`/rooms/${encodeURIComponent(roomId)}/join`, {});
     selfPeer = joined.peer;
     selfId = selfPeer.actor_id || selfId;
+    hostId = joined.snapshot.host_actor;
     dataChannelCfg = joined.snapshot.transport?.data_channels || dataChannelCfg;
     try {
       const creds = await api(`/rooms/${encodeURIComponent(roomId)}/ice-credentials`, null, 'GET');

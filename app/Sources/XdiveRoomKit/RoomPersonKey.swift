@@ -15,6 +15,19 @@ public struct RoomPersonKey: Sendable {
         key = try .init(accessControl: access)
     }
 
+    /// This device's one key: the one in `file`, or a new one that is saved there. xDive's service reads `fingerprint`
+    /// from the same file, for the links it makes.
+    public static func kept(in file: URL) throws -> RoomPersonKey {
+        struct Kept: Codable { let saved: Data; let fingerprint: String }
+        if let kept = try? JSONDecoder().decode(Kept.self, from: Data(contentsOf: file)),
+           let key = try? RoomPersonKey(saved: kept.saved) { return key }
+        let key = try RoomPersonKey()
+        guard let fingerprint = RoomPersonProof.fingerprint(of: key.publicKey) else { throw CocoaError(.coderInvalidValue) }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(Kept(saved: key.saved, fingerprint: fingerprint)).write(to: file, options: .atomic)
+        return key
+    }
+
     /// The same key again, from what `saved` gave. Another device cannot use it.
     public init(saved: Data) throws { key = try .init(dataRepresentation: saved) }
 
@@ -53,6 +66,14 @@ public enum RoomPersonProof {
     /// Check `sdp_sig` first: this says who signed, not what the connection's details are.
     public static func connectionSigned(by publicKey: String, roomID: String, sdpSig: String, signature: String) -> Bool {
         signed(by: publicKey, "connection", [roomID, sdpSig], signature: signature)
+    }
+
+    /// Whether what an offer or answer says about who signed it is true. Older apps and pages say nothing, and that is fine.
+    public static func isTrue(in message: [String: Any], roomID: String) -> Bool {
+        let (key, signature) = (message["person_key"] as? String, message["person_sig"] as? String)
+        if key == nil, signature == nil { return true }
+        guard let key, let signature, let sdpSig = message["sdp_sig"] as? String else { return false }
+        return connectionSigned(by: key, roomID: roomID, sdpSig: sdpSig, signature: signature)
     }
 
     static func signedText(_ purpose: String, _ about: [String]) -> Data {

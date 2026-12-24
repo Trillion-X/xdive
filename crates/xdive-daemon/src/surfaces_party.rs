@@ -74,6 +74,22 @@ fn build_fragment_join_url(origin: &str, room_id: &str, token: &str, e2ee_key: &
     url
 }
 
+/// A friend's link says whose it is, so nobody else can answer as the host (`checkConnectionProof` in person_key.mjs).
+fn naming_the_host(url: String, fingerprint: Option<&str>) -> String {
+    match fingerprint {
+        Some(fingerprint) => format!("{url}&f={fingerprint}"),
+        None => url,
+    }
+}
+
+/// The fingerprint of this Mac's own key, from the file the app keeps it in (`RoomPersonKey.kept`).
+fn host_fingerprint(file: &Path) -> Option<String> {
+    let kept: Value = serde_json::from_str(&fs::read_to_string(file).ok()?).ok()?;
+    let fingerprint = kept["fingerprint"].as_str()?;
+    let is_one = fingerprint.len() == 43 && fingerprint.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    is_one.then(|| fingerprint.to_string())
+}
+
 fn append_e2ee_key_to_url(url: &str, e2ee_key: &str) -> String {
     if e2ee_key.is_empty() {
         return url.to_string();
@@ -735,6 +751,8 @@ struct SharedSurfaceRoom {
     host_actor: String,
     host_token: String,
     e2ee_key: String,
+    /// The fingerprint friends' links name the host by. None where the server does not pass the proof on.
+    host_proof: Option<String>,
     host_url: String,
     public_url: Option<String>,
     remote_backed: bool,
@@ -861,6 +879,8 @@ pub struct SurfacesPartyStore {
     /// The daemon itself, so room items can be shown on the owner's screen. Set once at start.
     owner: OnceLock<Weak<DaemonState>>,
     app_link: Mutex<Option<AppLink>>,
+    /// Where the app keeps this Mac's own key.
+    person_key_file: PathBuf,
 }
 
 impl SurfacesPartyStore {
@@ -1059,6 +1079,7 @@ impl SurfacesPartyStore {
             }),
             owner: OnceLock::new(),
             app_link: Mutex::new(None),
+            person_key_file: data_dir.join("room-person-key.json"),
         }
     }
 
@@ -1626,6 +1647,7 @@ impl SurfacesPartyStore {
         let mut host_token = format!("htok_{}", random_hex(16));
         let mut peer_token = format!("ptok_{}", random_hex(16));
         let mut remote_backed = false;
+        let mut host_proof = None;
         let mut host_url = String::new();
         let mut peer_join_url = String::new();
 
@@ -1646,6 +1668,10 @@ impl SurfacesPartyStore {
             if let Ok((status, resp)) = http_json_request("POST", &create_url, None, Some(&create_body), 4_000) {
                 if (200..300).contains(&status) {
                     remote_backed = true;
+                    // Only where the server passes the proof on: elsewhere a friend would refuse the real host.
+                    if resp["carries_person_proof"] == true {
+                        host_proof = host_fingerprint(&self.person_key_file);
+                    }
                     if let Some(rid) = resp.get("room_id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
                         room_id = rid.to_string();
                     }
@@ -1681,7 +1707,7 @@ impl SurfacesPartyStore {
                             build_fragment_join_url(&signal_origin, &room_id, &peer_token, &e2ee_key, None)
                         });
                     host_url = server_host_url;
-                    peer_join_url = server_peer_url;
+                    peer_join_url = naming_the_host(server_peer_url, host_proof.as_deref());
                 } else {
                     // Fail-closed: if configured global relay failed to mint, refuse global status (H1)
                     signal_origin.clear();
@@ -1759,6 +1785,7 @@ impl SurfacesPartyStore {
                     host_actor: host_actor.clone(),
                     host_token: host_token.clone(),
                     e2ee_key: e2ee_key.clone(),
+                    host_proof,
                     host_url: host_url.clone(),
                     public_url: public_url.clone(),
                     remote_backed,
@@ -2331,7 +2358,7 @@ impl SurfacesPartyStore {
         });
         let ttl_seconds = req.get("ttl_seconds").and_then(|v| v.as_u64());
 
-        let (room_id, signal_url, host_token, e2ee_key, remote_backed, reach_scope, allow_default_copy_link) = {
+        let (room_id, signal_url, host_token, e2ee_key, host_proof, remote_backed, reach_scope, allow_default_copy_link) = {
             let g = self
                 .inner
                 .lock()
@@ -2343,6 +2370,7 @@ impl SurfacesPartyStore {
                     r.signal_url.clone(),
                     r.host_token.clone(),
                     r.e2ee_key.clone(),
+                    r.host_proof.clone(),
                     r.remote_backed,
                     r.reach_scope.clone(),
                     r.allow_default_copy_link,
@@ -2395,6 +2423,7 @@ impl SurfacesPartyStore {
                         .unwrap_or_else(|| {
                             build_fragment_join_url(&signal_url, &room_id, &token, &e2ee_key, None)
                         });
+                    join_url = naming_the_host(join_url, host_proof.as_deref());
                 }
             }
         }
@@ -5122,6 +5151,36 @@ mod tests {
         let id = knock();
         ask("party_respond", json!({ "knock_id": id, "accept": false }), Some("another")).unwrap();
         assert!(waiting().is_empty(), "a card stays for a knock that was answered");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Against the real relay code: every link for a friend names the host's key, and a file that holds none is left out.
+    #[test]
+    fn a_friends_link_names_the_host_by_the_key_the_app_keeps() {
+        let dir = temp_test_dir("host-proof");
+        let state = test_state(&dir);
+        let store = SurfacesPartyStore::new(&dir, &[repo_root()]);
+        let (mut relay, origin) = spawn_ephemeral_signal_server(&[repo_root()]).unwrap();
+        let ask = |op: &str, req: Value| store.dispatch_surface_op(&state, op, req.as_object().unwrap(), None).unwrap();
+        let links = || {
+            let share = ask("surface_share", json!({ "signal_url": origin, "peer_actor": "link", "ttl_seconds": 3600 }));
+            let joined = ask("surface_join", json!({ "actor_id": "actor:friend", "acl_mode": "draw" }));
+            let host = store.inner.lock().unwrap().rooms[share["room_id"].as_str().unwrap()].host_url.clone();
+            [share["invites"]["link"]["join_url"].as_str().unwrap().to_string(), joined["join_url"].as_str().unwrap().to_string(), host]
+        };
+        let print = "EzB7iS9YA-oP4ZohenEPB_a3Luym5js6caJg8dPvVCA";
+        for (kept, named) in [(None, false), (Some(json!({ "fingerprint": "x&m=host" })), false), (Some(json!({ "saved": "", "fingerprint": print })), true)] {
+            if let Some(kept) = kept {
+                fs::write(dir.join("room-person-key.json"), kept.to_string()).unwrap();
+            }
+            let [first, invited, host] = links();
+            for link in [first, invited] {
+                assert_eq!(link.ends_with(&format!("&f={print}")), named);
+                assert_eq!(link.contains("&f="), named);
+            }
+            assert!(!host.contains("&f="));
+        }
+        let _ = relay.kill();
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -82,6 +82,28 @@ export async function isPersonInLink(publicKey, fingerprint) {
 export const signConnection = (key, roomId, sdpSig) => signAsPerson(key, 'connection', [roomId, sdpSig]);
 export const connectionSignedBy = (publicKey, roomId, sdpSig, signature) => personSigned(publicKey, 'connection', [roomId, sdpSig], signature);
 
+/** What goes beside `sdp_sig` in an offer or answer to say whose it is. Nothing where this person has no key. */
+export async function connectionProof(key, roomId, sdpSig) {
+  return key && sdpSig ? { person_key: key.publicKey, person_sig: await signConnection(key, roomId, sdpSig) } : {};
+}
+
+/**
+ * Whose offer or answer this is, checked after its `sdp_sig`. The host must prove it when the link says who the host is.
+ * Anyone else may leave it out (older apps and pages do), but what is given must be right.
+ * Returns the fingerprint of the key that signed, or null. Throws an E2eeSecurityError.
+ */
+export async function checkConnectionProof({ roomId, message, hostId, hostFingerprint }) {
+  const { from_actor: from, sdp_sig: sdpSig, person_key: key, person_sig: signature } = message;
+  const isSigned = Boolean(key || signature);
+  if (isSigned && !(await connectionSignedBy(key, roomId, sdpSig, signature))) {
+    throw new E2eeSecurityError('the signature is not from the key beside it', 'PERSON_SIGNATURE_WRONG');
+  }
+  if (hostFingerprint && from === hostId && !(isSigned && await isPersonInLink(key, hostFingerprint))) {
+    throw new E2eeSecurityError('this is not the host the link was made by', 'HOST_NOT_PROVED');
+  }
+  return isSigned ? fingerprintOf(key) : null;
+}
+
 /**
  * This person's key for one host: a different key for each, so two hosts cannot find out they know the same person.
  * `kept` is false when this browser keeps nothing (some private windows): the key then lasts for this visit only.

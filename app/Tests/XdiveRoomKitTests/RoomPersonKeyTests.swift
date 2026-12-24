@@ -30,6 +30,34 @@ private let about = ["room/\"1\"", "Zoë 🎈\n", ""]
         #expect(!RoomPersonProof.connectionSigned(by: host.publicKey, roomID: "room-2", sdpSig: "sig-1", signature: real))
     }
 
+    @Test(.enabled(if: SecureEnclave.isAvailable)) func thisMacKeepsOneKeyInItsFile() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID())/room-person-key.json")
+        defer { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+        let first = try RoomPersonKey.kept(in: file)
+        #expect(try RoomPersonKey.kept(in: file).publicKey == first.publicKey)
+        let row = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: String]
+        #expect(row?["fingerprint"] == RoomPersonProof.fingerprint(of: first.publicKey), "the service puts this in links")
+    }
+
+    @Test(.enabled(if: SecureEnclave.isAvailable)) func anOfferMaySayNothingButNothingFalse() throws {
+        let key = try RoomPersonKey()
+        let signature = try key.signConnection(roomID: "room-1", sdpSig: "sig-1")
+        func isTrue(_ said: [String: Any]) -> Bool { RoomPersonProof.isTrue(in: said.merging(["sdp_sig": "sig-1"]) { a, _ in a }, roomID: "room-1") }
+        #expect(isTrue([:]) && isTrue(["person_key": NSNull(), "person_sig": NSNull()]))
+        #expect(isTrue(["person_key": key.publicKey, "person_sig": signature]))
+        #expect(!isTrue(["person_key": pageKey, "person_sig": signature]))
+        #expect(!isTrue(["person_key": key.publicKey]))
+        #expect(!isTrue(["person_key": key.publicKey, "person_sig": signature, "sdp_sig": "sig-2"]))
+    }
+
+    @Test func aLinkKeepsWhoItsHostIs() throws {
+        let link = try RoomFragmentLink.parse("https://relay.example/r/room-1#t=tok&k=\(RoomFragmentLink.base64URLEncode(Data(count: 32)))&f=\(pageFingerprint)")
+        #expect(link.hostFingerprint == pageFingerprint)
+        for url in [link.buildURL(), link.buildDeepLink(urlScheme: "xdive")] {
+            #expect(try RoomFragmentLink.parse(url).hostFingerprint == pageFingerprint)
+        }
+    }
+
     @Test func badInputIsANo() {
         for bad in ["", "!!", "AAAA", String(pageKey.prefix(80)), pageSignature + "AA"] {
             #expect(!RoomPersonProof.signed(by: bad, "words", about, signature: pageSignature))
