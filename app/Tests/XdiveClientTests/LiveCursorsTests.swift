@@ -810,16 +810,16 @@ extension Trait where Self == HeldMotion {
                 }
             }
             try await pass(atMost: 20) { cursors.shown.first?.here == true }
-            let ada = try #require(cursors.shown.first)
-            #expect(ada.place.tip == CGPoint(x: 1008, y: 188))
+            let ada = try #require(cursors.shown.first), at = CGPoint(x: 1008, y: 188)
+            #expect(ada.place.tip == at)
             pointer = CGPoint(x: 1012, y: 194)
             var wasHers = false
-            try await pass(atMost: hasButton ? 1 : 20) {
+            try await pass(atMost: 20) {
                 wasHers = wasHers || cursors.takesClicks != nil
-                return !hasButton && wasHers
+                return wasHers || ada.place.tip != at
             }
-            #expect(wasHers != hasButton)
-            #expect((ada.place.tip == CGPoint(x: 1008, y: 188)) != hasButton)
+            #expect(wasHers != hasButton, "a click on her is hers, and one on the button under her is the button's")
+            #expect((ada.place.tip != at) == hasButton, "she makes room for the button")
         }
     }
 
