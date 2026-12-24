@@ -8,6 +8,7 @@
 #   scripts/build_dmg.sh             build, sign, and notarize when credentials are set
 #   scripts/build_dmg.sh --check     then run scripts/check_dmg.sh on the result
 #   scripts/build_dmg.sh --app       stop at the signed app, in app/build/xdive.app (`make app`)
+#   scripts/build_dmg.sh --from=APP  sign and pack an app that --app built from this commit, perhaps on another Mac
 #
 # The build machine needs Rust and the Command Line Tools with Swift 6 (their Python
 # runs the helper). Signing and notarization are driven by environment
@@ -30,11 +31,13 @@ DIST="${XDIVE_DMG_DIST:-$ROOT/dist}"
 DMG="$DIST/xdive.dmg"
 CHECK=0
 APP_ONLY=0
+FROM=""
 for arg in "$@"; do
   case "$arg" in
     --check) CHECK=1 ;;
     --app) APP_ONLY=1 ;;
-    -h|--help) sed -n '2,23p' "$0"; exit 0 ;;
+    --from=*) FROM="${arg#--from=}" ;;
+    -h|--help) sed -n '2,24p' "$0"; exit 0 ;;
     *) echo "unknown option: $arg (see --help)"; exit 2 ;;
   esac
 done
@@ -91,15 +94,21 @@ step "Release plan: $MODE ($WHY)"
 # Only `make app-debug` asks for a debug build. A DMG is always a release build.
 CONFIG=release
 [ "$APP_ONLY" = 0 ] || CONFIG="${XDIVE_CONFIG:-release}"
-step "xdive.app ($CONFIG build)"
-# Built ad hoc here; the signing step below signs everything with the planned identity.
-XDIVE_CONFIG="$CONFIG" XDIVE_SIGNING=adhoc "$ROOT/app/scripts/bundle.sh"
 mkdir -p "$WORK" "$DIST"
 STAGE="$WORK/stage"
 rm -rf "$STAGE"
 mkdir -p "$STAGE"
-ditto "$ROOT/app/build/xdive.app" "$STAGE/xdive.app"
 APP="$STAGE/xdive.app"
+if [ -n "$FROM" ]; then
+step "xdive.app, built before by --app: $FROM"
+BUILT_FROM="$(/usr/libexec/PlistBuddy -c 'Print :XdiveGitSHA' "$FROM/Contents/Info.plist")"
+case "$(git -C "$ROOT" rev-parse HEAD)" in "$BUILT_FROM"*) ;; *) fail "$FROM is from $BUILT_FROM, not from this commit" ;; esac
+ditto "$FROM" "$APP"
+else
+step "xdive.app ($CONFIG build)"
+# Built ad hoc here; the signing step below signs everything with the planned identity.
+XDIVE_CONFIG="$CONFIG" XDIVE_SIGNING=adhoc "$ROOT/app/scripts/bundle.sh"
+ditto "$ROOT/app/build/xdive.app" "$APP"
 # Debug symbols carry this machine's build paths (object files, home folder):
 # strip them before signing. check_dmg.sh greps the result for the build root.
 strip -S "$APP/Contents/MacOS/xdive"
@@ -132,6 +141,7 @@ cp "$ROOT/app/licences/speech-models.txt" "$APP/Contents/Resources/licences/"
 
 step "Tool data the app reads at runtime"
 "$ROOT/scripts/stage-tool-data.sh" "$APP"
+fi
 
 step "Signature (xdive.app)"
 LOCAL_FLAG=""
