@@ -1,4 +1,5 @@
 import Foundation
+import ScreenCaptureKit
 import Testing
 @testable import XdiveClient
 import XdiveCore
@@ -6,6 +7,14 @@ import XdiveCore
 /// No screen capture or system permission prompt. Only exercise the failure callback.
 @MainActor
 @Suite struct CaptureStartTests {
+    /// On a Mac where the program that started the tests may record, too.
+    @Test func theTestsNeverRecordTheScreen() async {
+        do {
+            _ = try await ScreenCapturer.screenContent()
+            Issue.record("macOS was asked for the screen")
+        } catch { #expect((error as? SCStreamError)?.code == .userDeclined) }
+    }
+
     @Test func reportsOneActionableErrorPerFailureAndAllowsRetry() {
         var config = SessionConfig()
         config.captureMode = .app

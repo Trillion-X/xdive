@@ -794,7 +794,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         guard hasScreenRecordingAccess else { return [] }
         do {
             // `onScreenWindowsOnly: false` discovers occluded/background windows cleanly without raising them.
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            let content = try await ScreenCapturer.screenContent(desktop: false)
             return content.windows.compactMap { win in
                 guard let app = win.owningApplication else { return nil }
                 return ActorSurfaceWindowCandidate(
@@ -849,7 +849,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         guard !Task.isCancelled else { return nil }
 
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            let content = try await ScreenCapturer.screenContent(desktop: false)
             guard !Task.isCancelled,
                   let scWindow = content.windows.first(where: { $0.windowID == candidate.windowID }) else {
                 return nil
@@ -1002,7 +1002,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
             let keptOut = last.keptOut
             // Nothing kept out, and the plain filter is what runs: no need to ask the system for every window.
             if keptOut.isEmpty, last.current().key == plainKey(PasswordManagers.running(but: keptOut.shownManagers)) { return nil }
-            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
+            guard let content = try? await ScreenCapturer.screenContent(),
                   let display = content.displays.first(where: { $0.displayID == displayID }) else {
                 return "The screen could not be checked again, so sharing stopped."
             }
@@ -1021,7 +1021,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
     /// The open apps and their windows, for the keep-out list. Empty when screen recording is not allowed.
     public func keepOutCatalog() async -> ScreenKeepOutSnapshot {
         guard hasScreenRecordingAccess,
-              let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true) else {
+              let content = try? await ScreenCapturer.screenContent(desktop: false, onScreenOnly: true) else {
             return ScreenKeepOutSnapshot(apps: [], windows: [])
         }
         return ScreenKeepOutSnapshot(
@@ -1054,7 +1054,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         var latestContent: SCShareableContent?
         for attempt in 0..<6 {
             guard !Task.isCancelled else { return nil }
-            if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) {
+            if let content = try? await ScreenCapturer.screenContent() {
                 latestContent = content
                 if let found = content.displays.first(where: { $0.displayID == displayID }) {
                     matchedDisplay = found

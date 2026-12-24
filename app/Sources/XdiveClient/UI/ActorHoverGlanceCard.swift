@@ -882,7 +882,7 @@ public enum ActorSurfaceGlanceCapturer {
         do {
             // 2. If the actor owns an attached off-screen Virtual Display, capture that isolated display directly.
             if let displayID = cachedAndAttachment.2 {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                let content = try await ScreenCapturer.screenContent()
                 guard !Task.isCancelled,
                       let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
                     return nil
@@ -912,7 +912,7 @@ public enum ActorSurfaceGlanceCapturer {
                 )
             }
 
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            let content = try await ScreenCapturer.screenContent(desktop: false)
             guard !Task.isCancelled else { return nil }
 
             guard let matched = window(of: actor, pinned: cachedAndAttachment.1, in: windows(of: content)),
@@ -953,7 +953,7 @@ public enum ActorSurfaceGlanceCapturer {
     /// The windows AIs could be working in, without a picture of any.
     public static func windows() async -> [ActorSurfaceWindowCandidate] {
         guard CGPreflightScreenCaptureAccess(),
-              let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) else { return [] }
+              let content = try? await ScreenCapturer.screenContent(desktop: false) else { return [] }
         return windows(of: content)
     }
 

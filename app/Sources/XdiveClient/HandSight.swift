@@ -158,7 +158,7 @@ enum HandSight {
         let bounds = CGRect(x: screen.x, y: screen.y, width: screen.widthPt, height: screen.heightPt)
         let area = loop.insetBy(dx: -max(air, loop.width * airPart), dy: -max(air, loop.height * airPart)).intersection(bounds).integral
         let secret = focused + (pid.map { SecureFieldMask.scanSecure(pid: $0).rects } ?? [])
-        guard !area.isEmpty, let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
+        guard !area.isEmpty, let content = try? await ScreenCapturer.screenContent(onScreenOnly: true),
               let display = content.displays.first(where: { $0.displayID == screen.id }) else { return nil }
         let filter = ScreenCapturer.displayFilter(display, content: content, includeOwn: false, me: getpid())
         let scale = min(screen.scale, mostPixels / max(area.width, area.height)), config = SCStreamConfiguration()

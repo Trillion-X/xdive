@@ -106,6 +106,13 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
     public static var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
 
+    /// What macOS says is on the screen now: everything xDive takes a picture of starts here. The tests' own program is told no,
+    /// as macOS says it. Otherwise macOS asks the person whether the app that started the tests may record their screen.
+    static func screenContent(desktop: Bool = true, onScreenOnly: Bool = false) async throws -> SCShareableContent {
+        if ["swiftpm-testing-helper", "xctest"].contains(ProcessInfo.processInfo.processName) { throw SCStreamError(.userDeclined) }
+        return try await .excludingDesktopWindows(!desktop, onScreenWindowsOnly: onScreenOnly)
+    }
+
     /// The running process for `targetApp`: a pid, or the same lookup the
     /// executor uses (bundle id, then name), so capture and input agree on
     /// one process even when a second instance of the app is running.
@@ -137,7 +144,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     private func begin() async throws {
         queue.sync { (hasBegun, switching, pace) = (true, true, max(1, live?.screen.wish ?? 1)) }
         wireMaskLog()
-        var content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        var content = try await ScreenCapturer.screenContent()
         // A just-launched app can take a moment to appear in the shareable
         // content. Wait for it; never fall back to the whole display, or the
         // model would see everything else on screen.
@@ -152,7 +159,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
                 if let pid = running?.processIdentifier { targetApp = Self.capturableApp(pid: pid, in: content) }
                 if targetApp != nil || !(Date() < deadline) { break }  // `<` only: see #1167
                 try await Task.sleep(nanoseconds: 250_000_000)
-                content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                content = try await ScreenCapturer.screenContent()
             }
         }
         if stopped { throw Self.stoppedError }  // stop() during the startup wait
@@ -431,7 +438,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         guard let self, let s = self.stream else { return done(nil) }
         let crop = self.options.cropToTarget
         Task {
-            guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
+            guard let content = try? await ScreenCapturer.screenContent(),
                   let d = content.displays.first(where: { $0.displayID == dest }),
                   ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)),
                   let app = ScreenCapturer.capturableApp(pid: id.pid, in: content) else { return done(nil) }
@@ -592,7 +599,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
                                                               queue: .main) { [weak self] _ in
             guard let self, let s = self.queue.sync(execute: { self.stream }) else { return }
             Task {
-                guard let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+                guard let content = try? await ScreenCapturer.screenContent()
                 else { return }
                 let me = ProcessInfo.processInfo.processIdentifier
                 let filter = Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me)
