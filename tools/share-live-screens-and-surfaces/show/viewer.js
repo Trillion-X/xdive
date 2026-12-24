@@ -336,6 +336,41 @@ function initViewer() {
   });
   let camCache = { at: 0, value: null };
 
+  const narrow = matchMedia('(max-width: 640px)'); // a phone: no room for two screens, or for faces a finger can tell apart
+  const peopleSheet = document.getElementById('peopleSheet');
+  const peopleList = document.getElementById('peopleList');
+  peopleSheet.onclick = (e) => { if (e.target === peopleSheet) peopleSheet.close(); };
+  document.getElementById('btnClosePeople').onclick = () => peopleSheet.close();
+
+  function openPeople() {
+    renderPeople();
+    if (!peopleSheet.open) peopleSheet.showModal();
+  }
+  // Everybody in the room. A press goes along with that person, and a second one stops it.
+  function renderPeople() {
+    const at = document.activeElement?.dataset?.person;
+    peopleList.replaceChildren(...[...roomPeers.values()].map((peer) => {
+      const isMe = peer.actor_id === selfId;
+      const isFollowed = peer.actor_id === followed;
+      const row = document.createElement(isMe ? 'div' : 'button');
+      row.className = 'person-row';
+      row.dataset.person = peer.actor_id;
+      const part = (className, words) => Object.assign(document.createElement('span'), { className, textContent: words });
+      const face = part(`peer-avatar ${peerToneClass(peer)}`, peerInitials(peer));
+      face.setAttribute('aria-hidden', 'true');
+      row.append(face, part('person-name', peer.display_name || peer.actor_id), part('person-does', isMe ? 'You' : isFollowed ? 'Following' : 'Follow'));
+      if (!isMe) {
+        row.type = 'button';
+        row.onclick = () => {
+          peopleSheet.close();
+          follow(isFollowed ? null : peer.actor_id);
+        };
+      }
+      return row;
+    }));
+    if (at) peopleList.querySelector(`[data-person="${CSS.escape(at)}"]`)?.focus();
+  }
+
   function peerInitials(peer) {
     const raw = String(peer?.display_name || peer?.actor_id || '?').trim();
     return raw.slice(0, 1).toUpperCase();
@@ -351,6 +386,8 @@ function initViewer() {
 
   function renderPeerPresenceStrip() {
     if (!peerPresenceStrip) return;
+    if (peopleSheet.open) renderPeople();
+    const hadFocus = document.activeElement?.classList.contains('people-btn');
     peerPresenceStrip.innerHTML = '';
     const list = [...roomPeers.values()];
     if (list.length === 0) {
@@ -360,14 +397,14 @@ function initViewer() {
     const maxVisible = window.innerWidth >= 1000 ? 8 : 3;
     const visible = list.slice(0, maxVisible);
     for (const peer of visible) {
-      const isOther = peer.actor_id !== selfId;
+      const isOther = peer.actor_id !== selfId && !narrow.matches;
       const av = document.createElement(isOther ? 'button' : 'span');
       av.className = `peer-avatar ${peerToneClass(peer)}`.trim();
       if (isOther) {
         av.type = 'button';
-        av.setAttribute('aria-pressed', String(peer.actor_id === followed));
         av.onclick = () => follow(peer.actor_id === followed ? null : peer.actor_id);
       }
+      if (peer.actor_id !== selfId) av.setAttribute('aria-pressed', String(peer.actor_id === followed));
       av.textContent = peerInitials(peer);
       const label = peer.display_name || peer.actor_id;
       const role = peer.actor_kind || 'participant';
@@ -378,12 +415,19 @@ function initViewer() {
     }
     const overflow = list.length - maxVisible;
     if (overflow > 0) {
-      const more = document.createElement('span');
+      const more = document.createElement(narrow.matches ? 'span' : 'button');
+      if (!narrow.matches) Object.assign(more, { type: 'button', onclick: openPeople });
       more.className = 'peer-avatar is-overflow';
       more.textContent = `+${overflow}`;
       more.title = `${overflow} more in room`;
       more.setAttribute('aria-label', `${overflow} more active peers`);
       peerPresenceStrip.appendChild(more);
+    }
+    if (narrow.matches) {
+      const all = Object.assign(document.createElement('button'), { type: 'button', className: 'people-btn', onclick: openPeople });
+      all.setAttribute('aria-label', `People, ${list.length}`);
+      peerPresenceStrip.appendChild(all);
+      if (hadFocus) all.focus();
     }
     peerPresenceStrip.setAttribute('aria-label', `${list.length} active room peers`);
   }
@@ -1455,13 +1499,13 @@ function initViewer() {
   let isSideBySide = false; // all of them big, on this page only
   const IN_FULL_SIDE_BY_SIDE = 4; // with more, only the chosen one is sent in full: nobody's line carries more
   const btnSideBySide = document.getElementById('btnSideBySide');
-  const narrow = matchMedia('(max-width: 640px)'); // a phone has no room for two
   btnSideBySide.onclick = () => {
     isSideBySide = !isSideBySide;
     layOut();
     tellWhatIsSmall().catch(() => {});
   };
   for (const [what, told] of [[window, 'resize'], [narrow, 'change']]) what.addEventListener(told, () => layOut());
+  narrow.addEventListener('change', renderPeerPresenceStrip);
 
   // As many columns as make the pictures biggest in this window.
   function columnsFor(count) {

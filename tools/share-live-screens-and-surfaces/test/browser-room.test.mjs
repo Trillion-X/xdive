@@ -1055,6 +1055,52 @@ test('R27: when no way gets through, the page says what to do, and the picture c
   }
 });
 
+// On a phone the faces are too small to press one by one: together they open everybody's names, big enough for a finger.
+test('R5: on a phone a press on the faces lists everybody, and one on a name goes along with them', { timeout: 120000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    const phone = await newPerson(env.browser, env.relay, 'phone', PHONE, { mobile: true });
+    people.push(host, phone);
+    for (let i = 0; i < 9; i += 1) env.relay.signal.rooms.get(room.roomId).peers.set(`p${i}`, { actor_id: `p${i}`, actor_kind: 'person', display_name: `Person ${i + 1}`, acl_mode: 'draw', session_id: null });
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    for (let i = 0; i < 2; i += 1) { await shareScreen(host.page); await sleep(400); }
+    await phone.page.goto(await inviteByHost(host, 'Maya Phone'));
+    assert.ok(await until(async () => await phone.page.locator('.people-btn').count() === 1, { timeout: 8000 }));
+    const area = await phone.page.locator('.people-btn').boundingBox();
+    assert.ok(area.width >= 44 && area.height >= 44, `the faces are ${area.width} by ${area.height}`);
+    const hits = await phone.page.evaluate(({ x, y, width, height }) => [[x + 2, y + height / 2], [x + width - 2, y + height / 2], [x + width / 2, y + 2], [x + width / 2, y + height - 2]].map(([a, b]) => document.elementFromPoint(a, b)?.className), area);
+    assert.deepEqual(hits, Array(4).fill('people-btn'), 'all of it presses');
+    await phone.page.tap('.people-btn');
+    const ana = phone.page.locator('button.person-row', { hasText: 'Ana Host' });
+    assert.ok((await ana.boundingBox()).height >= 44);
+    assert.equal(await phone.page.locator('.person-row').count(), 11, 'everybody is there, not only the first three');
+    if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await phone.page.screenshot({ path: path.join(SHOTS, 'people-phone.png') }); }
+    await ana.tap();
+    assert.equal(await phone.page.evaluate(() => document.getElementById('peopleSheet').open), false, 'the list closes');
+    const seen = () => phone.page.evaluate(() => [...document.querySelectorAll('.surface-btn')].findIndex((b) => b.classList.contains('active')));
+    for (const i of [0, 1, 0]) {
+      await host.page.locator('.surface-btn').nth(i).click();
+      assert.ok(await until(async () => await seen() === i, { timeout: 4000, every: 50 }), `the phone goes along to screen ${i + 1}`);
+    }
+    await phone.page.tap('.people-btn');
+    assert.match(await ana.textContent(), /Following/);
+    await phone.page.keyboard.press('Escape');
+    assert.equal(await phone.page.evaluate(() => document.getElementById('peopleSheet').open), false, 'Escape closes it');
+    // On a computer the ones who don't fit are behind "+3".
+    await host.page.getByRole('button', { name: /more active peers/ }).click();
+    assert.equal(await host.page.locator('.person-row').count(), 11);
+    if (SHOTS) await host.page.screenshot({ path: path.join(SHOTS, 'people-computer.png') });
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
 // A restart of the room server while people talk: they notice nothing, and a link nobody had opened yet still works.
 test('a restart of the server keeps the call going, and a friend with an older link comes in', { timeout: 120000, skip: SKIP }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdive-state-'));

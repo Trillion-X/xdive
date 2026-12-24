@@ -1,42 +1,65 @@
-// A restart of the room server must not break a link somebody already has.
+// Whatever stops the room server, a link somebody already has goes on working. The server is a program of its own here.
 import { test } from 'node:test'; import assert from 'node:assert/strict'; import fs from 'node:fs'; import os from 'node:os'; import path from 'node:path';
+import { spawn } from 'node:child_process'; import { fileURLToPath } from 'node:url';
 import { createSignalServer } from '../do-work/signal_server.mjs';
+const SERVER = fileURLToPath(new URL('../do-work/signal_server.mjs', import.meta.url));
 
-test('after a restart open rooms are there, ended ones stay ended, and a removed person stays out', { timeout: 20000 }, async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdive-rooms-')), env = { STATE_DIRECTORY: dir }, file = path.join(dir, 'rooms');
-  let signal, url;
-  // A room on this computer's own address gets no invite link, so the server has a made-up name.
-  const start = async () => { signal = createSignalServer({ env, publicUrl: 'https://rooms.example' }); const at = await signal.listen(); url = `http://${at.host}:${at.port}`; };
-  t.after(async () => { signal.server.closeAllConnections(); await signal.close(); fs.rmSync(dir, { recursive: true }); });
-  await start();
-  const call = async (method, where, token, body) => {
-    const res = await fetch(url + where, { method, headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }) }, ...(body && { body: JSON.stringify(body) }) });
-    return { status: res.status, ...(await res.json()) };
-  };
-  const invite = async (room, id) => new URL((await call('POST', `/rooms/${room.id}/invite`, room.host, { actor_id: id, display_name: id, acl_mode: 'draw' })).join_url).hash.match(/t=([^&]+)/)[1];
-  const open = async (spec) => { const made = await call('POST', '/rooms', null, { host_actor: 'ana', ...spec }); return { id: made.room_id ?? made.room.room_id, host: made.host_token }; };
-  const kept = await open({}), over = await open({}), short = await open({ ttl_seconds: 2 });
-  const ben = await invite(kept, 'ben'), cara = await invite(kept, 'cara');
-  assert.equal((await call('POST', `/rooms/${kept.id}/join`, cara)).status, 200);
-  assert.equal((await call('POST', `/rooms/${kept.id}/surfaces`, kept.host, { surface_id: 's1', kind: 'display', title: 'Plan', width: 10, height: 10 })).status, 201);
-  const picture = await fetch(`${url}/rooms/${kept.id}/frames/s1`, { method: 'POST', headers: { authorization: `Bearer ${kept.host}`, 'content-type': 'image/jpeg' }, body: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('A-PICTURE'), Buffer.from([0xff, 0xd9])]) });
-  assert.ok(picture.ok, `the old way of sending a picture answers ${picture.status}`);
-  assert.equal((await call('POST', `/rooms/${kept.id}/acl`, kept.host, { actor_id: 'cara', revoke: true })).status, 200);
-  await call('DELETE', `/rooms/${over.id}`, over.host);
-  await signal.close();
+for (const [how, signal] of [['killed at once, as by a crash or a power cut', 'SIGKILL'], ['restarted', 'SIGTERM']]) {
+  test(`${how}: open rooms are there, ended ones stay ended, and a removed person stays out`, { timeout: 30000 }, async (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdive-rooms-')), kept = path.join(dir, 'kept-rooms');
+    let child, url;
+    // A room on this computer's own address gets no invite link, so the server has a made-up name.
+    const start = async () => {
+      child = spawn(process.execPath, [SERVER], { env: { ...process.env, STATE_DIRECTORY: dir, XDIVE_SIGNAL_PUBLIC_URL: 'https://rooms.example', XDIVE_SIGNAL_PORT: '0' }, stdio: ['ignore', 'pipe', 'inherit'] });
+      let said = '';
+      url = await new Promise((done, fail) => {
+        child.once('exit', () => fail(new Error('the server did not start')));
+        child.stdout.on('data', (part) => { said += part; const port = said.match(/"port":\s*(\d+)/)?.[1]; if (port) done(`http://127.0.0.1:${port}`); });
+      });
+    };
+    const stop = (by) => new Promise((done) => { child.removeAllListeners('exit'); child.once('exit', done); child.kill(by); });
+    t.after(async () => { if (child.exitCode === null && !child.killed) await stop('SIGKILL'); fs.rmSync(dir, { recursive: true }); });
+    const call = async (method, where, token, body) => {
+      const res = await fetch(url + where, { method, headers: { 'content-type': 'application/json', connection: 'close', ...(token && { authorization: `Bearer ${token}` }) }, ...(body && { body: JSON.stringify(body) }) });
+      return { status: res.status, ...(await res.json()) };
+    };
+    const open = async (spec) => { const made = await call('POST', '/rooms', null, { host_actor: 'ana', ...spec }); return { ...made, id: made.room_id, host: made.host_token }; };
+    const invite = async (room, id) => (await call('POST', `/rooms/${room.id}/invite`, room.host, { actor_id: id, display_name: id, acl_mode: 'draw' })).token;
 
-  const written = fs.readFileSync(file);
-  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
-  assert.ok(written.includes(kept.id) && !written.includes('A-PICTURE'), 'the rooms are written down, the pictures are not');
-  await new Promise((done) => { setTimeout(done, 2100); });
-  await start();
-  assert.equal(fs.existsSync(file), false, 'read once, then gone');
-  assert.equal((await call('POST', `/rooms/${kept.id}/join`, ben)).status, 200, 'a link nobody had used yet opens');
-  assert.equal((await call('POST', `/rooms/${kept.id}/join`, cara)).status, 403, 'the removed person stays out');
-  const snap = await call('GET', `/rooms/${kept.id}/snapshot`, kept.host);
-  assert.equal(snap.status, 200, 'the host key works');
-  assert.ok(JSON.stringify(snap).includes('Plan'), 'the shared screen is known');
-  assert.equal((await call('GET', `/rooms/${over.id}/snapshot`, over.host)).status, 410, 'an ended room stays ended');
-  signal.sweepExpiredRooms();
-  assert.equal((await call('GET', `/rooms/${short.id}/snapshot`, short.host)).status, 410, 'a room whose time ran out meanwhile is over');
+    await start();
+    const room = await open({ invites: [{ actor_id: 'dan', acl_mode: 'draw' }] }), over = await open({}), short = await open({ ttl_seconds: 2 });
+    const cara = await invite(room, 'cara'), ben = await invite(room, 'ben');
+    assert.equal((await call('POST', `/rooms/${room.id}/join`, cara)).status, 200);
+    assert.equal((await call('POST', `/rooms/${room.id}/surfaces`, room.host, { surface_id: 's1', kind: 'display', title: 'Plan', width: 10, height: 10 })).status, 201);
+    assert.ok((await fetch(`${url}/rooms/${room.id}/frames/s1`, { method: 'POST', headers: { authorization: `Bearer ${room.host}`, 'content-type': 'image/jpeg', connection: 'close' }, body: Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('A-PICTURE'), Buffer.from([0xff, 0xd9])]) })).ok);
+    assert.equal((await call('POST', `/rooms/${room.id}/acl`, room.host, { actor_id: 'cara', revoke: true })).status, 200);
+    await call('DELETE', `/rooms/${over.id}`, over.host);
+    await stop(signal);
+
+    const files = fs.readdirSync(kept).map((name) => path.join(kept, name));
+    assert.equal(files.length, 3, 'one file for each room, and none beside them');
+    for (const file of files) {
+      assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+      assert.ok(!fs.readFileSync(file).includes('A-PICTURE'), 'no picture is written');
+    }
+    fs.writeFileSync(`${files[0]}.new`, 'cut off');
+    await new Promise((done) => { setTimeout(done, 2100); });
+    await start();
+    for (const [who, key] of [['ben', ben], ['dan', room.invites.dan.token]]) assert.equal((await call('POST', `/rooms/${room.id}/join`, key)).status, 200, `${who}'s unused link opens`);
+    assert.equal((await call('POST', `/rooms/${room.id}/join`, cara)).status, 403, 'the removed person stays out');
+    const snap = await call('GET', `/rooms/${room.id}/snapshot`, room.host);
+    assert.equal(snap.status, 200, 'the host key works');
+    assert.ok(JSON.stringify(snap).includes('Plan'), 'the shared screen is known');
+    for (const ended of [over, short]) assert.equal((await call('GET', `/rooms/${ended.id}/snapshot`, ended.host)).status, 410, 'an ended room stays ended');
+    assert.deepEqual(fs.readdirSync(kept).filter((name) => name.endsWith('.new')), [], 'what was cut off is gone');
+  });
+}
+
+test('an empty room without an end goes when its last key has run out, and leaves no file', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdive-rooms-')), signal = createSignalServer({ env: { STATE_DIRECTORY: dir } });
+  const { room } = signal.createRoom({ host_actor: 'ana' }), files = () => fs.readdirSync(path.join(dir, 'kept-rooms')).length;
+  room.mintToken({ actor_id: 'ben', ttl_seconds: 5 * 3600 });
+  const at = (hours) => { signal.sweepExpiredRooms(Date.now() + hours * 3600e3); return [signal.rooms.size, files()]; };
+  assert.deepEqual([at(4.9), at(5.1)], [[1, 1], [0, 0]]);
+  await signal.listen(); await signal.close(); fs.rmSync(dir, { recursive: true });
 });

@@ -20,7 +20,7 @@
 
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deserialize, serialize } from 'node:v8';
@@ -267,21 +267,34 @@ export function createSignalServer({
   const maxTombstones = Number(policy?.security?.revocation_tombstone_max_entries ?? 4096);
   const tombstoneTtlMs = Number(policy?.security?.revocation_tombstone_ttl_seconds ?? 86400) * 1000;
 
-  // A restart keeps the rooms: they are written down when the server stops and read when it starts, then the file goes, so
-  // it can never bring back a room or a person that was ended since. Only where the service has a folder of its own.
-  const keptRooms = env?.STATE_DIRECTORY ? path.join(env.STATE_DIRECTORY, 'rooms') : null;
-  function keepRooms() {
-    if (!keptRooms) return;
-    writeFileSync(keptRooms, serialize({ rooms: [...rooms.values()].map((room) => room.toKeep()), revokedRooms }), { mode: 0o600 });
+  // Each room has one file, written when it opens, ends, or somebody may or may no longer come in. So a restart, a crash or
+  // a power cut breaks no link, and brings back nothing that was ended. Only where the service has a folder of its own.
+  const keptDir = env?.STATE_DIRECTORY ? path.join(env.STATE_DIRECTORY, 'kept-rooms') : null;
+  if (keptDir) mkdirSync(keptDir, { recursive: true, mode: 0o700 });
+  const keptFile = (roomId) => path.join(keptDir, crypto.createHash('sha256').update(roomId).digest('hex'));
+  function keep(roomId, what) {
+    if (!keptDir) return;
+    const file = keptFile(roomId);
+    try {
+      // Whole and on the disk before it takes the old one's place.
+      writeFileSync(`${file}.new`, serialize(what), { mode: 0o600, flush: true });
+      renameSync(`${file}.new`, file);
+    } catch (err) {
+      console.error(`a room was not written down: ${err.code || err.message}`); // it goes on as long as the server runs
+    }
+  }
+  const keepRoom = (room) => keep(room.room_id, { room: room.toKeep() });
+  function forgetEnded(roomId) {
+    revokedRooms.delete(roomId);
+    if (keptDir) rmSync(keptFile(roomId), { force: true });
   }
   function readKeptRooms() {
-    if (!keptRooms || !existsSync(keptRooms)) return;
-    const bytes = readFileSync(keptRooms);
-    rmSync(keptRooms);
-    const kept = deserialize(bytes);
-    for (const [id, ended] of kept.revokedRooms) revokedRooms.set(id, ended);
-    for (const each of kept.rooms) {
-      const room = SurfaceRoom.fromKept(each, policy);
+    for (const name of keptDir ? readdirSync(keptDir) : []) {
+      const file = path.join(keptDir, name);
+      if (name.endsWith('.new')) { rmSync(file); continue; } // cut off while it was written: the one before it counts
+      const { room: kept, ended } = deserialize(readFileSync(file));
+      if (ended) { revokedRooms.set(ended.room_id, ended); continue; }
+      const room = SurfaceRoom.fromKept(kept, policy);
       rooms.set(room.room_id, room);
       sseClients.set(room.room_id, new Set());
       // Whoever was inside comes back by themselves. Who has not by then has left.
@@ -292,12 +305,12 @@ export function createSignalServer({
   function pruneTombstones(nowMs = Date.now()) {
     for (const [id, rec] of revokedRooms.entries()) {
       if (nowMs - rec.revoked_at > tombstoneTtlMs) {
-        revokedRooms.delete(id);
+        forgetEnded(id);
       }
     }
     while (revokedRooms.size > maxTombstones) {
       const oldest = revokedRooms.keys().next().value;
-      revokedRooms.delete(oldest);
+      forgetEnded(oldest);
     }
   }
 
@@ -305,7 +318,7 @@ export function createSignalServer({
     const rec = revokedRooms.get(roomId);
     if (!rec) return false;
     if (nowMs - rec.revoked_at > tombstoneTtlMs) {
-      revokedRooms.delete(roomId);
+      forgetEnded(roomId);
       return false;
     }
     return true;
@@ -356,7 +369,9 @@ export function createSignalServer({
     room.revoke({ revoked_by: revokedBy, now_ms: nowMs });
     rooms.delete(roomId);
     lastWayIn.end(roomId);
-    revokedRooms.set(roomId, { revoked_at: nowMs, revoked_by: revokedBy });
+    const ended = { room_id: roomId, revoked_at: nowMs, revoked_by: revokedBy };
+    revokedRooms.set(roomId, ended);
+    keep(roomId, { ended });
     pruneTombstones(nowMs);
     return revInfo;
   }
@@ -369,10 +384,19 @@ export function createSignalServer({
     return true;
   }
 
+  // A room without an end, empty, whose last key ran out: nobody can ever come in again, so it isn't kept.
+  function forgetEmptyRoom(roomId) {
+    rooms.delete(roomId);
+    sseClients.delete(roomId);
+    lastWayIn.end(roomId);
+    if (keptDir) rmSync(keptFile(roomId), { force: true });
+  }
+
   function sweepExpiredRooms(nowMs = Date.now()) {
     let ended = 0;
     for (const roomId of [...rooms.keys()]) {
       if (endIfExpired(roomId, nowMs)) ended += 1;
+      else if (nowMs >= rooms.get(roomId).last_key_ends && insideNow(roomId).count === 0) forgetEmptyRoom(roomId);
     }
     return ended;
   }
@@ -452,6 +476,7 @@ export function createSignalServer({
       ttl_seconds: ttlSeconds,
       now_ms: nowMs,
     });
+    keepRoom(room);
     const hostJoin = safeJoinUrlForRoom(room, hostMint.token, {
       origin: room.transport.signaling_origin,
       mode: 'host',
@@ -616,6 +641,7 @@ export function createSignalServer({
               guidance: inviteJoin.guidance,
             };
           }
+          keepRoom(created.room);
         }
         sendJson(res, 201, {
           room_id: created.room.room_id,
@@ -853,6 +879,7 @@ export function createSignalServer({
           throw new SurfaceAccessError('only the room host can mint invite links', 'ACL_HOST_REQUIRED');
         }
         const minted = room.mintToken(body);
+        keepRoom(room);
         const inviteJoin = safeJoinUrlForRoom(room, minted.token, { origin: effectiveOrigin(req) });
         sendJson(res, 201, {
           room_id: roomId,
@@ -872,6 +899,7 @@ export function createSignalServer({
         const body = await readJson(req);
         const token = extractToken(req, body);
         const joined = room.joinPeer(token);
+        keepRoom(room);
         emitRoomEvent(roomId, 'peer.joined', { peer: joined.peer }, { excludeActorId: joined.peer.actor_id });
         sendJson(res, 200, {
           ok: true,
@@ -886,6 +914,7 @@ export function createSignalServer({
         const body = await readJson(req);
         const token = extractToken(req, body);
         const surface = room.publishSurface(token, body);
+        keepRoom(room);
         emitRoomEvent(roomId, 'surface.published', { surface });
         sendJson(res, 201, { ok: true, surface });
         logFinish(201);
@@ -897,6 +926,7 @@ export function createSignalServer({
         const surfaceId = decodeURIComponent(deleteSurfaceMatch[1]);
         const token = extractToken(req);
         const removed = room.removeSurface(token, surfaceId);
+        keepRoom(room);
         if (removed) emitRoomEvent(roomId, 'surface.removed', { surface_id: surfaceId });
         sendJson(res, 200, { ok: true, removed, surface_id: surfaceId });
         logFinish(200);
@@ -1051,6 +1081,7 @@ export function createSignalServer({
         const body = await readJson(req);
         const token = extractToken(req, body);
         const updated = room.updatePeerAcl(token, body);
+        keepRoom(room);
         if (updated.revoked) {
           const ended = { room_id: roomId, revoked: true, reason: 'removed_by_host' };
           emitRoomEvent(roomId, 'room.revoked', ended, { targetActorId: updated.actor_id });
@@ -1137,7 +1168,6 @@ export function createSignalServer({
         set.clear();
       }
       await new Promise((resolve) => server.close(resolve));
-      keepRooms(); // last, so nothing asked for on the way out is lost
     },
   };
 }

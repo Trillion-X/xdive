@@ -574,6 +574,7 @@ export class SurfaceRoom {
       now_ms,
     });
     this.minted_jtis.set(actor_id, [...(this.minted_jtis.get(actor_id) ?? []), minted.claims.jti]);
+    this.last_key_ends = Math.max(this.last_key_ends ?? 0, minted.claims.exp * 1000);
     return minted;
   }
 
