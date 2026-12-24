@@ -79,13 +79,14 @@ public struct MacLook: Sendable {
         return places
     }
 
-    /// The bundle's own resources, then each `.bundle` inside the bundle's folder and beside it (a plain executable's
-    /// bundle is its own folder, so its resource bundles sit in that folder). Each `.bundle` comes with its resources.
+    /// The bundle's own resources, then each `.bundle` among them (a packaged app keeps its own there), inside the bundle's
+    /// folder and beside it (a plain executable's bundle is its own folder, so its resource bundles sit in that folder).
+    /// Each `.bundle` comes with its resources.
     static func besidePlaces(of host: Bundle) -> [URL] {
         var places: [URL] = []
         if let own = host.resourceURL { places.append(own) }
         var seen = Set<String>()
-        for folder in [host.bundleURL, host.bundleURL.deletingLastPathComponent()] {
+        for folder in [host.resourceURL, host.bundleURL, host.bundleURL.deletingLastPathComponent()].compactMap({ $0 }) {
             let items = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
             for item in items.sorted(by: { $0.path < $1.path }) where item.pathExtension == "bundle" && seen.insert(item.path).inserted {
                 if let inner = Bundle(url: item)?.resourceURL { places.append(inner) }
