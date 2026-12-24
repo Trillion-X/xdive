@@ -1452,95 +1452,6 @@ final class AppState: ObservableObject {
         return "http://127.0.0.1:8765"
     }
 
-    /// Places a viral catalog sticker on the active spatial layer and syncs it through `placed_items_engine`.
-    @MainActor
-    @discardableResult
-    func placeStarterSticker(_ entry: StickerCatalogEntry, at point: CGPoint? = nil) -> StickerPlacement {
-        let layer = activeSpaceLayerID ?? "overlay"
-        let actorID = spaceLayers.localActorID
-        let origin = point ?? CGPoint(x: 220, y: 180)
-        let resolvedSrc = entry.resolvedPlacementSrc(daemonOrigin: daemonHTTPOrigin)
-        let placement = StickerPlacement(
-            title: entry.label,
-            src: resolvedSrc,
-            layer: layer,
-            madeBy: actorID,
-            origin: origin,
-            size: entry.size,
-            stickerID: entry.id,
-            mime: entry.mime ?? "image/png"
-        )
-        overlay.screenLayer.placeSticker(placement.toBridgePayload())
-        triggerSoundCue(.stickerPlaced)
-        let socketPayload = placement.toSocketPlacePayload()
-        let path = controlSocketPath
-        Task { [weak self] in
-            guard let self else { return }
-            _ = try? await self.controlSocketSend(path, socketPayload, 4.0)
-        }
-        return placement
-    }
-
-    /// Places a live animated GIF or viral meme URL on the active spatial layer.
-    /// Routes through `POST /api/stickers/place-url` so `xdive-daemon` BLAKE3-caches the bytes locally
-    /// in `~/.xdive/sticker-cache/` for instant, zero-CORS multi-frame GIF playback.
-    @MainActor
-    func placeRemoteStickerMedia(_ media: StickerSearchResult, at point: CGPoint? = nil) {
-        let layer = activeSpaceLayerID ?? "overlay"
-        let actorID = spaceLayers.localActorID
-        let origin = point ?? CGPoint(x: 240, y: 180)
-        let sz = media.fittedSize
-        let targetURL = media.url.isEmpty ? media.previewURL : media.url
-        let httpOrigin = daemonHTTPOrigin
-
-        Task { [weak self] in
-            guard let self else { return }
-            var placedSrc = targetURL
-            if let endpoint = URL(string: "\(httpOrigin)/api/stickers/place-url") {
-                var req = URLRequest(url: endpoint, timeoutInterval: 15)
-                req.httpMethod = "POST"
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                let body: [String: Any] = [
-                    "url": targetURL,
-                    "title": media.title,
-                    "media_kind": media.kind,
-                    "animated": media.isAnimated,
-                    "layer": layer,
-                    "made_by": actorID,
-                    "x": Double(origin.x),
-                    "y": Double(origin.y),
-                    "width": Double(sz.width),
-                    "height": Double(sz.height),
-                ]
-                req.httpBody = try? JSONSerialization.data(withJSONObject: body)
-                if let (data, resp) = try? await URLSession.shared.data(for: req),
-                   let http = resp as? HTTPURLResponse,
-                   (200..<300).contains(http.statusCode),
-                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let placed = json["placed"] as? [String: Any],
-                   let payload = placed["payload"] as? [String: Any],
-                   let cachedSrc = payload["src"] as? String,
-                   !cachedSrc.isEmpty {
-                    placedSrc = cachedSrc
-                }
-            }
-            await MainActor.run { [weak self] in
-                guard let self else { return }
-                let placement = StickerPlacement(
-                    title: media.title,
-                    src: placedSrc,
-                    layer: layer,
-                    madeBy: actorID,
-                    origin: origin,
-                    size: sz,
-                    mime: media.isAnimated ? "image/gif" : "image/jpeg"
-                )
-                self.overlay.screenLayer.placeSticker(placement.toBridgePayload())
-                self.triggerSoundCue(.stickerPlaced)
-            }
-        }
-    }
-
     /// Reads an image from the system clipboard (`Cmd+V`) and places it as a transparent sticker on the active layer.
     @MainActor
     @discardableResult
@@ -1548,7 +1459,7 @@ final class AppState: ObservableObject {
         guard let asset = StickerPasteAndDropHelper.extractStickerPayload(from: pb) else {
             return nil
         }
-        let layer = activeSpaceLayerID ?? "overlay"
+        let layer = activeSpaceLayerID ?? ScreenLayerHostController.defaultLayerPath
         let actorID = spaceLayers.localActorID
         let placement = StickerPlacement(
             title: asset.title,

@@ -5,9 +5,8 @@
 // - Isotropic 2D vector-speed 1-Euro filter (`paarth-r__jarvis` MIT / `casiez/OneEuroFilter` BSD-3)
 // - 1.5 s `targetHistory` 80 ms pre-onset rollback, 200 ms post-click freeze, `yieldToMouse` (>12 pt / 600 ms),
 //   and 2.5 s stuck-drag watchdog (`ydisli__nod` MIT)
-// - Off-main-thread Decide-Once `GazeClickableProbe` with 0.15 s AX timeout, own-PID/own-window skip,
-//   `isCompact()` Electron container filter (`<= 600 x 240`, area `<= 90_000`), and `NSCursor.pointingHand` fallback
-//   (`m-afham__AirCursor` MIT)
+// - Decide-Once `GazeClickableProbe`: what a click at a point can press, asked of the program there (0.1 s at most a
+//   question), with the `isCompact()` container filter (`<= 600 x 240`, area `<= 90_000`) (`m-afham__AirCursor` MIT)
 // - Open-DATA eye cursor skins (`reticle`, `soft_dot`, `halo_ring`, or custom skin IDs — zero closed enums!)
 // - 5-point 5-second quick calibration saving JSON-only calibration to `~/.xdive/gaze-calibration.json` (zero pickle!)
 
@@ -242,16 +241,15 @@ public struct GazeSnapTarget: Equatable, Sendable {
     }
 }
 
-/// Off-main-thread Decide-Once AX clickable probe with 0.15s messaging timeout, own-PID & own-window skip,
-/// compact Electron container filter (`<= 600 x 240`, area `<= 90_000`), and cached invalidation
-/// (`focus_change`, `layout_change`, `window_move`, `scroll_end`, `500ms_stale`) — never walks AX at 60 Hz!
+/// What a click can press at a point, and near one from what was found before: compact Electron container filter
+/// (`<= 600 x 240`, area `<= 90_000`), and cached invalidation (`focus_change`, `layout_change`, `window_move`, `scroll_end`,
+/// `500ms_stale`) — never walks AX at 60 Hz!
 public final class GazeClickableProbe: @unchecked Sendable {
-    private static let workerQueue = DispatchQueue(label: "xdive.gaze.clickable-probe", qos: .userInitiated)
-
     public static let clickableRoles: Set<String> = [
         "AXButton", "AXLink", "AXMenuItem", "AXMenuBarItem", "AXMenuButton",
         "AXCheckBox", "AXRadioButton", "AXPopUpButton", "AXDisclosureTriangle",
         "AXTextField", "AXTextArea", "AXComboBox", "AXDockItem", "AXSegment", "AXTab",
+        "AXSlider", "AXIncrementor", "AXColorWell",
     ]
 
     public static let boundaryRoles: Set<String> = [
@@ -342,89 +340,24 @@ public final class GazeClickableProbe: @unchecked Sendable {
         return scored[0].target
     }
 
-    /// Off-main-thread AX clickable check (skips own app windows & own PID to prevent AppKit/SwiftUI deadlock).
-    @MainActor
-    public func probeAsync(at point: CGPoint, completion: @escaping @MainActor (Bool) -> Void) {
-        if Self.isOwnWindow(at: point) {
-            let hand = Self.cursorLooksClickable()
-            DispatchQueue.main.async { completion(hand) }
-            return
+    /// The frame of what a click at `point` would press or write in, as the program there says. No words are read. None where
+    /// nothing as small as a button is. It waits for another program, so never on the main thread.
+    public static func control(at point: CGPoint, of pid: pid_t) -> CGRect? {
+        func quick(_ node: AXNode) -> AXNode {
+            AXUIElementSetMessagingTimeout(node.element, 0.1)
+            return node
         }
-        Self.workerQueue.async {
-            let verdict = Self.accessibilityVerdict(at: point)
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    completion(verdict ?? Self.cursorLooksClickable())
-                }
-            }
+        var next = quick(.application(pid: pid)).element(at: point)
+        for _ in 0 ..< 4 {
+            // A program that is not in front can answer with something that stands elsewhere.
+            guard let node = next.map(quick), let frame = node.frame, frame.contains(point) else { return nil }
+            let role = node.role
+            if boundaryRoles.contains(role) { return nil }
+            if clickableRoles.contains(role), frame.height <= compactMaxHeight { return frame }
+            if isCompact(size: frame.size), node.actions.contains(kAXPressAction) { return frame }
+            next = node.parent
         }
-    }
-
-    private static func accessibilityVerdict(at point: CGPoint) -> Bool? {
-        let systemWide = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(systemWide, 0.15)
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(systemWide, Float(point.x), Float(point.y), &hit) == .success,
-              var element = hit else { return nil }
-
-        var pid: pid_t = 0
-        AXUIElementGetPid(element, &pid)
-        if pid == getpid() { return nil }
-
-        for depth in 0..<4 {
-            let role = copyStringAttr(element, kAXRoleAttribute) ?? ""
-            if boundaryRoles.contains(role) { break }
-            if clickableRoles.contains(role) { return true }
-            if depth <= 2, supportsPress(element), let sz = copySizeAttr(element), isCompact(size: sz) {
-                return true
-            }
-            guard let parent = copyParent(element) else { break }
-            element = parent
-        }
-        return false
-    }
-
-    private static func copyStringAttr(_ el: AXUIElement, _ attr: String) -> String? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(el, attr as CFString, &value) == .success else { return nil }
-        return value as? String
-    }
-
-    private static func copySizeAttr(_ el: AXUIElement) -> CGSize? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(el, kAXSizeAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXValueGetTypeID() else { return nil }
-        var sz = CGSize.zero
-        return AXValueGetValue(value as! AXValue, .cgSize, &sz) ? sz : nil
-    }
-
-    private static func copyParent(_ el: AXUIElement) -> AXUIElement? {
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(el, kAXParentAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        return (value as! AXUIElement)
-    }
-
-    private static func supportsPress(_ el: AXUIElement) -> Bool {
-        var names: CFArray?
-        guard AXUIElementCopyActionNames(el, &names) == .success,
-              let actions = names as? [String] else { return false }
-        return actions.contains(kAXPressAction)
-    }
-
-    @MainActor
-    private static func isOwnWindow(at quartzPoint: CGPoint) -> Bool {
-        let primaryHeight = NSScreen.screens.first?.frame.height ?? 0
-        let cocoaPoint = NSPoint(x: quartzPoint.x, y: primaryHeight - quartzPoint.y)
-        let num = NSWindow.windowNumber(at: cocoaPoint, belowWindowWithWindowNumber: 0)
-        return NSApp.window(withWindowNumber: num) != nil
-    }
-
-    @MainActor
-    private static func cursorLooksClickable() -> Bool {
-        guard let current = NSCursor.currentSystem else { return false }
-        let hand = NSCursor.pointingHand
-        return current.hotSpot == hand.hotSpot && current.image.size == hand.image.size
+        return nil
     }
 }
 

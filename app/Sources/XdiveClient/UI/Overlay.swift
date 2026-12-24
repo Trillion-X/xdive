@@ -1144,7 +1144,7 @@ public final class OverlayController {
         let pointer = Displays.pointer
         model.advance(pointer: pointer)
         let cursor = MainActor.assumeIsolated {
-            cursors.step(pointer: pointer)
+            cursors.step(pointer: pointer, pressed: NSEvent.pressedMouseButtons != 0)
             if let glance = _actorHoverGlance, glance.isPresented {
                 glance.state.speechLevel = model.micLevel
                 glance.state.connectedNames = cursors.connectedNames

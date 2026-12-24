@@ -124,17 +124,21 @@ public enum CursorPlaces {
 
     /// The pointer and its card together, for one tip.
     public static func box(tip: CGPoint, cardOnLeft: Bool, _ n: Numbers) -> CGRect {
-        let pointer = CGRect(origin: tip, size: n.pointer)
-        let x = cardOnLeft ? tip.x + n.pointer.width - n.cardOffset.width - n.card.width : tip.x + n.cardOffset.width
-        return pointer.union(CGRect(x: x, y: tip.y + n.cardOffset.height, width: n.card.width, height: n.card.height))
+        CGRect(origin: tip, size: n.pointer).union(card(tip: tip, onLeft: cardOnLeft, n))
+    }
+
+    private static func card(tip: CGPoint, onLeft: Bool, _ n: Numbers) -> CGRect {
+        let x = onLeft ? tip.x + n.pointer.width - n.cardOffset.width - n.card.width : tip.x + n.cardOffset.width
+        return CGRect(x: x, y: tip.y + n.cardOffset.height, width: n.card.width, height: n.card.height)
     }
 
     /// - Parameters:
     ///   - screens: what each screen leaves free (without the menu bar and the Dock).
     ///   - windows: front to back.
+    ///   - controls: what a click can press in those windows, as far as it is known. Nobody stands on it who can stand elsewhere.
     ///   - before: the last answer's spots, so nobody moves without a reason.
-    public static func place(_ people: [Someone], screens: [CGRect], windows: [Window], pointer: CGPoint, before: [String: Spot],
-                             now: Double, _ n: Numbers) -> Answer {
+    public static func place(_ people: [Someone], screens: [CGRect], windows: [Window], controls: [CGRect] = [], pointer: CGPoint,
+                             before: [String: Spot], now: Double, _ n: Numbers) -> Answer {
         var answer = Answer()
         var taken: [CGRect] = []
         var tips: [CGPoint] = []
@@ -144,12 +148,17 @@ public enum CursorPlaces {
         func screen(for tip: CGPoint) -> CGRect? {
             screens.first { $0.contains(CGRect(origin: tip, size: n.pointer)) }
         }
+        /// The card hangs on the right. On the left where the screen ends, or where it leaves free what you can press; what it
+        /// points at itself does not count.
         func spot(_ tip: CGPoint, _ reason: Reason, in screen: CGRect) -> Spot {
-            let right = Self.box(tip: tip, cardOnLeft: false, n)
-            return Spot(tip: tip, cardOnLeft: right.maxX > screen.maxX, reason: reason)
+            let right = Self.card(tip: tip, onLeft: false, n), left = Self.card(tip: tip, onLeft: true, n)
+            func covers(_ card: CGRect) -> Bool { controls.contains { $0.intersects(card) && !$0.contains(tip) } }
+            let isLeft = right.maxX > screen.maxX || left.minX >= screen.minX && covers(right) && !covers(left)
+            return Spot(tip: tip, cardOnLeft: isLeft, reason: reason)
         }
         func box(_ spot: Spot) -> CGRect { Self.box(tip: spot.tip, cardOnLeft: spot.cardOnLeft, n) }
-        func isFree(_ spot: Spot) -> Bool { !taken.contains { $0.intersects(box(spot)) } }
+        func isTaken(_ spot: Spot) -> Bool { taken.contains { $0.intersects(box(spot)) } }
+        func isFree(_ spot: Spot) -> Bool { !isTaken(spot) && !controls.contains { $0.intersects(box(spot)) } }
         func isClear(_ tip: CGPoint) -> Bool {
             hypot(tip.x - pointer.x, tip.y - pointer.y) >= n.clear
         }
@@ -179,16 +188,23 @@ public enum CursorPlaces {
             known[home] = spots
             return spots
         }
+        /// It keeps its place while nobody else has it. It steps aside from what you can press, if there is another.
+        func keep(_ place: Spot?, or another: () -> Spot?) -> Spot? {
+            guard let place, !isTaken(place) else { return another() }
+            return isFree(place) ? place : another() ?? place
+        }
         func atHome(_ one: Someone, held: [CGRect]) -> Spot? {
+            var there: Spot?
             if case .window(let id, let offset)? = before[one.id]?.reason,
-               let place = windows.firstIndex(where: { $0.id == id }), offset.height <= lowest(windows[place]),
-               let kept = atWindow(place, offset), isFree(kept) {
-                return kept
+               let place = windows.firstIndex(where: { $0.id == id }), offset.height <= lowest(windows[place]) {
+                there = atWindow(place, offset)
             }
-            let free = inSight(one.home).filter(isFree)
-            // Nobody moves because somebody came: in a full window the newcomer gets the place of the last in line.
-            return (0 ... held.count).reversed().lazy
-                .compactMap { count in free.first { spot in !held.prefix(count).contains { $0.intersects(box(spot)) } } }.first
+            return keep(there) {
+                let free = inSight(one.home).filter(isFree)
+                // Nobody moves because somebody came: in a full window the newcomer gets the place of the last in line.
+                return (0 ... held.count).reversed().lazy
+                    .compactMap { count in free.first { spot in !held.prefix(count).contains { $0.intersects(box(spot)) } } }.first
+            }
         }
         /// The screen that holds the point, or the nearest one.
         func nearest(_ point: CGPoint) -> CGRect? {
@@ -210,12 +226,12 @@ public enum CursorPlaces {
             return spot
         }
         func atEdge(_ one: Someone) -> Spot? {
-            if let kept = before[one.id], kept.reason == .edge, screen(for: kept.tip) != nil, isFree(kept) { return kept }
-            guard let home = onScreen(pointer, .edge).flatMap({ screen(for: $0.tip) }) else { return nil }
-            for y in stride(from: home.minY + n.fromTop, through: home.maxY - n.fromBottom, by: n.step) {
-                if let new = onScreen(CGPoint(x: home.maxX - n.inside, y: y), .edge), isFree(new), isClear(new.tip) { return new }
+            keep(before[one.id].flatMap { $0.reason == .edge && screen(for: $0.tip) != nil ? $0 : nil }) {
+                guard let home = onScreen(pointer, .edge).flatMap({ screen(for: $0.tip) }) else { return nil }
+                return stride(from: home.minY + n.fromTop, through: home.maxY - n.fromBottom, by: n.step).lazy
+                    .compactMap { onScreen(CGPoint(x: home.maxX - n.inside, y: $0), .edge) }
+                    .first { isFree($0) && isClear($0.tip) }
             }
-            return nil
         }
         func comes(_ one: Someone) -> Bool { one.needsYou && now - one.since < n.toYouSeconds }
         func find(_ one: Someone, held: [CGRect]) -> Spot? {

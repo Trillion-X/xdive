@@ -32,14 +32,16 @@ extension Trait where Self == HeldMotion {
         let store: UserDefaults
         var now = 1000.0
         var pointer = CGPoint(x: 20, y: 980)
+        var pressed = false
         private let suite = "ai.xdive.test.live-cursors.\(UUID().uuidString)"
 
         @MainActor init(_ names: [String] = ["Ada", "Neon"]) throws {
             store = try #require(UserDefaults(suiteName: suite))
             cursors = LiveCursors(visibility: AgentCursorVisibilityStore(defaults: store), look: LiveCursorsTests.look, see: nil)
             cursors.know(names.map(Day.somebody), connected: [])
-            open(CGRect(x: 100, y: 100, width: 900, height: 700))
+            open(Day.frame)
         }
+        static let frame = CGRect(x: 100, y: 100, width: 900, height: 700)
         deinit { store.removePersistentDomain(forName: suite) }
 
         static func somebody(_ name: String) -> ActorSeen {
@@ -48,15 +50,17 @@ extension Trait where Self == HeldMotion {
         static func row(_ name: String, _ say: String = "Editing code", state: String = "working", kind: String = "code", same: String? = nil, parent: String? = nil, step: Double = 0) -> AIAtWork {
             AIAtWork(id: "chat-\(name)", parent: parent, state: state, kind: kind, say: say, since_ms: Date().timeIntervalSince1970 * 1000 + step, same: same, windows: ["Chat"])
         }
-        @MainActor func open(_ frame: CGRect) {
-            cursors.saw(CursorDesk(screens: [LiveCursorsTests.screen], windows: [.init(id: 1, pid: 10, owner: "Chat (Nightly)", frame: frame)]), now: now)
+        /// The chat's window is there now, and `controls` is what a click can press.
+        @MainActor func open(_ frame: CGRect, controls: [CGRect] = []) { cursors.saw(Day.desk(frame, controls), now: now) }
+        static func desk(_ frame: CGRect, _ controls: [CGRect]) -> CursorDesk {
+            CursorDesk(screens: [LiveCursorsTests.screen], windows: [.init(id: 1, pid: 10, owner: "Chat (Nightly)", frame: frame)], controls: controls)
         }
         /// Lets time pass, a frame at a time.
         @MainActor func pass(_ seconds: Double) {
             let end = now + seconds
             while now < end {
                 now = min(end, now + 1.0 / 60)
-                cursors.step(pointer: pointer, now: now)
+                cursors.step(pointer: pointer, pressed: pressed, now: now)
             }
         }
         @MainActor func hear(_ rows: AIAtWork...) { cursors.hear(rows, now: now) }
@@ -134,8 +138,10 @@ extension Trait where Self == HeldMotion {
         day.pass(2)
         let ada = try #require(day["Ada"])
         #expect(ada.place.tip == CGPoint(x: 556, y: 528) && ada.open && ada.status == .needsYou)
+        #expect(ada.awake)
         day.pass(6)
         #expect(ada.place.tip.x == 1008 && ada.open, "back at its window, still saying so")
+        #expect(!ada.awake, "its face rests, however long you let it wait")
         day.hear(Day.row("Ada", "Done", state: "finished", step: 2), Day.row("Neon"))
         #expect(ada.nods == 1)
         day.pass(1.5)
@@ -251,6 +257,108 @@ extension Trait where Self == HeldMotion {
         day.pointer = CGPoint(x: 20, y: 980)
         day.pass(4)
         #expect(day.cursors.takesClicks == nil && ada.lines.isEmpty && !ada.open && ada.place.tip.x == 1208)
+    }
+
+    static let button = CGRect(x: 1000, y: 180, width: 90, height: 32)
+
+    @Test func aButtonUnderACursorGetsYourClick() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada"))
+        day.pass(5)
+        let ada = try #require(day["Ada"])
+        #expect(ada.touchFrame(Self.look).intersects(Self.button))
+        // Your pointer comes to the button: Ada makes room, and at no moment is the click hers.
+        day.pointer = CGPoint(x: 1020, y: 200)
+        day.pass(0.05)
+        day.open(Day.frame, controls: [Self.button])
+        for _ in 0 ..< 90 {
+            day.pass(1.0 / 60)
+            #expect(day.cursors.takesClicks == nil && !ada.open)
+        }
+        let there = ada.place.tip
+        #expect(ada.here && there.x == 1008 && !ada.touchFrame(Self.look).intersects(Self.button))
+        // Where she can go nowhere she stays. Through her arrow the click goes to the app.
+        day.open(Day.frame, controls: [Self.screen.bounds])
+        day.pointer = CGPoint(x: there.x + 5, y: there.y + 8)
+        day.pass(1)
+        #expect(ada.here && ada.place.tip == there && day.cursors.takesClicks == nil && !ada.open)
+        // Her card opens first, so you see that the click will be hers.
+        day.pointer = CGPoint(x: there.x + 35, y: there.y + 31)
+        day.pass(0.1)
+        #expect(day.cursors.takesClicks == nil)
+        day.pass(0.2)
+        #expect(ada.open && day.cursors.takesClicks?.contains(day.pointer) == true)
+    }
+
+    @Test func oneThatComesToYouWaitsUntilYouMove() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada", "Using the screen", kind: "screen"))
+        day.pass(5)
+        // Your pointer stands still, and the card lands right under it: your next click is still for what you were at.
+        day.pointer = CGPoint(x: 435, y: 331)
+        day.pass(1)
+        day.cursors.act(at: CGPoint(x: 400, y: 300), now: day.now)
+        day.pass(3)
+        let ada = try #require(day["Ada"])
+        #expect(ada.place.tip == CGPoint(x: 400, y: 300) && ada.cardFrame(Self.look).contains(day.pointer))
+        #expect(day.cursors.takesClicks == nil)
+        day.pointer.x += 1
+        day.pass(0.3)
+        #expect(day.cursors.takesClicks != nil, "now you mean her")
+    }
+
+    @Test func whatYouDragOverACursorIsForTheAppUnderIt() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada"))
+        day.pass(5)
+        let ada = try #require(day["Ada"])
+        let onHer = CGPoint(x: ada.place.tip.x + 5, y: ada.place.tip.y + 8)
+        (day.pointer, day.pressed) = (onHer, true)
+        day.pass(1)
+        #expect(day.cursors.takesClicks == nil && !ada.open)
+        day.pressed = false
+        day.pass(0.5)
+        day.pointer.x += 1
+        day.pass(0.5)
+        #expect(day.cursors.takesClicks == nil && !ada.open, "you clicked through her, so the second click of two is not hers either")
+        day.pointer = CGPoint(x: 20, y: 980)
+        day.pass(0.1)
+        day.pointer = onHer
+        day.pass(0.3)
+        #expect(day.cursors.takesClicks != nil)
+        day.pressed = true
+        day.pass(0.3)
+        #expect(day.cursors.takesClicks != nil, "this press is for her")
+    }
+
+    /// With the clock and the queue it has in the app.
+    @Test func itAsksWhatIsThereBeforeItTakesAClick() async throws {
+        for hasButton in [false, true] {
+            let cursors = LiveCursors(visibility: AgentCursorVisibilityStore(defaults: try Day().store), look: Self.look) { _, points in
+                Day.desk(Day.frame, hasButton && points.contains(where: Self.button.contains) ? [Self.button] : [])
+            }
+            cursors.know([Day.somebody("Ada")], connected: [])
+            cursors.hear([Day.row("Ada")])
+            var pointer = CGPoint(x: 20, y: 980)
+            func pass(atMost seconds: Double, until isDone: () -> Bool) async throws {
+                let end = BuddyModel.now + seconds
+                while !isDone(), BuddyModel.now < end {
+                    cursors.step(pointer: pointer)
+                    try await Task.sleep(for: .milliseconds(4))
+                }
+            }
+            try await pass(atMost: 20) { cursors.shown.first?.here == true }
+            let ada = try #require(cursors.shown.first)
+            #expect(ada.place.tip == CGPoint(x: 1008, y: 188))
+            pointer = CGPoint(x: 1012, y: 194)
+            var wasHers = false
+            try await pass(atMost: hasButton ? 1 : 20) {
+                wasHers = wasHers || cursors.takesClicks != nil
+                return !hasButton && wasHers
+            }
+            #expect(wasHers != hasButton)
+            #expect((ada.place.tip == CGPoint(x: 1008, y: 188)) != hasButton)
+        }
     }
 
     @Test func aHiddenAIHasNoCursorAndTheOthersKeepTheirs() async throws {
@@ -370,6 +478,12 @@ extension Trait where Self == HeldMotion {
         #expect(name("mcp_rust_1", "Fix the sign-in page", "claude", "Fix the sign-in page") == "Claude")
         #expect(name("a", "Claude in secret-project", "claude", nil) == "Claude")
         #expect(name("a", "Claude Code · secret-project", "claude", nil) == "Claude Code")
+        for subject in [" in Q4 Budget", " · Q4 Budget", " - Q4 Budget", ": Q4 Budget", " (Q4 Budget)", " and the Q4 Budget"] {
+            #expect(name("a", "Neon" + subject, "claude", nil) == "Neon")
+        }
+        for title in ["Fix the sign-in page", "q4-budget-sheet", "", "Quarterlybudgetforthebigclient"] {
+            #expect(name("a", title, "claude", nil) == "Claude")
+        }
         #expect(name("mcp_rust_1", "mcp_rust_1", "mcp-stdio", nil) == "AI")
     }
 

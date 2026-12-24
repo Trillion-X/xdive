@@ -69,6 +69,8 @@ public final class LiveCursor: ObservableObject, Identifiable {
     /// Under the word: who works on the same file, or, while you rest on it, what exactly it does.
     @Published public fileprivate(set) var lines: [String] = []
     @Published public fileprivate(set) var open = false
+    /// Its face lives: its eyes follow you and blink. Only for a moment after it said something new, and while you rest on it.
+    @Published public fileprivate(set) var awake = false
     @Published public fileprivate(set) var onLeft: Bool
     /// False just after it came and just before it goes.
     @Published public fileprivate(set) var here = false
@@ -105,6 +107,11 @@ public final class LiveCursor: ObservableObject, Identifiable {
     public var name: String { ActiveActors.shortName(for: actor.name) }
     var isMoving: Bool { place.glide.isMoving }
 
+    /// The middle of what your pointer can meet: its card, and its arrow unless that shows you something.
+    fileprivate func middles(_ look: CursorLook) -> [CGPoint] {
+        [cardFrame(look), arrowFrame(look)].filter { !$0.isNull }.map { CGPoint(x: $0.midX, y: $0.midY) }
+    }
+
     /// The card, in the screen's points.
     public func cardFrame(_ look: CursorLook) -> CGRect {
         let size = cardSize == .zero ? CGSize(width: look.card.height, height: look.card.height) : cardSize
@@ -117,12 +124,14 @@ public final class LiveCursor: ObservableObject, Identifiable {
     func touchFrame(_ look: CursorLook) -> CGRect { cardFrame(look).union(arrowFrame(look)) }
 
     /// A new word opens the card for a while; words never change faster than they can be read.
-    fileprivate func settle(said: String, held: Bool, now: Double, _ seconds: CursorSecondsRows) {
+    fileprivate func settle(said: String, held: Bool, resting: Bool, now: Double, _ seconds: CursorSecondsRows) {
         if said != word, now - wordSince >= seconds.betweenWords {
             word = said
             wordSince = now
         }
-        set(\.open, held || said != word || now - wordSince < seconds.word)
+        let isNew = said != word || now - wordSince < seconds.word
+        set(\.open, held || resting || isNew)
+        set(\.awake, resting || isNew || status == .needsYou && now - wordSince < seconds.toYou)
     }
 
     /// Says nothing when nothing changed, so nothing is drawn again.
@@ -169,8 +178,8 @@ public final class LiveCursors: ObservableObject {
 
     private let look: CursorLook
     private let numbers: CursorPlaces.Numbers
-    /// Looks at the screens and windows. Without it somebody else says what there is (`saw`).
-    private let see: (@Sendable ([CursorDesk.Screen]) -> CursorDesk)?
+    /// Looks at the screens and windows, and at what lies under some points. Without it somebody else says what there is (`saw`).
+    private let see: (@Sendable ([CursorDesk.Screen], [CGPoint]) -> CursorDesk)?
     private let looker = DispatchQueue(label: "xdive.cursor-desk", qos: .userInitiated)
 
     private var rows: [AIAtWork] = []
@@ -188,16 +197,22 @@ public final class LiveCursors: ObservableObject {
     /// A real click whose AI has not said yet that it uses the screen.
     private var unclaimed: (point: CGPoint, at: Double)?
     private var pointer = CGPoint.zero
-    private var pointerOn: (id: String, since: Double)?
+    /// The cursor your pointer is on, since when, and why it leaves you alone for now.
+    private var pointerOn: (id: String, since: Double, isLeftAlone: LeftAlone?)?
+    private enum LeftAlone { case untilYouMove, untilYouAreAway }
     private var resting: String?
     private var lastStep = 0.0
     private var nextArrange = Double.infinity
     private var nextLook = 0.0
     private var isLooking = false
+    /// When and about which points it last asked, and when it asked what it knows by now.
+    private var lookedAt = 0.0
+    private var asked: [CGPoint] = []
+    private var knownSince = 0.0
     private var watching: AnyCancellable?
 
     public init(visibility: AgentCursorVisibilityStore = .shared, look: CursorLook = MacLook.current.rows(),
-                see: (@Sendable ([CursorDesk.Screen]) -> CursorDesk)? = CursorDesk.now) {
+                see: (@Sendable ([CursorDesk.Screen], [CGPoint]) -> CursorDesk)? = CursorDesk.now) {
         self.visibility = visibility
         self.look = look
         self.see = see
@@ -272,15 +287,15 @@ public final class LiveCursors: ObservableObject {
         nextArrange = 0
     }
 
-    /// Once a frame. Costs nothing while nobody works.
-    public func step(pointer: CGPoint, now: Double = BuddyModel.now) {
-        let passed = lastStep == 0 ? 1.0 / 60 : min(0.05, now - lastStep)
+    /// Once a frame. Costs nothing while nobody works. `pressed`: a mouse button is down, so you are dragging something.
+    public func step(pointer: CGPoint, pressed: Bool = false, now: Double = BuddyModel.now) {
+        let passed = lastStep == 0 ? 1.0 / 60 : min(0.05, now - lastStep), isStill = pointer == self.pointer
         lastStep = now
         self.pointer = pointer
         lookAround(now: now)
         if now >= nextArrange { arrange(now: now) }
         for cursor in shown { move(cursor, by: passed, now: now) }
-        rest(now: now)
+        rest(isStill: isStill, pressed: pressed, now: now)
         if let share { tellFriends(share) }
     }
 
@@ -298,8 +313,8 @@ public final class LiveCursors: ObservableObject {
         shared = now
     }
 
-    /// The part of the screen that takes your click now, if any. Everything else lets it through, and so does a friend's
-    /// cursor: there is no way yet to write to a friend from here.
+    /// The part of the screen that takes your click now, if any: the cursor you rest on. Everything else lets it through, and so
+    /// does a friend's cursor: there is no way yet to write to a friend from here.
     public var takesClicks: CGRect? {
         resting.flatMap(cursor).flatMap { $0.whose == nil ? $0.touchFrame(look) : nil }
     }
@@ -347,8 +362,8 @@ public final class LiveCursors: ObservableObject {
                 home: CursorPlaces.Home(pid: one.row.pid.flatMap(program), owners: one.row.windows ?? [])
             )
         }
-        let answer = CursorPlaces.place(people, screens: desk.free(for: people.map(\.home)), windows: desk.windows, pointer: pointer,
-                                        before: spots, now: now, numbers)
+        let answer = CursorPlaces.place(people, screens: desk.free(for: people.map(\.home)), windows: desk.windows, controls: desk.controls,
+                                        pointer: pointer, before: spots, now: now, numbers)
         let byID = Dictionary(working.map { ($0.row.id, $0) }, uniquingKeysWith: { first, _ in first })
         var colours = Set(shown.map(\.colour))
         var next: [LiveCursor] = answer.order.compactMap { id in
@@ -388,8 +403,8 @@ public final class LiveCursors: ObservableObject {
             cursor.set(\.lines, others.first.map { ["Same file as \(ActiveActors.shortName(for: $0.actor.name))"] } ?? [])
         }
         // A person's name is always there: that is how you know who points.
-        let held = resting == cursor.id || !one.row.isWorking || !others.isEmpty || cursor.isPerson
-        cursor.settle(said: one.row.say, held: held, now: now, look.seconds)
+        let held = !one.row.isWorking || !others.isEmpty || cursor.isPerson
+        cursor.settle(said: one.row.say, held: held, resting: resting == cursor.id, now: now, look.seconds)
     }
 
     private func isStillLeaving(_ cursor: LiveCursor, now: Double) -> Bool {
@@ -414,11 +429,11 @@ public final class LiveCursors: ObservableObject {
     }
 
     private func send(_ cursor: LiveCursor, to spot: CursorPlaces.Spot, held: Bool, now: Double) {
+        guard !held else { return }
         cursor.set(\.onLeft, spot.cardOnLeft)
         if cursor.whose != nil { return cursor.place.glide.follow(to: spot.tip, behind: look.motion.follow.hand) }
-        guard !held else { return }
-        if case .window(let window, let offset)? = spots[cursor.id]?.reason, case .window(window, offset) = spot.reason {
-            cursor.place.glide.follow(to: spot.tip, behind: look.motion.follow.window)  // only its window moved
+        if case .window(let window, _)? = spots[cursor.id]?.reason, case .window(window, _) = spot.reason {
+            cursor.place.glide.follow(to: spot.tip, behind: look.motion.follow.window)  // its window moved, or it makes room for you
         } else {
             cursor.place.glide.glide(to: spot.tip, at: now)
         }
@@ -448,14 +463,30 @@ public final class LiveCursors: ObservableObject {
 
     // MARK: Resting on one
 
-    private func rest(now: Double) {
-        let under = shown.last { $0.here && $0.covers(pointer, look) }?.id
-        if under != pointerOn?.id { pointerOn = under.map { ($0, now) } }
-        let rests = pointerOn.flatMap { now - $0.since >= look.seconds.rest ? $0.id : nil }
+    /// You rest on a cursor once you went to it and stayed. One that comes to you waits until you move, and one you clicked
+    /// through or dragged something over leaves you alone until your pointer has been away.
+    private func rest(isStill: Bool, pressed: Bool, now: Double) {
+        let under = shown.last { $0.here && $0.covers(pointer, look) }
+        if under?.id != pointerOn?.id { pointerOn = under.map { ($0.id, now, isStill ? .untilYouMove : nil) } }
+        if pressed, resting == nil { pointerOn?.isLeftAlone = .untilYouAreAway }
+        if !isStill, let on = pointerOn, on.isLeftAlone == .untilYouMove { pointerOn = (on.id, now, nil) }
+        if let under, isForTheApp(under) { pointerOn?.since = now }
+        let rests = under.flatMap { $0.id == resting || opens($0, now: now) ? $0.id : nil }
         guard rests != resting else { return }
         resting = rests
         arrange(now: now)
         if let rests { askAbout(rests) }
+    }
+
+    /// The app comes first. A cursor that stands on something you can press has made room by the time this is known. Where it
+    /// could not, a click on its arrow is the app's. Only a rest on its card opens it, so you see whose your click will be.
+    private func isForTheApp(_ cursor: LiveCursor) -> Bool {
+        !cursor.cardFrame(look).contains(pointer) && desk.controls.contains { $0.contains(pointer) }
+    }
+
+    private func opens(_ cursor: LiveCursor, now: Double) -> Bool {
+        guard let on = pointerOn, on.isLeftAlone == nil, now - on.since >= look.seconds.rest, !cursor.isMoving else { return false }
+        return see == nil || knownSince >= on.since
     }
 
     private func askAbout(_ id: String) {
@@ -470,18 +501,33 @@ public final class LiveCursors: ObservableObject {
     // MARK: Looking around
 
     private func lookAround(now: Double) {
-        let isAnybody = !shown.isEmpty || !friends.isEmpty || !visible.isEmpty && (!rows.isEmpty || visible.contains(where: \.speaking))
-        guard let see, !isLooking, now >= nextLook, isAnybody else { return }
-        isLooking = true
+        guard let see, !isLooking else { return }
+        let near = pointsNearYou()
+        guard now >= nextLook || !near.isEmpty && near != asked && now >= lookedAt + Self.askEvery else { return }
+        guard !shown.isEmpty || !friends.isEmpty || rows.contains(where: { visible.contains(where: $0.isWork) }) || visible.contains(where: \.speaking) else {
+            nextLook = now + Self.lookEvery
+            return
+        }
+        (isLooking, lookedAt, asked) = (true, now, near)
+        // What it found is asked again, so it is true as long as it counts: while your pointer is near.
+        let points = near.isEmpty ? [] : near + desk.controls.prefix(Self.controlsAsked).map { CGPoint(x: $0.midX, y: $0.midY) }
         let screens = CursorDesk.screensNow()
         looker.async {
-            let desk = see(screens)
+            let desk = see(screens, points)
             DispatchQueue.main.async { [weak self] in self?.saw(desk, now: BuddyModel.now) }
         }
     }
 
+    /// What lies under a cursor counts once your pointer comes near it: under its middles, and where your pointer is on it.
+    private func pointsNearYou() -> [CGPoint] {
+        shown.filter { $0.here && $0.whose == nil }.flatMap { cursor -> [CGPoint] in
+            guard cursor.touchFrame(look).insetBy(dx: -numbers.clear, dy: -numbers.clear).contains(pointer) else { return [] }
+            return cursor.middles(look) + (cursor.covers(pointer, look) ? [pointer] : [])
+        }
+    }
+
     func saw(_ new: CursorDesk, now: Double) {
-        isLooking = false
+        (isLooking, knownSince) = (false, lookedAt)
         let before = Dictionary(desk.windows.map { ($0.id, $0.frame) }, uniquingKeysWith: { first, _ in first })
         let moves = new.windows.contains { window in before[window.id].map { $0 != window.frame } ?? false }
         nextLook = now + (moves ? Self.lookWhileMoving : Self.lookEvery)
@@ -506,6 +552,9 @@ public final class LiveCursors: ObservableObject {
     private static let goodbyeSeconds = 0.4
     private static let lookEvery = 0.5
     private static let lookWhileMoving = 0.05
+    /// How soon it asks again while your pointer moves beside a cursor. Well under `seconds.rest`, so it knows in time.
+    private static let askEvery = 0.08
+    private static let controlsAsked = 12
 }
 
 extension CursorPlaces.Numbers {

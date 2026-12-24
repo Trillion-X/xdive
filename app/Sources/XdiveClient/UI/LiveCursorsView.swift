@@ -61,8 +61,7 @@ struct LiveCursorFigure: View {
             card: CursorCard(name: cursor.name, word: cursor.word.isEmpty ? nil : cursor.word, lines: cursor.lines, open: cursor.open || chosen,
                              onLeft: cursor.onLeft, chosen: chosen ? colour : nil) {
                 ActorIdentityStack(actorId: cursor.name, size: rows.card.face, status: cursor.status, provider: cursor.isPerson ? nil : ActiveActors.provider(for: cursor.actor))
-                    // Its eyes follow you and blink while it has something to say. The rest of the time it costs nothing.
-                    .environment(\.livingAvatarStatic, !cursor.open)
+                    .environment(\.livingAvatarStatic, !cursor.awake)
             },
             here: cursor.here,
             onCardSize: { cursor.cardSize = $0 }

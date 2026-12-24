@@ -14,8 +14,8 @@ import Testing
 
     static func window(_ id: Int, _ pid: Int32, _ frame: CGRect) -> Places.Window { .init(id: id, pid: pid, owner: "App \(pid)", frame: frame) }
 
-    static func place(_ people: [Places.Someone], windows: [Places.Window], pointer: CGPoint = away, before: [String: Places.Spot] = [:], now: Double = 100) -> Places.Answer {
-        Places.place(people, screens: [desk], windows: windows, pointer: pointer, before: before, now: now, n)
+    static func place(_ people: [Places.Someone], windows: [Places.Window], controls: [CGRect] = [], pointer: CGPoint = away, before: [String: Places.Spot] = [:], now: Double = 100) -> Places.Answer {
+        Places.place(people, screens: [desk], windows: windows, controls: controls, pointer: pointer, before: before, now: now, n)
     }
 
     @Test func itStandsAtItsOwnWindowAndMovesWithIt() throws {
@@ -73,6 +73,34 @@ import Testing
         later[0].since = 20
         #expect(Self.place(later, windows: [home], before: first.spots, now: 20).order == first.order)
         #expect(Self.place(later, windows: [home], before: first.spots, now: 60).order.first == "ai0")
+    }
+
+    @Test func whoStandsOnAButtonMakesRoomIfThereIsAnyway() {
+        let home = Self.window(1, 10, CGRect(x: 100, y: 100, width: 800, height: 600))
+        let ada = Places.Someone(id: "ada", since: 99, home: .init(pid: 10))
+        let first = Self.place([ada], windows: [home])
+        // Under its card: the card goes to the other side. Under its arrow: it goes one step further down.
+        let underCard = CGRect(x: 1000, y: 200, width: 60, height: 24), underArrow = CGRect(x: 910, y: 190, width: 60, height: 24)
+        #expect(Self.place([ada], windows: [home], controls: [underCard], before: first.spots).spots["ada"]
+            == .init(tip: CGPoint(x: 908, y: 188), cardOnLeft: true, reason: .window(1, CGSize(width: 8, height: 88))))
+        let aside = Self.place([ada], windows: [home], controls: [underArrow], before: first.spots)
+        #expect(aside.spots["ada"]?.reason == .window(1, CGSize(width: 8, height: 132)))
+        #expect(Self.place([ada], windows: [home], before: aside.spots) == aside, "and it stays there")
+        // Better on a button than nowhere: your click goes through it.
+        #expect(Self.place([ada], windows: [home], controls: [Self.desk], before: first.spots) == first)
+        let waits = Places.Someone(id: "bo", needsYou: true, since: 0)
+        let edge = Self.place([waits], windows: [])
+        #expect(edge.spots["bo"]?.reason == .edge && Self.place([waits], windows: [], controls: [Self.desk], before: edge.spots) == edge)
+        // The card of one that points at a button lies on that button, or beside it, never on the next one.
+        let points = Places.Someone(id: "cy", since: 99, pointsAt: CGPoint(x: 500, y: 500))
+        let wide = CGRect(x: 400, y: 490, width: 300, height: 60), next = CGRect(x: 620, y: 500, width: 80, height: 60)
+        #expect(Self.place([points], windows: [], controls: [wide]).spots["cy"] == .init(tip: CGPoint(x: 500, y: 500), cardOnLeft: false, reason: .target))
+        #expect(Self.place([points], windows: [], controls: [next]).spots["cy"] == .init(tip: CGPoint(x: 500, y: 500), cardOnLeft: true, reason: .target))
+        // The one who comes never gets a place that somebody stands on, also when nothing else is free.
+        let low = Self.window(1, 10, CGRect(x: 100, y: 100, width: 800, height: 150))
+        let both = [ada, Places.Someone(id: "bo", since: 98, home: .init(pid: 10))]
+        let one = Self.place(both, windows: [low], controls: [Self.desk], before: Self.place([ada], windows: [low]).spots)
+        #expect(one.order == ["ada"] && one.more == 1)
     }
 
     @Test func aHandIsExactlyThereAndNobodyMakesRoomForIt() throws {

@@ -209,13 +209,15 @@ public enum ActiveActors {
         return trimmed
     }
 
-    /// What friends may call an AI: the name somebody gave it, else its program's. Never a chat's title or a folder, which
-    /// tell what its owner works on.
+    /// What friends may call an AI: the name somebody gave it, else its program's. Never a chat's title, a folder or a subject,
+    /// which tell what its owner works on: a name is one or two words, and ends where it goes on to say what it is about.
     public static func nameForFriends(_ actor: ActorSeen) -> String {
-        let short = shortName(for: actor.name)
-        let isGiven = !actor.id.hasPrefix("session:") && actor.name != actor.sessionTitle && actor.name.hasPrefix(short) && !isInternalTransportID(actor.name)
+        let goesOn = #/\s+(in|on|at|for|with|and)\s+|\s+[^\w\s]+\s+|[:;,(\[|/\\]/#.ignoresCase()
+        let name = actor.name.split(separator: goesOn, maxSplits: 1).first.map { $0.trimmingCharacters(in: .whitespaces) } ?? ""
+        let isGiven = !actor.id.hasPrefix("session:") && actor.name != actor.sessionTitle && !isInternalTransportID(name)
+            && (1 ... 2).contains(name.split { $0.isWhitespace || "-_".contains($0) }.count) && name.count <= 24
         let program = provider(for: actor).flatMap(ProviderBrand.resolve)
-        return isGiven ? short : program == nil || program == .custom ? "AI" : program!.displayName
+        return isGiven ? name : program == nil || program == .custom ? "AI" : program!.displayName
     }
 
     /// Lowercased bare provider / harness names that duplicate the overlapping provider logo
