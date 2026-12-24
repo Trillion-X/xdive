@@ -2,9 +2,7 @@
   "_what": "Open DATA configuration for live animated GIF, transparent sticker, and viral meme search providers. Consumed by xdive-daemon (pure Rust) with zero hardcoded URLs or vendor lock-in.",
   "schema": "trillion.sticker-media-providers.v1",
   "cache_ttl_secs": 300,
-  "media_cache_subdir": ".xdive/sticker-cache",
   "user_stickers_subdir": ".xdive/stickers",
-  "max_download_bytes": 12582912,
   "default_limit": 24,
   "max_limit": 48,
   "user_agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -13,8 +11,11 @@
       "id": "klipy",
       "kind": "api_json",
       "env_key": "KLIPY_API_KEY",
-      "search_url": "https://api.klipy.com/api/v1/{key}/gifs/search?q={q}&per_page={limit}",
-      "trending_url": "https://api.klipy.com/api/v1/{key}/gifs/trending?per_page={limit}",
+      "search_url": "https://api.klipy.com/api/v1/{key}/gifs/search?q={q}&per_page={limit}&content_filter=medium",
+      "trending_url": "https://api.klipy.com/api/v1/{key}/gifs/trending?per_page={limit}&content_filter=medium",
+      "search_words": "Search KLIPY",
+      "credit": "Powered by KLIPY",
+      "rules": "Asked from the person's own computer, never through a server of ours. Its order stays, nothing is mixed in, its links are used as they come, and no copy is kept (docs.klipy.com/integration-requirements).",
       "enabled": true
     },
     {
@@ -23,30 +24,30 @@
       "env_key": "GIPHY_API_KEY",
       "search_url": "https://api.giphy.com/v1/gifs/search?api_key={key}&q={q}&limit={limit}&rating=pg-13",
       "trending_url": "https://api.giphy.com/v1/gifs/trending?api_key={key}&limit={limit}&rating=pg-13",
-      "enabled": true
-    },
-    {
-      "id": "tenor",
-      "kind": "api_json",
-      "env_key": "TENOR_API_KEY",
-      "search_url": "https://tenor.googleapis.com/v2/search?key={key}&q={q}&limit={limit}&media_filter=gif,tinygif",
-      "trending_url": "https://tenor.googleapis.com/v2/featured?key={key}&limit={limit}&media_filter=gif,tinygif",
+      "search_words": "Search GIPHY",
+      "credit": "Powered By GIPHY",
       "enabled": true
     },
     {
       "id": "tenor_public",
-      "kind": "tenor_html_fallback",
+      "kind": "page",
+      "link": "https://media.tenor.com/",
       "search_url": "https://tenor.com/search/{slug}-gifs",
-      "sticker_search_url": "https://tenor.com/search/{slug}-stickers",
       "trending_url": "https://tenor.com/",
-      "sticker_trending_url": "https://tenor.com/search/trending-stickers",
+      "search_words": "Search Tenor",
+      "credit": "Via Tenor",
+      "until": "xDive comes with a KLIPY key of its own. Then this row and its reader (gifs_on_a_page) go",
       "enabled": true
     },
     {
       "id": "giphy_public",
-      "kind": "giphy_html_fallback",
+      "kind": "page",
+      "link": "giphy.com/media/",
       "search_url": "https://giphy.com/search/{slug}",
       "trending_url": "https://giphy.com/trending-gifs",
+      "search_words": "Search GIPHY",
+      "credit": "Powered By GIPHY",
+      "until": "xDive comes with a KLIPY key of its own. Then this row and its reader (gifs_on_a_page) go",
       "enabled": true
     }
   ],

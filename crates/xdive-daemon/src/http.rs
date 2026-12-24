@@ -944,7 +944,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             let Some(obj) = val.as_object() else {
                 return (400, json!({ "ok": false, "error": "sticker payload must be an object" }));
             };
-            match crate::stickers_media::place_sticker_url(state, obj, "http") {
+            match state.place_sticker(obj, "http") {
                 Ok(v) => (200, v),
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }

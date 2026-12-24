@@ -23,17 +23,13 @@ export function isSupportedStickerMedia(nameOrMime = '') {
   return mediaContract.supported_extensions.some((ext) => s.endsWith(ext));
 }
 
-export function isSafeStickerSrc(src = '') {
+// A link somebody else gave is never asked for: whoever holds it would learn where you are.
+export function isSafeStickerSrc(src = '', own = false) {
   const s = String(src || '').trim();
   if (!s) return false;
+  if (/^(https?:)?\/\//i.test(s)) return own;
   const lower = s.toLowerCase();
-  return (
-    lower.startsWith('data:image/') ||
-    lower.startsWith('https://') ||
-    lower.startsWith('http://') ||
-    lower.startsWith('blob:') ||
-    s.startsWith('/')
-  );
+  return lower.startsWith('data:image/') || lower.startsWith('blob:') || s.startsWith('/');
 }
 
 export function fitStickerDimensions(naturalWidth, naturalHeight, opts = {}) {
@@ -57,10 +53,12 @@ export function normalizeStickerPlacement(raw = {}, catalog = stickerCatalog.sti
   const hit = raw.sticker_id
     ? (catalog || []).find((e) => e.id === raw.sticker_id || e.slug === raw.sticker_id)
     : undefined;
-  const src = String(raw.src || raw.data_uri || raw.url || hit?.asset_url || hit?.data_uri || '').trim();
-  if (!isSafeStickerSrc(src)) return null;
+  const given = String(raw.src || raw.data_uri || raw.url || hit?.asset_url || hit?.data_uri || '').trim();
+  if (!isSafeStickerSrc(given, true)) return null;
+  // Somebody else's link is left out: the sticker shows its words.
+  const src = isSafeStickerSrc(given, raw.own === true) ? given : '';
 
-  const lowerSrc = src.toLowerCase();
+  const lowerSrc = given.toLowerCase();
   const mime = String(
     raw.mime ||
       hit?.mime ||

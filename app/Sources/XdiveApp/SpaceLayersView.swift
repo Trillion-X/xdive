@@ -51,8 +51,7 @@ final class SpaceLayersController: ObservableObject {
         }
     }
 
-    /// Ensures the transparent direct-manipulation `StickerOverlayWindow` is active so users can hover,
-    /// drag-move, resize, or click `✕` on any placed sticker/meme WITHOUT entering Draw Mode.
+    /// Tells the sticker hand where the service is and what else to update when you move or remove one.
     func ensureDirectStickerOverlayActive() {
         guard let appState else { return }
         let direct = StickerDirectOverlayController.shared
@@ -116,7 +115,6 @@ final class SpaceLayersController: ObservableObject {
                 }
             }
         )
-        direct.start()
     }
 
     /// Silences the unwanted default synthetic chirp/pop when clicking a meme or sticker in the Media Picker,

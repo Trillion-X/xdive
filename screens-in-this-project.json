@@ -97,6 +97,10 @@
       "part_of": "screen:xdive/step-back"
     },
     {
+      "symbol": "StickerMediaTabs",
+      "part_of": "screen:xdive/gifs-and-stickers"
+    },
+    {
       "symbol": "Who",
       "part_of": "screen:xdive/step-back"
     },

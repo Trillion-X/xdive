@@ -1929,6 +1929,10 @@ fn handle_text_frame(
                 }
             }
             send_raw_json(tx, &created_env);
+            // Every sticker, once. After this only changes are sent.
+            for row in state.sticker_rows() {
+                let _ = rpc_tx.send(crate::computer_rpc::make_rpc_envelope("sticker.show", Some(&sess.session_id), row));
+            }
 
             let actors = state.list_actors(None)["actors"].clone();
             send_envelope(

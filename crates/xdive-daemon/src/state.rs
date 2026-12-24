@@ -2058,6 +2058,31 @@ impl SpawnedPeer {
     }
 }
 
+/// The placed kinds the app holds a sticker for.
+fn is_sticker(row: &Value) -> bool {
+    matches!(row["kind"].as_str(), Some("sticker" | "gif" | "meme" | "image"))
+}
+
+fn sticker_ids(rows: &[Value]) -> std::collections::BTreeSet<String> {
+    rows.iter()
+        .filter(|row| is_sticker(row))
+        .filter_map(|row| row["item_id"].as_str().or_else(|| row["id"].as_str()).map(String::from))
+        .collect()
+}
+
+/// The screen layer saves a sticker again after you place or move it. It stays yours while its picture is the same.
+fn keep_own(before: &Value, after: &mut Value) {
+    let held = |row: &Value| row.get("payload").or_else(|| row.get("data")).cloned().unwrap_or(Value::Null);
+    let was = held(before);
+    if was["own"] != true || was["src"] != held(after)["src"] {
+        return;
+    }
+    let key = if after.get("payload").is_some() { "payload" } else { "data" };
+    if let Some(map) = after.get_mut(key).and_then(Value::as_object_mut) {
+        map.insert("own".to_string(), Value::Bool(true));
+    }
+}
+
 struct InnerState {
     listeners: BTreeMap<String, Listener>,
     spawned_peers: BTreeMap<String, SpawnedPeer>,
@@ -6582,6 +6607,7 @@ impl DaemonState {
             let _ = self.put_decision(&question_in_words(&dec_body));
         }
 
+        self.tell_sticker(&placed);
         Ok(json!({
             "placed": placed,
             "count": count,
@@ -6650,6 +6676,8 @@ impl DaemonState {
         }
 
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let before = sticker_ids(&guard.placed_items);
+        let cleared = 'cleared: {
         if let Some(router) = &self.engines.turn_router {
             if let Some(Ok(resp)) = router.placed_items_op(&json!({
                 "op": "clear",
@@ -6661,7 +6689,7 @@ impl DaemonState {
                     if let Some(next_items) = resp.get("items").and_then(|v| v.as_array()) {
                         guard.placed_items = next_items.clone();
                     }
-                    return json!({
+                    break 'cleared json!({
                         "removed": removed,
                         "count": guard.placed_items.len(),
                     });
@@ -6677,7 +6705,7 @@ impl DaemonState {
                 .map(|s| !s.is_empty())
                 .unwrap_or(false)
         });
-        let before = guard.placed_items.len();
+        let count = guard.placed_items.len();
         if !has_filter {
             guard.placed_items.clear();
         } else {
@@ -6693,9 +6721,16 @@ impl DaemonState {
         }
         let after = guard.placed_items.len();
         json!({
-            "removed": before - after,
+            "removed": count - after,
             "count": after,
         })
+        };
+        let left = sticker_ids(&guard.placed_items);
+        drop(guard);
+        for id in before.difference(&left) {
+            self.tell_sticker_gone(id);
+        }
+        cleared
     }
 
     pub fn sticker_catalog(&self) -> Value {
@@ -6828,7 +6863,6 @@ impl DaemonState {
             .and_then(|v| v.as_f64());
 
         let mut local_cache_path: Option<String> = None;
-        let mut original_url: Option<String> = None;
         let mut detected_mime: Option<String> = None;
         let mut detected_animated: Option<bool> = None;
 
@@ -6895,33 +6929,6 @@ impl DaemonState {
             ));
         }
 
-        // Automatically download & BLAKE3-cache remote http(s) GIF/meme/sticker URLs locally
-        // so desktop & WebView playback has zero CORS or network flakiness.
-        if crate::stickers_media::is_remote_http_url(&src) {
-            let cached = crate::stickers_media::cache_remote_media_url(self, &src)?;
-            original_url = Some(cached.original_url);
-            local_cache_path = Some(cached.local_path.to_string_lossy().into_owned());
-            src = cached.asset_url;
-            detected_mime = Some(cached.mime);
-            detected_animated = Some(cached.animated);
-            if width.is_none() || height.is_none() {
-                if let (Some(nw), Some(nh)) = (cached.width, cached.height) {
-                    if nw > 0 && nh > 0 {
-                        let max_edge = 220.0_f64;
-                        let scale = (max_edge / (nw.max(nh) as f64)).min(1.0);
-                        let fw = ((nw as f64) * scale).clamp(72.0, 260.0);
-                        let fh = ((nh as f64) * scale).clamp(72.0, 260.0);
-                        if width.is_none() {
-                            width = Some(fw.round());
-                        }
-                        if height.is_none() {
-                            height = Some(fh.round());
-                        }
-                    }
-                }
-            }
-        }
-
         let x = req
             .get("at")
             .and_then(|a| a.get("x"))
@@ -6982,9 +6989,8 @@ impl DaemonState {
         if let Some(lp) = local_cache_path {
             payload.insert("local_cache_path".to_string(), Value::String(lp));
         }
-        if let Some(orig) = original_url {
-            payload.insert("original_url".to_string(), Value::String(orig));
-        }
+        // Came through this Mac's own door. Only such a sticker's link is ever asked for.
+        payload.insert("own".to_string(), Value::Bool(true));
         payload.insert(
             "title".to_string(),
             Value::String(title.unwrap_or_else(|| "Sticker".to_string())),
@@ -8412,7 +8418,7 @@ impl DaemonState {
             .cloned()
     }
 
-    pub fn upsert_board_item(&self, item: Value) -> Value {
+    pub fn upsert_board_item(&self, mut item: Value) -> Value {
         let id = item
             .get("id")
             .or_else(|| item.get("item_id"))
@@ -8421,12 +8427,18 @@ impl DaemonState {
             .to_string();
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         if !id.is_empty() {
-            guard.placed_items.retain(|it| {
-                it.get("id").and_then(|v| v.as_str()) != Some(id.as_str())
-                    && it.get("item_id").and_then(|v| v.as_str()) != Some(id.as_str())
-            });
+            let is_it = |it: &Value| {
+                it.get("id").and_then(|v| v.as_str()) == Some(id.as_str())
+                    || it.get("item_id").and_then(|v| v.as_str()) == Some(id.as_str())
+            };
+            if let Some(before) = guard.placed_items.iter().find(|it| is_it(it)) {
+                keep_own(before, &mut item);
+            }
+            guard.placed_items.retain(|it| !is_it(it));
         }
         guard.placed_items.push(item.clone());
+        drop(guard);
+        self.tell_sticker(&item);
         item
     }
 
@@ -8434,27 +8446,48 @@ impl DaemonState {
     where
         F: FnOnce(&mut Map<String, Value>),
     {
-        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        for it in &mut guard.placed_items {
-            let matches = it.get("id").and_then(|v| v.as_str()) == Some(item_id)
-                || it.get("item_id").and_then(|v| v.as_str()) == Some(item_id);
-            if matches {
-                if let Some(obj) = it.as_object_mut() {
-                    f(obj);
-                    return Some(it.clone());
-                }
-            }
-        }
-        None
+        let changed = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let row = guard.placed_items.iter_mut().find(|it| {
+                it.get("id").and_then(|v| v.as_str()) == Some(item_id)
+                    || it.get("item_id").and_then(|v| v.as_str()) == Some(item_id)
+            })?;
+            f(row.as_object_mut()?);
+            row.clone()
+        };
+        self.tell_sticker(&changed);
+        Some(changed)
     }
 
     pub fn remove_board_item(&self, item_id: &str) -> Option<Value> {
-        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        let pos = guard.placed_items.iter().position(|it| {
-            it.get("id").and_then(|v| v.as_str()) == Some(item_id)
-                || it.get("item_id").and_then(|v| v.as_str()) == Some(item_id)
-        })?;
-        Some(guard.placed_items.remove(pos))
+        let removed = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let pos = guard.placed_items.iter().position(|it| {
+                it.get("id").and_then(|v| v.as_str()) == Some(item_id)
+                    || it.get("item_id").and_then(|v| v.as_str()) == Some(item_id)
+            })?;
+            guard.placed_items.remove(pos)
+        };
+        if is_sticker(&removed) {
+            self.tell_sticker_gone(item_id);
+        }
+        Some(removed)
+    }
+
+    /// Every sticker as it is stored now, for an app that has just connected.
+    pub(crate) fn sticker_rows(&self) -> Vec<Value> {
+        self.snapshot_placed_items().into_iter().filter(is_sticker).collect()
+    }
+
+    /// The app never asks about stickers: each one is sent when it is stored or changes.
+    fn tell_sticker(&self, row: &Value) {
+        if is_sticker(row) {
+            self.computer_rpc.tell_app("sticker.show", row.clone());
+        }
+    }
+
+    fn tell_sticker_gone(&self, id: &str) {
+        self.computer_rpc.tell_app("sticker.clear", json!({ "id": id }));
     }
 
     pub fn get_lead_mode(&self) -> Value {
@@ -9748,6 +9781,56 @@ mod unit_tests {
     }
 
     #[test]
+    fn the_app_hears_of_every_sticker_as_it_is_stored() {
+        let state = DaemonState::new(DaemonConfig::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.computer_rpc().attach_session_owned("app", true, tx);
+        let heard = || -> Vec<Value> { rx.try_iter().map(|raw| serde_json::from_str(&raw).unwrap()).collect() };
+
+        // A link nothing answers: it is stored as it is, so nobody fetched it.
+        let req = json!({ "item_id": "sticker:pushed", "made_by": "actor:ai", "src": "https://pictures.invalid/a.gif", "x": 10.0, "y": 20.0 });
+        let started = std::time::Instant::now();
+        state.place_sticker(req.as_object().unwrap(), "actor:ai").expect("placed");
+        let first = rx.recv_timeout(std::time::Duration::from_millis(100)).expect("sticker.show");
+        eprintln!("MEASURED stored to sent: {:?}", started.elapsed());
+        let first: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first["type"], "sticker.show");
+        assert_eq!(first["data"]["item_id"], "sticker:pushed");
+        assert_eq!(first["data"]["payload"]["src"], "https://pictures.invalid/a.gif");
+        assert_eq!(first["data"]["payload"]["own"], true);
+        heard();
+
+        // The screen layer saves it again without saying whose it is; it stays yours until the picture changes.
+        state.upsert_board_item(json!({ "id": "sticker:pushed", "item_id": "sticker:pushed", "kind": "sticker", "data": { "src": "https://pictures.invalid/a.gif" } }));
+        assert_eq!(heard()[0]["data"]["data"]["own"], true);
+        state.upsert_board_item(json!({ "id": "sticker:pushed", "item_id": "sticker:pushed", "kind": "sticker", "data": { "src": "https://pictures.invalid/other.gif" } }));
+        assert_eq!(heard()[0]["data"]["data"]["own"], Value::Null);
+
+        state.mutate_board_item("sticker:pushed", |m| { m.insert("x".into(), json!(99.0)); }).expect("moved");
+        let moved = heard();
+        assert_eq!((moved[0]["type"].clone(), moved[0]["data"]["x"].clone()), (json!("sticker.show"), json!(99.0)));
+        assert_eq!(state.sticker_rows().len(), 1);
+
+        // Other things on the screen are not stickers.
+        state.upsert_board_item(json!({ "id": "note:1", "kind": "note" }));
+        state.remove_board_item("note:1");
+        assert!(heard().is_empty());
+
+        state.delete_sticker("sticker:pushed").expect("deleted");
+        let gone = heard();
+        assert_eq!((gone.len(), gone[0]["type"].clone(), gone[0]["data"]["id"].clone()), (1, json!("sticker.clear"), json!("sticker:pushed")));
+
+        // Clearing everything says each one that left.
+        for id in ["sticker:a", "sticker:b"] {
+            state.put_placed_item(json!({ "item_id": id, "kind": "sticker", "space": "screen" }).as_object().unwrap(), "actor:ai").expect("put");
+        }
+        heard();
+        state.clear_placed_items(&Map::new());
+        let cleared: Vec<Value> = heard().iter().map(|f| f["data"]["id"].clone()).collect();
+        assert_eq!(cleared, [json!("sticker:a"), json!("sticker:b")]);
+    }
+
+    #[test]
     fn place_sticker_resolves_starter_sticker_id_and_rejects_unsafe_src() {
         let state = DaemonState::new(DaemonConfig::default());
         let ok_req = json!({
@@ -9760,7 +9843,7 @@ mod unit_tests {
             .place_sticker(ok_req.as_object().unwrap(), "actor:claude")
             .expect("viral sticker id resolves");
         let src = res["placed"]["payload"]["src"].as_str().unwrap_or("");
-        assert!(src.contains("/api/stickers/asset/y2k-chrome-3d/y2k-soap-bubble.png"));
+        assert!(src.contains("/api/stickers/asset/y2k-chrome-3d/y2k-soap-bubble.webp"));
         assert!(res["placed"]["payload"]["local_cache_path"].as_str().is_some());
         assert_eq!(res["placed"]["made_by"], json!("actor:claude"));
 

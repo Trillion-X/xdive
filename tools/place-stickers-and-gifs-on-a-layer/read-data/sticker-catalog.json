@@ -1,5 +1,5 @@
 {
-  "_what": "Open-DATA viral sticker packs (Y2K Chrome 3D + Unhinged Meme Cutouts). Pure 512x512 alpha=0 PNG files served cleanly via /api/stickers/asset/<pack>/<file> and bundled in Resources/Stickers/.",
+  "_what": "Open-DATA viral sticker packs (Y2K Chrome 3D + Unhinged Meme Cutouts). Pure 512x512 see-through WebP files served cleanly via /api/stickers/asset/<pack>/<file> and bundled in Resources/Stickers/.",
   "schema": "trillion.sticker-catalog.v2",
   "pack_id": "viral-stickers-v2",
   "packs": [
@@ -37,16 +37,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-soap-bubble.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-soap-bubble.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-soap-bubble.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-soap-bubble.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-jellyfish",
@@ -63,16 +64,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-jellyfish.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-jellyfish.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-jellyfish.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-jellyfish.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-balloon-dog",
@@ -89,16 +91,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-balloon-dog.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-balloon-dog.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-balloon-dog.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-balloon-dog.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-glossy-lips",
@@ -115,16 +118,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-glossy-lips.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-glossy-lips.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-glossy-lips.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-glossy-lips.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-vinyl-bow",
@@ -141,16 +145,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-vinyl-bow.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-vinyl-bow.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-vinyl-bow.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-vinyl-bow.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-chrome-daisy",
@@ -167,16 +172,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-chrome-daisy.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-daisy.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-chrome-daisy.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-daisy.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-disco-heart",
@@ -193,16 +199,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-disco-heart.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-disco-heart.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-disco-heart.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-disco-heart.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-marble-bust",
@@ -219,16 +226,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-marble-bust.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-marble-bust.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-marble-bust.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-marble-bust.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-therapist-phone",
@@ -246,16 +254,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-therapist-phone.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-therapist-phone.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-therapist-phone.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-therapist-phone.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": false }
     },
     {
       "id": "y2k-chrome-3d:y2k-chrome-star",
@@ -271,16 +280,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-chrome-star.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-star.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-chrome-star.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-star.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-crystal-butterfly",
@@ -296,16 +306,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-crystal-butterfly.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-crystal-butterfly.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-crystal-butterfly.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-crystal-butterfly.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-chrome-cherries",
@@ -322,16 +333,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-chrome-cherries.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-cherries.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-chrome-cherries.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-cherries.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-puffy-heart",
@@ -348,16 +360,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-puffy-heart.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-puffy-heart.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-puffy-heart.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-puffy-heart.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-holo-music-note",
@@ -374,16 +387,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-holo-music-note.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-holo-music-note.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-holo-music-note.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-holo-music-note.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-chrome-headphones",
@@ -400,16 +414,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-chrome-headphones.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-headphones.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-chrome-headphones.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-headphones.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-rainbow-cd",
@@ -427,16 +442,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-rainbow-cd.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-rainbow-cd.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-rainbow-cd.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-rainbow-cd.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-chrome-lightning",
@@ -453,16 +469,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-chrome-lightning.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-lightning.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-chrome-lightning.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-lightning.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-melting-smiley",
@@ -479,16 +496,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-melting-smiley.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-melting-smiley.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-melting-smiley.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-melting-smiley.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-lava-lamp",
@@ -505,16 +523,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-lava-lamp.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-lava-lamp.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-lava-lamp.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-lava-lamp.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-holo-dice",
@@ -531,16 +550,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-holo-dice.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-holo-dice.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-holo-dice.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-holo-dice.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-chrome-wings",
@@ -557,16 +577,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-chrome-wings.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-wings.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-chrome-wings.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-wings.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-sparkle-star",
@@ -583,16 +604,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-sparkle-star.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-sparkle-star.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-sparkle-star.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-sparkle-star.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-chrome-strawberry",
@@ -609,16 +631,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-chrome-strawberry.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-strawberry.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-chrome-strawberry.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-strawberry.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "y2k-chrome-3d:y2k-chrome-cursor",
@@ -636,16 +659,17 @@
       ],
       "media_kind": "sticker",
       "animated": false,
-      "file": "y2k-chrome-3d/y2k-chrome-cursor.png",
-      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-cursor.png",
-      "mime": "image/png",
+      "file": "y2k-chrome-3d/y2k-chrome-cursor.webp",
+      "asset_url": "/api/stickers/asset/y2k-chrome-3d/y2k-chrome-cursor.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-knife-chick",
@@ -663,16 +687,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-knife-chick.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-knife-chick.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-knife-chick.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-knife-chick.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": false }
     },
     {
       "id": "unhinged-meme-stickers:meme-goofy-chihuahua",
@@ -689,16 +714,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-goofy-chihuahua.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-goofy-chihuahua.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-goofy-chihuahua.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-goofy-chihuahua.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-need-this-brain",
@@ -715,16 +741,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-need-this-brain.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-need-this-brain.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-need-this-brain.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-need-this-brain.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": false }
     },
     {
       "id": "unhinged-meme-stickers:meme-skill-issue-cat",
@@ -741,16 +768,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-skill-issue-cat.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-skill-issue-cat.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-skill-issue-cat.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-skill-issue-cat.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-bs-repellent",
@@ -767,16 +795,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-bs-repellent.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-bs-repellent.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-bs-repellent.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-bs-repellent.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-admit-one-chaos",
@@ -792,16 +821,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-admit-one-chaos.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-admit-one-chaos.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-admit-one-chaos.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-admit-one-chaos.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-excujme-cat",
@@ -818,16 +848,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-excujme-cat.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-excujme-cat.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-excujme-cat.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-excujme-cat.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-peace-hamster",
@@ -844,16 +875,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-peace-hamster.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-peace-hamster.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-peace-hamster.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-peace-hamster.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-sass-goose-no",
@@ -870,16 +902,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-sass-goose-no.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-sass-goose-no.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-sass-goose-no.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-sass-goose-no.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-my-code-raccoon",
@@ -896,16 +929,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-my-code-raccoon.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-my-code-raccoon.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-my-code-raccoon.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-my-code-raccoon.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-im-fine-kitten",
@@ -922,16 +956,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-im-fine-kitten.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-im-fine-kitten.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-im-fine-kitten.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-im-fine-kitten.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-deal-with-it-duck",
@@ -947,16 +982,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-deal-with-it-duck.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-deal-with-it-duck.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-deal-with-it-duck.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-deal-with-it-duck.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-screaming-opossum",
@@ -973,16 +1009,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-screaming-opossum.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-screaming-opossum.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-screaming-opossum.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-screaming-opossum.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-let-him-cook",
@@ -999,16 +1036,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-let-him-cook.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-let-him-cook.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-let-him-cook.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-let-him-cook.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-this-is-fine-mug",
@@ -1025,16 +1063,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-this-is-fine-mug.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-this-is-fine-mug.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-this-is-fine-mug.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-this-is-fine-mug.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": false }
     },
     {
       "id": "unhinged-meme-stickers:meme-404-brain",
@@ -1052,16 +1091,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-404-brain.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-404-brain.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-404-brain.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-404-brain.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": false }
     },
     {
       "id": "unhinged-meme-stickers:meme-galaxy-brain",
@@ -1077,16 +1117,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-galaxy-brain.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-galaxy-brain.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-galaxy-brain.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-galaxy-brain.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-certified-yapper",
@@ -1103,16 +1144,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-certified-yapper.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-certified-yapper.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-certified-yapper.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-certified-yapper.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-side-eye-llama",
@@ -1129,16 +1171,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-side-eye-llama.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-side-eye-llama.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-side-eye-llama.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-side-eye-llama.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-howdy-frog",
@@ -1155,16 +1198,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-howdy-frog.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-howdy-frog.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-howdy-frog.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-howdy-frog.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-touch-grass",
@@ -1180,16 +1224,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-touch-grass.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-touch-grass.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-touch-grass.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-touch-grass.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-locked-in-squirrel",
@@ -1206,16 +1251,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-locked-in-squirrel.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-locked-in-squirrel.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-locked-in-squirrel.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-locked-in-squirrel.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-still-waiting",
@@ -1232,16 +1278,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-still-waiting.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-still-waiting.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-still-waiting.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-still-waiting.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     },
     {
       "id": "unhinged-meme-stickers:meme-ship-it-shiba",
@@ -1258,16 +1305,17 @@
       ],
       "media_kind": "meme",
       "animated": false,
-      "file": "unhinged-meme-stickers/meme-ship-it-shiba.png",
-      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-ship-it-shiba.png",
-      "mime": "image/png",
+      "file": "unhinged-meme-stickers/meme-ship-it-shiba.webp",
+      "asset_url": "/api/stickers/asset/unhinged-meme-stickers/meme-ship-it-shiba.webp",
+      "mime": "image/webp",
       "transparent": true,
       "width": 512,
       "height": 512,
       "default_size": {
         "width": 168,
         "height": 168
-      }
+      },
+      "licence": { "made_with": "Google's image tool", "made_on": "2026-12-20", "reference_picture": false, "may_pass_on": true }
     }
   ]
 }

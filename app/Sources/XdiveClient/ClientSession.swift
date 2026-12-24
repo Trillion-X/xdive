@@ -406,7 +406,13 @@ public final class ClientSession {
         if config.desktopID == nil { installCrashRelease() }
     }
 
+    private func dropStickers() {
+        guard config.desktopID == nil else { return }  // the person's screen has them
+        if Thread.isMainThread { MainActor.assumeIsolated { StickerDirectOverlayController.shared.clearAll() } }
+    }
+
     public func close() {
+        dropStickers()
         stopped = true
         connection.onEvent = nil
         connection.onOpen = nil
@@ -1343,11 +1349,17 @@ public final class ClientSession {
             guard !brainVerified else { return }  // one per session
             if let c = try? env.payload(SessionCreated.self), created(c) {
                 sessionID = c.session
+                dropStickers()  // this session says its own
                 brainSpeaks = c.speaks == true
                 seenCmds.reset()  // a new session numbers its commands from 1 again
                 overlay?.screenLayer.loadLiveDaemonIfReachable()
                 events.connected(c)
             }
+        case "sticker.show":
+            // handle runs on the main queue (BrainConnection).
+            MainActor.assumeIsolated { StickerDirectOverlayController.shared.show(env.data.anyValue as? [String: Any] ?? [:]) }
+        case "sticker.clear":
+            if let id = env.data["id"]?.string { MainActor.assumeIsolated { StickerDirectOverlayController.shared.clear(id: id) } }
         case EventType.labelUpdated:
             if let l = try? env.payload(LabelUpdated.self) {
                 // The first response can take seconds. A confirmation
