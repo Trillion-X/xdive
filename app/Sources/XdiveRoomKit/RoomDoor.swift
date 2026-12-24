@@ -48,10 +48,10 @@ struct RoomDoor: View {
         .animation(.room(isStill), value: camera.state)
         .animation(.room(isStill), value: copied.isThere)
         .animation(.room(isStill), value: problem)
-        .onChange(of: room.trouble, initial: true) { _, words in if let words { wrong(words) } }
+        .onChange(of: room.trouble, initial: true) { _, words in if let words { wrong(words, stays: true) } }
         .onAppear { camera.wake(); copied.look() }
         .onDisappear { camera.sleep() }
-        .onChange(of: scenePhase) { _, now in if now == .active { camera.wake(); copied.look() } else { camera.sleep() } }
+        .onChange(of: scenePhase) { _, now in if now == .active { camera.wake(); copied.look() } else { camera.sleep() }; if now == .background { problem = nil } }
         .onChange(of: camera.found) { _, found in if let found { Task { await see(found) } } }
     }
 
@@ -164,14 +164,15 @@ struct RoomDoor: View {
         }
     }
 
-    private func wrong(_ words: String) {
+    /// What was wrong is said for a moment. It stays when it is why this door is here at all: the link they tapped opened no room.
+    private func wrong(_ words: String, stays: Bool = false) {
         problem = words
         wrongs += 1
         room.feel(.wrong)
-        Task {
+        if !stays { Task {
             try? await Task.sleep(nanoseconds: 2_800_000_000)
             if problem == words { problem = nil; code = "" }
-        }
+        } }
     }
 }
 
