@@ -466,7 +466,7 @@ export class ScreenLayerHostApp {
       createLayer: (name) => this.createLayer(name),
       filter: (partial) => this.setFilters(partial),
       saveSession: (name) => this.saveSession(name),
-      replay: (sessionId, options) => this.replaySession(sessionId, options, true),
+      replay: (sessionId, options, isHeld) => this.replaySession(sessionId, options, isHeld),
       backToNow: () => this.exitReplay(),
     };
 
@@ -609,7 +609,8 @@ export class ScreenLayerHostApp {
   private wireViewportInput(): void {
     // Track Space key for pan + Delete/Backspace to remove selected mark or item
     window.addEventListener('keydown', (e) => {
-      if (this.isEditingInput(e.target)) return;
+      // While something is open over the page, the keys belong to that.
+      if (this.isEditingInput(e.target) || document.querySelector('dialog[open], [aria-modal="true"]:not([hidden])')) return;
       if (e.code === 'Space') {
         this.spacePressed = true;
         this.viewportEl.classList.add('is-pan-ready');

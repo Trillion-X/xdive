@@ -20,7 +20,8 @@ export interface PanelCallbacks {
   createLayer: (name: string) => void;
   filter: (partial: Partial<ScreenLayerFilterState>) => void;
   saveSession: (name?: string) => void;
-  replay: (sessionId: string, options: { positionRatio: number; play: boolean }) => void;
+  /** `isHeld`: the slider is in your hand, so the panel stays as it is until you let go. */
+  replay: (sessionId: string, options: { positionRatio: number; play: boolean }, isHeld?: boolean) => void;
   backToNow: () => void;
 }
 
@@ -131,7 +132,9 @@ export function replayPanel(sessions: readonly SessionSnapshotRecord[], replay: 
     type: 'range', min: '0', max: '100', step: '1', value: String(total > 0 ? Math.round((at / total) * 100) : 100),
     'aria-label': 'Where in the replay', data: { testid: 'session-replay-scrubber' },
   });
-  slider.addEventListener('input', () => on.replay(session, { positionRatio: Number(slider.value) / 100, play: false }));
+  for (const [event, isHeld] of [['input', true], ['change', false]] as const) {
+    slider.addEventListener(event, () => on.replay(session, { positionRatio: Number(slider.value) / 100, play: false }, isHeld));
+  }
   return el(
     'div', 'sl-panel is-wide', { data: { testid: 'sessions-drawer' } },
     el(

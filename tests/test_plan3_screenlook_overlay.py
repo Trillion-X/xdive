@@ -1,11 +1,9 @@
-"""Plan 3 Task T3 verification suite:
-- Zero Tailwind-indigo (#6366f1 / 99, 102, 241) and zero dark-blue slate slop
-- Canonical tools/screen-look token inheritance (dark/light + setTheme + per-layer look_ref/accent)
-- Byte-identical sync between tools/screens/show/built and app Resources/ScreenLayer
-- Draggable viewport-clamped drawing toolbar + interactive item drag/resize + SVG mark select/move
-- Per-layer live opacity slider, multi-select checkboxes, Merge Selected (preserving made_by), View All
-- Compact Sessions / Replay drawer emitting session:save, session:list, session:replay
-All live browser assertions run in headless Obscura (zero Playwright / Chromium).
+"""The drawing page wears the Screen Look:
+- no Tailwind indigo and no dark-blue slate
+- its colours come from tools/screen-look: dark, light, setTheme, and a look of its own for one layer
+- the page in tools/screens/show/built and its copies in the app and in the page a friend opens are the same bytes
+
+What a person does with it is tested in tools/screens/test/drawing-on-your-screen.test.mjs.
 """
 
 from __future__ import annotations
@@ -26,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 SCREENS_SRC = REPO_ROOT / "tools" / "screens" / "show" / "screen-layer-host"
 SCREENS_BUILT = REPO_ROOT / "tools" / "screens" / "show" / "built"
 APP_BUNDLE_RES = REPO_ROOT / "app" / "Sources" / "XdiveClient" / "Resources" / "ScreenLayer"
+FRIENDS_PAGE = REPO_ROOT / "tools" / "share-live-screens-and-surfaces" / "show"
 SCREEN_LOOK_HELPER = REPO_ROOT / "tools" / "screen-look" / "read-data" / "overlay-look-tokens.js"
 
 FORBIDDEN_PATTERNS = [
@@ -51,7 +50,7 @@ REQUIRED_LOOK_TOKENS = [
     "--shadow-floating",
 ]
 
-# GitHub's machines don't have the obscura browser; a Mac that has it runs these three.
+# GitHub's machines don't have the obscura browser; a Mac that has it runs this.
 needs_obscura = pytest.mark.skipif(shutil.which("obscura") is None, reason="needs the obscura browser on PATH")
 
 
@@ -171,11 +170,13 @@ def test_built_css_defines_canonical_tokens_and_resources_are_synced() -> None:
     for token in REQUIRED_LOOK_TOKENS:
         assert f"{token}:" in built_css, f"Missing generated screen-look token {token} in built CSS"
 
-    # Bundled Resources/ScreenLayer copies match tools/screens/show/built 100%.
-    for filename in ("screen-layer-host.css", "screen-layer-host.js", "screen-layer-host.html"):
-        assert (APP_BUNDLE_RES / filename).read_bytes() == (SCREENS_BUILT / filename).read_bytes(), (
-            f"Bundled Resources/ScreenLayer/{filename} is out of sync with tools/screens/show/built/{filename}"
-        )
+    # The app's copy and the one in the page a friend opens are the same bytes.
+    for folder, kinds in ((APP_BUNDLE_RES, ("css", "js", "html")), (FRIENDS_PAGE, ("css", "js"))):
+        for kind in kinds:
+            name = f"screen-layer-host.{kind}"
+            assert (folder / name).read_bytes() == (SCREENS_BUILT / name).read_bytes(), (
+                f"{folder / name} is old: run tools/screens/do-work/build-screen-layer-host.mjs"
+            )
 
 
 @needs_obscura
@@ -218,188 +219,3 @@ def test_live_set_theme_and_per_layer_look_ref_in_obscura() -> None:
     assert res["cardLookRef"] == "studio-emerald"
     assert res["cardAccent"] == "#16865c"
     assert res["rootAccent"] == "#ff1d1d"
-
-
-@needs_obscura
-def test_draggable_toolbar_item_move_resize_and_mark_select_move_in_obscura() -> None:
-    js = """
-    (() => {
-      const b = window.xdiveLayerBridge;
-      const events = [];
-      b.onEvent((ev) => events.push(ev));
-      b.setInteractive(true);
-
-      const mkPtr = (type, init) => {
-        const ev = new PointerEvent(type, { bubbles: true, cancelable: true, ...init });
-        for (const k of ['button', 'pointerId', 'clientX', 'clientY']) {
-          if (k in init && ev[k] !== init[k]) {
-            Object.defineProperty(ev, k, { value: init[k], configurable: true });
-          }
-        }
-        return ev;
-      };
-
-      // 1. Drag toolbar via grip handle & verify floating coordinates + viewport clamp
-      const handle = document.querySelector('[data-testid="toolbar-drag-handle"]');
-      const rect = handle.getBoundingClientRect();
-      handle.dispatchEvent(mkPtr('pointerdown', { button: 0, pointerId: 1, clientX: rect.left + 4, clientY: rect.top + 4 }));
-      window.dispatchEvent(mkPtr('pointermove', { pointerId: 1, clientX: rect.left + 120, clientY: rect.top - 180 }));
-      window.dispatchEvent(mkPtr('pointerup', { pointerId: 1, clientX: rect.left + 120, clientY: rect.top - 180 }));
-      const afterDrag = b.getState();
-
-      // Extreme drag out of bounds should clamp cleanly inside viewport
-      handle.dispatchEvent(mkPtr('pointerdown', { button: 0, pointerId: 2, clientX: 200, clientY: 200 }));
-      window.dispatchEvent(mkPtr('pointermove', { pointerId: 2, clientX: 99999, clientY: -9999 }));
-      window.dispatchEvent(mkPtr('pointerup', { pointerId: 2, clientX: 99999, clientY: -9999 }));
-      const afterClamp = b.getState();
-
-      // 2. Drag placed item header & resize handle
-      b.putItem({ id: 'card-move', kind: 'note', title: 'Movable', x: 100, y: 120, width: 260, height: 150, data: { text: 'drag me' } });
-      const header = document.querySelector('[data-item-id="card-move"] .sl-item-header');
-      header.dispatchEvent(mkPtr('pointerdown', { button: 0, pointerId: 3, clientX: 150, clientY: 130 }));
-      window.dispatchEvent(mkPtr('pointermove', { pointerId: 3, clientX: 240, clientY: 210 }));
-      window.dispatchEvent(mkPtr('pointerup', { pointerId: 3, clientX: 240, clientY: 210 }));
-
-      const resizer = document.querySelector('[data-item-id="card-move"] [data-testid="item-resize-handle"]');
-      resizer.dispatchEvent(mkPtr('pointerdown', { button: 0, pointerId: 4, clientX: 360, clientY: 270 }));
-      window.dispatchEvent(mkPtr('pointermove', { pointerId: 4, clientX: 460, clientY: 350 }));
-      window.dispatchEvent(mkPtr('pointerup', { pointerId: 4, clientX: 460, clientY: 350 }));
-      const movedCard = b.getState().items.find((i) => i.id === 'card-move');
-
-      // 3. Drawn SVG mark select & drag with Select/Move tool
-      b.pushOperation({ id: 'op-line', kind: 'line', points: [[300, 300], [450, 300]], color: '#ff1d1d' });
-      const selectBtn = document.querySelector('[data-tool-id="tool:select-move"]');
-      selectBtn.click();
-      const vp = document.querySelector('[data-testid="screen-layer-viewport"]');
-      vp.dispatchEvent(mkPtr('pointerdown', { button: 0, pointerId: 5, clientX: 350, clientY: 300 }));
-      vp.dispatchEvent(mkPtr('pointermove', { pointerId: 5, clientX: 410, clientY: 340 }));
-      vp.dispatchEvent(mkPtr('pointerup', { pointerId: 5, clientX: 410, clientY: 340 }));
-      const opsAfterMove = b.getState().operations;
-      const moveOp = opsAfterMove.find((o) => o.toolRef === 'tool:select-move');
-
-      return JSON.stringify({
-        toolbarDock: afterDrag.toolbarDock,
-        toolbarPos: afterDrag.toolbarPosition,
-        clampedPos: afterClamp.toolbarPosition,
-        innerWidth: window.innerWidth,
-        innerHeight: window.innerHeight,
-        movedCard: { x: movedCard.x, y: movedCard.y, width: movedCard.width, height: movedCard.height },
-        hasToolbarMoveEvent: events.some((e) => e.type === 'toolbar:move'),
-        hasItemMoveEvent: events.some((e) => e.type === 'item:move'),
-        hasItemResizeEvent: events.some((e) => e.type === 'item:resize'),
-        hasMarkMoveOp: Boolean(moveOp),
-      });
-    })()
-    """
-    res = _run_obscura_eval("offline=1&interactive=1&theme=dark", js)
-    assert res["toolbarDock"] == "floating"
-    assert res["toolbarPos"] is not None
-    assert 8 <= res["clampedPos"]["x"] <= res["innerWidth"] - 8
-    assert 8 <= res["clampedPos"]["y"] <= res["innerHeight"] - 8
-    assert res["movedCard"] == {"x": 190, "y": 200, "width": 360, "height": 230}
-    assert res["hasToolbarMoveEvent"] is True
-    assert res["hasItemMoveEvent"] is True
-    assert res["hasItemResizeEvent"] is True
-    assert res["hasMarkMoveOp"] is True
-
-
-@needs_obscura
-def test_layer_algebra_opacity_multiselect_merge_view_all_and_session_replay_in_obscura() -> None:
-    js = """
-    (() => {
-      const b = window.xdiveLayerBridge;
-      const events = [];
-      b.onEvent((ev) => events.push(ev));
-      b.setInteractive(true);
-      b.setLayers([
-        { path: '/workspace/a', name: 'Layer A', made_by: 'actor:jibran', visible: true, opacity: 1 },
-        { path: '/workspace/b', name: 'Layer B', made_by: 'actor:claude', visible: true, opacity: 1 },
-        { path: '/workspace/c', name: 'Layer C', made_by: 'actor:maya', visible: false, opacity: 0 },
-      ]);
-      b.pushOperation({ id: 'op-a', kind: 'line', points: [[40, 40], [180, 40]], layer_path: '/workspace/a', made_by: 'actor:jibran' });
-      b.pushOperation({ id: 'op-b', kind: 'line', points: [[40, 90], [180, 90]], layer_path: '/workspace/b', made_by: 'actor:claude' });
-      b.putItem({ id: 'item-b', kind: 'note', title: 'From B', layer_path: '/workspace/b', made_by: 'actor:claude', x: 50, y: 120, width: 220, height: 120, data: { text: 'hello' } });
-      b.setState({ layersHudOpen: true });
-
-      // 1. Live opacity slider on Layer B -> 40%
-      const sliderB = document.querySelector('[data-testid="layer-opacity-slider"][data-layer-path="/workspace/b"]');
-      sliderB.value = '40';
-      sliderB.dispatchEvent(new Event('input', { bubbles: true }));
-      sliderB.dispatchEvent(new Event('change', { bubbles: true }));
-      const cardBOpacity = document.querySelector('[data-item-id="item-b"]')?.style?.opacity;
-      const markBOpacity = document.querySelector('g[data-layer-path="/workspace/b"]')?.getAttribute('opacity');
-
-      // 2. Solo Layer A, then click View All -> restores Layer C visibility & clears solo!
-      document.querySelector('[data-testid="layer-solo-btn"][data-layer-path="/workspace/a"]').click();
-      const soloBeforeViewAll = b.getState().soloLayerPath;
-      document.querySelector('[data-testid="layers-view-all"]').click();
-      const stateAfterViewAll = b.getState();
-
-      // 3. Multi-select checkboxes for Layer A + Layer B -> Merge Selected (preserves made_by!)
-      const checkA = document.querySelector('[data-testid="layer-select-checkbox"][data-layer-path="/workspace/a"]');
-      const checkB = document.querySelector('[data-testid="layer-select-checkbox"][data-layer-path="/workspace/b"]');
-      checkA.checked = true;
-      checkA.dispatchEvent(new Event('change', { bubbles: true }));
-      checkB.checked = true;
-      checkB.dispatchEvent(new Event('change', { bubbles: true }));
-      const mergeBtn = document.querySelector('[data-testid="layers-merge-selected"]');
-      const mergeDisabledBeforeClick = mergeBtn.disabled;
-      mergeBtn.click();
-      const stateAfterMerge = b.getState();
-      const mergedItemB = stateAfterMerge.items.find((i) => i.id === 'item-b');
-      const mergedOpB = stateAfterMerge.operations.find((o) => o.id === 'op-b');
-      const mergedTargetLayer = stateAfterMerge.layers.find((l) => l.path === '/workspace/a');
-
-      // 4. Open Sessions drawer -> Save session, Refresh (session:list), and Scrub Replay (session:replay)
-      document.querySelector('[data-testid="sessions-toggle"]').click();
-      const nameInput = document.querySelector('[data-testid="session-name-input"]');
-      nameInput.value = 'Sprint Review';
-      document.querySelector('[data-testid="session-save-btn"]').click();
-      document.querySelector('[data-testid="session-list-btn"]').click();
-      const scrubber = document.querySelector('[data-testid="session-replay-scrubber"]');
-      scrubber.value = '50';
-      scrubber.dispatchEvent(new Event('input', { bubbles: true }));
-      const replayMarksCount = document.querySelectorAll('g[data-mark-ref]').length;
-
-      return JSON.stringify({
-        cardBOpacity,
-        markBOpacity,
-        soloBeforeViewAll,
-        soloAfterViewAll: stateAfterViewAll.soloLayerPath,
-        allVisibleAfterViewAll: stateAfterViewAll.layers.every((l) => l.visible && l.opacity > 0),
-        mergeDisabledBeforeClick,
-        layerCountAfterMerge: stateAfterMerge.layers.length,
-        mergedFromLayers: mergedTargetLayer?.merged_from_layers || [],
-        mergedItemBLayer: mergedItemB?.layer_path,
-        mergedItemBMadeBy: mergedItemB?.made_by,
-        mergedOpBLayer: mergedOpB?.layerPath,
-        mergedOpBMadeBy: mergedOpB?.madeBy,
-        replayMarksCount,
-        eventTypes: [...new Set(events.map((e) => e.type))],
-      });
-    })()
-    """
-    res = _run_obscura_eval("offline=1&interactive=1&theme=dark", js)
-    assert res["cardBOpacity"] == "0.4"
-    assert res["markBOpacity"] == "0.4"
-    assert res["soloBeforeViewAll"] == "/workspace/a"
-    assert res["soloAfterViewAll"] is None
-    assert res["allVisibleAfterViewAll"] is True
-    assert res["mergeDisabledBeforeClick"] is False
-    assert res["layerCountAfterMerge"] == 2
-    assert res["mergedFromLayers"] == ["/workspace/a", "/workspace/b"]
-    assert res["mergedItemBLayer"] == "/workspace/a"
-    assert res["mergedItemBMadeBy"] == "actor:claude"
-    assert res["mergedOpBLayer"] == "/workspace/a"
-    assert res["mergedOpBMadeBy"] == "actor:claude"
-    assert res["replayMarksCount"] == 1
-    for expected_ev in (
-        "layer:opacity",
-        "layer:view_all",
-        "layer:select",
-        "layer:merge",
-        "session:save",
-        "session:list",
-        "session:replay",
-    ):
-        assert expected_ev in res["eventTypes"], f"Expected bridge event {expected_ev!r} in {res['eventTypes']}"
