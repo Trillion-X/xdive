@@ -10,6 +10,7 @@
 //! - Unified modality-agnostic decisions, atomic idempotent `auto-approve-rules.json` persistence,
 //!   and Decide-Once policy evaluation delegated to `libaction_gate.dylib` `auto_approve_op_json`.
 
+use crate::on_your_screen::{Keep, Kept};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -2083,23 +2084,31 @@ fn keep_own(before: &Value, after: &mut Value) {
     }
 }
 
+/// An item somebody has to answer.
+fn is_question(item: &Value) -> bool {
+    let is = |key: &str, says: &dyn Fn(&str) -> bool| item[key].as_str().is_some_and(says);
+    is("kind", &|kind| kind.eq_ignore_ascii_case("decision") || kind.eq_ignore_ascii_case("proactive_suggestion"))
+        || is("item_id", &|id| id.starts_with("decision:") || id.starts_with("proactive:"))
+        || item["payload"]["choices"].is_array()
+}
+
 struct InnerState {
     listeners: BTreeMap<String, Listener>,
     spawned_peers: BTreeMap<String, SpawnedPeer>,
     actor_roles: BTreeMap<String, String>,
     kicked_actors: Vec<Value>,
     active_presents: Vec<ActivePresentHandle>,
-    placed_items: Vec<Value>,
+    placed_items: Kept<Vec<Value>>,
     decisions: BTreeMap<String, Decision>,
     desk_events: VecDeque<DeskEvent>,
     next_desk_seq: u64,
     fallback_mailbox: FallbackMailboxStore,
     known_chats: HashSet<String>,
     compiled_policy_id: Option<String>,
-    layers: Vec<Value>,
+    layers: Kept<Vec<Value>>,
     active_layer_path: String,
-    links: Vec<crate::screen_layer::BoardLink>,
-    comments_by_item: BTreeMap<String, Vec<crate::screen_layer::BoardComment>>,
+    links: Kept<Vec<crate::screen_layer::BoardLink>>,
+    comments_by_item: Kept<BTreeMap<String, Vec<crate::screen_layer::BoardComment>>>,
     clutter_budget: Value,
     speech_focus: Value,
     lead_mode: Value,
@@ -2264,17 +2273,17 @@ impl DaemonState {
                 actor_roles: BTreeMap::new(),
                 kicked_actors: init_kicked_actors,
                 active_presents: Vec::new(),
-                placed_items: Vec::new(),
+                placed_items: Kept::default(),
                 decisions: BTreeMap::new(),
                 desk_events: VecDeque::with_capacity(DESK_EVENTS_MAX),
                 next_desk_seq: 1,
                 fallback_mailbox: FallbackMailboxStore::default(),
                 known_chats: HashSet::new(),
                 compiled_policy_id: None,
-                layers: crate::screen_layer::default_layers_vec(),
+                layers: crate::screen_layer::default_layers_vec().into(),
                 active_layer_path: DEFAULT_ACTIVE_LAYER.to_string(),
-                links: Vec::new(),
-                comments_by_item: BTreeMap::new(),
+                links: Kept::default(),
+                comments_by_item: Kept::default(),
                 clutter_budget,
                 speech_focus: json!({
                     "utterance": "",
@@ -6581,7 +6590,7 @@ impl DaemonState {
                     }
                     let placed = resp.get("placed").cloned().unwrap_or(Value::Null);
                     if let Some(next_items) = resp.get("items").and_then(|v| v.as_array()) {
-                        guard.placed_items = next_items.clone();
+                        *guard.placed_items = next_items.clone();
                     }
                     (placed, guard.placed_items.len())
                 } else {
@@ -6601,11 +6610,6 @@ impl DaemonState {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let raw_kind = placed
-            .get("kind")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
         let made_by = placed
             .get("made_by")
             .and_then(|v| v.as_str())
@@ -6613,13 +6617,7 @@ impl DaemonState {
             .to_string();
         let payload = placed.get("payload").cloned().unwrap_or_else(|| json!({}));
 
-        let is_decision = raw_kind.eq_ignore_ascii_case("decision")
-            || raw_kind.eq_ignore_ascii_case("proactive_suggestion")
-            || item_id.starts_with("decision:")
-            || item_id.starts_with("proactive:")
-            || payload.get("choices").and_then(|v| v.as_array()).is_some();
-
-        if is_decision {
+        if is_question(&placed) {
             let mut dec_body = Map::new();
             dec_body.insert("decision_id".to_string(), Value::String(item_id.clone()));
             dec_body.insert("item_id".to_string(), Value::String(item_id));
@@ -6733,7 +6731,7 @@ impl DaemonState {
                 if resp.get("ok") == Some(&Value::Bool(true)) {
                     let removed = resp.get("removed").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                     if let Some(next_items) = resp.get("items").and_then(|v| v.as_array()) {
-                        guard.placed_items = next_items.clone();
+                        *guard.placed_items = next_items.clone();
                     }
                     break 'cleared json!({
                         "removed": removed,
@@ -8428,6 +8426,34 @@ impl DaemonState {
             .unwrap_or_default()
     }
 
+    /// Everything on the screen that is there again after a restart, each under the name of its file.
+    pub(crate) fn each_kept(&self, visit: &mut dyn FnMut(&'static str, &mut dyn Keep)) {
+        visit("lines", &mut self.screen_items.write().unwrap_or_else(|e| e.into_inner()).marks);
+        {
+            let mut own = self.screen_safety.write().unwrap_or_else(|e| e.into_inner());
+            visit("pens", &mut own.styles);
+            visit("tools", &mut own.tools);
+            visit("replays", &mut own.sessions);
+        }
+        let mut board = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        visit("items", &mut board.placed_items);
+        visit("layers", &mut board.layers);
+        visit("links", &mut board.links);
+        visit("comments", &mut board.comments_by_item);
+    }
+
+    /// Lines taken off long ago, questions nobody waits for any more, captions, and what a friend put there.
+    pub(crate) fn forget_what_is_over(&self, now: f64) {
+        let mut items = self.screen_items.write().unwrap_or_else(|e| e.into_inner());
+        if !items.marks.is_empty() {
+            crate::on_your_screen::forget_long_gone(&mut items.marks, now);
+        }
+        let mut board = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if !board.placed_items.is_empty() {
+            board.placed_items.retain(|item| item["persistence"] != "ephemeral" && item["kind"] != "voice-line" && !is_question(item));
+        }
+    }
+
     pub fn snapshot_placed_items(&self) -> Vec<Value> {
         self.inner
             .read()
@@ -8806,6 +8832,7 @@ impl DaemonState {
         let all_for_item = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             let entry = guard.comments_by_item.entry(iid.to_string()).or_default();
+            entry.retain(|c| c.id != comment.id);
             entry.push(comment.clone());
             entry.clone()
         };

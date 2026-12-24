@@ -10,6 +10,7 @@
 //! - `GET /api/accessibility/describe/{id}`
 //! - `GET/POST /api/sessions`
 
+use crate::on_your_screen::Kept;
 use crate::state::{now_epoch_ms, now_iso_utc, DaemonState};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -28,8 +29,8 @@ fn next_id(prefix: &str) -> String {
 
 #[derive(Debug)]
 pub struct SafetyA11yStore {
-    pub styles: Vec<Value>,
-    pub tools: Vec<Value>,
+    pub styles: Kept<Vec<Value>>,
+    pub tools: Kept<Vec<Value>>,
     pub spotlight: Value,
     pub window_anchors: BTreeMap<String, Value>,
     pub action_previews: BTreeMap<String, Value>,
@@ -42,14 +43,14 @@ pub struct SafetyA11yStore {
     pub deaf_captions: Value,
     pub read_aloud: Value,
     pub layer_memory: Value,
-    pub sessions: Vec<Value>,
+    pub sessions: Kept<Vec<Value>>,
 }
 
 impl Default for SafetyA11yStore {
     fn default() -> Self {
         Self {
-            styles: Vec::new(),
-            tools: Vec::new(),
+            styles: Kept::default(),
+            tools: Kept::default(),
             spotlight: json!({ "item_id": Value::Null, "dim_opacity": 0.22 }),
             window_anchors: BTreeMap::new(),
             action_previews: BTreeMap::new(),
@@ -101,7 +102,7 @@ impl Default for SafetyA11yStore {
                 "last_layer_path": "/workspace/default",
                 "history": [],
             }),
-            sessions: Vec::new(),
+            sessions: Kept::default(),
         }
     }
 }
@@ -210,7 +211,7 @@ pub fn dispatch_safety_a11y_route(
             let style = Value::Object(obj);
             let count = {
                 let mut store = state.screen_safety_store().write().unwrap_or_else(|e| e.into_inner());
-                store.styles.push(style.clone());
+                store.styles.put(style.clone());
                 store.styles.len()
             };
             state.broadcast_ws(&json!({ "type": "mark:style", "style": style }));
@@ -226,7 +227,7 @@ pub fn dispatch_safety_a11y_route(
             let tool = Value::Object(obj);
             let count = {
                 let mut store = state.screen_safety_store().write().unwrap_or_else(|e| e.into_inner());
-                store.tools.push(tool.clone());
+                store.tools.put(tool.clone());
                 store.tools.len()
             };
             state.broadcast_ws(&json!({ "type": "mark:tool", "tool": tool }));
@@ -866,7 +867,7 @@ pub fn dispatch_safety_a11y_route(
             let session_val = Value::Object(session);
             let sessions = {
                 let mut store = state.screen_safety_store().write().unwrap_or_else(|e| e.into_inner());
-                store.sessions.push(session_val.clone());
+                store.sessions.put(session_val.clone());
                 store.sessions.clone()
             };
             state.broadcast_ws(&json!({ "type": "session:saved", "session": session_val }));

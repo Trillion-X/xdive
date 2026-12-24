@@ -318,7 +318,10 @@ fn show_on_owner_screen(state: &DaemonState, owner_items: &Mutex<BTreeMap<String
         }
         match op {
             "put" => {
-                let _ = state.put_placed_item(map, "");
+                // It goes when the friend goes, also when the service ends in between.
+                let mut map = map.clone();
+                map.insert("persistence".into(), json!("ephemeral"));
+                let _ = state.put_placed_item(&map, "");
             }
             "act" => {
                 // Only drawing reaches op_act from the room. A line that clicks, types, presses or speaks

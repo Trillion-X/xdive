@@ -33,6 +33,7 @@ pub mod mcp_stdio;
 pub mod mcp_web;
 pub mod memory_store;
 pub mod moment_tours;
+pub mod on_your_screen;
 pub mod owner_rules;
 pub mod platform;
 pub mod profiles;
@@ -76,6 +77,7 @@ pub struct DaemonHandle {
     written_url: Option<String>,
     socket_thread: Option<JoinHandle<()>>,
     http_thread: Option<JoinHandle<()>>,
+    keeper: Option<crate::on_your_screen::Keeper>,
 }
 
 impl DaemonHandle {
@@ -87,6 +89,7 @@ impl DaemonHandle {
 
         let state = Arc::new(DaemonState::new(config));
         state.surfaces_party().attach_owner(Arc::downgrade(&state));
+        let keeper = crate::on_your_screen::Keeper::start(Arc::clone(&state))?;
         let shutdown = Arc::new(AtomicBool::new(false));
 
         let http_server = HttpServer::bind(&http_host, http_port)?;
@@ -129,6 +132,7 @@ impl DaemonHandle {
             written_url,
             socket_thread: Some(socket_thread),
             http_thread: Some(http_thread),
+            keeper: Some(keeper),
         })
     }
 
@@ -167,6 +171,9 @@ impl DaemonHandle {
         }
         if let Some(h) = self.http_thread.take() {
             let _ = h.join();
+        }
+        if let Some(keeper) = self.keeper.take() {
+            keeper.end();
         }
     }
 }

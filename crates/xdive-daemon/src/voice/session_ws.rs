@@ -2503,12 +2503,6 @@ fn handle_text_frame(
             }
         }
 
-        "draw.event" => {
-            if data.get("kind").and_then(|v| v.as_str()) == Some("cleared") {
-                let _ = state.clear_placed_items(&Map::new());
-            }
-        }
-
         "media.frame.meta" => {
             if let Some(seq) = data.get("seq").and_then(|v| v.as_u64()) {
                 let w = data.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
