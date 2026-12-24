@@ -17,7 +17,6 @@ pub fn execute_decision_action(
     decision: &Decision,
     choice: &DecisionChoice,
     choice_kind: &str,
-    actor: &str,
 ) -> Value {
     let action_spec = resolve_action_spec(decision, choice);
     let knock_id = decision.metadata["knock_id"].as_str();
@@ -62,10 +61,7 @@ pub fn execute_decision_action(
             } else if let Some(ref worker_id) =
                 decision.worker_id.as_deref().filter(|w| !w.is_empty())
             {
-                let steer_text = format!(
-                    "Decision '{}' ({}) resolved by {}: {} ({})",
-                    decision.title, decision.decision_id, actor, choice.label, choice.id
-                );
+                let steer_text = format!("Answer to \"{}\": {}", decision.title, choice.label);
                 let forwarded = forward_actor_steer(state, &[worker_id.to_string()], &steer_text);
                 json!({
                     "executed": forwarded,
@@ -610,6 +606,22 @@ mod tests {
         cfg.enable_native_engines = false;
         cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
         DaemonState::new(cfg)
+    }
+
+    #[test]
+    fn an_ai_that_asks_hears_the_answer() {
+        let state = make_isolated_test_state();
+        let asked = json!({ "question": "Which day?", "options": ["Friday", "Saturday"], "made_by": "mcp_1", "worker_id": "mcp_1" });
+        let put = state.put_decision(asked.as_object().unwrap()).unwrap();
+        let id = put["decision"]["decision_id"].as_str().unwrap();
+        assert_eq!((&put["decision"]["title"], &put["decision"]["choices"][1]["label"]), (&json!("Which day?"), &json!("Saturday")));
+        let listed = |status: &str| state.list_decisions(Some(status))["decisions"].as_array().unwrap().len();
+        assert_eq!((listed("pending"), listed("resolved")), (1, 0));
+
+        state.decision_respond(id, "Friday", None, Some("user"), None, None).unwrap();
+        assert_eq!((listed("pending"), listed("resolved")), (0, 1));
+        assert_eq!(state.pop_heard_line_for_actor(None, Some("mcp_1")).unwrap().text, "Answer to \"Which day?\": Friday");
+        assert!(state.pop_heard_line_for_actor(None, Some("mcp_2")).is_none());
     }
 
     #[test]

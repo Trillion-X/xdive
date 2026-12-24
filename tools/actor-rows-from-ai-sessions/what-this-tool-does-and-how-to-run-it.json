@@ -1,7 +1,7 @@
 {
   "kind": "tool-card",
   "name": "actor-rows-from-ai-sessions",
-  "what_it_does": "Makes one actor row per recently active AI session on this computer (head/tail only, no network) and provides the unified live actor discovery, ephemeral lifecycle, and HMAC-signed two-way steering module (do-work/local_actors.py).",
-  "how_to_run_it": "python3 -I produce_actor_rows.py --out ROWS.json (the rows are also printed to standard output); import do-work/local_actors.py for LiveActorRegistry",
-  "data": "sources.json holds the session folders, the id, title, cwd, model, provider and last words of each kind of session, and how to resume it"
+  "what_it_does": "Says which AIs are on this computer and what each is doing right now, in a few safe words (Editing code, Running tests, Needs you), read from the trace its own program leaves: read only, no network, no AI has to say anything. Knows who started whom, and when two AIs change the same file. Also gives each chat thread's name, state and last words.",
+  "how_to_run_it": "actor-discovery doing (do-work/rust; {\"about\":\"<id>\"} on standard input for exactly one AI); as a library doing::answer(json) or actor_discovery_doing_json. Threads with their last words: import { createThreadReader } from do-work/what-each-ai-thread-is-doing.mjs and call read()",
+  "data": "read-data/what-an-ai-is-doing.json holds the words and the rows that turn a tool, a command or a file into one; read-data/chat-stores.json holds one row for each program that keeps a database or a log; read-data/activity-truth.json says when a program counts as idle"
 }

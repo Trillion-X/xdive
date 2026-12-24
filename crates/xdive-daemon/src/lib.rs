@@ -4,6 +4,7 @@ pub mod action_ladder;
 pub mod actors;
 pub mod app_notes;
 pub mod app_status;
+pub mod at_work;
 pub mod check_verifier;
 pub mod cli_ops;
 pub mod computer_rpc;
@@ -95,6 +96,8 @@ impl DaemonHandle {
         let http_thread = thread::Builder::new()
             .name("xdive-http-accept".to_string())
             .spawn(move || http_server.run(st_http, sd_http))?;
+
+        crate::at_work::start(Arc::clone(&state), Arc::clone(&shutdown))?;
 
         let mut written_url = None;
         if let Some(ref uf) = url_file {

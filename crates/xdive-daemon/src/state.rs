@@ -12,7 +12,7 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString};
 use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
@@ -991,6 +991,7 @@ struct ActorDiscoveryDylib {
     path: PathBuf,
     filter_processes_json: JsonFfiFn,
     discover_antigravity_json: Option<JsonFfiFn>,
+    doing_json: Option<JsonFfiFn>,
     free_string: FreeStringFn,
 }
 
@@ -1021,23 +1022,21 @@ impl ActorDiscoveryDylib {
                 if handle.is_null() {
                     continue;
                 }
-                let s_filter = dlsym(handle, c"actor_discovery_filter_processes_json".as_ptr());
-                let s_agy = dlsym(handle, c"actor_discovery_discover_antigravity_json".as_ptr());
+                let function = |name: &CStr| {
+                    let found = dlsym(handle, name.as_ptr());
+                    (!found.is_null()).then(|| std::mem::transmute::<*mut c_void, JsonFfiFn>(found))
+                };
                 let s_free = dlsym(handle, c"actor_discovery_free_string".as_ptr());
-                if s_filter.is_null() || s_free.is_null() {
+                let Some(filter_processes_json) = function(c"actor_discovery_filter_processes_json").filter(|_| !s_free.is_null()) else {
                     dlclose(handle);
                     continue;
-                }
-                let discover_antigravity_json = if s_agy.is_null() {
-                    None
-                } else {
-                    Some(std::mem::transmute::<*mut c_void, JsonFfiFn>(s_agy))
                 };
                 return Some(Self {
                     handle,
                     path: path.clone(),
-                    filter_processes_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_filter),
-                    discover_antigravity_json,
+                    filter_processes_json,
+                    discover_antigravity_json: function(c"actor_discovery_discover_antigravity_json"),
+                    doing_json: function(c"actor_discovery_doing_json"),
                     free_string: std::mem::transmute::<*mut c_void, FreeStringFn>(s_free),
                 });
             }
@@ -1045,41 +1044,26 @@ impl ActorDiscoveryDylib {
         None
     }
 
-    fn filter_processes(&self, req: &Value) -> Result<Value, String> {
-        let payload = serde_json::to_string(req)
-            .map_err(|e| format!("serialize actor_discovery req: {e}"))?;
-        let c_in =
-            CString::new(payload).map_err(|e| format!("nul byte in actor_discovery req: {e}"))?;
+    fn call(&self, function: Option<JsonFfiFn>, req: &Value) -> Result<Value, String> {
+        let function = function.ok_or("this copy of actor_discovery cannot answer that")?;
+        let request = CString::new(req.to_string()).map_err(|e| format!("nul byte in actor_discovery req: {e}"))?;
         unsafe {
-            let out_ptr = (self.filter_processes_json)(c_in.as_ptr());
+            let out_ptr = function(request.as_ptr());
             if out_ptr.is_null() {
                 return Err("actor_discovery returned null pointer".to_string());
             }
             let raw = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
             (self.free_string)(out_ptr);
-            serde_json::from_str::<Value>(&raw)
-                .map_err(|e| format!("parse actor_discovery resp: {e}"))
+            serde_json::from_str::<Value>(&raw).map_err(|e| format!("parse actor_discovery resp: {e}"))
         }
     }
 
+    fn filter_processes(&self, req: &Value) -> Result<Value, String> {
+        self.call(Some(self.filter_processes_json), req)
+    }
+
     fn discover_antigravity(&self, req: &Value) -> Result<Value, String> {
-        let Some(f) = self.discover_antigravity_json else {
-            return Err("actor_discovery_discover_antigravity_json symbol not found".to_string());
-        };
-        let payload = serde_json::to_string(req)
-            .map_err(|e| format!("serialize discover_antigravity req: {e}"))?;
-        let c_in = CString::new(payload)
-            .map_err(|e| format!("nul byte in discover_antigravity req: {e}"))?;
-        unsafe {
-            let out_ptr = f(c_in.as_ptr());
-            if out_ptr.is_null() {
-                return Err("discover_antigravity returned null pointer".to_string());
-            }
-            let raw = CStr::from_ptr(out_ptr).to_string_lossy().into_owned();
-            (self.free_string)(out_ptr);
-            serde_json::from_str::<Value>(&raw)
-                .map_err(|e| format!("parse discover_antigravity resp: {e}"))
-        }
+        self.call(self.discover_antigravity_json, req)
     }
 }
 
@@ -4243,15 +4227,6 @@ impl DaemonState {
         s.trim().to_string()
     }
 
-    fn expand_tilde_path(raw: &str) -> PathBuf {
-        if let Some(rest) = raw.strip_prefix("~/") {
-            if let Ok(home) = std::env::var("HOME") {
-                return PathBuf::from(home).join(rest);
-            }
-        }
-        PathBuf::from(raw)
-    }
-
     /// What a voice engine still needs before it can run on this Mac, in words for the person; `None` when it can.
     pub(crate) fn voice_engine_missing(eng: &Value) -> Option<String> {
         let text = |key: &str| eng.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
@@ -5318,10 +5293,13 @@ impl DaemonState {
         }
     }
 
+    /// A test's service never looks at the programs of the computer it runs on.
+    pub(crate) fn may_look_at_this_computer() -> bool {
+        !cfg!(test) && std::env::var("XDIVE_DISABLE_HOST_DISCOVERY").as_deref() != Ok("1")
+    }
+
     fn discover_local_actors_cached(&self) -> Vec<Value> {
-        if cfg!(test)
-            || std::env::var("XDIVE_DISABLE_HOST_DISCOVERY").as_deref() == Ok("1")
-        {
+        if !Self::may_look_at_this_computer() {
             return Vec::new();
         }
         let Some(ref ad) = self.engines.actor_discovery else {
@@ -5483,6 +5461,31 @@ impl DaemonState {
                     }
                 }
             }
+        }
+
+        // An AI at work in a chat program is here too, even when it never connected to xdive.
+        let known: HashSet<String> = self
+            .connected_chats()
+            .into_iter()
+            .flat_map(|(_, names)| names.into_values())
+            .chain(raw_rows.iter().filter_map(|r| r.get("session_id")?.as_str().map(String::from)))
+            .collect();
+        for row in self.ais_at_work() {
+            let text = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or("");
+            let (id, session) = (text("id"), text("session"));
+            if id.is_empty() || known.contains(id) || known.contains(session) || text("state") == "finished" {
+                continue;
+            }
+            raw_rows.push(json!({
+                "id": format!("session:{id}"),
+                "session_id": if session.is_empty() { id } else { session },
+                "provider": text("provider"),
+                "status": "working",
+                "lifecycle": "active",
+                "ephemeral": row.get("parent").is_some_and(Value::is_string),
+                "source": text("source"),
+                "where_map": row.get("known_as"),
+            }));
         }
 
         // Single canonical identity resolution via WAL `~/.xdive/identities.sqlite` (`identities.rs`)
@@ -7561,6 +7564,7 @@ impl DaemonState {
             .unwrap_or_else(|| dec_id.clone());
         let title = req
             .get("title")
+            .or_else(|| req.get("question"))
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -7606,10 +7610,14 @@ impl DaemonState {
             .unwrap_or_default();
         let choices: Vec<DecisionChoice> = req
             .get("choices")
+            .or_else(|| req.get("options"))
             .and_then(|v| v.as_array())
             .map(|arr| {
                 arr.iter()
                     .filter_map(|c| {
+                        // An answer can be just its words.
+                        let words = c.as_str().map(|w| json!({ "id": w }));
+                        let c = words.as_ref().unwrap_or(c);
                         let id = c.get("id").and_then(|v| v.as_str())?.trim().to_string();
                         if id.is_empty() {
                             return None;
@@ -7705,6 +7713,7 @@ impl DaemonState {
                         d.chosen_id.is_none()
                             && matches!(d.status.as_str(), "pending" | "open" | "")
                     }
+                    Some("resolved") => d.chosen_id.is_some(),
                     Some(s) => d.status == s,
                 })
                 .cloned()
@@ -7974,7 +7983,6 @@ impl DaemonState {
             &decision_snapshot,
             &choice,
             &choice_kind,
-            &norm_actor,
         );
 
         let result = json!({
@@ -8018,6 +8026,25 @@ impl DaemonState {
         if let Ok(mut guard) = self.ws_subscribers.lock() {
             guard.retain(|(sub_id, _)| *sub_id != id);
         }
+    }
+
+    pub(crate) fn ws_subscriber_count(&self) -> usize {
+        self.ws_subscribers.lock().map(|g| g.len()).unwrap_or(0)
+    }
+
+    pub(crate) fn ask_what_ais_do(&self, req: &Value) -> Result<Value, String> {
+        if !Self::may_look_at_this_computer() {
+            return Err("this service does not look at this computer".to_string());
+        }
+        let engine = self.engines.actor_discovery.as_ref().ok_or("libactor_discovery.dylib not loaded")?;
+        engine.call(engine.doing_json, req)
+    }
+
+    /// Every AI connected now, with the names its program gives its chat (`{"T3CODE_THREAD_ID": "…"}`).
+    pub(crate) fn connected_chats(&self) -> Vec<(String, HashMap<String, String>)> {
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let names = |l: &Listener| l.where_map.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+        guard.listeners.values().filter(|l| l.present > 0).map(|l| (l.client.clone(), names(l))).collect()
     }
 
     pub fn broadcast_ws(&self, message: &Value) {

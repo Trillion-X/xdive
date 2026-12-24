@@ -151,12 +151,9 @@ pub fn format_point_line(instruction: &str) -> Result<String, String> {
     Ok(format!("point \"{quoted}\""))
 }
 
-/// Shape `xdive_listen` return dict identically to Python `mcp/__init__.py`.
-pub fn format_listen_result(heard: Option<&Value>, background: bool) -> Value {
-    if background {
-        return json!({ "heard": false, "background": true });
-    }
-    if let Some(Value::Object(map)) = heard {
+/// What `xdive_listen` answers: the words heard, or that there were none.
+pub fn format_listen_result(heard: &Value) -> Value {
+    if let Value::Object(map) = heard {
         if !map.is_empty() {
             let mut out = Map::new();
             out.insert("heard".to_string(), Value::Bool(true));
@@ -248,14 +245,6 @@ pub fn dispatch_mcp_op(op: &str, req: &Value) -> Option<Value> {
                 Err(e) => Some(json!({ "ok": false, "error": e })),
             }
         }
-        "mcp_format_listen_result" => {
-            let heard = req.get("heard");
-            let background = req
-                .get("background")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            Some(json!({ "ok": true, "result": format_listen_result(heard, background) }))
-        }
         _ => None,
     }
 }
@@ -311,11 +300,7 @@ mod tests {
         assert_eq!(ok["handled"], true);
         assert_eq!(ok["value"]["ok"], true);
 
-        assert_eq!(format_listen_result(None, true), json!({"heard": false, "background": true}));
-        assert_eq!(format_listen_result(None, false), json!({"heard": false}));
-        assert_eq!(
-            format_listen_result(Some(&json!({"text": "hi"})), false),
-            json!({"heard": true, "text": "hi"})
-        );
+        assert_eq!(format_listen_result(&Value::Null), json!({"heard": false}));
+        assert_eq!(format_listen_result(&json!({"text": "hi"})), json!({"heard": true, "text": "hi"}));
     }
 }

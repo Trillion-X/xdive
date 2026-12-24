@@ -4164,7 +4164,7 @@ fn is_policy_or_user_denial_msg(msg: &str) -> bool {
     lc.contains("denied")
         || lc.contains("declined")
         || lc.contains("blocked:")
-        || lc.contains("drive_consent")
+        || msg == crate::computer_rpc::ONLY_THE_PERSON_ALLOWS_DRIVE
         || lc.contains("taint_firewall")
 }
 
@@ -4469,7 +4469,7 @@ mod tests {
         // Denial detection sets is_denial = true for denial_epoch bumping.
         assert!(is_policy_or_user_denial_value(&json!(["press return (declined)"])));
         assert!(is_policy_or_user_denial_value(&json!(["rm -rf / (blocked: hard_deny)"])));
-        assert!(is_policy_or_user_denial_msg("drive mode requires explicit app drive_consent"));
+        assert!(is_policy_or_user_denial_msg(crate::computer_rpc::ONLY_THE_PERSON_ALLOWS_DRIVE));
     }
 
     #[test]

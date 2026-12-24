@@ -1,6 +1,13 @@
 {
   "_what": "Single DATA source of truth for the xdive-daemon MCP tool schemas + Tier-0 Coordinator core tools. Read by both mcp_stdio.rs and CoordinatorToolCatalog.",
   "version": 1,
+  "instructions": [
+    "You are on the person's screen as a cursor with your name. It follows your work by itself: there is nothing to turn on and nothing to report.",
+    "People can click your cursor to write to you. Their words reach you as a normal message, or through xdive_listen while you wait.",
+    "To use the screen, call xdive_observe, then xdive_act with the words you see, like click @\"Send\". Use numbers only for something that has no name.",
+    "To say something out loud, call xdive_say with one or two short sentences. To ask the person to choose, call xdive_decisions with a title and choices. To see who else is here, call xdive_actors.",
+    "The person can stop you at any time. A refusal says why, and what to do next."
+  ],
   "tools": [
     {
       "id": "catalog__search",
@@ -10,7 +17,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Search all available daemon, MCP, Trillion registry, and actor tools by keywords in <1 ms using BM25.",
-      "progress_label_template": "Searching tools…",
       "tags": [
         "search",
         "discover",
@@ -52,7 +58,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Load full JSON input schemas for 1 to 8 discovered tool IDs into the active turn so they can be called directly.",
-      "progress_label_template": "Loading tool schemas…",
       "tags": [
         "hydrate",
         "load",
@@ -93,7 +98,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Inspect live connected teammates and actors (human, AI, or script), their status, idle time, and current work.",
-      "progress_label_template": "Checking connected teammates…",
       "tags": [
         "actors",
         "teammates",
@@ -124,7 +128,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Steer, message, or delegate work to one or more connected teammates by name or actor ID.",
-      "progress_label_template": "Messaging {target}…",
       "tags": [
         "steer",
         "delegate",
@@ -176,7 +179,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "List open or resolved workspace decisions with their IDs, summaries, and choices.",
-      "progress_label_template": "Checking pending decisions…",
       "tags": [
         "decisions",
         "approvals",
@@ -210,7 +212,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Resolve an open workspace decision by selecting a choice_id.",
-      "progress_label_template": "Resolving decision {decision_id}…",
       "tags": [
         "decisions",
         "approve",
@@ -250,7 +251,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Engage, disengage, or toggle Freedom Pause kill-switch to halt all autonomous screen/computer actions.",
-      "progress_label_template": "Updating Freedom Pause…",
       "tags": [
         "safety",
         "pause",
@@ -287,7 +287,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Observe the live computer screen. Automatically attaches the live screenshot visually to the next step along with screen dimensions (width, height), frame sequence, active mode, and tasks.",
-      "progress_label_template": "Observing screen…",
       "tags": [
         "screen",
         "observe",
@@ -321,7 +320,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Query the live macOS Accessibility (AX) UI element tree for exact button, toggle, checkbox, and window coordinates (e.g. query='Enable sound effects' or role='AXCheckBox'). Use alongside screen__observe when clicking macOS UI controls.",
-      "progress_label_template": "Reading UI elements…",
       "tags": [
         "screen",
         "elements",
@@ -368,7 +366,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Run validated computer-use GUI actions or screen overlay draw commands in order. Supported GUI verbs: 'click x y', 'double x y', 'click x y right', 'drag x1 y1 x2 y2', 'scroll x y dx dy', 'press <key>' (arrow keys: 'press up', 'press down', 'press left', 'press right'; special keys: 'press return', 'press escape', 'press tab', 'press space', 'press delete'; shortcuts: 'press cmd+l', 'press cmd+c', 'press cmd+v', 'press cmd+t'), 'type \"literal text\"', 'open \"App or URL\"', 'wait <ms>'. Overlay draw verbs: 'circle x y r', 'arrow x1 y1 x2 y2', 'box x y w h', 'highlight x y w h', 'label x y \"text\"', 'clear'. IMPORTANT: Use 'press up' / 'press down' / 'press left' / 'press right' for arrow keys — NEVER 'type \"up\"' / 'type \"down\"' / 'type \"left\"' / 'type \"right\"'!",
-      "progress_label_template": "Acting on screen…",
       "tags": [
         "screen",
         "act",
@@ -419,7 +416,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Escalate a complex or long-running request to a configured remote frontier model or specialist teammate actor.",
-      "progress_label_template": "Escalating request…",
       "tags": [
         "escalate",
         "slow-brain",
@@ -465,7 +461,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Search pointer-mounted system context documents (AGENTS.md, CLAUDE.md, standing rules, skills, how-our-stack-works) by keywords using BM25 without inflating the static prefix.",
-      "progress_label_template": "Searching mounted context…",
       "tags": [
         "context",
         "search",
@@ -510,7 +505,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Read a bounded, secret-redacted line range from any pointer-mounted context document by mount_id or path.",
-      "progress_label_template": "Reading mounted context…",
       "tags": [
         "context",
         "read",
@@ -563,7 +557,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "List all currently pointer-mounted system context files, trust tiers, Multihashes, line counts, and headings.",
-      "progress_label_template": "Listing mounted context…",
       "tags": [
         "context",
         "mounts",
@@ -595,7 +588,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Search archived and spilled conversation turns across sessions using SQLite FTS5 / BM25 cold recall.",
-      "progress_label_template": "Recalling archived turns…",
       "tags": [
         "context",
         "recall",
@@ -644,7 +636,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Return the latest screen JPEG, frame sequence, mode, label, and session tasks.",
-      "progress_label_template": "Observing screen…",
       "tags": [
         "observe",
         "screen",
@@ -666,7 +657,7 @@
         "properties": {
           "timeout_s": {
             "type": "number",
-            "description": "Optional wait timeout in seconds for a fresh frame."
+            "description": "Seconds to wait for the first picture if none has arrived yet, from 0 to 15. Default is half a second."
           }
         }
       }
@@ -678,8 +669,7 @@
       "daemon_op": "act",
       "mcp_exposed": true,
       "tier": 1,
-      "description": "Run validated computer-use GUI actions or overlay draw command lines in order through the active xdive session. Supported verbs: click x y, double x y, drag x1 y1 x2 y2, scroll x y dx dy, press up/down/left/right/return/escape/tab/space/cmd+l, type \"literal text\", open \"App or URL\", wait ms, circle/arrow/box/highlight/label/clear. Use 'press up'/'press down'/'press left'/'press right' for arrow keys — NEVER 'type \"up\"'!",
-      "progress_label_template": "Running screen actions…",
+      "description": "Run GUI actions or overlay drawings in order through the active xdive session. To point at something by name, write click @\"Send\". Use x y numbers only when nothing has a name. Verbs: click x y, double x y, drag x1 y1 x2 y2, scroll x y dx dy, press up/down/left/right/return/escape/tab/space/cmd+l, type \"text\", open \"App or URL\", wait ms, circle/arrow/box/highlight/label/clear. For arrow keys use press up/down/left/right, never type \"up\".",
       "tags": [
         "act",
         "draw",
@@ -710,10 +700,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Ordered command lines (e.g. 'click 640 400', 'press up', 'press left', 'press return', 'press cmd+l', 'type \"hello\"', 'circle 640 400 120')."
-          },
-          "voice": {
-            "type": "string"
+            "description": "Actions in order, one per line. Name things: click @\"Send\", type \"hello\", press return. Use x y numbers only when nothing has a name."
           }
         }
       }
@@ -726,7 +713,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Query live Accessibility UI elements from the connected xdive session.",
-      "progress_label_template": "Reading UI elements…",
       "tags": [
         "elements",
         "accessibility",
@@ -747,13 +733,16 @@
         "type": "object",
         "properties": {
           "role": {
-            "type": "string"
+            "type": "string",
+            "description": "Kind of element to keep, like button, field or AXCheckBox."
           },
           "query": {
-            "type": "string"
+            "type": "string",
+            "description": "Text to look for in an element's name or value, like \"Send\"."
           },
           "app": {
-            "type": "string"
+            "type": "string",
+            "description": "App to read, by name, like \"Safari\"."
           }
         }
       }
@@ -766,7 +755,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "List active, queued, completed, and stopped session tasks.",
-      "progress_label_template": "Checking tasks…",
       "tags": [
         "tasks",
         "list",
@@ -795,7 +783,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Get or set the session operating mode (dry-run, background, drive, guide).",
-      "progress_label_template": "Updating session mode…",
       "tags": [
         "mode",
         "drive",
@@ -822,10 +809,8 @@
               "background",
               "drive",
               "guide"
-            ]
-          },
-          "drive_consent": {
-            "type": "boolean"
+            ],
+            "description": "The session mode: dry-run, background, drive or guide. Only the person can allow drive, in Settings under Direct control."
           }
         }
       }
@@ -838,7 +823,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Cancel active tasks and pending commands on the current session.",
-      "progress_label_template": "Cancelling active tasks…",
       "tags": [
         "cancel",
         "stop",
@@ -858,7 +842,8 @@
         "type": "object",
         "properties": {
           "task_id": {
-            "type": "integer"
+            "type": "integer",
+            "description": "Number of the one task to stop, as xdive_run_task gave it. Leave it out to stop all active tasks."
           }
         }
       }
@@ -871,7 +856,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Speak a short line out loud via the native Kokoro TTS engine.",
-      "progress_label_template": "Speaking…",
       "tags": [
         "say",
         "speak",
@@ -895,13 +879,16 @@
         ],
         "properties": {
           "text": {
-            "type": "string"
+            "type": "string",
+            "description": "The words to say out loud. One or two short sentences."
           },
           "voice": {
-            "type": "string"
+            "type": "string",
+            "description": "Voice to speak with. Leave it out to use the voice set for you."
           },
           "synthesize_only": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Set to true to make the audio without playing it out loud."
           }
         }
       }
@@ -913,8 +900,7 @@
       "daemon_op": "listen",
       "mcp_exposed": true,
       "tier": 1,
-      "description": "Wait up to timeout_s seconds for the next spoken line directed to this actor.",
-      "progress_label_template": "Listening…",
+      "description": "Get the next words the person said to you, or wrote to you on your cursor. With timeout_s, waits for them.",
       "tags": [
         "listen",
         "voice",
@@ -934,13 +920,12 @@
         "type": "object",
         "properties": {
           "timeout_s": {
-            "type": "number"
+            "type": "number",
+            "description": "Seconds to wait for the next words, up to 60. Leave it out to look once without waiting."
           },
           "name": {
-            "type": "string"
-          },
-          "background": {
-            "type": "boolean"
+            "type": "string",
+            "description": "Whose words to take, by name. Leave it out for yourself."
           }
         }
       }
@@ -953,7 +938,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "List live actors visible on this computer (AI sessions, humans, and connected peers).",
-      "progress_label_template": "Listing live actors…",
       "tags": [
         "actors",
         "teammates",
@@ -982,7 +966,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Deliver a steering instruction to one or more target actors.",
-      "progress_label_template": "Steering actor…",
       "tags": [
         "steer",
         "message",
@@ -1005,16 +988,19 @@
         ],
         "properties": {
           "text": {
-            "type": "string"
+            "type": "string",
+            "description": "The message to send, in plain words."
           },
           "targeted_actor_ids": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Ids of the actors to message. Leave it out to message all actors."
           },
           "modality": {
-            "type": "string"
+            "type": "string",
+            "description": "How the message is sent. Leave it out for plain text."
           }
         }
       }
@@ -1026,8 +1012,7 @@
       "daemon_op": "decisions_list",
       "mcp_exposed": true,
       "tier": 1,
-      "description": "List open/resolved decisions, create a new decision prompt, or respond to an open decision.",
-      "progress_label_template": "Updating decisions…",
+      "description": "Ask the person to choose, and hear what they chose. With a title it asks a new question, and the answer comes to you as a message. With nothing it lists the questions there are. With decision_id and choice_id it answers one.",
       "tags": [
         "decisions",
         "approve",
@@ -1046,17 +1031,32 @@
       "inputSchema": {
         "type": "object",
         "properties": {
+          "title": {
+            "type": "string",
+            "description": "The question to ask, in one plain sentence."
+          },
+          "choices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The answers to offer, like [\"Friday\", \"Saturday\"]. Leave it out for Approve and Dismiss."
+          },
+          "summary": {
+            "type": "string",
+            "description": "One more sentence the person needs to decide. Leave it out if the title says it all."
+          },
           "status": {
-            "type": "string"
+            "type": "string",
+            "description": "To list only some: \"pending\" for open ones, \"resolved\" for answered ones."
           },
           "decision_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The question to answer. Send it with choice_id."
           },
           "choice_id": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
+            "type": "string",
+            "description": "The answer to give to the question in decision_id."
           }
         }
       }
@@ -1069,7 +1069,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Start a shared surface room with fail-closed ACL invites and grants.",
-      "progress_label_template": "Sharing surface…",
       "tags": [
         "surface",
         "share",
@@ -1089,10 +1088,12 @@
         "type": "object",
         "properties": {
           "host_actor": {
-            "type": "string"
+            "type": "string",
+            "description": "Actor that hosts the shared room. Default is \"host\"."
           },
           "peer_actor": {
-            "type": "string"
+            "type": "string",
+            "description": "Actor invited to the room. Default is \"peer\"."
           },
           "peer_acl": {
             "type": "string",
@@ -1100,13 +1101,15 @@
               "view",
               "draw",
               "control"
-            ]
+            ],
+            "description": "What the invited actor may do: view, draw or control. Default is draw."
           },
           "surfaces": {
             "type": "array",
             "items": {
               "type": "object"
-            }
+            },
+            "description": "Screens or windows to share into the room. Each item has surface_id, title and surface_kind."
           }
         }
       }
@@ -1119,7 +1122,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "List active shared surface room state, published surfaces, invites, and grants.",
-      "progress_label_template": "Listing shared surfaces…",
       "tags": [
         "surface",
         "list",
@@ -1148,7 +1150,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Stop the active shared surface room and revoke its room grant.",
-      "progress_label_template": "Stopping shared surface…",
       "tags": [
         "surface",
         "stop",
@@ -1176,7 +1177,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Publish a display, window, virtual desktop, or camera surface into the active room.",
-      "progress_label_template": "Publishing surface…",
       "tags": [
         "surface",
         "publish",
@@ -1197,19 +1197,24 @@
         "type": "object",
         "properties": {
           "surface_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Id for this shared surface. Leave it out to get a new one."
           },
           "title": {
-            "type": "string"
+            "type": "string",
+            "description": "Name people see for this surface, like \"Main display\"."
           },
           "surface_kind": {
-            "type": "string"
+            "type": "string",
+            "description": "What to share: display, window, virtual desktop or camera. Default is display."
           },
           "width": {
-            "type": "number"
+            "type": "number",
+            "description": "Width of the surface. Default is 1440."
           },
           "height": {
-            "type": "number"
+            "type": "number",
+            "description": "Height of the surface. Default is 900."
           }
         }
       }
@@ -1222,7 +1227,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Mint a scoped invite token and join link for a peer actor on the active shared surface room.",
-      "progress_label_template": "Creating surface invite…",
       "tags": [
         "surface",
         "join",
@@ -1245,7 +1249,8 @@
         ],
         "properties": {
           "actor_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Actor who joins the room, by name or id."
           },
           "acl_mode": {
             "type": "string",
@@ -1253,7 +1258,8 @@
               "view",
               "draw",
               "control"
-            ]
+            ],
+            "description": "What the joining actor may do: view, draw or control. Default is draw."
           }
         }
       }
@@ -1266,7 +1272,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Project a pixel-locked overlay mark onto a shared surface respecting fail-closed ACLs.",
-      "progress_label_template": "Drawing on surface…",
       "tags": [
         "surface",
         "draw",
@@ -1286,22 +1291,28 @@
         "type": "object",
         "properties": {
           "surface_id": {
-            "type": "string"
+            "type": "string",
+            "description": "The shared screen or window to draw on, from xdive_surface_list. Leave it out for the first one."
           },
           "actor_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Who draws. Leave it out for yourself."
           },
           "acl_mode": {
-            "type": "string"
+            "type": "string",
+            "description": "What you may do there: view, draw or control. Default is draw."
           },
           "draw_kind": {
-            "type": "string"
+            "type": "string",
+            "description": "circle, box, arrow, line or label. Default is circle."
           },
           "u": {
-            "type": "number"
+            "type": "number",
+            "description": "How far across, from 0 at the left to 1 at the right."
           },
           "v": {
-            "type": "number"
+            "type": "number",
+            "description": "How far down, from 0 at the top to 1 at the bottom."
           }
         }
       }
@@ -1314,7 +1325,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Grant actor/group sharing capabilities on any target scope.",
-      "progress_label_template": "Granting share access…",
       "tags": [
         "share",
         "grant",
@@ -1334,25 +1344,30 @@
         "type": "object",
         "properties": {
           "target_type": {
-            "type": "string"
+            "type": "string",
+            "description": "What the grant covers, like screen or surface-room. Default is screen."
           },
           "target_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Which item the grant covers, like a surface id. Default is primary."
           },
           "actor_ids": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Actors who receive the grant, by name or id."
           },
           "preset": {
-            "type": "string"
+            "type": "string",
+            "description": "Name of a ready-made permission set, instead of listing capabilities."
           },
           "capabilities": {
             "type": "array",
             "items": {
               "type": "string"
-            }
+            },
+            "description": "Permissions to grant, listed one by one."
           }
         }
       }
@@ -1365,7 +1380,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Revoke a share grant or remove a single actor from a grant.",
-      "progress_label_template": "Revoking share access…",
       "tags": [
         "share",
         "revoke",
@@ -1384,10 +1398,12 @@
         "type": "object",
         "properties": {
           "grant": {
-            "type": "string"
+            "type": "string",
+            "description": "The grant to change, as xdive_share_list shows it."
           },
           "actor_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Remove only this actor from the grant. Leave it out to revoke the whole grant."
           }
         }
       }
@@ -1400,7 +1416,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Inspect active access state for a grant address.",
-      "progress_label_template": "Checking share access…",
       "tags": [
         "share",
         "access",
@@ -1423,7 +1438,8 @@
         ],
         "properties": {
           "grant": {
-            "type": "string"
+            "type": "string",
+            "description": "The grant to inspect, as xdive_share_list shows it."
           }
         }
       }
@@ -1436,7 +1452,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "List all active share grants.",
-      "progress_label_template": "Listing share grants…",
       "tags": [
         "share",
         "list",
@@ -1464,7 +1479,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Get PartyRoom posture, pending knocks, and roster summary.",
-      "progress_label_template": "Checking PartyRoom status…",
       "tags": [
         "party",
         "room",
@@ -1485,7 +1499,8 @@
         "type": "object",
         "properties": {
           "actor_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Actor whose PartyRoom to check, by name or id."
           }
         }
       }
@@ -1498,7 +1513,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Set PartyRoom posture (open, knock, dnd, lock) for an actor.",
-      "progress_label_template": "Updating PartyRoom posture…",
       "tags": [
         "party",
         "posture",
@@ -1522,10 +1536,12 @@
         ],
         "properties": {
           "actor_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Actor whose PartyRoom to change. Leave it out for the local actor."
           },
           "posture": {
-            "type": "string"
+            "type": "string",
+            "description": "One of open, knock, dnd or lock."
           }
         }
       }
@@ -1538,7 +1554,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Knock on another actor's PartyRoom.",
-      "progress_label_template": "Knocking on PartyRoom…",
       "tags": [
         "party",
         "knock",
@@ -1560,13 +1575,16 @@
         ],
         "properties": {
           "from_actor_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Actor who is knocking, by name or id."
           },
           "to_actor_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Actor whose PartyRoom to knock on, by name or id."
           },
           "note": {
-            "type": "string"
+            "type": "string",
+            "description": "Short message the owner sees with the knock."
           }
         }
       }
@@ -1579,7 +1597,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Accept or decline a pending PartyRoom knock.",
-      "progress_label_template": "Responding to knock…",
       "tags": [
         "party",
         "respond",
@@ -1603,13 +1620,16 @@
         ],
         "properties": {
           "knock_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Id of the pending knock to answer, from xdive_party_status."
           },
           "accept": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "true lets them in. false turns them away."
           },
           "grant_scope": {
-            "type": "string"
+            "type": "string",
+            "description": "Access to give when accepting. Optional."
           }
         }
       }
@@ -1622,7 +1642,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Send a grant-verified, posture-routed DropEnvelope to another actor.",
-      "progress_label_template": "Sending drop…",
       "tags": [
         "drop",
         "send",
@@ -1646,17 +1665,23 @@
         ],
         "properties": {
           "from_actor_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Actor who sends the drop, by name or id."
           },
           "to_actor_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Actor who gets the drop, by name or id."
           },
           "payload_kind": {
-            "type": "string"
+            "type": "string",
+            "description": "Kind of drop as a short label, like \"note\". Also accepted as kind."
           },
-          "payload": {},
+          "payload": {
+            "description": "What to send: text, or a small object."
+          },
           "preferred_channel": {
-            "type": "string"
+            "type": "string",
+            "description": "Channel to try first, if you have a preference."
           }
         }
       }
@@ -1669,7 +1694,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "List DropEnvelopes for an actor.",
-      "progress_label_template": "Listing drops…",
       "tags": [
         "drop",
         "list",
@@ -1688,13 +1712,16 @@
         "type": "object",
         "properties": {
           "actor_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Actor whose drops to list, by name or id."
           },
           "channel": {
-            "type": "string"
+            "type": "string",
+            "description": "Only drops that arrived through this channel."
           },
           "unread_only": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "true lists only drops not yet acknowledged."
           }
         }
       }
@@ -1707,7 +1734,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Acknowledge a received DropEnvelope.",
-      "progress_label_template": "Acknowledging drop…",
       "tags": [
         "drop",
         "ack",
@@ -1729,10 +1755,12 @@
         ],
         "properties": {
           "drop_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Id of the drop to acknowledge, from xdive_drop_list."
           },
           "actor_id": {
-            "type": "string"
+            "type": "string",
+            "description": "Actor who reads the drop. Leave it out for the local actor."
           }
         }
       }
@@ -1745,7 +1773,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Say that something happened, such as \"Build failed\". Plays the chime the user picked for that event. The reply lists the events that have a chime; with none for yours, nothing plays.",
-      "progress_label_template": "Playing a chime…",
       "tags": [
         "chime",
         "sound",
@@ -1767,7 +1794,8 @@
         ],
         "properties": {
           "event": {
-            "type": "string"
+            "type": "string",
+            "description": "What happened, in plain words, like \"Build failed\". Plays only if you picked a chime for it."
           }
         }
       }
@@ -1779,8 +1807,7 @@
       "daemon_op": "run_task",
       "mcp_exposed": true,
       "tier": 1,
-      "description": "Start a task in `mode`, or in the app's current mode (Background by default; dry-run without the app). Poll xdive_task_status with task_id. Drive needs explicit app consent.",
-      "progress_label_template": "Starting task…",
+      "description": "Write a task on the person's list in xDive. It is only written down: nobody starts it for you. To do something on the screen yourself, use xdive_act.",
       "tags": [
         "task",
         "run",
@@ -1805,7 +1832,7 @@
         "properties": {
           "text": {
             "type": "string",
-            "description": "Task goal or instruction to execute."
+            "description": "What the task is, in one plain sentence."
           },
           "mode": {
             "type": "string",
@@ -1814,13 +1841,8 @@
               "background",
               "drive",
               "guide"
-            ]
-          },
-          "provider": {
-            "type": "string"
-          },
-          "decider": {
-            "type": "string"
+            ],
+            "description": "How the task may use the screen. Leave it out to use the app's own mode."
           }
         }
       }
@@ -1832,8 +1854,7 @@
       "daemon_op": "task_status",
       "mcp_exposed": true,
       "tier": 1,
-      "description": "Look up one task by the numeric task_id xdive_run_task returned, as `id`: its state, notes, and outcome.",
-      "progress_label_template": "Checking task status…",
+      "description": "Look up one task by the task_id number that xdive_run_task returned. Shows its state, notes and outcome.",
       "tags": [
         "task",
         "status",
@@ -1856,7 +1877,7 @@
         "properties": {
           "id": {
             "type": "integer",
-            "description": "Opaque numeric task_id returned by xdive_run_task."
+            "description": "The task_id number that xdive_run_task returned."
           }
         }
       }
@@ -1869,7 +1890,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Hand one short mouse step, e.g. 'Click the \"Apply\" button', to the pointer lane. Runs through safety in the current mode.",
-      "progress_label_template": "Clicking UI element…",
       "tags": [
         "point",
         "click",
@@ -1905,8 +1925,7 @@
       "daemon_op": "decide",
       "mcp_exposed": true,
       "tier": 1,
-      "description": "Ask predicate, choice (options), or score (levels) questions about the screen without acting.",
-      "progress_label_template": "Inspecting screen question…",
+      "description": "Ask yes-or-no, pick-one, or rating questions about what is on the screen. Does not act.",
       "tags": [
         "decide",
         "predicate",
@@ -1939,7 +1958,8 @@
               ],
               "properties": {
                 "name": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Short name for this question."
                 },
                 "kind": {
                   "type": "string",
@@ -1947,24 +1967,29 @@
                     "predicate",
                     "choice",
                     "score"
-                  ]
+                  ],
+                  "description": "predicate asks yes or no. choice picks one option. score rates on a scale."
                 },
                 "instructions": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "What to look for on the screen, in plain words."
                 },
                 "options": {
                   "type": "array",
                   "items": {
                     "type": "string"
-                  }
+                  },
+                  "description": "Choices for a choice question, as a list of text."
                 },
                 "levels": {
                   "type": "integer",
                   "minimum": 2,
-                  "maximum": 10
+                  "maximum": 10,
+                  "description": "Number of steps for a score question, from 2 to 10. Default is 5."
                 }
               }
-            }
+            },
+            "description": "Questions about the screen, as a list. Each one has name, kind and instructions."
           }
         }
       }
@@ -1977,7 +2002,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Target a specific running app (e.g. 'OBS', 'Dia') for background window capture & input without stealing focus; pass app=null to return to full display.",
-      "progress_label_template": "Targeting app…",
       "tags": [
         "target",
         "app",
@@ -2001,14 +2025,16 @@
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "App to target, by name, like \"OBS\". Use null to go back to the full screen."
           },
           "capture_mode": {
             "type": "string",
             "enum": [
               "app",
               "screen"
-            ]
+            ],
+            "description": "app follows one app's window. screen shows the whole display."
           }
         }
       }
@@ -2021,7 +2047,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Manage an off-screen macOS CGVirtualDisplay for an actor ('attach', 'detach', 'place_window', 'status'). Optionally place an app window onto the virtual display without stealing focus.",
-      "progress_label_template": "Managing virtual display…",
       "tags": [
         "virtual",
         "display",
@@ -2049,29 +2074,35 @@
               "place_window",
               "status"
             ],
-            "default": "attach"
+            "default": "attach",
+            "description": "attach, detach, place_window or status. Default is attach."
           },
           "actor_id": {
             "type": "string",
-            "default": "default"
+            "default": "default",
+            "description": "Actor whose off-screen display to manage. Default is \"default\"."
           },
           "app": {
             "type": [
               "string",
               "null"
-            ]
+            ],
+            "description": "App whose window to move onto the off-screen display, like \"Safari\"."
           },
           "create_new_window": {
             "type": "boolean",
-            "default": false
+            "default": false,
+            "description": "true opens a new window for the app, instead of moving an existing one."
           },
           "width": {
             "type": "integer",
-            "default": 1280
+            "default": 1280,
+            "description": "Width of the off-screen display in pixels. Default is 1280."
           },
           "height": {
             "type": "integer",
-            "default": 800
+            "default": 800,
+            "description": "Height of the off-screen display in pixels. Default is 800."
           }
         }
       }
@@ -2084,7 +2115,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Semantically resolve a UI target (@\"target\", @tN, #N, #table:N) using the AX-first waterfall (ax_direct -> ax_fuzzy -> ax_choice_text -> vision_grounder) and return its exact preserved (table_id, element_n) handle and bounding box.",
-      "progress_label_template": "Finding {target}…",
       "tags": [
         "screen",
         "find",
@@ -2137,7 +2167,6 @@
       "mcp_exposed": false,
       "tier": 0,
       "description": "Verify a post-action state or screen question using the Pattern 113 4-tier ladder (ax_exact_delta -> roi_xxh3_diff -> ax_predicate_text -> vision_predicate). Safe on text-only endpoints; fails closed honestly as visual_verification_unavailable when blind.",
-      "progress_label_template": "Checking screen…",
       "tags": [
         "screen",
         "check",
@@ -2203,7 +2232,6 @@
       "mcp_exposed": false,
       "tier": 1,
       "description": "Resolve the canonical V68 Action Execution Ladder (cli -> mcp -> app_api -> os_ax -> screen_pixel) for an action description and optional target app, enforcing structured-first selection before screen pixels.",
-      "progress_label_template": "Resolving action ladder…",
       "tags": [
         "action",
         "ladder",
@@ -2254,7 +2282,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "List available Open-DATA speech recognition (STT) engines, text-to-speech (TTS) engines with voices/tones/languages/reachability, AI interruption modes, and currently active voice-stack selections.",
-      "progress_label_template": "Loading voice stack…",
       "tags": [
         "voice",
         "ears",
@@ -2287,7 +2314,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Atomically update any subset of voice-stack settings (STT engine, TTS engine/URL/voice/tone/language, AI interruption mode, or LLM base_url/model) and hot-reload the live voice runtime with no restart.",
-      "progress_label_template": "Updating voice stack…",
       "tags": [
         "voice",
         "ears",
@@ -2361,7 +2387,6 @@
       "mcp_exposed": true,
       "tier": 1,
       "description": "Register or update a custom voice reply engine, TTS engine, or STT engine in ~/.xdive/custom-voice-engines.json and hot-reload immediately with zero code changes.",
-      "progress_label_template": "Registering voice engine…",
       "tags": [
         "voice",
         "ears",
@@ -2383,11 +2408,18 @@
       },
       "inputSchema": {
         "type": "object",
-        "required": ["kind", "id"],
+        "required": [
+          "kind",
+          "id"
+        ],
         "properties": {
           "kind": {
             "type": "string",
-            "enum": ["voice_engine", "tts", "stt"],
+            "enum": [
+              "voice_engine",
+              "tts",
+              "stt"
+            ],
             "description": "Which registry bucket to upsert into."
           },
           "id": {

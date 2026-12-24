@@ -169,6 +169,10 @@ pub struct ActorEscalationState {
     pub escalation_reason: Option<String>,
 }
 
+pub(crate) const ONLY_THE_PERSON_ALLOWS_DRIVE: &str =
+    "Only the person can allow Drive mode, in xDive's Settings under Direct control. Ask them, or use background mode.";
+const NO_PICTURE_YET: &str =
+    "There is no picture of the screen yet. Check that xDive is open on this computer and allowed to see the screen, then try again.";
 const SUPPORTED_MODES: &[&str] = &["dry-run", "background", "drive", "guide"];
 const DRAW_VERBS: &[&str] = &[
     "mark", "circle", "box", "rect", "arrow", "line", "highlight", "label", "text", "clear",
@@ -867,7 +871,7 @@ impl ComputerRpcHub {
         }
 
         let Some(frame) = g.latest_frame.clone() else {
-            return Err(DaemonError::BadRequest("no screen frame".to_string()));
+            return Err(DaemonError::BadRequest(NO_PICTURE_YET.to_string()));
         };
 
         let tasks: Vec<Value> = g.tasks.values().map(|t| t.to_mcp_json()).collect();
@@ -904,7 +908,7 @@ impl ComputerRpcHub {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| DaemonError::BadRequest("find requires non-empty target/query".to_string()))?;
+            .ok_or_else(|| DaemonError::BadRequest("Say what to find in target, like @\"Send\".".to_string()))?;
         let policy = load_target_resolver_policy();
         let retry_window_ms = req
             .get("retry_window_ms")
@@ -979,7 +983,7 @@ impl ComputerRpcHub {
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| DaemonError::BadRequest("check requires non-empty question".to_string()))?;
+            .ok_or_else(|| DaemonError::BadRequest("Say what to check in question, as something to answer with yes or no.".to_string()))?;
         let policy = load_check_policy();
         let endpoints = load_multimodal_endpoints();
 
@@ -1156,7 +1160,7 @@ impl ComputerRpcHub {
             .unwrap_or_default();
 
         if lines.is_empty() {
-            return Err(DaemonError::BadRequest("act requires non-empty lines".to_string()));
+            return Err(DaemonError::BadRequest("Give at least one line in lines, like click @\"Send\".".to_string()));
         }
 
         let timeout_ms = req
@@ -1286,9 +1290,7 @@ impl ComputerRpcHub {
             .clamp(0, 15_000);
 
         if mode == "drive" && !drive_consent && !all_draw {
-            return Err(DaemonError::BadRequest(
-                "drive mode requires explicit app drive_consent".to_string(),
-            ));
+            return Err(DaemonError::Forbidden(ONLY_THE_PERSON_ALLOWS_DRIVE.to_string()));
         }
 
         if !has_session {
@@ -1299,7 +1301,7 @@ impl ComputerRpcHub {
                 ));
             }
             return Err(DaemonError::BadRequest(
-                "no active /v1/session connected for act".to_string(),
+                "xDive is not open on this computer, so nothing can be clicked or typed. Ask the person to open it, then try again.".to_string(),
             ));
         }
 
@@ -2240,15 +2242,13 @@ impl ComputerRpcHub {
             .get("id")
             .or_else(|| req.get("task_id"))
             .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
-            .ok_or_else(|| DaemonError::BadRequest("task_status requires numeric id".to_string()))?;
+            .ok_or_else(|| DaemonError::BadRequest("Give the task's number in id, as xdive_tasks shows it.".to_string()))?;
         let g = self
             .inner
             .lock()
             .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
         let Some(rec) = g.tasks.get(&tid) else {
-            return Err(DaemonError::NotFound(
-                "unknown task: not started in this app session".to_string(),
-            ));
+            return Err(DaemonError::NotFound(format!("There is no task {tid} now. xdive_tasks lists the ones there are.")));
         };
         Ok(rec.to_mcp_json())
     }
@@ -2263,7 +2263,7 @@ impl ComputerRpcHub {
             .trim()
             .to_string();
         if text.is_empty() {
-            return Err(DaemonError::BadRequest("run_task requires non-empty text".to_string()));
+            return Err(DaemonError::BadRequest("Say what the task is in text.".to_string()));
         }
         let mut g = self
             .inner
@@ -2317,9 +2317,7 @@ impl ComputerRpcHub {
             // Drive moves the person's real pointer. Only they allow it, in the app's Settings: an AI can ask for
             // the mode, and nothing it sends counts as their yes.
             if new_mode == "drive" && !g.drive_consent {
-                return Err(DaemonError::Forbidden(
-                    "Only the person can allow Drive mode, in xDive's Settings under Direct control. Ask them, or use background mode.".to_string(),
-                ));
+                return Err(DaemonError::Forbidden(ONLY_THE_PERSON_ALLOWS_DRIVE.to_string()));
             }
             g.mode = new_mode.to_string();
             if let Some(ref slot) = g.active_session {
@@ -2567,7 +2565,7 @@ impl ComputerRpcHub {
             .get("questions")
             .and_then(|v| v.as_array())
             .filter(|a| !a.is_empty())
-            .ok_or_else(|| DaemonError::BadRequest("decide requires non-empty questions array".to_string()))?;
+            .ok_or_else(|| DaemonError::BadRequest("Give at least one question in questions, with name, kind and instructions.".to_string()))?;
 
         // Validate schema strictly before calling VLM
         for q in questions {
@@ -2575,7 +2573,7 @@ impl ComputerRpcHub {
             let kind = q.get("kind").and_then(|v| v.as_str()).unwrap_or("").trim();
             let instr = q.get("instructions").and_then(|v| v.as_str()).unwrap_or("").trim();
             if name.is_empty() || instr.is_empty() {
-                return Err(DaemonError::BadRequest("each question requires non-empty name and instructions".to_string()));
+                return Err(DaemonError::BadRequest("Every question needs a name and instructions.".to_string()));
             }
             match kind {
                 "predicate" => {}
@@ -2610,7 +2608,7 @@ impl ComputerRpcHub {
             )
         };
         let Some(frame) = frame else {
-            return Err(DaemonError::BadRequest("no screen frame".to_string()));
+            return Err(DaemonError::BadRequest(NO_PICTURE_YET.to_string()));
         };
 
         if let Some((ref sid, ref tx)) = session_slot {
@@ -2652,7 +2650,7 @@ impl ComputerRpcHub {
                 ));
             }
             return Err(DaemonError::BadRequest(
-                "no configured multimodal endpoint for decide".to_string(),
+                "No model that can look at pictures is chosen in xDive. Look yourself with xdive_observe, or ask the person to choose one in Settings.".to_string(),
             ));
         };
 

@@ -1,8 +1,11 @@
 //! CLI entrypoint for `actor-discovery`:
 //!   actor-discovery discover-agy  (reads DiscoverAgyRequest JSON on stdin -> prints JSON)
 //!   actor-discovery filter-procs  (reads FilterProcsRequest JSON on stdin -> prints JSON)
+//!   actor-discovery doing         (what every AI is doing now; {"about": "<id>"} on stdin for exactly one)
+//!   actor-discovery say           (steps as JSON lines on stdin: {"kind","tool","command","file"} -> the words people read)
 //!   actor-discovery bench         (benchmarks live or synthetic full scan against < 5 ms budget)
 
+use actor_discovery::doing::{answer, Step, Words};
 use actor_discovery::{
     discover_antigravity_actors, filter_process_actors, DiscoverAgyRequest, FilterProcsRequest,
 };
@@ -57,8 +60,13 @@ fn run_bench(root_arg: Option<&str>) {
         scanned = r.scanned_conversations;
     }
     let avg_ms = (t0.elapsed().as_secs_f64() * 1000.0) / (runs as f64);
+    let t1 = Instant::now();
+    for _ in 0..runs {
+        answer("{}");
+    }
+    let doing_ms = (t1.elapsed().as_secs_f64() * 1000.0) / (runs as f64);
     println!(
-        "{{\"ok\":true,\"root\":{},\"root_exists\":{},\"runs\":{runs},\"scanned_conversations\":{scanned},\"active_actors\":{last_count},\"cold_ms\":{:.4},\"warm_avg_ms\":{avg_ms:.4}}}",
+        "{{\"ok\":true,\"doing_avg_ms\":{doing_ms:.3},\"root\":{},\"root_exists\":{},\"runs\":{runs},\"scanned_conversations\":{scanned},\"active_actors\":{last_count},\"cold_ms\":{:.4},\"warm_avg_ms\":{avg_ms:.4}}}",
         serde_json::to_string(&root.to_string_lossy()).unwrap_or_else(|_| "\"\"".into()),
         fs::metadata(&root).is_ok(),
         (first.elapsed_us as f64) / 1000.0,
@@ -105,12 +113,27 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Some("doing") => {
+            let raw = read_stdin().unwrap_or_default();
+            println!("{}", answer(if raw.trim().is_empty() { "{}" } else { &raw }));
+            ExitCode::SUCCESS
+        }
+        Some("say") => {
+            let words = Words::shipped();
+            for line in read_stdin().unwrap_or_default().lines() {
+                match serde_json::from_str::<Step>(line) {
+                    Ok(step) => println!("{}", words.reads(&step)),
+                    Err(e) => eprintln!("actor-discovery: {e}"),
+                }
+            }
+            ExitCode::SUCCESS
+        }
         Some("bench") => {
             run_bench(args.get(1).map(|s| s.as_str()));
             ExitCode::SUCCESS
         }
         _ => {
-            eprintln!("Usage: actor-discovery <discover-agy | filter-procs | bench [ROOT]>");
+            eprintln!("Usage: actor-discovery <doing | say | discover-agy | filter-procs | bench [ROOT]>");
             ExitCode::from(2)
         }
     }

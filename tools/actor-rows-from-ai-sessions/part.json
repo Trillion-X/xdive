@@ -1,15 +1,22 @@
 {
   "exports": {
-    "produce": "produce_actor_rows.py",
-    "sources": "sources.json",
-    "local_actors": "do-work/local_actors.py"
+    "threads": "do-work/what-each-ai-thread-is-doing.mjs",
+    "stores": "read-data/chat-stores.json",
+    "words": "read-data/what-an-ai-is-doing.json"
   },
   "public": [
     "README.md",
-    "do-work/local_actors.py",
+    "do-work/rust/Cargo.lock",
+    "do-work/rust/Cargo.toml",
+    "do-work/rust/src/doing.rs",
+    "do-work/rust/src/lib.rs",
+    "do-work/rust/src/main.rs",
+    "do-work/rust/src/store.rs",
+    "do-work/what-each-ai-thread-is-doing.mjs",
     "part.json",
-    "produce_actor_rows.py",
-    "sources.json",
+    "read-data/activity-truth.json",
+    "read-data/chat-stores.json",
+    "read-data/what-an-ai-is-doing.json",
     "what-this-tool-does-and-how-to-run-it.json"
   ]
 }

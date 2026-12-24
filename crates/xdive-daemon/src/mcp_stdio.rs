@@ -86,6 +86,9 @@ impl McpSessionContext {
     }
 }
 
+const NOT_OPEN: &str = "xDive is not open on this computer. Ask the person to open it, then try again.";
+const NO_ANSWER: &str = "xDive did not answer. Try once more. If it happens again, ask the person to close xDive and open it again.";
+
 pub fn call_unix_control_socket(
     socket_path: &Path,
     op: &str,
@@ -95,12 +98,7 @@ pub fn call_unix_control_socket(
     extra: &Map<String, Value>,
     token: Option<&str>,
 ) -> Result<Value, String> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|e| {
-        format!(
-            "xdive control socket unreachable ({}): {e}",
-            socket_path.display()
-        )
-    })?;
+    let mut stream = UnixStream::connect(socket_path).map_err(|_| NOT_OPEN.to_string())?;
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let timeout = if op == "listen" {
         let req_s = extra
@@ -115,26 +113,18 @@ pub fn call_unix_control_socket(
     let _ = stream.set_read_timeout(Some(timeout));
 
     let line = build_control_request(op, client, kind, where_map, Some(extra), token);
-    stream
-        .write_all(line.as_bytes())
-        .map_err(|e| format!("control write failed: {e}"))?;
-    stream
-        .flush()
-        .map_err(|e| format!("control flush failed: {e}"))?;
+    stream.write_all(line.as_bytes()).and_then(|()| stream.flush()).map_err(|_| NO_ANSWER.to_string())?;
 
     let mut reader = BufReader::new(stream);
     let mut reply = String::new();
-    let n = reader
-        .read_line(&mut reply)
-        .map_err(|e| format!("control read failed: {e}"))?;
-    if n == 0 {
-        return Err("empty response from control socket".to_string());
+    if !matches!(reader.read_line(&mut reply), Ok(n) if n > 0) {
+        return Err(NO_ANSWER.to_string());
     }
     let unwrapped = unwrap_control_response(&reply, token.is_some())?;
     if unwrapped.get("handled").and_then(|v| v.as_bool()) == Some(true) {
         Ok(unwrapped.get("value").cloned().unwrap_or(Value::Null))
     } else {
-        Err("control request was not handled by daemon".to_string())
+        Err(NO_ANSWER.to_string())
     }
 }
 
@@ -292,6 +282,7 @@ pub fn handle_jsonrpc_message(msg: &Value, ctx: &mut McpSessionContext) -> Optio
                         "name": DAEMON_NAME,
                         "version": DAEMON_VERSION,
                     },
+                    "instructions": manifest().instructions.join("\n\n"),
                 }),
             ))
         }
@@ -388,15 +379,7 @@ fn dispatch_tool_call(
         }
         "xdive_elements" | "screen__elements" => ctx.call_control("elements", args),
         "xdive_tasks" => ctx.call_control("tasks", args),
-        "xdive_run_task" => {
-            let mut extra = args.clone();
-            if !extra.contains_key("voice") {
-                if let Some(ref v) = ctx.config.voice {
-                    extra.insert("voice".to_string(), Value::String(v.clone()));
-                }
-            }
-            ctx.call_control("run_task", &extra)
-        }
+        "xdive_run_task" => ctx.call_control("run_task", args),
         "xdive_task_status" => ctx.call_control("task_status", args),
         "xdive_point" => {
             let instruction = args
@@ -422,21 +405,19 @@ fn dispatch_tool_call(
         "xdive_cancel" | "xdive_stop" => ctx.call_control("cancel", args),
         "xdive_say" => ctx.call_control("say", args),
         "xdive_chime" => ctx.call_control("chime", args),
-        "xdive_listen" => {
-            let background = args
-                .get("background")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false);
-            ctx.call_control("listen", args)
-                .map(|heard| format_listen_result(if heard.is_null() { None } else { Some(&heard) }, background))
-        }
+        "xdive_listen" => ctx.call_control("listen", args).map(|heard| format_listen_result(&heard)),
         "xdive_actors" => ctx.call_control("actors", args),
         "xdive_steer" => ctx.call_control("actor_steer", args),
         "xdive_decisions" => {
             if args.contains_key("decision_id") && (args.contains_key("choice_id") || args.contains_key("decision")) {
                 ctx.call_control("decision_respond", args)
             } else if args.contains_key("title") || args.contains_key("options") || args.contains_key("question") {
-                ctx.call_control("decision_put", args)
+                // The answer goes back to the one who asked.
+                let mut asked = args.clone();
+                for who in ["made_by", "worker_id"] {
+                    asked.entry(who).or_insert_with(|| json!(ctx.config.client_id));
+                }
+                ctx.call_control("decision_put", &asked)
             } else {
                 ctx.call_control("decisions_list", args)
             }
@@ -461,7 +442,7 @@ fn dispatch_tool_call(
         "voice__list_stack" => ctx.call_control("voice_list_stack", args),
         "voice__configure_stack" => ctx.call_control("voice_configure_stack", args),
         "voice__register_engine" => ctx.call_control("voice_register_engine", args),
-        other => Err(format!("unknown tool: {other}")),
+        other => Err(format!("There is no tool called {other}. Look at the list of tools again.")),
     };
 
     match call_res {
@@ -490,8 +471,13 @@ const EMBEDDED_DAEMON_TOOLS_JSON: &str = include_str!("../read-data/daemon-tools
 
 #[derive(serde::Deserialize)]
 struct DaemonToolsManifest {
-    #[serde(default)]
+    /// What every AI is told when it connects.
+    instructions: Vec<String>,
     tools: Vec<DaemonToolEntry>,
+}
+
+fn manifest() -> DaemonToolsManifest {
+    serde_json::from_str(EMBEDDED_DAEMON_TOOLS_JSON).expect("valid embedded daemon-tools.json")
 }
 
 #[derive(serde::Deserialize)]
@@ -512,13 +498,7 @@ fn default_tool_schema() -> Value {
 /// Single DATA authority for the MCP tool schemas (`read-data/daemon-tools.json`).
 /// Loaded directly via `include_str!` with zero dependency on any embedded LLM harness.
 pub fn tool_definitions() -> Vec<Value> {
-    let manifest: DaemonToolsManifest =
-        serde_json::from_str(EMBEDDED_DAEMON_TOOLS_JSON).expect("valid embedded daemon-tools.json");
-    let mut entries: Vec<DaemonToolEntry> = manifest
-        .tools
-        .into_iter()
-        .filter(|t| t.mcp_exposed)
-        .collect();
+    let mut entries: Vec<DaemonToolEntry> = manifest().tools.into_iter().filter(|t| t.mcp_exposed).collect();
     entries.sort_by(|a, b| a.id.cmp(&b.id));
     entries
         .into_iter()
@@ -552,6 +532,38 @@ mod tests {
             "xdive_virtual_display",
         ] {
             assert!(names.contains(required), "missing MCP tool definition: {required}");
+        }
+    }
+
+    #[test]
+    fn an_ai_that_connects_is_told_what_it_can_do() {
+        let nowhere = McpStdioConfig { socket_path: PathBuf::from("/nonexistent/xdive.sock"), hold_present: false, ..McpStdioConfig::default_from_env() };
+        let mut ctx = McpSessionContext::new(nowhere);
+        let mut ask = |method: &str, params: Value| {
+            handle_jsonrpc_message(&json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params }), &mut ctx).unwrap()["result"].clone()
+        };
+        let told = ask("initialize", json!({}))["instructions"].as_str().unwrap().to_string();
+        let offered: HashSet<String> = tool_definitions().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        let named: Vec<&str> = told.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').filter(|w| w.starts_with("xdive_")).collect();
+        assert!(named.contains(&"xdive_act") && named.contains(&"xdive_say"));
+        for tool in named {
+            assert!(offered.contains(tool), "it is told about {tool}, which is not there");
+        }
+        // With xDive closed, every tool says what to do about it.
+        let refused = ask("tools/call", json!({ "name": "xdive_actors" }));
+        assert_eq!((&refused["isError"], &refused["content"][0]["text"]), (&json!(true), &json!(NOT_OPEN)));
+    }
+
+    #[test]
+    fn every_input_says_what_it_is_for() {
+        for tool in tool_definitions() {
+            let name = tool["name"].as_str().unwrap();
+            let inputs = tool["inputSchema"]["properties"].as_object().cloned().unwrap_or_default();
+            for (input, spec) in inputs {
+                let words = spec["description"].as_str().unwrap_or("").trim();
+                assert!((1..=140).contains(&words.chars().count()), "{name}.{input}: {words:?}");
+            }
+            assert!(!tool.to_string().contains('\u{2014}'), "{name} has a long dash");
         }
     }
 }

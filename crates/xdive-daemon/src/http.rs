@@ -692,6 +692,13 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             }
         }
         ("GET", "/v1/actors") | ("GET", "/api/actors") => (200, state.list_actors(None)),
+        ("GET", "/api/ais-at-work") => match req.query.get("about") {
+            Some(id) => match state.about_ai(id) {
+                Ok(answer) => (200, answer),
+                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
+            },
+            None => (200, json!({ "ok": true, "rows": state.ais_at_work() })),
+        },
         ("GET", "/api/peer-catalog") | ("GET", "/v1/peer-catalog")
         | ("GET", "/api/peers/catalog") | ("GET", "/v1/peers/catalog") => {
             (200, state.peer_catalog_payload())
@@ -1912,6 +1919,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/v1/memory/dream")
         | (_, "/v1/actors")
         | (_, "/api/actors")
+        | (_, "/api/ais-at-work")
         | (_, "/api/peer-catalog")
         | (_, "/v1/peer-catalog")
         | (_, "/api/peers/catalog")

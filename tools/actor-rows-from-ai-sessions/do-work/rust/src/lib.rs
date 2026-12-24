@@ -4,6 +4,9 @@
 //! (including SIMD-prefiltered 1 MiB parent `invoke_subagent` tail scan), status inference,
 //! and daemon/helper process filtering matching `local_actors.py`.
 
+pub mod doing;
+mod store;
+
 use memchr::memmem;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
@@ -540,13 +543,6 @@ fn infer_agy_identity(
                             break;
                         }
                     }
-                }
-            }
-            if let Some(Value::String(thinking)) = row.get("thinking") {
-                let collapsed = collapse_ws(thinking);
-                if !collapsed.is_empty() {
-                    working_on = Some(slice_chars(&collapsed, 96).to_string());
-                    break;
                 }
             }
         }
@@ -1583,6 +1579,20 @@ pub unsafe extern "C" fn actor_discovery_filter_processes_json(req_json: *const 
     }
 }
 
+/// What every AI on this computer is doing now, or, with `"about": "<id>"`, exactly what one of them is doing.
+/// # Safety
+/// `req_json` must be a valid NUL-terminated UTF-8 C string. Caller frees with `actor_discovery_free_string`.
+#[no_mangle]
+pub unsafe extern "C" fn actor_discovery_doing_json(req_json: *const c_char) -> *mut c_char {
+    if req_json.is_null() {
+        return to_c_string("{\"error\":\"null_input\"}".to_string());
+    }
+    to_c_string(match CStr::from_ptr(req_json).to_str() {
+        Ok(raw) => doing::answer(raw),
+        Err(_) => "{\"error\":\"invalid_utf8\"}".to_string(),
+    })
+}
+
 /// # Safety
 /// `ptr` must be a pointer returned by an `actor_discovery_*_json` function (or null).
 #[no_mangle]
@@ -1654,7 +1664,7 @@ mod tests {
             "status": "DONE",
             "content": format!("Created the following subagent:\n{}", serde_json::json!({
                 "conversationId": child_a,
-                "workspaceUris": ["file:///srv/test-home/dev/xdive"]
+                "workspaceUris": ["file:///srv/test-home/dev/sample-project"]
             }))
         }));
         parent_lines.push(serde_json::json!({
@@ -1663,7 +1673,7 @@ mod tests {
             "status": "DONE",
             "content": format!("Created the following subagent:\n{}", serde_json::json!({
                 "conversationId": child_b,
-                "workspaceUris": ["file:///srv/test-home/dev/xdive"]
+                "workspaceUris": ["file:///srv/test-home/dev/sample-project"]
             }))
         }));
         write_conv(dir.path(), parent_id, &parent_lines, None);
@@ -1727,7 +1737,7 @@ mod tests {
         assert!(sub_a.ephemeral);
         assert_eq!(sub_a.status, "working");
         assert_eq!(sub_a.subagent_role.as_deref(), Some("Voice Gate & Multi-Target Fixer"));
-        assert_eq!(sub_a.cwd.as_deref(), Some("/srv/test-home/dev/xdive"));
+        assert_eq!(sub_a.cwd.as_deref(), Some("/srv/test-home/dev/sample-project"));
 
         let sub_b = by_id[format!("agy:{child_b}").as_str()];
         assert!(sub_b.ephemeral);
@@ -1805,8 +1815,8 @@ mod tests {
                 pid: 2001,
                 ppid: 1,
                 stat: "S+".into(),
-                command: "claude --resume sess-99 --cwd /workspace/xdive".into(),
-                cwd: Some("/workspace/xdive".into()),
+                command: "claude --resume sess-99 --cwd /workspace/sample-project".into(),
+                cwd: Some("/workspace/sample-project".into()),
                 recent_activity_age_s: Some(15.0),
                 ..ProcessInput::default()
             },
@@ -1814,8 +1824,8 @@ mod tests {
                 pid: 2002,
                 ppid: 1,
                 stat: "S".into(),
-                command: "codex exec --cd /workspace/xdive fix tests".into(),
-                cwd: Some("/workspace/xdive".into()),
+                command: "codex exec --cd /workspace/sample-project fix tests".into(),
+                cwd: Some("/workspace/sample-project".into()),
                 recent_activity_age_s: Some(5.0),
                 ..ProcessInput::default()
             },

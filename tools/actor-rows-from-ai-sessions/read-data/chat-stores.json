@@ -1,0 +1,153 @@
+{
+  "what_this_is": "Where the chat programs on this computer keep what their AIs do. `stores`: a program with a database. `question` (SQL, asked read only) says what each thread is doing now and gives these columns: id, title, provider, state (needs-you, working, finished, failed or idle), since (ISO time) and said (its last words). It gets :since, the ISO time before which a thread is too old to list. `finished` and `failed` hold until the person has opened the thread in that program; then it is idle. A thread that another thread started for itself is not listed. `doing` (SQL, read only) gives the newest step of every thread at work, and of one that ended after :recent: id, title, provider, session (the provider's own id), parent (the thread that started it), state, at (ISO time), kind, step, tool, command and file; `kinds` turns that program's kinds of step into the ones in what-an-ai-is-doing.json. `logs`: a program that writes a line for each step, one file for each session: `files` is where ({session} is the session's id), `step`, `done`, `think`, `answer` and `asked` say which entries those are, `finished` which line ends a turn, and the rest where a value sits. A dot goes into an object. Another program is one more row. `id_is` is the name the program itself gives an id (the environment variable its AIs carry it in). `windows` is the name its windows carry, for an AI whose own program does not say which window it is in.",
+  "stores": [
+    {
+      "id": "t3-code",
+      "id_is": "T3CODE_THREAD_ID",
+      "name": "T3 Code",
+      "file": "~/.t3/userdata/statev2.sqlite",
+      "question": [
+        "SELECT t.thread_id AS id, t.title AS title, t.default_provider AS provider,",
+        "  CASE",
+        "    WHEN EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests q WHERE q.thread_id = t.thread_id AND q.status = 'pending') THEN 'needs-you'",
+        "    WHEN r.completed_at IS NULL THEN 'working'",
+        "    WHEN COALESCE(json_extract(t.payload_json, '$.lastVisitedAt'), '') >= r.completed_at THEN 'idle'",
+        "    WHEN r.status = 'completed' THEN 'finished'",
+        "    WHEN r.status = 'failed' THEN 'failed'",
+        "    ELSE 'idle'",
+        "  END AS state,",
+        "  COALESCE(r.completed_at, r.requested_at) AS since,",
+        "  (SELECT substr(json_extract(m.payload_json, '$.text'), 1, 600) FROM orchestration_v2_projection_messages m",
+        "    WHERE m.thread_id = t.thread_id AND m.role = 'assistant' AND m.streaming = 0",
+        "    ORDER BY m.created_at DESC, m.message_id DESC LIMIT 1) AS said",
+        "FROM orchestration_v2_projection_threads t",
+        "JOIN orchestration_v2_projection_runs r ON r.run_id = (",
+        "  SELECT x.run_id FROM orchestration_v2_projection_runs x WHERE x.thread_id = t.thread_id AND x.status <> 'queued'",
+        "  ORDER BY (x.completed_at IS NULL) DESC, x.completed_at DESC, x.ordinal DESC LIMIT 1)",
+        "WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND t.updated_at > :since",
+        "  AND COALESCE(r.completed_at, t.updated_at) > :since",
+        "  AND COALESCE(json_extract(t.payload_json, '$.lineage.relationshipToParent'), '') <> 'subagent'",
+        "ORDER BY t.updated_at DESC LIMIT 60"
+      ],
+      "windows": [
+        "T3 Code"
+      ],
+      "kinds": {
+        "command_execution": "command",
+        "file_change": "change",
+        "dynamic_tool": "tool",
+        "reasoning": "think",
+        "assistant_message": "answer",
+        "web_search": "web",
+        "file_search": "search",
+        "todo_list": "plan",
+        "subagent": "helper",
+        "compaction": "memory",
+        "secret_request": "ask"
+      },
+      "doing": [
+        "SELECT t.thread_id AS id, t.title AS title, t.default_provider AS provider,",
+        "  CASE WHEN json_extract(t.payload_json, '$.lineage.relationshipToParent') = 'subagent'",
+        "    THEN json_extract(t.payload_json, '$.lineage.parentThreadId') END AS parent,",
+        "  (SELECT json_extract(p.payload_json, '$.nativeThreadRef.nativeId') FROM orchestration_v2_projection_provider_threads p",
+        "    WHERE p.thread_id = t.thread_id ORDER BY p.last_run_ordinal DESC LIMIT 1) AS session,",
+        "  CASE",
+        "    WHEN EXISTS (SELECT 1 FROM orchestration_v2_projection_runtime_requests q WHERE q.thread_id = t.thread_id AND q.status = 'pending') THEN 'needs-you'",
+        "    WHEN r.completed_at IS NULL THEN 'working'",
+        "    WHEN r.status = 'failed' THEN 'failed'",
+        "    ELSE 'finished'",
+        "  END AS state,",
+        "  COALESCE(r.completed_at, i.updated_at, r.requested_at) AS at,",
+        "  i.type AS kind, i.status AS step,",
+        "  json_extract(i.payload_json, '$.toolName') AS tool,",
+        "  CASE WHEN json_type(i.payload_json, '$.input') = 'text' THEN substr(json_extract(i.payload_json, '$.input'), 1, 4000)",
+        "    ELSE substr(json_extract(i.payload_json, '$.input.command'), 1, 4000) END AS command,",
+        "  COALESCE(json_extract(i.payload_json, '$.fileName'), json_extract(i.payload_json, '$.input.file_path'),",
+        "    json_extract(i.payload_json, '$.input.path')) AS file",
+        "FROM orchestration_v2_projection_runs r",
+        "JOIN orchestration_v2_projection_threads t ON t.thread_id = r.thread_id",
+        "LEFT JOIN orchestration_v2_projection_turn_items i ON i.turn_item_id = (",
+        "  SELECT x.turn_item_id FROM orchestration_v2_projection_turn_items x WHERE x.run_id = r.run_id",
+        "    AND x.type NOT IN ('user_message', 'checkpoint', 'system_notice', 'notification', 'handoff', 'run_interrupt_request', 'run_interrupt_result')",
+        "  ORDER BY x.ordinal DESC LIMIT 1)",
+        "WHERE t.deleted_at IS NULL AND t.archived_at IS NULL",
+        "  AND ((r.completed_at IS NULL AND r.status <> 'queued') OR r.completed_at > :recent)",
+        "ORDER BY r.requested_at"
+      ]
+    }
+  ],
+  "logs": [
+    {
+      "id": "claude-code",
+      "id_is": "CLAUDE_CODE_SESSION_ID",
+      "name": "Claude Code",
+      "provider": "claude",
+      "files": "~/.claude/projects/*/{session}.jsonl",
+      "entries": "message.content",
+      "type": "type",
+      "at": "timestamp",
+      "step": "^tool_use$",
+      "step_id": "id",
+      "tool": "name",
+      "command": [
+        "input.command"
+      ],
+      "file": [
+        "input.file_path",
+        "input.notebook_path",
+        "input.path"
+      ],
+      "about": [
+        "input.description"
+      ],
+      "done": "^tool_result$",
+      "done_id": "tool_use_id",
+      "think": "^thinking$",
+      "answer": "^text$",
+      "asked": {
+        "at": "type",
+        "is": "^user$"
+      },
+      "finished": {
+        "at": "message.stop_reason",
+        "is": "^(end_turn|stop_sequence)$"
+      }
+    },
+    {
+      "id": "codex",
+      "id_is": "CODEX_SESSION_ID",
+      "name": "Codex",
+      "provider": "codex",
+      "files": "~/.codex/sessions/*/*/*/rollout-*{session}.jsonl",
+      "entries": "payload",
+      "type": "type",
+      "at": "timestamp",
+      "step": "^(function_call|custom_tool_call|local_shell_call|web_search_call)$",
+      "step_id": "call_id",
+      "tool": "name",
+      "arguments": "arguments",
+      "command": [
+        "arguments.cmd",
+        "arguments.command",
+        "action.command"
+      ],
+      "file": [
+        "arguments.path",
+        "arguments.file_path"
+      ],
+      "about": [],
+      "done": "^(function_call_output|custom_tool_call_output)$",
+      "done_id": "call_id",
+      "think": "^(reasoning|agent_reasoning)$",
+      "answer": "^agent_message$",
+      "asked": {
+        "at": "payload.type",
+        "is": "^(task_started|user_message)$"
+      },
+      "finished": {
+        "at": "payload.type",
+        "is": "^(task_complete|turn_aborted)$"
+      }
+    }
+  ]
+}
