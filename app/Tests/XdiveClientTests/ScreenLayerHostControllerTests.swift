@@ -247,6 +247,10 @@ import WebKit
         #expect(html.contains("screen-layer-host.js") && html.contains("screen-layer-host.css"))
     }
 
+    @Test func noTestAsksTheXDiveOfThisMac() {
+        #expect(ScreenLayerHostController.daemonURL() != ScreenLayerHostController.defaultDaemonURL, "run the tests with scripts/test.sh")
+    }
+
     @Test func daemonURLResolutionOrder() throws {
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-sl-url-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmp.appendingPathComponent(".xdive"), withIntermediateDirectories: true)
