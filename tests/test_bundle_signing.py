@@ -7,6 +7,7 @@ uses it. `security` is a stub here; nothing touches a real keychain."""
 import plistlib
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -117,7 +118,7 @@ def test_the_build_output_says_what_it_did_and_how_to_undo_it():
     assert "signing: ad hoc. Each rebuild drops macOS permissions" in text
 
 
-@pytest.mark.skipif(shutil.which("swiftc") is None, reason="needs the Swift compiler on a Mac")
+@pytest.mark.skipif(sys.platform != "darwin" or shutil.which("swiftc") is None, reason="needs Swift on a Mac")
 def test_a_package_framework_ships_signed_with_its_licence_and_the_app_starts(tmp_path):
     """WebRTC comes as a framework. macOS refuses to start the app when the framework is missing, when the
     app does not look for it, or when the two signatures have no team ID and no exception."""

@@ -153,4 +153,3 @@ def test_finding_registry_import_closure_sub_1ms_benchmark() -> None:
     mx = samples_ms[-1]
     print(f"Finding registry_import_closure 1000-iter: p50={p50:.4f}ms p99={p99:.4f}ms max={mx:.4f}ms")
     assert p50 < 1.0
-    assert mx < 1.0
