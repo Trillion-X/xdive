@@ -1,6 +1,6 @@
 # xdive Mobile (iOS + watchOS)
 
-Standalone open-source (`MITNC-1.0`) iPhone, iPad, and Apple Watch shell for **xdive**, the live multiplayer screen, voice, and spatial-layer room for friends and AIs on any device.
+Standalone open-source (`MIT`) iPhone, iPad, and Apple Watch shell for **xdive**, the live multiplayer screen, voice, and spatial-layer room for friends and AIs on any device.
 
 All room transport, zero-knowledge `#t=&k=` fragment links, peer presence, spatial ink, cursor handoff, metallic X orb, and watchOS deck logic live in one shared SwiftPM package: [`../app/Sources/XdiveRoomKit`](../app/Sources/XdiveRoomKit). This folder holds only the thin native app shells, entitlements, icon assets, and App Store review notes.
 
@@ -66,4 +66,4 @@ Friends and collaborators can join the same encrypted room from iPhone, Android,
 
 ## License
 
-`MITNC-1.0` (free, open-source non-commercial; see [`../LICENSE`](../LICENSE)).
+`MIT` (free, open source; see [`../LICENSE`](../LICENSE)).

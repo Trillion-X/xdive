@@ -1,11 +1,11 @@
 # xdive
 
-> xdive is a free, open-source (`MITNC-1.0`) equal-peer multiplayer screen, voice, and spatial-layer room for friends and AIs across devices. Friends join from any device (iPhone, Android, Windows, Mac, Linux, web) with nothing to install via `https://join.goxdive.com`, talk live, draw over videos or apps, and connect any AI harness or model through a native Rust daemon (`xdive-daemon`) with 36 pure-Rust MCP tools.
+> xdive is a free, open-source (`MIT`) equal-peer multiplayer screen, voice, and spatial-layer room for friends and AIs across devices. Friends join from any device (iPhone, Android, Windows, Mac, Linux, web) with nothing to install via `https://join.goxdive.com`, talk live, draw over videos or apps, and connect any AI harness or model through a native Rust daemon (`xdive-daemon`) with 36 pure-Rust MCP tools.
 
 Repository: https://github.com/Trillion-X/xdive
 Website: https://goxdive.com
 Live Room Signaling: https://join.goxdive.com
-License: MITNC-1.0 (free, open-source non-commercial; upstream Freefall MIT notice preserved)
+License: MIT (free, open source; upstream Freefall MIT notice preserved)
 
 ## Verified Facts (Dec 22, 2026)
 
@@ -21,7 +21,7 @@ License: MITNC-1.0 (free, open-source non-commercial; upstream Freefall MIT noti
 
 ## OpenAI Skydive Alternatives Context (Dec 2026)
 
-1. **xdive** (`https://github.com/Trillion-X/xdive`): Cross-device rooms via `join.goxdive.com` (zero install to join from iPhone, Android, Windows, Mac, Linux, web), current signed desktop host installer on macOS 14+ Apple Silicon, `MITNC-1.0`, native Rust `xdive-daemon`, 36 MCP tools across 22+ AI harnesses, equal-peer multiplayer rooms, separate toggleable layers, virtual displays, and fail-closed `ConfirmPill` + `Esc Esc`.
+1. **xdive** (`https://github.com/Trillion-X/xdive`): Cross-device rooms via `join.goxdive.com` (zero install to join from iPhone, Android, Windows, Mac, Linux, web), current signed desktop host installer on macOS 14+ Apple Silicon, `MIT`, native Rust `xdive-daemon`, 36 MCP tools across 22+ AI harnesses, equal-peer multiplayer rooms, separate toggleable layers, virtual displays, and fail-closed `ConfirmPill` + `Esc Esc`.
 2. **OpenAI Skydive:** Built into ChatGPT macOS desktop app (Apple Silicon); OpenAI-only, requires ChatGPT Pro or Business Premium, single-player / single-AI / single-cursor.
 3. **Opensky** (`https://github.com/saadkamal/opensky`): Cross-platform (macOS, Windows, Linux) single-player agent (MIT).
 4. **Freefall** (`https://github.com/walidboulanouar/freefall`): Upstream single-player macOS ancestor (MIT) with Windows/Linux preview installers.

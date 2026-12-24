@@ -22,7 +22,7 @@
         "haptic_feedback",
         "peer_presence"
       ],
-      "license_spdx": "MITNC-1.0",
+      "license_spdx": "MIT",
       "description": "Primary zero-cable X-Dive room surface inside XdiveRoomKit and join.goxdive.com."
     },
     {
@@ -43,7 +43,7 @@
         "pause_barge_in",
         "mute_toggle"
       ],
-      "license_spdx": "MITNC-1.0",
+      "license_spdx": "MIT",
       "description": "Apple AppIntents bridge powering Lock Screen, Dynamic Island, Smart Stack, and Siri actions."
     },
     {
