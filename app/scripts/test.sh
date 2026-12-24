@@ -12,6 +12,9 @@ set -eu
 # Never the real ai.freefall.app Keychain items: a suite that forgets to set
 # KeychainStore.service still reads and writes a throwaway one.
 export FREEFALL_KEYCHAIN_SERVICE="${FREEFALL_KEYCHAIN_SERVICE:-ai.freefall.tests}"
+# Nor the xDive that runs on this Mac: its AIs would stand in the tests' lists, and a test could change its voice settings.
+# Nothing answers at this address.
+export XDIVE_SCREEN_LAYER_URL="${XDIVE_SCREEN_LAYER_URL:-http://127.0.0.1:9/}"
 cd "$(dirname "$0")/.."
 
 # macOS keeps an empty 42-byte file for every settings suite a test makes and removes.
