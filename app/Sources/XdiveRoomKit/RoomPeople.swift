@@ -116,7 +116,8 @@ struct RingedFace: View {
     }
 }
 
-/// What is behind a face: who they are, what they may do here, and the one thing to do with them.
+/// What is behind a face: who they are, what they may do here, the one thing to do with them, and what helps when somebody
+/// shouldn't be here.
 struct PersonCard: View {
     @ObservedObject var room: LiveRoom
     let peer: RoomPeer
@@ -140,6 +141,8 @@ struct PersonCard: View {
                 Spacer(minLength: 0)
             }
             if reads, room.mayAct { field }
+            if !isMe, room.isHost { HoldButton(title: "Hold to take out", said: "Take \(peer.displayName) out") { room.takeOut(peer) } }
+            if !isMe, peer.kind == .human, room.report != nil { RoomButton("Report", isFirst: false) { room.tell(on: peer) } }
             if isMe, room.isHost { RoomButton("End for everyone", isFirst: false) { Task { await room.transport.revokeAndLeave() } } }
             if isMe, let leave { RoomButton("Leave", isFirst: false, act: leave) }
         }
@@ -216,7 +219,7 @@ struct RoomAsk: View {
             }
             HStack(spacing: 8) {
                 RoomButton("Pause", isFirst: false) { room.answer(ask, false) }
-                if ask.isDestructive { HoldButton(title: "Hold to allow") { room.answer(ask, true) } } else { RoomButton("Allow") { room.answer(ask, true) } }
+                if ask.isDestructive { HoldButton(title: "Hold to allow", said: "Allow") { room.answer(ask, true) } } else { RoomButton("Allow") { room.answer(ask, true) } }
             }
         }
         .padding(16)
@@ -229,6 +232,8 @@ struct RoomAsk: View {
 /// Fills while it is held, and acts when it is full. Let go early, and nothing happened.
 struct HoldButton: View {
     let title: String
+    /// What it does, for somebody who doesn't hold it but presses it by its name.
+    let said: String
     let act: () -> Void
     @Environment(\.xdiveLook) private var look
     @ViewState private var full = 0.0
@@ -247,7 +252,7 @@ struct HoldButton: View {
                 withAnimation(isDown ? .linear(duration: 0.9) : .spring(response: 0.3)) { full = isDown ? 1 : 0 }
             }
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Allow")
+            .accessibilityLabel(said)
             .accessibilityAddTraits(.isButton)
             .accessibilityAction(.default, act)
     }
