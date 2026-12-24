@@ -153,6 +153,10 @@ public final class SoundPlayer: ObservableObject {
     private var priorityToken: UInt64 = 0
     private var duckRampTask: Task<Void, Never>?
 
+    /// A sound tells when it was sent out, not when it was heard. For "heard", macOS keeps a timer per sound, and stopping a
+    /// player waits for a free worker thread to put each of them away. While all workers are busy, the app would stand still.
+    private static let tellsWhen: AVAudioPlayerNodeCompletionCallbackType = .dataRendered
+
     // Private-ear speech
     /// macOS's voice, made with the first words to say. Each one keeps a thread of its own, and letting it go can hold the
     /// main thread until a Swift worker is free: forever, when they all wait for the main thread.
@@ -789,18 +793,13 @@ public final class SoundPlayer: ObservableObject {
     private func scheduleOnNormalPool(buffer: AVAudioPCMBuffer, baseGain: Float, pan: Float) {
         let claim = voices.claim(gain: baseGain, now: DispatchTime.now().uptimeNanoseconds)
         let player = normalPlayers[claim.slot]
-        if claim.stolen {
-            // Voice steal of the oldest sound: drop its volume first so it does not pop
-            player.volume = 0.0
-            player.stop()
-        }
-
         player.pan = pan
         rebalanceNormalPolyphonyVolumes()
 
         let slot = claim.slot
         let token = claim.token
-        player.scheduleBuffer(buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        // When no player is free, the new sound cuts off the oldest one.
+        player.scheduleBuffer(buffer, at: nil, options: claim.stolen ? .interrupts : [], completionCallbackType: Self.tellsWhen) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.handleNormalSlotFinished(slot: slot, token: token)
             }
@@ -830,7 +829,7 @@ public final class SoundPlayer: ObservableObject {
         priorityPlayer.volume = min(1.0, gain)
         priorityPlayer.pan = pan
 
-        priorityPlayer.scheduleBuffer(buffer, at: nil, options: [], completionCallbackType: .dataPlayedBack) { [weak self] _ in
+        priorityPlayer.scheduleBuffer(buffer, at: nil, options: [], completionCallbackType: Self.tellsWhen) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.handlePriorityBufferFinished(token: token)
             }
