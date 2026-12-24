@@ -75,7 +75,8 @@ struct ProfileTriggerBinding: Codable, Equatable, Identifiable, Sendable {
 
     /// The service runs these same rows until someone changes a trigger.
     static let starterBindings: [ProfileTriggerBinding] = ThemeTokens.loadBundledJSON(named: "starter-triggers")
-        .flatMap { try? JSONDecoder().decode([ProfileTriggerBinding].self, from: $0) } ?? []
+        .flatMap { try? JSONDecoder().decode([ProfileTriggerBinding].self, from: $0) }?
+        .filter { AIDesktops.areOn || $0.operation != "show_everyone" } ?? []
 }
 
 /// Open N×N `(actor_scope × event_kind) -> sound` chime rule (zero closed enums).

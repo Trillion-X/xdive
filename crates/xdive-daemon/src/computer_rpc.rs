@@ -4,7 +4,7 @@
 
 mod act;
 mod cursors;
-mod desks;
+pub(crate) mod desks;
 mod line;
 mod looks;
 mod marks;

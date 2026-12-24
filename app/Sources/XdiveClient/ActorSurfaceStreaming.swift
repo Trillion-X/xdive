@@ -110,7 +110,8 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
     public init() {}
 
     public var isAvailable: Bool {
-        NSClassFromString("CGVirtualDisplay") != nil
+        AIDesktops.areOn
+            && NSClassFromString("CGVirtualDisplay") != nil
             && NSClassFromString("CGVirtualDisplayDescriptor") != nil
             && NSClassFromString("CGVirtualDisplaySettings") != nil
             && NSClassFromString("CGVirtualDisplayMode") != nil
@@ -121,7 +122,7 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
         spec: VirtualDisplaySpec,
         onTerminated: (@Sendable () -> Void)? = nil
     ) -> VirtualDisplayHandle? {
-        guard let descriptorClass: AnyClass = NSClassFromString("CGVirtualDisplayDescriptor"),
+        guard isAvailable, let descriptorClass: AnyClass = NSClassFromString("CGVirtualDisplayDescriptor"),
               let settingsClass: AnyClass = NSClassFromString("CGVirtualDisplaySettings"),
               let modeClass: AnyClass = NSClassFromString("CGVirtualDisplayMode"),
               let displayClass: AnyClass = NSClassFromString("CGVirtualDisplay") else {

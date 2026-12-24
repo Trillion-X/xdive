@@ -3367,7 +3367,7 @@ public final class ActorHoverGlanceController: ObservableObject {
             onRenameInline: { [weak self] actor, nextName in
                 self?.onRenameInline?(actor, nextName)
             },
-            onViewSurface: { [weak self] actor in
+            onViewSurface: onViewSurface == nil ? nil : { [weak self] actor in
                 self?.onViewSurface?(actor)
                 self?.dismissImmediately()
             }

@@ -292,14 +292,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.openDrawingAndLayersToolbar = { [weak self] in
             self?.toggleScreenLayerInteractive()
         }
-        MainActor.assumeIsolated {
+        if AIDesktops.areOn { MainActor.assumeIsolated {
             let handOver = HandOver(viewer: surfaceViewer.controller)
             handOver.start()
             self.handOver = handOver
             let stepBack = StepBack(window: surfaceViewer, desktops: surfaceViewer.controller, overlay: state.overlay, handOver: handOver)
             state.overlay.cursors.onEverybody = { [weak stepBack] in stepBack?.open() }
             self.stepBack = stepBack
-        }
+        } }
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
         }
@@ -860,6 +860,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func openSurfaceViewer(actors: [ActorSeen]) {
+        // Without the AIs' desktops there is only what friends share. A jump to one AI goes to its own chat.
+        let friendsShare = MainActor.assumeIsolated { !state.actorSurfaceHub.shared.isEmpty }
+        guard AIDesktops.areOn || friendsShare else {
+            guard actors.count == 1, let actor = actors.first else { return }
+            Task { @MainActor [state] in
+                if let its = await state.cachedHarnesses(for: actor).first { state.openActor(actor, in: its) }
+            }
+            return
+        }
         if !popoverAnchor.isFloating {
             closePopover()
         }
@@ -1175,7 +1184,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let talk = state.companion.talk
         refreshIndicator()  // the tooltip names the chosen talk shortcut
         // Before the talk key, which may be the beginning of it.
-        if ![state.companion.talk, state.companion.stop, state.companion.open].contains(StepBack.keys) {
+        if AIDesktops.areOn, ![state.companion.talk, state.companion.stop, state.companion.open].contains(StepBack.keys) {
             stepBackHotkey = ModifierChordHotkey(
                 modifiers: StepBack.keys.modifiers, interrupts: .infinity,
                 down: { [weak self] in

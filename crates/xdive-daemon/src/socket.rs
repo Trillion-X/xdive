@@ -892,6 +892,8 @@ pub fn dispatch_op(
                 _ => screen.op_act(state, &asked),
             }
         }
+        // Also for an AI whose list of tools is from before.
+        "virtual_display" if !crate::computer_rpc::desks::are_on() => Err(DaemonError::BadRequest(crate::computer_rpc::desks::NOT_IN_THIS_VERSION.to_string())),
         "check" | "decide" | "virtual_display" => {
             let mut asked = req.clone();
             asked.insert("client".to_string(), json!(client));

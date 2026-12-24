@@ -134,7 +134,7 @@ struct DesktopWallView: View {
 
     private var nothingHere: some View {
         VStack(spacing: Theme.Space.s12) {
-            Text(controller.query.isEmpty ? "No AI is here yet" : "Nothing matches “\(controller.query)”").font(T.title).foregroundStyle(P.ink)
+            Text(controller.query.isEmpty ? (controller.showsOnlyFriends ? "Nobody shares a screen now" : "No AI is here yet") : "Nothing matches “\(controller.query)”").font(T.title).foregroundStyle(P.ink)
             if controller.query.isEmpty, controller.canOpenDesktops {
                 ScreenLookTactileButton(title: "New desktop", symbol: "plus", variant: .primary) { controller.makingNew = true }
             }

@@ -1,0 +1,4 @@
+{
+  "_what": "Whether AIs get a desktop of their own in this version. The app and the service both read this line. While it is false no extra screen is ever made, no AI is offered the tool, and nothing about it shows.",
+  "are_on": false
+}

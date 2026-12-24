@@ -380,6 +380,9 @@ pub fn handle_jsonrpc_message(msg: &Value, ctx: &mut McpSessionContext) -> Optio
 /// Does what a tool is for: its row in `daemon-tools.json` names the op, and what goes with it whatever the AI says.
 fn dispatch_tool_call(ctx: &McpSessionContext, tool_name: &str, args: &Map<String, Value>) -> Value {
     let Some(tool) = manifest().tools.iter().find(|tool| tool.id == tool_name) else {
+        if tool_name == DESKTOP {
+            return tool_error_result(crate::computer_rpc::desks::NOT_IN_THIS_VERSION);
+        }
         return tool_error_result(&format!("There is no tool called {tool_name}. Look at the list of tools again."));
     };
     let mut ask = args.clone();
@@ -447,11 +450,13 @@ struct DaemonToolsManifest {
     tools: Vec<DaemonToolEntry>,
 }
 
+const DESKTOP: &str = "xdive_virtual_display";
+
 fn manifest() -> &'static DaemonToolsManifest {
     static MANIFEST: OnceLock<DaemonToolsManifest> = OnceLock::new();
     MANIFEST.get_or_init(|| {
         let mut all: DaemonToolsManifest = serde_json::from_str(include_str!("../read-data/daemon-tools.json")).expect("valid embedded daemon-tools.json");
-        all.tools.retain(|tool| tool.mcp_exposed);
+        all.tools.retain(|tool| tool.mcp_exposed && (tool.id != DESKTOP || crate::computer_rpc::desks::are_on()));
         all
     })
 }
@@ -507,10 +512,20 @@ mod tests {
             "xdive_mark",
             "xdive_decide",
             "xdive_set_target",
-            "xdive_virtual_display",
         ] {
             assert!(names.contains(required), "missing MCP tool definition: {required}");
         }
+    }
+
+    /// Too many screens that come and go hold up the whole Mac (Dec 24 2026). When they are ready, `ai-desktops.json` says so and
+    /// this test goes.
+    #[test]
+    fn no_release_offers_an_ai_a_desktop_before_they_are_ready() {
+        assert!(!crate::computer_rpc::desks::are_on());
+        assert!(!tool_definitions().iter().any(|tool| tool["name"] == DESKTOP));
+        let nowhere = McpStdioConfig { socket_path: PathBuf::from("/nonexistent/xdive.sock"), hold_present: false, ..McpStdioConfig::default_from_env() };
+        let answer = dispatch_tool_call(&McpSessionContext::new(nowhere), DESKTOP, &Map::new());
+        assert_eq!((&answer["content"][0]["text"], &answer["isError"]), (&json!(crate::computer_rpc::desks::NOT_IN_THIS_VERSION), &json!(true)));
     }
 
     #[test]
