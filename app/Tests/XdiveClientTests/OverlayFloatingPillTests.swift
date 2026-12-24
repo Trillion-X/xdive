@@ -294,30 +294,7 @@ import XdiveCore
     @Test func openInPopoverUsesSeamlessRoundedTriangleNubWithZeroColorSeam() throws {
         _ = NSApplication.shared
 
-        // 1. Placement prefers dropping below with .top arrow pointing straight at buttonFrame.midX,
-        // and flips above with .bottom arrow near the bottom edge of visibleFrame.
-        let visible = CGRect(x: 0, y: 40, width: 1440, height: 835)
-        let upperBtn = CGRect(x: 680, y: 600, width: 72, height: 24)
-        let below = OpenInPopoverPlacement.compute(
-            bubbleSize: CGSize(width: 220, height: 180),
-            buttonFrame: upperBtn,
-            visibleFrame: visible
-        )
-        #expect(below.arrowEdge == .top)
-        #expect(abs((below.panelFrame.minX + below.arrowOffsetX) - upperBtn.midX) <= 1.0)
-        #expect(below.panelFrame.maxY <= upperBtn.minY)
-
-        let bottomBtn = CGRect(x: 680, y: 70, width: 72, height: 24)
-        let above = OpenInPopoverPlacement.compute(
-            bubbleSize: CGSize(width: 220, height: 180),
-            buttonFrame: bottomBtn,
-            visibleFrame: visible
-        )
-        #expect(above.arrowEdge == .bottom)
-        #expect(above.panelFrame.minY >= bottomBtn.maxY)
-
-        // 2. Unified PopoverBubbleShape renders seamless fill across rounded triangle tip + body
-        // in BOTH dark and light modes with zero AppKit gray triangle seam.
+        // The triangle and the body are one fill in BOTH dark and light modes, with no grey triangle of the system's.
         let sampleHarnesses = [
             InstalledHarnessItem(id: "antigravity", name: "Antigravity", provider: "antigravity", category: "ide", launch_kind: "app", is_host: true),
             InstalledHarnessItem(id: "claude-code", name: "Claude Code", provider: "claude", category: "cli", launch_kind: "terminal", is_host: false),
@@ -334,11 +311,11 @@ import XdiveCore
                 harnesses: sampleHarnesses,
                 loading: false,
                 staticRender: true,
-                showArrow: true,
-                arrowEdge: .top,
-                arrowOffsetX: 110,
                 onSelect: { _ in }
             )
+            // As the hover popover pads it: room for the triangle above, 8 on the other sides.
+            .padding(EdgeInsets(top: 14, leading: 8, bottom: 8, trailing: 8))
+            .popoverBubble(PopoverBubbleShape(arrowOffsetX: 110), blurs: false)
             .environment(\.colorScheme, cfg.scheme)
 
             let renderer = ImageRenderer(content: pop)
@@ -364,7 +341,7 @@ import XdiveCore
         }
     }
 
-    @Test func tactilePressStyleAndPopoverScaleAnchorFollowDesignSystemMotionContract() {
+    @Test func tactilePressStyleFollowsDesignSystemMotionContract() {
         let press = MacLook.current.rows(PressLook.self)
         #expect(press.pressScale.text == 0.97)
         #expect(press.pressScale.icon == 0.95)
@@ -372,14 +349,6 @@ import XdiveCore
         #expect(Theme.Duration.release == 0.15)
         #expect(Theme.Duration.overlayEnter == 0.25)
         #expect(Theme.Duration.overlayExit == 0.15)
-
-        let topAnchor = OpenInPopoverPlacement.scaleAnchor(arrowEdge: .top, arrowOffsetX: 110, width: 220)
-        #expect(abs(topAnchor.x - 0.5) < 0.001)
-        #expect(topAnchor.y == 0.0)
-
-        let bottomLeftAnchor = OpenInPopoverPlacement.scaleAnchor(arrowEdge: .bottom, arrowOffsetX: 44, width: 220)
-        #expect(abs(bottomLeftAnchor.x - 0.2) < 0.001)
-        #expect(bottomLeftAnchor.y == 1.0)
     }
 
     /// A row with a wrong name or a missing number is found here, not on somebody's screen.

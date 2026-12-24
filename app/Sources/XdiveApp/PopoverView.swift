@@ -363,7 +363,7 @@ struct PopoverView: View {
     @ObservedObject private var soundEngine: SoundFeedbackEngine = .shared
     @ObservedObject private var cursorVisibility: CursorSettings = .shared
     @ObservedObject private var peerReply: PeerReplyRequest = .shared
-    @StateObject private var hoverPopoverGroup = ScreenLookHoverPopoverGroup()
+    @StateObject private var hoverPopoverGroup = ScreenLookHoverPopoverGroup.xdive()
     var openSettings: () -> Void = {}
     var openHarnessesSettings: ((String?) -> Void)? = nil
     var openGuide: () -> Void = {}
@@ -847,29 +847,6 @@ struct PopoverView: View {
         .padding(.bottom, 16)
         .frame(width: width, alignment: .top)
         .frame(height: customHeight, alignment: .top)
-        .background {
-            ZStack(alignment: .top) {
-                popoverGlassBacking
-
-                // Continuous optical prism refraction flowing smoothly from the triangle
-                // tip (y = 0) down through the header and softly fading to 0 around y = 140pt.
-                // Never clipped internally — the outer PopoverBubbleShape is the single clip.
-                prismaticEdgeRefraction(width: width)
-                    .frame(width: width)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
-        .background(alignment: .top) {
-            if !shotStatic && onHeaderDragChanged != nil {
-                ScreenLookPopoverDragHandle(
-                    isFloating: isFloating,
-                    onDragChanged: onHeaderDragChanged,
-                    onDragEnded: onHeaderDragEnded
-                )
-                .frame(width: width, height: activeArrowHeight + 8)
-            }
-        }
 
         Group {
             if customHeight != nil {
@@ -883,18 +860,24 @@ struct PopoverView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .clipShape(bubbleShape)
-        .overlay(
-            bubbleShape
-                .inset(by: 0.75)
-                .strokeBorder(popoverSpecularRim, lineWidth: 0.75)
+        .popoverBubble(bubbleShape, edge: isNearRedockZone ? P.canopy.opacity(0.85) : nil, blurs: !shotStatic) {
+            // Continuous optical prism refraction flowing smoothly from the triangle
+            // tip (y = 0) down through the header and softly fading to 0 around y = 140pt.
+            // Never clipped internally — the outer PopoverBubbleShape is the single clip.
+            prismaticEdgeRefraction(width: width)
+                .frame(width: width)
                 .allowsHitTesting(false)
-        )
-        .overlay(
-            bubbleShape
-                .strokeBorder(isNearRedockZone ? P.canopy.opacity(0.85) : P.glassBorder, lineWidth: isNearRedockZone ? 1.5 : 0.75)
-                .allowsHitTesting(false)
-        )
+                .accessibilityHidden(true)
+        } beneath: {
+            if !shotStatic && onHeaderDragChanged != nil {
+                ScreenLookPopoverDragHandle(
+                    isFloating: isFloating,
+                    onDragChanged: onHeaderDragChanged,
+                    onDragEnded: onHeaderDragEnded
+                )
+                .frame(width: width, height: activeArrowHeight + 8)
+            }
+        }
         .overlay(alignment: .top) {
             if isNearRedockZone {
                 Text("Release to dock")
@@ -1067,7 +1050,6 @@ struct PopoverView: View {
         }
         .padding(12)
         .frame(width: 280)
-        .background(P.surface)
     }
 
     private func quickDropPopoverView(for actor: ActorSeen) -> some View {
@@ -1113,46 +1095,6 @@ struct PopoverView: View {
                 dropTargetActor = nil
             }
         }
-    }
-
-    /// Crisp high-contrast Liquid Glass backing spanning the entire unified
-    /// `PopoverBubbleShape` (from the triangle apex at `y = 0` to the bottom edge)
-    /// with a gentle continuous top-to-bottom depth gradient and zero interior seams.
-    private var popoverGlassBacking: some View {
-        let solid = Theme.Accessibility.reduceTransparency || Theme.Accessibility.increaseContrast
-        return Group {
-            if solid {
-                P.surface
-            } else {
-                ZStack {
-                    if !shotStatic {
-                        PopoverVisualEffectBackdrop()
-                    }
-                    P.popoverGlassBacking
-                    LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [Color.white.opacity(0.05), Color.white.opacity(0.015), Color.clear]
-                            : [Color.white.opacity(0.45), Color.white.opacity(0.12), Color.clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
-            }
-        }
-    }
-
-    /// Subtle inner top-edge specular catchlight that follows the unified
-    /// `PopoverBubbleShape` contour up into the arrow tip and dissolves smoothly.
-    private var popoverSpecularRim: LinearGradient {
-        LinearGradient(
-            stops: [
-                .init(color: P.glassRim.opacity(colorScheme == .dark ? 0.55 : 0.85), location: 0.0),
-                .init(color: P.glassRim.opacity(colorScheme == .dark ? 0.18 : 0.35), location: 0.18),
-                .init(color: Color.clear, location: 0.42),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
     }
 
     /// Continuous optical Liquid Glass prism refraction starting at `y = 0` (so warm
@@ -3334,44 +3276,6 @@ private struct PopoverResizeHandlesOverlay: View {
                 }
             }
         }
-    }
-}
-
-/// AppKit `NSVisualEffectView` backdrop that accepts first mouse on inactive
-/// non-activating panels and cooperates with `isMovableByWindowBackground` so
-/// grabbing any non-interactive margin or card background moves the floating panel.
-final class DraggablePopoverVisualEffectView: NSVisualEffectView {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override var mouseDownCanMoveWindow: Bool {
-        window?.isMovableByWindowBackground ?? false
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if let window, window.isMovable, window.isMovableByWindowBackground {
-            window.performDrag(with: event)
-            return
-        }
-        super.mouseDown(with: event)
-    }
-}
-
-/// Native macOS AppKit `.popover` visual-effect backdrop behind `P.popoverGlassBacking`
-/// so content behind the menu-bar popover is softly blurred instead of bleeding through
-/// raw transparency while `panel.hasShadow = true` casts a clean unclipped shadow.
-private struct PopoverVisualEffectBackdrop: NSViewRepresentable {
-    func makeNSView(context: Context) -> DraggablePopoverVisualEffectView {
-        let v = DraggablePopoverVisualEffectView()
-        v.material = .popover
-        v.blendingMode = .behindWindow
-        v.state = .active
-        return v
-    }
-
-    func updateNSView(_ nsView: DraggablePopoverVisualEffectView, context: Context) {
-        nsView.material = .popover
-        nsView.blendingMode = .behindWindow
-        nsView.state = .active
     }
 }
 

@@ -85,6 +85,10 @@
       "part_of": "screen:xdive/step-back"
     },
     {
+      "symbol": "OpenInButton",
+      "part_of": "screen:xdive/actor-hover-card"
+    },
+    {
       "symbol": "OthersCursors",
       "part_of": "screen:xdive/pane-sharing"
     },
@@ -351,10 +355,6 @@
     {
       "symbol": "OnboardingTactilePickerCard",
       "part_of": "screen:xdive/onboarding-voice"
-    },
-    {
-      "symbol": "OpenInPopoverHostView",
-      "part_of": "screen:xdive/actor-open-in-popover"
     },
     {
       "symbol": "OverlayBuddyOrbLeaf",

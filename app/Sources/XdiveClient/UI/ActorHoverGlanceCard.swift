@@ -915,30 +915,7 @@ public enum ActorSurfaceGlanceCapturer {
             let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
             guard !Task.isCancelled else { return nil }
 
-            let candidates: [ActorSurfaceWindowCandidate] = content.windows.compactMap { win in
-                guard let app = win.owningApplication else { return nil }
-                // Exclude tiny status/dot helper windows (e.g. ChatGPT Dot) that produce stale black boxes.
-                guard win.frame.width >= 120, win.frame.height >= 80 else { return nil }
-                return ActorSurfaceWindowCandidate(
-                    windowID: win.windowID,
-                    appName: app.applicationName,
-                    bundleIdentifier: app.bundleIdentifier,
-                    title: win.title ?? "",
-                    bounds: win.frame,
-                    isOnScreen: win.isOnScreen
-                )
-            }
-
-            let matched: ActorSurfaceWindowCandidate?
-            if let attachment = cachedAndAttachment.1,
-               attachment.providerID == "desktop_independent_window",
-               let pinnedID = attachment.windowID {
-                matched = candidates.first(where: { $0.windowID == pinnedID })
-            } else {
-                matched = ActorSurfaceWindowMatcher.bestMatch(for: actor, in: candidates)
-            }
-
-            guard let matched,
+            guard let matched = window(of: actor, pinned: cachedAndAttachment.1, in: windows(of: content)),
                   let scWindow = content.windows.first(where: { $0.windowID == matched.windowID }) else {
                 return nil
             }
@@ -971,6 +948,38 @@ public enum ActorSurfaceGlanceCapturer {
         } catch {
             return nil
         }
+    }
+
+    /// The windows AIs could be working in, without a picture of any.
+    public static func windows() async -> [ActorSurfaceWindowCandidate] {
+        guard CGPreflightScreenCaptureAccess(),
+              let content = try? await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false) else { return [] }
+        return windows(of: content)
+    }
+
+    private static func windows(of content: SCShareableContent) -> [ActorSurfaceWindowCandidate] {
+        content.windows.compactMap { win in
+            guard let app = win.owningApplication else { return nil }
+            // Exclude tiny status/dot helper windows (e.g. ChatGPT Dot) that produce stale black boxes.
+            guard win.frame.width >= 120, win.frame.height >= 80 else { return nil }
+            return ActorSurfaceWindowCandidate(
+                windowID: win.windowID,
+                appName: app.applicationName,
+                bundleIdentifier: app.bundleIdentifier,
+                title: win.title ?? "",
+                bounds: win.frame,
+                isOnScreen: win.isOnScreen
+            )
+        }
+    }
+
+    /// The window that shows an AI's work: the one it was given, else the one that fits it best.
+    static func window(of actor: ActorSeen, pinned: ActorSurfaceAttachment?,
+                       in windows: [ActorSurfaceWindowCandidate]) -> ActorSurfaceWindowCandidate? {
+        if let pinned, pinned.providerID == "desktop_independent_window", let id = pinned.windowID {
+            return windows.first { $0.windowID == id }
+        }
+        return ActorSurfaceWindowMatcher.bestMatch(for: actor, in: windows)
     }
 
     /// Rejects flat black / empty off-screen captures (e.g., occluded Electron or ChatGPT Dot windows)
@@ -1633,6 +1642,8 @@ public struct ActorHoverGlanceCard: View {
     public var needsAttention: Bool
     public var speechLevel: Double
     public var thumbnail: CGImage?
+    /// A live picture is on its way: its place is there already, so the card opens at its full size.
+    public var awaitsPicture: Bool
     public var windowAppName: String?
     public var windowTitle: String?
     public var hasVirtualDisplay: Bool
@@ -1656,7 +1667,10 @@ public struct ActorHoverGlanceCard: View {
     public var onRenameInline: ((ActorSeen, String) -> Void)?
     public var onViewSurface: ((ActorSeen) -> Void)?
     public var renamingExpanded: Binding<Bool>?
+    /// The hover group of the "Open in" list, when whoever shows the card also has to close that list.
+    public var openInGroup: ScreenLookHoverPopoverGroup?
 
+    @StateObject private var ownOpenInGroup = ScreenLookHoverPopoverGroup.xdive()
     @ObservedObject private var audioStore: ActorAudioPreferencesStore
     @ObservedObject private var cursorVisibilityStore: CursorSettings
     @StateObject private var voiceDictation = LosslessVoiceDictationController()
@@ -1696,6 +1710,7 @@ public struct ActorHoverGlanceCard: View {
         needsAttention: Bool = false,
         speechLevel: Double = 0,
         thumbnail: CGImage? = nil,
+        awaitsPicture: Bool = false,
         windowAppName: String? = nil,
         windowTitle: String? = nil,
         hasVirtualDisplay: Bool = false,
@@ -1709,6 +1724,7 @@ public struct ActorHoverGlanceCard: View {
         audioMixerExpanded: Binding<Bool>? = nil,
         isDraggingAudioSlider: Binding<Bool>? = nil,
         renamingExpanded: Binding<Bool>? = nil,
+        openInGroup: ScreenLookHoverPopoverGroup? = nil,
         audioStore: ActorAudioPreferencesStore = .shared,
         cursorVisibilityStore: CursorSettings = .shared,
         onLoadHarnesses: (() -> Void)? = nil,
@@ -1728,6 +1744,7 @@ public struct ActorHoverGlanceCard: View {
         self.needsAttention = needsAttention
         self.speechLevel = speechLevel
         self.thumbnail = thumbnail
+        self.awaitsPicture = awaitsPicture
         self.windowAppName = windowAppName
         self.windowTitle = windowTitle
         self.hasVirtualDisplay = hasVirtualDisplay
@@ -1741,6 +1758,7 @@ public struct ActorHoverGlanceCard: View {
         self.audioMixerExpanded = audioMixerExpanded
         self.isDraggingAudioSlider = isDraggingAudioSlider
         self.renamingExpanded = renamingExpanded
+        self.openInGroup = openInGroup
         self._audioStore = ObservedObject(wrappedValue: audioStore)
         self._cursorVisibilityStore = ObservedObject(wrappedValue: cursorVisibilityStore)
         self.onLoadHarnesses = onLoadHarnesses
@@ -1798,6 +1816,10 @@ public struct ActorHoverGlanceCard: View {
         let accent = statusAccentColor(for: model.status, isOnCall: model.isOnCall)
         let resolvedKey = avatarKey ?? model.spokenName
         let workLine = meaningfulWorkLine
+        // With Reduce Motion nothing moves: a change of size happens at once.
+        let motion = reduceMotion || Theme.Motion.reduce ? nil : Theme.Motion.snappy
+        let hasPicture = thumbnail != nil || awaitsPicture
+        let wide = hasPicture || (messageExpanded ?? $fallbackMessage).wrappedValue
 
         VStack(alignment: .leading, spacing: 10) {
             // 1. Canonical 3-icon Screen Look identity header:
@@ -1902,7 +1924,7 @@ public struct ActorHoverGlanceCard: View {
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
-                        if thumbnail == nil && workLine == nil {
+                        if !hasPicture && workLine == nil {
                             if model.providerDisplayName != nil {
                                 Text("·")
                                     .font(Theme.Typography.caption)
@@ -1958,6 +1980,14 @@ public struct ActorHoverGlanceCard: View {
                 .onTapGesture {
                     onViewSurface?(actor)
                 }
+            } else if awaitsPicture {
+                previewShape.fill(Theme.Palette.glassWell)
+                    .overlay {
+                        if let app = hm.harness ?? hm.model {
+                            ProviderLogoView(provider: app, size: 32).opacity(0.5)
+                        }
+                    }
+                    .frame(width: Self.previewWidth, height: Self.previewHeight)
             } else {
                 HStack(alignment: .top, spacing: 7) {
                     Image(systemName: workLine != nil ? model.contextIcon : "moon.zzz")
@@ -1988,11 +2018,14 @@ public struct ActorHoverGlanceCard: View {
             }
         }
         .padding(Self.horizontalPadding)
-        .frame(minWidth: Self.minWidth, maxWidth: Self.maxWidth, alignment: .leading)
-        .fixedSize(horizontal: thumbnail == nil && !(messageExpanded ?? $fallbackMessage).wrappedValue, vertical: true)
-        .animation(Theme.Motion.snappy, value: thumbnail != nil)
-        .animation(Theme.Motion.snappy, value: (messageExpanded ?? $fallbackMessage).wrappedValue)
-        .animation(Theme.Motion.snappy, value: (audioMixerExpanded ?? $fallbackAudioMixer).wrappedValue)
+        // A picture or a message box takes the full width. The panel is sized from the card, so the card never takes its
+        // width from the panel: one that did would stay narrow and cut its picture off at the sides.
+        .frame(minWidth: wide ? Self.maxWidth : Self.minWidth, maxWidth: Self.maxWidth, alignment: .leading)
+        .fixedSize(horizontal: !wide, vertical: true)
+        .animation(motion, value: thumbnail != nil)
+        .animation(motion, value: hasPicture)
+        .animation(motion, value: (messageExpanded ?? $fallbackMessage).wrappedValue)
+        .animation(motion, value: (audioMixerExpanded ?? $fallbackAudioMixer).wrappedValue)
         .background(cardBackground(outerShape: outerShape))
         .clipShape(outerShape)
         .overlay(outerShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.75))
@@ -2016,30 +2049,16 @@ public struct ActorHoverGlanceCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 if onOpenIn != nil {
-                    ScreenLookTactileButton(
-                        title: "Open in",
-                        variant: .subtle,
-                        isOpen: openInBinding.wrappedValue,
-                        opensMenu: true,
-                        tooltip: "Open \(shortName) in an installed app or terminal",
-                        accessibilityLabelText: "Open \(shortName) in",
-                        action: {
-                            onLoadHarnesses?()
-                            openInBinding.wrappedValue.toggle()
-                        }
-                    )
-                    .popover(isPresented: openInBinding, arrowEdge: .bottom) {
-                        ScreenOpener.open("screen:xdive/actor-open-in-popover") {
-                            AgentOpenInPopover(
-                                actorName: actor.name,
-                                harnesses: installedHarnesses,
-                                loading: loadingHarnesses,
-                                showArrow: false
-                            ) { chosen in
-                                openInBinding.wrappedValue = false
-                                onOpenIn?(actor, chosen)
-                            }
-                        }
+                    OpenInButton(
+                        actorName: actor.name,
+                        shortName: shortName,
+                        harnesses: installedHarnesses,
+                        loading: loadingHarnesses,
+                        isPresented: openInBinding,
+                        group: openInGroup ?? ownOpenInGroup,
+                        onLoad: onLoadHarnesses
+                    ) { chosen in
+                        onOpenIn?(actor, chosen)
                     }
                 }
 
@@ -2055,11 +2074,9 @@ public struct ActorHoverGlanceCard: View {
 
                 if onSendMessage != nil {
                     ScreenLookTactileButton(
-                        title: sentNotice ? "Sent" : nil,
-                        symbol: sentNotice ? "checkmark" : "bubble.left",
+                        symbol: "bubble.left",
                         variant: .subtle,
                         isOpen: messageBinding.wrappedValue,
-                        tint: sentNotice ? Theme.Palette.landed : nil,
                         tooltip: "Message \(shortName)",
                         accessibilityLabelText: "Message \(shortName)",
                         action: {
@@ -2311,7 +2328,9 @@ public struct ActorHoverGlanceCard: View {
     private func hoverMessageComposer(shortName: String, messageBinding: Binding<Bool>) -> some View {
         let trayRadius: CGFloat = 16
         let railInset: CGFloat = 8 // same rail as PopoverView peerComposerTray (16 tray - 8 inset = 8 button corner)
-        let placeholder = Self.about.map { "Ask \(shortName) about \($0)…" } ?? "Message \(shortName)…"
+        let ask = Self.about.map { "Ask \(shortName) about \($0)…" } ?? "Message \(shortName)…"
+        // The box itself says that the message went.
+        let placeholder = sentNotice ? "Sent." : ask
         let canSend = !messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending
 
         let submitText: (String) -> Void = { raw in
@@ -2327,6 +2346,7 @@ public struct ActorHoverGlanceCard: View {
                     messageDraft = ""
                     Self.drafts[target.id] = nil
                     sentNotice = true
+                    AccessibilityNotification.Announcement("Sent.").post()
                     try? await Task.sleep(for: .milliseconds(900))
                     sentNotice = false
                     withAnimation(Theme.Motion.snappy) {
@@ -2402,7 +2422,7 @@ public struct ActorHoverGlanceCard: View {
                             if messageDraft.isEmpty {
                                 Text(placeholder)
                                     .font(.system(size: 13.5, weight: .regular))
-                                    .foregroundStyle(Theme.Palette.ink3)
+                                    .foregroundStyle(sentNotice ? Theme.Palette.ink2 : Theme.Palette.ink3)
                                     .allowsHitTesting(false)
                             }
                             TextField("", text: $messageDraft, axis: .vertical)
@@ -2636,25 +2656,6 @@ public struct ActorHoverGlancePlacement: Equatable, Sendable {
             flippedAbove: flipped
         )
     }
-
-    /// Resizes an already-visible hover `NSPanel` cleanly anchored to its TOP edge (`maxY`)
-    /// when placed below the chip (so expanding the audio mixer grows downward with zero jump
-    /// or clipping), or anchored to its bottom edge (`minY`) when flipped above.
-    public static func anchoredFrame(
-        existingPanelFrame: CGRect,
-        newPanelSize: CGSize,
-        flippedAbove: Bool
-    ) -> CGRect {
-        let newY: CGFloat = flippedAbove
-            ? existingPanelFrame.minY
-            : (existingPanelFrame.maxY - newPanelSize.height)
-        return CGRect(
-            x: existingPanelFrame.minX,
-            y: newY,
-            width: newPanelSize.width,
-            height: newPanelSize.height
-        )
-    }
 }
 
 /// Observable state backing `ActorHoverGlanceController`.
@@ -2665,6 +2666,7 @@ public final class ActorHoverGlanceState: ObservableObject {
     @Published public var needsAttention: Bool = false
     @Published public var speechLevel: Double = 0
     @Published public var thumbnail: CGImage?
+    @Published var awaitsPicture = false
     @Published public var windowAppName: String?
     @Published public var windowTitle: String?
     @Published public var hasVirtualDisplay: Bool = false
@@ -2678,6 +2680,8 @@ public final class ActorHoverGlanceState: ObservableObject {
     @Published public var audioMixerExpanded: Bool = false
     @Published public var isDraggingAudioSlider: Bool = false
     @Published public var renamingExpanded: Bool = false
+    /// The card sits above its AI and grows upward; otherwise below it, growing downward.
+    @Published public var flippedAbove: Bool = false
 
     public var isInteracting: Bool { messageExpanded || isChoosing }
 
@@ -2696,6 +2700,7 @@ public final class ActorHoverGlanceState: ObservableObject {
         actor = nil
         avatarKey = nil
         thumbnail = nil
+        awaitsPicture = false
         windowAppName = nil
         windowTitle = nil
         hasVirtualDisplay = false
@@ -2755,6 +2760,7 @@ private struct ActorHoverGlanceHostView: View {
     let onRename: ((ActorSeen) -> Void)?
     let onRenameInline: ((ActorSeen, String) -> Void)?
     let onViewSurface: ((ActorSeen) -> Void)?
+    let openInGroup: ScreenLookHoverPopoverGroup
 
     var body: some View {
         Group {
@@ -2766,6 +2772,7 @@ private struct ActorHoverGlanceHostView: View {
                     needsAttention: state.needsAttention,
                     speechLevel: state.speechLevel,
                     thumbnail: state.thumbnail,
+                    awaitsPicture: state.awaitsPicture,
                     windowAppName: state.windowAppName,
                     windowTitle: state.windowTitle,
                     hasVirtualDisplay: state.hasVirtualDisplay,
@@ -2779,6 +2786,7 @@ private struct ActorHoverGlanceHostView: View {
                     audioMixerExpanded: $state.audioMixerExpanded,
                     isDraggingAudioSlider: $state.isDraggingAudioSlider,
                     renamingExpanded: $state.renamingExpanded,
+                    openInGroup: openInGroup,
                     cursorVisibilityStore: cursorVisibilityStore,
                     onLoadHarnesses: { onLoadHarnesses?(actor) },
                     onOpenIn: onOpenIn,
@@ -2817,6 +2825,8 @@ private struct ActorHoverGlanceHostView: View {
                 .padding(.horizontal, ActorHoverGlancePlacement.shadowHorizontal)
             }
         }
+        // While the card grows or shrinks, the edge next to its AI stays still.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: state.flippedAbove ? .bottom : .top)
         .onPreferenceChange(HoverGlanceCardSizeKey.self) { size in
             guard size.width > 10, size.height > 10 else { return }
             onCardSizeChange(size)
@@ -2860,7 +2870,16 @@ public final class ActorHoverGlanceController: ObservableObject {
     private weak var hostingViewRef: NSHostingView<AnyView>?
     private var anchorRect: CGRect?
     private var lastCardSize = CGSize(width: ActorHoverGlanceCard.minWidth, height: 100)
-    private var lastFlippedAbove: Bool = false
+    /// The hover group of the open card's "Open in" list, so the list closes with its card.
+    private var openInGroup: ScreenLookHoverPopoverGroup?
+    /// The last live picture of each AI, so its card opens at full size the next time instead of growing again.
+    private var pictures: [String: ActorGlanceSnapshot] = [:]
+    /// The AIs whose window had nothing to show.
+    private var blank: Set<String> = []
+    /// The windows of the last look, taken while the pointer comes to rest: they tell whether a picture will come.
+    private var windows: [ActorSurfaceWindowCandidate] = []
+    private var lastLook: ContinuousClock.Instant?
+    var listWindows: @Sendable () async -> [ActorSurfaceWindowCandidate] = { await ActorSurfaceGlanceCapturer.windows() }
     private var pendingHoverActorID: String?
     private var isPointerInsideCard: Bool = false
     private var dwellTask: Task<Void, Never>?
@@ -2933,12 +2952,10 @@ public final class ActorHoverGlanceController: ObservableObject {
             connectedNames: connectedNames,
             needsAttention: needsAttention,
             speechLevel: speechLevel,
+            expandMessage: expandMessage,
             openPanelWindow: openPanelWindow
         )
         if expandMessage {
-            state.audioMixerExpanded = false
-            state.openInPresented = false
-            state.messageExpanded = true
             interactionChanged(true)
         }
         // It was a click, not a hover: nobody will call `endHover`.
@@ -3033,6 +3050,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         dwellTask?.cancel()
         dwellTask = nil
         pendingHoverActorID = actor.id
+        lookForWindows()
 
         if state.isPresented {
             presentNow(
@@ -3109,7 +3127,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         if state.audioMixerExpanded {
             XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
         }
-        if needsKeyboard {
+        if needsKeyboard, ordersPanelFront {
             panel?.makeKeyAndOrderFront(nil)
         }
         if interacting {
@@ -3124,28 +3142,14 @@ public final class ActorHoverGlanceController: ObservableObject {
     }
 
     private func refreshPanelFittingSize() {
-        guard let p = panel, let hosting = hostingViewRef else { return }
+        guard let hosting = hostingViewRef else { return }
         hosting.layoutSubtreeIfNeeded()
         let fitted = hosting.fittingSize
         guard fitted.width > 10, fitted.height > 10 else { return }
-        let measuredCard = CGSize(
+        reposition(cardSize: CGSize(
             width: max(ActorHoverGlanceCard.minWidth, ceil(fitted.width - ActorHoverGlancePlacement.shadowHorizontal * 2)),
             height: max(60, ceil(fitted.height - (ActorHoverGlancePlacement.shadowTop + ActorHoverGlancePlacement.shadowBottom)))
-        )
-        let dw = abs(measuredCard.width - lastCardSize.width)
-        let dh = abs(measuredCard.height - lastCardSize.height)
-        guard dw > 1.0 || dh > 1.0 else { return }
-        lastCardSize = measuredCard
-        let panelSize = CGSize(
-            width: measuredCard.width + ActorHoverGlancePlacement.shadowHorizontal * 2,
-            height: measuredCard.height + ActorHoverGlancePlacement.shadowTop + ActorHoverGlancePlacement.shadowBottom
-        )
-        let anchored = ActorHoverGlancePlacement.anchoredFrame(
-            existingPanelFrame: p.frame,
-            newPanelSize: panelSize,
-            flippedAbove: lastFlippedAbove
-        )
-        p.setFrame(anchored, display: true)
+        ))
     }
 
     private func startPointerWatchdog() {
@@ -3211,10 +3215,13 @@ public final class ActorHoverGlanceController: ObservableObject {
 
     /// A card belongs to one agent: its panel never outlives a move to another agent.
     private func closePanel() {
+        openInGroup?.dismissAll(recordWarmTimestamp: false)
+        openInGroup = nil
         panel?.orderOut(nil)
+        // Let go of the old card at once: it watches the same state, and would report its own size for the next AI.
+        panel?.contentView = nil
         panel = nil
         hostingViewRef = nil
-        lastFlippedAbove = false
         isPointerInsideCard = false
     }
 
@@ -3225,6 +3232,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         connectedNames: Set<String>,
         needsAttention: Bool,
         speechLevel: Double,
+        expandMessage: Bool = false,
         openPanelWindow: Bool
     ) {
         let switchedActor = state.actor?.id != actor.id
@@ -3236,16 +3244,20 @@ public final class ActorHoverGlanceController: ObservableObject {
         state.needsAttention = needsAttention
         state.speechLevel = speechLevel
         if switchedActor {
-            state.thumbnail = nil
-            state.windowAppName = nil
-            state.windowTitle = nil
-            state.hasVirtualDisplay = false
+            show(pictures[actor.id])
+            state.awaitsPicture = state.thumbnail == nil && !blank.contains(actor.id) && willShowAPicture(of: actor)
             state.openInPresented = false
             state.messageExpanded = false
             state.audioMixerExpanded = false
             state.isDraggingAudioSlider = false
             state.renamingExpanded = false
             onLoadHarnesses?(actor)
+        }
+        // Before the card is measured, so a box that opens with it is part of its first picture.
+        if expandMessage {
+            state.audioMixerExpanded = false
+            state.openInPresented = false
+            state.messageExpanded = true
         }
         state.isPresented = true
 
@@ -3270,13 +3282,34 @@ public final class ActorHoverGlanceController: ObservableObject {
             guard let self, !Task.isCancelled, self.state.isPresented, self.state.actor?.id == actorID else {
                 return
             }
-            if let snapshot {
-                self.state.thumbnail = snapshot.image
-                self.state.windowAppName = snapshot.appName
-                self.state.windowTitle = snapshot.windowTitle
-                self.state.hasVirtualDisplay = snapshot.providerID == "virtual_display"
-            }
+            self.pictures[actorID] = snapshot
+            if snapshot == nil { self.blank.insert(actorID) } else { self.blank.remove(actorID) }
+            self.show(snapshot)
         }
+    }
+
+    private func lookForWindows() {
+        if let lastLook, lastLook.duration(to: .now) < .seconds(2) { return }
+        lastLook = .now
+        let list = listWindows
+        Task { @MainActor [weak self] in
+            let now = await Task.detached(priority: .userInitiated) { await list() }.value
+            self?.windows = now
+        }
+    }
+
+    private func willShowAPicture(of actor: ActorSeen) -> Bool {
+        let hub = ActorSurfaceStreamHub.shared
+        return hub.desktops.desktop(ownedBy: actor.id) != nil
+            || ActorSurfaceGlanceCapturer.window(of: actor, pinned: hub.attachments[actor.id], in: windows) != nil
+    }
+
+    private func show(_ picture: ActorGlanceSnapshot?) {
+        state.thumbnail = picture?.image
+        state.awaitsPicture = false
+        state.windowAppName = picture?.appName
+        state.windowTitle = picture?.windowTitle
+        state.hasVirtualDisplay = picture?.providerID == "virtual_display"
     }
 
     private func showOrUpdatePanel(anchorRect: CGRect) {
@@ -3303,26 +3336,19 @@ public final class ActorHoverGlanceController: ObservableObject {
             )
         }
 
-        // Same agent, card grew or shrank: keep its near edge still.
+        // Same agent, card grew or shrank: placed again from the same anchor, so the edge next to the AI stays still
+        // and a wider card stays centred on it.
         if let existing = panel {
             let placement = place()
-            let panelSize = placement.panelFrameAppKit.size
-            let targetFrame: CGRect
-            if placement.flippedAbove == lastFlippedAbove {
-                targetFrame = ActorHoverGlancePlacement.anchoredFrame(
-                    existingPanelFrame: existing.frame,
-                    newPanelSize: panelSize,
-                    flippedAbove: lastFlippedAbove
-                )
-            } else {
-                lastFlippedAbove = placement.flippedAbove
-                targetFrame = placement.panelFrameAppKit
-            }
-            existing.setFrame(targetFrame, display: true)
+            if state.flippedAbove != placement.flippedAbove { state.flippedAbove = placement.flippedAbove }
+            existing.setFrame(placement.panelFrameAppKit, display: true)
             if ordersPanelFront { existing.orderFront(nil) }
             return
         }
 
+        let group = ScreenLookHoverPopoverGroup.xdive()
+        group.ordersPanelFront = ordersPanelFront
+        openInGroup = group
         let hostView = ActorHoverGlanceHostView(
             state: state,
             registry: registry,
@@ -3370,7 +3396,8 @@ public final class ActorHoverGlanceController: ObservableObject {
             onViewSurface: { [weak self] actor in
                 self?.onViewSurface?(actor)
                 self?.dismissImmediately()
-            }
+            },
+            openInGroup: group
         )
         let hosting = NSHostingView(rootView: ScreenOpener.open("screen:xdive/actor-hover-card") { hostView })
         // Measured before it is placed, so the card opens centred on its agent at its own size.
@@ -3382,7 +3409,7 @@ public final class ActorHoverGlanceController: ObservableObject {
             )
         }
         let placement = place()
-        lastFlippedAbove = placement.flippedAbove
+        state.flippedAbove = placement.flippedAbove
         let p = ActorHoverGlancePanel(contentRect: placement.panelFrameAppKit, panelLevel: panelLevel)
         hosting.frame = CGRect(origin: .zero, size: placement.panelFrameAppKit.size)
         hosting.autoresizingMask = [.width, .height]

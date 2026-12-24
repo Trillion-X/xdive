@@ -924,7 +924,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if let w = event.window,
                panel.childWindows?.contains(w) == true
-                   || w is OpenInPopoverPanel
                    || w is ScreenLookHoverPopoverPanel
                    || w.className.contains("ActorHoverGlancePanel")
                    || w.className.contains("Menu") {

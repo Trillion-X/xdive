@@ -387,24 +387,15 @@ import XdiveCore
         #expect(flipped.flippedAbove == true)
         #expect(flipped.cardFrameQuartz.maxY <= bottomAnchor.minY)
 
-        // Expanding audio mixer anchors TOP edge (`maxY`) when placed below chip (grows cleanly downward).
-        let expandedSize = CGSize(width: below.panelFrameAppKit.width, height: below.panelFrameAppKit.height + 76)
-        let anchoredDown = ActorHoverGlancePlacement.anchoredFrame(
-            existingPanelFrame: below.panelFrameAppKit,
-            newPanelSize: expandedSize,
-            flippedAbove: false
-        )
-        #expect(anchoredDown.maxY == below.panelFrameAppKit.maxY)
-        #expect(anchoredDown.minY == below.panelFrameAppKit.minY - 76)
+        // A taller card keeps the edge next to its chip: its top below the chip, its bottom above it.
+        let taller = CGSize(width: cardSize.width, height: cardSize.height + 76)
+        let grownDown = ActorHoverGlancePlacement.compute(cardSize: taller, anchorQuartzRect: topAnchor, visibleFrameQuartz: visible, mainDisplayHeight: 900)
+        #expect(grownDown.panelFrameAppKit.maxY == below.panelFrameAppKit.maxY)
+        #expect(grownDown.panelFrameAppKit.minY == below.panelFrameAppKit.minY - 76)
 
-        // When flipped above chip, expansion anchors bottom edge (`minY`) and grows upward.
-        let anchoredUp = ActorHoverGlancePlacement.anchoredFrame(
-            existingPanelFrame: flipped.panelFrameAppKit,
-            newPanelSize: expandedSize,
-            flippedAbove: true
-        )
-        #expect(anchoredUp.minY == flipped.panelFrameAppKit.minY)
-        #expect(anchoredUp.maxY == flipped.panelFrameAppKit.maxY + 76)
+        let grownUp = ActorHoverGlancePlacement.compute(cardSize: taller, anchorQuartzRect: bottomAnchor, visibleFrameQuartz: visible, mainDisplayHeight: 900)
+        #expect(grownUp.panelFrameAppKit.minY == flipped.panelFrameAppKit.minY)
+        #expect(grownUp.panelFrameAppKit.maxY == flipped.panelFrameAppKit.maxY + 76)
     }
 
     @MainActor
