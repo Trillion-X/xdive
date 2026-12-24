@@ -1666,6 +1666,8 @@ public struct ActorHoverGlanceCard: View {
     public var onRename: ((ActorSeen) -> Void)?
     public var onRenameInline: ((ActorSeen, String) -> Void)?
     public var onViewSurface: ((ActorSeen) -> Void)?
+    /// Given only for a card that stays until you close it or leave it.
+    public var onClose: (() -> Void)?
     public var renamingExpanded: Binding<Bool>?
     /// The hover group of the "Open in" list, when whoever shows the card also has to close that list.
     public var openInGroup: ScreenLookHoverPopoverGroup?
@@ -1740,7 +1742,8 @@ public struct ActorHoverGlanceCard: View {
         onLeave: ((ActorSeen) -> Void)? = nil,
         onRename: ((ActorSeen) -> Void)? = nil,
         onRenameInline: ((ActorSeen, String) -> Void)? = nil,
-        onViewSurface: ((ActorSeen) -> Void)? = nil
+        onViewSurface: ((ActorSeen) -> Void)? = nil,
+        onClose: (() -> Void)? = nil
     ) {
         self.actor = actor
         self.avatarKey = avatarKey
@@ -1776,6 +1779,7 @@ public struct ActorHoverGlanceCard: View {
         self.onRename = onRename
         self.onRenameInline = onRenameInline
         self.onViewSurface = onViewSurface
+        self.onClose = onClose
     }
 
     private var hasInteractiveActions: Bool {
@@ -1945,6 +1949,7 @@ public struct ActorHoverGlanceCard: View {
                 }
                 .layoutPriority(1)
             }
+            .padding(.trailing, onClose == nil ? 0 : ScreenLookControlMetrics.height + ScreenLookControlMetrics.gap)
             .contentShape(Rectangle())
             .onTapGesture {
                 if !isRenamingBinding.wrappedValue {
@@ -2032,6 +2037,12 @@ public struct ActorHoverGlanceCard: View {
         // width from the panel: one that did would stay narrow and cut its picture off at the sides.
         .frame(minWidth: wide ? Self.maxWidth : Self.minWidth, maxWidth: Self.maxWidth, alignment: .leading)
         .fixedSize(horizontal: !wide, vertical: true)
+        .overlay(alignment: .topTrailing) {
+            if let onClose {
+                ScreenLookTactileButton(symbol: "xmark", variant: .subtle, tooltip: "Close", tooltipShortcut: "esc", accessibilityLabelText: "Close", action: onClose)
+                    .padding(Self.horizontalPadding)
+            }
+        }
         .animation(motion, value: thumbnail != nil)
         .animation(motion, value: hasPicture)
         .animation(motion, value: (messageExpanded ?? $fallbackMessage).wrappedValue)
@@ -2713,6 +2724,8 @@ public final class ActorHoverGlanceState: ObservableObject {
     /// The card sits above its AI and grows upward; otherwise below it, growing downward.
     @Published public var flippedAbove: Bool = false
     @Published public var characterExpanded: Bool = false
+    /// You opened it with a click, so it stays for a while and has a close button. A card that came by hovering goes by itself.
+    @Published var openedByClick = false
 
     public var isInteracting: Bool { messageExpanded || isChoosing }
 
@@ -2743,6 +2756,7 @@ public final class ActorHoverGlanceState: ObservableObject {
         isDraggingAudioSlider = false
         renamingExpanded = false
         characterExpanded = false
+        openedByClick = false
     }
 }
 
@@ -2792,6 +2806,7 @@ private struct ActorHoverGlanceHostView: View {
     let onRename: ((ActorSeen) -> Void)?
     let onRenameInline: ((ActorSeen, String) -> Void)?
     let onViewSurface: ((ActorSeen) -> Void)?
+    let onClose: () -> Void
     let openInGroup: ScreenLookHoverPopoverGroup
 
     var body: some View {
@@ -2830,7 +2845,8 @@ private struct ActorHoverGlanceHostView: View {
                     onLeave: onLeave,
                     onRename: onRename,
                     onRenameInline: onRenameInline,
-                    onViewSurface: onViewSurface
+                    onViewSurface: onViewSurface,
+                    onClose: state.openedByClick ? onClose : nil
                 )
                 .onHover { hovering in
                     onCardHoverChanged(hovering)
@@ -2984,6 +3000,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         dwellTask?.cancel()
         dwellTask = nil
         pendingHoverActorID = actor.id
+        state.openedByClick = true
 
         presentNow(
             actor: actor,
@@ -3093,6 +3110,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         lookForWindows()
 
         if state.isPresented {
+            if state.actor?.id != actor.id { state.openedByClick = false }
             presentNow(
                 actor: actor,
                 avatarKey: avatarKey,
@@ -3439,6 +3457,7 @@ public final class ActorHoverGlanceController: ObservableObject {
                 self?.onViewSurface?(actor)
                 self?.dismissImmediately()
             },
+            onClose: { [weak self] in self?.dismissImmediately() },
             openInGroup: group
         )
         let hosting = NSHostingView(rootView: ScreenOpener.open("screen:xdive/actor-hover-card") { hostView })

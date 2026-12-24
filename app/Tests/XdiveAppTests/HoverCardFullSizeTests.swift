@@ -206,6 +206,31 @@ struct HoverCardFullSizeTests {
         #expect(steps.allSatisfy { $0.height >= before.height - 1 }, "the card shrank on the way")
     }
 
+    /// A card you opened with a click stays for a while, so it has a button that closes it. One that came by hovering has none.
+    @Test func aCardYouClickedOpenHasACloseButton() async throws {
+        _ = NSApplication.shared
+        let glance = try Self.controller(picturesAfter: .milliseconds(20)), theo = Self.agents[1], mira = Self.agents[2]
+        glance.pointer = { .zero }
+        defer { glance.dismissImmediately() }
+        func canBeClosed() async throws -> Bool {
+            try await Self.settleCard(glance)
+            return labels(in: try Self.cardPanel(of: glance).contentView).contains("Close")
+        }
+        try await withAScreenReader {
+            try await Self.rest(glance, on: mira, anchor: try Self.anchor(1))
+            #expect(try await !canBeClosed())
+            glance.presentImmediately(actor: mira, anchorRect: try Self.anchor(1))
+            #expect(try await canBeClosed())
+            glance.beginHover(actor: theo, anchorRect: try Self.anchor(2))
+            #expect(try await !canBeClosed(), "this one came by hovering")
+            glance.presentImmediately(actor: theo, anchorRect: try Self.anchor(2))
+            #expect(try await canBeClosed())
+            try press("Close", in: try Self.cardPanel(of: glance).contentView)
+            for _ in 0 ..< 100 where glance.isPresented { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(!glance.isPresented)
+        }
+    }
+
     /// After a message goes, the box it was written in says so.
     @Test func theBoxSaysSentForAMoment() async throws {
         var sent: [String] = []
