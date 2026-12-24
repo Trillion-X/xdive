@@ -3319,7 +3319,7 @@ impl DaemonState {
     pub(crate) fn listening_actors(&self, req: Option<&Map<String, Value>>) -> Vec<Value> {
         let mut listed = self.list_actors(req);
         let Value::Array(mut rows) = listed["actors"].take() else { return Vec::new() };
-        rows.retain(|row| row["only_seen"] != true && row["can_hear"] != false);
+        rows.retain(crate::chats::hears);
         rows
     }
 

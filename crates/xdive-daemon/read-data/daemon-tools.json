@@ -359,7 +359,10 @@
       "id": "xdive_actors",
       "daemon_op": "actors",
       "mcp_exposed": true,
-      "description": "Lists who is here on this computer: AIs, people, and friends who joined. can_hear says whether your words reach them now.",
+      "always": {
+        "in_words": true
+      },
+      "description": "Says who is here on this computer, one line for each: the name, the program and the chat they are in, what they do now, and whether your words reach them now. The first line is you.",
       "inputSchema": {
         "type": "object",
         "properties": {}
@@ -385,7 +388,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Who gets it: ids from xdive_actors. Leave it out for everyone."
+            "description": "Who gets it: their names, as xdive_actors says them. Leave it out for everyone."
           },
           "modality": {
             "type": "string",

@@ -2594,9 +2594,8 @@ mod context_http_tests {
             call_val["result"]["isError"], false,
             "xdive_actors failed: {call_val}"
         );
-        let inner_text = call_val["result"]["content"][0]["text"].as_str().unwrap_or("");
-        let inner_val: Value = serde_json::from_str(inner_text).expect("valid JSON tool output");
-        assert_eq!(inner_val["ok"], true);
+        let said = call_val["result"]["content"][0]["text"].as_str().unwrap_or("");
+        assert!(said.ends_with("Nobody else is here."), "{said}");
 
         // 8. tools/call with bad argument returns structured isError: true
         let bad_tool_req = json!({

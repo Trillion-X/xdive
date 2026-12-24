@@ -287,6 +287,45 @@ pub fn who_is<'a>(rows: &'a [Value], who: &str) -> Option<&'a Value> {
     rows.iter().find(by_key).or_else(|| rows.iter().filter(|row| same(&row["name"])).min_by(nearer))
 }
 
+/// Does it hear words that are said to it now? One that was only seen at work here gets them when its program can take them.
+pub fn hears(row: &Value) -> bool {
+    row["only_seen"] != true && row["can_hear"] != false
+}
+
+/// Who is here, as an AI reads it: itself, then a line for each one that has a name, those at work first. `doing` says what each
+/// one is at (`at_work.rs`).
+fn in_words(rows: &[Value], doing: &[Value], programs: &[Value], asks: Option<&str>) -> String {
+    let is = |a: &Value, b: &Value| !a.is_null() && a == b;
+    let at = |row: &Value| {
+        let pids = texts(&row["connections"]).filter_map(crate::at_work::pid_of_client).map(|pid| json!(pid)).collect::<Vec<_>>();
+        doing.iter().find(|ai| ["id", "session"].iter().any(|name| is(&ai[*name], &row["thread_id"]) || is(&ai[*name], &row["session_id"])) || pids.contains(&ai["pid"]))
+    };
+    let who = |row: &Value| {
+        let program = row_of(text(row, "harness_id"), programs).map(|row| format!(", in {}", text(row, "name"))).unwrap_or_default();
+        let title: String = text(row, "session_title").split_whitespace().collect::<Vec<_>>().join(" ").chars().take(80).collect();
+        let title = if title.is_empty() { title } else { format!(", in the chat “{title}”") };
+        format!("{}{program}{title}", text(row, "name"))
+    };
+    let me = asks.and_then(|client| who_is(rows, client)).filter(|row| !text(row, "name").is_empty());
+    let mut others: Vec<(bool, bool, String)> = Vec::new();
+    for row in rows.iter().filter(|row| !text(row, "name").is_empty() && me.is_none_or(|me| me["id"] != row["id"])) {
+        let ai = at(row);
+        let does = match ai.map(|ai| text(ai, "state")) {
+            Some("working") => ai.map(|ai| text(ai, "say").to_string()),
+            Some("needs-you") => Some("Waits for the person".to_string()),
+            Some("failed") => Some("Got stuck".to_string()),
+            _ => None,
+        };
+        let hears = hears(row);
+        let line = format!("{}: {}.{}", who(row), does.as_deref().unwrap_or("Not at work now"), if hears { " Hears you now." } else { "" });
+        others.push((does.is_none(), !hears, line));
+    }
+    others.sort();
+    let me = me.map(|me| format!("You are {}.", who(me)));
+    let nobody = others.is_empty().then(|| "Nobody else is here.".to_string());
+    me.into_iter().chain(nobody).chain(others.into_iter().map(|(_, _, line)| line)).collect::<Vec<_>>().join("\n")
+}
+
 impl Chats {
     #[allow(clippy::new_without_default)]
     pub fn new() -> Self {
@@ -527,6 +566,12 @@ impl DaemonState {
         true
     }
 
+    pub(crate) fn who_is_here(&self, asks: Option<&str>) -> String {
+        let (_, programs) = crate::wake::load_runtime_rules_and_catalog(None);
+        let listed = self.list_actors(None);
+        in_words(listed["actors"].as_array().map_or(&[], Vec::as_slice), &self.ais_at_work(), &programs, asks)
+    }
+
     /// One row for each chat, with the name, the voice and the face of its lasting identity, the app it runs in, the AI that
     /// started it and all its connections. `id` stays the connection to talk to: the one in use, or the newest.
     pub(crate) fn one_row_for_each_chat(&self, rows: Vec<Value>) -> Vec<Value> {
@@ -739,6 +784,37 @@ mod tests {
         assert!(names.len() == 2 && names.iter().all(|n| !n.is_empty() && !n.contains('_')), "{names:?}");
         assert_eq!(state.whoami("mcp_rust_1a_900501")["name"], rows[0]["name"], "it can tell the person its own name");
         assert_eq!(state.resolve_actor_where("mcp_rust_1a_900501").0, "mcp_rust_1b_900502", "either connection finds it");
+    }
+
+    #[test]
+    fn an_ai_reads_who_is_here_in_words() {
+        let programs = [json!({ "id": "t3-code", "name": "T3 Code" })];
+        let rows = [
+            json!({ "id": "c1", "connections": ["c1", "c1b"], "name": "Juno", "harness_id": "t3-code", "session_title": "Fix\n the  menu", "can_hear": true }),
+            json!({ "id": "c2", "connections": ["c2"], "name": "Colin", "harness_id": "one-nobody-knows", "only_seen": true }),
+            json!({ "id": "c3", "connections": ["c3"], "name": null, "can_hear": true }),
+            json!({ "id": "mcp_rust_1_77", "connections": ["mcp_rust_1_77"], "name": "Vupas", "harness_id": "t3-code", "can_hear": true }),
+            json!({ "id": "c4", "connections": ["c4"], "name": "Beth", "session_id": "s4", "can_hear": false }),
+        ];
+        let doing = [json!({ "id": "t9", "pid": 77, "state": "working", "say": "Editing code" }), json!({ "id": "t4", "session": "s4", "pid": null, "state": "needs-you", "say": "Needs you" })];
+        let juno = "You are Juno, in T3 Code, in the chat “Fix the menu”.";
+        let others = "Vupas, in T3 Code: Editing code. Hears you now.\nBeth: Waits for the person.\nColin: Not at work now.";
+        assert_eq!(in_words(&rows, &doing, &programs, Some("c1b")), format!("{juno}\n{others}"));
+        assert_eq!(in_words(&rows[..1], &doing, &programs, Some("c1")), format!("{juno}\nNobody else is here."));
+        assert_eq!(in_words(&[], &doing, &programs, Some("c1")), "Nobody else is here.");
+
+        let state = state("words");
+        connect(&state, "mcp_rust_1a_900501", t3("thread-1", "s1"));
+        connect(&state, "mcp_rust_1c_900503", t3("thread-2", "s2"));
+        let ask = |op: &str, ask: Value| crate::socket::dispatch_op(&state, op, ask.as_object().unwrap(), Some("mcp_rust_1a_900501"), None).unwrap();
+        let other = list(&state).into_iter().find(|row| row["thread_id"] == "thread-2").unwrap();
+        let (said, name) = (ask("actors", json!({ "in_words": true })), text(&other, "name"));
+        assert!(said.as_str().is_some_and(|said| said.starts_with("You are ") && said.contains(&format!("\n{name}, in T3 Code"))), "{said}");
+        assert!(ask("actors", json!({}))["actors"].is_array(), "a program still gets the whole list");
+        ask("actor_steer", json!({ "text": "hello there", "targeted_actor_ids": [name], "invoke_bridge": false }));
+        assert!(state.hear_line(None, Some("mcp_rust_1a_900501"), Duration::ZERO).is_none(), "not for the one that said it");
+        let heard = state.hear_line(None, Some("mcp_rust_1c_900503"), Duration::ZERO);
+        assert!(heard.is_some_and(|heard| heard.text.starts_with("hello there")), "the name in the line is enough to reach it");
     }
 
     #[test]

@@ -333,6 +333,7 @@ pub fn dispatch_op(
             };
             Ok(state.whoami(c))
         }
+        "actors" if req.get("in_words") == Some(&json!(true)) => Ok(Value::String(state.who_is_here(client))),
         "actors" | "actors_live" => {
             let mut listed = state.list_actors(Some(req));
             // An AI hears who is here, not which folders the others work in.
