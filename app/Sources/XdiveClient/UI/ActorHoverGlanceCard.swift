@@ -1672,6 +1672,8 @@ public struct ActorHoverGlanceCard: View {
     @ViewState private var messageDraft = ""
     /// What you had begun to write to each AI, so a card that closes loses none of it.
     @MainActor static var drafts: [String: String] = [:]
+    /// What you circled on the screen, when the card is open to ask about it.
+    @MainActor static var about: String?
     /// The AI you are saying a message to, and what ends that. What you said is kept.
     @MainActor static var hearing: (id: String, stop: () -> String)?
 
@@ -2309,7 +2311,7 @@ public struct ActorHoverGlanceCard: View {
     private func hoverMessageComposer(shortName: String, messageBinding: Binding<Bool>) -> some View {
         let trayRadius: CGFloat = 16
         let railInset: CGFloat = 8 // same rail as PopoverView peerComposerTray (16 tray - 8 inset = 8 button corner)
-        let placeholder = "Message \(shortName)…"
+        let placeholder = Self.about.map { "Ask \(shortName) about \($0)…" } ?? "Message \(shortName)…"
         let canSend = !messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending
 
         let submitText: (String) -> Void = { raw in

@@ -1,0 +1,16 @@
+{
+  "_about": "How a loop is known that you draw with your hand while you hold the talk key (XdiveCore/HandLoops.swift). Lengths are points, turns are degrees, near is a part of the loop's size. step: how often the hand is looked at. least: how wide and high a loop is at least. shows, closes, closesAtEnd: how far the hand has turned until ink shows, until a loop can close, and until it can when you let go. near, nearAtEnd: how near its ends are then. fills: how much of its box it fills at least. stands: whoever stands this many seconds was going somewhere. seconds: how long a whole loop may take. Measured on 20,000 made-up loops and 20,000 hands that only went places: 1.2 % of the loops missed, 0.6 % of the others taken for one. settles: how long the ink takes to go from your loop to the thing you meant. lingers: how long it stays once you were done. waits: how long it waits for your words to come back.",
+  "step": 5,
+  "least": 16,
+  "shows": 230,
+  "closes": 305,
+  "closesAtEnd": 250,
+  "near": 0.2,
+  "nearAtEnd": 0.3,
+  "fills": 0.45,
+  "stands": 0.15,
+  "seconds": 4,
+  "settles": 0.38,
+  "lingers": 0.5,
+  "waits": 12
+}

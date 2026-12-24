@@ -403,6 +403,10 @@ impl AudioCapturePipeline {
             self.auto_endpoint = false;
             self.early_pause_enabled = false;
             self.max_utterance_s = 300.0;
+            if self.active && self.dictation_pcm.is_empty() {
+                // The words that were already begun belong to it.
+                self.dictation_pcm = self.ring.copy_range_vec(self.utterance_start_sample, self.ring.write_cursor());
+            }
             self.pending_early_pause_ticks.clear();
             self.emitted_ticks_mask = 0;
         } else {
@@ -1153,6 +1157,21 @@ mod tests {
         // Explicit flush commits ONE complete buffer
         let flushed = cap.flush();
         assert!(matches!(flushed, Some(VadEvent::End { ref pcm_16k, .. }) if pcm_16k.len() > 40_000));
+
+        // Words begun before the switch are kept, and a pause after it ends nothing.
+        cap.set_capture_mode("live_duplex");
+        for chunk in speech.chunks(512) {
+            let _ = cap.feed_16k_samples(chunk);
+        }
+        cap.set_capture_mode("turn_dictate");
+        for _ in 0..94 {
+            assert!(!cap.feed_16k_samples(&quiet).iter().any(|e| matches!(e, VadEvent::End { .. })));
+        }
+        for chunk in speech.chunks(512) {
+            let _ = cap.feed_16k_samples(chunk);
+        }
+        let all = 2 * speech.len() + 94 * 512;
+        assert!(matches!(cap.flush(), Some(VadEvent::End { ref pcm_16k, .. }) if pcm_16k.len() >= all && pcm_16k.len() < all + 6400));
 
         // Second utterance cancelled cleanly -> flush returns None
         for chunk in speech.chunks(512) {
