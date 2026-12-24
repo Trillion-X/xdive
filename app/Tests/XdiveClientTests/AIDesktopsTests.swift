@@ -9,20 +9,34 @@ final class FakeMover: WindowMover, @unchecked Sendable {
     private let lock = NSLock()
     private var _moves: [(CGWindowID, CGRect)] = []
     var answers = true
+    /// How often a window can't be found yet.
+    var refuses = 0
     /// Places that are not on any screen any more.
     var gone: [CGRect] = []
-    var opens: PlacedWindow?
+    var opens = NewWindow.none
     var moves: [(CGWindowID, CGRect)] { lock.withLock { _moves } }
 
     func move(_ window: PlacedWindow, to frame: CGRect) async -> Bool {
-        lock.withLock { _moves.append((window.windowID, frame)) }
-        return answers && !gone.contains(frame)
+        lock.withLock {
+            _moves.append((window.windowID, frame))
+            defer { refuses = max(0, refuses - 1) }
+            return answers && refuses == 0 && !gone.contains(frame)
+        }
     }
     private(set) var inFront: [CGWindowID] = []
     func bringForward(_ window: PlacedWindow) async { inFront.append(window.windowID) }
-    func openWindow(pid: pid_t, places: any SurfacePlaces) async -> PlacedWindow? { opens }
+    func openWindow(pid: pid_t, places: any SurfacePlaces) async -> NewWindow { opens }
     private(set) var given: [CGWindowID] = []
     func giveKeys(to window: PlacedWindow) async { given.append(window.windowID) }
+}
+
+/// The windows are there once the app has started.
+private final class Started: SurfacePlaces, @unchecked Sendable {
+    var yes = false
+    let brings: [PlacedWindow], screen: CGRect
+    init(_ brings: [PlacedWindow], _ screen: CGRect) { (self.brings, self.screen) = (brings, screen) }
+    func frame(displayID: CGDirectDisplayID) -> CGRect? { screen }
+    func windows() -> [PlacedWindow] { yes ? brings : [] }
 }
 
 @MainActor
@@ -44,6 +58,17 @@ final class FakeMover: WindowMover, @unchecked Sendable {
         #expect(desktops.desktop(ownedBy: "nova")?.id == id)
     }
 
+    /// With the same number again, macOS put a window that was the person's again back on the AI's next desktop.
+    @Test func theNextDesktopOfAnAIIsANewScreenToMacOS() async {
+        let (desktops, backend, _) = make()
+        for _ in 0..<3 {
+            let id = desktops.open(name: "Inbox", ownerID: "nova")
+            _ = await desktops.ready(id)
+            desktops.close(id)
+        }
+        #expect(Set(backend.createdSpecs.values.map(\.serialNumber)).count == 3)
+    }
+
     @Test func itIsOnlyReadyOnceItStandsAsideFromThePersonsScreen() async {
         let (desktops, backend, _) = make()
         backend.ignores = 3
@@ -51,15 +76,43 @@ final class FakeMover: WindowMover, @unchecked Sendable {
         #expect(await desktops.ready(id) == screen && backend.ignores == 0)
     }
 
-    @Test func anAppThatOpensWithoutAWindowIsAskedForOne() async {
-        for opens in [PlacedWindow(windowID: 9, pid: 900, appName: "Text", title: "Untitled", frame: CGRect(x: 50, y: 50, width: 500, height: 400)), nil] {
-            let (desktops, _, mover) = make()
-            mover.opens = opens
-            desktops.launch = { _ in (900, { true }) }
-            let why = await desktops.open(app: URL(fileURLWithPath: "/nowhere/Text.app"), on: desktops.open(name: "Inbox"))
-            #expect(why == (opens == nil ? "Text opened, but shows no window." : nil))
-            #expect(mover.moves.map(\.0) == (opens == nil ? [] : [9]))
+    @Test func anAppThatStartsGivesANewWindowAndKeepsWhatItBroughtBackForThePerson() async {
+        func window(_ id: CGWindowID, x: CGFloat = 50) -> PlacedWindow {
+            PlacedWindow(windowID: id, pid: 900, appName: "Text", title: "Untitled", frame: CGRect(x: x, y: 50, width: 500, height: 400))
         }
+        for (broughtBack, opens, goes) in [([], .opened(window(9)), 9), ([window(5)], .opened(window(9)), 9), ([window(5)], .hasNoMore, 5), ([window(5)], .none, nil), ([], .none, nil)] as [([PlacedWindow], NewWindow, CGWindowID?)] {
+            let mover = FakeMover(), started = Started(broughtBack, screen)
+            mover.opens = opens
+            let desktops = AIDesktops(backend: MockVirtualDisplayBackend(available: true), places: started, mover: mover)
+            desktops.launch = { _ in started.yes = true; return (900, { true }) }
+            let why = await desktops.open(app: URL(fileURLWithPath: "/nowhere/Text.app"), on: desktops.open(name: "Inbox"))
+            #expect(why == (goes == nil ? "Text opened, but shows no window." : nil))
+            #expect(mover.moves.map(\.0) == (goes.map { [$0] } ?? []))
+        }
+    }
+
+    /// Seen with TextEdit: what it brings back can come after it was asked, and looks just as new.
+    @Test func whenSeveralWindowsComeAtOnceTheAppIsAskedAgain() async {
+        final class Mac: SurfacePlaces, @unchecked Sendable {
+            var there: [CGWindowID] = [1], comes: [[CGWindowID]] = [[2, 3, 4], [5]]
+            func frame(displayID: CGDirectDisplayID) -> CGRect? { nil }
+            func windows() -> [PlacedWindow] { there.map { PlacedWindow(windowID: $0, pid: 900, appName: "Text", title: "", frame: .zero) } }
+            func ask() -> Bool { if !comes.isEmpty { there += comes.removeFirst() }; return true }
+        }
+        let mac = Mac()
+        guard case .opened(let new) = await AXWindowMover.theNewOne(of: 900, places: mac, wait: .zero, ask: mac.ask) else { Issue.record("none"); return }
+        #expect(new.windowID == 5)
+        #expect(await AXWindowMover.theNewOne(of: 900, places: mac, wait: .zero, ask: mac.ask) == .none)
+        #expect(await AXWindowMover.theNewOne(of: 900, places: mac, wait: .zero, ask: { false }) == .hasNoMore)
+    }
+
+    @Test func aNewWindowThatStillSlidesIntoPlaceIsLookedAtAgain() async {
+        let (desktops, _, mover) = make()
+        mover.opens = .opened(PlacedWindow(windowID: 9, pid: 900, appName: "Text", title: "Untitled", frame: CGRect(x: 50, y: 50, width: 500, height: 400)))
+        mover.refuses = 3
+        desktops.launch = { _ in (900, { true }) }
+        #expect(await desktops.open(app: URL(fileURLWithPath: "/nowhere/Text.app"), on: desktops.open(name: "Inbox")) == nil)
+        #expect(mover.moves.count == 4)
     }
 
     @Test func thereIsNoMadeUpLimitAndTwoWithTheSameNameAreStillTwo() async {

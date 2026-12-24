@@ -116,9 +116,10 @@ public final class AIDesktops: ObservableObject {
         guard self[desktop.id] != nil else { return nil }
         guard backend.isAvailable else { return fail(desktop.id, "This computer can't make extra desktops right now.") }
         let taken = Set(handles.values.map(\.spec.serialNumber))
-        // The same desktop gets the same number each time, so macOS knows it again. Two open ones never share it.
-        var serial = VirtualDisplaySpec.deterministicSerial(for: "\(desktop.ownerID ?? "")/\(desktop.name)")
-        while taken.contains(serial) { serial = max(1, serial &+ 1) }
+        // Never a number macOS saw lately: it puts the windows that once stood on that screen back on it by itself, also the ones
+        // that are the person's again (measured Dec 24 2026). It keeps a note about each number, so they go round.
+        var serial = Self.nextNumber()
+        while taken.contains(serial) { serial = Self.nextNumber() }
         let spec = VirtualDisplaySpec(name: "xdive · \(desktop.name)", width: UInt32(clamping: width), height: UInt32(clamping: height), serialNumber: serial)
         let id = desktop.id
         guard let handle = backend.createDisplay(actorID: id, spec: spec, onTerminated: { [weak self] in
@@ -154,6 +155,12 @@ public final class AIDesktops: ObservableObject {
                 }
             }
         }
+    }
+
+    private static func nextNumber() -> UInt32 {
+        let next = UserDefaults.standard.integer(forKey: "lastDesktopNumber") % 1000 + 1
+        UserDefaults.standard.set(next, forKey: "lastDesktopNumber")
+        return UInt32(next)
     }
 
     private static func screensNow() -> Set<String> {
@@ -280,20 +287,33 @@ public final class AIDesktops: ObservableObject {
         if let running = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle(url: url)?.bundleIdentifier ?? "").first {
             // It may already be here.
             if windows(on: id).contains(where: { $0.pid == running.processIdentifier }) { return nil }
-            window = await mover.openWindow(pid: running.processIdentifier, places: places)
+            if case .opened(let new) = await mover.openWindow(pid: running.processIdentifier, places: places) { window = new }
             if window == nil { return "\(name) has one window, and the person has it. Ask for it: xdive_virtual_display with action place_window and app \"\(name)\"." }
         } else {
             guard let app = await launch(url) else { return "\(name) didn't open." }
-            for turn in 1...100 where window == nil {
-                window = places.windows().first { $0.pid == app.pid && !before.contains($0.windowID) }
-                guard window == nil else { break }
-                // An app that starts in the back may open without a window, as TextEdit does. Its own menu makes one.
-                if turn % 15 == 0, app.isReady() { window = await mover.openWindow(pid: app.pid, places: places) }
-                if window == nil { try? await Task.sleep(for: .milliseconds(100)) }
+            // An app brings back what the person had open last time. That stays theirs, so the app is asked for a new window. Only
+            // one that can't make any gives the window it opened by itself.
+            var its: [PlacedWindow] = [], calm = 0
+            for _ in 0..<100 where calm < 10 {
+                try? await Task.sleep(for: .milliseconds(100))
+                let now = places.windows().filter { $0.pid == app.pid && !before.contains($0.windowID) }
+                calm = app.isReady() && now.count == its.count ? calm + 1 : 0
+                its = now
+            }
+            switch await mover.openWindow(pid: app.pid, places: places) {
+            case .opened(let new): window = new
+            case .hasNoMore: window = its.first
+            case .none: break
             }
         }
-        guard let window else { return "\(name) opened, but shows no window." }
-        return await move(window, to: id) ? nil : "\(name) opened, but its window didn't move to your desktop."
+        guard var window else { return "\(name) opened, but shows no window." }
+        for _ in 0..<10 {
+            // A new window still slides into its place, and it is known by where it stands.
+            window = places.windows().first { $0.windowID == window.windowID } ?? window
+            if await move(window, to: id) { return nil }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return "\(name) opened, but its window didn't move to your desktop."
     }
 
     /// In the middle, under the menu bar, and never bigger than the desktop.

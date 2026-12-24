@@ -17,7 +17,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 /// How long an AI waits for the first picture, and for a change, when it doesn't say. And how long at most.
-const FIRST: Duration = Duration::from_millis(500);
+/// The first one of a new desktop came after 0.7 to 3.4 s on a busy Mac (Dec 24 2026).
+const FIRST: Duration = Duration::from_secs(8);
 const CHANGE: Duration = Duration::from_secs(10);
 const LONGEST: Duration = Duration::from_secs(60);
 /// A thing is shown with this much around it, in pixels of the whole picture.

@@ -43,16 +43,6 @@ public struct VirtualDisplaySpec: Equatable, Hashable, Codable, Sendable {
         self.vendorID = vendorID
         self.productID = productID
     }
-
-    /// Stable FNV-1a 32-bit serial derived from `actorID` (non-zero).
-    public static func deterministicSerial(for actorID: String) -> UInt32 {
-        var hash: UInt32 = 2166136261
-        for byte in actorID.utf8 {
-            hash ^= UInt32(byte)
-            hash = hash &* 16777619
-        }
-        return hash == 0 ? 1 : hash
-    }
 }
 
 /// Live handle owning an allocated off-screen virtual display.
