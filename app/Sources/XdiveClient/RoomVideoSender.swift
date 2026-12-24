@@ -491,8 +491,8 @@ struct RoomDataChannel {
 
 // MARK: - Sender
 
-/// Sends the Mac app's picture to each person in one room. Capture is the existing ScreenCaptureKit backend;
-/// the pixel buffer goes to WebRTC as it is.
+/// This Mac in one room: it opens the room and sends its picture to each person (`start`), or joins someone's room from
+/// their link and receives (`join`). Capture is the existing ScreenCaptureKit backend; the pixel buffer goes to WebRTC as it is.
 @MainActor
 public final class RoomVideoSender {
     public struct Target: @unchecked Sendable {
@@ -573,6 +573,9 @@ public final class RoomVideoSender {
     private var target: Target?
     private var onStopped: (@Sendable (String) -> Void)?
     private var selfID = ""
+    /// The host, and the key they must prove to hold: only when this Mac joined from a link that names it.
+    private var hostID: String?
+    private var hostFingerprint: String?
     private var joinStarted = false
     private var ready = false
     private var pendingEvents: [RoomEvent] = []
@@ -692,14 +695,24 @@ public final class RoomVideoSender {
             Task { @MainActor [weak self] in await self?.applyKeepOut() }
         }
         startKeepOutWatch()
-        keepaliveTask = Task { @MainActor [weak self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(100))
-                self?.tick()
-            }
-        }
         openRoom(target, run: run)
         return true
+    }
+
+    /// Joins the room this link opens. Nothing of this Mac is shown; the others' screens arrive in `onScreens`.
+    public func join(_ link: RoomFragmentLink, onStopped: @escaping @Sendable (String) -> Void) {
+        stop()
+        let run = UUID()
+        self.run = run
+        let target = Target(
+            signalOrigin: link.origin, roomID: link.roomID, surfaceID: "", actorID: "", hostToken: link.token,
+            e2eeKey: link.keyBase64URL, scopeID: "", scopeTarget: nil
+        )
+        self.target = target
+        self.onStopped = onStopped
+        hostFingerprint = link.hostFingerprint
+        isRunning = true
+        openRoom(target, run: run)
     }
 
     /// The owner's keep-out choice for a whole-screen share: applied now, and looked at again when apps open or close
@@ -782,9 +795,12 @@ public final class RoomVideoSender {
         keepaliveTask = nil
         personQueues.cancelAll()
         links.closeAll()
+        tellScreens()
         refused = []
         offers = RoomOfferLedger()
         selfID = ""
+        hostID = nil
+        hostFingerprint = nil
         joinStarted = false
         ready = false
         pendingEvents = []
@@ -831,7 +847,7 @@ public final class RoomVideoSender {
         keepPictureAlive()
         for link in links.values where link.checked { flushLanes(link) }
         tickCount += 1
-        if tickCount % 5 == 0, let target {
+        if tickCount % 5 == 0, captureToken != nil, let target {
             Task { @MainActor in await self.checkBounds(target) }
         }
     }
@@ -893,6 +909,12 @@ public final class RoomVideoSender {
     // MARK: Room
 
     private func openRoom(_ target: Target, run: UUID) {
+        keepaliveTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+                self?.tick()
+            }
+        }
         let (stream, continuation) = AsyncStream.makeStream(of: RoomEvent.self)
         eventContinuation = continuation
         // One event at a time, in order: an offer is applied before the answer that follows it.
@@ -953,6 +975,7 @@ public final class RoomVideoSender {
                 let snapshot = joined["snapshot"] as? [String: Any] ?? [:]
                 let transport = snapshot["transport"] as? [String: Any] ?? [:]
                 selfID = (joined["peer"] as? [String: Any])?["actor_id"] as? String ?? target.actorID
+                hostID = snapshot["host_actor"] as? String
                 var servers = transport["ice_servers"] as? [[String: Any]] ?? []
                 var policy = transport["ice_transport_policy"] as? String ?? "all"
                 do {
@@ -1039,6 +1062,10 @@ public final class RoomVideoSender {
             return
         }
         guard let id = data["actor_id"] as? String else { return }
+        if id == selfID {
+            end(run, because: Self.roomClosed)
+            return
+        }
         refused.insert(id)
         dropLink(id, removed: true)
     }
@@ -1094,6 +1121,7 @@ public final class RoomVideoSender {
         link.pc = pc
         link.pendingIce = earlyAddresses.take(from: id, session: session)
         links.replace(id, with: link)
+        tellScreens()
         if opens {
             // The opening side creates the data channels and the video sender before its first offer.
             for spec in dataChannels {
@@ -1112,7 +1140,7 @@ public final class RoomVideoSender {
     /// Adds this person's video sender with no track yet. Nothing is sent until the answer is checked.
     @discardableResult
     private func ensureVideoSender(_ link: RoomViewerLink) -> Bool {
-        guard link.videoSender == nil, let surfaceID = target?.surfaceID else { return false }
+        guard link.videoSender == nil, let surfaceID = target?.surfaceID, !surfaceID.isEmpty else { return false }
         let ini = RTCRtpTransceiverInit()
         ini.direction = .sendOnly
         ini.streamIds = [surfaceID]
@@ -1169,9 +1197,14 @@ public final class RoomVideoSender {
     }
 
     /// What goes beside `sdp_sig` to say whose offer or answer it is.
+    /// A guest leaves it out: one key everywhere would show two hosts that they know the same person.
     private func proof(roomID: String, sdpSig: String) async -> [String: Any] {
-        guard let key = await personKey.value, let signature = try? key.signConnection(roomID: roomID, sdpSig: sdpSig) else { return [:] }
+        guard selfID == hostID, let key = await personKey.value, let signature = try? key.signConnection(roomID: roomID, sdpSig: sdpSig) else { return [:] }
         return ["person_key": key.publicKey, "person_sig": signature]
+    }
+
+    private func isProved(_ message: [String: Any], from: String) -> Bool {
+        RoomPersonProof.isTrue(in: message, roomID: target?.roomID ?? "", mustBe: from == hostID ? hostFingerprint : nil)
     }
 
     /// No answer in time: offer again. A person who never answers is offered to a few times, then left alone.
@@ -1204,7 +1237,7 @@ public final class RoomVideoSender {
         } catch {
             return
         }
-        guard RoomPersonProof.isTrue(in: data, roomID: target.roomID) else { return }
+        guard isProved(data, from: from) else { return }
         // Which connection this offer belongs to is settled before the ledger sees it. A working connection of the same session is kept.
         let fromSession = data["from_session"] as? String
         let choice = RoomPeerRules.connectionChoice(
@@ -1286,7 +1319,7 @@ public final class RoomVideoSender {
         do {
             try RoomSdpSigner.verify(message, sdpSig: data["sdp_sig"] as? String, expectOfferSig: link.offerSig,
                                      selfActor: selfID, rootKey: target.e2eeKey)
-            guard RoomPersonProof.isTrue(in: data, roomID: target.roomID) else { return }
+            guard isProved(data, from: from) else { return }
             try await link.pc.setRemote(RTCSessionDescription(type: .answer, sdp: sdp))
         } catch {
             return
@@ -1334,6 +1367,7 @@ public final class RoomVideoSender {
         offers.close(link.connectionID)
         personQueues.cancel(id)
         links.remove(id)
+        tellScreens()
         if let target {
             frameSink(.personLeft(roomID: target.roomID, actorID: id, removed: removed))
         }
@@ -1387,7 +1421,35 @@ public final class RoomVideoSender {
         frameSink(.messageIn(roomID: target.roomID, fromActor: link.remoteID, payload: text))
     }
 
+    // MARK: Screens of the others
+
+    /// The screens the others share with this Mac now. Told again on each change.
+    public var onScreens: (@MainActor ([RoomScreen]) -> Void)?
+    private var toldScreens: [String] = []
+
+    private func tellScreens() {
+        let screens = links.values.flatMap { link in
+            link.screens.map { RoomScreen(from: link.remoteID, name: names[link.remoteID], surfaceID: $0.key, track: $0.value) }
+        }.sorted { $0.id < $1.id }
+        let now = screens.map { "\($0.id) \($0.track.trackId)" }
+        guard now != toldScreens else { return }
+        toldScreens = now
+        onScreens?(screens)
+    }
+
     // MARK: Callbacks from WebRTC (already on the main actor)
+
+    func linkScreen(_ link: RoomViewerLink, _ surfaceID: String, _ track: RTCVideoTrack) {
+        guard isRunning, links[link.remoteID] === link else { return }
+        link.screens[surfaceID] = track
+        tellScreens()
+    }
+
+    func linkScreenGone(_ link: RoomViewerLink, _ trackID: String) {
+        guard links[link.remoteID] === link else { return }
+        link.screens = link.screens.filter { $0.value.trackId != trackID }
+        tellScreens()
+    }
 
     func linkNeedsOffer(_ link: RoomViewerLink) {
         guard isRunning, !link.answering else { return }
@@ -1565,6 +1627,17 @@ public final class RoomVideoSender {
     }
 }
 
+/// One screen somebody in the room shares with this Mac.
+public struct RoomScreen: Identifiable {
+    public let from: String
+    /// Their display name, from the room's list.
+    public let name: String?
+    /// What the sender calls it. The Mac app sends the surface's id; a browser sends an id of its own.
+    public let surfaceID: String
+    public let track: RTCVideoTrack
+    public var id: String { "\(from)/\(surfaceID)" }
+}
+
 // MARK: - One connection
 
 extension RoomLinkState {
@@ -1602,6 +1675,8 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     /// Their line to the server ended while this connection still works.
     var leftRoom = false
     var videoSender: RTCRtpSender?
+    /// What this person shares with us, by surface id.
+    var screens: [String: RTCVideoTrack] = [:]
     var dataChannels: [RTCDataChannel] = []
     /// The open channels by lane: "cursor" and "control".
     var lanes: [String: RTCDataChannel] = [:]
@@ -1640,6 +1715,7 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
         dataChannels = []
         lanes = [:]
         videoSender = nil
+        screens = [:]
         pc?.close()
     }
 
@@ -1660,6 +1736,16 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCPeerConnectionState) {
         Task { @MainActor in owner?.linkStateChanged(self, newState) }
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd rtpReceiver: RTCRtpReceiver, streams mediaStreams: [RTCMediaStream]) {
+        guard let track = rtpReceiver.track as? RTCVideoTrack, let surfaceID = mediaStreams.first?.streamId else { return }
+        Task { @MainActor in owner?.linkScreen(self, surfaceID, track) }
+    }
+
+    func peerConnection(_ peerConnection: RTCPeerConnection, didRemove rtpReceiver: RTCRtpReceiver) {
+        guard let id = rtpReceiver.track?.trackId else { return }
+        Task { @MainActor in owner?.linkScreenGone(self, id) }
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {

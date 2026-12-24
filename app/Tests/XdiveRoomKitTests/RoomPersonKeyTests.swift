@@ -48,6 +48,12 @@ private let about = ["room/\"1\"", "Zoë 🎈\n", ""]
         #expect(!isTrue(["person_key": pageKey, "person_sig": signature]))
         #expect(!isTrue(["person_key": key.publicKey]))
         #expect(!isTrue(["person_key": key.publicKey, "person_sig": signature, "sdp_sig": "sig-2"]))
+
+        // From the host, when the link says who that is.
+        let whole: [String: Any] = ["person_key": key.publicKey, "person_sig": signature, "sdp_sig": "sig-1"]
+        #expect(RoomPersonProof.isTrue(in: whole, roomID: "room-1", mustBe: RoomPersonProof.fingerprint(of: key.publicKey)))
+        #expect(!RoomPersonProof.isTrue(in: whole, roomID: "room-1", mustBe: pageFingerprint))
+        #expect(!RoomPersonProof.isTrue(in: ["sdp_sig": "sig-1"], roomID: "room-1", mustBe: pageFingerprint))
     }
 
     @Test func aLinkKeepsWhoItsHostIs() throws {

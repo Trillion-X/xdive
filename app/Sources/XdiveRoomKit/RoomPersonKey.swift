@@ -68,10 +68,12 @@ public enum RoomPersonProof {
         signed(by: publicKey, "connection", [roomID, sdpSig], signature: signature)
     }
 
-    /// Whether what an offer or answer says about who signed it is true. Older apps and pages say nothing, and that is fine.
-    public static func isTrue(in message: [String: Any], roomID: String) -> Bool {
+    /// Whether what an offer or answer says about who signed it is true (`checkConnectionProof` in person_key.mjs). Older
+    /// apps and pages say nothing, and that is fine, except from the host when the link says who that is: `mustBe`.
+    public static func isTrue(in message: [String: Any], roomID: String, mustBe fingerprint: String? = nil) -> Bool {
         let (key, signature) = (message["person_key"] as? String, message["person_sig"] as? String)
-        if key == nil, signature == nil { return true }
+        if key == nil, signature == nil { return fingerprint == nil }
+        if let fingerprint, key.flatMap(Self.fingerprint(of:)) != fingerprint { return false }
         guard let key, let signature, let sdpSig = message["sdp_sig"] as? String else { return false }
         return connectionSigned(by: key, roomID: roomID, sdpSig: sdpSig, signature: signature)
     }
