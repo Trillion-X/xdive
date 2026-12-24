@@ -897,6 +897,23 @@ test('R5: with three screens from two people, each person sees the one they pick
     assert.ok(await until(async () => await colourOf(tablet.page) === 'red', { timeout: 3000, every: 20 }), 'a screen it left comes back when picked');
     assert.ok(await only(tablet.page), 'and the other one is small again');
 
+    // Following a person: the tablet goes along with Ben, also to his own screen, until it picks one itself.
+    const benId = await ben.page.evaluate(() => document.querySelector('span.peer-avatar').dataset.peerId);
+    const face = `button.peer-avatar[data-peer-id="${benId}"]`;
+    await pick(ben.page, 1);
+    await tablet.page.click(face);
+    for (const [i, colour] of [[null, 'green'], [2, 'blue'], [0, 'red']]) {
+      if (i !== null) await pick(ben.page, i);
+      assert.ok(await until(async () => await colourOf(tablet.page) === colour, { timeout: 4000, every: 50 }), `the tablet follows Ben to ${colour}, and sees ${await colourOf(tablet.page)}`);
+    }
+    const isFollowing = () => tablet.page.evaluate((f) => document.querySelector(f).getAttribute('aria-pressed') === 'true', face);
+    assert.ok(await isFollowing(), 'Ben is marked');
+    await pick(tablet.page, 1);
+    assert.equal(await isFollowing(), false, 'a pick by hand stops it');
+    await pick(ben.page, 2);
+    await sleep(500);
+    assert.equal(await colourOf(tablet.page), 'green', 'and the tablet stays where it picked');
+
     // A line on the green screen: seen there, and on no other.
     await pick(host.page, 1);
     await pick(tablet.page, 1);

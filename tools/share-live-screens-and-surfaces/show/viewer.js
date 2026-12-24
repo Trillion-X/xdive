@@ -292,6 +292,7 @@ function initViewer() {
   let ended = false;
   let surfaces = new Map();
   let activeSurfaceId = null;
+  let followed = null; // the person this page goes along with
   let pickedByHand = false;
   let iceServers = [];
   let iceTransportPolicy = 'all';
@@ -356,16 +357,22 @@ function initViewer() {
       peerPresenceStrip.setAttribute('aria-label', 'No active peers');
       return;
     }
-    const maxVisible = 3;
+    const maxVisible = window.innerWidth >= 1000 ? 8 : 3;
     const visible = list.slice(0, maxVisible);
     for (const peer of visible) {
-      const av = document.createElement('span');
+      const isOther = peer.actor_id !== selfId;
+      const av = document.createElement(isOther ? 'button' : 'span');
       av.className = `peer-avatar ${peerToneClass(peer)}`.trim();
+      if (isOther) {
+        av.type = 'button';
+        av.setAttribute('aria-pressed', String(peer.actor_id === followed));
+        av.onclick = () => follow(peer.actor_id === followed ? null : peer.actor_id);
+      }
       av.textContent = peerInitials(peer);
       const label = peer.display_name || peer.actor_id;
       const role = peer.actor_kind || 'participant';
       av.title = `${label} (${role})`;
-      av.setAttribute('aria-label', `${label}, ${role}`);
+      av.setAttribute('aria-label', isOther ? `Follow ${label}` : `${label}, ${role}`);
       av.dataset.peerId = peer.actor_id;
       peerPresenceStrip.appendChild(av);
     }
@@ -1412,6 +1419,26 @@ function initViewer() {
     if (aiModal && !aiModal.hidden) renderAiPanel();
   }
 
+  // Following a person: this page looks at what they look at, until a screen is picked by hand here.
+  function follow(actorId) {
+    followed = actorId;
+    const hadFocus = document.activeElement?.dataset?.peerId;
+    renderPeerPresenceStrip();
+    if (hadFocus) peerPresenceStrip.querySelector(`[data-peer-id="${CSS.escape(hadFocus)}"]`)?.focus();
+    goWithFollowed();
+  }
+
+  // What somebody looks at is the one screen they neither hide nor show small. Older pages do not say, so nobody goes along.
+  function goWithFollowed() {
+    const entry = followed && peerConnections.get(followed);
+    if (!entry) return;
+    const big = [...surfaces.keys()].filter((id) => !entry.notWatching.has(id) && !entry.small.has(id));
+    if (big.length !== 1 || big[0] === activeSurfaceId) return;
+    pickedByHand = true;
+    lookAt(big[0]);
+    smallPictures.get(big[0])?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
   // Screens come and go. Who picked one by hand stays on it for as long as it is there.
   function surfacesChanged(newest = null) {
     for (const id of surfaces.keys()) seenSurfaces.add(id);
@@ -1420,6 +1447,7 @@ function initViewer() {
       pickedByHand = false;
       lookAt(newest ?? (surfaces.has(activeSurfaceId) ? activeSurfaceId : surfaces.keys().next().value ?? null));
     }
+    goWithFollowed();
   }
 
   // With more than one screen shared, each is here small and live. The one shown big has the outline.
@@ -1450,6 +1478,7 @@ function initViewer() {
     btn.append(video, document.createElement('span'));
     btn.onclick = async () => {
       pickedByHand = true;
+      if (followed) follow(null);
       lookAt(id);
       btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       if (!videoEl.srcObject) loadFallbackFrame(id).catch(() => {});
@@ -1639,6 +1668,7 @@ function initViewer() {
             entry.notWatching = new Set(parsed.surfaces);
             entry.small = new Set(Array.isArray(parsed.small) ? parsed.small : []);
             sendWhatIsWatched(entry);
+            if (peerId === followed) goWithFollowed();
           }
           return;
         }
@@ -2634,6 +2664,7 @@ function initViewer() {
     earlyIce.delete(actorId);
     const entry = peerConnections.get(actorId);
     if (entry) closeEntry(entry);
+    if (actorId === followed) followed = null;
     dropPersonInk(actorId);
     refreshPicture();
     renderPeerPresenceStrip();

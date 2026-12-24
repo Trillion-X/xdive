@@ -708,6 +708,26 @@
       margin-left: 0;
     }
 
+    button.peer-avatar {
+      position: relative;
+      padding: 0;
+      font-family: inherit;
+      cursor: pointer;
+      touch-action: manipulation;
+      -webkit-tap-highlight-color: transparent;
+      transition: box-shadow 120ms var(--ease-out), transform 120ms var(--ease-out);
+    }
+
+    /* The whole height of the bar presses. */
+    button.peer-avatar::after { content: ''; position: absolute; inset: -8px 0; }
+    button.peer-avatar:active { transform: scale(0.94); }
+    button.peer-avatar:focus-visible { outline: 2px solid var(--accent-primary); outline-offset: 2px; }
+
+    .peer-avatar[aria-pressed="true"] {
+      z-index: 1;
+      box-shadow: 0 0 0 2px var(--text-primary);
+    }
+
     .peer-avatar.is-accent {
       background: var(--accent-primary);
       color: var(--button-primary-text);
