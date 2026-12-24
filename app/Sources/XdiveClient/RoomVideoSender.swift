@@ -1203,8 +1203,14 @@ public final class RoomVideoSender {
         return ["person_key": key.publicKey, "person_sig": signature]
     }
 
+    /// Whoever answers as the host is not the person the link came from. They are not connected.
+    public var onWrongHost: (@MainActor () -> Void)?
+
     private func isProved(_ message: [String: Any], from: String) -> Bool {
-        RoomPersonProof.isTrue(in: message, roomID: target?.roomID ?? "", mustBe: from == hostID ? hostFingerprint : nil)
+        let isHost = from == hostID && hostFingerprint != nil
+        let isTrue = RoomPersonProof.isTrue(in: message, roomID: target?.roomID ?? "", mustBe: isHost ? hostFingerprint : nil)
+        if isHost, !isTrue { onWrongHost?() }
+        return isTrue
     }
 
     /// No answer in time: offer again. A person who never answers is offered to a few times, then left alone.
@@ -1429,9 +1435,9 @@ public final class RoomVideoSender {
 
     private func tellScreens() {
         let screens = links.values.flatMap { link in
-            link.screens.map { RoomScreen(from: link.remoteID, name: names[link.remoteID], surfaceID: $0.key, track: $0.value) }
+            link.screens.map { RoomScreen(from: link.remoteID, name: names[link.remoteID], surfaceID: $0.key, size: $0.value.size, track: $0.value.track) }
         }.sorted { $0.id < $1.id }
-        let now = screens.map { "\($0.id) \($0.track.trackId)" }
+        let now = screens.map { "\($0.id) \($0.track.trackId) \($0.size ?? .zero)" }
         guard now != toldScreens else { return }
         toldScreens = now
         onScreens?(screens)
@@ -1441,13 +1447,21 @@ public final class RoomVideoSender {
 
     func linkScreen(_ link: RoomViewerLink, _ surfaceID: String, _ track: RTCVideoTrack) {
         guard isRunning, links[link.remoteID] === link else { return }
-        link.screens[surfaceID] = track
+        let shape = RoomScreenShape { [weak self, weak link] size in
+            Task { @MainActor in
+                guard let self, let link, link.screens[surfaceID]?.track === track else { return }
+                link.screens[surfaceID]?.size = size
+                self.tellScreens()
+            }
+        }
+        link.screens[surfaceID] = (track, shape, nil)
+        track.add(shape)
         tellScreens()
     }
 
     func linkScreenGone(_ link: RoomViewerLink, _ trackID: String) {
         guard links[link.remoteID] === link else { return }
-        link.screens = link.screens.filter { $0.value.trackId != trackID }
+        link.screens = link.screens.filter { $0.value.track.trackId != trackID }
         tellScreens()
     }
 
@@ -1634,6 +1648,8 @@ public struct RoomScreen: Identifiable {
     public let name: String?
     /// What the sender calls it. The Mac app sends the surface's id; a browser sends an id of its own.
     public let surfaceID: String
+    /// The shape of its pictures. nil until the first one is here.
+    public let size: CGSize?
     public let track: RTCVideoTrack
     public var id: String { "\(from)/\(surfaceID)" }
 }
@@ -1676,7 +1692,7 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     var leftRoom = false
     var videoSender: RTCRtpSender?
     /// What this person shares with us, by surface id.
-    var screens: [String: RTCVideoTrack] = [:]
+    var screens: [String: (track: RTCVideoTrack, shape: RoomScreenShape, size: CGSize?)] = [:]
     var dataChannels: [RTCDataChannel] = []
     /// The open channels by lane: "cursor" and "control".
     var lanes: [String: RTCDataChannel] = [:]
