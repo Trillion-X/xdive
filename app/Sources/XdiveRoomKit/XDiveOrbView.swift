@@ -90,136 +90,144 @@ public struct XDiveOrbView: View {
         .accessibilityLabel("Voice orb, \(state.rawValue)")
     }
 
+    /// One frame's numbers, worked out once and handed to each drawing step. The steps are separate, typed functions
+    /// because one closure holding all of them is more than the Swift compiler can type-check in time on every Xcode.
+    private struct Frame {
+        let time: Double
+        let accent: Color
+        let breathe: Double
+        let energy: Double
+        let center: CGPoint
+        let radius: CGFloat
+    }
+
     private func orbCanvas(time: Double) -> some View {
-        let accent = accentOverride ?? activeAccentColor
-        let breathe = reduceMotion ? 0.0 : (0.5 + 0.5 * sin(time * (state == .speaking ? 4.2 : 1.4)))
-        let energy = max(voiceLevel, state == .speaking ? (0.38 + 0.42 * breathe) : (state == .listening ? 0.22 + 0.16 * breathe : 0.05 * breathe))
-
-        return Canvas { context, size in
-            let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
-            let radius = diameter * 0.5
-
-            // 7-lane voice waveform halo radiating symmetrically around the orb
-            if showWaveformRing {
-                let ringRadius = radius * 1.13
-                let laneCount = 28
-                for idx in 0..<laneCount {
-                    let frac = Double(idx) / Double(laneCount)
-                    let symLane = abs((idx % 7) - 3)
-                    let laneFactor = max(0.2, 1.0 - Double(symLane) * 0.2)
-                    let wave = reduceMotion ? 0.35 : (0.5 + 0.5 * sin(time * 7.5 + frac * .pi * 4.0 + Double(symLane) * 0.7))
-                    let barLen = CGFloat(2.5 + energy * laneFactor * wave * Double(radius) * 0.34)
-                    let angle = frac * .pi * 2.0 - (.pi * 0.5)
-                    let p1 = CGPoint(
-                        x: center.x + CGFloat(cos(angle)) * ringRadius,
-                        y: center.y + CGFloat(sin(angle)) * ringRadius
-                    )
-                    let p2 = CGPoint(
-                        x: center.x + CGFloat(cos(angle)) * (ringRadius + barLen),
-                        y: center.y + CGFloat(sin(angle)) * (ringRadius + barLen)
-                    )
-                    var seg = Path()
-                    seg.move(to: p1)
-                    seg.addLine(to: p2)
-                    let strokeOpacity = state == .idle ? 0.18 : (0.38 + 0.55 * energy * wave)
-                    context.stroke(
-                        seg,
-                        with: .color(accent.opacity(strokeOpacity)),
-                        style: StrokeStyle(lineWidth: max(1.6, diameter * 0.032), lineCap: .round)
-                    )
-                }
-            }
-
-            // Soft exterior bloom
-            let bloomScale = 1.0 + CGFloat(energy * 0.08)
-            let bloomRect = CGRect(
-                x: center.x - radius * bloomScale * 1.18,
-                y: center.y - radius * bloomScale * 1.18,
-                width: radius * 2.36 * bloomScale,
-                height: radius * 2.36 * bloomScale
-            )
-            context.fill(
-                Path(ellipseIn: bloomRect),
-                with: .radialGradient(
-                    Gradient(colors: [
-                        accent.opacity(state == .idle ? 0.10 : 0.32),
-                        accent.opacity(0.0),
-                    ]),
-                    center: center,
-                    startRadius: radius * 0.65,
-                    endRadius: radius * 1.24
-                )
-            )
-
-            // Brushed titanium metallic sphere body
-            let orbScale = state == .listening ? (1.0 + CGFloat(0.05 * breathe)) : (state == .speaking ? (1.0 + CGFloat(0.08 * energy)) : 1.0)
-            let orbR = radius * orbScale
-            let orbRect = CGRect(x: center.x - orbR, y: center.y - orbR, width: orbR * 2, height: orbR * 2)
-            let specOffset = CGPoint(
-                x: center.x - orbR * 0.34 + CGFloat(sin(time * 1.1)) * orbR * 0.08,
-                y: center.y - orbR * 0.38 + CGFloat(cos(time * 0.9)) * orbR * 0.06
-            )
-
-            context.fill(
-                Path(ellipseIn: orbRect),
-                with: .radialGradient(
-                    Gradient(colors: [
-                        look.metallicHighlightColor,
-                        look.metallicMidColor,
-                        look.metallicDeepColor,
-                    ]),
-                    center: specOffset,
-                    startRadius: orbR * 0.06,
-                    endRadius: orbR * 1.18
-                )
-            )
-
-            // Fine horizontal brushed-metal sheen lines
-            let sheenRect = orbRect.insetBy(dx: orbR * 0.16, dy: orbR * 0.22)
-            for row in 0..<7 {
-                let fy = sheenRect.minY + (CGFloat(row) / 6.0) * sheenRect.height
-                let halfSpan = sqrt(max(0, orbR * orbR - (fy - center.y) * (fy - center.y))) * 0.88
-                var line = Path()
-                line.move(to: CGPoint(x: center.x - halfSpan, y: fy))
-                line.addLine(to: CGPoint(x: center.x + halfSpan, y: fy))
-                context.stroke(
-                    line,
-                    with: .color(look.metallicHighlightColor.opacity(row % 2 == 0 ? 0.14 : 0.06)),
-                    lineWidth: 0.8
-                )
-            }
-
-            // Fresnel rim ring
-            context.stroke(
-                Path(ellipseIn: orbRect.insetBy(dx: 0.8, dy: 0.8)),
-                with: .linearGradient(
-                    Gradient(colors: [
-                        accent.opacity(state == .idle ? 0.45 : 0.92),
-                        look.metallicHighlightColor.opacity(0.60),
-                        look.metallicDeepColor.opacity(0.65),
-                    ]),
-                    startPoint: CGPoint(x: orbRect.minX, y: orbRect.minY),
-                    endPoint: CGPoint(x: orbRect.maxX, y: orbRect.maxY)
-                ),
-                lineWidth: state == .idle ? 1.2 : 2.1
-            )
-
-            // Centered geometric xdive X sculpture
-            let markSize = orbR * 1.02
-            let markRect = CGRect(
-                x: center.x - markSize * 0.5,
-                y: center.y - markSize * 0.5,
-                width: markSize,
-                height: markSize
-            )
-            let markPath = XDiveMarkShape().path(in: markRect)
-            context.fill(markPath, with: .color(look.metallicDeepColor.opacity(0.92)))
-            context.stroke(
-                markPath,
-                with: .color(look.metallicHighlightColor.opacity(0.42)),
-                lineWidth: max(0.6, orbR * 0.024)
-            )
+        Canvas { context, size in
+            let frame = frame(at: time, in: size)
+            if showWaveformRing { drawWaveform(frame, in: &context) }
+            drawBloom(frame, in: &context)
+            let orb = drawSphere(frame, in: &context)
+            drawSheen(frame, orb: orb, in: &context)
+            drawRim(frame, orb: orb, in: &context)
+            drawMark(frame, orb: orb, in: &context)
         }
+    }
+
+    private func frame(at time: Double, in size: CGSize) -> Frame {
+        let pace: Double = state == .speaking ? 4.2 : 1.4
+        let breathe: Double = reduceMotion ? 0.0 : 0.5 + 0.5 * sin(time * pace)
+        let resting: Double
+        switch state {
+        case .speaking: resting = 0.38 + 0.42 * breathe
+        case .listening: resting = 0.22 + 0.16 * breathe
+        default: resting = 0.05 * breathe
+        }
+        return Frame(
+            time: time,
+            accent: accentOverride ?? activeAccentColor,
+            breathe: breathe,
+            energy: max(voiceLevel, resting),
+            center: CGPoint(x: size.width * 0.5, y: size.height * 0.5),
+            radius: diameter * 0.5
+        )
+    }
+
+    /// 7-lane voice waveform halo radiating symmetrically around the orb.
+    private func drawWaveform(_ frame: Frame, in context: inout GraphicsContext) {
+        let ringRadius: CGFloat = frame.radius * 1.13
+        let laneCount = 28
+        let style = StrokeStyle(lineWidth: max(1.6, diameter * 0.032), lineCap: .round)
+        for idx in 0..<laneCount {
+            let frac: Double = Double(idx) / Double(laneCount)
+            let symLane: Double = Double(abs((idx % 7) - 3))
+            let laneFactor: Double = max(0.2, 1.0 - symLane * 0.2)
+            let phase: Double = frame.time * 7.5 + frac * .pi * 4.0 + symLane * 0.7
+            let wave: Double = reduceMotion ? 0.35 : 0.5 + 0.5 * sin(phase)
+            let reach: Double = frame.energy * laneFactor * wave * Double(frame.radius) * 0.34
+            let barLen: CGFloat = CGFloat(2.5 + reach)
+            let angle: Double = frac * .pi * 2.0 - .pi * 0.5
+            let dx: CGFloat = CGFloat(cos(angle))
+            let dy: CGFloat = CGFloat(sin(angle))
+            var seg = Path()
+            seg.move(to: CGPoint(x: frame.center.x + dx * ringRadius, y: frame.center.y + dy * ringRadius))
+            seg.addLine(to: CGPoint(x: frame.center.x + dx * (ringRadius + barLen), y: frame.center.y + dy * (ringRadius + barLen)))
+            let strokeOpacity: Double = state == .idle ? 0.18 : 0.38 + 0.55 * frame.energy * wave
+            context.stroke(seg, with: .color(frame.accent.opacity(strokeOpacity)), style: style)
+        }
+    }
+
+    /// Soft exterior bloom.
+    private func drawBloom(_ frame: Frame, in context: inout GraphicsContext) {
+        let scale: CGFloat = 1.0 + CGFloat(frame.energy * 0.08)
+        let reach: CGFloat = frame.radius * scale * 1.18
+        let rect = CGRect(x: frame.center.x - reach, y: frame.center.y - reach, width: reach * 2, height: reach * 2)
+        let strength: Double = state == .idle ? 0.10 : 0.32
+        let colors = Gradient(colors: [frame.accent.opacity(strength), frame.accent.opacity(0.0)])
+        context.fill(
+            Path(ellipseIn: rect),
+            with: .radialGradient(colors, center: frame.center, startRadius: frame.radius * 0.65, endRadius: frame.radius * 1.24)
+        )
+    }
+
+    /// Brushed titanium metallic sphere body; answers where it was drawn.
+    private func drawSphere(_ frame: Frame, in context: inout GraphicsContext) -> CGRect {
+        let grow: Double
+        switch state {
+        case .listening: grow = 0.05 * frame.breathe
+        case .speaking: grow = 0.08 * frame.energy
+        default: grow = 0
+        }
+        let orbR: CGFloat = frame.radius * (1.0 + CGFloat(grow))
+        let rect = CGRect(x: frame.center.x - orbR, y: frame.center.y - orbR, width: orbR * 2, height: orbR * 2)
+        let driftX: CGFloat = CGFloat(sin(frame.time * 1.1)) * orbR * 0.08
+        let driftY: CGFloat = CGFloat(cos(frame.time * 0.9)) * orbR * 0.06
+        let light = CGPoint(x: frame.center.x - orbR * 0.34 + driftX, y: frame.center.y - orbR * 0.38 + driftY)
+        let metal = Gradient(colors: [look.metallicHighlightColor, look.metallicMidColor, look.metallicDeepColor])
+        context.fill(
+            Path(ellipseIn: rect),
+            with: .radialGradient(metal, center: light, startRadius: orbR * 0.06, endRadius: orbR * 1.18)
+        )
+        return rect
+    }
+
+    /// Fine horizontal brushed-metal sheen lines.
+    private func drawSheen(_ frame: Frame, orb: CGRect, in context: inout GraphicsContext) {
+        let orbR: CGFloat = orb.width * 0.5
+        let sheen = orb.insetBy(dx: orbR * 0.16, dy: orbR * 0.22)
+        for row in 0..<7 {
+            let fy: CGFloat = sheen.minY + (CGFloat(row) / 6.0) * sheen.height
+            let off: CGFloat = fy - frame.center.y
+            let halfSpan: CGFloat = sqrt(max(0, orbR * orbR - off * off)) * 0.88
+            var line = Path()
+            line.move(to: CGPoint(x: frame.center.x - halfSpan, y: fy))
+            line.addLine(to: CGPoint(x: frame.center.x + halfSpan, y: fy))
+            let strength: Double = row % 2 == 0 ? 0.14 : 0.06
+            context.stroke(line, with: .color(look.metallicHighlightColor.opacity(strength)), lineWidth: 0.8)
+        }
+    }
+
+    /// Fresnel rim ring.
+    private func drawRim(_ frame: Frame, orb: CGRect, in context: inout GraphicsContext) {
+        let rim = Gradient(colors: [
+            frame.accent.opacity(state == .idle ? 0.45 : 0.92),
+            look.metallicHighlightColor.opacity(0.60),
+            look.metallicDeepColor.opacity(0.65),
+        ])
+        context.stroke(
+            Path(ellipseIn: orb.insetBy(dx: 0.8, dy: 0.8)),
+            with: .linearGradient(rim, startPoint: CGPoint(x: orb.minX, y: orb.minY), endPoint: CGPoint(x: orb.maxX, y: orb.maxY)),
+            lineWidth: state == .idle ? 1.2 : 2.1
+        )
+    }
+
+    /// Centered geometric xdive X sculpture.
+    private func drawMark(_ frame: Frame, orb: CGRect, in context: inout GraphicsContext) {
+        let orbR: CGFloat = orb.width * 0.5
+        let size: CGFloat = orbR * 1.02
+        let rect = CGRect(x: frame.center.x - size * 0.5, y: frame.center.y - size * 0.5, width: size, height: size)
+        let mark = XDiveMarkShape().path(in: rect)
+        context.fill(mark, with: .color(look.metallicDeepColor.opacity(0.92)))
+        context.stroke(mark, with: .color(look.metallicHighlightColor.opacity(0.42)), lineWidth: max(0.6, orbR * 0.024))
     }
 
     private var activeAccentColor: Color {
