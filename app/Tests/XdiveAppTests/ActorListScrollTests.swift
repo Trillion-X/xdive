@@ -75,6 +75,8 @@ private enum Made {
 private final class Menu {
     let state: AppState
     let window: OffScreenWindow
+    /// What this menu draws, and no other.
+    let probe = DrawProbe()
     private var host: NSHostingController<AnyView>?
     private let suite: String
     let openedMs: Double
@@ -92,12 +94,11 @@ private final class Menu {
         state.actors = actors
         self.suite = suite
         self.state = state
-        DrawProbe.built = []
-        DrawProbe.places = [:]
         let began = threadMs()
         let view = PopoverView(state: state, maximumHeight: 937)
             .environment(\.avatarStyleOverride, AvatarStylePreference(rawValue: style))
             .environment(\.livingAvatarStatic, still)
+            .environment(\.drawProbe, probe)
         let host = NSHostingController(rootView: AnyView(view))
         host.sizingOptions = [.preferredContentSize]
         let window = OffScreenWindow(contentViewController: host)
@@ -109,7 +110,7 @@ private final class Menu {
         CATransaction.flush()
         self.window = window
         openedMs = threadMs() - began
-        rowsAtOpen = DrawProbe.built.count
+        rowsAtOpen = probe.built.count
         self.host = host
     }
 
@@ -146,7 +147,7 @@ private final class Menu {
 
     /// Where every row that exists is on the screen, by its id.
     func places() -> [String: CGRect] {
-        DrawProbe.places.compactMapValues { $0() }
+        probe.places.compactMapValues { $0() }
     }
 
     /// The rows inside the list, from the left.
@@ -184,10 +185,10 @@ private final class Menu {
 
     /// What happens in `ms` when nobody touches anything.
     func rest(_ ms: Int) async throws -> (rows: Int, faces: Int, mainMsPerSecond: Double, processMsPerSecond: Double) {
-        let rows = DrawProbe.built.count, faces = DrawProbe.faces, main = threadMs(), all = processMs(), began = wallMs()
+        let rows = probe.built.count, faces = probe.faces, main = threadMs(), all = processMs(), began = wallMs()
         try await Task.sleep(for: .milliseconds(ms))
         let seconds = (wallMs() - began) / 1000
-        return (DrawProbe.built.count - rows, DrawProbe.faces - faces, (threadMs() - main) / seconds, (processMs() - all) / seconds)
+        return (probe.built.count - rows, probe.faces - faces, (threadMs() - main) / seconds, (processMs() - all) / seconds)
     }
 }
 
@@ -216,7 +217,7 @@ private func scrollByScript(_ menu: Menu, seconds: Double) async throws -> Scrol
         return list.convert(list.bounds, to: nil).union(view.frame)
     }
     var shape = box()
-    let rows = DrawProbe.built.count, faces = DrawProbe.faces, faceSeconds = DrawProbe.faceSeconds
+    let probe = menu.probe, rows = probe.built.count, faces = probe.faces, faceSeconds = probe.faceSeconds
     let end = wallMs() + seconds * 1000
     while wallMs() < end {
         let began = threadMs(), clockBegan = wallMs()
@@ -239,9 +240,9 @@ private func scrollByScript(_ menu: Menu, seconds: Double) async throws -> Scrol
         if abs(now - width) > 0.5 { out.widthChanges += 1; width = now }
         if box() != shape { out.boxChanges += 1; shape = box() }
     }
-    out.rows = DrawProbe.built.count - rows
-    out.faces = DrawProbe.faces - faces
-    out.faceMs = (DrawProbe.faceSeconds - faceSeconds) * 1000
+    out.rows = probe.built.count - rows
+    out.faces = probe.faces - faces
+    out.faceMs = (probe.faceSeconds - faceSeconds) * 1000
     return out
 }
 
@@ -300,7 +301,7 @@ struct ActorListScrollTests {
         func happens(_ what: String, changes: [String] = [], _ change: () -> Void) async throws {
             let before = try #require(menu.firstSeen())
             let there = Set(menu.seen().map(\.id))
-            let first = DrawProbe.built.count
+            let first = menu.probe.built.count
             let began = threadMs()
             change()
             menu.draw()
@@ -308,7 +309,7 @@ struct ActorListScrollTests {
             try await menu.wait(400)
             let after = menu.places()[before.id]?.minX
             let moved = after.map { abs($0 - before.x) }
-            let built = DrawProbe.built.dropFirst(first)
+            let built = menu.probe.built.dropFirst(first)
             let again = Set(built).intersection(there).subtracting(changes)
             say("\(what): \(built.count) rows built, \(again.count) of them unchanged ones built again, \(String(format: "%.1f", ms)) ms, what was seen moved \(moved.map { String(format: "%.1f pt", Double($0)) } ?? "out of sight")")
             #expect((moved ?? .infinity) < 0.5, "\(what) moved the list")
@@ -365,12 +366,12 @@ struct ActorListScrollTests {
         try await menu.wait(500)
         let list = try #require(menu.list)
         let frame = menu.window.convertToScreen(list.convert(list.bounds, to: nil))
-        let first = DrawProbe.built.count
+        let first = menu.probe.built.count
         for step in 0..<40 {
             menu.point(at: CGPoint(x: frame.minX + 10 + CGFloat(step) * 12, y: frame.midY))
             try await menu.wait(20)
         }
-        let built = DrawProbe.built.dropFirst(first)
+        let built = menu.probe.built.dropFirst(first)
         say("the pointer crosses \(Int(frame.width)) pt of tiles: \(built.count) rows built for \(Set(built).count) tiles (0 means a made-up pointer is not heard here)")
     }
 
@@ -436,10 +437,16 @@ struct ActorListScrollTests {
         try await menu.wait(500)
         let covered = try await menu.rest(2000)
         say("40 AIs, menu kept but not seen: \(covered.faces) faces drawn, \(covered.rows) rows built in 2 s; main thread \(Int(covered.mainMsPerSecond)) ms each second")
-        #expect(covered.faces == 0 && covered.mainMsPerSecond < 30, "something moves in a menu nobody can see")
+        #expect(covered.faces == 0, "something moves in a menu nobody can see")
+        if isAlone { #expect(covered.mainMsPerSecond < 30) }
         menu.close()
+        // Among all the other tests somebody always draws. That is not this menu, so it must not count.
+        let another = try Menu(Made.ais(3))
+        defer { another.close() }
         try await Task.sleep(for: .milliseconds(500))
+        let before = another.probe.faces
         let closed = try await menu.rest(2000)
+        #expect(another.probe.faces > before, "the other menu rests, so this shows nothing")
         say("40 AIs, menu closed: \(closed.faces) faces drawn, \(closed.rows) rows built in 2 s; main thread \(Int(closed.mainMsPerSecond)) ms each second")
         #expect(closed.faces == 0 && closed.rows == 0)
     }

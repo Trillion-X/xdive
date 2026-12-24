@@ -1,14 +1,25 @@
-import CoreGraphics
+#if DEBUG
+import SwiftUI
 
-/// What the list's tests count in a debug build: how often rows are built and faces are drawn, and where each row is.
-/// A release build has none of it.
-public enum DrawProbe {
-    #if DEBUG
+/// Counts for a test what one view draws: how often its rows are built and its faces are drawn, and where each row is.
+/// The test hands it to the view it looks at, so nothing that other tests draw meanwhile is in it. A release build has none of it.
+public final class DrawProbe: @unchecked Sendable {
     /// The row each build was for.
-    public nonisolated(unsafe) static var built: [String] = []
-    public nonisolated(unsafe) static var faces = 0
-    public nonisolated(unsafe) static var faceSeconds = 0.0
+    public var built: [String] = []
+    public var faces = 0
+    public var faceSeconds = 0.0
     /// Where a row is on the screen, by its id. Nil once the row is gone.
-    public nonisolated(unsafe) static var places: [String: @MainActor () -> CGRect?] = [:]
-    #endif
+    public var places: [String: @MainActor () -> CGRect?] = [:]
+
+    public init() {}
 }
+
+private struct DrawProbeKey: EnvironmentKey { static let defaultValue: DrawProbe? = nil }
+
+public extension EnvironmentValues {
+    var drawProbe: DrawProbe? {
+        get { self[DrawProbeKey.self] }
+        set { self[DrawProbeKey.self] = newValue }
+    }
+}
+#endif

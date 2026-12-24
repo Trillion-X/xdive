@@ -354,6 +354,9 @@ public struct LivingActorAvatar: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.livingAvatarStatic) private var staticShot
     @Environment(\.avatarStyleOverride) private var styleOverrideEnv
+    #if DEBUG
+    @Environment(\.drawProbe) private var probe
+    #endif
 
     public init(
         actorId: String,
@@ -522,7 +525,7 @@ public struct LivingActorAvatar: View {
         Canvas(opaque: false, colorMode: .linear, rendersAsynchronously: false) { context, canvasSize in
             #if DEBUG
             let began = CACurrentMediaTime()
-            defer { DrawProbe.faces += 1; DrawProbe.faceSeconds += CACurrentMediaTime() - began }
+            defer { probe?.faces += 1; probe?.faceSeconds += CACurrentMediaTime() - began }
             #endif
             switch activeKind {
             case .illustratedCharacter:

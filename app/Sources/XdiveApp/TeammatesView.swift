@@ -680,6 +680,9 @@ private struct ActorChip: View {
     var onDropNote: (() -> Void)? = nil
     @ViewState private var hovered = false
     @ViewState private var hoverAnchor = ActorHoverAnchorBox()
+    #if DEBUG
+    @Environment(\.drawProbe) private var probe
+    #endif
 
     private var isWorking: Bool {
         guard let work = actor.working_on else { return false }
@@ -719,8 +722,8 @@ private struct ActorChip: View {
 
     var body: some View {
         #if DEBUG
-        DrawProbe.built.append(actor.id)
-        DrawProbe.places[actor.id] = { [hoverAnchor] in hoverAnchor.quartzScreenRect() }
+        probe?.built.append(actor.id)
+        probe?.places[actor.id] = { [hoverAnchor] in hoverAnchor.quartzScreenRect() }
         #endif
         let isRaised = selected || actor.speaking || needsAttention || isOnCall
         let hm = ActiveActors.harnessAndModel(for: actor)
