@@ -1,0 +1,240 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import XdiveApp
+import XdiveClient
+import XdiveCore
+
+/// Settings keeps each pane it has opened, so going back is instant. These tests hold what a kept pane must never
+/// bring: a rebuild, an old value, an old colour, or work where nobody can see it. No window here is ever shown.
+extension OpenedScreensTests {
+    @Test func goingBackToAPaneShowsTheSameViewAtOnce() async throws {
+        let navigation = SettingsNavigationState()
+        let window = hidden(SettingsView(state: try sampleState(), navigation: navigation), size: CGSize(width: 820, height: 600))
+        var first: [SettingsView.Pane: NSView] = [:]
+        for pane in SettingsView.Pane.allCases {
+            navigation.open(pane)
+            try await settle(window, 6)
+            let page = try #require(openPage(in: window))
+            first[pane] = page
+        }
+        #expect(Set(first.values.map(ObjectIdentifier.init)).count == SettingsView.Pane.allCases.count)
+
+        for pane in SettingsView.Pane.allCases {
+            var fastest = Double.infinity
+            for _ in 0..<3 {
+                navigation.open(pane == .about ? .general : .about)
+                try await settle(window, 2)
+                let clicked = CACurrentMediaTime()
+                navigation.open(pane)
+                window.contentView?.layoutSubtreeIfNeeded()
+                window.displayIfNeeded()
+                fastest = min(fastest, CACurrentMediaTime() - clicked)
+                #expect(openPage(in: window) === first[pane], "\(pane) was built again")
+            }
+            // Building a pane takes hundreds of milliseconds, so a slow computer still passes and a rebuild does not.
+            #expect(fastest < 0.1, "going back to \(pane) took \(Int(fastest * 1000)) ms")
+        }
+    }
+
+    @Test func thingsRestWhileNobodyCanSeeThemAndCatchUp() async throws {
+        let navigation = SettingsNavigationState(selectedPane: .general)
+        let model = Watched()
+        let window = SightWindow(contentRect: CGRect(x: 0, y: 0, width: 60, height: 60), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: TwoPanes(navigation: navigation, model: model))
+        try await settle(window)
+
+        /// Three changes, and what each pane did meanwhile.
+        func change() async throws -> (draws: [SettingsView.Pane: Int], frames: [SettingsView.Pane: Int]) {
+            let (draws, frames) = (model.draws, model.frames)
+            for _ in 0..<3 {
+                model.value += 1
+                try await settle(window, 2)
+            }
+            return (model.draws.merging(draws) { $0 - $1 }, model.frames.merging(frames) { $0 - $1 })
+        }
+
+        var did = try await change()
+        #expect(did.draws[.general] == 3 && did.frames[.general]! > 0)
+
+        navigation.open(.about)
+        try await settle(window)
+        did = try await change()
+        #expect(did.draws == [.general: 0, .about: 3])
+        #expect(did.frames[.general] == 0 && did.frames[.about]! > 0)
+        navigation.open(.general)
+        try await settle(window)
+        #expect(model.drawn[.general] == model.value)
+
+        // The window closes, as far as macOS tells it.
+        window.canBeSeen = false
+        try await settle(window)
+        did = try await change()
+        #expect(did.draws == [.general: 0, .about: 0] && did.frames == [.general: 0, .about: 0])
+
+        // General leaves the closed window, and comes back when it is open again.
+        navigation.open(.about)
+        try await settle(window)
+        window.canBeSeen = true
+        try await settle(window)
+        #expect(model.drawn[.about] == model.value)
+        navigation.open(.general)
+        try await settle(window)
+        did = try await change()
+        #expect(did.draws[.general] == 3 && did.frames[.general]! > 0)
+        #expect(model.drawn[.general] == model.value)
+    }
+
+    @Test func aKeptPaneComesBackInTheNewLook() async throws {
+        let navigation = SettingsNavigationState(selectedPane: .general)
+        let model = Watched()
+        let window = hidden(TwoPanes(navigation: navigation, model: model), size: CGSize(width: 60, height: 60))
+        Watched.look = .red
+        try await settle(window)
+        navigation.open(.about)
+        try await settle(window)
+        let general = model.draws[.general]
+
+        Watched.look = .green
+        NotificationCenter.default.post(name: Theme.lookDidChangeNotification, object: nil)
+        navigation.open(.general)
+        try await settle(window)
+        let page = try #require(openPage(in: window))
+        #expect(try middle(of: page).greenComponent > 0.5, "the pane kept the old look's colour")
+        #expect(model.draws[.general] == general, "the pane was built again")
+    }
+
+    /// A share can start, lose its way out and stop while its pane is out of sight. The pane says so once it is back.
+    @Test func sharingShowsWhatHappenedWhileItWasOutOfSight() async throws {
+        let state = try sampleState()
+        var reach = "global"
+        state.surfaceShare = LiveSurfaceShareController(transport: { payload in
+            guard payload["op"] as? String == "surface_share" else { return ["ok": true] }
+            return ["ok": true, "room_id": "room-1", "public_url": "https://join.example/r/room-1#t=p", "reach_scope": reach]
+        })
+        let happenings: [(what: () async -> Void, says: String, not: String)] = [
+            ({ _ = await state.surfaceShare.startSharing() }, "Copy share link", "Start sharing"),
+            ({ reach = "loopback"; _ = await state.surfaceShare.retryConnection() }, "Retry connection", "Copy share link"),
+            ({ _ = await state.surfaceShare.stopSharing() }, "Start sharing", "Stop sharing"),
+        ]
+        try await withAScreenReader {
+            let navigation = SettingsNavigationState(selectedPane: .sharing)
+            let window = hidden(SettingsView(state: state, navigation: navigation), size: CGSize(width: 820, height: 600))
+            try await settle(window, 12)
+            #expect(labels(in: window.contentView).contains("Start sharing"))
+            for happening in happenings {
+                navigation.open(.about)
+                try await settle(window)
+                await happening.what()
+                navigation.open(.sharing)
+                try await settle(window, 1)
+                let words = labels(in: window.contentView)
+                #expect(words.contains(happening.says) && !words.contains(happening.not), "\(happening.says)")
+            }
+        }
+    }
+
+    @Test func privacyNeverAsksMacOSWhileItDraws() async throws {
+        let state = try sampleState()
+        let asked = Asked()
+        state.readPermissions = {
+            asked.add(onMain: Thread.isMainThread)
+            return .init(screenRecording: true, accessibility: true, microphone: .allowed)
+        }
+        let window = hidden(SettingsView(state: state, initialPane: .privacy), size: CGSize(width: 820, height: 600))
+        try await settle(window, 8)
+        #expect(asked.count == 1)
+        for _ in 0..<5 {
+            state.objectWillChange.send()
+            try await settle(window, 1)
+        }
+        #expect(asked.count == 1 && !asked.onMain)
+    }
+
+    /// A border, a rim or a shadow would be a third colour between the background and the card.
+    @Test(arguments: [ColorScheme.dark, .light]) func cardsHaveNoBorder(scheme: ColorScheme) throws {
+        let cards: [(name: String, view: AnyView)] = [
+            ("group", AnyView(SettingsGroupCard { Color.clear.frame(height: 76) })),
+            ("create your own", AnyView(CreateCustomAvatarsCard().frame(height: 120))),
+        ]
+        for card in cards {
+            let ground: Color = scheme == .dark ? .black : .white
+            let renderer = ImageRenderer(content: card.view.frame(width: 260).padding(20).background(ground).environment(\.colorScheme, scheme))
+            renderer.scale = 2
+            let picture = NSBitmapImageRep(cgImage: try #require(renderer.cgImage))
+            func colour(_ x: Int, _ y: Int) throws -> NSColor { try #require(picture.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)) }
+            // From 10pt outside to 10pt inside, across the left edge and down the top one, clear of the round corners.
+            let across = try (20..<60).map { try colour($0, picture.pixelsHigh / 2) }
+            let down = try (20..<60).map { try colour(picture.pixelsWide / 4, $0) }
+            for line in [across, down] {
+                let steps = zip(line, line.dropFirst()).filter { distance($0, $1) > 0.004 }.count
+                #expect(steps == 1, "\(card.name), \(scheme): \(steps) changes of colour at the edge")
+            }
+        }
+    }
+
+    private func distance(_ a: NSColor, _ b: NSColor) -> CGFloat {
+        max(abs(a.redComponent - b.redComponent), abs(a.greenComponent - b.greenComponent), abs(a.blueComponent - b.blueComponent))
+    }
+
+    private func middle(of view: NSView) throws -> NSColor {
+        let picture = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+        view.cacheDisplay(in: view.bounds, to: picture)
+        return try #require(picture.colorAt(x: picture.pixelsWide / 2, y: picture.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+    }
+
+    private func openPage(in window: NSWindow) -> NSView? {
+        views(NSView.self, in: window.contentView).first { $0.nextResponder is SettingsPaneController }?.subviews.first
+    }
+}
+
+/// macOS decides whether a window can be seen. This one decides for itself, and says so the same way.
+private final class SightWindow: NSWindow {
+    var canBeSeen = true {
+        didSet { NotificationCenter.default.post(name: NSWindow.didChangeOcclusionStateNotification, object: self) }
+    }
+    override var occlusionState: NSWindow.OcclusionState { canBeSeen ? .visible : [] }
+}
+
+@MainActor private final class Watched: ObservableObject {
+    nonisolated(unsafe) static var look = NSColor.red
+    /// The same shape as `Theme.Palette`: one stored colour that asks for the look when it is drawn.
+    static let colour = Color(nsColor: NSColor(name: nil) { _ in look })
+
+    @Published var value = 0
+    var drawn: [SettingsView.Pane: Int] = [:]
+    var draws: [SettingsView.Pane: Int] = [:]
+    var frames: [SettingsView.Pane: Int] = [:]
+}
+
+private struct TwoPanes: View {
+    @ObservedObject var navigation: SettingsNavigationState
+    let model: Watched
+
+    var body: some View {
+        SettingsPaneHost(pane: navigation.selectedPane) { WatchedPane(pane: $0, model: model) }
+    }
+}
+
+private struct WatchedPane: View {
+    let pane: SettingsView.Pane
+    @ObservedWhileSeen var model: Watched
+
+    var body: some View {
+        let _ = model.drawn[pane] = model.value
+        let _ = model.draws[pane, default: 0] += 1
+        TimelineWhileSeen(framesPerSecond: 60) { _ in
+            let _ = model.frames[pane, default: 0] += 1
+            Watched.colour
+        }
+    }
+}
+
+private final class Asked: @unchecked Sendable {
+    private let lock = NSLock()
+    private var answers: [Bool] = []
+    var count: Int { lock.withLock { answers.count } }
+    var onMain: Bool { lock.withLock { answers.contains(true) } }
+    func add(onMain: Bool) { lock.withLock { answers.append(onMain) } }
+}

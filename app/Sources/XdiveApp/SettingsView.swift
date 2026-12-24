@@ -313,18 +313,25 @@ struct SettingsPaneHistory: Equatable {
     }
 }
 
+/// Which Settings pane is open, and the ones opened before and after it.
 @MainActor
 final class SettingsNavigationState: ObservableObject {
-    @Published var selectedPane: SettingsView.Pane
+    @Published private(set) var history: SettingsPaneHistory
     @Published var harnessKindFilter: String?
 
+    var selectedPane: SettingsView.Pane { history.current }
+
     init(selectedPane: SettingsView.Pane = .general, harnessKindFilter: String? = nil) {
-        self.selectedPane = selectedPane
+        history = SettingsPaneHistory(initial: selectedPane)
         self.harnessKindFilter = harnessKindFilter
     }
 
+    func open(_ pane: SettingsView.Pane) { history.visit(pane) }
+    func goBack() { history.goBack() }
+    func goForward() { history.goForward() }
+
     func navigate(to pane: SettingsView.Pane, harnessKindFilter: String? = nil) {
-        self.selectedPane = pane
+        open(pane)
         self.harnessKindFilter = harnessKindFilter
     }
 }
@@ -444,31 +451,13 @@ struct SettingsView: View {
         }
     }
 
-    @ObservedObject var state: AppState
-    @ObservedObject private var navigationState: SettingsNavigationState
-    @ViewState var pane: Pane?
-    @ViewState var paneHistory: SettingsPaneHistory
-    @ViewState private var showCompactToolbarTitle = false
-    @ViewState var sidebarSearch = ""
-    @StateObject var mic = MicrophonePermission()
-    @StateObject var appNotes = AppNotesModel()
+    let state: AppState
+    @StateObject private var navigation: SettingsNavigationState
     @StateObject private var capabilities = CapabilitiesSettingsStore()
-    @StateObject private var sidebarProfileController: ProfileSetupController
-    @ViewState private var serverVoices: [VoiceChoice] = []
-    @ViewState var reportNote: String?
-    @ViewState var noteApp = ""
-    @ViewState var noteText = ""
-    /// The app whose notes Remove is about to delete (asks first).
-    @ViewState var removeNotesApp: String?
-    @ViewState private var showingMembershipCard = false
-    @ViewState var keyDraft = KeychainDraft()
-    @ViewState var keyAccount = "OPENAI_API_KEY"
-    @ViewState var microphoneList: [AudioInputDevice] = []
-    @ViewState var memoryContents = MemoryStore.Contents()
-    @ViewState private var showingMemoryItems = false
-    @ViewState private var showingAdvancedBrain = false
-    @ViewState private var editingCustomModel = false
-    @ViewState private var customModelDraft = ""
+    /// One controller for the sidebar and the Profiles pane, so both name the same person.
+    @ViewState private var profiles: ProfileSetupController
+    /// The panes scrolled past their large title. The toolbar shows a small one for them.
+    @ViewState private var scrolledPanes: Set<Pane> = []
 
     init(
         state: AppState,
@@ -476,80 +465,39 @@ struct SettingsView: View {
         navigation: SettingsNavigationState? = nil
     ) {
         self.state = state
-        let resolvedPane = navigation?.selectedPane ?? initialPane
-        self.navigationState = navigation ?? SettingsNavigationState(selectedPane: resolvedPane)
-        _pane = ViewState(initialValue: resolvedPane)
-        _paneHistory = ViewState(initialValue: SettingsPaneHistory(initial: resolvedPane))
-        _sidebarProfileController = StateObject(wrappedValue: ProfileSetupController(appState: state))
-    }
-
-    private var activePane: Pane { pane ?? .general }
-
-    private func selectPane(_ next: Pane) {
-        withAnimation(Theme.Motion.snappy) {
-            pane = next
-            paneHistory.visit(next)
-            showCompactToolbarTitle = false
-        }
-        if navigationState.selectedPane != next {
-            navigationState.selectedPane = next
-        }
-    }
-
-    private func navigateBack() {
-        guard let previous = paneHistory.goBack() else { return }
-        withAnimation(Theme.Motion.snappy) {
-            pane = previous
-            showCompactToolbarTitle = false
-        }
-        if navigationState.selectedPane != previous {
-            navigationState.selectedPane = previous
-        }
-    }
-
-    private func navigateForward() {
-        guard let next = paneHistory.goForward() else { return }
-        withAnimation(Theme.Motion.snappy) {
-            pane = next
-            showCompactToolbarTitle = false
-        }
-        if navigationState.selectedPane != next {
-            navigationState.selectedPane = next
-        }
-    }
-
-    private func handleCompactTitleChange(_ collapsed: Bool) {
-        guard showCompactToolbarTitle != collapsed else { return }
-        withAnimation(Theme.Motion.snappy) {
-            showCompactToolbarTitle = collapsed
-        }
+        _navigation = StateObject(wrappedValue: navigation ?? SettingsNavigationState(selectedPane: initialPane))
+        _profiles = ViewState(initialValue: ProfileSetupController(appState: state))
     }
 
     private var compactToolbarTitleView: some View {
-        Text(activePane.rawValue)
+        let isShown = scrolledPanes.contains(navigation.selectedPane)
+        return Text(navigation.selectedPane.rawValue)
             .font(.system(size: 15, weight: .semibold))
             .foregroundStyle(P.ink)
             .lineLimit(1)
             .padding(.leading, 4)
-            .opacity(showCompactToolbarTitle ? 1 : 0)
-            .scaleEffect(showCompactToolbarTitle ? 1.0 : 0.96, anchor: .leading)
-            .offset(y: showCompactToolbarTitle ? 0 : 4)
-            .animation(Theme.Motion.snappy, value: showCompactToolbarTitle)
-            .accessibilityHidden(!showCompactToolbarTitle)
+            .opacity(isShown ? 1 : 0)
+            .scaleEffect(isShown ? 1.0 : 0.96, anchor: .leading)
+            .offset(y: isShown ? 0 : 4)
+            .animation(Theme.Motion.snappy, value: isShown)
+            .accessibilityHidden(!isShown)
+            // It moves while a pane scrolls, never from one pane to the next.
+            .id(navigation.selectedPane)
     }
 
-    private var activeProfileDisplayName: String {
-        let trimmed = state.activeProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.isEmpty ? "Primary Profile" : trimmed
+    var sidebarProfileSummary: PersonProfileSummary {
+        Self.sidebarProfileSummary(of: profiles, in: state)
     }
 
-    static func sidebarProfileSummary(from live: PersonProfileSummary?, fallbackName: String) -> PersonProfileSummary {
-        if let live {
+    static func sidebarProfileSummary(of profiles: ProfileSetupController, in state: AppState) -> PersonProfileSummary {
+        if let live = profiles.activeProfile {
             return live
         }
+        let saved = state.activeProfileName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = saved.isEmpty ? "Primary Profile" : saved
         return PersonProfileSummary(
-            id: "human:\(fallbackName.lowercased().replacingOccurrences(of: " ", with: "-"))",
-            name: fallbackName,
+            id: "human:\(name.lowercased().replacingOccurrences(of: " ", with: "-"))",
+            name: name,
             actorKind: "human",
             active: false,
             voiceSamplesCount: 0,
@@ -580,160 +528,30 @@ struct SettingsView: View {
         return "Live mic stream"
     }
 
-    var sidebarProfileSummary: PersonProfileSummary {
-        Self.sidebarProfileSummary(
-            from: sidebarProfileController.activeProfile,
-            fallbackName: activeProfileDisplayName
-        )
-    }
-
-    private var filteredPanes: [Pane] {
-        Pane.matching(sidebarSearch)
-    }
-
-    @ViewState private var hoveredSidebarPane: Pane?
-    @Environment(\.colorScheme) private var colorScheme
-
     var body: some View {
-        let _ = state.screenLookRevision
-        let isDark = colorScheme == .dark
         NavigationSplitView {
-            List {
-                Section {
-                    ScreenLookSearchField(
-                        prompt: "Search settings",
-                        text: $sidebarSearch,
-                        onSubmit: {
-                            if let first = filteredPanes.first {
-                                selectPane(first)
-                            }
-                        }
-                    )
-                    .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 6, trailing: 0))
-                    .listRowBackground(Color.clear)
-                }
-
-                if sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Section {
-                        Button {
-                            selectPane(.profiles)
-                        } label: {
-                            HStack(spacing: 10) {
-                                PersonalSignatureOrb(profile: sidebarProfileSummary, size: 30)
-                                    .padding(2)
-                                VStack(alignment: .leading, spacing: 1) {
-                                    Text(sidebarProfileSummary.name)
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(P.ink)
-                                        .lineLimit(1)
-                                    Text(sidebarProfileSummary.active ? "Active profile" : "Not enrolled")
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(P.ink3)
-                                        .lineLimit(1)
-                                }
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(P.ink3)
-                            }
-                            .padding(.leading, SettingsMetrics.sidebarProfileRowCornerInset)
-                            .padding(.vertical, SettingsMetrics.sidebarProfileRowCornerInset)
-                            .padding(.trailing, SettingsMetrics.sidebarRowTrailingPadding)
-                            .background(
-                                RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous)
-                                    .fill(activePane == .profiles
-                                        ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065))
-                                        : Color.clear)
-                            )
-                            .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous))
-                        }
-                        .buttonStyle(.plain)
-                        .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
-                        .listRowBackground(Color.clear)
-                        .accessibilityLabel("\(sidebarProfileSummary.active ? "Active profile" : "Profile"): \(sidebarProfileSummary.name). Open Profiles settings.")
-                    }
-                    .task {
-                        await sidebarProfileController.refresh()
-                    }
-                }
-
-                if filteredPanes.isEmpty {
-                    VStack(spacing: 6) {
-                        Text("No matching settings")
-                            .font(T.callout)
-                            .foregroundStyle(P.ink3)
-                        Button("Clear search") { sidebarSearch = "" }
-                            .buttonStyle(LinkButton(color: P.ink2))
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 16)
-                    .listRowBackground(Color.clear)
-                } else {
-                    Section {
-                        ForEach(filteredPanes) { p in
-                            let isSelected = activePane == p
-                            let isHovered = hoveredSidebarPane == p
-                            Button {
-                                selectPane(p)
-                            } label: {
-                                HStack(spacing: 9) {
-                                    SettingsSidebarIconTile(
-                                        symbol: p.iconSymbol,
-                                        selected: isSelected,
-                                        size: SettingsMetrics.sidebarIconSize
-                                    )
-                                    Text(p.rawValue)
-                                        .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                                        .foregroundStyle(isSelected ? P.ink : P.ink2)
-                                        .lineLimit(1)
-                                    Spacer(minLength: 0)
-                                }
-                                .padding(.leading, SettingsMetrics.sidebarRowCornerInset)
-                                .padding(.vertical, SettingsMetrics.sidebarRowCornerInset)
-                                .padding(.trailing, SettingsMetrics.sidebarRowTrailingPadding)
-                                .background(
-                                    RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous)
-                                        .fill(
-                                            isSelected
-                                                ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065))
-                                                : (isHovered ? (isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)) : Color.clear)
-                                        )
-                                )
-                                .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous))
-                            }
-                            .buttonStyle(.plain)
-                            .onHover { over in
-                                hoveredSidebarPane = over ? p : (hoveredSidebarPane == p ? nil : hoveredSidebarPane)
-                            }
-                            .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 0))
-                            .listRowBackground(Color.clear)
-                            .accessibilityAddTraits(isSelected ? .isSelected : [])
-                        }
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .toolbar(removing: .sidebarToggle)
-            .navigationSplitViewColumnWidth(
-                min: SettingsMetrics.sidebarMinWidth,
-                ideal: SettingsMetrics.sidebarIdealWidth,
-                max: SettingsMetrics.sidebarMaxWidth
-            )
+            SettingsSidebar(state: state, profiles: profiles, navigation: navigation)
+                .restsWhileUnseen()
+                .toolbar(removing: .sidebarToggle)
+                .navigationSplitViewColumnWidth(
+                    min: SettingsMetrics.sidebarMinWidth,
+                    ideal: SettingsMetrics.sidebarIdealWidth,
+                    max: SettingsMetrics.sidebarMaxWidth
+                )
         } detail: {
-            detailContent(for: activePane, onCompactTitleChange: handleCompactTitleChange)
-                .id(activePane)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            SettingsPaneHost(pane: navigation.selectedPane) { pane in
+                detailContent(for: pane) { isScrolled in
+                    if isScrolled { scrolledPanes.insert(pane) } else { scrolledPanes.remove(pane) }
+                }
                 .toggleStyle(CanopySwitch())
+                .tint(P.canopy)
+            }
+            .ignoresSafeArea(.container, edges: .top)
         }
         .onAppear {
             capabilities.transport = { [weak state] payload in
                 guard let state else { return [:] }
                 return try await state.controlSocketSend(state.controlSocketPath, payload, 4.0)
-            }
-        }
-        .onChange(of: navigationState.selectedPane) { _, next in
-            if next != activePane {
-                selectPane(next)
             }
         }
         .navigationSplitViewStyle(.balanced)
@@ -742,19 +560,19 @@ struct SettingsView: View {
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
                 // macOS draws the shared glass capsule around toolbar items, so these stay bare.
-                Button(action: navigateBack) {
+                Button(action: navigation.goBack) {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 12, weight: .semibold))
                 }
-                .disabled(!paneHistory.canGoBack)
+                .disabled(!navigation.history.canGoBack)
                 .help("Back")
                 .accessibilityLabel("Back")
 
-                Button(action: navigateForward) {
+                Button(action: navigation.goForward) {
                     Image(systemName: "chevron.right")
                         .font(.system(size: 12, weight: .semibold))
                 }
-                .disabled(!paneHistory.canGoForward)
+                .disabled(!navigation.history.canGoForward)
                 .help("Forward")
                 .accessibilityLabel("Forward")
             }
@@ -785,28 +603,39 @@ struct SettingsView: View {
         onCompactTitleChange: ((Bool) -> Void)? = nil
     ) -> some View {
         let screens = ScreenOpener()
-        screens.finished("screen:xdive/pane-general") { general(onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-general") { SettingsGeneralPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-layers") { SpaceLayersView(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-sharing") { LiveSurfaceShareView(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-history") { SettingsHistoryPane(state: state, onCompactTitleChange: onCompactTitleChange) }
-        screens.finished("screen:xdive/pane-profiles") { ProfileSetupView(state: state, onCompactTitleChange: onCompactTitleChange) }
-        screens.finished("screen:xdive/pane-voice") { voice(onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-profiles") {
+            ProfileSetupView(state: state, controller: profiles, onCompactTitleChange: onCompactTitleChange)
+        }
+        screens.finished("screen:xdive/pane-voice") {
+            SettingsVoicePane(state: state, capabilities: capabilities, navigation: navigation, onCompactTitleChange: onCompactTitleChange)
+        }
         screens.finished("screen:xdive/pane-harnesses") {
             SettingsHarnessesPane(
                 state: state,
-                navigation: navigationState,
+                navigation: navigation,
                 onCompactTitleChange: onCompactTitleChange
             )
         }
-        screens.finished("screen:xdive/pane-models") { models(onCompactTitleChange: onCompactTitleChange) }
-        screens.finished("screen:xdive/pane-safety") { safety(onCompactTitleChange: onCompactTitleChange) }
-        screens.finished("screen:xdive/pane-shortcuts") { shortcuts(onCompactTitleChange: onCompactTitleChange) }
-        screens.finished("screen:xdive/pane-privacy") { privacy(onCompactTitleChange: onCompactTitleChange) }
-        screens.finished("screen:xdive/pane-about") { about(onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-models") { SettingsModelsPane(state: state, onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-safety") { SettingsSafetyPane(state: state, onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-shortcuts") { SettingsShortcutsPane(state: state, onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-privacy") {
+            SettingsPrivacyPane(state: state, capabilities: capabilities, onCompactTitleChange: onCompactTitleChange)
+        }
+        screens.finished("screen:xdive/pane-about") { SettingsAboutPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         return screens.view(selectedPane.address)
     }
+}
 
-    // MARK: - General
+// MARK: - General
+
+struct SettingsGeneralPane: View {
+    @ObservedWhileSeen var state: AppState
+    var onCompactTitleChange: ((Bool) -> Void)? = nil
 
     private enum ActionSpeedPreset: String, CaseIterable, Hashable {
         case careful = "Careful"
@@ -832,7 +661,7 @@ struct SettingsView: View {
         }
     }
 
-    func general(onCompactTitleChange: ((Bool) -> Void)? = nil) -> some View {
+    var body: some View {
         SettingsPaneScroll(pane: .general, onCompactTitleChange: onCompactTitleChange) {
             VStack(alignment: .leading, spacing: Theme.Space.s8) {
                 Text("Appearance")
@@ -960,9 +789,33 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: - Safety
+    private var startupSection: some View {
+        SettingsSection(title: "Startup") {
+            SettingsToggleRow(
+                title: "Open xdive at login",
+                subtitle: state.launchAtLoginNote ?? "Keep xdive ready in your Mac menu bar after a restart.",
+                isOn: Binding(
+                    get: { state.launchAtLoginEnabled },
+                    set: { on in state.setLaunchAtLogin(on) }
+                )
+            )
+            SettingsToggleRow(
+                title: "Check for updates daily",
+                help: SettingsHelpCatalog.dailyUpdates,
+                isOn: $state.updateDaily
+            )
+        }
+        .refreshesWhenSeen { state.refreshLaunchAtLogin() }
+    }
+}
 
-    func safety(onCompactTitleChange: ((Bool) -> Void)? = nil) -> some View {
+// MARK: - Safety
+
+struct SettingsSafetyPane: View {
+    @ObservedWhileSeen var state: AppState
+    var onCompactTitleChange: ((Bool) -> Void)? = nil
+
+    var body: some View {
         SettingsPaneScroll(pane: .safety, onCompactTitleChange: onCompactTitleChange) {
             SettingsSection(title: "Confirmations") {
                 SettingsToggleRow(
@@ -1016,9 +869,11 @@ struct SettingsView: View {
             ToolRulesSettingsSection(store: state.toolRules)
         }
     }
+}
 
-    // MARK: - Your AI & Models
+// MARK: - Your AI & Models
 
+extension SettingsView {
     /// Real selectable model choices per provider (from `ModelPicks.shared` + curated provider defaults),
     /// so normal users pick from a clean dropdown instead of typing cryptic raw model IDs.
     static func modelChoices(for providerName: String, currentModel: String, picks: ModelPicks = .shared) -> [String] {
@@ -1047,11 +902,79 @@ struct SettingsView: View {
         add(currentModel)
         return list
     }
+}
+
+struct SettingsModelsPane: View {
+    @ObservedWhileSeen var state: AppState
+    var onCompactTitleChange: ((Bool) -> Void)? = nil
+
+    @ViewState private var keyDraft = KeychainDraft()
+    @ViewState private var keyAccount = "OPENAI_API_KEY"
+    @ViewState private var showingAdvancedBrain = false
+    @ViewState private var editingCustomModel = false
+    @ViewState private var customModelDraft = ""
+
+    var body: some View {
+        SettingsPaneScroll(pane: .models, onCompactTitleChange: onCompactTitleChange) {
+            yourAISection
+            HarnessesAndBYOModelsSection()
+            SettingsSection(title: "API keys") {
+                SettingsRow(
+                    title: "Key",
+                    help: SettingsHelpCatalog.apiKeys
+                ) {
+                    ScreenLookDropdown(
+                        selection: $keyAccount,
+                        options: BrainLaunch.keyAccounts.map {
+                            ScreenLookDropdownOption(value: $0, label: $0, symbol: "key")
+                        },
+                        placeholder: "Choose key",
+                        minWidth: 180,
+                        maxWidth: 236,
+                        popoverMinWidth: 236,
+                        accessibilityLabel: "Key"
+                    )
+                    .onChange(of: keyAccount) { _, _ in
+                        keyDraft = KeychainDraft()
+                    }
+                }
+                if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
+                    SettingsRow(title: "Keychain status") {
+                        HStack(spacing: 8) {
+                            Text("Saved")
+                                .font(T.caption)
+                                .foregroundStyle(P.landed)
+                            ScreenLookTactileButton(title: "Replace", variant: .secondary) { keyDraft.beginReplacement() }
+                        }
+                    }
+                } else {
+                    SettingsRow(
+                        title: "Key value",
+                        subtitle: keyDraft.saveFailed ? "Could not save to Keychain. Try again." : nil,
+                        subtitleColor: P.cutaway
+                    ) {
+                        HStack(spacing: 8) {
+                            ScreenLookTextField(placeholder: "Paste API key", text: $keyDraft.value, isSecure: true)
+                                .frame(minWidth: 96, maxWidth: 190)
+                                .accessibilityLabel("API key value")
+                            ScreenLookTactileButton(title: "Save", variant: .primary) {
+                                if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
+                                    state.keySaved(account: keyAccount)
+                                }
+                            }
+                            .disabled(!keyDraft.canSave)
+                        }
+                    }
+                }
+            }
+            advancedBrainSection
+        }
+    }
 
     private static let customModelTag = "__xdive_custom_model__"
 
-    var yourAISection: some View {
-        let choices = Self.modelChoices(for: state.provider, currentModel: state.model)
+    private var yourAISection: some View {
+        let choices = SettingsView.modelChoices(for: state.provider, currentModel: state.model)
         let modelSelection = Binding<String>(
             get: { editingCustomModel ? Self.customModelTag : state.model },
             set: { picked in
@@ -1194,7 +1117,7 @@ struct SettingsView: View {
         state.brainSettingsChanged()
     }
 
-    var advancedBrainSection: some View {
+    private var advancedBrainSection: some View {
         SettingsSection(title: "Advanced") {
             SettingsRow(
                 title: "Connection & local engine",
@@ -1226,7 +1149,7 @@ struct SettingsView: View {
         }
     }
 
-    var statusDot: some View {
+    private var statusDot: some View {
         let (text, color): (String, Color) = {
             switch state.status {
             case .connected: return ("Connected", P.landed)
@@ -1244,67 +1167,37 @@ struct SettingsView: View {
         }
         .fixedSize(horizontal: true, vertical: false)
     }
+}
 
-    func models(onCompactTitleChange: ((Bool) -> Void)? = nil) -> some View {
-        SettingsPaneScroll(pane: .models, onCompactTitleChange: onCompactTitleChange) {
-            yourAISection
-            HarnessesAndBYOModelsSection()
-            SettingsSection(title: "API keys") {
-                SettingsRow(
-                    title: "Key",
-                    help: SettingsHelpCatalog.apiKeys
-                ) {
-                    ScreenLookDropdown(
-                        selection: $keyAccount,
-                        options: BrainLaunch.keyAccounts.map {
-                            ScreenLookDropdownOption(value: $0, label: $0, symbol: "key")
-                        },
-                        placeholder: "Choose key",
-                        minWidth: 180,
-                        maxWidth: 236,
-                        popoverMinWidth: 236,
-                        accessibilityLabel: "Key"
-                    )
-                    .onChange(of: keyAccount) { _, _ in
-                        keyDraft = KeychainDraft()
-                    }
-                }
-                if KeychainStore.has(account: keyAccount) && !keyDraft.replacing {
-                    SettingsRow(title: "Keychain status") {
-                        HStack(spacing: 8) {
-                            Text("Saved")
-                                .font(T.caption)
-                                .foregroundStyle(P.landed)
-                            ScreenLookTactileButton(title: "Replace", variant: .secondary) { keyDraft.beginReplacement() }
-                        }
-                    }
-                } else {
-                    SettingsRow(
-                        title: "Key value",
-                        subtitle: keyDraft.saveFailed ? "Could not save to Keychain. Try again." : nil,
-                        subtitleColor: P.cutaway
-                    ) {
-                        HStack(spacing: 8) {
-                            ScreenLookTextField(placeholder: "Paste API key", text: $keyDraft.value, isSecure: true)
-                                .frame(minWidth: 96, maxWidth: 190)
-                                .accessibilityLabel("API key value")
-                            ScreenLookTactileButton(title: "Save", variant: .primary) {
-                                if keyDraft.save(using: { KeychainStore.save($0, account: keyAccount) }) {
-                                    state.keySaved(account: keyAccount)
-                                }
-                            }
-                            .disabled(!keyDraft.canSave)
-                        }
-                    }
-                }
-            }
-            advancedBrainSection
-        }
+// MARK: - Privacy
+
+extension SettingsView {
+    /// Running apps for the Private mode picker, keeping the saved one listed.
+    static func appChoices(_ saved: String) -> [String] {
+        var apps = AppState.shareableApps()
+        if !saved.isEmpty, !apps.contains(saved) { apps.insert(saved, at: 0) }
+        return apps
     }
+}
 
-    // MARK: - Privacy
+struct SettingsPrivacyPane: View {
+    @ObservedWhileSeen var state: AppState
+    @ObservedWhileSeen var capabilities: CapabilitiesSettingsStore
+    var onCompactTitleChange: ((Bool) -> Void)? = nil
 
-    func privacy(onCompactTitleChange: ((Bool) -> Void)? = nil) -> some View {
+    @StateObject private var mic = MicrophonePermission()
+    @StateObject private var appNotes = AppNotesModel()
+    /// What macOS allows. Empty until it has answered.
+    @ViewState private var allowed: InputReadiness.Permissions?
+    @ViewState private var cameraAllowed: Bool?
+    @ViewState private var noteApp = ""
+    @ViewState private var noteText = ""
+    /// The app whose notes Remove is about to delete (asks first).
+    @ViewState private var removeNotesApp: String?
+    @ViewState private var memoryContents = MemoryStore.Contents()
+    @ViewState private var showingMemoryItems = false
+
+    var body: some View {
         SettingsPaneScroll(pane: .privacy, onCompactTitleChange: onCompactTitleChange) {
             SettingsSection(title: "Screen sharing") {
                 SettingsRow(
@@ -1327,7 +1220,7 @@ struct SettingsView: View {
                     SettingsRow(title: "App to share") {
                         ScreenLookDropdown(
                             selection: $state.privateApp,
-                            options: [ScreenLookDropdownOption(value: "", label: "Pick an app")] + Self.appChoices(state.privateApp).map {
+                            options: [ScreenLookDropdownOption(value: "", label: "Pick an app")] + SettingsView.appChoices(state.privateApp).map {
                                 ScreenLookDropdownOption(value: $0, label: $0, symbol: "macwindow")
                             },
                             placeholder: "Pick an app",
@@ -1349,71 +1242,229 @@ struct SettingsView: View {
             appNotesSection
 
             SettingsSection(title: "Permissions") {
-                let granted = state.currentPermissions()
-                permissionRow("Screen Recording", granted.screenRecordingWorks) {
+                permissionRow("Screen Recording", allowed?.screenRecordingWorks) {
                     PermissionsModel.open("Privacy_ScreenCapture")
                 }
                 permissionRow(
                     ControlPermission.name(),
-                    granted.accessibility,
-                    subtitle: InputReadiness.staleGrantNote(granted) ?? ControlPermission.note()
+                    allowed?.accessibility,
+                    subtitle: allowed.flatMap { InputReadiness.staleGrantNote($0) } ?? ControlPermission.note()
                 ) {
                     PermissionsModel.open("Privacy_Accessibility")
                 }
                 permissionRow(
                     "Microphone",
-                    mic.status == .authorized,
-                    button: mic.status == .notDetermined ? "Allow" : "Open"
+                    allowed.map { $0.microphone == .allowed },
+                    button: allowed?.microphone == .notAsked ? "Allow" : "Open"
                 ) {
-                    Task { await mic.resolve { PermissionsModel.open("Privacy_Microphone") } }
+                    Task {
+                        await mic.resolve { PermissionsModel.open("Privacy_Microphone") }
+                        await readPermissions()
+                    }
                 }
                 .disabled(mic.requesting)
-                .onAppear { mic.refresh() }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    mic.refresh()
-                }
                 permissionRow(
                     "Camera",
-                    AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+                    cameraAllowed,
                     subtitle: "Used for eye gaze, blinks, and face calibration"
                 ) {
                     PermissionsModel.open("Privacy_Camera")
                 }
             }
         }
+        .refreshesWhenSeen(readPermissions)
     }
 
-    /// Running apps for the Private mode picker, keeping the saved one listed.
-    static func appChoices(_ saved: String) -> [String] {
-        var apps = AppState.shareableApps()
-        if !saved.isEmpty, !apps.contains(saved) { apps.insert(saved, at: 0) }
-        return apps
+    /// Asking macOS takes about 50 ms, so this never runs while the pane draws, nor on the main thread.
+    private func readPermissions() async {
+        let read = state.readPermissions
+        var (now, camera) = await Task.detached {
+            (read(), AVCaptureDevice.authorizationStatus(for: .video) == .authorized)
+        }.value
+        now.screenFramesSeen = InputReadiness.framesSeen(lastFrame: state.session?.lastScreenFrameAt)
+        (allowed, cameraAllowed) = (now, camera)
     }
 
-    func permissionRow(
+    private func permissionRow(
         _ name: String,
-        _ ok: Bool,
+        _ ok: Bool?,
         subtitle: String? = nil,
         button: String = "Open",
         action: @escaping () -> Void
     ) -> some View {
         SettingsRow(title: name, subtitle: subtitle) {
             HStack(spacing: 8) {
-                Circle()
-                    .fill(ok ? P.landed : P.ink3.opacity(0.4))
-                    .frame(width: 6, height: 6)
-                    .accessibilityHidden(true)
-                Text(ok ? "Allowed" : "Not allowed")
-                    .font(T.caption)
-                    .foregroundStyle(ok ? P.ink2 : P.ink3)
+                if let ok {
+                    Circle()
+                        .fill(ok ? P.landed : P.ink3.opacity(0.4))
+                        .frame(width: 6, height: 6)
+                        .accessibilityHidden(true)
+                    Text(ok ? "Allowed" : "Not allowed")
+                        .font(T.caption)
+                        .foregroundStyle(ok ? P.ink2 : P.ink3)
+                }
                 ScreenLookTactileButton(title: button, variant: .secondary, action: action)
             }
         }
     }
 
-    // MARK: - Shortcuts
+    // MARK: Memory & App Notes
 
-    func shortcuts(onCompactTitleChange: ((Bool) -> Void)? = nil) -> some View {
+    private var memorySection: some View {
+        let totalCount = memoryContents.preferences.count + memoryContents.tasks.count
+        return SettingsSection(title: "Local memory") {
+            SettingsToggleRow(
+                title: "Remember recent tasks and preferences",
+                help: SettingsHelpCatalog.localMemory,
+                isOn: $state.companion.memoryEnabled
+            )
+
+            SettingsToggleRow(
+                title: "Long-term memory",
+                subtitle: "Recent context, searchable history, and archived sessions stored privately on this computer",
+                help: SettingsHelpCatalog.longHorizonMemory,
+                isOn: Binding(
+                    get: { capabilities.longHorizonFTS5Enabled },
+                    set: { capabilities.setLongHorizonFTS5($0) }
+                )
+            )
+
+            SettingsToggleRow(
+                title: "Remember quiet turns",
+                subtitle: "Index livestream & unaddressed turns so \"act on what I just said\" recalls them instantly",
+                isOn: Binding(
+                    get: { capabilities.rememberQuietTurns },
+                    set: { capabilities.setRememberQuietTurns($0) }
+                )
+            )
+            .disabled(!capabilities.longHorizonFTS5Enabled)
+            .opacity(capabilities.longHorizonFTS5Enabled ? 1.0 : 0.55)
+
+            SettingsRow(
+                title: "Stored memory",
+                subtitle: memoryContents.isEmpty
+                    ? "Nothing remembered yet"
+                    : "\(totalCount) \(totalCount == 1 ? "item" : "items") saved locally"
+            ) {
+                HStack(spacing: ScreenLookControlMetrics.gap) {
+                    if !memoryContents.isEmpty {
+                        ScreenLookTactileButton(title: showingMemoryItems ? "Hide items" : "View items", variant: .secondary) {
+                            withAnimation(Theme.Motion.snappy) { showingMemoryItems.toggle() }
+                        }
+                    }
+                    ScreenLookTactileButton(title: "Clear memory", variant: .destructive) {
+                        state.clearMemory()
+                        memoryContents = state.memory.load()
+                        showingMemoryItems = false
+                    }
+                    .disabled(memoryContents.isEmpty)
+                }
+            }
+
+            if showingMemoryItems {
+                ForEach(memoryContents.preferences) { e in
+                    SettingsRow(title: "Preference") {
+                        Text(e.text)
+                            .font(T.callout)
+                            .foregroundStyle(P.ink2)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .textSelection(.enabled)
+                    }
+                }
+                ForEach(memoryContents.tasks) { e in
+                    SettingsRow(title: "Task") {
+                        Text(e.text)
+                            .font(T.callout)
+                            .foregroundStyle(P.ink2)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                    }
+                }
+            }
+        }
+        .onAppear { memoryContents = state.memory.load() }
+    }
+
+    /// Per-app notes (#143): the brain keeps them and sends an app's notes
+    /// only while that app is the one xdive works in or the one in front.
+    private var appNotesSection: some View {
+        SettingsSection(title: "Notes for one app") {
+            SettingsRow(
+                title: "App",
+                help: SettingsHelpCatalog.appNotes
+            ) {
+                ScreenLookDropdown(
+                    selection: $noteApp,
+                    options: [ScreenLookDropdownOption(value: "", label: "Choose a running app")] + appNotes.choices.map {
+                        ScreenLookDropdownOption(value: $0, label: $0, symbol: "macwindow")
+                    },
+                    placeholder: "Choose a running app",
+                    minWidth: 168,
+                    maxWidth: 224,
+                    accessibilityLabel: "App"
+                )
+            }
+
+            ForEach(appNotes.answer.appNames, id: \.self) { app in
+                SettingsRow(
+                    title: app,
+                    subtitle: (appNotes.answer.apps[app] ?? []).joined(separator: " · ")
+                ) {
+                    ScreenLookTactileButton(title: "Remove", variant: .destructive) { removeNotesApp = app }
+                        .disabled(appNotes.working)
+                }
+            }
+
+            SettingsRow(title: "New note") {
+                HStack(spacing: 8) {
+                    ScreenLookTextField(placeholder: "One line, up to 200 chars", text: $noteText)
+                        .frame(minWidth: 96, maxWidth: 210)
+                        .accessibilityLabel("New note")
+                    ScreenLookTactileButton(title: "Add note", variant: .secondary) {
+                        appNotes.add(app: noteApp, note: noteText) { ok in if ok { noteText = "" } }
+                    }
+                    .disabled(appNotes.working || noteApp.isEmpty || noteText.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+            if let err = appNotes.error, !err.isEmpty {
+                Text(err)
+                    .font(T.caption)
+                    .foregroundStyle(P.cutaway)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+                    .padding(.bottom, SettingsMetrics.rowVerticalPadding)
+            }
+        }
+        .confirmationDialog(
+            "Remove all notes for \(removeNotesApp ?? "this app")?",
+            isPresented: Binding(get: { removeNotesApp != nil }, set: { if !$0 { removeNotesApp = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Remove all notes", role: .destructive) {
+                if let app = removeNotesApp { appNotes.remove(app: app) }
+                removeNotesApp = nil
+            }
+            Button("Cancel", role: .cancel) { removeNotesApp = nil }
+        } message: {
+            Text("Every note for this app is deleted. This cannot be undone.")
+        }
+        .onAppear {
+            appNotes.refreshChoices()
+            appNotes.refresh()
+        }
+    }
+}
+
+// MARK: - Shortcuts
+
+struct SettingsShortcutsPane: View {
+    @ObservedWhileSeen var state: AppState
+    var onCompactTitleChange: ((Bool) -> Void)? = nil
+
+    var body: some View {
         SettingsPaneScroll(pane: .shortcuts, onCompactTitleChange: onCompactTitleChange) {
             SettingsSection(title: "Keyboard shortcuts") {
                 SettingsRow(
@@ -1481,10 +1532,20 @@ struct SettingsView: View {
             }
         }
     }
+}
 
-    // MARK: - Voice
+// MARK: - Voice
 
-    func voice(onCompactTitleChange: ((Bool) -> Void)? = nil) -> some View {
+struct SettingsVoicePane: View {
+    @ObservedWhileSeen var state: AppState
+    @ObservedWhileSeen var capabilities: CapabilitiesSettingsStore
+    let navigation: SettingsNavigationState
+    var onCompactTitleChange: ((Bool) -> Void)? = nil
+
+    @ViewState private var microphoneList: [AudioInputDevice] = []
+    @ViewState private var serverVoices: [VoiceChoice] = []
+
+    var body: some View {
         let micOptions: [ScreenLookDropdownOption<String>] = {
             var list: [ScreenLookDropdownOption<String>] = [
                 ScreenLookDropdownOption(value: "", label: "System default", symbol: "mic")
@@ -1535,7 +1596,7 @@ struct SettingsView: View {
                 }
 
                 SettingsRow(title: "Audio format") {
-                    Text(Self.audioFormatLabel(for: state))
+                    Text(SettingsView.audioFormatLabel(for: state))
                         .font(T.mono)
                         .foregroundStyle(P.ink2)
                 }
@@ -1630,194 +1691,30 @@ struct SettingsView: View {
                         variant: .secondary,
                         tooltip: "Open the unified Sound Effects, Chimes & Schedules settings panel"
                     ) {
-                        selectPane(.profiles)
+                        navigation.open(.profiles)
                     }
                 }
             }
 
             AgentSeatNamesSection()
         }
-        .onAppear { microphoneList = state.microphones.inputDevices() }
-    }
-
-    // MARK: - Startup
-
-    var startupSection: some View {
-        SettingsSection(title: "Startup") {
-            SettingsToggleRow(
-                title: "Open xdive at login",
-                subtitle: state.launchAtLoginNote ?? "Keep xdive ready in your Mac menu bar after a restart.",
-                isOn: Binding(
-                    get: { state.launchAtLoginEnabled },
-                    set: { on in state.setLaunchAtLogin(on) }
-                )
-            )
-            SettingsToggleRow(
-                title: "Check for updates daily",
-                help: SettingsHelpCatalog.dailyUpdates,
-                isOn: $state.updateDaily
-            )
-        }
-        .onAppear {
-            state.refreshLaunchAtLogin()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            state.refreshLaunchAtLogin()
+        .refreshesWhenSeen {
+            let microphones = state.microphones
+            microphoneList = await Task.detached { microphones.inputDevices() }.value
         }
     }
+}
 
-    // MARK: - Memory & App Notes
+// MARK: - About
 
-    var memorySection: some View {
-        let totalCount = memoryContents.preferences.count + memoryContents.tasks.count
-        return SettingsSection(title: "Local memory") {
-            SettingsToggleRow(
-                title: "Remember recent tasks and preferences",
-                help: SettingsHelpCatalog.localMemory,
-                isOn: $state.companion.memoryEnabled
-            )
+struct SettingsAboutPane: View {
+    @ObservedWhileSeen var state: AppState
+    var onCompactTitleChange: ((Bool) -> Void)? = nil
 
-            SettingsToggleRow(
-                title: "Long-term memory",
-                subtitle: "Recent context, searchable history, and archived sessions stored privately on this computer",
-                help: SettingsHelpCatalog.longHorizonMemory,
-                isOn: Binding(
-                    get: { capabilities.longHorizonFTS5Enabled },
-                    set: { capabilities.setLongHorizonFTS5($0) }
-                )
-            )
+    @ViewState private var reportNote: String?
+    @ViewState private var showingMembershipCard = false
 
-            SettingsToggleRow(
-                title: "Remember quiet turns",
-                subtitle: "Index livestream & unaddressed turns so \"act on what I just said\" recalls them instantly",
-                isOn: Binding(
-                    get: { capabilities.rememberQuietTurns },
-                    set: { capabilities.setRememberQuietTurns($0) }
-                )
-            )
-            .disabled(!capabilities.longHorizonFTS5Enabled)
-            .opacity(capabilities.longHorizonFTS5Enabled ? 1.0 : 0.55)
-
-            SettingsRow(
-                title: "Stored memory",
-                subtitle: memoryContents.isEmpty
-                    ? "Nothing remembered yet"
-                    : "\(totalCount) \(totalCount == 1 ? "item" : "items") saved locally"
-            ) {
-                HStack(spacing: ScreenLookControlMetrics.gap) {
-                    if !memoryContents.isEmpty {
-                        ScreenLookTactileButton(title: showingMemoryItems ? "Hide items" : "View items", variant: .secondary) {
-                            withAnimation(Theme.Motion.snappy) { showingMemoryItems.toggle() }
-                        }
-                    }
-                    ScreenLookTactileButton(title: "Clear memory", variant: .destructive) {
-                        state.clearMemory()
-                        memoryContents = state.memory.load()
-                        showingMemoryItems = false
-                    }
-                    .disabled(memoryContents.isEmpty)
-                }
-            }
-
-            if showingMemoryItems {
-                ForEach(memoryContents.preferences) { e in
-                    SettingsRow(title: "Preference") {
-                        Text(e.text)
-                            .font(T.callout)
-                            .foregroundStyle(P.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                            .textSelection(.enabled)
-                    }
-                }
-                ForEach(memoryContents.tasks) { e in
-                    SettingsRow(title: "Task") {
-                        Text(e.text)
-                            .font(T.callout)
-                            .foregroundStyle(P.ink2)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
-                    }
-                }
-            }
-        }
-        .onAppear { memoryContents = state.memory.load() }
-    }
-
-    /// Per-app notes (#143): the brain keeps them and sends an app's notes
-    /// only while that app is the one xdive works in or the one in front.
-    var appNotesSection: some View {
-        SettingsSection(title: "Notes for one app") {
-            SettingsRow(
-                title: "App",
-                help: SettingsHelpCatalog.appNotes
-            ) {
-                ScreenLookDropdown(
-                    selection: $noteApp,
-                    options: [ScreenLookDropdownOption(value: "", label: "Choose a running app")] + appNotes.choices.map {
-                        ScreenLookDropdownOption(value: $0, label: $0, symbol: "macwindow")
-                    },
-                    placeholder: "Choose a running app",
-                    minWidth: 168,
-                    maxWidth: 224,
-                    accessibilityLabel: "App"
-                )
-            }
-
-            ForEach(appNotes.answer.appNames, id: \.self) { app in
-                SettingsRow(
-                    title: app,
-                    subtitle: (appNotes.answer.apps[app] ?? []).joined(separator: " · ")
-                ) {
-                    ScreenLookTactileButton(title: "Remove", variant: .destructive) { removeNotesApp = app }
-                        .disabled(appNotes.working)
-                }
-            }
-
-            SettingsRow(title: "New note") {
-                HStack(spacing: 8) {
-                    ScreenLookTextField(placeholder: "One line, up to 200 chars", text: $noteText)
-                        .frame(minWidth: 96, maxWidth: 210)
-                        .accessibilityLabel("New note")
-                    ScreenLookTactileButton(title: "Add note", variant: .secondary) {
-                        appNotes.add(app: noteApp, note: noteText) { ok in if ok { noteText = "" } }
-                    }
-                    .disabled(appNotes.working || noteApp.isEmpty || noteText.trimmingCharacters(in: .whitespaces).isEmpty)
-                }
-            }
-            if let err = appNotes.error, !err.isEmpty {
-                Text(err)
-                    .font(T.caption)
-                    .foregroundStyle(P.cutaway)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-                    .padding(.bottom, SettingsMetrics.rowVerticalPadding)
-            }
-        }
-        .confirmationDialog(
-            "Remove all notes for \(removeNotesApp ?? "this app")?",
-            isPresented: Binding(get: { removeNotesApp != nil }, set: { if !$0 { removeNotesApp = nil } }),
-            titleVisibility: .visible
-        ) {
-            Button("Remove all notes", role: .destructive) {
-                if let app = removeNotesApp { appNotes.remove(app: app) }
-                removeNotesApp = nil
-            }
-            Button("Cancel", role: .cancel) { removeNotesApp = nil }
-        } message: {
-            Text("Every note for this app is deleted. This cannot be undone.")
-        }
-        .onAppear {
-            appNotes.refreshChoices()
-            appNotes.refresh()
-        }
-    }
-
-    // MARK: - About
-
-    func about(onCompactTitleChange: ((Bool) -> Void)? = nil) -> some View {
+    var body: some View {
         SettingsPaneScroll(pane: .about, onCompactTitleChange: onCompactTitleChange) {
             SettingsGroupCard {
                 HStack(spacing: 12) {
@@ -1864,7 +1761,7 @@ struct SettingsView: View {
 // MARK: - Voice Privacy & Local Models (avoids duplicating VoiceStackSettingsSection STT picker)
 
 private struct VoiceSpeechPrivacyAndModelsSection: View {
-    @ObservedObject var state: AppState
+    @ObservedWhileSeen var state: AppState
     @StateObject private var models = SpeechModels()
 
     var body: some View {
@@ -2152,6 +2049,8 @@ private struct SoftTopScrollEdgeModifier: ViewModifier {
     }
 }
 
+/// The page every Settings pane is made of. Only the sections on screen are built, so a long pane opens as fast as a
+/// short one. Give it the sections side by side: a stack around several of them would be built whole.
 struct SettingsPaneScroll<Content: View>: View {
     let pane: SettingsView.Pane
     var onCompactTitleChange: ((Bool) -> Void)? = nil
@@ -2159,7 +2058,7 @@ struct SettingsPaneScroll<Content: View>: View {
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
+            LazyVStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
                 SettingsPaneHeroHeader(pane: pane)
                 content()
             }
@@ -2171,39 +2070,21 @@ struct SettingsPaneScroll<Content: View>: View {
     }
 }
 
-/// Canonical divider-free Settings card container:
-/// - Pure crisp `#FFFFFF` in Light mode with neutral `0.75pt` outer border & subtle contact shadow (ZERO yellow/beige!)
-/// - Calm lifted neutral surface in Dark mode with subtle specular rim
-/// - ZERO horizontal padding on the container itself: every child `SettingsRow` enforces
-///   the exact canonical `16pt` left/right horizontal inset so every right-edge control aligns pixel-exact.
+/// Canonical Settings card: the shared quiet glass face, with no border, rim or shadow. The rows inside say where it
+/// ends; only things you click wear a border.
+/// ZERO horizontal padding on the container itself: every child `SettingsRow` enforces the exact canonical `16pt`
+/// left/right horizontal inset so every right-edge control aligns pixel-exact.
 struct SettingsGroupCard<Content: View>: View {
     @ViewBuilder let content: () -> Content
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let isDark = colorScheme == .dark
-        let shape = RoundedRectangle(cornerRadius: SettingsMetrics.cardCornerRadius, style: .continuous)
-
         VStack(alignment: .leading, spacing: 0) {
             content()
         }
         .padding(.vertical, 2)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .clipShape(shape)
-        .background {
-            ZStack {
-                shape.fill(isDark ? Color.white.opacity(0.055) : Color.white)
-                    .shadow(color: Color.black.opacity(isDark ? 0.22 : 0.045), radius: 2.5, y: 1)
-                shape.inset(by: 0.5)
-                    .stroke(Color.white.opacity(isDark ? 0.08 : 0.90), lineWidth: 1)
-                    .offset(y: 0.5)
-                    .mask(shape)
-                shape.strokeBorder(
-                    isDark ? Color.white.opacity(0.09) : Color.black.opacity(0.085),
-                    lineWidth: 0.75
-                )
-            }
-        }
+        .clipShape(RoundedRectangle(cornerRadius: SettingsMetrics.cardCornerRadius, style: .continuous))
+        .background(GlassSurfaceBackground(cornerRadius: SettingsMetrics.cardCornerRadius))
     }
 }
 
@@ -2402,13 +2283,6 @@ private struct HarnessesAndBYOModelsSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-            customModelsSection
-        }
-        .onAppear(perform: reloadAll)
-    }
-
-    private var customModelsSection: some View {
         SettingsSection(title: "Custom models") {
             SettingsRow(
                 title: "Bring your own endpoint",
@@ -2435,6 +2309,7 @@ private struct HarnessesAndBYOModelsSection: View {
                 byoModelRow(model)
             }
         }
+        .onAppear(perform: reloadAll)
     }
 
     private var addModelInlineFields: some View {
@@ -2750,6 +2625,161 @@ struct SettingsStaticToolbarHeader: View {
     }
 }
 
+// MARK: - Sidebar
+
+/// The Settings sidebar: search, the active profile, and a row for each pane. It draws on its own, so pointing and
+/// searching never touch the open pane.
+private struct SettingsSidebar: View {
+    let state: AppState
+    let profiles: ProfileSetupController
+    @ObservedObject var navigation: SettingsNavigationState
+    @ViewState private var search = ""
+
+    var body: some View {
+        let panes = SettingsView.Pane.matching(search)
+        List {
+            Section {
+                ScreenLookSearchField(
+                    prompt: "Search settings",
+                    text: $search,
+                    onSubmit: { panes.first.map(navigation.open) }
+                )
+                .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 6, trailing: 0))
+                .listRowBackground(Color.clear)
+            }
+
+            if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Section {
+                    SettingsSidebarActiveProfile(state: state, profiles: profiles, navigation: navigation)
+                        .listRowInsets(EdgeInsets(top: 2, leading: 0, bottom: 4, trailing: 0))
+                        .listRowBackground(Color.clear)
+                }
+            }
+
+            if panes.isEmpty {
+                SettingsSidebarNoMatches { search = "" }
+                    .padding(.vertical, 16)
+                    .listRowBackground(Color.clear)
+            } else {
+                Section {
+                    ForEach(panes) { pane in
+                        SettingsSidebarPaneRow(pane: pane, selected: navigation.selectedPane == pane) { navigation.open(pane) }
+                            .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 0))
+                            .listRowBackground(Color.clear)
+                    }
+                }
+            }
+        }
+        .listStyle(.sidebar)
+    }
+}
+
+/// The profile row with live data. Only this row follows `AppState`, so the rest of the sidebar stays still.
+private struct SettingsSidebarActiveProfile: View {
+    @ObservedWhileSeen var state: AppState
+    @ObservedWhileSeen var profiles: ProfileSetupController
+    @ObservedObject var navigation: SettingsNavigationState
+
+    var body: some View {
+        SettingsSidebarProfileRow(
+            profile: SettingsView.sidebarProfileSummary(of: profiles, in: state),
+            selected: navigation.selectedPane == .profiles
+        ) { navigation.open(.profiles) }
+            .task { await profiles.refresh() }
+    }
+}
+
+struct SettingsSidebarProfileRow: View {
+    let profile: PersonProfileSummary
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        SettingsSidebarRow(selected: selected, cornerInset: SettingsMetrics.sidebarProfileRowCornerInset, action: action) {
+            HStack(spacing: 10) {
+                PersonalSignatureOrb(profile: profile, size: 30)
+                    .padding(2)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(profile.name)
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .foregroundStyle(P.ink)
+                        .lineLimit(1)
+                    Text(profile.active ? "Active profile" : "Not enrolled")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(P.ink3)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(P.ink3)
+            }
+        }
+        .accessibilityLabel("\(profile.active ? "Active profile" : "Profile"): \(profile.name). Open Profiles settings.")
+    }
+}
+
+struct SettingsSidebarPaneRow: View {
+    let pane: SettingsView.Pane
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        SettingsSidebarRow(selected: selected, action: action) {
+            HStack(spacing: 9) {
+                SettingsSidebarIconTile(symbol: pane.iconSymbol, selected: selected, size: SettingsMetrics.sidebarIconSize)
+                Text(pane.rawValue)
+                    .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? P.ink : P.ink2)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+        }
+    }
+}
+
+/// One clickable row: clear at rest, a quiet fill under the pointer, and a stronger one when its pane is open.
+struct SettingsSidebarRow<Label: View>: View {
+    let selected: Bool
+    var cornerInset = SettingsMetrics.sidebarRowCornerInset
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    @ViewState private var hovered = false
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous)
+        let strength = colorScheme == .dark ? (selected ? 0.10 : 0.05) : (selected ? 0.065 : 0.035)
+        Button(action: action) {
+            label()
+                .padding(.leading, cornerInset)
+                .padding(.vertical, cornerInset)
+                .padding(.trailing, SettingsMetrics.sidebarRowTrailingPadding)
+                .background(shape.fill((colorScheme == .dark ? Color.white : .black).opacity(selected || hovered ? strength : 0)))
+                .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+private struct SettingsSidebarNoMatches: View {
+    let clear: () -> Void
+
+    var body: some View {
+        VStack(spacing: 6) {
+            Text("No matching settings")
+                .font(T.callout)
+                .foregroundStyle(P.ink3)
+            Button("Clear search", action: clear)
+                .buttonStyle(LinkButton(color: P.ink2))
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
 // MARK: - Static Sidebar Fallback for ImageRenderer Proof Sheets
 
 /// Unified `10pt` continuous corner radius search field used in `ImageRenderer` static snapshots.
@@ -2778,8 +2808,6 @@ struct SettingsSidebarColumn: View {
     var showTrafficLights: Bool = false
     var cornerRadius: CGFloat = Theme.Radius.tahoeSidebar
 
-    @ViewState private var hoveredPane: SettingsView.Pane?
-    @ViewState private var profileHovered = false
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.livingAvatarStatic) private var isStatic
 
@@ -2821,49 +2849,12 @@ struct SettingsSidebarColumn: View {
             .padding(.top, showTrafficLights ? 6 : contentInset)
             .padding(.bottom, 10)
 
-            let profileSelected = (selectedPane ?? .general) == .profiles
-            Button {
-                withAnimation(Theme.Motion.snappy) {
-                    searchText = ""
-                    selectedPane = .profiles
-                }
-            } label: {
-                HStack(spacing: 9) {
-                    PersonalSignatureOrb(profile: profile, size: 30)
-                        .padding(2)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(profile.name)
-                            .font(.system(size: 12.5, weight: .semibold))
-                            .foregroundStyle(P.ink)
-                            .lineLimit(1)
-                        Text("Active profile")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(P.ink2)
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(P.ink3)
-                }
-                .padding(.leading, SettingsMetrics.sidebarProfileRowCornerInset)
-                .padding(.vertical, SettingsMetrics.sidebarProfileRowCornerInset)
-                .padding(.trailing, SettingsMetrics.sidebarRowTrailingPadding)
-                .background(
-                    RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous)
-                        .fill(
-                            profileSelected
-                                ? (isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.065))
-                                : (profileHovered ? (isDark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)) : Color.clear)
-                        )
-                )
-                .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous))
+            SettingsSidebarProfileRow(profile: profile, selected: (selectedPane ?? .general) == .profiles) {
+                searchText = ""
+                selectedPane = .profiles
             }
-            .buttonStyle(.plain)
-            .onHover { profileHovered = $0 }
             .padding(.horizontal, contentInset)
             .padding(.bottom, 10)
-            .accessibilityLabel("Active profile: \(profile.name). Open Profiles settings.")
 
             if isStatic {
                 paneListContent
@@ -2894,54 +2885,12 @@ struct SettingsSidebarColumn: View {
     @ViewBuilder
     private var paneListContent: some View {
         if filteredPanes.isEmpty {
-            VStack(spacing: 6) {
-                Text("No matching settings")
-                    .font(T.callout)
-                    .foregroundStyle(P.ink3)
-                Button("Clear search") { searchText = "" }
-                    .buttonStyle(LinkButton(color: P.ink2))
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 24)
+            SettingsSidebarNoMatches { searchText = "" }
+                .padding(.top, 24)
         } else {
             VStack(spacing: 2) {
-                ForEach(filteredPanes) { p in
-                    let isSelected = (selectedPane ?? .general) == p
-                    let isHovered = hoveredPane == p
-                    Button {
-                        withAnimation(Theme.Motion.snappy) {
-                            selectedPane = p
-                        }
-                    } label: {
-                        HStack(spacing: 9) {
-                            SettingsSidebarIconTile(
-                                symbol: p.iconSymbol,
-                                selected: isSelected,
-                                size: SettingsMetrics.sidebarIconSize
-                            )
-                            Text(p.rawValue)
-                                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                                .foregroundStyle(isSelected ? P.ink : P.ink2)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                        }
-                        .padding(.leading, SettingsMetrics.sidebarRowCornerInset)
-                        .padding(.vertical, SettingsMetrics.sidebarRowCornerInset)
-                        .padding(.trailing, SettingsMetrics.sidebarRowTrailingPadding)
-                        .background(
-                            RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous)
-                                .fill(
-                                    isSelected
-                                        ? (colorScheme == .dark ? Color.white.opacity(0.10) : Color.black.opacity(0.065))
-                                        : (isHovered ? (colorScheme == .dark ? Color.white.opacity(0.05) : Color.black.opacity(0.035)) : Color.clear)
-                                )
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: SettingsMetrics.sidebarRowCornerRadius, style: .continuous))
-                    }
-                    .buttonStyle(.plain)
-                    .onHover { hovering in
-                        hoveredPane = hovering ? p : (hoveredPane == p ? nil : hoveredPane)
-                    }
+                ForEach(filteredPanes) { pane in
+                    SettingsSidebarPaneRow(pane: pane, selected: (selectedPane ?? .general) == pane) { selectedPane = pane }
                 }
             }
             .padding(.horizontal, Theme.Radius.tahoeSidebarInset)
@@ -3079,15 +3028,7 @@ private struct ScreenLookOptionCard: View {
             .padding(.horizontal, cardInset)
             .padding(.bottom, 7)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background {
-                if selected {
-                    TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.card)
-                } else {
-                    shape.fill(hovered
-                        ? (isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.055))
-                        : (isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.032)))
-                }
-            }
+            .background(GlassSurfaceBackground(elevated: selected, hovered: hovered, cornerRadius: Theme.Radius.card))
             .contentShape(shape)
         }
         .buttonStyle(TactilePressStyle())
@@ -3105,7 +3046,7 @@ private struct ScreenLookOptionCard: View {
 /// lifted-vs-flat `TactileButtonFace` cards (pure `#FFFFFF` white in light mode, neutral recessed
 /// unselected cards, zero card-in-card, zero yellow/beige tint).
 struct AvatarStylePickerRow: View {
-    @ObservedObject private var styleStore = AvatarStyleStore.shared
+    @ObservedWhileSeen private var styleStore: AvatarStyleStore = .shared
     var overrideSelection: AvatarStylePreference? = nil
     var registry: AvatarStyleRegistry = .shared
 
@@ -3151,14 +3092,9 @@ struct AvatarStylePickerRow: View {
                 CreateCustomAvatarsCard()
             }
         }
-        .onAppear {
+        .refreshesWhenSeen {
             if registry === styleStore.registry {
-                styleStore.refreshAvailableStyles()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if registry === styleStore.registry {
-                styleStore.refreshAvailableStyles()
+                await Task.detached { [styleStore] in styleStore.refreshAvailableStyles() }.value
             }
         }
     }
@@ -3178,11 +3114,6 @@ struct CreateCustomAvatarsCard: View {
 
     var body: some View {
         let isDark = colorScheme == .dark
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-        let cardFill: Color = hovered
-            ? (isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.052))
-            : (isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.032))
-        let cardStroke: Color = isDark ? Color.white.opacity(0.12) : Color.black.opacity(0.09)
 
         VStack(spacing: Theme.Space.s8) {
             HStack(spacing: -8) {
@@ -3225,13 +3156,7 @@ struct CreateCustomAvatarsCard: View {
         .padding(.horizontal, Theme.Space.s12)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background {
-            shape.fill(cardFill)
-                .overlay(
-                    shape.strokeBorder(cardStroke, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                )
-        }
-        .contentShape(shape)
+        .glassControlFace(hovered: hovered, cornerRadius: Theme.Radius.card)
         .onHover { hovered = $0 }
         .onDisappear { resetTask?.cancel() }
     }
@@ -3275,12 +3200,8 @@ private struct AvatarStyleOptionCard: View {
     let action: () -> Void
 
     @ViewState private var hovered = false
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let isDark = colorScheme == .dark
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-
         Button(action: action) {
             VStack(spacing: Theme.Space.s8) {
                 previewTrio
@@ -3301,16 +3222,8 @@ private struct AvatarStyleOptionCard: View {
             .padding(.horizontal, Theme.Space.s12)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity)
-            .background {
-                if selected {
-                    TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.card)
-                } else {
-                    shape.fill(hovered
-                        ? (isDark ? Color.white.opacity(0.075) : Color.black.opacity(0.055))
-                        : (isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.032)))
-                }
-            }
-            .contentShape(shape)
+            .background(GlassSurfaceBackground(elevated: selected, hovered: hovered, cornerRadius: Theme.Radius.card))
+            .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         }
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }
@@ -3487,8 +3400,8 @@ private struct AvatarStyleOptionCard: View {
 // MARK: - Dedicated Settings -> Harnesses Pane (Open-DATA Multi-Select, Inline Setup, Context Pointers, Custom & Import)
 
 struct SettingsHarnessesPane: View {
-    @ObservedObject var state: AppState
-    @ObservedObject var navigation: SettingsNavigationState
+    @ObservedWhileSeen var state: AppState
+    @ObservedWhileSeen var navigation: SettingsNavigationState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
     @ViewState private var selectedIDs: Set<String> = []
@@ -3526,15 +3439,12 @@ struct SettingsHarnessesPane: View {
     @ViewState private var importStatusMessage: String? = nil
     @ViewState private var importStatusIsError: Bool = false
 
-    private var effectiveCatalog: PeerCatalogPayload {
-        if let live = state.peerCatalog, !live.groups.isEmpty {
-            return live
-        }
-        return AppState.fallbackPeerCatalogFromLocalFiles()
-    }
+    /// What is installed on this computer. It fills the lists until the service answers.
+    @ViewState private var localCatalogGroups: [PeerCatalogGroup] = []
 
     private var catalogGroups: [PeerCatalogGroup] {
-        effectiveCatalog.groups
+        if let live = state.peerCatalog?.groups, !live.isEmpty { return live }
+        return localCatalogGroups
     }
 
     private var allItems: [PeerCatalogItem] {
@@ -3582,9 +3492,7 @@ struct SettingsHarnessesPane: View {
         }
         .onAppear {
             syncFilterFromNavigation()
-            Task { @MainActor in
-                await reloadAll()
-            }
+            rescan()
         }
         .onChange(of: navigation.harnessKindFilter) { _, _ in
             syncFilterFromNavigation()
@@ -3598,6 +3506,14 @@ struct SettingsHarnessesPane: View {
         } else {
             activeKindFilter = nil
         }
+    }
+
+    private func rescan() {
+        // This looks through many files, so it runs once per scan, never while the pane draws.
+        if state.peerCatalog?.groups.isEmpty ?? true {
+            localCatalogGroups = AppState.fallbackPeerCatalogFromLocalFiles().groups
+        }
+        Task { await reloadAll() }
     }
 
     @MainActor
@@ -3636,11 +3552,7 @@ struct SettingsHarnessesPane: View {
                     }
                     .disabled(detectedItems.isEmpty)
 
-                    ScreenLookTactileButton(title: "Rescan", variant: .secondary) {
-                        Task { @MainActor in
-                            await reloadAll()
-                        }
-                    }
+                    ScreenLookTactileButton(title: "Rescan", variant: .secondary, action: rescan)
                 }
             }
 
@@ -3651,39 +3563,41 @@ struct SettingsHarnessesPane: View {
                         .foregroundStyle(P.ink3)
                 }
             } else {
-                ForEach(detectedItems) { item in
-                    let isOn = selectedIDs.contains(item.id)
-                    HStack(spacing: Theme.Space.s12) {
-                        ProviderLogoView(provider: item.provider ?? item.id, size: 17)
-                            .frame(width: 24, height: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.name)
-                                .font(.system(size: 13, weight: .medium))
-                                .foregroundStyle(P.ink)
-                                .lineLimit(1)
-                            Text(item.harnessKind.isEmpty ? "harness" : item.harnessKind)
-                                .font(T.caption)
-                                .foregroundStyle(P.ink3)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: Theme.Space.s12)
-                        Button {
-                            if isOn {
-                                selectedIDs.remove(item.id)
-                            } else {
-                                selectedIDs.insert(item.id)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(detectedItems) { item in
+                        let isOn = selectedIDs.contains(item.id)
+                        HStack(spacing: Theme.Space.s12) {
+                            ProviderLogoView(provider: item.provider ?? item.id, size: 17)
+                                .frame(width: 24, height: 24)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(P.ink)
+                                    .lineLimit(1)
+                                Text(item.harnessKind.isEmpty ? "harness" : item.harnessKind)
+                                    .font(T.caption)
+                                    .foregroundStyle(P.ink3)
+                                    .lineLimit(1)
                             }
-                            persistSelectedHarnesses()
-                        } label: {
-                            CanopySwitchTrack(isOn: isOn)
+                            Spacer(minLength: Theme.Space.s12)
+                            Button {
+                                if isOn {
+                                    selectedIDs.remove(item.id)
+                                } else {
+                                    selectedIDs.insert(item.id)
+                                }
+                                persistSelectedHarnesses()
+                            } label: {
+                                CanopySwitchTrack(isOn: isOn)
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Include \(item.name) in quick-picker")
+                            .accessibilityValue(isOn ? "On" : "Off")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Include \(item.name) in quick-picker")
-                        .accessibilityValue(isOn ? "On" : "Off")
+                        .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+                        .padding(.vertical, 9)
+                        .frame(minHeight: SettingsMetrics.rowMinHeight)
                     }
-                    .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-                    .padding(.vertical, 9)
-                    .frame(minHeight: SettingsMetrics.rowMinHeight)
                 }
             }
         }
@@ -3759,8 +3673,10 @@ struct SettingsHarnessesPane: View {
                     }
                 }
             } else {
-                ForEach(filteredItems) { item in
-                    catalogItemExpandedRow(item)
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(filteredItems) { item in
+                        catalogItemExpandedRow(item)
+                    }
                 }
             }
         }

@@ -462,8 +462,8 @@ struct VoiceTrialStageView: View {
                 .padding(.bottom, 4)
                 .frame(minHeight: 44, alignment: .topLeading)
 
-                TimelineView(.animation(paused: paused)) { ctx in
-                    let t = reduceMotion ? 0.0 : (isStatic ? 1.55 : ctx.date.timeIntervalSinceReferenceDate)
+                TimelineWhileSeen(framesPerSecond: 60, paused: paused) { date in
+                    let t = reduceMotion ? 0.0 : (isStatic ? 1.55 : date.timeIntervalSinceReferenceDate)
                     let rawMic = max(0.0, min(1.0, overlayModel.micLevel))
                     let floorLevel: Double = active
                         ? (reduceMotion ? 0.36 : 0.32 + 0.14 * (0.5 + 0.5 * sin(t * 2.2)))

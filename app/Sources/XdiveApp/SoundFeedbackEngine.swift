@@ -337,6 +337,8 @@ final class SoundFeedbackEngine: ObservableObject {
     }
 
     @Published private(set) var availablePacks: [SoundCuePackDescriptor] = []
+    /// The events that have a file of their own in the person's folder. Read with the packs, never while a screen draws.
+    @Published private(set) var eventsWithAFile: Set<String> = []
     @Published private(set) var catalogEvents: [SoundCueEventDescriptor] = []
     @Published private(set) var catalogPlayRules: [SoundCuePlayRuleDescriptor] = []
     @Published var context: SoundCueContext = SoundCueContext()
@@ -427,7 +429,7 @@ final class SoundFeedbackEngine: ObservableObject {
     /// True when the person has set this event's sound, its rule, or a file in their folder.
     func hasCustomOverride(for event: SoundCueEventID) -> Bool {
         if let path = customEventFiles[event.rawValue], !path.isEmpty { return true }
-        if dropInFile(for: event) != nil { return true }
+        if eventsWithAFile.contains(event.rawValue) { return true }
         return eventRuleOverrides[event.rawValue] != catalogEventDescriptor(for: event).initialOverrideRule
     }
 
@@ -453,13 +455,10 @@ final class SoundFeedbackEngine: ObservableObject {
         customEventFiles[event.rawValue].map { "Custom: \(URL(fileURLWithPath: $0).lastPathComponent)" }
     }
 
-    private func dropInFile(for event: SoundCueEventID) -> URL? {
-        SoundFiles.find(stems: SoundFiles.candidateStems(for: event.rawValue), in: userSoundsDir, kinds: player.catalog.fileKinds)
-    }
-
     // MARK: Packs, Chimes and Files
 
-    /// Recomputes the packs: the catalog's built-in packs, then `custom`, `silent`, and the person's own pack folders.
+    /// Reads the person's folder again and recomputes the packs: the catalog's built-in packs, then `custom`, `silent`,
+    /// and their own pack folders.
     func refreshAvailablePacks() {
         let catalogPacks = player.catalog.packs
         var packs = catalogPacks.filter { !$0.silent }.map { pack in
@@ -486,6 +485,9 @@ final class SoundFeedbackEngine: ObservableObject {
             ))
         }
         availablePacks = packs
+        eventsWithAFile = Set(catalogEvents.map(\.id).filter { id in
+            SoundFiles.find(stems: SoundFiles.candidateStems(for: id), in: userSoundsDir, kinds: player.catalog.fileKinds) != nil
+        })
     }
 
     /// The chimes the person can choose from the shared catalog.

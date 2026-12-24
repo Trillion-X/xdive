@@ -284,7 +284,7 @@ extension AppState {
 /// Canonical Settings rows for "Use my ChatGPT plan" (aligned strictly to `SettingsRow` 16pt grid).
 /// Never shows noisy "Codex CLI not found" Terminal instructions while the toggle is off.
 struct ChatGPTPlanRow: View {
-    @ObservedObject var state: AppState
+    @ObservedWhileSeen var state: AppState
 
     private var shouldShowSignInRow: Bool {
         state.useChatGPTPlan
@@ -338,7 +338,7 @@ struct ChatGPTPlanRow: View {
 /// Shown only while Codex is installed and not signed in with ChatGPT, or
 /// while a sign-in runs or just failed.
 struct ChatGPTSignInControls: View {
-    @ObservedObject var state: AppState
+    @ObservedWhileSeen var state: AppState
 
     var body: some View {
         switch state.chatgptSigningIn {

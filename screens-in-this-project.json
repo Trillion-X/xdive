@@ -289,6 +289,10 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
+      "symbol": "TimelineWhileSeen",
+      "part_of": "screen:xdive/settings"
+    },
+    {
       "symbol": "ToolRulesSettingsSection",
       "part_of": "screen:xdive/pane-safety"
     },
@@ -437,11 +441,35 @@
       "part_of": "screen:xdive/settings"
     },
     {
+      "symbol": "SettingsSidebar",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsSidebarActiveProfile",
+      "part_of": "screen:xdive/settings"
+    },
+    {
       "symbol": "SettingsSidebarColumn",
       "part_of": "screen:xdive/settings"
     },
     {
       "symbol": "SettingsSidebarIconTile",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsSidebarNoMatches",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsSidebarPaneRow",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsSidebarProfileRow",
+      "part_of": "screen:xdive/settings"
+    },
+    {
+      "symbol": "SettingsSidebarRow",
       "part_of": "screen:xdive/settings"
     },
     {
@@ -1117,7 +1145,7 @@
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SettingsView.swift",
-        "symbol": "general"
+        "symbol": "SettingsGeneralPane"
       },
       "opens_on": [
         "mac"
@@ -1182,7 +1210,7 @@
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SettingsView.swift",
-        "symbol": "voice"
+        "symbol": "SettingsVoicePane"
       },
       "opens_on": [
         "mac"
@@ -1221,7 +1249,7 @@
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SettingsView.swift",
-        "symbol": "models"
+        "symbol": "SettingsModelsPane"
       },
       "opens_on": [
         "mac"
@@ -1234,7 +1262,7 @@
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SettingsView.swift",
-        "symbol": "safety"
+        "symbol": "SettingsSafetyPane"
       },
       "opens_on": [
         "mac"
@@ -1247,7 +1275,7 @@
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SettingsView.swift",
-        "symbol": "shortcuts"
+        "symbol": "SettingsShortcutsPane"
       },
       "opens_on": [
         "mac"
@@ -1260,7 +1288,7 @@
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SettingsView.swift",
-        "symbol": "privacy"
+        "symbol": "SettingsPrivacyPane"
       },
       "opens_on": [
         "mac"
@@ -1273,7 +1301,7 @@
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/SettingsView.swift",
-        "symbol": "about"
+        "symbol": "SettingsAboutPane"
       },
       "opens_on": [
         "mac"

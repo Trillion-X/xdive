@@ -970,8 +970,8 @@ private enum LiveShareHelp {
 // MARK: - Settings Pane View (Settings > Sharing)
 
 struct LiveSurfaceShareView: View {
-    @ObservedObject var state: AppState
-    @ObservedObject var controller: LiveSurfaceShareController
+    @ObservedWhileSeen var state: AppState
+    @ObservedWhileSeen var controller: LiveSurfaceShareController
     var onCompactTitleChange: ((Bool) -> Void)? = nil
     var staticSnapshot: Bool = false
     @Environment(\.colorScheme) private var colorScheme

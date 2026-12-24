@@ -466,7 +466,7 @@ public final class AvatarStyleRegistry: @unchecked Sendable {
     }
 
     public static func loadBundledStylesJSON(from bundle: Bundle? = nil) -> Data? {
-        let bundles: [Bundle] = bundle.map { [$0] } ?? ProviderLogoAssets.candidateBundles()
+        let bundles: [Bundle] = bundle.map { [$0] } ?? ProviderLogoAssets.candidateBundles
         for resolved in bundles {
             let candidates: [URL?] = [
                 resolved.url(forResource: "styles", withExtension: "json", subdirectory: "AvatarStyles"),
@@ -486,7 +486,7 @@ public final class AvatarStyleRegistry: @unchecked Sendable {
         let safeSlug = slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         guard !safeSlug.isEmpty else { return nil }
         let fm = FileManager.default
-        let bundles: [Bundle] = bundle.map { [$0] } ?? ProviderLogoAssets.candidateBundles()
+        let bundles: [Bundle] = bundle.map { [$0] } ?? ProviderLogoAssets.candidateBundles
         for resolved in bundles {
             if let base = resolved.resourceURL {
                 let candidate = base.appendingPathComponent("AvatarPacks/\(safeSlug)", isDirectory: true)
@@ -916,8 +916,9 @@ public final class AvatarStyleStore: ObservableObject {
     }
 
     /// Re-scans `~/.xdive/avatar-styles/<slug>/` and updates `availableStyles` immediately with zero recompile.
+    /// It looks at every file there, so call it off the main thread.
     public func refreshAvailableStyles() {
-        ImagePackAvatarCache.shared.invalidateAll()
+        ImagePackAvatarCache.shared.forgetChangedFiles()
         let refreshed = registry.reload()
         let apply = { [weak self] in
             guard let self else { return }

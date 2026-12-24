@@ -385,7 +385,7 @@ final class VoiceStackStore: ObservableObject {
 // MARK: - Native Swift Settings Section (100% `ScreenLookDropdown`)
 
 struct VoiceStackSettingsSection: View {
-    @ObservedObject var state: AppState
+    @ObservedWhileSeen var state: AppState
     @StateObject private var store = VoiceStackStore()
     @ViewState private var showAddCustomEngine = false
     @ViewState private var customKind = "voice_engine"

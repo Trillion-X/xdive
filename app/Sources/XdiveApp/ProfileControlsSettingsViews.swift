@@ -340,7 +340,7 @@ private enum SoundGestureRecorderBridge {
 }
 
 struct ProfileTriggersSettingsSection: View {
-    @ObservedObject var store: ProfileTriggersStore
+    @ObservedWhileSeen var store: ProfileTriggersStore
 
     @ViewState private var showingAddForm = false
     @ViewState private var editingID: String? = nil
@@ -349,7 +349,8 @@ struct ProfileTriggersSettingsSection: View {
     @ViewState private var draftKey = ""
     @ViewState private var draftOperation = ""
 
-    @ViewState private var soundPresets: [SoundGesturePresetChip] = SoundGestureRecorderBridge.loadAllPresets()
+    /// Read from disk when the editor opens.
+    @ViewState private var soundPresets: [SoundGesturePresetChip] = []
     @ViewState private var soundRecordTakes = 0
     @ViewState private var soundRecordingNow = false
     @ViewState private var soundCaptureLevel: Float = 0
@@ -756,8 +757,8 @@ enum SoundEffectsSettingsActions {
 }
 
 struct ChimesAndSchedulesSettingsSection: View {
-    @ObservedObject var store: ChimesAndSchedulesStore
-    @ObservedObject var engine: SoundFeedbackEngine = .shared
+    @ObservedWhileSeen var store: ChimesAndSchedulesStore
+    @ObservedWhileSeen var engine: SoundFeedbackEngine = .shared
     var actors: [ActorSeen] = []
 
     private static let snoozeChoices: [(value: String, label: String, seconds: TimeInterval)] = [
@@ -805,7 +806,7 @@ struct ChimesAndSchedulesSettingsSection: View {
     }
 
     @ViewState private var presets: [ChimePresetDescriptor] = SoundFeedbackEngine.shared.chimePresets
-    @ViewState private var localSoundFiles: [DiscoveredSoundFile] = SoundFeedbackEngine.shared.localSoundFiles
+    @ViewState private var localSoundFiles: [DiscoveredSoundFile] = []
     @ViewState private var previewingRuleID: String? = nil
     @ViewState private var soundPickerRuleID: String? = nil
 
@@ -919,385 +920,384 @@ struct ChimesAndSchedulesSettingsSection: View {
 
     var body: some View {
         let isMuted = !engine.enabled || engine.packID == SoundFeedbackEngine.silentPackID
-        VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-            SettingsSection(title: "Sound Effects") {
-                SettingsToggleRow(
-                    title: "Enable sound effects",
-                    help: SettingsHelpCatalog.soundEffects,
-                    isOn: $engine.enabled
-                )
+        SettingsSection(title: "Sound Effects") {
+            SettingsToggleRow(
+                title: "Enable sound effects",
+                help: SettingsHelpCatalog.soundEffects,
+                isOn: $engine.enabled
+            )
 
-                SettingsRow(
-                    title: "Sound pack",
-                    subtitle: "Built-in packs or your own audio files"
-                ) {
-                    ScreenLookDropdown(
-                        selection: Binding(
-                            get: { engine.packID },
-                            set: { nextPackID in
-                                SoundEffectsSettingsActions.selectPack(nextPackID, on: engine)
-                            }
-                        ),
-                        options: packOptions,
-                        placeholder: "Crisp Glass",
-                        minWidth: 168,
-                        maxWidth: 236,
-                        popoverMinWidth: 264,
-                        accessibilityLabel: "Sound pack"
-                    )
-                }
-                .disabled(!engine.enabled)
-                .opacity(engine.enabled ? 1.0 : 0.52)
-
-                ScreenLookSliderRow(
-                    title: "Volume",
-                    value: $engine.volume,
-                    range: 0...1,
-                    minLabel: "0%",
-                    maxLabel: "100%",
-                    valueText: "\(Int((engine.volume * 100).rounded()))%",
-                    sliderWidth: 132,
-                    accessibilityLabel: "Sound effects volume"
-                )
-                .disabled(isMuted)
-                .opacity(isMuted ? 0.52 : 1.0)
-
-                SettingsRow(
-                    title: "When sounds play",
-                    subtitle: engine.catalogPlayRuleDescriptor(for: engine.globalPlayRule).description
-                ) {
-                    ScreenLookDropdown(
-                        selection: $engine.globalPlayRule,
-                        options: globalRuleOptions,
-                        placeholder: "When chat is closed",
-                        minWidth: 176,
-                        maxWidth: 236,
-                        popoverMinWidth: 264,
-                        accessibilityLabel: "When sound effects play"
-                    )
-                }
-                .disabled(isMuted)
-                .opacity(isMuted ? 0.52 : 1.0)
-
-                SettingsRow(title: "Speaker") {
-                    ScreenLookDropdown(
-                        selection: Binding(
-                            get: { engine.outputDeviceUID },
-                            set: { engine.selectOutput(uid: $0) }
-                        ),
-                        options: outputOptions,
-                        placeholder: "System default",
-                        minWidth: 168,
-                        maxWidth: 236,
-                        popoverMinWidth: 264,
-                        accessibilityLabel: "Speaker for sound effects"
-                    )
-                }
-                .disabled(isMuted)
-                .opacity(isMuted ? 0.52 : 1.0)
-
-                SettingsToggleRow(title: "Only with headphones on", isOn: $engine.headphonesOnly)
-                    .disabled(isMuted)
-                    .opacity(isMuted ? 0.52 : 1.0)
-
-                SettingsRow(title: "Snooze") {
-                    ScreenLookDropdown(
-                        selection: Binding(
-                            get: { snoozeValue },
-                            set: { setSnooze($0) }
-                        ),
-                        options: snoozeOptions,
-                        placeholder: "Off",
-                        minWidth: 168,
-                        maxWidth: 236,
-                        popoverMinWidth: 264,
-                        accessibilityLabel: "Snooze sound effects"
-                    )
-                }
-                .disabled(isMuted)
-                .opacity(isMuted ? 0.52 : 1.0)
-
-                ForEach(engine.catalogEvents) { eventDesc in
-                    soundCueEventRow(for: eventDesc, muted: isMuted)
-                }
-
-                SettingsRow(
-                    title: "Custom sounds folder",
-                    subtitle: "Drop your own audio files here"
-                ) {
-                    HStack(spacing: ScreenLookControlMetrics.gap) {
-                        ScreenLookTactileButton(
-                            title: "Rescan",
-                            symbol: "arrow.clockwise",
-                            variant: .secondary,
-                            tooltip: "Reload custom packs and audio files"
-                        ) {
-                            engine.refreshAvailablePacks()
-                            localSoundFiles = engine.localSoundFiles
+            SettingsRow(
+                title: "Sound pack",
+                subtitle: "Built-in packs or your own audio files"
+            ) {
+                ScreenLookDropdown(
+                    selection: Binding(
+                        get: { engine.packID },
+                        set: { nextPackID in
+                            SoundEffectsSettingsActions.selectPack(nextPackID, on: engine)
                         }
-                        ScreenLookTactileButton(
-                            title: "Open folder",
-                            symbol: "folder",
-                            variant: .secondary,
-                            tooltip: "Open your custom sounds folder in Finder"
-                        ) {
-                            engine.openUserSoundsFolder()
-                        }
+                    ),
+                    options: packOptions,
+                    placeholder: "Crisp Glass",
+                    minWidth: 168,
+                    maxWidth: 236,
+                    popoverMinWidth: 264,
+                    accessibilityLabel: "Sound pack"
+                )
+            }
+            .disabled(!engine.enabled)
+            .opacity(engine.enabled ? 1.0 : 0.52)
+
+            ScreenLookSliderRow(
+                title: "Volume",
+                value: $engine.volume,
+                range: 0...1,
+                minLabel: "0%",
+                maxLabel: "100%",
+                valueText: "\(Int((engine.volume * 100).rounded()))%",
+                sliderWidth: 132,
+                accessibilityLabel: "Sound effects volume"
+            )
+            .disabled(isMuted)
+            .opacity(isMuted ? 0.52 : 1.0)
+
+            SettingsRow(
+                title: "When sounds play",
+                subtitle: engine.catalogPlayRuleDescriptor(for: engine.globalPlayRule).description
+            ) {
+                ScreenLookDropdown(
+                    selection: $engine.globalPlayRule,
+                    options: globalRuleOptions,
+                    placeholder: "When chat is closed",
+                    minWidth: 176,
+                    maxWidth: 236,
+                    popoverMinWidth: 264,
+                    accessibilityLabel: "When sound effects play"
+                )
+            }
+            .disabled(isMuted)
+            .opacity(isMuted ? 0.52 : 1.0)
+
+            SettingsRow(title: "Speaker") {
+                ScreenLookDropdown(
+                    selection: Binding(
+                        get: { engine.outputDeviceUID },
+                        set: { engine.selectOutput(uid: $0) }
+                    ),
+                    options: outputOptions,
+                    placeholder: "System default",
+                    minWidth: 168,
+                    maxWidth: 236,
+                    popoverMinWidth: 264,
+                    accessibilityLabel: "Speaker for sound effects"
+                )
+            }
+            .disabled(isMuted)
+            .opacity(isMuted ? 0.52 : 1.0)
+
+            SettingsToggleRow(title: "Only with headphones on", isOn: $engine.headphonesOnly)
+                .disabled(isMuted)
+                .opacity(isMuted ? 0.52 : 1.0)
+
+            SettingsRow(title: "Snooze") {
+                ScreenLookDropdown(
+                    selection: Binding(
+                        get: { snoozeValue },
+                        set: { setSnooze($0) }
+                    ),
+                    options: snoozeOptions,
+                    placeholder: "Off",
+                    minWidth: 168,
+                    maxWidth: 236,
+                    popoverMinWidth: 264,
+                    accessibilityLabel: "Snooze sound effects"
+                )
+            }
+            .disabled(isMuted)
+            .opacity(isMuted ? 0.52 : 1.0)
+
+            ForEach(engine.catalogEvents) { eventDesc in
+                soundCueEventRow(for: eventDesc, muted: isMuted)
+            }
+
+            SettingsRow(
+                title: "Custom sounds folder",
+                subtitle: "Drop your own audio files here"
+            ) {
+                HStack(spacing: ScreenLookControlMetrics.gap) {
+                    ScreenLookTactileButton(
+                        title: "Rescan",
+                        symbol: "arrow.clockwise",
+                        variant: .secondary,
+                        tooltip: "Reload custom packs and audio files"
+                    ) {
+                        engine.refreshAvailablePacks()
+                        localSoundFiles = engine.localSoundFiles
+                    }
+                    ScreenLookTactileButton(
+                        title: "Open folder",
+                        symbol: "folder",
+                        variant: .secondary,
+                        tooltip: "Open your custom sounds folder in Finder"
+                    ) {
+                        engine.openUserSoundsFolder()
                     }
                 }
             }
-            .onAppear {
-                engine.refreshAvailablePacks()
+        }
+        .refreshesWhenSeen {
+            engine.refreshAvailablePacks()
+            localSoundFiles = engine.localSoundFiles
+        }
+
+        SettingsSection(title: "Actor & custom event chimes") {
+            SettingsRow(title: "Sound for one AI") {
+                ScreenLookDropdown(
+                    selection: Binding(
+                        get: { "" },
+                        set: { name in
+                            guard !name.isEmpty else { return }
+                            store.addChime(eventKind: "task_finished", actorScope: name, soundMode: "preconfigured", soundAsset: "chime:soft-marimba")
+                        }
+                    ),
+                    options: aiOptions,
+                    placeholder: "Choose an AI",
+                    minWidth: 168,
+                    maxWidth: 236,
+                    popoverMinWidth: 264,
+                    accessibilityLabel: "Sound for one AI"
+                )
             }
 
-            SettingsSection(title: "Actor & custom event chimes") {
-                SettingsRow(title: "Sound for one AI") {
-                    ScreenLookDropdown(
-                        selection: Binding(
-                            get: { "" },
-                            set: { name in
-                                guard !name.isEmpty else { return }
-                                store.addChime(eventKind: "task_finished", actorScope: name, soundMode: "preconfigured", soundAsset: "chime:soft-marimba")
-                            }
-                        ),
-                        options: aiOptions,
-                        placeholder: "Choose an AI",
-                        minWidth: 168,
-                        maxWidth: 236,
-                        popoverMinWidth: 264,
-                        accessibilityLabel: "Sound for one AI"
-                    )
-                }
+            ForEach(store.chimes) { rule in
+                let isSilent = rule.sound_mode == "silent"
+                let isPlaying = previewingRuleID == rule.id
+                let scopeLabel = rule.actor_scope == "*" ? "All actors" : rule.actor_scope
+                let assetLabel = displayAssetLabel(for: rule)
 
-                ForEach(store.chimes) { rule in
-                    let isSilent = rule.sound_mode == "silent"
-                    let isPlaying = previewingRuleID == rule.id
-                    let scopeLabel = rule.actor_scope == "*" ? "All actors" : rule.actor_scope
-                    let assetLabel = displayAssetLabel(for: rule)
+                ScreenLookSettingsRow(
+                    title: ScreenLookLabels.chimeEvent(rule.event_kind),
+                    subtitle: "\(scopeLabel) · \(assetLabel)"
+                ) {
+                    HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                        ScreenLookTactileButton(
+                            symbol: isPlaying ? "speaker.wave.2.fill" : "play.fill",
+                            variant: .subtle,
+                            isActive: isPlaying,
+                            tooltip: isSilent ? "Muted — switch to Chime or File to preview" : "Play \(assetLabel)",
+                            accessibilityLabelText: "Preview \(rule.event_kind) chime"
+                        ) {
+                            previewChime(rule)
+                        }
+                        .disabled(isSilent)
 
-                    ScreenLookSettingsRow(
-                        title: ScreenLookLabels.chimeEvent(rule.event_kind),
-                        subtitle: "\(scopeLabel) · \(assetLabel)"
-                    ) {
-                        HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                        SettingsSegmentedControl(
+                            selection: Binding(
+                                get: { rule.sound_mode },
+                                set: { nextMode in
+                                    var updated = rule
+                                    updated.sound_mode = nextMode
+                                    if nextMode == "silent" {
+                                        updated.sound_asset = ""
+                                    } else if nextMode == "preconfigured", updated.sound_asset.isEmpty {
+                                        updated.sound_asset = "chime:soft-marimba"
+                                    }
+                                    store.updateChime(updated)
+                                }
+                            ),
+                            options: soundModeOptions,
+                            accessibilityLabel: "Chime mode for \(rule.event_kind)"
+                        )
+                        .frame(width: 168)
+
+                        if !isSilent {
                             ScreenLookTactileButton(
-                                symbol: isPlaying ? "speaker.wave.2.fill" : "play.fill",
-                                variant: .subtle,
-                                isActive: isPlaying,
-                                tooltip: isSilent ? "Muted — switch to Chime or File to preview" : "Play \(assetLabel)",
-                                accessibilityLabelText: "Preview \(rule.event_kind) chime"
+                                symbol: rule.sound_mode == "custom_file" ? "folder" : "music.note.list",
+                                variant: .secondary,
+                                isActive: soundPickerRuleID == rule.id,
+                                tooltip: "Choose a chime or a sound file",
+                                accessibilityLabelText: "Choose sound for \(rule.event_kind)"
                             ) {
-                                previewChime(rule)
+                                localSoundFiles = engine.localSoundFiles
+                                soundPickerRuleID = (soundPickerRuleID == rule.id) ? nil : rule.id
                             }
-                            .disabled(isSilent)
-
-                            SettingsSegmentedControl(
-                                selection: Binding(
-                                    get: { rule.sound_mode },
-                                    set: { nextMode in
-                                        var updated = rule
-                                        updated.sound_mode = nextMode
-                                        if nextMode == "silent" {
-                                            updated.sound_asset = ""
-                                        } else if nextMode == "preconfigured", updated.sound_asset.isEmpty {
-                                            updated.sound_asset = "chime:soft-marimba"
-                                        }
-                                        store.updateChime(updated)
-                                    }
+                            .popover(
+                                isPresented: Binding(
+                                    get: { soundPickerRuleID == rule.id },
+                                    set: { if !$0 && soundPickerRuleID == rule.id { soundPickerRuleID = nil } }
                                 ),
-                                options: soundModeOptions,
-                                accessibilityLabel: "Chime mode for \(rule.event_kind)"
-                            )
-                            .frame(width: 168)
-
-                            if !isSilent {
-                                ScreenLookTactileButton(
-                                    symbol: rule.sound_mode == "custom_file" ? "folder" : "music.note.list",
-                                    variant: .secondary,
-                                    isActive: soundPickerRuleID == rule.id,
-                                    tooltip: "Choose a chime or a sound file",
-                                    accessibilityLabelText: "Choose sound for \(rule.event_kind)"
-                                ) {
-                                    localSoundFiles = engine.localSoundFiles
-                                    soundPickerRuleID = (soundPickerRuleID == rule.id) ? nil : rule.id
-                                }
-                                .popover(
-                                    isPresented: Binding(
-                                        get: { soundPickerRuleID == rule.id },
-                                        set: { if !$0 && soundPickerRuleID == rule.id { soundPickerRuleID = nil } }
-                                    ),
-                                    arrowEdge: .bottom
-                                ) {
-                                    ScreenOpener.open("screen:xdive/chime-sound-popover") { soundLibraryPopover(for: rule) }
-                                }
+                                arrowEdge: .bottom
+                            ) {
+                                ScreenOpener.open("screen:xdive/chime-sound-popover") { soundLibraryPopover(for: rule) }
                             }
-
-                            ScreenLookSwitchButton(
-                                isOn: Binding(
-                                    get: { rule.enabled },
-                                    set: { on in
-                                        var updated = rule
-                                        updated.enabled = on
-                                        store.updateChime(updated)
-                                    }
-                                ),
-                                accessibilityLabel: "Enable \(rule.event_kind) chime"
-                            )
                         }
+
+                        ScreenLookSwitchButton(
+                            isOn: Binding(
+                                get: { rule.enabled },
+                                set: { on in
+                                    var updated = rule
+                                    updated.enabled = on
+                                    store.updateChime(updated)
+                                }
+                            ),
+                            accessibilityLabel: "Enable \(rule.event_kind) chime"
+                        )
                     }
                 }
+            }
 
-                if showingAddChime {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            ScreenLookTextField(placeholder: "Event (e.g. Build failed)", text: $chimeEventDraft)
-                            ScreenLookTextField(placeholder: "Actor scope (* = all)", text: $chimeScopeDraft)
-                                .frame(width: 136)
-                        }
-                        HStack(spacing: 8) {
-                            ScreenLookDropdown(
-                                selection: $chimeAssetDraft,
-                                options: presets.map {
-                                    ScreenLookDropdownOption(value: $0.id, label: $0.label, subtitle: $0.description, symbol: "bell")
-                                },
-                                placeholder: "Select chime",
-                                minWidth: 160,
-                                maxWidth: 220,
-                                accessibilityLabel: "Chime preset"
-                            )
-                            ScreenLookTactileButton(title: "File…", symbol: "folder", variant: .secondary, tooltip: "Pick a local audio file") {
-                                pickAudioFile { path in
-                                    chimeModeDraft = "custom_file"
-                                    chimeAssetDraft = path
-                                }
-                            }
-                            Spacer()
-                            ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
-                                showingAddChime = false
-                            }
-                            ScreenLookTactileButton(title: "Add", variant: .primary) {
-                                store.addChime(
-                                    eventKind: chimeEventDraft,
-                                    actorScope: chimeScopeDraft,
-                                    soundMode: chimeModeDraft,
-                                    soundAsset: chimeAssetDraft
-                                )
-                                chimeEventDraft = ""
-                                showingAddChime = false
-                            }
-                            .disabled(chimeEventDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                        }
+            if showingAddChime {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        ScreenLookTextField(placeholder: "Event (e.g. Build failed)", text: $chimeEventDraft)
+                        ScreenLookTextField(placeholder: "Actor scope (* = all)", text: $chimeScopeDraft)
+                            .frame(width: 136)
                     }
-                    .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
-                    .padding(.vertical, 10)
-                } else {
-                    ScreenLookSettingsRow(
-                        title: "Custom event chime",
-                        subtitle: "Play a sound when your AIs say something happened, such as \"Build failed\""
-                    ) {
-                        ScreenLookTactileButton(
-                            title: "Add chime",
-                            symbol: "plus",
-                            variant: .secondary,
-                            tooltip: "Add a new event chime rule"
-                        ) {
+                    HStack(spacing: 8) {
+                        ScreenLookDropdown(
+                            selection: $chimeAssetDraft,
+                            options: presets.map {
+                                ScreenLookDropdownOption(value: $0.id, label: $0.label, subtitle: $0.description, symbol: "bell")
+                            },
+                            placeholder: "Select chime",
+                            minWidth: 160,
+                            maxWidth: 220,
+                            accessibilityLabel: "Chime preset"
+                        )
+                        ScreenLookTactileButton(title: "File…", symbol: "folder", variant: .secondary, tooltip: "Pick a local audio file") {
+                            pickAudioFile { path in
+                                chimeModeDraft = "custom_file"
+                                chimeAssetDraft = path
+                            }
+                        }
+                        Spacer()
+                        ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
+                            showingAddChime = false
+                        }
+                        ScreenLookTactileButton(title: "Add", variant: .primary) {
+                            store.addChime(
+                                eventKind: chimeEventDraft,
+                                actorScope: chimeScopeDraft,
+                                soundMode: chimeModeDraft,
+                                soundAsset: chimeAssetDraft
+                            )
                             chimeEventDraft = ""
-                            chimeScopeDraft = "*"
-                            chimeModeDraft = "preconfigured"
-                            chimeAssetDraft = presets.first?.id ?? "chime:soft-marimba"
-                            withAnimation(Theme.Motion.snappy) { showingAddChime = true }
+                            showingAddChime = false
                         }
+                        .disabled(chimeEventDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+                .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
+                .padding(.vertical, 10)
+            } else {
+                ScreenLookSettingsRow(
+                    title: "Custom event chime",
+                    subtitle: "Play a sound when your AIs say something happened, such as \"Build failed\""
+                ) {
+                    ScreenLookTactileButton(
+                        title: "Add chime",
+                        symbol: "plus",
+                        variant: .secondary,
+                        tooltip: "Add a new event chime rule"
+                    ) {
+                        chimeEventDraft = ""
+                        chimeScopeDraft = "*"
+                        chimeModeDraft = "preconfigured"
+                        chimeAssetDraft = presets.first?.id ?? "chime:soft-marimba"
+                        withAnimation(Theme.Motion.snappy) { showingAddChime = true }
+                    }
+                }
+            }
+        }
+
+        SettingsSection(title: "Quiet schedules") {
+            ForEach(store.schedules) { sched in
+                ScreenLookSettingsRow(
+                    title: sched.label,
+                    subtitle: "\(sched.start_hhmm)–\(sched.end_hhmm) · \(ScreenLookLabels.scheduleDays(sched.days)) · \(ScreenLookLabels.schedulePosture(sched.posture))"
+                ) {
+                    HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
+                        ScreenLookTactileButton(
+                            symbol: "trash",
+                            variant: .destructive,
+                            tooltip: "Remove schedule window",
+                            accessibilityLabelText: "Remove \(sched.label)"
+                        ) {
+                            store.removeSchedule(id: sched.id)
+                        }
+
+                        ScreenLookSwitchButton(
+                            isOn: Binding(
+                                get: { sched.enabled },
+                                set: { on in
+                                    var updated = sched
+                                    updated.enabled = on
+                                    store.updateSchedule(updated)
+                                }
+                            ),
+                            accessibilityLabel: "Enable \(sched.label)"
+                        )
                     }
                 }
             }
 
-            SettingsSection(title: "Quiet schedules") {
-                ForEach(store.schedules) { sched in
-                    ScreenLookSettingsRow(
-                        title: sched.label,
-                        subtitle: "\(sched.start_hhmm)–\(sched.end_hhmm) · \(ScreenLookLabels.scheduleDays(sched.days)) · \(ScreenLookLabels.schedulePosture(sched.posture))"
-                    ) {
-                        HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
-                            ScreenLookTactileButton(
-                                symbol: "trash",
-                                variant: .destructive,
-                                tooltip: "Remove schedule window",
-                                accessibilityLabelText: "Remove \(sched.label)"
-                            ) {
-                                store.removeSchedule(id: sched.id)
-                            }
-
-                            ScreenLookSwitchButton(
-                                isOn: Binding(
-                                    get: { sched.enabled },
-                                    set: { on in
-                                        var updated = sched
-                                        updated.enabled = on
-                                        store.updateSchedule(updated)
-                                    }
-                                ),
-                                accessibilityLabel: "Enable \(sched.label)"
-                            )
+            if showingAddSchedule {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        ScreenLookTextField(placeholder: "Window name (e.g. Out of office)", text: $schedLabelDraft)
+                        ScreenLookTextField(placeholder: "Mode (Do Not Disturb)", text: $schedPostureDraft)
+                            .frame(width: 132)
+                    }
+                    HStack(spacing: 8) {
+                        ScreenLookTextField(placeholder: "Start (22:00)", text: $schedStartDraft)
+                            .frame(width: 96)
+                        Text("to")
+                            .font(T.caption)
+                            .foregroundStyle(P.ink3)
+                        ScreenLookTextField(placeholder: "End (08:00)", text: $schedEndDraft)
+                            .frame(width: 96)
+                        Spacer()
+                        ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
+                            showingAddSchedule = false
                         }
+                        ScreenLookTactileButton(title: "Add", variant: .primary) {
+                            store.addSchedule(
+                                label: schedLabelDraft,
+                                days: ["mon", "tue", "wed", "thu", "fri"],
+                                startHHMM: schedStartDraft,
+                                endHHMM: schedEndDraft,
+                                posture: schedPostureDraft
+                            )
+                            schedLabelDraft = ""
+                            showingAddSchedule = false
+                        }
+                        .disabled(
+                            schedLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                || AvailabilityScheduleWindow.minutes(schedStartDraft) == nil
+                                || AvailabilityScheduleWindow.minutes(schedEndDraft) == nil
+                        )
                     }
                 }
-
-                if showingAddSchedule {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 8) {
-                            ScreenLookTextField(placeholder: "Window name (e.g. Out of office)", text: $schedLabelDraft)
-                            ScreenLookTextField(placeholder: "Mode (Do Not Disturb)", text: $schedPostureDraft)
-                                .frame(width: 132)
-                        }
-                        HStack(spacing: 8) {
-                            ScreenLookTextField(placeholder: "Start (22:00)", text: $schedStartDraft)
-                                .frame(width: 96)
-                            Text("to")
-                                .font(T.caption)
-                                .foregroundStyle(P.ink3)
-                            ScreenLookTextField(placeholder: "End (08:00)", text: $schedEndDraft)
-                                .frame(width: 96)
-                            Spacer()
-                            ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
-                                showingAddSchedule = false
-                            }
-                            ScreenLookTactileButton(title: "Add", variant: .primary) {
-                                store.addSchedule(
-                                    label: schedLabelDraft,
-                                    days: ["mon", "tue", "wed", "thu", "fri"],
-                                    startHHMM: schedStartDraft,
-                                    endHHMM: schedEndDraft,
-                                    posture: schedPostureDraft
-                                )
-                                schedLabelDraft = ""
-                                showingAddSchedule = false
-                            }
-                            .disabled(
-                                schedLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                    || AvailabilityScheduleWindow.minutes(schedStartDraft) == nil
-                                    || AvailabilityScheduleWindow.minutes(schedEndDraft) == nil
-                            )
-                        }
-                    }
-                    .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
-                    .padding(.vertical, 10)
-                } else {
-                    ScreenLookSettingsRow(
-                        title: "Do Not Disturb & Out of Office",
-                        subtitle: "Automatically mute chimes and route drops to inbox"
+                .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
+                .padding(.vertical, 10)
+            } else {
+                ScreenLookSettingsRow(
+                    title: "Do Not Disturb & Out of Office",
+                    subtitle: "Automatically mute chimes and route drops to inbox"
+                ) {
+                    ScreenLookTactileButton(
+                        title: "Add schedule",
+                        symbol: "plus",
+                        variant: .secondary,
+                        tooltip: "Add a quiet hours or out-of-office schedule"
                     ) {
-                        ScreenLookTactileButton(
-                            title: "Add schedule",
-                            symbol: "plus",
-                            variant: .secondary,
-                            tooltip: "Add a quiet hours or out-of-office schedule"
-                        ) {
-                            schedLabelDraft = ""
-                            schedStartDraft = "22:00"
-                            schedEndDraft = "08:00"
-                            schedPostureDraft = "dnd"
-                            withAnimation(Theme.Motion.snappy) { showingAddSchedule = true }
-                        }
+                        schedLabelDraft = ""
+                        schedStartDraft = "22:00"
+                        schedEndDraft = "08:00"
+                        schedPostureDraft = "dnd"
+                        withAnimation(Theme.Motion.snappy) { showingAddSchedule = true }
                     }
                 }
             }
@@ -1528,7 +1528,7 @@ struct ChimesAndSchedulesSettingsSection: View {
 // MARK: - Settings Section 3: Tool Rules
 
 struct ToolRulesSettingsSection: View {
-    @ObservedObject var store: ToolRulesStore
+    @ObservedWhileSeen var store: ToolRulesStore
 
     @ViewState private var showingAddRule = false
     @ViewState private var ruleActorDraft = "*"

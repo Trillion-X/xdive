@@ -384,7 +384,9 @@ public enum ProviderLogoAssets {
     /// 2. Sibling `xdive_XdiveClient.bundle` next to executable / test bundle
     /// 3. SwiftPM `Bundle.module`
     /// 4. `Bundle.main` fallback
-    static func candidateBundles() -> [Bundle] {
+    ///
+    /// They are found once: every logo that is drawn asks for them.
+    static let candidateBundles: [Bundle] = {
         var urls: [URL] = []
         if let res = Bundle.main.resourceURL {
             urls.append(res.appendingPathComponent(bundleName))
@@ -415,7 +417,7 @@ public enum ProviderLogoAssets {
             out.append(Bundle.main)
         }
         return out
-    }
+    }()
 
     /// Dynamically discovers all bundled brand IDs from `ProviderLogos/*.png` (or flattened `.png`
     /// resources inside `xdive_XdiveClient.bundle`), folding `<id>-dark.png` / `<id>-light.png`
@@ -429,7 +431,7 @@ public enum ProviderLogoAssets {
         lock.unlock()
 
         var ids = Set<String>()
-        for bundle in candidateBundles() {
+        for bundle in candidateBundles {
             let subURLs = bundle.urls(forResourcesWithExtension: "png", subdirectory: "ProviderLogos") ?? []
             let rootURLs: [URL] = {
                 guard subURLs.isEmpty else { return [] }
@@ -475,7 +477,7 @@ public enum ProviderLogoAssets {
 
     /// Resolves the URL of a bundled logo PNG by stem name.
     public static func url(forAsset named: String) -> URL? {
-        for bundle in candidateBundles() {
+        for bundle in candidateBundles {
             if let url = bundle.url(forResource: named, withExtension: "png", subdirectory: "ProviderLogos") {
                 return url
             }

@@ -56,9 +56,9 @@ enum AgentSeatNamesStore {
     }
 
     /// Reads saved seats read-only from live daemon actors and legacy `seats.json` (never writes `seats.json` directly).
-    static func loadSavedSeats() -> [SavedSeat] {
+    static func loadSavedSeats(and actors: [ActorSeen]) -> [SavedSeat] {
         var byKey: [String: SavedSeat] = [:]
-        for actor in AppState.shared.actors {
+        for actor in actors {
             let key = actor.canonicalKey ?? actor.id
             byKey[key] = SavedSeat(id: key, name: actor.name, voice: actor.voice ?? "")
         }
@@ -146,7 +146,8 @@ struct AgentSeatNamesSection: View {
                 .padding(.vertical, 10)
             }
 
-            if !savedSeats.isEmpty {
+            // Every agent that ever joined is here, so only the rows on screen are built.
+            LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(savedSeats) { seat in
                     if editingSeatID == seat.id {
                         HStack(spacing: Theme.Space.s8) {
@@ -202,12 +203,12 @@ struct AgentSeatNamesSection: View {
                 }
             }
         }
-        .onAppear(perform: reload)
-    }
-
-    private func reload() {
-        defaultNames = AgentSeatNamesStore.loadDefaultNames()
-        savedSeats = AgentSeatNamesStore.loadSavedSeats()
+        .refreshesWhenSeen {
+            let actors = AppState.shared.actors
+            (defaultNames, savedSeats) = await Task.detached {
+                (AgentSeatNamesStore.loadDefaultNames(), AgentSeatNamesStore.loadSavedSeats(and: actors))
+            }.value
+        }
     }
 
     private func addDefaultName() {

@@ -313,8 +313,8 @@ public struct VrmAvatarView: View {
     public var body: some View {
         let paused = reduceMotion || staticShot
         let activeTraits = traits
-        return TimelineView(.animation(paused: paused)) { ctx in
-            let now = ctx.date.timeIntervalSinceReferenceDate
+        return TimelineWhileSeen(paused: paused) { date in
+            let now = date.timeIntervalSinceReferenceDate
             let look = lookOverride ?? (paused ? CGPoint(x: 0.08, y: -0.04) : CGPoint(
                 x: 0.22 * sin(now * 0.45 + Double(activeTraits.hash & 0xFF) * 0.05),
                 y: 0.10 * cos(now * 0.35 + Double((activeTraits.hash >> 8) & 0xFF) * 0.05)

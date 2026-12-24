@@ -441,10 +441,6 @@ public struct LivingActorAvatar: View {
         let activeEmotion = globEmotion
         let badgeBrand = resolvedBrand
         let badgeSize = Self.cornerBadgeSize(for: size)
-        // Throttle idle chip avatars to 15 Hz (30 Hz when speaking) instead of 120 Hz ProMotion
-        // so blinking and gaze stay smooth while cutting avatar CPU & AppKit coordinate load by ~8x.
-        let frameInterval: TimeInterval = speaking ? (1.0 / 30.0) : (1.0 / 15.0)
-
         return Group {
             if paused {
                 avatarCanvas(
@@ -459,9 +455,10 @@ public struct LivingActorAvatar: View {
                     activeEmotion: activeEmotion
                 )
             } else {
-                TimelineView(.periodic(from: .now, by: frameInterval)) { ctx in
+                // Blinks and glances stay smooth at 15 frames a second. A moving mouth needs 30.
+                TimelineWhileSeen(framesPerSecond: speaking ? 30 : 15) { date in
                     avatarCanvas(
-                        now: ctx.date.timeIntervalSinceReferenceDate,
+                        now: date.timeIntervalSinceReferenceDate,
                         paused: false,
                         tTraits: tTraits,
                         gTraits: gTraits,

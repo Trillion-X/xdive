@@ -616,9 +616,7 @@ final class AppState: ObservableObject {
             guard let self else { return }
             self.screenLookRevision &+= 1
             for window in NSApp?.windows ?? [] where !AppAppearanceMode.isSystemStatusBarWindow(window) {
-                window.contentView?.needsDisplay = true
-                window.contentView?.layoutSubtreeIfNeeded()
-                window.viewsNeedDisplay = true
+                window.contentView.map(Theme.redrawInCurrentLook)
                 window.invalidateShadow()
             }
             NotificationCenter.default.post(

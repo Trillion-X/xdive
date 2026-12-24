@@ -93,7 +93,7 @@ public struct AgentShapeCatalog: Sendable, Equatable {
     public static let shared: AgentShapeCatalog = load(from: nil)
 
     public static func load(from bundle: Bundle? = nil) -> AgentShapeCatalog {
-        let bundles: [Bundle] = bundle.map { [$0] } ?? ProviderLogoAssets.candidateBundles()
+        let bundles: [Bundle] = bundle.map { [$0] } ?? ProviderLogoAssets.candidateBundles
         for resolved in bundles {
             let urls: [URL?] = [
                 resolved.url(forResource: "agent-shapes", withExtension: "json", subdirectory: "AvatarStyles"),
@@ -237,8 +237,8 @@ public struct GeometricAvatarView: View {
     public var body: some View {
         let paused = reduceMotion || staticShot
         let activeTraits = traits
-        return TimelineView(.animation(paused: paused)) { ctx in
-            let now = ctx.date.timeIntervalSinceReferenceDate
+        return TimelineWhileSeen(paused: paused) { date in
+            let now = date.timeIntervalSinceReferenceDate
             let look = lookOverride ?? (paused ? CGPoint(x: 0.12, y: -0.05) : CGPoint(
                 x: 0.25 * sin(now * 0.5 + Double(activeTraits.hash & 0xFF) * 0.04),
                 y: 0.12 * cos(now * 0.38 + Double((activeTraits.hash >> 8) & 0xFF) * 0.04)

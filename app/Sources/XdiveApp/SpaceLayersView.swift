@@ -738,8 +738,8 @@ final class SpaceLayersController: ObservableObject {
 // MARK: - Settings Pane View (Settings > Layers)
 
 struct SpaceLayersView: View {
-    @ObservedObject var state: AppState
-    @ObservedObject var controller: SpaceLayersController
+    @ObservedWhileSeen var state: AppState
+    @ObservedWhileSeen var controller: SpaceLayersController
     var onCompactTitleChange: ((Bool) -> Void)? = nil
     var staticSnapshot: Bool = false
     @Environment(\.colorScheme) private var colorScheme

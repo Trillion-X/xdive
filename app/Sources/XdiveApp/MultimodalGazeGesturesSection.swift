@@ -171,11 +171,20 @@ final class MultimodalGazeGesturesStore: ObservableObject {
         self.cameraConfig = initialCamCfg
         self.cameraBus = SharedCameraBus(config: initialCamCfg)
         self.visionTracker = VisionMultimodalTracker.shared
+        loadSaved()
+    }
+
+    /// Reads the saved choices again, since other tools write them too, then the cameras.
+    func refresh() async {
+        loadSaved()
+        await refreshCameras()
+    }
+
+    private func loadSaved() {
         loadCursorSkinsFromData()
         loadGazeCursorStateFromDisk()
         loadDetectorsFromData()
         syncVisionBindings()
-        refreshCameras()
     }
 
     private func syncVisionBindings() {
@@ -198,9 +207,12 @@ final class MultimodalGazeGesturesStore: ObservableObject {
         visionTracker.syncWithPreferences(gazeEnabled: gazeState.gazeEnabled, handEnabled: enabled)
     }
 
-    func refreshCameras() {
-        cameraAuthStatus = AVCaptureDevice.authorizationStatus(for: .video)
-        discoveredCameras = cameraBus.listAllDevicesWithSafety()
+    /// macOS can take most of a second to list the cameras, so it is never asked on the main thread.
+    func refreshCameras() async {
+        let cameraBus = cameraBus
+        (cameraAuthStatus, discoveredCameras) = await Task.detached {
+            (AVCaptureDevice.authorizationStatus(for: .video), cameraBus.listAllDevicesWithSafety())
+        }.value
     }
 
     func openCameraPrivacySettings() {
@@ -225,7 +237,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
         cameraConfig = next
         try? cameraBus.updateConfig(next)
         saveCameraBusConfig(next)
-        refreshCameras()
+        Task { await refreshCameras() }
     }
 
     func setGazeEnabled(_ enabled: Bool) {
@@ -446,7 +458,7 @@ final class MultimodalGazeGesturesStore: ObservableObject {
 
 struct MultimodalGazeGesturesSection: View {
     @StateObject private var store = MultimodalGazeGesturesStore()
-    @ObservedObject private var gaze: GazeCursorState = .shared
+    @ObservedWhileSeen private var gaze: GazeCursorState = .shared
     @ViewState private var showingAddBlinkForm = false
 
     static func allCursorSkinOptions(from skins: [GazeCursorSkinOption]) -> [(value: String, label: String)] {
@@ -504,173 +516,166 @@ struct MultimodalGazeGesturesSection: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-            SettingsSection(title: "Eye tracking & blinks") {
-                SettingsToggleRow(
-                    title: "Eye gaze & blink gestures",
-                    subtitle: "Uses your camera for eye tracking, blinks, and head gestures.",
-                    isOn: Binding(
-                        get: { gaze.gazeEnabled },
-                        set: { store.setGazeEnabled($0) }
-                    )
+        SettingsSection(title: "Eye tracking & blinks") {
+            SettingsToggleRow(
+                title: "Eye gaze & blink gestures",
+                subtitle: "Uses your camera for eye tracking, blinks, and head gestures.",
+                isOn: Binding(
+                    get: { gaze.gazeEnabled },
+                    set: { store.setGazeEnabled($0) }
                 )
+            )
 
-                SettingsToggleRow(
-                    title: "Hand gestures",
-                    subtitle: "Detect pinch, open palm, two-finger tap, point & hold, and wrist flick.",
-                    isOn: Binding(
-                        get: { store.handGesturesEnabled },
-                        set: { store.setHandGesturesEnabled($0) }
-                    )
+            SettingsToggleRow(
+                title: "Hand gestures",
+                subtitle: "Detect pinch, open palm, two-finger tap, point & hold, and wrist flick.",
+                isOn: Binding(
+                    get: { store.handGesturesEnabled },
+                    set: { store.setHandGesturesEnabled($0) }
                 )
+            )
 
-                SettingsToggleRow(
-                    title: "Show live eye cursor",
-                    subtitle: "Turn off anytime — eye tracking and blinks keep working silently in the background.",
-                    isOn: Binding(
-                        get: { gaze.showGazeCursor },
-                        set: { store.setShowGazeCursor($0) }
-                    )
+            SettingsToggleRow(
+                title: "Show live eye cursor",
+                subtitle: "Turn off anytime — eye tracking and blinks keep working silently in the background.",
+                isOn: Binding(
+                    get: { gaze.showGazeCursor },
+                    set: { store.setShowGazeCursor($0) }
                 )
+            )
 
-                SettingsRow(
-                    title: "Eye cursor skin",
-                    subtitle: "Pick how the pointer looks on screen"
-                ) {
-                    if cursorSkinOptions.count <= 3 {
-                        SettingsSegmentedControl(
-                            selection: activeSkinSelection,
-                            options: cursorSkinOptions,
-                            accessibilityLabel: "Eye cursor skin"
-                        )
-                        .frame(width: 248)
-                    } else {
-                        ScreenLookDropdown(
-                            selection: activeSkinSelection,
-                            simpleOptions: cursorSkinOptions,
-                            placeholder: "Select skin",
-                            minWidth: 168,
-                            maxWidth: 236,
-                            popoverMinWidth: 248,
-                            accessibilityLabel: "Eye cursor skin"
-                        )
-                    }
-                }
-
-                SettingsRow(
-                    title: "Camera",
-                    subtitle: store.cameraAuthStatus == .denied || store.cameraAuthStatus == .restricted
-                        ? "Camera access is off — allow xdive in System Settings"
-                        : store.selectedCameraName
-                ) {
-                    HStack(spacing: 8) {
-                        if store.cameraAuthStatus == .denied || store.cameraAuthStatus == .restricted {
-                            ScreenLookTactileButton(
-                                title: "Open Settings",
-                                variant: .secondary,
-                                tooltip: "Open System Settings → Privacy & Security → Camera"
-                            ) {
-                                store.openCameraPrivacySettings()
-                            }
-                        }
-                        ScreenLookDropdown(
-                            selection: Binding(
-                                get: { store.cameraConfig.preferredDeviceUID ?? "" },
-                                set: { picked in
-                                    store.selectCamera(uid: picked.isEmpty ? nil : picked)
-                                }
-                            ),
-                            options: cameraOptions,
-                            placeholder: "Automatic",
-                            minWidth: 168,
-                            maxWidth: 236,
-                            popoverMinWidth: 248,
-                            accessibilityLabel: "Camera"
-                        )
-                    }
-                }
-                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                    store.refreshCameras()
-                }
-
-                SettingsRow(
-                    title: "Calibration",
-                    subtitle: calibrationSubtitle
-                ) {
-                    if gaze.calibrationActive {
-                        ScreenLookTactileButton(
-                            title: "Cancel",
-                            variant: .secondary,
-                            tooltip: "Cancel eye tracking calibration"
-                        ) {
-                            gaze.cancelCalibration()
-                        }
-                    } else {
-                        ScreenLookTactileButton(
-                            title: "Calibrate",
-                            variant: .secondary,
-                            tooltip: "Look at 5 dots on screen to calibrate eye tracking"
-                        ) {
-                            store.startQuickCalibration()
-                        }
-                    }
-                }
-            }
-            .onAppear {
-                store.refreshCameras()
-            }
-
-            SettingsSection(title: "Blink & face actions") {
-                ForEach(store.detectors) { det in
-                    SettingsToggleRow(
-                        title: det.label,
-                        subtitle: MultimodalGazeLabels.actionLabel(for: det.action),
-                        isOn: Binding(
-                            get: { det.enabled },
-                            set: { store.toggleDetector(id: det.id, enabled: $0) }
-                        )
+            SettingsRow(
+                title: "Eye cursor skin",
+                subtitle: "Pick how the pointer looks on screen"
+            ) {
+                if cursorSkinOptions.count <= 3 {
+                    SettingsSegmentedControl(
+                        selection: activeSkinSelection,
+                        options: cursorSkinOptions,
+                        accessibilityLabel: "Eye cursor skin"
                     )
-                }
-
-                if showingAddBlinkForm {
-                    VStack(alignment: .leading, spacing: 8) {
-                        HStack(spacing: 10) {
-                            SettingsStepperControl(
-                                value: $store.customBlinkCount,
-                                range: 2...9,
-                                valueText: "\(store.customBlinkCount)×",
-                                accessibilityLabel: "Blink count"
-                            )
-                            ScreenLookTextField(
-                                placeholder: "Action (e.g. Confirm prompt)",
-                                text: $store.customBlinkAction
-                            )
-                            ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
-                                showingAddBlinkForm = false
-                            }
-                            ScreenLookTactileButton(title: "Add", variant: .primary) {
-                                store.addCustomNBlinkDetector()
-                                store.customBlinkAction = ""
-                                showingAddBlinkForm = false
-                            }
-                        }
-                    }
-                    .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
-                    .padding(.vertical, 10)
+                    .frame(width: 248)
                 } else {
-                    SettingsRow(
-                        title: "Custom blink",
-                        subtitle: "Bind a blink sequence to any action"
-                    ) {
+                    ScreenLookDropdown(
+                        selection: activeSkinSelection,
+                        simpleOptions: cursorSkinOptions,
+                        placeholder: "Select skin",
+                        minWidth: 168,
+                        maxWidth: 236,
+                        popoverMinWidth: 248,
+                        accessibilityLabel: "Eye cursor skin"
+                    )
+                }
+            }
+
+            SettingsRow(
+                title: "Camera",
+                subtitle: store.cameraAuthStatus == .denied || store.cameraAuthStatus == .restricted
+                    ? "Camera access is off — allow xdive in System Settings"
+                    : store.selectedCameraName
+            ) {
+                HStack(spacing: 8) {
+                    if store.cameraAuthStatus == .denied || store.cameraAuthStatus == .restricted {
                         ScreenLookTactileButton(
-                            title: "Add blink",
-                            symbol: "plus",
+                            title: "Open Settings",
                             variant: .secondary,
-                            tooltip: "Add a custom multi-blink action"
+                            tooltip: "Open System Settings → Privacy & Security → Camera"
                         ) {
-                            withAnimation(Theme.Motion.snappy) {
-                                showingAddBlinkForm = true
+                            store.openCameraPrivacySettings()
+                        }
+                    }
+                    ScreenLookDropdown(
+                        selection: Binding(
+                            get: { store.cameraConfig.preferredDeviceUID ?? "" },
+                            set: { picked in
+                                store.selectCamera(uid: picked.isEmpty ? nil : picked)
                             }
+                        ),
+                        options: cameraOptions,
+                        placeholder: "Automatic",
+                        minWidth: 168,
+                        maxWidth: 236,
+                        popoverMinWidth: 248,
+                        accessibilityLabel: "Camera"
+                    )
+                }
+            }
+
+            SettingsRow(
+                title: "Calibration",
+                subtitle: calibrationSubtitle
+            ) {
+                if gaze.calibrationActive {
+                    ScreenLookTactileButton(
+                        title: "Cancel",
+                        variant: .secondary,
+                        tooltip: "Cancel eye tracking calibration"
+                    ) {
+                        gaze.cancelCalibration()
+                    }
+                } else {
+                    ScreenLookTactileButton(
+                        title: "Calibrate",
+                        variant: .secondary,
+                        tooltip: "Look at 5 dots on screen to calibrate eye tracking"
+                    ) {
+                        store.startQuickCalibration()
+                    }
+                }
+            }
+        }
+        .refreshesWhenSeen(store.refresh)
+
+        SettingsSection(title: "Blink & face actions") {
+            ForEach(store.detectors) { det in
+                SettingsToggleRow(
+                    title: det.label,
+                    subtitle: MultimodalGazeLabels.actionLabel(for: det.action),
+                    isOn: Binding(
+                        get: { det.enabled },
+                        set: { store.toggleDetector(id: det.id, enabled: $0) }
+                    )
+                )
+            }
+
+            if showingAddBlinkForm {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 10) {
+                        SettingsStepperControl(
+                            value: $store.customBlinkCount,
+                            range: 2...9,
+                            valueText: "\(store.customBlinkCount)×",
+                            accessibilityLabel: "Blink count"
+                        )
+                        ScreenLookTextField(
+                            placeholder: "Action (e.g. Confirm prompt)",
+                            text: $store.customBlinkAction
+                        )
+                        ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
+                            showingAddBlinkForm = false
+                        }
+                        ScreenLookTactileButton(title: "Add", variant: .primary) {
+                            store.addCustomNBlinkDetector()
+                            store.customBlinkAction = ""
+                            showingAddBlinkForm = false
+                        }
+                    }
+                }
+                .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
+                .padding(.vertical, 10)
+            } else {
+                SettingsRow(
+                    title: "Custom blink",
+                    subtitle: "Bind a blink sequence to any action"
+                ) {
+                    ScreenLookTactileButton(
+                        title: "Add blink",
+                        symbol: "plus",
+                        variant: .secondary,
+                        tooltip: "Add a custom multi-blink action"
+                    ) {
+                        withAnimation(Theme.Motion.snappy) {
+                            showingAddBlinkForm = true
                         }
                     }
                 }

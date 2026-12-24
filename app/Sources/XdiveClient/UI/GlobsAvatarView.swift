@@ -886,7 +886,7 @@ private struct GlobAnchorRepresentable: NSViewRepresentable {
 }
 
 /// Dedicated native SwiftUI renderer for organic soft-blob **Globs** characters (Avatar Style #2).
-/// Supports exact Kliourr fluid silhouettes, soft luminosity gradients, 60fps cursor-tracking eyes,
+/// Supports exact Kliourr fluid silhouettes, soft luminosity gradients, cursor-tracking eyes,
 /// natural periodic blinking, idle breathing, and syllable speech lip-sync.
 public struct GlobsAvatarView: View {
     public let actorId: String
@@ -946,8 +946,8 @@ public struct GlobsAvatarView: View {
         let paused = reduceMotion || staticShot
         let traits = resolvedTraits
 
-        return TimelineView(.animation(paused: paused)) { ctx in
-            let now = ctx.date.timeIntervalSinceReferenceDate
+        return TimelineWhileSeen(paused: paused) { date in
+            let now = date.timeIntervalSinceReferenceDate
             let gaze = resolvedGaze(traits: traits, now: now, paused: paused)
             let blink = resolvedBlink(traits: traits, now: now, paused: paused)
             let mouth = resolvedMouth(traits: traits, now: now, paused: paused)

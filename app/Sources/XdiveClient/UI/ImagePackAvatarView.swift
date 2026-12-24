@@ -105,9 +105,10 @@ public struct AvatarBlinkOverlayManifest: Codable, Hashable, Sendable, Equatable
     }
 
     /// Resolves overlay data for a character by stem (`"coordinator"`) or filename (`"coordinator.png"`).
+    /// Every frame of every portrait asks, so the name is taken apart as text. A file URL would go to the disk for it.
     public func entry(for assetFileName: String) -> AvatarBlinkOverlayAvatar? {
-        let lowerName = URL(fileURLWithPath: assetFileName).lastPathComponent.lowercased()
-        let stem = URL(fileURLWithPath: lowerName).deletingPathExtension().lastPathComponent
+        let lowerName = (assetFileName as NSString).lastPathComponent.lowercased()
+        let stem = (lowerName as NSString).deletingPathExtension
         if let direct = avatars[stem] {
             return direct
         }
@@ -129,16 +130,28 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
     private var imagesByPath: [String: NSImage] = [:]
     private var manifestsByPath: [String: AvatarBlinkOverlayManifest] = [:]
     private var missingManifestPaths = Set<String>()
+    /// When each file in the cache was last changed, as it was when the file was read.
+    private var changedByPath: [String: Date] = [:]
 
     private init() {}
 
-    /// Clears cached entries so edited/reloaded custom user packs pick up updated PNGs immediately.
-    public func invalidateAll() {
-        lock.lock()
-        imagesByPath.removeAll()
-        manifestsByPath.removeAll()
-        missingManifestPaths.removeAll()
-        lock.unlock()
+    /// Forgets the files that changed on disk since they were read, so an edited custom pack shows its new PNGs and
+    /// every other portrait stays ready.
+    public func forgetChangedFiles() {
+        let known = lock.withLock { changedByPath }
+        let stale = known.filter { Self.lastChanged($0.key) != $0.value }.keys
+        lock.withLock {
+            for path in stale {
+                imagesByPath[path] = nil
+                manifestsByPath[path] = nil
+                changedByPath[path] = nil
+            }
+            missingManifestPaths.removeAll()
+        }
+    }
+
+    private static func lastChanged(_ path: String) -> Date? {
+        try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date
     }
 
     public func image(at url: URL) -> NSImage? {
@@ -150,13 +163,13 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
         }
         lock.unlock()
 
-        guard FileManager.default.fileExists(atPath: key),
-              let loaded = NSImage(contentsOf: url) else {
+        guard let changed = Self.lastChanged(key), let loaded = NSImage(contentsOf: url) else {
             return nil
         }
 
         lock.lock()
         imagesByPath[key] = loaded
+        changedByPath[key] = changed
         lock.unlock()
         return loaded
     }
@@ -175,7 +188,7 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
         }
         lock.unlock()
 
-        guard FileManager.default.fileExists(atPath: key),
+        guard let changed = Self.lastChanged(key),
               let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode(AvatarBlinkOverlayManifest.self, from: data) else {
             lock.lock()
@@ -186,6 +199,7 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
 
         lock.lock()
         manifestsByPath[key] = decoded
+        changedByPath[key] = changed
         lock.unlock()
         return decoded
     }

@@ -7,7 +7,7 @@ import SwiftUI
 struct SettingsHistoryPane: View {
     static let pageSize = 25
 
-    @ObservedObject var state: AppState
+    @ObservedWhileSeen var state: AppState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
     @ViewState var selection: String?
     @ViewState var query = ""
@@ -308,10 +308,6 @@ struct SettingsHistoryPane: View {
                 .background(
                     RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
                         .fill(P.cutaway.opacity(isDark ? 0.14 : 0.08))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: ScreenLookMetrics.cornerRadius, style: .continuous)
-                                .strokeBorder(P.cutaway.opacity(isDark ? 0.30 : 0.20), lineWidth: 0.75)
-                        )
                 )
             } else if !task.notes.isEmpty {
                 Text(task.notes.joined(separator: " "))
@@ -446,7 +442,7 @@ struct HistoryClockLegend: View {
 
 /// Standalone History view & pure filtering/selection/pagination helpers preserved for compatibility and tests.
 struct HistoryView: View {
-    @ObservedObject var state: AppState
+    @ObservedWhileSeen var state: AppState
     @ViewState var selection: String?
     @ViewState var query = ""
 

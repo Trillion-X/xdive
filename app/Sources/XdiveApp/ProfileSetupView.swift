@@ -1145,8 +1145,8 @@ struct PersonalSignatureOrb: View {
         // bounds can never clip the halo into a hard square.
         let canvasSize = size * 1.68
 
-        TimelineView(.animation(paused: paused)) { ctx in
-            let t = paused ? 1.65 : ctx.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600.0)
+        TimelineWhileSeen(paused: paused) { date in
+            let t = paused ? 1.65 : date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 3600.0)
             LivingOrbView(
                 level: geometry.auraLevel,
                 bands: geometry.voiceBands,
@@ -1238,7 +1238,7 @@ enum ProfileNicknameStore {
 // MARK: - Settings > Profiles View
 
 struct ProfileSetupView: View {
-    @ObservedObject var state: AppState
+    @ObservedWhileSeen var state: AppState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
     @StateObject private var controller: ProfileSetupController
     @ViewState private var showingNewProfileField = false
@@ -1269,12 +1269,16 @@ struct ProfileSetupView: View {
     var body: some View {
         Group {
             if isStatic {
-                contentBody
-            } else {
-                ScrollView(.vertical, showsIndicators: false) {
-                    contentBody
+                VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
+                    SettingsPaneHeroHeader(pane: .profiles)
+                    sections
                 }
-                .modifier(SettingsScrollChromeModifier(onCompactTitleChange: onCompactTitleChange))
+                .padding(.horizontal, SettingsMetrics.contentHorizontalPadding)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                SettingsPaneScroll(pane: .profiles, onCompactTitleChange: onCompactTitleChange) { sections }
             }
         }
         .task {
@@ -1290,36 +1294,29 @@ struct ProfileSetupView: View {
         }
     }
 
-    private var contentBody: some View {
-        VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
-            SettingsPaneHeroHeader(pane: .profiles)
-            VStack(alignment: .leading, spacing: Theme.Space.s8) {
-                profilesHeaderRow
-                if showingNewProfileField {
-                    newProfileInlineCard
-                }
-                activeProfileCard
+    @ViewBuilder private var sections: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s8) {
+            profilesHeaderRow
+            if showingNewProfileField {
+                newProfileInlineCard
             }
-            returnableSetupsSection
-            liveListeningSection
-            ProfileTriggersSettingsSection(store: state.profileTriggers)
-            MultimodalGazeGesturesSection()
-            ChimesAndSchedulesSettingsSection(store: state.chimesAndSchedules, actors: state.actors)
-            if let error = controller.errorMessage {
-                Text(error)
-                    .font(T.callout)
-                    .foregroundStyle(P.cutaway)
-                    .fixedSize(horizontal: false, vertical: true)
-            } else if let note = controller.statusMessage {
-                Text(note)
-                    .font(T.callout)
-                    .foregroundStyle(P.ink2)
-            }
+            activeProfileCard
         }
-        .padding(.horizontal, SettingsMetrics.contentHorizontalPadding)
-        .padding(.top, 8)
-        .padding(.bottom, 24)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        returnableSetupsSection
+        liveListeningSection
+        ProfileTriggersSettingsSection(store: state.profileTriggers)
+        MultimodalGazeGesturesSection()
+        ChimesAndSchedulesSettingsSection(store: state.chimesAndSchedules, actors: state.actors)
+        if let error = controller.errorMessage {
+            Text(error)
+                .font(T.callout)
+                .foregroundStyle(P.cutaway)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if let note = controller.statusMessage {
+            Text(note)
+                .font(T.callout)
+                .foregroundStyle(P.ink2)
+        }
     }
 
     // MARK: 1. Active Profile Section Header (Label + Switch + New profile)
@@ -1404,9 +1401,6 @@ struct ProfileSetupView: View {
 
     private var activeProfileCard: some View {
         let activeID = activeProfile?.id ?? ""
-        let displayedNickname = savedNickname.isEmpty && !activeID.isEmpty
-            ? ProfileNicknameStore.nickname(for: activeID, defaults: state.defaults)
-            : savedNickname
         return SettingsGroupCard {
             VStack(alignment: .leading, spacing: Theme.Space.s12) {
                 HStack(spacing: Theme.Space.s12) {
@@ -1421,8 +1415,8 @@ struct ProfileSetupView: View {
                             .font(.system(size: 15, weight: .semibold))
                             .foregroundStyle(P.ink)
                             .lineLimit(1)
-                        if !displayedNickname.isEmpty {
-                            Text("Nickname: \(displayedNickname)")
+                        if !savedNickname.isEmpty {
+                            Text("Nickname: \(savedNickname)")
                                 .font(T.caption)
                                 .foregroundStyle(P.ink3)
                                 .lineLimit(1)
@@ -1471,7 +1465,7 @@ struct ProfileSetupView: View {
             }
             .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
             .padding(.vertical, 12)
-            .onChange(of: activeID) { _, nextID in
+            .onChange(of: activeID, initial: true) { _, nextID in
                 savedNickname = nextID.isEmpty ? "" : ProfileNicknameStore.nickname(for: nextID, defaults: state.defaults)
             }
         }
@@ -1588,11 +1582,8 @@ private struct LiveListeningOptionCard: View {
     let action: () -> Void
 
     @ViewState private var hovered = false
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
-        let isDark = colorScheme == .dark
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
         Button(action: action) {
             VStack(alignment: .center, spacing: 10) {
                 LiveListeningAvatarStage(isolateOwner: isolateOwner, ownerSeed: ownerSeed, active: selected)
@@ -1613,18 +1604,7 @@ private struct LiveListeningOptionCard: View {
             .padding(.horizontal, Theme.Space.s12)
             .padding(.vertical, 14)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background {
-                if selected {
-                    // Shared lifted 3D tactile glass surface (pure #FFFFFF light mode, lifted bevel dark mode)
-                    TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.card)
-                } else {
-                    // Quiet flat neutral recessed surface with zero elevation or beige tint
-                    shape.fill(hovered
-                        ? (isDark ? Color.white.opacity(0.065) : Color.black.opacity(0.05))
-                        : (isDark ? Color.white.opacity(0.04) : Color.black.opacity(0.032)))
-                }
-            }
-            .contentShape(shape)
+            .glassControlFace(elevated: selected, hovered: hovered, cornerRadius: Theme.Radius.card)
         }
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }
@@ -1706,8 +1686,8 @@ struct VoiceSignatureEnrollmentSheet: View {
                 }
             }
 
-            TimelineView(.animation(paused: reduceMotion)) { ctx in
-                let t = reduceMotion ? 0.0 : ctx.date.timeIntervalSinceReferenceDate
+            TimelineWhileSeen(framesPerSecond: 60, paused: reduceMotion) { date in
+                let t = reduceMotion ? 0.0 : date.timeIntervalSinceReferenceDate
                 let recording = controller.enrollmentPhase.isRecording
                 let enrolled: Bool = {
                     if case .enrolled = controller.enrollmentPhase { return true }

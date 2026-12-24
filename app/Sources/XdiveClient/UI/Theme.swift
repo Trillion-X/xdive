@@ -205,7 +205,7 @@ public struct ThemeTokens: Codable, Equatable, Sendable {
 
     /// Loads bundled JSON resource data by name from `Tokens/` (or bundle root).
     public static func loadBundledJSON(named name: String, from bundle: Bundle? = nil) -> Data? {
-        let bundles: [Bundle] = bundle.map { [$0] } ?? ProviderLogoAssets.candidateBundles()
+        let bundles: [Bundle] = bundle.map { [$0] } ?? ProviderLogoAssets.candidateBundles
         for resolved in bundles {
             let candidates: [URL?] = [
                 resolved.url(forResource: name, withExtension: "json", subdirectory: "Tokens"),
@@ -508,6 +508,15 @@ public enum Theme {
             }
         }
         return resolved
+    }
+
+    /// Draws `view` again in the look that is selected now, keeping its scroll position, focus and text. SwiftUI holds on
+    /// to a colour it has looked up until light or dark changes, so that setting goes away and comes back.
+    public static func redrawInCurrentLook(_ view: NSView) {
+        let appearance = view.appearance
+        view.appearance = NSAppearance(named: isDark(view.effectiveAppearance) ? .aqua : .darkAqua)
+        view.layoutSubtreeIfNeeded()
+        view.appearance = appearance
     }
 
     /// Concrete CSS variable & look-ref payload for embedded WKWebViews (`screen-layer-host`).

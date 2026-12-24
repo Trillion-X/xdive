@@ -10,20 +10,17 @@ import XdiveCore
 extension OpenedScreensTests {
     /// Reads the heading each pane draws, not the name of the pane that was asked for.
     @Test func everyPaneOpensAsItself() async throws {
-        // SwiftUI describes its views only while something like a screen reader asks.
-        let reading = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
-        _ = NSApplication.shared
-        NSApp.accessibilitySetValue(true, forAttribute: reading)
-        defer { NSApp.accessibilitySetValue(false, forAttribute: reading) }
-        let navigation = SettingsNavigationState()
-        let window = hidden(SettingsView(state: try sampleState(), navigation: navigation), size: CGSize(width: 820, height: 600))
-        for pane in SettingsView.Pane.allCases {
-            navigation.navigate(to: pane)
-            try await settle(window, 12)
-            let words = labels(in: window.contentView)
-            let drawn = SettingsView.Pane.allCases.filter { heading in words.contains { $0.contains(heading.subtitle) } }
-            #expect(drawn == [pane])
-            #expect(ScreenOpener().row(pane.address)?.title == pane.rawValue)
+        try await withAScreenReader {
+            let navigation = SettingsNavigationState()
+            let window = hidden(SettingsView(state: try sampleState(), navigation: navigation), size: CGSize(width: 820, height: 600))
+            for pane in SettingsView.Pane.allCases {
+                navigation.navigate(to: pane)
+                try await settle(window, 12)
+                let words = labels(in: window.contentView)
+                let drawn = SettingsView.Pane.allCases.filter { heading in words.contains { $0.contains(heading.subtitle) } }
+                #expect(drawn == [pane])
+                #expect(ScreenOpener().row(pane.address)?.title == pane.rawValue)
+            }
         }
     }
 
@@ -89,8 +86,17 @@ extension OpenedScreensTests {
     }
 }
 
+/// SwiftUI describes its views only while something like a screen reader asks.
+@MainActor func withAScreenReader(_ look: () async throws -> Void) async rethrows {
+    let reading = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
+    _ = NSApplication.shared
+    NSApp.accessibilitySetValue(true, forAttribute: reading)
+    defer { NSApp.accessibilitySetValue(false, forAttribute: reading) }
+    try await look()
+}
+
 /// What a screen reader would say for each thing in the view.
-@MainActor private func labels(in element: Any?, depth: Int = 0) -> [String] {
+@MainActor func labels(in element: Any?, depth: Int = 0) -> [String] {
     guard let element = element as? NSObject, depth < 60 else { return [] }
     func ask(_ name: String) -> Any? {
         let question = NSSelectorFromString(name)
