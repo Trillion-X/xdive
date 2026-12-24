@@ -38,7 +38,40 @@ struct RoomLinkShareListTests {
         #expect(share.isLive)
         list.sharingServicePicker(picker, didChoose: service)
         #expect(share.isLive)
-        #expect(held == [false, false, false], "the Invite view is let go every time the list closes")
+        #expect(held == [false], "the Invite view is let go once, when the list closes")
+    }
+
+    /// A window that can go away without ever having been on the screen.
+    private final class Window: NSWindow {
+        private var there = true
+        override var isVisible: Bool { there }
+        func goAway() {
+            willChangeValue(for: \.isVisible)
+            there = false
+            didChangeValue(for: \.isVisible)
+        }
+    }
+
+    @Test func theInviteViewIsLetGoWhenItsWindowGoesAwayOrTheLinkStopsWorking() async throws {
+        for goes in ["window", "link gone", "link changed", "nothing"] {
+            let share = await linkOnlyRoom()
+            var held: [Bool] = []
+            let list = RoomLinkShareList(link: try #require(share.shareLink), sharing: share) { held.append($0) }
+            let window = Window(contentRect: .zero, styleMask: [], backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            list.closeWithout(window)
+            #expect(held.isEmpty)
+            switch goes {
+            case "window": window.goAway()
+            case "link gone": share.shareLink = nil
+            case "link changed": share.shareLink = "https://join.example/r/room-2#t=p"
+            default: share.shareLink = share.shareLink
+            }
+            #expect(held == (goes == "nothing" ? [] : [false]), "\(goes)")
+            list.sharingServicePicker(picker, didChoose: nil)
+            #expect(held == [false], "\(goes)")
+            #expect(!share.isLive)
+        }
     }
 
     @Test func aLinkThatIsGoneOrChangedStartsNothing() async throws {

@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// The Mac's own share list, for a room's link. Opening it starts nothing. Picking a way to send it does, because the
@@ -14,6 +15,8 @@ final class RoomLinkShareList: NSObject, @preconcurrency NSSharingServicePickerD
     private let sharing: LiveSurfaceShareController
     private let onOpenChanged: (Bool) -> Void
     private var picker: NSSharingServicePicker?
+    private var watching: [AnyCancellable] = []
+    private var isOpen = true
 
     init(link: String, sharing: LiveSurfaceShareController, onOpenChanged: @escaping (Bool) -> Void) {
         self.link = link
@@ -22,13 +25,14 @@ final class RoomLinkShareList: NSObject, @preconcurrency NSSharingServicePickerD
     }
 
     static func open(_ link: String, sharing: LiveSurfaceShareController, from view: NSView, onOpenChanged: @escaping (Bool) -> Void) {
-        guard view.window != nil, let items = items(link) else { return }
+        guard let window = view.window, let items = items(link) else { return }
         let list = RoomLinkShareList(link: link, sharing: sharing, onOpenChanged: onOpenChanged)
         current = list
         let picker = NSSharingServicePicker(items: items)
         picker.delegate = list
         list.picker = picker
         onOpenChanged(true)
+        list.closeWithout(window)
         picker.show(relativeTo: view.bounds, of: view, preferredEdge: .minY)
     }
 
@@ -38,9 +42,30 @@ final class RoomLinkShareList: NSObject, @preconcurrency NSSharingServicePickerD
         return ["Come join me, I'm sharing my screen.", url]
     }
 
+    /// macOS doesn't report a list that ends because the window under it went away (seen on macOS 15.7), and Invite would
+    /// stay on the screen for good. A list with a link that no longer works closes too, before anybody sends it.
+    func closeWithout(_ window: NSWindow) {
+        watching = [
+            window.publisher(for: \.isVisible).filter { !$0 }.sink { [weak self] _ in MainActor.assumeIsolated { self?.close() } },
+            sharing.$shareLink.filter { [link] in $0 != link }.sink { [weak self] _ in MainActor.assumeIsolated { self?.close() } },
+        ]
+    }
+
+    private func close() {
+        picker?.close()
+        ended()
+    }
+
+    private func ended() {
+        guard isOpen else { return }
+        isOpen = false
+        watching = []
+        onOpenChanged(false)
+    }
+
     /// `service` is nil when the list was closed without a pick.
     func sharingServicePicker(_ picker: NSSharingServicePicker, didChoose service: NSSharingService?) {
-        onOpenChanged(false)
+        ended()
         // The room may have closed, or its link changed, while the list was open.
         if service != nil, sharing.shareLink == link { sharing.linkHandedOut() }
     }
