@@ -2161,40 +2161,9 @@ struct SettingsSegmentedControl<Selection: Hashable>: View {
         let isDark = colorScheme == .dark
         let trackInset: CGFloat = 2
         let trackShape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-        let thumbRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: trackInset)
 
         HStack(spacing: 2) {
-            ForEach(Array(options.enumerated()), id: \.offset) { _, option in
-                let isSelected = selection == option.value
-                let isHovered = hovered == option.value
-                Button {
-                    withAnimation(Theme.Motion.snappy) {
-                        selection = option.value
-                    }
-                } label: {
-                    Text(option.label)
-                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? P.ink : P.ink2)
-                        .lineLimit(1)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 24)
-                        .background {
-                            if isSelected {
-                                TactileButtonFace(primary: false, pressed: false, cornerRadius: thumbRadius)
-                            } else if isHovered && isEnabled {
-                                RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
-                                    .fill(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
-                            }
-                        }
-                        .contentShape(RoundedRectangle(cornerRadius: thumbRadius, style: .continuous))
-                }
-                .buttonStyle(TactilePressStyle())
-                .onHover { over in
-                    hovered = over ? option.value : (hovered == option.value ? nil : hovered)
-                }
-                .accessibilityLabel("\(accessibilityLabel): \(option.label)")
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
-            }
+            ForEach(Array(options.enumerated()), id: \.offset) { _, option in segment(option) }
         }
         .padding(trackInset)
         .frame(height: TactileButtonStyle.height)
@@ -2206,6 +2175,41 @@ struct SettingsSegmentedControl<Selection: Hashable>: View {
         )
         .opacity(isEnabled ? 1.0 : 0.5)
         .animation(Theme.Motion.snappy, value: selection)
+    }
+
+    private func segment(_ option: (value: Selection, label: String)) -> some View {
+        let thumbRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 2)
+        let over: Color = colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)
+        let ink: Color = selection == option.value ? P.ink : P.ink2
+        let isSelected = selection == option.value
+        let isHovered = hovered == option.value
+        return Button {
+            withAnimation(Theme.Motion.snappy) {
+                selection = option.value
+            }
+        } label: {
+            Text(option.label)
+                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                .foregroundStyle(ink)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .frame(height: 24)
+                .background {
+                    if isSelected {
+                        TactileButtonFace(primary: false, pressed: false, cornerRadius: thumbRadius)
+                    } else if isHovered && isEnabled {
+                        RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
+                            .fill(over)
+                    }
+                }
+                .contentShape(RoundedRectangle(cornerRadius: thumbRadius, style: .continuous))
+        }
+        .buttonStyle(TactilePressStyle())
+        .onHover { over in
+            hovered = over ? option.value : (hovered == option.value ? nil : hovered)
+        }
+        .accessibilityLabel("\(accessibilityLabel): \(option.label)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

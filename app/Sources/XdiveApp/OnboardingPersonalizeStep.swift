@@ -307,6 +307,8 @@ private struct PersonalizeInlineNameField: View {
         let isDark = colorScheme == .dark
         let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.segment, style: .continuous)
+        let font: Font = .system(size: hasText ? 14 : 13.5, weight: hasText ? .semibold : .regular)
+        let strength: Double = isDark ? (focused ? 0.095 : hovered ? 0.075 : 0.05) : (focused ? 0.94 : hovered ? 0.84 : 0.70)
 
         VStack(alignment: .leading, spacing: 1) {
             if hasText {
@@ -318,7 +320,7 @@ private struct PersonalizeInlineNameField: View {
 
             if isStatic {
                 Text(hasText ? text : placeholder)
-                    .font(.system(size: hasText ? 14 : 13.5, weight: hasText ? .semibold : .regular))
+                    .font(font)
                     .foregroundStyle(hasText ? P.ink : P.ink3)
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -329,7 +331,7 @@ private struct PersonalizeInlineNameField: View {
                     prompt: Text(placeholder).foregroundStyle(P.ink3)
                 )
                 .textFieldStyle(.plain)
-                .font(.system(size: hasText ? 14 : 13.5, weight: hasText ? .semibold : .regular))
+                .font(font)
                 .foregroundStyle(P.ink)
                 .focused($focused)
                 .lineLimit(1)
@@ -337,15 +339,7 @@ private struct PersonalizeInlineNameField: View {
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, minHeight: 42, maxHeight: 42, alignment: .leading)
-        .background {
-            shape.fill(
-                focused
-                    ? (isDark ? Color.white.opacity(0.095) : Color.white.opacity(0.94))
-                    : (hovered
-                        ? (isDark ? Color.white.opacity(0.075) : Color.white.opacity(0.84))
-                        : (isDark ? Color.white.opacity(0.05) : Color.white.opacity(0.70)))
-            )
-        }
+        .background { shape.fill(Color.white.opacity(strength)) }
         .overlay {
             if focused {
                 shape.strokeBorder(P.focusBorder.opacity(0.45), lineWidth: 1)
