@@ -296,6 +296,8 @@ function initViewer() {
   let pickedByHand = false;
   let iceServers = [];
   let iceTransportPolicy = 'all';
+  let waysGoodUntil = 0;
+  let askingForWays = null;
   let dataChannelCfg = {
     cursors: { label: 'xdive-cursors', ordered: false, maxRetransmits: 0 },
     control: { label: 'xdive-control', ordered: true },
@@ -2135,16 +2137,37 @@ function initViewer() {
     await entry.pc.addIceCandidate(candidate).catch(() => {});
   }
 
+  // The pass for the relay lasts ten minutes. One past half its life is replaced before the next connection is made or
+  // mended, so a person who comes in late, or whose network drops, still gets through. If that fails, the old one stays.
+  function freshWays() {
+    if (Date.now() >= waysGoodUntil) {
+      waysGoodUntil = Date.now() + 10_000;
+      askingForWays = api(`/rooms/${encodeURIComponent(roomId)}/ice-credentials`, null, 'GET').then((given) => {
+        iceServers = given.ice_servers || iceServers;
+        iceTransportPolicy = given.ice_transport_policy || 'all';
+        waysGoodUntil = Date.now() + (Number(given.ttl_seconds) || 600) * 500;
+      }).catch(() => {});
+    }
+    return askingForWays;
+  }
+
   // No way through was found. Once per connection this asks for the last way in, which only a network that leaves one port
   // open needs; the server often has none to give.
   async function tryAnotherWay(entry) {
     if (!entry.askedLastWay) {
       entry.askedLastWay = true;
       const { ice_servers: more = [] } = await api(`/rooms/${encodeURIComponent(roomId)}/ice-credentials?last_way=1`, null, 'GET').catch(() => ({}));
-      if (entry.pc.connectionState === 'closed') return;
-      if (more.length) entry.pc.setConfiguration({ iceServers: [...iceServers, ...more], iceTransportPolicy });
+      entry.lastWays = more;
     }
-    try { entry.pc.restartIce(); } catch {}
+    await restartConnection(entry);
+  }
+
+  async function restartConnection(entry) {
+    await freshWays();
+    try {
+      entry.pc.setConfiguration({ iceServers: [...iceServers, ...(entry.lastWays || [])], iceTransportPolicy });
+      entry.pc.restartIce();
+    } catch {}
   }
 
   function onConnectionState(entry) {
@@ -2166,9 +2189,7 @@ function initViewer() {
       setStatus('warn', 'Reconnecting');
       clearTimeout(entry.disconnectTimer);
       entry.disconnectTimer = setTimeout(() => {
-        if (entry.pc.connectionState === 'disconnected') {
-          try { entry.pc.restartIce(); } catch {}
-        }
+        if (entry.pc.connectionState === 'disconnected') restartConnection(entry);
       }, 3000);
     } else if (st === 'failed') {
       setStatus('warn', 'Reconnecting');
@@ -2413,7 +2434,7 @@ function initViewer() {
     if (cur && cur.session === sid && cur.pc.connectionState !== 'closed') {
       cur.leftRoom = false;
       if (cur.pc.connectionState === 'failed' || cur.pc.connectionState === 'disconnected') {
-        try { cur.pc.restartIce(); } catch {}
+        restartConnection(cur);
       } else if (cur.unheard || (cur.initiator && cur.pc.signalingState === 'have-local-offer')) {
         // The other page announced itself again, so it may have missed our offer: offer again now.
         armOfferWatch(cur, 300);
@@ -2969,10 +2990,12 @@ function initViewer() {
     }
     if (eventName === 'room.snapshot') {
       await iceReady;
+      await freshWays();
       applySnapshot(data);
       return;
     }
     await iceReady;
+    await freshWays();
     if (eventName === 'surface.published') {
       const { surface } = data;
       surfaces.set(surface.surface_id, surface);
@@ -3060,14 +3083,8 @@ function initViewer() {
     selfId = selfPeer.actor_id || selfId;
     hostId = joined.snapshot.host_actor;
     dataChannelCfg = joined.snapshot.transport?.data_channels || dataChannelCfg;
-    try {
-      const creds = await api(`/rooms/${encodeURIComponent(roomId)}/ice-credentials`, null, 'GET');
-      iceServers = creds.ice_servers || joined.snapshot.transport?.ice_servers || [];
-      iceTransportPolicy = creds.ice_transport_policy || 'all';
-    } catch {
-      iceServers = joined.snapshot.transport?.ice_servers || [];
-      iceTransportPolicy = 'all';
-    }
+    iceServers = joined.snapshot.transport?.ice_servers || [];
+    await freshWays();
     resolveIceReady();
 
     bridge?.setState({ actor: selfPeer.actor_id });

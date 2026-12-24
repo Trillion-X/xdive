@@ -30,7 +30,8 @@ base64url here is always without `=` at the end.
    - `snapshot.host_actor` is the host's id. `snapshot.peers` are the people here, **you too**: leave out your own id.
    - `snapshot.surfaces` are the shared screens. `snapshot.active_surface_id` is the one the room is looking at, or `null`.
    - `snapshot.transport.data_channels` has the two message lanes, `cursors` and `control` (step 6).
-2. `GET /rooms/<room id>/ice-credentials`. Give its `ice_servers` and `ice_transport_policy` to WebRTC. They last 10 minutes.
+2. `GET /rooms/<room id>/ice-credentials`. Give its `ice_servers` and `ice_transport_policy` to WebRTC. They last
+   `ttl_seconds`, 10 minutes today. Before you connect to somebody or restart ICE later than that, ask again: an old one gets no relay.
    If a connection fails, ask once with `?last_way=1` and add what comes back, which may be an empty list. Then restart ICE.
 3. `GET /rooms/<room id>/events`, and keep it open. It is a server-sent event stream: `event:` is the name, `data:` is JSON,
    a line that starts with `:` only keeps the line open. The first event is `room.snapshot`.

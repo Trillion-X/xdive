@@ -1055,6 +1055,53 @@ test('R27: when no way gets through, the page says what to do, and the picture c
   }
 });
 
+// A relay pass lasts ten minutes, a call lasts longer. Here one lasts two seconds.
+test('R16: somebody who comes in late, or loses the network late, gets a relay pass that is still good', { timeout: 120000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    for (const name of ['host', 'ben']) people.push(await newPerson(env.browser, env.relay, name, DESKTOP));
+    const [host, ben] = people;
+    let given = 0;
+    await host.context.addInitScript(() => {
+      const Real = window.RTCPeerConnection;
+      const pass = (pc) => Number(/pass-(\d+)/.exec(JSON.stringify(pc.getConfiguration().iceServers))?.[1]);
+      window.__passes = [];
+      window.RTCPeerConnection = class extends Real {
+        constructor(c) { super(c); window.__pc = this; window.__passes.push(['new', pass(this)]); }
+        restartIce() { window.__passes.push(['restart', pass(this)]); return super.restartIce(); }
+      };
+    });
+    await host.context.route(/ice-credentials$/, (route) => {
+      given += 1;
+      return route.fulfill({ json: { ok: true, ttl_seconds: 2, ice_servers: [{ urls: [`stun:pass-${given}.example:3478`] }] } });
+    });
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    const invite = await inviteByHost(host, 'Ben');
+    await sleep(1500);
+    const before = given;
+    await ben.page.goto(invite);
+    assert.ok(await waitLive(ben.page, 30000));
+    const [[how, number]] = await host.page.evaluate(() => window.__passes);
+    assert.ok(how === 'new' && number > before, `the connection to Ben was made with pass ${number}, and ${before} had run out`);
+    await sleep(1500);
+    const later = given;
+    await host.page.evaluate(() => {
+      Object.defineProperty(window.__pc, 'connectionState', { configurable: true, get: () => 'failed' });
+      window.__pc.dispatchEvent(new Event('connectionstatechange'));
+      delete window.__pc.connectionState;
+    });
+    assert.ok(await until(() => host.page.evaluate((n) => window.__passes.some(([w, p]) => w === 'restart' && p > n), later), { timeout: 10000 }), 'and so was the restart');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
 // On a phone the faces are too small to press one by one: together they open everybody's names, big enough for a finger.
 test('R5: on a phone a press on the faces lists everybody, and one on a name goes along with them', { timeout: 120000, skip: SKIP }, async () => {
   const env = await setupEnv();

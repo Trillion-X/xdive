@@ -32,15 +32,25 @@ function world({ off = new Set(), refuses = new Set(), slow = {} } = {}) {
     }
     close() { sockets.delete(this); }
   }
-  return { Socket, seen, sockets };
+  return { Socket, seen, sockets, few: off.size + refuses.size > 0 };
 }
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Nothing is stored, so a note said before the other one listens is gone. Whoever calls says it again until it is heard. */
+async function sayUntilHeard(from, words, heard) {
+  for (let i = 0; i < 50 && !heard.includes(words); i += 1) {
+    from.say(words);
+    await wait(100);
+  }
+  assert.ok(heard.includes(words), `"${words}" was heard`);
+}
+const until = async (yes) => { for (let i = 0; i < 100 && !yes(); i += 1) await wait(20); };
 async function pair(t, w, more = {}, others = {}) {
   const heard = { ana: [], ben: [] };
   const open = (who, extra) => openMeeting({ secret, roomId: 'room-1', networks: NETWORKS, WebSocket: w.Socket, onNote: (n) => heard[who].push(n), ...more, ...extra });
   const [ana, ben] = await Promise.all([open('ana', {}), open('ben', others)]);
   t.after(() => { ana.close(); ben.close(); });
+  await until(() => ana.networks().length === 5 && ben.networks().length === 5 || w.few);
   return { ana, ben, heard };
 }
 
@@ -48,9 +58,10 @@ test('what one says the other hears once, though five networks carry it', async 
   const w = world();
   const { ana, ben, heard } = await pair(t, w);
   ana.say({ type: 'offer', sdp: 'v=0 hello' });
-  await wait(60);
+  await until(() => heard.ben.length);
   ben.say({ type: 'answer' });
-  await wait(60);
+  await until(() => heard.ana.length);
+  await wait(60); // time for the four other copies
   assert.deepEqual(heard, { ben: [{ type: 'offer', sdp: 'v=0 hello' }], ana: [{ type: 'answer' }] });
   assert.equal(new Set(w.seen.map((s) => s.url)).size, 5);
 });
@@ -59,7 +70,7 @@ test('things said close together go in two notes, in order', async (t) => {
   const w = world();
   const { ana, heard } = await pair(t, w);
   for (let i = 0; i < 20; i += 1) ana.say(i);
-  await wait(300);
+  await until(() => heard.ben.length === 20);
   assert.deepEqual(heard.ben, Array.from({ length: 20 }, (_, i) => i));
   assert.equal(new Set(w.seen.map((s) => s.event.id)).size, 2);
 });
@@ -87,19 +98,15 @@ test('another link hears nothing, even in the same room', async (t) => {
 test('any one network can be gone, and so can the five that would be used first', async (t) => {
   for (const gone of [...NETWORKS.map((n) => [n]), NETWORKS.slice(0, 5), NETWORKS.slice(2)]) {
     const { ana, heard } = await pair(t, world({ off: new Set(gone) }));
-    ana.say('hello');
-    await wait(60);
-    assert.deepEqual(heard.ben, ['hello'], `without ${gone}`);
+    await sayUntilHeard(ana, `without ${gone}`, heard.ben);
   }
 });
 
 test('a network that takes no notes is left for another one', async (t) => {
   const w = world({ refuses: new Set(NETWORKS.slice(0, 4)) });
   const { ana, ben, heard } = await pair(t, w);
-  ana.say('one');
-  ben.say('two');
-  await wait(100);
-  assert.deepEqual(heard, { ben: ['one'], ana: ['two'] });
+  await sayUntilHeard(ana, 'one', heard.ben);
+  await sayUntilHeard(ben, 'two', heard.ana);
   assert.ok(ana.networks().every((n) => !NETWORKS.slice(0, 4).includes(n)));
 });
 
@@ -112,15 +119,13 @@ test('something said before my own networks are open goes out when they are', as
   const ana = await open(() => {});
   t.after(() => { ana.close(); ben.close(); });
   ana.say('early');
-  await wait(120);
+  await until(() => heard.length);
   assert.deepEqual(heard, ['early']);
 });
 
 test('two clocks five minutes apart meet over midnight', async (t) => {
   const midnight = 20_000 * 86_400_000;
   const { ana, ben, heard } = await pair(t, world(), { now: () => midnight - 120_000 }, { now: () => midnight + 180_000 });
-  ana.say('before');
-  ben.say('after');
-  await wait(60);
-  assert.deepEqual(heard, { ben: ['before'], ana: ['after'] });
+  await sayUntilHeard(ana, 'before', heard.ben);
+  await sayUntilHeard(ben, 'after', heard.ana);
 });
