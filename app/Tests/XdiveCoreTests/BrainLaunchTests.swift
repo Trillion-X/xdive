@@ -195,7 +195,6 @@ import Testing
         // A stored value that is not a known code never reaches the command line.
         #expect(BrainLaunch.Voice(language: "--provider").serveArguments == [])
         #expect(BrainLaunch.Voice(language: "xx").serveArguments == [])
-        #expect(BrainLaunch.Voice.localURL.hasPrefix("http://127.0.0.1:"))
         // With the answer routes file found, `local` hears with the row's model in the brain; none found, the Whisper server.
         #expect(BrainLaunch.Voice(local: true, answerRoutes: "/p/tools/route-model-calls/src/model-routes.json").serveArguments
             == ["--stt", "local", "--answer-routes", "/p/tools/route-model-calls/src/model-routes.json"])

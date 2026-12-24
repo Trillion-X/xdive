@@ -1,8 +1,8 @@
 """Verification suite for Worker #9 legacy relics cleanup & PR #40 hold-and-resume (v3, v4, v8, v39, v58).
 
 Covers:
-1. BrainLaunch.swift (v3, v58): no hardcoded whisper-local :8178 URL, DATA-configured STT endpoint
-   and native Parakeet default (`parakeet:v3`) with validated optional user override.
+1. BrainLaunch.swift (v3, v58): no hardcoded whisper-local :8178 URL, and native Parakeet default
+   (`parakeet:v3`) with validated optional user override.
 2. protocol/ (v58, v3): canonical `protocol/xdive-protocol.v1.json`, wire parity with
    documented compat alias `protocol/freefall-protocol.v1.json`, clean schema & examples.
 3. tools/voice-local-server/ (v4, v8, v39, v58):
@@ -78,17 +78,13 @@ def _make_wav_bytes(duration_s: float = 0.05, sample_rate: int = 24000) -> bytes
 
 
 # ------------------------------------------------------------------ 1. BrainLaunch.swift (v3, v58)
-def test_brain_launch_has_no_hardcoded_whisper_8178_and_exposes_native_parakeet_and_data_stt():
+def test_brain_launch_has_no_hardcoded_whisper_8178_and_exposes_native_parakeet():
     src = BRAIN_LAUNCH.read_text(encoding="utf-8")
     assert "8178" not in src, "BrainLaunch.swift must not hardcode legacy :8178 port"
     assert 'localURL = "http://127.0.0.1:8178/v1"' not in src
     assert "public static let nativeLocalSTT = LocalSpeechModel.defaultID" in src
-    assert "public static func configuredLocalSTTURL(" in src
-    assert "public static func sttEndpointFromVendors(" in src
-    assert "public static func validatedLoopbackURL(" in src
     assert "public static func nativeLocal(" in src
     assert "public static func isValidSTTOverride(" in src
-    assert "XDIVE_STT_BASE_URL" in src
 
 
 # ------------------------------------------------------------------ 2. protocol/ (v58, v3)

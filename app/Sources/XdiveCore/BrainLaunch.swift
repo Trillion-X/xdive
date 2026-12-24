@@ -369,9 +369,9 @@ public enum BrainLaunch {
     /// Voice settings for the brain the app starts. `local` keeps the audio on
     /// this Mac: speech-to-text runs via the staged DATA route row (`answerRoutes`,
     /// e.g. native `parakeet-mlx`), an on-device speech model (`LocalSpeechModel`,
-    /// default `parakeet:v3`), or an optional DATA/env-configured loopback STT
-    /// endpoint (non-loopback hosts are refused). `language` is an ISO 639-1 code,
-    /// "" = detect. Command and setting names stay English whatever it is.
+    /// default `parakeet:v3`), or the service's own `whisper-local` row. `language`
+    /// is an ISO 639-1 code, "" = detect. Command and setting names stay English
+    /// whatever it is.
     public struct Voice: Equatable, Sendable {
         public var local: Bool
         public var language: String
@@ -416,101 +416,6 @@ public enum BrainLaunch {
         public static let legacyLoopbackSTT = "whisper-local"
         /// Backwards-compatibility alias for legacy callers referencing `BrainLaunch.Voice.localSTT`.
         public static let localSTT = legacyLoopbackSTT
-
-        /// Canonical environment variable for overriding the optional loopback STT endpoint.
-        public static let sttBaseURLEnv = "XDIVE_STT_BASE_URL"
-        /// Legacy environment variable alias for overriding the optional loopback STT endpoint.
-        public static let legacySTTBaseURLEnv = "XDIVE_WHISPER_LOCAL_BASE_URL"
-
-        /// DATA-configured loopback STT endpoint: checks explicit user env override (`XDIVE_STT_BASE_URL`,
-        /// then legacy `XDIVE_WHISPER_LOCAL_BASE_URL` / `FREEFALL_WHISPER_LOCAL_BASE_URL`), then reads
-        /// `vendors.json` DATA (`stt-local`, falling back to compat alias `whisper-local`).
-        public static var localURL: String { configuredLocalSTTURL() }
-
-        /// Validates that a URL string is a plain loopback HTTP endpoint (127.0.0.1, localhost, or ::1)
-        /// with no userinfo, query, or fragment.
-        public static func validatedLoopbackURL(_ raw: String) -> String? {
-            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty,
-                  let components = URLComponents(string: trimmed),
-                  components.scheme?.lowercased() == "http",
-                  let host = components.host?.lowercased(),
-                  ["127.0.0.1", "localhost", "::1"].contains(host),
-                  components.user == nil,
-                  components.password == nil,
-                  components.query == nil,
-                  components.fragment == nil,
-                  components.port.map({ (1...65535).contains($0) }) ?? true
-            else { return nil }
-            var normalized = components
-            if host == "localhost" { normalized.host = "127.0.0.1" }
-            return normalized.url?.absoluteString
-        }
-
-        /// Reads the loopback STT endpoint from a `vendors.json` DATA blob (`stt-local` first, then
-        /// legacy compat key `whisper-local`).
-        public static func sttEndpointFromVendors(_ data: Data, vendor: String = "stt-local",
-                                                  legacyVendor: String = legacyLoopbackSTT) -> String? {
-            guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let vendors = root["vendors"] as? [String: Any] else { return nil }
-            for key in [vendor, legacyVendor] {
-                if let entry = vendors[key] as? [String: Any],
-                   let baseURL = entry["base_url"] as? String,
-                   let valid = validatedLoopbackURL(baseURL) {
-                    return valid
-                }
-            }
-            return nil
-        }
-
-        /// Candidate DATA locations for `vendors.json`: app Resources, staged brain tools in the bundle,
-        /// repo root next to the app, and source-tree checkout during tests.
-        public static func vendorsFileCandidates(resources: URL? = Bundle.main.resourceURL,
-                                                 bundlePath: String = Bundle.main.bundlePath) -> [URL] {
-            var out: [URL] = []
-            if let resources {
-                out.append(resources.appendingPathComponent("vendors.json"))
-            }
-            if bundlePath.hasPrefix("/") {
-                out.append(URL(fileURLWithPath: bundlePath)
-                    .appendingPathComponent("Contents/Resources/brain/tools/route-model-calls/read-data/vendors.json"))
-                let root = URL(fileURLWithPath: BrainLaunch.rootNextTo(bundlePath: bundlePath))
-                out.append(root.appendingPathComponent("tools/route-model-calls/read-data/vendors.json"))
-            }
-            #if DEBUG
-            let sourceRoot = URL(fileURLWithPath: #filePath)
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-                .deletingLastPathComponent()
-            out.append(sourceRoot.appendingPathComponent("tools/route-model-calls/read-data/vendors.json"))
-            #endif
-            return out
-        }
-
-        /// Resolves the loopback STT endpoint from user override env vars first, then `vendors.json` DATA.
-        /// Returns an unpinned loopback base URL (`http://127.0.0.1/v1`) only if no DATA file is readable.
-        public static func configuredLocalSTTURL(environment: [String: String] = ProcessInfo.processInfo.environment,
-                                                 vendorsData: Data? = nil,
-                                                 candidates: [URL]? = nil) -> String {
-            let envCandidates = [
-                environment[sttBaseURLEnv],
-                environment[legacySTTBaseURLEnv],
-                XdiveDataMove.legacyEnv("WHISPER_LOCAL_BASE_URL", in: environment),
-            ]
-            for raw in envCandidates.compactMap({ $0 }) {
-                if let valid = validatedLoopbackURL(raw) { return valid }
-            }
-            if let vendorsData, let fromData = sttEndpointFromVendors(vendorsData) {
-                return fromData
-            }
-            for url in candidates ?? vendorsFileCandidates() {
-                if let data = try? Data(contentsOf: url), let fromFile = sttEndpointFromVendors(data) {
-                    return fromFile
-                }
-            }
-            return "http://127.0.0.1/v1"
-        }
 
         /// Validates an optional user STT spec override so it can never inject CLI flags.
         public static func isValidSTTOverride(_ raw: String) -> Bool {
