@@ -2914,6 +2914,13 @@
             "null"
           ],
           "description": "True while the service holds a live audio or data slot for it."
+        },
+        "character": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The picture that stands for it, as \"set/name\", when the person or the AI chose one."
         }
       }
     },
