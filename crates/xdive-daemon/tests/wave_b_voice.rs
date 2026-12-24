@@ -530,7 +530,9 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
     let mut saw_user_transcript = false;
     let mut saw_say = false;
     let mut saw_clock_report: Option<Value> = None;
-    for _ in 0..24 {
+    // For a time, not for a number of messages: a slow Mac sends more of them before the answer.
+    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while std::time::Instant::now() < give_up {
         let frame = ws_read_json(&mut ws);
         match frame.get("type").and_then(|v| v.as_str()).unwrap_or("") {
             "live.transcript" => {
