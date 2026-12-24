@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import XdiveClient
+import XdiveCore
 
 private func outbound(_ json: String) throws -> RoomMessageOutData {
     try JSONDecoder().decode(RoomMessageOutData.self, from: Data(json.utf8))
