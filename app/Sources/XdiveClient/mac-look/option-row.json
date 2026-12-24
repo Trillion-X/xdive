@@ -1,0 +1,50 @@
+{
+  "sizes": {
+    "regular": {
+      "height": 26,
+      "horizontalPadding": 7,
+      "spacing": 7,
+      "symbolSize": 10.5,
+      "symbolWeight": "semibold",
+      "symbolFrame": 16,
+      "labelSize": 11.5,
+      "checkSize": 10,
+      "checkWeight": "bold"
+    },
+    "compact": {
+      "height": 25,
+      "horizontalPadding": 6,
+      "spacing": 6,
+      "symbolSize": 10,
+      "symbolWeight": "medium",
+      "symbolFrame": 14,
+      "labelSize": 11,
+      "checkSize": 9.5,
+      "checkWeight": "bold"
+    }
+  },
+  "cornerRadius": 6,
+  "spacerMinimum": 4,
+  "labelWeight": "regular",
+  "selectedLabelWeight": "semibold",
+  "labelColour": "ink",
+  "checkColour": "canopy",
+  "fill": {
+    "rest": "#FFFFFF@0",
+    "hover": "glass_well",
+    "selected": "glass_hover"
+  },
+  "tag": {
+    "size": 9.5,
+    "weight": "semibold",
+    "horizontalPadding": 5,
+    "verticalPadding": 1.5,
+    "cornerRadius": 4
+  },
+  "hoverMotion": {
+    "spring": {
+      "response": 0.28,
+      "damping": 0.82
+    }
+  }
+}

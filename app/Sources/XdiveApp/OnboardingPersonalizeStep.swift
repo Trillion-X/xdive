@@ -359,7 +359,7 @@ private struct PersonalizeInlineNameField: View {
 
 /// Tall equal-width Liquid Glass showcase card for one Personalize pillar:
 /// large continuously animated motion graphic (smoothly glowing emerald green when done),
-/// crisp centered title + 2–3 word micro-line, and full-width unified `SecondaryButton`
+/// crisp centered title + 2–3 word micro-line, and full-width unified `ScreenLookTactileButton`
 /// strictly labelled `"Set up"` or `"Update"`.
 private struct PersonalizePillarCard: View {
     let kind: ProfileSetupKind
@@ -402,11 +402,7 @@ private struct PersonalizePillarCard: View {
 
             Spacer(minLength: 18)
 
-            Button(action: action) {
-                Text(buttonTitle)
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(SecondaryButton())
+            ScreenLookTactileButton(title: buttonTitle, variant: .secondary, fillsWidth: true, action: action)
             .obControl(
                 "\(kind.title): \(buttonTitle)",
                 hint: hint,

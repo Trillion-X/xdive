@@ -1,15 +1,15 @@
 import AppKit
 import QuartzCore
+import ScreenLookMacChrome
 import SwiftUI
 
-private struct LivingAvatarStaticKey: EnvironmentKey { static let defaultValue = false }
 private struct AvatarStyleOverrideKey: EnvironmentKey { static let defaultValue: AvatarStylePreference? = nil }
 
 public extension EnvironmentValues {
-    /// True inside deterministic static PNG renders (`ImageRenderer` / `--shot`). Always false in the live app.
+    /// xdive's name for `livingFaceStill`: a still picture is drawn (`ImageRenderer`, `--shot`). Always false in the live app.
     var livingAvatarStatic: Bool {
-        get { self[LivingAvatarStaticKey.self] }
-        set { self[LivingAvatarStaticKey.self] = newValue }
+        get { livingFaceStill }
+        set { livingFaceStill = newValue }
     }
 
     /// Optional per-subtree avatar style override (used by Settings visual previews and comparison shots).

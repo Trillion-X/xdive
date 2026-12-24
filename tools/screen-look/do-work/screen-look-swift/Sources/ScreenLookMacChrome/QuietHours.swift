@@ -115,7 +115,7 @@ public enum QuietHours {
     }
 
     /// The second app's schedule windows as quiet-hour rows. Windows whose posture does not ask for quiet are dropped;
-    /// rows with a bad clock or no valid day are dropped. Mirrors `quietHoursFromVoiceSchedules` on the rules side.
+    /// rows with a bad clock or no valid day are dropped.
     public static func rows(fromVoiceSchedules windows: [VoiceScheduleWindow]) -> [QuietHoursRow] {
         windows.compactMap { window in
             let posture = (window.posture ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

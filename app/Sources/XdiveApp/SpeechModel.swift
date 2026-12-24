@@ -1,4 +1,5 @@
 import Foundation
+import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
 import SwiftUI
@@ -186,7 +187,7 @@ struct SpeechRecognitionSection: View {
                     isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })
                 )
 
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: "Language",
                     help: SettingsHelpCatalog.voiceLanguage
                 ) {
@@ -203,7 +204,7 @@ struct SpeechRecognitionSection: View {
                     )
                 }
 
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: "Understand speech with",
                     subtitle: cloudConfigured ? nil : "Cloud hidden until an OpenAI, Deepgram, or Groq key is saved",
                     help: SettingsHelpCatalog.speechRecognition
@@ -224,7 +225,7 @@ struct SpeechRecognitionSection: View {
             SettingsSection(title: "Models on this computer") {
                 if models.available {
                     if models.needsRuntime {
-                        ScreenLookSettingsRow(
+                        SettingsRow(
                             title: "On-device speech runtime",
                             subtitle: "Included in xdive.dmg; for source builds run: make app"
                         ) {
@@ -235,7 +236,7 @@ struct SpeechRecognitionSection: View {
                     }
                     ForEach(LocalSpeechModel.all) { row($0) }
                 } else {
-                    ScreenLookSettingsRow(
+                    SettingsRow(
                         title: "On-device speech runtime",
                         subtitle: "Built natively in Rust + Swift — run: make app"
                     ) {
@@ -259,7 +260,7 @@ struct SpeechRecognitionSection: View {
             return models.removalErrors[m.id]
         }()
 
-        return ScreenLookSettingsRow(
+        return SettingsRow(
             title: m.name,
             subtitle: errorLine ?? m.size,
             subtitleColor: errorLine != nil ? P.cutaway : P.ink3,
@@ -284,7 +285,7 @@ struct SpeechRecognitionSection: View {
                     }
                 case .ready:
                     if state.speechModel == m.id {
-                        ScreenLookBadgePill(text: "In use", tone: P.landed)
+                        StatusPill("In use", tone: P.landed)
                     }
                     ScreenLookTactileButton(title: "Remove", variant: .destructive) {
                         if state.speechModel == m.id { state.speechModel = "" }

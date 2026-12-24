@@ -1872,54 +1872,6 @@ public final class StickerMediaPickerModel: ObservableObject {
     }
 }
 
-/// The picker's tabs on one recessed track, the open one lifted.
-private struct StickerMediaTabs: View {
-    let open: StickerMediaPickerTab
-    let choose: (StickerMediaPickerTab) -> Void
-    @ViewState private var hovered: StickerMediaPickerTab?
-    @Environment(\.colorScheme) private var colorScheme
-
-    private var isDark: Bool { colorScheme == .dark }
-    private var track: RoundedRectangle { RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous) }
-    private var thumb: RoundedRectangle { RoundedRectangle(cornerRadius: thumbRadius, style: .continuous) }
-    private var thumbRadius: CGFloat { Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 2) }
-
-    var body: some View {
-        HStack(spacing: 2) { ForEach(StickerMediaPickerTab.allCases, id: \.self, content: tab) }
-            .padding(2)
-            .frame(height: ScreenLookControlMetrics.height)
-            .background(track.fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055)))
-            .overlay(track.strokeBorder(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.06), lineWidth: 0.5))
-            .animation(Theme.Motion.snappy, value: open)
-    }
-
-    private func tab(_ one: StickerMediaPickerTab) -> some View {
-        let isOpen = one == open
-        return Button { withAnimation(Theme.Motion.snappy) { choose(one) } } label: {
-            Text(one.title)
-                .font(.system(size: 12, weight: isOpen ? .semibold : .medium))
-                .foregroundStyle(isOpen ? Theme.Palette.ink : Theme.Palette.ink2)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .frame(height: 24)
-                .background { face(isOpen: isOpen, isHovered: hovered == one) }
-                .contentShape(thumb)
-        }
-        .buttonStyle(TactilePressStyle())
-        .onHover { over in hovered = over ? one : (hovered == one ? nil : hovered) }
-        .accessibilityLabel("Media picker: \(one.title)")
-        .accessibilityAddTraits(isOpen ? .isSelected : [])
-    }
-
-    @ViewBuilder private func face(isOpen: Bool, isHovered: Bool) -> some View {
-        if isOpen {
-            TactileButtonFace(primary: false, pressed: false, cornerRadius: thumbRadius)
-        } else if isHovered {
-            thumb.fill(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
-        }
-    }
-}
-
 /// Finds GIFs, memes and our own stickers, and puts the one you press on the layer.
 public struct StickerGifMemePickerView: View {
     @StateObject private var model: StickerMediaPickerModel
@@ -1969,7 +1921,10 @@ public struct StickerGifMemePickerView: View {
             .fill(Theme.Palette.glassWell)
     }
 
-    private var tabs: some View { StickerMediaTabs(open: model.selectedTab) { model.selectTab($0) } }
+    private var tabs: some View {
+        ScreenLookSegmentedControl(selection: Binding(get: { model.selectedTab }, set: { model.selectTab($0) }),
+                                   options: StickerMediaPickerTab.allCases.map { (value: $0, label: $0.title) }, accessibilityLabel: "Media picker")
+    }
 
     // MARK: The search
 

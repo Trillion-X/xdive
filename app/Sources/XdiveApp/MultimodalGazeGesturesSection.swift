@@ -8,6 +8,7 @@
 import AppKit
 import AVFoundation
 import Foundation
+import ScreenLookMacChrome
 import SharedCameraBus
 import SwiftUI
 import XdiveClient
@@ -550,7 +551,7 @@ struct MultimodalGazeGesturesSection: View {
                 subtitle: "Pick how the pointer looks on screen"
             ) {
                 if cursorSkinOptions.count <= 3 {
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: activeSkinSelection,
                         options: cursorSkinOptions,
                         accessibilityLabel: "Eye cursor skin"

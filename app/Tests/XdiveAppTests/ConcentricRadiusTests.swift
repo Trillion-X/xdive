@@ -66,34 +66,6 @@ import XdiveCore
     }
 
     @Test func sharedControlsSatisfyConcentricInvariants() {
-        // CanopySwitch: 7pt track - 2pt inset == 5pt thumb.
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: CanopySwitch.trackCornerRadius,
-                inner: CanopySwitch.thumbCornerRadius,
-                insetX: CanopySwitch.trackInset,
-                insetY: CanopySwitch.trackInset
-            )
-        )
-
-        // ScreenLookTactileSlider: 4pt track - 1pt inset == 3pt active fill (normal), 3pt - 1pt == 2pt (compact).
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: ScreenLookTactileSliderMetrics.trackCornerRadius,
-                inner: ScreenLookTactileSliderMetrics.fillCornerRadius,
-                insetX: ScreenLookTactileSliderMetrics.trackFillInset,
-                insetY: ScreenLookTactileSliderMetrics.trackFillInset
-            )
-        )
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: ScreenLookTactileSliderMetrics.compactTrackCornerRadius,
-                inner: ScreenLookTactileSliderMetrics.compactFillCornerRadius,
-                insetX: ScreenLookTactileSliderMetrics.compactTrackFillInset,
-                insetY: ScreenLookTactileSliderMetrics.compactTrackFillInset
-            )
-        )
-
         // ScreenLookMetrics: 10pt control - 2pt inset == 8pt nested control.
         #expect(
             Theme.Radius.isConcentric(

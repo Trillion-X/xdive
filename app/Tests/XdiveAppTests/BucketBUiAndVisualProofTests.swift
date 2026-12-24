@@ -533,7 +533,6 @@ private struct BucketBSettingsWindowProof<Detail: View>: View {
 
                 detail()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .toggleStyle(CanopySwitch())
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

@@ -1,0 +1,35 @@
+{
+  "cornerRadius": 10,
+  "horizontalPadding": 10,
+  "verticalPadding": 6,
+  "verticalPaddingWithSubtitle": 6,
+  "minHeight": null,
+  "minHeightWithSubtitle": null,
+  "spacing": 8,
+  "textSpacing": 1.5,
+  "trailingGap": 10,
+  "dot": { "size": 7, "frame": 15 },
+  "symbol": {
+    "size": 11.5,
+    "weight": "medium",
+    "frame": 15,
+    "tones": { "rest": "ink_2", "hover": "ink_2", "selected": "canopy", "destructive": "cutaway" }
+  },
+  "label": {
+    "size": 12.5,
+    "weight": "medium",
+    "selectedWeight": "semibold",
+    "tones": { "rest": "ink", "hover": "ink", "selected": "ink", "destructive": "cutaway" }
+  },
+  "subtitle": { "size": 10.5, "lines": 2, "colour": "ink_3" },
+  "checkmark": { "symbol": "checkmark", "size": 10.5, "weight": "semibold", "colour": "canopy" },
+  "trailing": { "font": { "size": 11, "weight": "regular", "monospacedDigits": true }, "colour": "ink_3" },
+  "fill": {
+    "rest": "#FFFFFF@0",
+    "hover": "glass_hover",
+    "selected": "glass_well",
+    "destructiveHover": "glass_hover"
+  },
+  "hoverMotion": null,
+  "disabledOpacity": 0.5
+}

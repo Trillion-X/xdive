@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ScreenLookMacChrome
 import SwiftUI
 import Testing
 import XdiveClient
@@ -166,21 +167,20 @@ import XdiveClient
             .deletingLastPathComponent() // Tests
             .deletingLastPathComponent() // app
         let sourcesDir = appRoot.appendingPathComponent("Sources/XdiveApp")
-        let sliderFile = appRoot.appendingPathComponent("Sources/XdiveClient/UI/ActorHoverGlanceCard.swift")
+        let sliderFile = appRoot.appendingPathComponent("../tools/screen-look/do-work/screen-look-swift/Sources/ScreenLookMacChrome/Parts/Slider.swift")
 
         let gazeSrc = try String(contentsOf: sourcesDir.appendingPathComponent("MultimodalGazeGesturesSection.swift"), encoding: .utf8)
         let profileControlsSrc = try String(contentsOf: sourcesDir.appendingPathComponent("ProfileControlsSettingsViews.swift"), encoding: .utf8)
         let settingsSrc = try String(contentsOf: sourcesDir.appendingPathComponent("SettingsView.swift"), encoding: .utf8)
         let sliderSrc = try String(contentsOf: sliderFile, encoding: .utf8)
 
-        // Eye tracking section uses canonical Screen Look controls (zero raw switches / SecondaryButton / custom camera popover)
+        // Eye tracking section uses canonical Screen Look controls (zero raw switches / raw buttons / custom camera popover)
         #expect(!gazeSrc.contains(".toggleStyle(.switch)"))
-        #expect(!gazeSrc.contains("SecondaryButton()"))
         #expect(!gazeSrc.contains("cameraPickerPopover"))
         #expect(gazeSrc.contains("SettingsSection(title: \"Eye tracking & blinks\")"))
         #expect(gazeSrc.contains("SettingsSection(title: \"Blink & face actions\")"))
         #expect(gazeSrc.contains("SettingsToggleRow("))
-        #expect(gazeSrc.contains("SettingsSegmentedControl("))
+        #expect(gazeSrc.contains("ScreenLookSegmentedControl("))
         #expect(gazeSrc.contains("ScreenLookDropdown("))
         #expect(gazeSrc.contains("ScreenLookTactileButton("))
         #expect(gazeSrc.contains("title: \"Calibrate\""))
@@ -210,7 +210,7 @@ import XdiveClient
             #expect(!gazeViewSrc.contains(forbidden), "Forbidden string '\(forbidden)' leaked in MultimodalGazeGesturesSection view")
         }
 
-        // Slider P0 fix invariants in ActorHoverGlanceCard.swift
+        // A slider never moves its window, and shows no ring round itself
         #expect(sliderSrc.contains("mouseDownCanMoveWindow: Bool { false }"))
         #expect(sliderSrc.contains(".focusEffectDisabled()"))
 

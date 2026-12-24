@@ -227,12 +227,12 @@ import XdiveCore
         #expect(SettingsView.Pane.allCases.contains(.layers))
         #expect(SettingsView.Pane.allCases.contains(.sharing))
 
-        // Verify canonical SettingsSegmentedControl and SettingsStepperControl render crisply in Light & Dark mode
+        // Verify canonical ScreenLookSegmentedControl and SettingsStepperControl render crisply in Light & Dark mode
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let group = SettingsSection(title: "Drawing on screen") {
                 SettingsToggleRow(title: "Let the model see its drawings", isOn: .constant(true))
                 SettingsRow(title: "Pointer speed") {
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: .constant(Theme.Buddy.Speed.normal),
                         options: [
                             (Theme.Buddy.Speed.slow, "Slow"),
@@ -589,7 +589,6 @@ private struct SettingsRaycastWindowProof: View {
                     .padding(.top, pane == .profiles ? 44 : (scrolled ? 22 : 52))
                     .padding(.bottom, 24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .toggleStyle(CanopySwitch())
 
                     if scrolled {
                         SettingsTopScrollFadeScrim(progress: 1.0, surfaceColor: windowSurface)
@@ -637,7 +636,7 @@ private struct SettingsRaycastWindowProof: View {
                             .frame(width: 296)
                     }
                     SettingsRow(title: "Action speed", help: SettingsHelpCatalog.actionSpeed) {
-                        SettingsSegmentedControl(
+                        ScreenLookSegmentedControl(
                             selection: .constant(1),
                             options: [(0, "Careful"), (1, "Normal"), (2, "Fast")],
                             accessibilityLabel: "Action speed"
@@ -655,7 +654,7 @@ private struct SettingsRaycastWindowProof: View {
                         .padding(.horizontal, Theme.Space.s4)
                     SettingsGroupCard {
                         SettingsRow(title: "Theme") {
-                            SettingsSegmentedControl(
+                            ScreenLookSegmentedControl(
                                 selection: .constant(scheme == .dark ? AppAppearanceMode.dark : AppAppearanceMode.light),
                                 options: [(.system, "System"), (.light, "Light"), (.dark, "Dark")],
                                 accessibilityLabel: "Theme"
@@ -690,7 +689,7 @@ private struct SettingsRaycastWindowProof: View {
                     }
                 }
                 SettingsRow(title: "Pointer tolerance", help: SettingsHelpCatalog.pointerTolerance) {
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: .constant(PointerTolerance.standard),
                         options: PointerTolerance.allCases.map { ($0, $0.title) },
                         accessibilityLabel: "Pointer tolerance"
@@ -701,20 +700,20 @@ private struct SettingsRaycastWindowProof: View {
         case .about:
             SettingsGroupCard {
                 HStack(spacing: 12) {
-                    DropMark(size: 36)
+                    XdiveMark(size: 36)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("xdive").font(.system(size: 15, weight: .semibold)).foregroundStyle(P.ink)
                         Text("Version \(Xdive.version) · Open source, model-agnostic").font(T.callout).foregroundStyle(P.ink2)
                     }
                     Spacer(minLength: 12)
-                    Button("Membership Card") {}.buttonStyle(SecondaryButton())
+                    ScreenLookTactileButton(title: "Membership Card", variant: .secondary) {}
                 }
                 .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
                 .padding(.vertical, 12)
             }
             SettingsSection(title: "Diagnostics") {
                 SettingsRow(title: "Diagnostic report", help: SettingsHelpCatalog.diagnosticReport) {
-                    Button("Copy report") {}.buttonStyle(SecondaryButton())
+                    ScreenLookTactileButton(title: "Copy report", variant: .secondary) {}
                 }
             }
         default:

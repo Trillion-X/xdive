@@ -505,7 +505,6 @@ struct StickersAndStretchyArmTests {
     func thePickerHasItsFourTabs() throws {
         #expect(StickerMediaPickerTab.allCases.map(\.title) == ["GIFs", "Memes", "Y2K 3D", "Unhinged"])
 
-        // Verify light & dark rendering completes cleanly with TactileButtonFace selected thumb
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let picker = StickerGifMemePickerView(
                 daemonBaseURL: "http://127.0.0.1:8765",

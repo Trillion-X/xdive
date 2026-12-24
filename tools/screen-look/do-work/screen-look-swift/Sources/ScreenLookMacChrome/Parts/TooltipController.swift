@@ -755,12 +755,13 @@ public struct TooltipModifier: ViewModifier {
 
     @State private var ownerID = UUID().uuidString
     @State private var anchor = TooltipAnchor()
+    @Environment(\.livingFaceStill) private var still
 
     public func body(content: Content) -> some View {
         content
             .background {
-                // Only a view that shows a tooltip needs its place on the screen
-                if let text, !text.isEmpty { TooltipAnchorView(anchor: anchor).allowsHitTesting(false) }
+                // Only a view that shows a tooltip needs its place on the screen, and a still picture can't hold an AppKit view
+                if !still, let text, !text.isEmpty { TooltipAnchorView(anchor: anchor).allowsHitTesting(false) }
             }
             .accessibilityHint(Text(TooltipAccessibility.spokenHelp(text, title: title, shortcut: shortcut, name: name ?? visibleLabel) ?? ""))
             .onHover { inside in

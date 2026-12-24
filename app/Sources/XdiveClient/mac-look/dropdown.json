@@ -1,0 +1,32 @@
+{
+  "defaultPlaceholder": "Select",
+  "trigger": {
+    "height": 28,
+    "cornerRadius": 8,
+    "horizontalPadding": 10,
+    "spacing": 6,
+    "labelGap": 4,
+    "minWidth": 112,
+    "maxWidth": 240,
+    "dotSize": 6.5,
+    "disabledOpacity": 0.48,
+    "label": { "size": 12, "weight": "medium", "monospacedDigits": false },
+    "labelColour": "ink",
+    "placeholderColour": "ink_3",
+    "symbol": { "size": 11, "weight": "medium", "colour": "ink_2" },
+    "chevron": { "symbol": "chevron.down", "size": 9.5, "weight": "semibold", "colour": "ink_3" },
+    "chevronTurn": 180,
+    "chevronMotion": { "spring": { "response": 0.28, "damping": 0.82 } }
+  },
+  "popover": {
+    "padding": 6,
+    "minWidth": 216,
+    "minWidthSimple": 200,
+    "maxWidth": 320,
+    "scrollAboveOptions": 9,
+    "maxHeight": 280,
+    "spacing": 3,
+    "typeAheadSeconds": 1,
+    "divider": { "colour": "hairline", "height": 0.5, "horizontalInset": 8, "verticalInset": 3 }
+  }
+}

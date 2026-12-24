@@ -111,6 +111,7 @@ import XdiveCore
         #expect(day.state.overlay.away == CGRect(x: 0, y: 0, width: 1728, height: 1117), "the cursors are on the picture now")
         await day.until("everybody's pictures are live") { day.mac.running == 1 && day.running == 1 }
         #expect(day.desktops.wallTiles().map(\.title) == ["Nova"] && day.desktops.quietActors().map(\.name) == ["Kai"])
+        try? await Task.sleep(for: .milliseconds(200)) // Longer than a short press, however quickly the pictures came.
         day.step.keysUp()
         await day.until("you are home") { day.isHome }
         #expect(day.state.overlay.away == nil && !day.desktops.isVisible)

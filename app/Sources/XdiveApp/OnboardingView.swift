@@ -849,8 +849,8 @@ struct OnboardingView: View {
 
                 HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
                     HStack(spacing: 4) {
-                        ScreenLookBadgePill(text: "esc", tone: P.ink2)
-                        ScreenLookBadgePill(text: "esc", tone: P.ink2)
+                        StatusPill("esc", tone: P.ink2)
+                        StatusPill("esc", tone: P.ink2)
                     }
                     .accessibilityHidden(true)
                     Text("Press Esc twice to stop anytime.")

@@ -113,10 +113,6 @@
       "part_of": "screen:xdive/step-back"
     },
     {
-      "symbol": "StickerMediaTabs",
-      "part_of": "screen:xdive/gifs-and-stickers"
-    },
-    {
       "symbol": "Who",
       "part_of": "screen:xdive/step-back"
     },
@@ -205,10 +201,6 @@
       "part_of": "screen:xdive/screen-overlay"
     },
     {
-      "symbol": "DropMark",
-      "part_of": "screen:xdive/settings"
-    },
-    {
       "symbol": "FloatingListeningWaveView",
       "part_of": "screen:xdive/screen-overlay"
     },
@@ -223,10 +215,6 @@
     {
       "symbol": "FocusedActorDetailStrip",
       "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "FormHeader",
-      "part_of": "screen:xdive/settings"
     },
     {
       "symbol": "GazeCalibrationOverlayLeaf",
@@ -349,15 +337,7 @@
       "part_of": "screen:xdive/voice-signature-sheet"
     },
     {
-      "symbol": "OBChoiceCard",
-      "part_of": "screen:xdive/onboarding"
-    },
-    {
       "symbol": "OBFieldLook",
-      "part_of": "screen:xdive/onboarding"
-    },
-    {
-      "symbol": "OBKeycap",
       "part_of": "screen:xdive/onboarding"
     },
     {
@@ -461,18 +441,6 @@
       "part_of": "screen:xdive/onboarding-agent"
     },
     {
-      "symbol": "ScreenLookBadgePill",
-      "part_of": "screen:xdive/settings"
-    },
-    {
-      "symbol": "ScreenLookDropdown",
-      "part_of": "screen:xdive/settings"
-    },
-    {
-      "symbol": "ScreenLookNumericField",
-      "part_of": "screen:xdive/settings"
-    },
-    {
       "symbol": "ScreenLookOptionCard",
       "part_of": "screen:xdive/pane-general"
     },
@@ -481,31 +449,7 @@
       "part_of": "screen:xdive/pane-general"
     },
     {
-      "symbol": "ScreenLookSearchField",
-      "part_of": "screen:xdive/settings"
-    },
-    {
-      "symbol": "ScreenLookSettingsRow",
-      "part_of": "screen:xdive/settings"
-    },
-    {
-      "symbol": "ScreenLookSliderRow",
-      "part_of": "screen:xdive/settings"
-    },
-    {
       "symbol": "ScreenLookSwitchButton",
-      "part_of": "screen:xdive/settings"
-    },
-    {
-      "symbol": "ScreenLookTactileButton",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
-      "symbol": "ScreenLookTactileSlider",
-      "part_of": "screen:xdive/settings"
-    },
-    {
-      "symbol": "ScreenLookTextField",
       "part_of": "screen:xdive/settings"
     },
     {
@@ -529,15 +473,7 @@
       "part_of": "screen:xdive/settings"
     },
     {
-      "symbol": "SettingsRow",
-      "part_of": "screen:xdive/settings"
-    },
-    {
       "symbol": "SettingsSection",
-      "part_of": "screen:xdive/settings"
-    },
-    {
-      "symbol": "SettingsSegmentedControl",
       "part_of": "screen:xdive/settings"
     },
     {
@@ -581,14 +517,6 @@
       "part_of": "screen:xdive/settings"
     },
     {
-      "symbol": "SettingsStepperControl",
-      "part_of": "screen:xdive/settings"
-    },
-    {
-      "symbol": "SettingsToggleRow",
-      "part_of": "screen:xdive/settings"
-    },
-    {
       "symbol": "SettingsTopScrollFadeScrim",
       "part_of": "screen:xdive/settings"
     },
@@ -627,10 +555,6 @@
     {
       "symbol": "StretchyPointingArmView",
       "part_of": "screen:xdive/screen-overlay"
-    },
-    {
-      "symbol": "TactileDestructiveButtonFace",
-      "part_of": "screen:xdive/settings"
     },
     {
       "symbol": "TactileIconBadge",
@@ -742,10 +666,6 @@
     },
     {
       "symbol": "UnifiedRowSecondaryAction",
-      "part_of": "screen:xdive/settings"
-    },
-    {
-      "symbol": "UnifiedRowSymbolIcon",
       "part_of": "screen:xdive/settings"
     },
     {

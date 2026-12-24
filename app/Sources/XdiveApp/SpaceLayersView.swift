@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import SwiftUI
 import TrillionScreens
 import XdiveClient
@@ -817,11 +818,10 @@ struct SpaceLayersView: View {
         }()
 
         return SettingsSection(title: "Workspace") {
-            ScreenLookSettingsRow(
+            SettingsRow(
                 title: "Layers",
                 subtitle: subtitle,
-                help: Self.layersHelp,
-                preventTitleTruncation: true
+                help: Self.layersHelp
             ) {
                 HStack(spacing: ScreenLookControlMetrics.gap) {
                     ScreenLookTactileButton(
@@ -862,11 +862,10 @@ struct SpaceLayersView: View {
 
     private var stickersAndPointerSection: some View {
         SettingsSection(title: "GIFs, Memes & Stickers") {
-            ScreenLookSettingsRow(
+            SettingsRow(
                 title: "Media picker",
                 subtitle: "Live GIFs & memes · 48 transparent stickers · ⌘V paste",
-                help: Self.stickersHelp,
-                preventTitleTruncation: true
+                help: Self.stickersHelp
             ) {
                 HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
                     ScreenLookTactileButton(

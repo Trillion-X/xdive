@@ -1,0 +1,21 @@
+{
+  "height": 21,
+  "fontSize": 10.5,
+  "fontWeight": "semibold",
+  "symbolSize": 9.5,
+  "symbolWeight": "semibold",
+  "horizontalPadding": 8,
+  "gap": 4,
+  "cornerRadius": 8,
+  "fillOpacity": {
+    "light": 0.11,
+    "dark": 0.16
+  },
+  "stroke": {
+    "opacity": {
+      "light": 0.18,
+      "dark": 0.28
+    },
+    "width": 0.5
+  }
+}

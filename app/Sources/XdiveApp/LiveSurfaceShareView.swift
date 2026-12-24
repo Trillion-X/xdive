@@ -1441,7 +1441,7 @@ struct LiveSurfaceShareView: View {
             }
 
             SettingsRow(title: "What you share", help: LiveShareHelp.whatYouShare) {
-                SettingsSegmentedControl(
+                ScreenLookSegmentedControl(
                     selection: $controller.selectedScopeID,
                     options: controller.availableScopes.map { ($0.id, $0.shortLabel) },
                     accessibilityLabel: "What you share"
@@ -1462,7 +1462,7 @@ struct LiveSurfaceShareView: View {
             }
 
             SettingsRow(title: "When it ends", help: LiveShareHelp.whenItEnds) {
-                SettingsSegmentedControl(
+                ScreenLookSegmentedControl(
                     selection: $controller.selectedEndRuleID,
                     options: controller.availableEndRules.map {
                         ($0.id, $0.shortLabel)
@@ -1665,7 +1665,7 @@ struct LiveSurfaceShareView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                SettingsSegmentedControl(
+                ScreenLookSegmentedControl(
                     selection: Binding(
                         get: { controller.draftAudienceKind.rawValue },
                         set: { controller.draftAudienceKind = ShareAudienceKind(rawValue: $0) ?? .actor }
@@ -1719,7 +1719,7 @@ struct LiveSurfaceShareView: View {
                 title: "Active device",
                 subtitle: "Replies and synced layers follow whichever device has your attention."
             ) {
-                SettingsSegmentedControl(
+                ScreenLookSegmentedControl(
                     selection: Binding(
                         get: { state.activeAttentionDevice },
                         set: { device in
@@ -2130,7 +2130,7 @@ struct DisclosureView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                DropMark(size: 28)
+                XdiveMark(size: 28)
                 Text("Before xdive starts").font(T.title).foregroundStyle(P.ink)
             }
             .padding(.bottom, 14)

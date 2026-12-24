@@ -550,7 +550,6 @@ struct SettingsView: View {
                 detailContent(for: pane) { isScrolled in
                     if isScrolled { scrolledPanes.insert(pane) } else { scrolledPanes.remove(pane) }
                 }
-                .toggleStyle(CanopySwitch())
                 .tint(P.canopy)
             }
             .ignoresSafeArea(.container, edges: .top)
@@ -678,7 +677,7 @@ struct SettingsGeneralPane: View {
 
                 SettingsGroupCard {
                     SettingsRow(title: "Theme") {
-                        SettingsSegmentedControl(
+                        ScreenLookSegmentedControl(
                             selection: $state.appearanceMode,
                             options: [
                                 (.system, "System"),
@@ -709,7 +708,7 @@ struct SettingsGeneralPane: View {
                     title: "Action speed",
                     help: SettingsHelpCatalog.actionSpeed
                 ) {
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: Binding(
                             get: { ActionSpeedPreset(speed: state.speed) },
                             set: { state.speed = $0.speedValue }
@@ -766,7 +765,7 @@ struct SettingsGeneralPane: View {
                     title: "Pointer speed",
                     help: SettingsHelpCatalog.pointerSpeed
                 ) {
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: $state.cursorSpeed,
                         options: [
                             (Theme.Buddy.Speed.slow, "Slow"),
@@ -870,7 +869,7 @@ struct SettingsSafetyPane: View {
                     title: "Pointer tolerance",
                     help: SettingsHelpCatalog.pointerTolerance
                 ) {
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: $state.pointerTolerance,
                         options: PointerTolerance.allCases.map { ($0, $0.title) },
                         accessibilityLabel: "Pointer tolerance"
@@ -1210,7 +1209,7 @@ struct SettingsPrivacyPane: View {
                     subtitle: state.sendingText,
                     help: SettingsHelpCatalog.shareScope
                 ) {
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: $state.captureMode,
                         options: [
                             (CaptureMode.screen, "Whole screen"),
@@ -1655,22 +1654,22 @@ struct SettingsVoicePane: View {
                     .task { serverVoices = await VoiceServerSpeech.voices() }
                 }
 
-                ScreenLookSliderRow(
-                    title: "Speech rate",
-                    value: Binding(
-                        get: { state.voiceRate },
-                        set: { rate in
-                            state.voiceRate = rate
-                            // Map 0...1 UI slider to 0.75...1.35 Kokoro speed
-                            state.syncVoiceSettings(speechRate: 0.75 + (rate * 0.60))
-                        }
-                    ),
-                    range: 0...1,
-                    minLabel: "Slow",
-                    maxLabel: "Fast",
-                    sliderWidth: 140,
-                    accessibilityLabel: "Speech rate"
-                )
+                SettingsRow(title: "Speech rate") {
+                    ScreenLookSliderRow(
+                        value: Binding(
+                            get: { state.voiceRate },
+                            set: { rate in
+                                state.voiceRate = rate
+                                // Map 0...1 UI slider to 0.75...1.35 Kokoro speed
+                                state.syncVoiceSettings(speechRate: 0.75 + (rate * 0.60))
+                            }
+                        ),
+                        minLabel: "Slow",
+                        maxLabel: "Fast",
+                        sliderWidth: 140,
+                        accessibilityLabel: "Speech rate"
+                    )
+                }
                 .disabled(!state.voiceOn)
 
                 SettingsRow(title: "Test voice") {
@@ -1724,7 +1723,7 @@ struct SettingsAboutPane: View {
         SettingsPaneScroll(pane: .about, onCompactTitleChange: onCompactTitleChange) {
             SettingsGroupCard {
                 HStack(spacing: 12) {
-                    DropMark(size: 36)
+                    XdiveMark(size: 36)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("xdive")
                             .font(.system(size: 15, weight: .semibold))
@@ -1784,7 +1783,7 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
                     isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })
                 )
 
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: "Recognition language",
                     help: SettingsHelpCatalog.voiceLanguage
                 ) {
@@ -1807,7 +1806,7 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
             if models.available {
                 SettingsSection(title: "Models on this computer") {
                     if models.needsRuntime {
-                        ScreenLookSettingsRow(
+                        SettingsRow(
                             title: "On-device speech runtime",
                             subtitle: "Reinstall xdive to add it"
                         ) {
@@ -1835,7 +1834,7 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
             return models.removalErrors[m.id]
         }()
 
-        return ScreenLookSettingsRow(
+        return SettingsRow(
             title: m.name,
             subtitle: errorLine ?? m.size,
             subtitleColor: errorLine != nil ? P.cutaway : P.ink3,
@@ -1860,7 +1859,7 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
                     }
                 case .ready:
                     if state.speechModel == m.id {
-                        ScreenLookBadgePill(text: "In use", tone: P.landed)
+                        StatusPill("In use", tone: P.landed)
                     }
                     ScreenLookTactileButton(title: "Remove", variant: .destructive) {
                         if state.speechModel == m.id { state.speechModel = "" }
@@ -2113,152 +2112,10 @@ struct SettingsSection<Content: View>: View {
     }
 }
 
-/// Canonical Settings row inside `SettingsGroupCard`:
-/// uniform `16pt` left and right padding, `10pt` vertical padding, `44pt` min height,
-/// clean 1-line title + optional `?` help popover button, and right-aligned control slot.
-/// Zero hover background mutation on non-clickable rows, zero nested card boxes!
-struct SettingsRow<Trailing: View>: View {
-    let title: String
-    var subtitle: String? = nil
-    var subtitleColor: Color = P.ink3
-    var help: SettingHelpContent? = nil
-    @ViewBuilder let trailing: () -> Trailing
-
-    var body: some View {
-        ScreenLookSettingsRow(
-            title: title,
-            subtitle: subtitle,
-            subtitleColor: subtitleColor,
-            help: help,
-            trailing: trailing
-        )
-    }
-}
-
-/// Canonical toggle row reusing `SettingsRow` + `CanopySwitchTrack`.
-struct SettingsToggleRow: View {
-    let title: String
-    var subtitle: String? = nil
-    var help: SettingHelpContent? = nil
-    @Binding var isOn: Bool
-
-    var body: some View {
-        SettingsRow(title: title, subtitle: subtitle, help: help) {
-            Button {
-                isOn.toggle()
-            } label: {
-                CanopySwitchTrack(isOn: isOn)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
-            .accessibilityValue(isOn ? "On" : "Off")
-        }
-    }
-}
-
-/// Canonical tactile segmented picker aligned to `PrimaryButton` / `SecondaryButton` height (`28pt`)
-/// and exact `16pt` right-edge alignment inside `SettingsRow`:
-/// - Selected thumb wears `TactileButtonFace(primary: false)` (pure `#FFFFFF` + neutral-gray bevel in Light mode)
-/// - Track sits flush with zero AppKit `NSSegmentedControl` bezel overhang and zero nested gray row wrapper.
-struct SettingsSegmentedControl<Selection: Hashable>: View {
-    @Binding var selection: Selection
-    let options: [(value: Selection, label: String)]
-    var accessibilityLabel: String = ""
-
-    @ViewState private var hovered: Selection?
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        let isDark = colorScheme == .dark
-        let trackInset: CGFloat = 2
-        let trackShape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-
-        HStack(spacing: 2) {
-            ForEach(Array(options.enumerated()), id: \.offset) { _, option in segment(option) }
-        }
-        .padding(trackInset)
-        .frame(height: TactileButtonStyle.height)
-        .background(
-            trackShape.fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
-        )
-        .overlay(
-            trackShape.strokeBorder(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.06), lineWidth: 0.5)
-        )
-        .opacity(isEnabled ? 1.0 : 0.5)
-        .animation(Theme.Motion.snappy, value: selection)
-    }
-
-    private func segment(_ option: (value: Selection, label: String)) -> some View {
-        let thumbRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 2)
-        let over: Color = colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)
-        let ink: Color = selection == option.value ? P.ink : P.ink2
-        let isSelected = selection == option.value
-        let isHovered = hovered == option.value
-        return Button {
-            withAnimation(Theme.Motion.snappy) {
-                selection = option.value
-            }
-        } label: {
-            Text(option.label)
-                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(ink)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .frame(height: 24)
-                .background {
-                    if isSelected {
-                        TactileButtonFace(primary: false, pressed: false, cornerRadius: thumbRadius)
-                    } else if isHovered && isEnabled {
-                        RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
-                            .fill(over)
-                    }
-                }
-                .contentShape(RoundedRectangle(cornerRadius: thumbRadius, style: .continuous))
-        }
-        .buttonStyle(TactilePressStyle())
-        .onHover { over in
-            hovered = over ? option.value : (hovered == option.value ? nil : hovered)
-        }
-        .accessibilityLabel("\(accessibilityLabel): \(option.label)")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-/// Compact flat/subtle tactile stepper (`3 s  −  +`) built on `ScreenLookTactileButton`.
-struct SettingsStepperControl: View {
-    @Binding var value: Int
-    let range: ClosedRange<Int>
-    let valueText: String
-    var accessibilityLabel: String = ""
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(valueText)
-                .font(T.mono.monospacedDigit())
-                .foregroundStyle(P.ink2)
-                .frame(minWidth: 32, alignment: .trailing)
-
-            ScreenLookTactileButton(
-                symbol: "minus",
-                variant: .subtle,
-                minWidth: 26,
-                accessibilityLabelText: "Decrease \(accessibilityLabel)"
-            ) {
-                if value > range.lowerBound { value -= 1 }
-            }
-            .disabled(value <= range.lowerBound)
-
-            ScreenLookTactileButton(
-                symbol: "plus",
-                variant: .subtle,
-                minWidth: 26,
-                accessibilityLabelText: "Increase \(accessibilityLabel)"
-            ) {
-                if value < range.upperBound { value += 1 }
-            }
-            .disabled(value >= range.upperBound)
-        }
+extension SettingsToggleRow {
+    /// The shared switch row, with a setting's help behind its question mark.
+    init(title: String, subtitle: String? = nil, help: SettingHelpContent, isOn: Binding<Bool>) {
+        self.init(title: title, subtitle: subtitle, help: AnyView(SettingHelpButton(help)), isOn: isOn)
     }
 }
 
@@ -2335,23 +2192,9 @@ private struct HarnessesAndBYOModelsSection: View {
                                 HStack(spacing: 5) {
                                     ProviderLogoView(provider: preset.id, size: 12)
                                     Text(preset.name)
-                                        .font(T.caption)
-                                        .foregroundStyle(active ? P.ink : P.ink2)
                                 }
-                                .padding(.horizontal, 9)
-                                .frame(height: 26)
-                                .background(
-                                    Group {
-                                        if active {
-                                            TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                                        } else {
-                                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                                .fill(P.glassWell)
-                                        }
-                                    }
-                                )
                             }
-                            .buttonStyle(TactilePressStyle())
+                            .buttonStyle(ChipFilterStyle(chosen: active))
                         }
                     }
                 }
@@ -3694,27 +3537,13 @@ struct SettingsHarnessesPane: View {
 
     private func kindFilterChip(kind: String?, label: String) -> some View {
         let isSelected = activeKindFilter == kind
-        return Button {
+        return Button(label) {
             withAnimation(Theme.Motion.snappy) {
                 activeKindFilter = kind
                 navigation.harnessKindFilter = kind
             }
-        } label: {
-            Text(label)
-                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? P.ink : P.ink2)
-                .padding(.horizontal, 10)
-                .frame(height: 26)
-                .background {
-                    if isSelected {
-                        TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                    } else {
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                            .fill(P.glassWell)
-                    }
-                }
         }
-        .buttonStyle(TactilePressStyle())
+        .buttonStyle(ChipFilterStyle(chosen: isSelected))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -3809,7 +3638,7 @@ struct SettingsHarnessesPane: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(P.ink)
                 Spacer(minLength: 8)
-                SettingsSegmentedControl(
+                ScreenLookSegmentedControl(
                     selection: $contextModeDraft,
                     options: [
                         ("none", "None (0 bytes)"),

@@ -164,24 +164,8 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
     }
 
     @MainActor
-    @Test func canopySwitchMatchesConcentricRoundedSquareGeometry() {
+    @Test func canopySwitchTrackRendersInBothSchemes() {
         _ = NSApplication.shared
-        #expect(CanopySwitch.trackWidth == 44)
-        #expect(CanopySwitch.trackHeight == 22)
-        #expect(CanopySwitch.trackCornerRadius == 7)
-        #expect(CanopySwitch.thumbWidth == 22)
-        #expect(CanopySwitch.thumbHeight == 18)
-        #expect(CanopySwitch.thumbCornerRadius == 5)
-        #expect(CanopySwitch.trackInset == 2)
-        #expect(CanopySwitch.trackCornerRadius - CanopySwitch.thumbCornerRadius == CanopySwitch.trackInset)
-        #expect(CanopySwitch.trackHeight - CanopySwitch.thumbHeight == CanopySwitch.trackInset * 2)
-        #expect(CanopySwitch.thumbTravel == 18)
-        #expect(CanopySwitch.gradientScale == 2.8)
-        #expect(CanopySwitch.offBorderWidth == 0.5)
-        #expect(CanopySwitch.onDuration == 0.25)
-        #expect(CanopySwitch.offDuration == 0.125)
-        #expect(CanopySwitch.motion(isOn: true, reduceMotion: true) == nil)
-        #expect(CanopySwitch.motion(isOn: true, reduceMotion: false) != nil)
 
         for scheme in [ColorScheme.dark, ColorScheme.light] {
             for isOn in [false, true] {

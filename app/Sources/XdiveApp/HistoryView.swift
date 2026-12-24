@@ -1,3 +1,4 @@
+import ScreenLookMacChrome
 import XdiveClient
 import SwiftUI
 
@@ -216,7 +217,7 @@ struct SettingsHistoryPane: View {
                 Spacer(minLength: 10)
 
                 HStack(spacing: 8) {
-                    ScreenLookBadgePill(text: badge.text, tone: badge.tone)
+                    StatusPill(badge.text, tone: badge.tone)
 
                     Text(formatDuration(task.duration))
                         .font(T.mono.monospacedDigit())

@@ -1105,10 +1105,9 @@ struct PopoverView: View {
                                         .lineLimit(2)
                                 }
                                 Spacer(minLength: 4)
-                                Button("Done") {
+                                ScreenLookTactileButton(title: "Done", variant: .secondary) {
                                     Task { _ = await state.acknowledgeDrop(dropID: drop.id) }
                                 }
-                                .buttonStyle(SecondaryButton())
                                 .fixedSize()
                                 .accessibilityLabel("Acknowledge drop from \(drop.senderDisplayName)")
                             }
@@ -1139,15 +1138,13 @@ struct PopoverView: View {
                 }
             HStack {
                 Spacer()
-                Button("Cancel") {
+                ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                     dropTargetActor = nil
                 }
-                .buttonStyle(SecondaryButton())
-                Button(quickDropSending ? "…" : "Drop") {
+                ScreenLookTactileButton(title: "Drop", variant: .primary, isBusy: quickDropSending) {
                     submitQuickDrop(to: actor)
                 }
-                .buttonStyle(PrimaryButton())
-                .disabled(quickDropSending || quickDropText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(quickDropText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(12)
@@ -2628,7 +2625,7 @@ struct PopoverView: View {
             }
             .accessibilityElement(children: .combine)
             HStack(spacing: 8) {
-                Button(offer.title) { if !state.acceptModelOffer() { openSettings() } }.buttonStyle(PrimaryButton())
+                ScreenLookTactileButton(title: offer.title, variant: .primary) { if !state.acceptModelOffer() { openSettings() } }
                 if offer.provider != nil {
                     Button("Other models") { openSettings() }.buttonStyle(LinkButton())
                 }

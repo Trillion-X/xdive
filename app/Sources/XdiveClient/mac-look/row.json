@@ -1,0 +1,22 @@
+{
+  "title": {
+    "size": 13,
+    "weight": "medium",
+    "colour": "ink"
+  },
+  "subtitle": {
+    "size": 11,
+    "weight": "medium",
+    "colour": "ink_3"
+  },
+  "titleGap": 2,
+  "helpGap": 5,
+  "trailingGap": 12,
+  "horizontalPadding": 16,
+  "verticalPadding": 10,
+  "minHeight": 44,
+  "hoverWell": null,
+  "switchPressFeedback": false,
+  "onWord": "On",
+  "offWord": "Off"
+}

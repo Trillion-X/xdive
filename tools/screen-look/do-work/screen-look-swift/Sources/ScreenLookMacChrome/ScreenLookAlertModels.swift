@@ -82,6 +82,12 @@ public struct AlertPrefs: Codable, Equatable, Sendable {
     public var hudPlacement: AlertHudPlacement
     public var mutedAuthors: [String: String]
     public var mutedRules: [String: String]
+    /// The rules side's quiet hours (`quiet_hours`); a row runs past midnight when its end is earlier than its start.
+    public var quietHours: [QuietHoursRow]
+    /// The zone the quiet hours are read in (`time_zone`); "" is this Mac's own zone.
+    public var timeZone: String
+    /// What a rule that says "general" follows (`general_when_to_fire`).
+    public var generalWhenToFire: String
 
     public init(
         masterAudioEnabled: Bool = true,
@@ -96,7 +102,10 @@ public struct AlertPrefs: Codable, Equatable, Sendable {
         hudInlineReply: Bool = true,
         hudPlacement: AlertHudPlacement = AlertHudPlacement(),
         mutedAuthors: [String: String] = [:],
-        mutedRules: [String: String] = [:]
+        mutedRules: [String: String] = [:],
+        quietHours: [QuietHoursRow] = [],
+        timeZone: String = "",
+        generalWhenToFire: String = "when_chat_closed"
     ) {
         self.masterAudioEnabled = masterAudioEnabled
         self.masterVolume = masterVolume
@@ -111,6 +120,9 @@ public struct AlertPrefs: Codable, Equatable, Sendable {
         self.hudPlacement = hudPlacement
         self.mutedAuthors = mutedAuthors
         self.mutedRules = mutedRules
+        self.quietHours = quietHours
+        self.timeZone = timeZone
+        self.generalWhenToFire = generalWhenToFire
     }
 
     enum CodingKeys: String, CodingKey {
@@ -127,6 +139,9 @@ public struct AlertPrefs: Codable, Equatable, Sendable {
         case hudPlacement = "hud_placement"
         case mutedAuthors = "muted_authors"
         case mutedRules = "muted_rules"
+        case quietHours = "quiet_hours"
+        case timeZone = "time_zone"
+        case generalWhenToFire = "general_when_to_fire"
     }
 
     public init(from decoder: Decoder) throws {
@@ -144,6 +159,9 @@ public struct AlertPrefs: Codable, Equatable, Sendable {
         hudPlacement = (try? c.decode(AlertHudPlacement.self, forKey: .hudPlacement)) ?? AlertHudPlacement()
         mutedAuthors = (try? c.decode([String: String].self, forKey: .mutedAuthors)) ?? [:]
         mutedRules = (try? c.decode([String: String].self, forKey: .mutedRules)) ?? [:]
+        quietHours = (try? c.decode([QuietHoursRow].self, forKey: .quietHours)) ?? []
+        timeZone = (try? c.decode(String.self, forKey: .timeZone)) ?? ""
+        generalWhenToFire = (try? c.decode(String.self, forKey: .generalWhenToFire)) ?? "when_chat_closed"
     }
 }
 
@@ -159,7 +177,7 @@ public struct AlertRuleMatchSpec: Codable, Equatable, Sendable {
     public var firstTimeOnly: Bool
     public var questionsOnly: Bool
     public var mentionsHostOnly: Bool
-    public var minAmountCents: Int?
+    public var minAmountUsd: Double?
     public var minSilenceGapMs: Int?
 
     public init(
@@ -172,7 +190,7 @@ public struct AlertRuleMatchSpec: Codable, Equatable, Sendable {
         firstTimeOnly: Bool = false,
         questionsOnly: Bool = false,
         mentionsHostOnly: Bool = false,
-        minAmountCents: Int? = nil,
+        minAmountUsd: Double? = nil,
         minSilenceGapMs: Int? = nil
     ) {
         self.platforms = platforms
@@ -184,7 +202,7 @@ public struct AlertRuleMatchSpec: Codable, Equatable, Sendable {
         self.firstTimeOnly = firstTimeOnly
         self.questionsOnly = questionsOnly
         self.mentionsHostOnly = mentionsHostOnly
-        self.minAmountCents = minAmountCents
+        self.minAmountUsd = minAmountUsd
         self.minSilenceGapMs = minSilenceGapMs
     }
 
@@ -200,7 +218,7 @@ public struct AlertRuleMatchSpec: Codable, Equatable, Sendable {
         case firstTimeOnly = "first_time_only"
         case questionsOnly = "questions_only"
         case mentionsHostOnly = "mentions_host_only"
-        case minAmountCents = "min_amount_cents"
+        case minAmountUsd = "min_amount_usd"
         case minSilenceGapMs = "min_silence_gap_ms"
     }
 
@@ -219,7 +237,7 @@ public struct AlertRuleMatchSpec: Codable, Equatable, Sendable {
         firstTimeOnly = (try? c.decode(Bool.self, forKey: .firstTimeOnly)) ?? false
         questionsOnly = (try? c.decode(Bool.self, forKey: .questionsOnly)) ?? false
         mentionsHostOnly = (try? c.decode(Bool.self, forKey: .mentionsHostOnly)) ?? false
-        minAmountCents = try? c.decodeIfPresent(Int.self, forKey: .minAmountCents)
+        minAmountUsd = try? c.decodeIfPresent(Double.self, forKey: .minAmountUsd)
         minSilenceGapMs = try? c.decodeIfPresent(Int.self, forKey: .minSilenceGapMs)
     }
 
@@ -236,7 +254,7 @@ public struct AlertRuleMatchSpec: Codable, Equatable, Sendable {
         try c.encode(firstTimeOnly, forKey: .firstTimeOnly)
         try c.encode(questionsOnly, forKey: .questionsOnly)
         try c.encode(mentionsHostOnly, forKey: .mentionsHostOnly)
-        try c.encodeIfPresent(minAmountCents, forKey: .minAmountCents)
+        try c.encodeIfPresent(minAmountUsd, forKey: .minAmountUsd)
         try c.encodeIfPresent(minSilenceGapMs, forKey: .minSilenceGapMs)
     }
 }

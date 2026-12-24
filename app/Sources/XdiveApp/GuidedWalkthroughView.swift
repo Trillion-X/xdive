@@ -96,21 +96,18 @@ struct GuidedWalkthroughView: View {
                 }
                 Spacer(minLength: 8)
                 if index > 0 {
-                    Button("Back") {
+                    ScreenLookTactileButton(title: "Back", variant: .secondary) {
                         index -= 1
                     }
-                    .buttonStyle(SecondaryButton())
                 }
                 if index < steps.count - 1 {
-                    Button("Next") {
+                    ScreenLookTactileButton(title: "Next", variant: .primary) {
                         index += 1
                     }
-                    .buttonStyle(PrimaryButton())
                 } else {
-                    Button("Done") {
+                    ScreenLookTactileButton(title: "Done", variant: .primary) {
                         onClose()
                     }
-                    .buttonStyle(PrimaryButton())
                 }
             }
         }

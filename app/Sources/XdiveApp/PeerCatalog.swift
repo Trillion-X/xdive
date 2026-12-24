@@ -2452,29 +2452,14 @@ struct AddPeerLauncherView: View {
         HStack(spacing: 4) {
             ForEach(groups) { group in
                 let isSelected = effectiveTabKind == group.kind
-                Button {
+                Button(group.label) {
                     withAnimation(Theme.Motion.snappy) {
                         selectedTabKind = group.kind
                         selectedItemID = group.items.first?.id
                         expandedSetupItemID = nil
                     }
-                } label: {
-                    Text(group.label)
-                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? P.ink : P.ink2)
-                        .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .frame(height: 24)
-                        .background {
-                            if isSelected {
-                                TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                            } else {
-                                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                    .fill(Color.clear)
-                            }
-                        }
                 }
-                .buttonStyle(TactilePressStyle())
+                .buttonStyle(ChipFilterStyle(chosen: isSelected))
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }

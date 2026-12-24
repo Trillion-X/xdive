@@ -170,7 +170,7 @@ public struct DictationInput {
 /// Features: continuous `AVAudioEngine` tap + 12-band real-time voice spectrum + lossless
 /// `VoiceTranscriptAccumulator` + proactive 45-second segment rotation + `onAutoCommit` rescue.
 @MainActor
-public final class LosslessVoiceDictationController: ObservableObject {
+public class LosslessVoiceDictationController: ObservableObject {
     @Published public var isListening: Bool = false
     @Published public var partialText: String = ""
     @Published public var audioLevel: Double = 0.0

@@ -46,6 +46,10 @@ open class ClickThroughHostingView<Content: View>: NSHostingView<Content> {
 /// Accepts keyboard focus (for `TextField` / `Input` typing and `⌘X/C/V/A/Z`) and first-click
 /// control activation without stealing application activation from the user's current app.
 open class KeyablePanel: NSPanel {
+    /// When false, the panel stays passive (never steals keyboard focus) until explicitly flipped true
+    /// (e.g., when the user clicks "Reply" on a floating notification toast).
+    public var allowsBecomingKey: Bool = true
+
     /// When false (default), the panel receives keyboard/text focus without becoming the main window
     /// or stealing activation from the foreground app.
     public var allowsBecomingMain: Bool = false
@@ -54,7 +58,7 @@ open class KeyablePanel: NSPanel {
     /// to SwiftUI controls on the very first press.
     public var reDispatchesFirstClickWhenInactive: Bool = true
 
-    open override var canBecomeKey: Bool { true }
+    open override var canBecomeKey: Bool { allowsBecomingKey }
     open override var canBecomeMain: Bool { allowsBecomingMain }
 
     public convenience init(

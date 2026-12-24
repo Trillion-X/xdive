@@ -1,4 +1,5 @@
 import Foundation
+import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
 import SwiftUI
@@ -310,12 +311,10 @@ struct ChatGPTPlanRow: View {
                 ) {
                     HStack(spacing: 8) {
                         if case .idle = state.chatgptSigningIn, state.chatgptSignIn.canSignIn {
-                            Button("Sign in") { state.signInToChatGPT() }
-                                .buttonStyle(SecondaryButton())
+                            ScreenLookTactileButton(title: "Sign in", variant: .secondary) { state.signInToChatGPT() }
                                 .help("Runs codex login for you, then switches xdive to your ChatGPT plan.")
                         }
-                        Button("Check again") { state.checkChatGPTPlan() }
-                            .buttonStyle(SecondaryButton())
+                        ScreenLookTactileButton(title: "Check again", variant: .secondary) { state.checkChatGPTPlan() }
                     }
                 }
             }
@@ -364,8 +363,7 @@ struct ChatGPTSignInControls: View {
             }
         case .idle:
             if state.chatgptSignIn.canSignIn {
-                Button("Sign in with ChatGPT") { state.signInToChatGPT() }
-                    .buttonStyle(SecondaryButton())
+                ScreenLookTactileButton(title: "Sign in with ChatGPT", variant: .secondary) { state.signInToChatGPT() }
                     .help("Runs codex login for you, then switches xdive to your ChatGPT plan. Codex opens its sign-in page and keeps its own sign-in; xdive never sees it.")
             }
         }

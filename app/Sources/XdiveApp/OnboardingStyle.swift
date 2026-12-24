@@ -37,14 +37,11 @@ enum OB {
     static let ink = color(inkHex)
     static let ink2 = color(ink2Hex)
     static let surface = color(surfaceHex)
-    static let card = color(cardHex)
     static let cardOn = color(cardOnHex)
-    static let action = color(actionHex)
     static let actionText = color(actionTextHex)
     static let accentText = color(accentTextHex)
     static let ok = color(okHex)
     static let line = color(lineHex)
-    static let heroInk = color(heroInkHex)
 
     /// Text drawn on a background; the contrast test walks this list.
     static let textPairs: [(name: String, text: Pair, on: Pair)] = [
@@ -189,59 +186,6 @@ struct OBTextButton: ButtonStyle {
     }
 }
 
-/// A selectable Liquid Glass card: icon, title, one line, and who gets the data.
-struct OBChoiceCard: View {
-    let icon: String
-    let title: String
-    let line: String
-    var footnote: String?
-    let selected: Bool
-    var enabled = true
-    let action: () -> Void
-
-    var body: some View {
-        let cardInset: CGFloat = 10
-        let iconRadius = Theme.Radius.chip
-        let cardRadius = Theme.Radius.concentricOuter(inner: iconRadius, inset: cardInset)
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 5) {
-                HStack(spacing: 10) {
-                    Image(systemName: icon).font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(selected ? OB.actionText : P.ink)
-                        .frame(width: 30, height: 30)
-                        .background(
-                            RoundedRectangle(cornerRadius: iconRadius, style: .continuous)
-                                .fill(selected ? P.canopy : P.glassElevated)
-                        )
-                        .accessibilityHidden(true)
-                    Text(title).font(.system(size: 14.5, weight: .semibold)).foregroundStyle(P.ink)
-                    Spacer(minLength: 4)
-                    if selected {
-                        Label("Selected", systemImage: "checkmark.circle.fill")
-                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(OB.ok)
-                            .labelStyle(.titleAndIcon)
-                    }
-                }
-                Text(line).font(.system(size: 12.5)).foregroundStyle(P.ink2).fixedSize(horizontal: false, vertical: true)
-                if let footnote {
-                    Text(footnote).font(.system(size: 12, weight: .semibold)).foregroundStyle(P.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            .padding(cardInset)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .obGlassCard(selected: selected, cornerRadius: cardRadius)
-            .contentShape(RoundedRectangle(cornerRadius: cardRadius, style: .continuous))
-            .opacity(enabled ? 1 : 0.6)
-        }
-        .buttonStyle(TactilePressStyle())
-        .accessibilityElement(children: .ignore)
-        .obControl(title, hint: [line, footnote].compactMap { $0 }.joined(separator: ". "),
-                   value: selected ? "Selected" : "Not selected")
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-    }
-}
-
 /// Liquid Glass segmented choice control (concentric continuous corners, never old orange capsules).
 struct OBSegments<V: Hashable>: View {
     let label: String
@@ -341,18 +285,5 @@ struct OBStatusTag: View {
             RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
                 .stroke(on ? P.landed.opacity(0.45) : P.glassBorder, lineWidth: 0.75)
         )
-    }
-}
-
-struct OBKeycap: View {
-    let text: String
-    var small = false
-    var body: some View {
-        Text(text)
-            .font(.system(size: small ? 11.5 : 13.5, weight: .semibold, design: .rounded))
-            .foregroundStyle(P.ink)
-            .padding(.horizontal, small ? 7 : 11)
-            .frame(minWidth: small ? 30 : 40, minHeight: small ? 24 : 32)
-            .glassControlFace(elevated: true, cornerRadius: Theme.Radius.keycap)
     }
 }

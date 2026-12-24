@@ -1,0 +1,49 @@
+{
+  "_about": "Rows of the shared segmented control (ScreenLookMacChrome/Parts/Segments.swift): text segments on a recessed track, with an optional symbol. Colours: {light, dark}, a palette key, or #RRGGBB(AA) / gray:x, with optional @opacity. ink_3@0.36 is ink_3 at 0.6 of its own alpha: 0.36 light, 0.384 dark.",
+  "trackHeight": 28,
+  "trackInset": 2,
+  "trackSpacing": 2,
+  "trackCornerRadius": 8,
+  "trackFill": {
+    "light": "#000000@0.055",
+    "dark": "#FFFFFF@0.07"
+  },
+  "trackBorder": {
+    "light": "#000000@0.06",
+    "dark": "#FFFFFF@0.06"
+  },
+  "trackBorderWidth": 0.5,
+  "segmentHeight": 24,
+  "segmentCornerRadius": 6,
+  "segmentHoverFill": {
+    "light": "#000000@0.04",
+    "dark": "#FFFFFF@0.06"
+  },
+  "label": {
+    "size": 12,
+    "weight": "medium",
+    "selectedWeight": "semibold"
+  },
+  "labelWithSymbol": {
+    "size": 11.5,
+    "weight": "medium",
+    "selectedWeight": "semibold"
+  },
+  "symbolSize": 10.5,
+  "symbolSpacing": 5,
+  "ink": "ink_2",
+  "selectedInk": "ink",
+  "disabledInk": {
+    "light": "ink_3@0.36",
+    "dark": "ink_3@0.384"
+  },
+  "focusStroke": "focus_border",
+  "focusStrokeWidth": 2,
+  "disabledOpacity": 0.5,
+  "motion": {
+    "spring": {
+      "response": 0.28,
+      "damping": 0.82
+    }
+  }
+}

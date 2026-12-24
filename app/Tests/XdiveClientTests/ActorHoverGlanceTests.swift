@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import SwiftUI
+import ScreenLookMacChrome
 import Testing
 import XdiveCore
 @testable import XdiveClient
@@ -492,37 +493,24 @@ import XdiveCore
 
     @MainActor
     @Test func screenLookTactileSliderGeometryMathAndRenderingWorkInLightAndDarkModes() throws {
-        // Concentric track/fill math for normal and compact sizes.
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: ScreenLookTactileSliderMetrics.trackCornerRadius,
-                inner: ScreenLookTactileSliderMetrics.fillCornerRadius,
-                insetX: ScreenLookTactileSliderMetrics.trackFillInset,
-                insetY: ScreenLookTactileSliderMetrics.trackFillInset
-            )
-        )
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: ScreenLookTactileSliderMetrics.compactTrackCornerRadius,
-                inner: ScreenLookTactileSliderMetrics.compactFillCornerRadius,
-                insetX: ScreenLookTactileSliderMetrics.compactTrackFillInset,
-                insetY: ScreenLookTactileSliderMetrics.compactTrackFillInset
-            )
-        )
+        // The fill lies concentric in its track, in both sizes.
+        let rows = MacLook.current.rows(SliderRows.self)
+        for size in [rows.regular, rows.compact] {
+            #expect(Theme.Radius.isConcentric(outer: size.trackCornerRadius, inner: size.fillCornerRadius, insetX: size.fillInset, insetY: size.fillInset))
+        }
 
         // Click-to-seek and drag value computation across arbitrary ranges.
-        let vStart = ScreenLookTactileSliderMetrics.value(forLocationX: 0, inWidth: 160, range: 0...1, thumbWidth: 16)
-        let vMid = ScreenLookTactileSliderMetrics.value(forLocationX: 80, inWidth: 160, range: 0...1, thumbWidth: 16)
-        let vEnd = ScreenLookTactileSliderMetrics.value(forLocationX: 160, inWidth: 160, range: 0...1, thumbWidth: 16)
+        let vStart = SliderMath.value(forLocationX: 0, inWidth: 160, range: 0...1, thumbWidth: 16)
+        let vMid = SliderMath.value(forLocationX: 80, inWidth: 160, range: 0...1, thumbWidth: 16)
+        let vEnd = SliderMath.value(forLocationX: 160, inWidth: 160, range: 0...1, thumbWidth: 16)
         #expect(abs(vStart - 0.0) < 0.001)
         #expect(abs(vMid - 0.5) < 0.01)
         #expect(abs(vEnd - 1.0) < 0.001)
 
         // Stepped snapping and clamping.
-        let snapped = ScreenLookTactileSliderMetrics.value(forLocationX: 110, inWidth: 160, range: 0...100, thumbWidth: 16, step: 10)
+        let snapped = SliderMath.value(forLocationX: 110, inWidth: 160, range: 0...100, thumbWidth: 16, step: 10)
         #expect(snapped.truncatingRemainder(dividingBy: 10) == 0)
-        #expect(ScreenLookTactileSliderMetrics.stepped(value: 0.98, in: 0...1, delta: 0.05) == 1.0)
-        #expect(ScreenLookTactileSliderMetrics.stepped(value: 0.02, in: 0...1, delta: -0.05) == 0.0)
+        #expect(SliderMath.clamped(1.03, in: 0...1) == 1 && SliderMath.clamped(-0.03, in: 0...1) == 0)
 
         // Render normal & compact ScreenLookTactileSlider in light & dark modes.
         for scheme in [ColorScheme.light, ColorScheme.dark] {
