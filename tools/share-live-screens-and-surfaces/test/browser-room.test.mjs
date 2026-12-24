@@ -831,6 +831,10 @@ test('5. the cursor label shows the person\'s display name, not the actor id', {
     assert.ok(label, 'host shows the cursor label "Maya Phone"');
     const shown = await host.page.evaluate(() => [...document.querySelectorAll('[data-actor-cursor]')].map((g) => g.textContent || ''));
     assert.equal(shown.some((t) => t.includes(phoneId)), false, 'the actor id is never shown as the label');
+    // The pointer leaves the shared picture: it leaves the host's screen too.
+    await phone.page.mouse.move(box.w * 0.5, 2);
+    const left = await until(() => host.page.evaluate(() => !document.querySelector('[data-actor-cursor]')), { timeout: 5000, every: 100 });
+    assert.ok(left, 'a pointer that left the picture is not left standing on the host\'s screen');
     assertNoPageErrors(people);
   } finally {
     for (const p of people) await p.context.close().catch(() => {});

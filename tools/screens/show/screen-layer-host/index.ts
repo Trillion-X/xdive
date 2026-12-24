@@ -3688,6 +3688,7 @@ export class ScreenLayerHostApp {
     }
     if (snap.cursors && typeof snap.cursors === 'object' && !Array.isArray(snap.cursors)) {
       this.state.cursors = structuredClone(snap.cursors as Record<string, ActorCursorRecord>);
+      this.renderCursors();
     }
     this.renderAll();
   }

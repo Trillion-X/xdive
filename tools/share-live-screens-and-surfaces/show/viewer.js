@@ -1211,6 +1211,10 @@ function initViewer() {
     withRemoteGuard(() => {
       if (kind === 'cursor' || kind === 'pointer') {
         if (selfId && ev.actor_id === selfId && ev.source !== 'handoff') return;
+        if (ev.gone) {
+          takeCursorAway(ev.actor_id);
+          return;
+        }
         const pt = pictureToWorld(m.u ?? 0.5, m.v ?? 0.5);
         bridge.pushCursor({
           actor_id: ev.actor_id,
@@ -2505,17 +2509,21 @@ function initViewer() {
     forgetPerson(actorId);
   }
 
+  function takeCursorAway(actorId) {
+    const cursors = { ...(bridge.getState().cursors || {}) };
+    delete cursors[actorId];
+    bridge.setState({ cursors });
+  }
+
   // Cursor, drawings, and the stickers and items they placed on the board.
   function dropPersonInk(actorId) {
     if (!bridge) return;
     const st = bridge.getState();
-    const cursors = { ...(st.cursors || {}) };
-    delete cursors[actorId];
     const refs = (st.operations || []).filter((op) => op.made_by === actorId).map((op) => op.id);
     const items = itemsMadeBy(st.items, actorId);
     withRemoteGuard(() => {
       for (const item of items) bridge.removeItem(item.id);
-      bridge.setState({ cursors });
+      takeCursorAway(actorId);
       if (refs.length > 0) {
         bridge.pushOperation({
           id: `removed:${actorId}:${Date.now()}`,
