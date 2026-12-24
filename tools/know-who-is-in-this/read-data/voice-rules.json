@@ -11,7 +11,7 @@
   "new_voice_shortest_seconds": 2.5,
   "adapt_guard_floor": 0.50,
   "adapt_other_reject": 0.72,
-  "adapt_duplicate_at_least": 0.94,
+  "adapt_duplicate_at_least": 0.70,
   "adapt_max_rolling": 12,
   "allowed_adapt_provenances": [
     "live_mic",

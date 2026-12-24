@@ -848,6 +848,7 @@ struct SpeakerAttributionDylib {
     handle: *mut c_void,
     path: PathBuf,
     attribute_json: JsonFfiFn,
+    learn_json: JsonFfiFn,
     free_string: FreeStringFn,
 }
 
@@ -880,8 +881,9 @@ impl SpeakerAttributionDylib {
                     continue;
                 }
                 let s_attr = dlsym(handle, c"speaker_attribution_attribute_json".as_ptr());
+                let s_learn = dlsym(handle, c"speaker_attribution_adapt_guard_json".as_ptr());
                 let s_free = dlsym(handle, c"speaker_attribution_free_string".as_ptr());
-                if s_attr.is_null() || s_free.is_null() {
+                if s_attr.is_null() || s_learn.is_null() || s_free.is_null() {
                     dlclose(handle);
                     continue;
                 }
@@ -889,6 +891,7 @@ impl SpeakerAttributionDylib {
                     handle,
                     path: path.clone(),
                     attribute_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_attr),
+                    learn_json: std::mem::transmute::<*mut c_void, JsonFfiFn>(s_learn),
                     free_string: std::mem::transmute::<*mut c_void, FreeStringFn>(s_free),
                 });
             }
@@ -896,13 +899,13 @@ impl SpeakerAttributionDylib {
         None
     }
 
-    fn attribute(&self, req: &Value) -> Result<Value, String> {
+    fn call(&self, ask: JsonFfiFn, req: &Value) -> Result<Value, String> {
         let payload =
             serde_json::to_string(req).map_err(|e| format!("serialize speaker_attr req: {e}"))?;
         let c_in =
             CString::new(payload).map_err(|e| format!("nul byte in speaker_attr req: {e}"))?;
         unsafe {
-            let out_ptr = (self.attribute_json)(c_in.as_ptr());
+            let out_ptr = ask(c_in.as_ptr());
             if out_ptr.is_null() {
                 return Err("speaker_attribution returned null pointer".to_string());
             }
@@ -2402,7 +2405,7 @@ impl DaemonState {
     /// Attribute a speaker embedding using `libspeaker_attribution.dylib` with pure-Rust cosine fallback.
     pub fn attribute_speaker(&self, req: &Value) -> Result<Value, String> {
         if let Some(ref sa) = self.engines.speaker_attribution {
-            let mut out = sa.attribute(req)?;
+            let mut out = sa.call(sa.attribute_json, req)?;
             if let Some(obj) = out.as_object_mut() {
                 obj.entry("engine".to_string())
                     .or_insert_with(|| Value::String("libspeaker_attribution".to_string()));
@@ -2472,6 +2475,13 @@ impl DaemonState {
             "reason": if admitted { "matched_me" } else { "below_threshold_or_other" },
             "engine": "rust_fallback",
         }))
+    }
+
+    /// Whether the owner's saved voice may learn from this sample: their voice for sure, and nobody else's.
+    pub fn may_learn_voice(&self, req: &Value) -> bool {
+        self.engines.speaker_attribution.as_ref()
+            .and_then(|sa| sa.call(sa.learn_json, req).ok())
+            .is_some_and(|r| r["allowed"] == true)
     }
 
     pub fn assign_seat_dylib(&self, req: &Value) -> Result<Value, String> {

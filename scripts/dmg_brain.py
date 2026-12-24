@@ -218,6 +218,7 @@ def plan(env: dict[str, str]) -> dict:
     XDIVE_NOTARY_PROFILE          a notarytool keychain profile (xcrun notarytool store-credentials NAME)
     or XDIVE_NOTARY_KEY, XDIVE_NOTARY_KEY_ID, XDIVE_NOTARY_ISSUER
                              an App Store Connect API key file (.p8), its key id and issuer id
+    or XDIVE_NOTARY_COMMAND       a program that notarizes the file it is given
     """
     identity = env.get("XDIVE_SIGN_ID", "").strip()
     profile = env.get("XDIVE_NOTARY_PROFILE", "").strip()
@@ -228,6 +229,8 @@ def plan(env: dict[str, str]) -> dict:
         notary = ["--keychain-profile", profile]
     elif all(key):
         notary = ["--key", key[0], "--key-id", key[1], "--issuer", key[2]]
+    elif env.get("XDIVE_NOTARY_COMMAND", "").strip() and not any(key):
+        notary = [env["XDIVE_NOTARY_COMMAND"].strip()]
     elif any(key):
         names = ("XDIVE_NOTARY_KEY", "XDIVE_NOTARY_KEY_ID", "XDIVE_NOTARY_ISSUER")
         missing = [n for n, v in zip(names, key) if not v]

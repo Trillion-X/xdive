@@ -14,6 +14,10 @@ ln -s "$real/Library/Application Support/xdive/models" "$home/Library/Applicatio
 ln -s "$real/.xdive/models/wespeaker_resnet34.onnx" "$home/.xdive/models/wespeaker_resnet34.onnx"
 libs="$home/libs"
 cp /Applications/xdive.app/Contents/Frameworks/*.dylib "$libs/"
+# The sound detector comes from this checkout, so a change to it is what gets tested.
+dsp="$root/tools/capture-and-play-live-audio/do-work/rust"
+(cd "$dsp" && cargo build --release --lib) > "$home/dsp.log" 2>&1 || { tail -30 "$home/dsp.log"; exit 3; }
+cp "${CARGO_TARGET_DIR:-$dsp/target}/release/liblive_audio_dsp.dylib" "$libs/"
 bin=$(cd "$crate" && cargo test --release --test voice_reply_to_the_end --no-run --message-format=json 2>"$home/build.log" \
   | sed -n 's/.*"executable":"\([^"]*voice_reply_to_the_end[^"]*\)".*/\1/p' | tail -1) || true
 [ -n "$bin" ] || { grep -v "^warning" "$home/build.log" | tail -60; exit 3; }

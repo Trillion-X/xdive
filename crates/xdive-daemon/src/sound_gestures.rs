@@ -78,8 +78,6 @@ pub struct SoundGestureTemplate {
     #[serde(default = "default_cooldown_ms")]
     pub cooldown_ms: u32,
     #[serde(default)]
-    pub allow_during_speech: bool,
-    #[serde(default)]
     pub self_consistency: Option<f32>,
     #[serde(default)]
     pub take_count: Option<usize>,
@@ -558,15 +556,10 @@ impl SoundGestureManager {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or(rec.operation);
-        let allow_during_speech = req
-            .get("allow_during_speech")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
 
         let (mut template, self_consistency) =
             build_template_from_takes(&g.dylib, &id, &label, &rec.takes, rec.sample_rate)?;
         template.action = operation.clone();
-        template.allow_during_speech = allow_during_speech;
         template.self_consistency = Some(self_consistency);
         template.take_count = Some(rec.takes.len());
 
@@ -678,17 +671,21 @@ impl SoundGestureManager {
             if det.0.is_null() {
                 None
             } else {
-                let ptr = unsafe {
-                    (lib.detector_push_frame_json)(
-                        det.0,
-                        pcm16.as_ptr(),
-                        pcm16.len(),
-                        sample_rate,
-                        timestamp_ms,
-                        speech_active,
-                    )
-                };
-                lib.take_cstring(ptr)
+                // The detector reads 20 ms at a time, whatever length the microphone sends.
+                let frame = (sample_rate / 50).max(1) as usize;
+                pcm16.chunks(frame).enumerate().find_map(|(i, part)| {
+                    let ptr = unsafe {
+                        (lib.detector_push_frame_json)(
+                            det.0,
+                            part.as_ptr(),
+                            part.len(),
+                            sample_rate,
+                            timestamp_ms + i as u64 * 20,
+                            speech_active,
+                        )
+                    };
+                    lib.take_cstring(ptr).filter(|m| m.contains("\"matched\":true"))
+                })
             }
         } else {
             None
@@ -924,7 +921,6 @@ fn build_template_from_takes(
         has_mel_embedding: false,
         min_mel_cosine: 0.80,
         cooldown_ms: 600,
-        allow_during_speech: false,
         self_consistency: Some(0.85),
         take_count: Some(takes.len()),
     };
@@ -1133,6 +1129,18 @@ pub fn dispatch_sound_gesture_operation(
     match lower.as_str() {
         // 3. Approve / confirm pending confirmations & Coordinator decisions
         "approve_pending" | "decision.approve" | "decision.confirm" | "confirm_pending" | "approve_active_suggestion" => {
+            // A key press or a mouse click sounds like a snap. The shipped sounds never say yes for a person.
+            if params.get("modality").and_then(|v| v.as_str()) == Some("sound")
+                && params.get("kind").and_then(|v| v.as_str()) == Some("builtin")
+            {
+                state.broadcast_ws(&json!({
+                    "type": "sound_gesture:operation",
+                    "operation": trimmed,
+                    "dispatched": false,
+                    "reason": "a key press sounds the same, so this sound cannot approve",
+                }));
+                return false;
+            }
             let target_id = params
                 .get("decision_id")
                 .or_else(|| params.get("confirm_id"))
@@ -1669,8 +1677,9 @@ mod tests {
             Some("undock")
         );
         assert_eq!(
-            mgr.resolve_operation("single_snap", Some(&triggers)).as_deref(),
-            Some("decision.confirm")
+            mgr.resolve_operation("single_snap", Some(&triggers)),
+            None,
+            "a snap does nothing until the person gives it something to do"
         );
 
         // If native dylib loaded, verify live 4th-take match returns SoundGestureEvent with overridden op
@@ -1732,11 +1741,10 @@ mod tests {
         assert_eq!(from_disk.len(), 6);
         let disk_ids: Vec<&str> = from_disk.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(disk_ids, expected_ids);
-        // Verify canonical field from sound-gestures.json (shhh has min_duration_ms = 160)
+        // Verify canonical field from sound-gestures.json (shhh lasts at least half a second, longer than any "s" in speech)
         let shhh = from_disk.iter().find(|t| t.id == "shhh").unwrap();
-        assert_eq!(shhh.min_duration_ms, 160);
+        assert_eq!(shhh.min_duration_ms, 500);
         assert_eq!(shhh.action, "audio.mute_all");
-        assert!(shhh.allow_during_speech);
 
         // 2. Fallback to compile-time `include_str!` when path is absent
         let missing = std::env::temp_dir().join("nonexistent-sound-gestures-catalog-test.json");
@@ -1746,7 +1754,7 @@ mod tests {
         assert_eq!(emb_ids, expected_ids);
         assert_eq!(
             from_embedded.iter().find(|t| t.id == "shhh").unwrap().min_duration_ms,
-            160
+            500
         );
     }
 
@@ -1816,6 +1824,12 @@ mod tests {
         .unwrap()
         .clone();
         state.put_decision(&dec1).unwrap();
+        let _ = drain_ws();
+        // A key press sounds like a snap, so the shipped sounds never approve anything.
+        for op in ["approve_pending", "decision.approve", "decision.confirm"] {
+            assert!(!dispatch_sound_gesture_operation(&state, op, &json!({ "modality": "sound", "kind": "builtin" })));
+        }
+        assert_eq!(state.list_decisions(Some("pending"))["decisions"].as_array().unwrap().len(), 1);
         let _ = drain_ws();
         assert!(dispatch_sound_gesture_operation(
             &state,

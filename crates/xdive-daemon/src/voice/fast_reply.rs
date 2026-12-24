@@ -873,6 +873,11 @@ impl FastReplyClient {
                         model_used,
                     };
                 }
+                // Say why in the log: a turn that ends with no answer must never look like one that worked.
+                eprintln!(
+                    "[voice] answer_dropped llm_ms={llm_ms:.0} model={model_used} reason={}",
+                    if reply_text.is_empty() { "the model said nothing" } else { "stopped or a newer turn came" }
+                );
             }
         }
 

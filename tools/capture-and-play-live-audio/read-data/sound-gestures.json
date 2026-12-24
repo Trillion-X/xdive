@@ -5,8 +5,8 @@
     {
       "id": "single_snap",
       "label": "Single snap",
-      "action": "decision.confirm",
-      "description": "One crisp finger snap confirms the active prompt or pending action",
+      "action": "",
+      "description": "One crisp finger snap. Does nothing until you give it something to do, and never approves: a key press sounds the same",
       "modality": "sound",
       "kind": "builtin",
       "pulse_count": 1,
@@ -21,16 +21,13 @@
       "min_pitch_delta_hz": 0.0,
       "min_zcr": 0.0,
       "cooldown_ms": 450,
-      "allow_during_speech": false,
-      "params": {
-        "verdict": "confirm"
-      }
+      "params": {}
     },
     {
       "id": "double_snap",
       "label": "Double snap",
-      "action": "decision.approve",
-      "description": "Two crisp finger snaps approve the highlighted proposal or batch",
+      "action": "",
+      "description": "Two crisp finger snaps. Do nothing until you give them something to do, and never approve",
       "modality": "sound",
       "kind": "builtin",
       "pulse_count": 2,
@@ -45,16 +42,13 @@
       "min_pitch_delta_hz": 0.0,
       "min_zcr": 0.0,
       "cooldown_ms": 650,
-      "allow_during_speech": false,
-      "params": {
-        "verdict": "approve"
-      }
+      "params": {}
     },
     {
       "id": "triple_clap",
       "label": "Triple clap",
       "action": "control.emergency_stop",
-      "description": "Three sharp claps immediately halt active hands or automation (works during speech)",
+      "description": "Three sharp claps immediately halt active hands or automation (also while an AI is speaking)",
       "modality": "sound",
       "kind": "builtin",
       "pulse_count": 3,
@@ -69,7 +63,6 @@
       "min_pitch_delta_hz": 0.0,
       "min_zcr": 0.0,
       "cooldown_ms": 900,
-      "allow_during_speech": true,
       "params": {
         "halt_motion": true
       }
@@ -93,7 +86,6 @@
       "min_pitch_delta_hz": 0.0,
       "min_zcr": 0.0,
       "cooldown_ms": 650,
-      "allow_during_speech": false,
       "params": {}
     },
     {
@@ -109,13 +101,12 @@
       "min_centroid_hz": 1100.0,
       "max_centroid_hz": 4800.0,
       "min_crest": 1.1,
-      "min_duration_ms": 140,
+      "min_duration_ms": 260,
       "min_tonality": 8.5,
       "max_tonality": 0.0,
       "min_pitch_delta_hz": 140.0,
       "min_zcr": 0.0,
       "cooldown_ms": 800,
-      "allow_during_speech": false,
       "params": {}
     },
     {
@@ -131,13 +122,12 @@
       "min_centroid_hz": 2800.0,
       "max_centroid_hz": 7600.0,
       "min_crest": 1.2,
-      "min_duration_ms": 160,
+      "min_duration_ms": 500,
       "min_tonality": 0.0,
       "max_tonality": 8.0,
       "min_pitch_delta_hz": 0.0,
       "min_zcr": 0.28,
       "cooldown_ms": 900,
-      "allow_during_speech": true,
       "params": {}
     }
   ]

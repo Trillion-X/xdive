@@ -1004,6 +1004,8 @@ struct SessionRuntimeState {
     is_owner: bool,
     mic_state: String,
     input_sample_rate: u32,
+    /// The person pressed the talk key for this: they mean it, so it is never dropped as someone else's voice.
+    pressed_to_talk: bool,
     live_provider: Option<String>,
     live_adapter_id: Option<String>,
     peer_streams: PeerStreamsMap,
@@ -1188,6 +1190,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         is_owner: false,
         mic_state: "open".to_string(),
         input_sample_rate: 24_000,
+        pressed_to_talk: false,
         live_provider: None,
         live_adapter_id: None,
         peer_streams: Arc::clone(&peer_streams),
@@ -1480,9 +1483,8 @@ fn handle_binary_frame(
         } else {
             pcm16_raw
         };
-        let speech_active = events
-            .iter()
-            .any(|e| matches!(e, VadEvent::Start { .. } | VadEvent::BargeIn { .. }));
+        // For the whole time a person talks, not only the piece where they start: words sound like knocks and claps.
+        let speech_active = audio_cap.is_active();
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -1661,6 +1663,7 @@ fn handle_binary_frame(
                     vad_end_ms,
                     captured_during_tts && !barge_in_utterance,
                     clip_rms,
+                    sess.pressed_to_talk,
                     utt_epoch,
                     Arc::clone(&sess.spec_ledger),
                     ticket,
@@ -2202,6 +2205,7 @@ fn handle_text_frame(
                 .and_then(|v| v.as_str())
                 .unwrap_or("live_duplex");
             audio_cap.set_capture_mode(mode);
+            sess.pressed_to_talk = data.get("pressed_to_talk").and_then(|v| v.as_bool()).unwrap_or(false);
             sess.last_dictation_preview_at = None;
             send_envelope(
                 tx,
@@ -2295,6 +2299,7 @@ fn handle_text_frame(
                         vad_end_ms,
                         captured_during_tts && !barge_in_utterance,
                         clip_rms,
+                        sess.pressed_to_talk,
                         utt_epoch,
                         Arc::clone(&sess.spec_ledger),
                         ticket,
@@ -3270,6 +3275,7 @@ fn spawn_audio_turn_worker(
     vad_end_ms: u64,
     captured_during_tts: bool,
     clip_rms: f64,
+    pressed_to_talk: bool,
     utterance_epoch: u64,
     spec_ledger: Arc<Mutex<SessionSpeculativeLedger>>,
     ticket: SeqTicket<QueuedTurn>,
@@ -3295,7 +3301,11 @@ fn spawn_audio_turn_worker(
             });
 
             let stt_res = voice_rt.transcribe_16k(&pcm_16k);
-            let gate_res = gate_handle.join().ok();
+            let mut gate_res = gate_handle.join().ok();
+            if let Some(g) = gate_res.as_mut().filter(|g| pressed_to_talk && !g.admitted) {
+                g.admitted = true;
+                g.reason = "pressed_to_talk".to_string();
+            }
 
             let (gate_decision_lbl, gate_score_opt, gate_is_me) = gate_res
                 .as_ref()
@@ -3611,6 +3621,11 @@ fn spawn_audio_turn_worker(
                         promoted_speculative: None,
                     });
                 }
+            }
+            // After the answer is on its way, so learning never slows it.
+            if !during_tts && gate_res.is_some_and(|g| g.admitted) {
+                let through = if pressed_to_talk { "push_to_talk" } else { "live_mic" };
+                voice_rt.speaker_gate().learn_from_speech(&state, &pcm_16k, through);
             }
         });
 }

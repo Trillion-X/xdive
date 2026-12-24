@@ -17,6 +17,7 @@
 #   XDIVE_SIGNING=stable      no Developer ID: this Mac's own identity (as make app), for this Mac only
 #   XDIVE_NOTARY_PROFILE      notarytool keychain profile (xcrun notarytool store-credentials NAME)
 #     or XDIVE_NOTARY_KEY + XDIVE_NOTARY_KEY_ID + XDIVE_NOTARY_ISSUER (App Store Connect API key)
+#     or XDIVE_NOTARY_COMMAND: a program that notarizes the file it is given, for a key kept in a vault
 #
 # Output: dist/xdive.dmg, dist/SHA256SUMS.
 # Intermediate files: build/dmg/ (XDIVE_DMG_WORK to move it).
@@ -198,6 +199,7 @@ if grep -r -l -a -F -e "$ROOT" -e "$ROOT_P" -e "$HOME" -e "$HOME_P" "$HELPER_APP
 fi
 
 notarize() (  # file
+  if [ -n "${XDIVE_NOTARY_COMMAND:-}" ]; then "$XDIVE_NOTARY_COMMAND" "$1"; exit; fi
   NOTARY_ARGS="$("$HOST_PY" "$HELPER" plan --field notary)"
   # One argument per line. Treat any wildcard characters in paths literally.
   IFS='

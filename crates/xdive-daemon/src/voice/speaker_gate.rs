@@ -21,6 +21,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
+const VOICE_RULES: &str = include_str!("../../../../tools/know-who-is-in-this/read-data/voice-rules.json");
+/// One change to the saved voices at a time.
+static PRINTS_FILE: Mutex<()> = Mutex::new(());
+
 pub const PRECOND_HIGHPASS_HZ: f32 = 80.0;
 pub const PRECOND_TARGET_DBFS: f32 = -20.0;
 pub const PRECOND_MIN_ACTIVE_RMS: f32 = 1e-3;
@@ -499,16 +503,15 @@ impl SpeakerGateEngine {
         match self.embed_16k(state, pcm_16k) {
             Ok(vec) => {
                 let mut dec = self.attribute_vector(state, &vec, "owner_only", None);
-                // Short live utterances (0.5-2.5s) vs 4s enrolled prints often score 0.44-0.53
-                // (`decision == "unsure"` when owner is the clear top candidate). Admit cleanly.
-                if !dec.admitted
-                    && dec.decision == "unsure"
-                    && duration_s < 2.5
-                    && dec.score.unwrap_or(0.0) >= 0.44
-                {
-                    dec.admitted = true;
-                    dec.is_me = true;
-                    dec.reason = "matched_owner_short_utterance".to_string();
+                // A new microphone or room lowers the score. Strangers stay under 0.36, so a voice this close to
+                // the owner's, and clearly closer to it than to anyone else's, is the owner's.
+                if !dec.admitted && dec.decision == "unsure" {
+                    let (mine, others) = self.closest(&vec);
+                    if mine >= 0.44 && mine - others >= 0.05 {
+                        dec.admitted = true;
+                        dec.is_me = true;
+                        dec.reason = "matched_owner_on_a_new_microphone".to_string();
+                    }
                 }
                 dec
             }
@@ -518,6 +521,52 @@ impl SpeakerGateEngine {
                 "gate_unavailable",
             ),
         }
+    }
+
+    /// How close this voice is to the owner's saved samples, and to anyone else's.
+    fn closest(&self, voice: &[f64]) -> (f64, f64) {
+        let mut best = (-1.0f64, -1.0f64);
+        for p in self.prints_cache.lock().map(|g| g.clone()).unwrap_or_default() {
+            let near = p.samples.iter().map(|s| cosine_similarity(voice, s)).fold(-1.0, f64::max);
+            if p.me { best.0 = best.0.max(near) } else { best.1 = best.1.max(near) }
+        }
+        best
+    }
+
+    /// Learns the microphone and room the owner is in from what they just said, so nobody records their voice
+    /// again for a new place or headset. Keeps the sample only when it is surely theirs, clear, and unlike what is
+    /// saved already; the samples they recorded are never replaced. True when it learned something.
+    pub fn learn_from_speech(&self, state: &DaemonState, pcm_16k: &[i16], heard_through: &str) -> bool {
+        if pcm_16k.len() < SILERO_RATE as usize * 6 / 5 || !is_clear_speech(pcm_16k) {
+            return false;
+        }
+        let Ok(voice) = self.embed_16k(state, pcm_16k) else { return false };
+        let rules: Value = serde_json::from_str(VOICE_RULES).unwrap_or_default();
+        let keep = rules["adapt_max_rolling"].as_u64().unwrap_or(12) as usize;
+        let learned = change_prints(&self.prints_path, |saved| {
+            let others: Vec<Value> = saved.values().filter(|p| p["me"] != true)
+                .flat_map(|p| p["samples"].as_array().cloned().unwrap_or_default()).collect();
+            let Some(owner) = saved.values_mut().find(|p| p["me"] == true) else { return Ok(None) };
+            let all = owner["samples"].as_array().cloned().unwrap_or_default();
+            let recorded = owner["enrolled_samples_count"].as_u64().map_or(all.len(), |n| (n as usize).min(all.len()));
+            if !state.may_learn_voice(&json!({
+                "candidate": voice, "enrolled_samples": all[..recorded], "all_owner_samples": all,
+                "other_samples": others, "provenance": heard_through, "rules": rules,
+            })) {
+                return Ok(None);
+            }
+            let mut learned = all[recorded..].to_vec();
+            learned.push(json!(voice));
+            learned.drain(..learned.len().saturating_sub(keep));
+            let count = learned.len();
+            owner["samples"] = json!([&all[..recorded], &learned[..]].concat());
+            owner["enrolled_samples_count"] = json!(recorded);
+            Ok(Some(count))
+        });
+        let Ok(Some(count)) = learned else { return false };
+        self.reload_prints();
+        eprintln!("[voice] learned this microphone from normal speech ({count} learned, {heard_through})");
+        true
     }
 
     /// Native Rust `profile_voice_enroll` control op:
@@ -617,73 +666,25 @@ impl SpeakerGateEngine {
             .map(PathBuf::from)
             .unwrap_or_else(|| self.prints_path.clone());
 
-        let mut root_map: Map<String, Value> = fs::read_to_string(&target_path)
-            .ok()
-            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default();
-
-        let mut entry = root_map
-            .get(&person)
-            .and_then(|v| v.as_object())
-            .cloned()
-            .unwrap_or_default();
-
-        let mut samples: Vec<Vec<f64>> = entry
-            .get("samples")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|row| {
-                        row.as_array().map(|nums| {
-                            nums.iter().filter_map(|n| n.as_f64()).collect::<Vec<f64>>()
-                        })
-                    })
-                    .filter(|v| !v.is_empty())
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let prior_samples_count = samples.len();
-        let match_score: Option<f64> = if prior_samples_count > 0 {
-            samples
-                .iter()
-                .map(|prev| cosine_similarity(&embedding, prev))
-                .reduce(f64::max)
-        } else {
-            None
-        };
-
-        samples.push(embedding);
-        let samples_count = samples.len();
-
-        entry.insert("person".to_string(), Value::String(person.clone()));
-        entry.insert("name".to_string(), Value::String(display_name.clone()));
-        entry.insert("me".to_string(), Value::Bool(me));
-        entry.insert("consent".to_string(), Value::Bool(true));
-        entry.insert(
-            "enrolled_samples_count".to_string(),
-            json!(samples_count),
-        );
-        entry.insert("samples".to_string(), json!(samples));
-        root_map.insert(person.clone(), Value::Object(entry));
-
-        if let Some(parent) = target_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| {
-                DaemonError::Internal(format!("failed to create voice-prints dir: {e}"))
-            })?;
-        }
-        let tmp_path = target_path.with_extension(format!("json.{}.tmp", crate::state::now_epoch_ms()));
-        let serialized = serde_json::to_string_pretty(&Value::Object(root_map))
-            .map_err(|e| DaemonError::Internal(format!("serialize voice-print failed: {e}")))?;
-        fs::write(&tmp_path, format!("{serialized}\n")).map_err(|e| {
-            DaemonError::Internal(format!("write voice-print tmp failed: {e}"))
-        })?;
-        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
-        fs::rename(&tmp_path, &target_path).map_err(|e| {
-            let _ = fs::remove_file(&tmp_path);
-            DaemonError::Internal(format!("rename voice-print failed: {e}"))
-        })?;
+        let (samples_count, prior_samples_count, match_score) = change_prints(&target_path, |saved| {
+            let entry = saved.entry(person.clone()).or_insert_with(|| json!({}));
+            let mut samples = entry["samples"].as_array().cloned().unwrap_or_default();
+            let prior = samples.len();
+            let match_score = samples.iter()
+                .map(|s| cosine_similarity(&embedding, &s.as_array().into_iter().flatten().filter_map(Value::as_f64).collect::<Vec<_>>()))
+                .reduce(f64::max);
+            // Recorded samples come first; what was learned from normal speech follows them.
+            let recorded = entry["enrolled_samples_count"].as_u64().map_or(prior, |n| (n as usize).min(prior));
+            samples.insert(recorded, json!(embedding));
+            entry["person"] = json!(person);
+            entry["name"] = json!(display_name);
+            entry["me"] = json!(me);
+            entry["consent"] = json!(true);
+            entry["enrolled_samples_count"] = json!(recorded + 1);
+            entry["samples"] = json!(samples);
+            Ok(Some((samples.len(), prior, match_score)))
+        })?
+        .unwrap_or_default();
 
         if target_path == self.prints_path {
             self.reload_prints();
@@ -710,6 +711,45 @@ impl SpeakerGateEngine {
             "engine": "rust:wespeaker_resnet34_onnx",
         }))
     }
+}
+
+/// Changes the saved voices in one step that cannot leave half a file. Only the owner can read it.
+fn change_prints<T>(
+    path: &Path,
+    change: impl FnOnce(&mut Map<String, Value>) -> Result<Option<T>, DaemonError>,
+) -> Result<Option<T>, DaemonError> {
+    let failed = |what: &str, e: String| DaemonError::Internal(format!("{what} the saved voices failed: {e}"));
+    let _one = PRINTS_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut saved = match fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| failed("reading", e.to_string()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Map::new(),
+        Err(e) => return Err(failed("reading", e.to_string())),
+    };
+    let Some(done) = change(&mut saved)? else { return Ok(None) };
+    let write = || -> std::io::Result<()> {
+        if let Some(folder) = path.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let new = path.with_extension(format!("json.{}.tmp", crate::state::now_epoch_ms()));
+        fs::write(&new, "")?;
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o600))?;
+        fs::write(&new, serde_json::to_string_pretty(&saved)? + "\n")
+            .and_then(|()| fs::rename(&new, path))
+            .inspect_err(|_| { let _ = fs::remove_file(&new); })
+    };
+    write().map_err(|e| failed("writing", e.to_string()))?;
+    Ok(Some(done))
+}
+
+/// Loud enough, and well above the room: the loud 20 ms pieces are at least 10 dB over the quiet ones.
+fn is_clear_speech(pcm_16k: &[i16]) -> bool {
+    let mut pieces: Vec<f64> = pcm_16k.chunks_exact(320).map(crate::voice::audio_capture::rms_linear_i16).collect();
+    if pieces.is_empty() || crate::voice::audio_capture::rms_linear_i16(pcm_16k) < 0.012 {
+        return false;
+    }
+    pieces.sort_by(f64::total_cmp);
+    let at = |share: usize| pieces[(pieces.len() - 1) * share / 100].max(1e-5);
+    at(90) / at(10) >= 3.16
 }
 
 /// The speed and samples of a one-channel, 16-bit WAV file.

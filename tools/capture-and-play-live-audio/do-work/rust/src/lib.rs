@@ -500,6 +500,12 @@ pub const ACOUSTIC_FFT_BINS: usize = ACOUSTIC_FFT_SIZE / 2 + 1;
 pub const ACOUSTIC_MEL_BANDS: usize = 12;
 pub const ACOUSTIC_MAX_TEMPLATES: usize = 64;
 pub const ACOUSTIC_MAX_PULSES: usize = 16;
+/// Claps, knocks and snaps count only as one group on its own: this long without another hit after it...
+const SETTLE_MS: u64 = 460;
+/// ...and this long without one before it.
+const QUIET_BEFORE_MS: u64 = 700;
+/// A hit that stays loud for longer (in 20 ms frames) is a voice or music.
+const MAX_LOUD_FRAMES: u16 = 5;
 
 /// Open-DATA acoustic gesture template.
 ///
@@ -526,7 +532,6 @@ pub struct AcousticGestureTemplate {
     pub has_mel_embedding: bool,
     pub min_mel_cosine: f32,
     pub cooldown_ms: u32,
-    pub allow_during_speech: bool,
 }
 
 impl Default for AcousticGestureTemplate {
@@ -550,7 +555,6 @@ impl Default for AcousticGestureTemplate {
             has_mel_embedding: false,
             min_mel_cosine: 0.80,
             cooldown_ms: 500,
-            allow_during_speech: false,
         }
     }
 }
@@ -587,6 +591,8 @@ struct PulseEvent {
     crest: f32,
     centroid_hz: f32,
     mel_12: [f32; ACOUSTIC_MEL_BANDS],
+    /// Frames that stayed loud after the hit. A clap or knock dies away at once; a spoken syllable does not.
+    loud_frames: u16,
 }
 
 /// Zero-allocation match emitted from `AcousticGestureDetector::process_frame`.
@@ -788,13 +794,12 @@ pub struct AcousticGestureDetector {
     sustained_start_ms: [u64; ACOUSTIC_MAX_TEMPLATES],
     sustained_start_freq: [f32; ACOUSTIC_MAX_TEMPLATES],
     sustained_mel_acc: [[f32; ACOUSTIC_MEL_BANDS]; ACOUSTIC_MAX_TEMPLATES],
-    // Envelope & speech-VAD guard state
+    // Envelope state
     noise_floor_rms: f32,
     prev_rms: f32,
     in_pulse: bool,
     last_pulse_ts_ms: u64,
     last_pulse_rms: f32,
-    voiced_speech_frames: u16,
     last_features: AcousticFrameFeatures,
 }
 
@@ -821,7 +826,6 @@ impl AcousticGestureDetector {
             in_pulse: false,
             last_pulse_ts_ms: 0,
             last_pulse_rms: 0.0,
-            voiced_speech_frames: 0,
             last_features: AcousticFrameFeatures::default(),
         }
     }
@@ -853,7 +857,6 @@ impl AcousticGestureDetector {
         self.in_pulse = false;
         self.last_pulse_ts_ms = 0;
         self.last_pulse_rms = 0.0;
-        self.voiced_speech_frames = 0;
         self.last_features = AcousticFrameFeatures::default();
     }
 
@@ -1024,7 +1027,7 @@ impl AcousticGestureDetector {
         &mut self,
         pcm16: &[i16],
         timestamp_ms: u64,
-        external_speech_active: bool,
+        speech_active: bool,
     ) -> Option<AcousticMatch> {
         let t0 = std::time::Instant::now();
         let f = self.extract_features(pcm16);
@@ -1034,24 +1037,19 @@ impl AcousticGestureDetector {
             self.noise_floor_rms = (0.96 * self.noise_floor_rms + 0.04 * f.rms).max(0.003);
         }
 
-        // Internal voiced-speech detector (supplements external Silero VAD)
-        let looks_like_voiced_speech = f.rms >= 0.024
-            && f.centroid_hz >= 170.0
-            && f.centroid_hz <= 1750.0
-            && f.crest < 3.15
-            && f.tonality < 9.5
-            && f.zcr < 0.24;
-        if looks_like_voiced_speech {
-            self.voiced_speech_frames = (self.voiced_speech_frames + 1).min(60);
-        } else {
-            self.voiced_speech_frames = self.voiced_speech_frames.saturating_sub(1);
+        // A person talking is never a gesture: the sounds of words look like claps and knocks.
+        if speech_active {
+            self.pulse_len = 0;
+            self.in_pulse = false;
+            self.sustained_frames = [0; ACOUSTIC_MAX_TEMPLATES];
+            self.prev_rms = f.rms;
+            return None;
         }
-        let effective_speech = external_speech_active || self.voiced_speech_frames >= 4;
 
-        // Evict stale pulses older than 1500 ms
+        // Evict stale pulses older than 3 s
         let mut keep_start = 0usize;
         while keep_start < self.pulse_len
-            && timestamp_ms.saturating_sub(self.pulses[keep_start].ts_ms) > 1500
+            && timestamp_ms.saturating_sub(self.pulses[keep_start].ts_ms) > 3000
         {
             keep_start += 1;
         }
@@ -1078,6 +1076,7 @@ impl AcousticGestureDetector {
                     crest: f.crest,
                     centroid_hz: f.centroid_hz,
                     mel_12: f.mel_12,
+                    loud_frames: 0,
                 };
                 if self.pulse_len == ACOUSTIC_MAX_PULSES {
                     for i in 1..ACOUSTIC_MAX_PULSES {
@@ -1105,11 +1104,18 @@ impl AcousticGestureDetector {
         } else if f.rms < self.last_pulse_rms * 0.45 || f.rms < energy_gate {
             self.in_pulse = false;
         }
+        if let Some(last) = self.pulses[..self.pulse_len].last_mut() {
+            if f.rms >= last.rms * 0.35 {
+                last.loud_frames = last.loud_frames.saturating_add(1);
+            }
+        }
         self.prev_rms = f.rms;
 
         // 1. Evaluate impulsive templates (pulse_count >= 1)
         let mut best_match: Option<(usize, f32, u8, f32, f32, f32, bool)> = None;
-        if self.pulse_len > 0 {
+        let settled = self.pulse_len > 0
+            && timestamp_ms.saturating_sub(self.pulses[self.pulse_len - 1].ts_ms) >= SETTLE_MS;
+        if settled {
             let n_templates = self.templates.len();
             for idx in 0..n_templates {
                 let t = &self.templates[idx];
@@ -1119,14 +1125,16 @@ impl AcousticGestureDetector {
                 if self.template_in_cooldown(idx, timestamp_ms) {
                     continue;
                 }
-                if effective_speech && !t.allow_during_speech {
-                    continue;
-                }
                 let need = t.pulse_count as usize;
                 if self.pulse_len < need {
                     continue;
                 }
                 let start_p = self.pulse_len - need;
+                if start_p > 0
+                    && self.pulses[start_p].ts_ms - self.pulses[start_p - 1].ts_ms < QUIET_BEFORE_MS
+                {
+                    continue; // part of a longer run: typing, music, a burst of claps
+                }
                 let mut all_ok = true;
                 let mut centroid_acc = 0.0f32;
                 let mut crest_acc = 0.0f32;
@@ -1134,7 +1142,7 @@ impl AcousticGestureDetector {
                 for p_i in start_p..self.pulse_len {
                     let p = &self.pulses[p_i];
                     let (ok, _) = self.pulse_matches_template(p, t);
-                    if !ok {
+                    if !ok || p.loud_frames > MAX_LOUD_FRAMES {
                         all_ok = false;
                         break;
                     }
@@ -1165,56 +1173,6 @@ impl AcousticGestureDetector {
                 } else {
                     1.0
                 };
-
-                // Disambiguation guard: if a higher-pulse-count template could still match
-                // these same pulses, wait up to its max_gap_ms (capped at 340 ms) before firing.
-                let last_p_ts = self.pulses[self.pulse_len - 1].ts_ms;
-                let quiet_since_last = timestamp_ms.saturating_sub(last_p_ts);
-                let mut must_wait = false;
-                for other_idx in 0..n_templates {
-                    if other_idx == idx {
-                        continue;
-                    }
-                    let u = &self.templates[other_idx];
-                    if u.pulse_count <= t.pulse_count {
-                        continue;
-                    }
-                    if self.template_in_cooldown(other_idx, timestamp_ms) {
-                        continue;
-                    }
-                    if effective_speech && !u.allow_during_speech {
-                        continue;
-                    }
-                    // Check if the current `need` pulses form a valid prefix of `u`
-                    let mut prefix_ok = true;
-                    for p_i in start_p..self.pulse_len {
-                        let (ok, _) = self.pulse_matches_template(&self.pulses[p_i], u);
-                        if !ok {
-                            prefix_ok = false;
-                            break;
-                        }
-                        if p_i > start_p {
-                            let gap = self.pulses[p_i]
-                                .ts_ms
-                                .saturating_sub(self.pulses[p_i - 1].ts_ms)
-                                as u32;
-                            if gap < u.min_gap_ms || gap > u.max_gap_ms {
-                                prefix_ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    if prefix_ok {
-                        let wait_ms = (u.max_gap_ms as u64).min(340);
-                        if quiet_since_last < wait_ms {
-                            must_wait = true;
-                            break;
-                        }
-                    }
-                }
-                if must_wait {
-                    continue;
-                }
 
                 let mean_centroid = centroid_acc / (need as f32);
                 let mean_crest = crest_acc / (need as f32);
@@ -1272,10 +1230,6 @@ impl AcousticGestureDetector {
                 continue;
             }
             if self.template_in_cooldown(idx, timestamp_ms) {
-                self.sustained_frames[idx] = 0;
-                continue;
-            }
-            if effective_speech && !t.allow_during_speech {
                 self.sustained_frames[idx] = 0;
                 continue;
             }
@@ -1457,6 +1411,7 @@ impl AcousticTemplateRecorder {
                         crest: f.crest,
                         centroid_hz: f.centroid_hz,
                         mel_12: f.mel_12,
+                        loud_frames: 0,
                     });
                     in_pulse = true;
                     last_pulse_ts = ts_ms;
@@ -1714,7 +1669,6 @@ impl AcousticTemplateRecorder {
             has_mel_embedding: true,
             min_mel_cosine,
             cooldown_ms: 600,
-            allow_during_speech: false,
         };
 
         Ok(BuiltSoundTemplate {
@@ -1756,7 +1710,7 @@ pub fn template_to_json(t: &AcousticGestureTemplate) -> String {
             "\"min_duration_ms\":{},\"min_tonality\":{:.3},\"max_tonality\":{:.3},",
             "\"min_pitch_delta_hz\":{:.2},\"min_zcr\":{:.3},",
             "\"mel_embedding\":[{}],\"has_mel_embedding\":{},\"min_mel_cosine\":{:.4},",
-            "\"cooldown_ms\":{},\"allow_during_speech\":{}",
+            "\"cooldown_ms\":{}",
             "}}"
         ),
         json_escape(&t.id),
@@ -1777,7 +1731,6 @@ pub fn template_to_json(t: &AcousticGestureTemplate) -> String {
         t.has_mel_embedding,
         t.min_mel_cosine,
         t.cooldown_ms,
-        t.allow_during_speech,
     )
 }
 
@@ -1996,9 +1949,6 @@ pub fn parse_templates_json(json_str: &str) -> Vec<AcousticGestureTemplate> {
                             }
                             if let Some(v) = extract_json_num_field(slice, "cooldown_ms") {
                                 t.cooldown_ms = v.max(0.0) as u32;
-                            }
-                            if let Some(v) = extract_json_bool_field(slice, "allow_during_speech") {
-                                t.allow_during_speech = v;
                             }
                             out.push(t);
                         }
@@ -2556,9 +2506,9 @@ mod tests {
             }
             ts_ms += 20;
         }
-        // Trailing silence flush (420 ms) for single-pulse disambiguation
+        // The quiet a gesture needs after it (600 ms)
         let silence = [0i16; 320];
-        for _ in 0..21 {
+        for _ in 0..30 {
             if let Some(m) = det.process_frame(&silence, ts_ms, speech_active) {
                 if let Some(t) = det.template(m.template_index) {
                     matches.push(t.id.clone());
@@ -2600,13 +2550,13 @@ mod tests {
 
         // 5. Whistle up (rising narrowband sweep 1450 -> 2500 Hz)
         det.reset();
-        let whistle = make_whistle_up(16_000, 320, 1450.0, 2500.0, 0.55);
+        let whistle = make_whistle_up(16_000, 500, 1450.0, 2500.0, 0.55);
         let wm = feed_clip_collect_matches(&mut det, &whistle, false);
         assert!(wm.contains(&"whistle_up".to_string()), "expected whistle_up, got {wm:?}");
 
         // 6. Shhh (sustained high-frequency broadband fricative)
         det.reset();
-        let shhh = make_shhh(16_000, 320, 0.45);
+        let shhh = make_shhh(16_000, 800, 0.45);
         let sm = feed_clip_collect_matches(&mut det, &shhh, false);
         assert!(sm.contains(&"shhh".to_string()), "expected shhh, got {sm:?}");
     }
@@ -2638,21 +2588,27 @@ mod tests {
             "voiced speech burst must not false-trigger"
         );
 
-        // External speech-VAD guard blocks single_snap (allow_during_speech=false)
-        det.reset();
+        // While a person talks nothing is a gesture, claps included: words sound like all of them.
         let snap = make_impulse_burst(16_000, 200, &[40], &[2600.0, 3900.0], 2.2, 0.85);
-        assert!(
-            feed_clip_collect_matches(&mut det, &snap, true).is_empty(),
-            "single_snap must be suppressed during active speech"
-        );
-
-        // Emergency stop triple_clap (allow_during_speech=true) still cuts through speech!
-        det.reset();
         let clap = make_impulse_burst(16_000, 700, &[40, 200, 360], &[1200.0, 1900.0, 3100.0], 3.0, 0.85);
-        assert_eq!(
-            feed_clip_collect_matches(&mut det, &clap, true),
-            vec!["triple_clap"]
-        );
+        let knock = make_impulse_burst(16_000, 500, &[40, 220], &[220.0, 380.0, 560.0], 3.5, 0.90);
+        for sound in [&snap, &clap, &knock] {
+            det.reset();
+            assert!(feed_clip_collect_matches(&mut det, sound, true).is_empty());
+        }
+
+        // Typing is a long run of hits, not a snap, a double snap or three claps.
+        let keys: Vec<usize> = (0..24).map(|i| 40 + i * 150 + (i % 5) * 23).collect();
+        for tones in [&[2600.0, 3900.0, 5100.0][..], &[1150.0, 1650.0, 2400.0, 3400.0], &[220.0, 380.0, 560.0]] {
+            det.reset();
+            let typing = make_impulse_burst(16_000, 4000, &keys, tones, 2.4, 0.85);
+            assert_eq!(feed_clip_collect_matches(&mut det, &typing, false), Vec::<String>::new(), "{tones:?}");
+        }
+
+        // Two low syllables have a knock's rhythm but do not die away like one.
+        det.reset();
+        let syllables = make_impulse_burst(16_000, 900, &[40, 340], &[220.0, 380.0, 560.0], 60.0, 0.85);
+        assert_eq!(feed_clip_collect_matches(&mut det, &syllables, false), Vec::<String>::new());
     }
 
     #[test]

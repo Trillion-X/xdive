@@ -4203,6 +4203,8 @@ final class AppState: ObservableObject {
         if session?.micPaused == true {
             session?.setMicPaused(false)
         }
+        // The person pressed the key for this, so the service never drops it as someone else's voice.
+        sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("live_duplex"), "pressed_to_talk": .bool(!handsFree)]))
         session?.resumeInput()
         handsFreeEndpointTracker.reset()
         mic.deviceID = chosenMicrophone

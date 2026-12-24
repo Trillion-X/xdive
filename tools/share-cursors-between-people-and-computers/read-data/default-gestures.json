@@ -511,13 +511,13 @@
   "sound_gestures": {
     "single_snap": {
       "template_ref": "sound:single_snap",
-      "action": "decision.confirm",
-      "params": { "verdict": "confirm" }
+      "action": "",
+      "params": {}
     },
     "double_snap": {
       "template_ref": "sound:double_snap",
-      "action": "decision.approve",
-      "params": { "verdict": "approve" }
+      "action": "",
+      "params": {}
     },
     "triple_clap": {
       "template_ref": "sound:triple_clap",

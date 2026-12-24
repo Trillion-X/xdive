@@ -397,3 +397,75 @@ fn a_question_after_talking_over_the_reply_is_answered() {
     room.assert_spoken_whole(n, OTHER_REPLY, 1);
     let _ = (&room.echo, &room.events);
 }
+
+/// Dec 23: words sounded like a desk knock and three claps, so Live turned itself off and answers were dropped.
+#[test]
+#[ignore = "needs the speech models; run scripts/test-voice-replies.sh"]
+fn talking_never_counts_as_a_clap_or_a_knock() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let said = [
+        "Hey, can you hear me? I was thinking about eating some pasta for dinner. Do you have any ideas for that at all?",
+        "I'm thinking some carbonara, maybe some lasagna, maybe something else. Tell me in very long detail what I should do.",
+        "I just pressed the button at the top, and it then said something, and a loading state, then it said on it.",
+        "And I have no idea if it actually sent it to you. I'm looking at our chat. It doesn't seem like it sent anything.",
+    ];
+    let replies = ["Yes, I can hear you.", "Start with the sauce.", "I see it now.", "It did arrive."];
+    let room = Room::open(&replies, false);
+    for (n, words) in said.iter().enumerate() {
+        room.owner_says(words);
+        room.wait(20, |r| r.spoken(n));
+        std::thread::sleep(Duration::from_millis(1000));
+    }
+    let taken_for: Vec<Value> = room.events.lock().unwrap().iter()
+        .filter(|(_, v)| v["type"] == "gesture.sound").map(|(t, v)| json!([t, v["data"]["template_id"], v["data"]["operation"]])).collect();
+    assert_eq!(taken_for, Vec::<Value>::new(), "words were taken for these sounds");
+    assert_eq!(room.lines().iter().map(|l| l.input.as_str()).collect::<Vec<_>>(), replies);
+    assert!(room.lines().iter().all(|l| l.answered.as_ref().is_some_and(|(_, a)| a["stopped"] == false)), "an answer was cut off");
+}
+
+/// A cheap headset in another room: the telephone band only, hiss, and an echo after it.
+fn through_another_microphone(dry: &[i16]) -> Vec<i16> {
+    let (mut one, mut two, mut low, mut noise, mut out) = (0.0f64, 0.0f64, 0.0f64, 1u32, vec![0.0f64; dry.len()]);
+    for (i, s) in dry.iter().enumerate() {
+        one += 0.3 * (*s as f64 - one);
+        two += 0.3 * (one - two);
+        low += 0.1 * (two - low);
+        noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
+        let hiss = ((noise >> 16) as f64 / 65536.0 - 0.5) * 600.0;
+        out[i] = two - low + hiss + if i >= 1100 { out[i - 1100] * 0.35 } else { 0.0 };
+    }
+    let peak = out.iter().fold(1.0f64, |a, b| a.max(b.abs()));
+    out.iter().map(|x| (x / peak * 20000.0) as i16).collect()
+}
+
+/// Nobody records their voice again for a new room or headset: what they say there teaches it.
+#[test]
+#[ignore = "needs the speech models; run scripts/test-voice-replies.sh"]
+fn a_new_microphone_is_learned_from_normal_talking() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let room = Room::open(&[REPLY], false);
+    let state = Arc::clone(room.daemon.state());
+    let gate = state.voice_runtime().speaker_gate();
+    let file = std::env::var("XDIVE_VOICE_PRINTS_PATH").unwrap();
+    let saved = || serde_json::from_str::<Value>(&std::fs::read_to_string(&file).unwrap()).unwrap()["owner"].clone();
+    let recorded = saved()["samples"].as_array().unwrap().clone();
+    let there = |voice: &str, text: &str| through_another_microphone(&speech(voice, text));
+    let later = there(OWNER, "What is on my calendar for the rest of this week?");
+    let before = gate.gate_utterance_16k(&state, &later);
+    let lines = ["Can you hear me from over here? I am in the kitchen now.", "I moved to another room and put my headphones on.",
+        "Tell me what I missed while I was walking around the house."];
+    let learned = lines.iter().filter(|l| gate.learn_from_speech(&state, &there(OWNER, l), "live_mic")).count();
+    let after = gate.gate_utterance_16k(&state, &later);
+    eprintln!("  before {before:?}\n  after {after:?}\n  learned {learned}");
+    assert!(learned > 0 && after.admitted && after.score > before.score, "it did not learn the new microphone");
+
+    // A stranger teaches it nothing and stays a stranger.
+    let stranger = there(APP, "Can you hear me from over here? I am in the kitchen now.");
+    assert!(!gate.learn_from_speech(&state, &stranger, "live_mic"));
+    assert!(!gate.gate_utterance_16k(&state, &stranger).admitted, "a stranger was let in");
+    // What the person recorded is never replaced, and learning stops at its limit.
+    let now = saved();
+    assert_eq!(now["samples"].as_array().unwrap()[..recorded.len()], recorded[..]);
+    assert_eq!(now["enrolled_samples_count"], recorded.len());
+    assert_eq!(now["samples"].as_array().unwrap().len(), recorded.len() + learned);
+}
