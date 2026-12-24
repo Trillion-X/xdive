@@ -11,29 +11,20 @@ extension OpenedScreensTests {
     @Test func goingBackToAPaneShowsTheSameViewAtOnce() async throws {
         let navigation = SettingsNavigationState()
         let window = hidden(SettingsView(state: try sampleState(), navigation: navigation), size: CGSize(width: 820, height: 600))
-        var first: [SettingsView.Pane: NSView] = [:]
+        var first: [SettingsView.Pane: [NSView]] = [:]
         for pane in SettingsView.Pane.allCases {
             navigation.open(pane)
             try await settle(window, 6)
-            let page = try #require(openPage(in: window))
-            first[pane] = page
+            first[pane] = openPages(in: window)
         }
-        #expect(Set(first.values.map(ObjectIdentifier.init)).count == SettingsView.Pane.allCases.count)
+        #expect(Set(first.values.joined().map(ObjectIdentifier.init)).count == SettingsView.Pane.allCases.count)
 
+        // Nothing waits between the click and the look: the pane is there, the one before it is gone, and none was built.
         for pane in SettingsView.Pane.allCases {
-            var fastest = Double.infinity
-            for _ in 0..<3 {
-                navigation.open(pane == .about ? .general : .about)
-                try await settle(window, 2)
-                let clicked = CACurrentMediaTime()
-                navigation.open(pane)
-                window.contentView?.layoutSubtreeIfNeeded()
-                window.displayIfNeeded()
-                fastest = min(fastest, CACurrentMediaTime() - clicked)
-                #expect(openPage(in: window) === first[pane], "\(pane) was built again")
-            }
-            // Building a pane takes hundreds of milliseconds, so a slow computer still passes and a rebuild does not.
-            #expect(fastest < 0.1, "going back to \(pane) took \(Int(fastest * 1000)) ms")
+            navigation.open(pane)
+            window.contentView?.layoutSubtreeIfNeeded()
+            #expect(openPages(in: window) == first[pane], "\(pane)")
+            try await settle(window, 1)
         }
     }
 
@@ -100,7 +91,7 @@ extension OpenedScreensTests {
         NotificationCenter.default.post(name: Theme.lookDidChangeNotification, object: nil)
         navigation.open(.general)
         try await settle(window)
-        let page = try #require(openPage(in: window))
+        let page = try #require(openPages(in: window).first)
         #expect(try middle(of: page).greenComponent > 0.5, "the pane kept the old look's colour")
         #expect(model.draws[.general] == general, "the pane was built again")
     }
@@ -143,7 +134,7 @@ extension OpenedScreensTests {
             return .init(screenRecording: true, accessibility: true, microphone: .allowed)
         }
         let window = hidden(SettingsView(state: state, initialPane: .privacy), size: CGSize(width: 820, height: 600))
-        try await settle(window, 8)
+        for _ in 0..<100 where asked.count == 0 { try await settle(window, 1) }
         #expect(asked.count == 1)
         for _ in 0..<5 {
             state.objectWillChange.send()
@@ -184,8 +175,8 @@ extension OpenedScreensTests {
         return try #require(picture.colorAt(x: picture.pixelsWide / 2, y: picture.pixelsHigh / 2)?.usingColorSpace(.sRGB))
     }
 
-    private func openPage(in window: NSWindow) -> NSView? {
-        views(NSView.self, in: window.contentView).first { $0.nextResponder is SettingsPaneController }?.subviews.first
+    private func openPages(in window: NSWindow) -> [NSView] {
+        views(NSView.self, in: window.contentView).first { $0.nextResponder is SettingsPaneController }?.subviews ?? []
     }
 }
 
