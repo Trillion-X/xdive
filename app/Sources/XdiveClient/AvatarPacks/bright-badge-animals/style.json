@@ -1,0 +1,43 @@
+{
+  "id": "bright-badge-animals",
+  "name": "Vibrant Critters",
+  "description": "24 bright, joyful front-facing mascot badge animal portraits with crisp black ink outlines and vivid pop colors",
+  "subtitle": "24 vibrant happy critters",
+  "kind": "image-pack",
+  "avatars": [
+    "avatars/alligator.webp",
+    "avatars/bear.webp",
+    "avatars/tiger.webp",
+    "avatars/fox.webp",
+    "avatars/wolf.webp",
+    "avatars/pelican.webp",
+    "avatars/raccoon.webp",
+    "avatars/bulldog.webp",
+    "avatars/owl.webp",
+    "avatars/rhino.webp",
+    "avatars/duck.webp",
+    "avatars/frog.webp",
+    "avatars/shark.webp",
+    "avatars/sloth.webp",
+    "avatars/eagle.webp",
+    "avatars/panda.webp",
+    "avatars/otter.webp",
+    "avatars/moose.webp",
+    "avatars/bison.webp",
+    "avatars/panther.webp",
+    "avatars/monkey.webp",
+    "avatars/flamingo.webp",
+    "avatars/toucan.webp",
+    "avatars/walrus.webp"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "No licence written; Google's terms for its image tool",
+    "url": "https://policies.google.com/terms",
+    "made_by": "Google's image tool, run for Trillion-X",
+    "made": "2026-12-20",
+    "may_pass_on": true,
+    "credit_line": "Vibrant Critters, made with Google's image tool for Trillion-X"
+  }
+}

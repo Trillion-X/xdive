@@ -1,0 +1,26 @@
+{
+  "$schemaVersion": 1,
+  "coordinateSpace": "normalized_0_to_1_top_left_origin",
+  "description": "All 24 Cool Flat Animals wear solid black sunglasses; avatars map is intentionally empty so idle gaze parallax and speaking bounce animate without eyelids over sunglasses.",
+  "blinkTiming": {
+    "intervalMinMs": 3000,
+    "intervalMaxMs": 6000,
+    "closeDurationMs": 55,
+    "closedHoldMs": 28,
+    "openDurationMs": 82,
+    "doubleBlinkProbability": 0.14,
+    "doubleBlinkGapMs": 140,
+    "closeEasing": "cubic-bezier(0.4, 0.0, 1.0, 1.0)",
+    "openEasing": "cubic-bezier(0.0, 0.0, 0.2, 1.0)",
+    "respectReducedMotion": true
+  },
+  "overlayRendering": {
+    "method": "top_down_eyelid_clip_plus_closed_lash_arc",
+    "lidPadScaleX": 1.18,
+    "lidPadScaleY": 1.12,
+    "closedArcStrokeRatio": 0.18,
+    "closedArcCurvature": 0.22,
+    "note": "Draw an eyelid capsule/rect in eyelidColor clipped to each eye's padded oval (expanded by lidPadScaleX/Y) animating top-down from 0% to 100% height during close; at progress >= 0.85 draw a subtle gentle curved crease line in creaseColor across cy + ry*0.15."
+  },
+  "avatars": {}
+}

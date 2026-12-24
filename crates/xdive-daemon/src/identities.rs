@@ -577,6 +577,14 @@ CREATE TABLE IF NOT EXISTS peer_identity_aliases (
     created_at_ms      INTEGER NOT NULL
 );
 
+-- The picture each AI was given. A table of its own, so an older xdive opens the same file as before.
+CREATE TABLE IF NOT EXISTS peer_identity_characters (
+    canonical_key      TEXT PRIMARY KEY,
+    character          TEXT NOT NULL,
+    by_person          INTEGER NOT NULL,
+    chosen_at_ms       INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS spawned_peers_store (
     peer_id            TEXT PRIMARY KEY,
     payload_json       TEXT NOT NULL,
@@ -588,6 +596,10 @@ CREATE INDEX IF NOT EXISTS idx_peer_identities_active_name
 CREATE INDEX IF NOT EXISTS idx_peer_aliases_canonical
     ON peer_identity_aliases(canonical_key);
 "#;
+
+/// An AI's pictures: under its own key, and under every key that was merged into it.
+const ITS_CHARACTERS: &str = "FROM peer_identity_characters WHERE (canonical_key = ?1 OR canonical_key IN \
+    (SELECT alias_key FROM peer_identity_aliases WHERE canonical_key = ?1))";
 
 impl IdentityStore {
     pub fn open(data_dir: &Path) -> Result<Self, String> {
@@ -1008,6 +1020,10 @@ impl IdentityStore {
             let key = known.as_deref().unwrap_or(&names[0]);
             // Its connection goes along, so it is found again when xdive starts again.
             set("UPDATE peer_identity_aliases SET canonical_key = ?1 WHERE canonical_key = ?2", key)?;
+            // Its face goes along too, but never one it gave itself over one the person chose.
+            set("UPDATE OR REPLACE peer_identity_characters SET canonical_key = ?1 WHERE canonical_key = ?2 AND (by_person = 1 OR NOT EXISTS \
+                (SELECT 1 FROM peer_identity_characters WHERE canonical_key = ?1 AND by_person = 1))", key)?;
+            set("DELETE FROM peer_identity_characters WHERE canonical_key = ?2 AND canonical_key <> ?1", key)?;
             let Some(is) = known.as_deref().map(|key| Self::read_identity_locked(&conn, key)).transpose()?.flatten() else {
                 return set("UPDATE peer_identities SET canonical_key = ?1 WHERE canonical_key = ?2", key);
             };
@@ -1302,7 +1318,7 @@ impl IdentityStore {
             let mut ident = Self::read_identity_locked(&conn, &ck)?
                 .ok_or_else(|| format!("identity not found: {ck}"))?;
             if let Some(nm) = new_name.map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                if lock_as_user || !ident.name_locked {
+                if lock_as_user || !ident.name_locked || ident.name_source == "agent_claimed" {
                     ident.call_name = nm.to_string();
                     ident.name_source = if lock_as_user {
                         "user_renamed".to_string()
@@ -1398,6 +1414,75 @@ impl IdentityStore {
             created_at_ms: now,
             last_seen_at_ms: now,
         })
+    }
+
+    fn key_for_character(conn: &SqliteConn, id_or_alias: &str) -> Result<String, String> {
+        let base = id_or_alias.trim().split('#').next().unwrap_or("").trim();
+        Ok(Self::resolve_key_locked(conn, base)?.unwrap_or_else(|| base.to_string()))
+    }
+
+    /// The picture an AI has: the one the person chose, else the newest.
+    fn character_locked(conn: &SqliteConn, id_or_alias: &str) -> Result<Option<String>, String> {
+        let key = Self::key_for_character(conn, id_or_alias)?;
+        let stmt = conn.prepare(&format!("SELECT character {ITS_CHARACTERS} ORDER BY by_person DESC, chosen_at_ms DESC LIMIT 1"))?;
+        stmt.bind_text(1, &key)?;
+        Ok(if stmt.step()? { stmt.col_opt_text(0) } else { None })
+    }
+
+    pub fn character_of(&self, id_or_alias: &str) -> Option<String> {
+        let conn = self.conn.lock().ok()?;
+        Self::character_locked(&conn, id_or_alias).ok().flatten()
+    }
+
+    /// Gives an AI its picture, "set/name", and no words take it back. It names nobody, so an AI that xdive only sees can
+    /// have one too. What the person chose, an AI never changes.
+    pub fn set_character(&self, id_or_alias: &str, character: &str, by_person: bool) -> Result<(), String> {
+        let character = character.trim();
+        let part = |p: &str| !p.is_empty() && !p.starts_with('.') && !p.contains(['/', '\\']);
+        let well_written = character.len() <= 200
+            && !character.chars().any(char::is_control)
+            && character.split_once('/').is_some_and(|(set, name)| part(set) && part(name));
+        if !character.is_empty() && !well_written {
+            return Err("A character is written set/name, for example flat-cool-animals/fox.".to_string());
+        }
+        let conn = self.conn.lock().map_err(|_| "identity db mutex poisoned")?;
+        let key = Self::key_for_character(&conn, id_or_alias)?;
+        if key.is_empty() {
+            return Err("set_character requires non-empty id".to_string());
+        }
+        if !by_person {
+            let stmt = conn.prepare(&format!("SELECT 1 {ITS_CHARACTERS} AND by_person = 1"))?;
+            stmt.bind_text(1, &key)?;
+            if stmt.step()? {
+                return Ok(());
+            }
+        }
+        let forget = conn.prepare(&format!("DELETE {ITS_CHARACTERS}"))?;
+        forget.bind_text(1, &key)?;
+        forget.step()?;
+        if !character.is_empty() {
+            let keep = conn.prepare("INSERT INTO peer_identity_characters (canonical_key, character, by_person, chosen_at_ms) VALUES (?1, ?2, ?3, ?4)")?;
+            keep.bind_text(1, &key)?;
+            keep.bind_text(2, character)?;
+            keep.bind_i64(3, i64::from(by_person))?;
+            keep.bind_i64(4, now_epoch_ms())?;
+            keep.step()?;
+        }
+        Ok(())
+    }
+
+    /// Puts `character` on every row of the list that has one.
+    pub fn give_characters(&self, rows: &mut [Value]) {
+        let Ok(conn) = self.conn.lock() else { return };
+        if !matches!(conn.query_i64("SELECT EXISTS(SELECT 1 FROM peer_identity_characters)"), Ok(1)) {
+            return;
+        }
+        for row in rows {
+            let key = row["canonical_key"].as_str().or(row["id"].as_str()).unwrap_or("");
+            if let Ok(Some(character)) = Self::character_locked(&conn, key) {
+                row["character"] = json!(character);
+            }
+        }
     }
 
     pub fn list_all(&self) -> Vec<PeerIdentity> {

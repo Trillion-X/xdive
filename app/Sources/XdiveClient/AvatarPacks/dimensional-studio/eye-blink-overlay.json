@@ -24,7 +24,7 @@
   },
   "avatars": {
     "coordinator": {
-      "file": "coordinator.png",
+      "file": "coordinator.webp",
       "size": [
         256,
         256
@@ -57,7 +57,7 @@
       }
     },
     "lisa": {
-      "file": "lisa.png",
+      "file": "lisa.webp",
       "size": [
         256,
         256
@@ -90,7 +90,7 @@
       }
     },
     "cassandra": {
-      "file": "cassandra.png",
+      "file": "cassandra.webp",
       "size": [
         256,
         256
@@ -123,7 +123,7 @@
       }
     },
     "jennifer": {
-      "file": "jennifer.png",
+      "file": "jennifer.webp",
       "size": [
         256,
         256
@@ -156,7 +156,7 @@
       }
     },
     "robbie": {
-      "file": "robbie.png",
+      "file": "robbie.webp",
       "size": [
         256,
         256
@@ -189,7 +189,7 @@
       }
     },
     "alec": {
-      "file": "alec.png",
+      "file": "alec.webp",
       "size": [
         256,
         256
@@ -222,7 +222,7 @@
       }
     },
     "maya": {
-      "file": "maya.png",
+      "file": "maya.webp",
       "size": [
         256,
         256
@@ -255,7 +255,7 @@
       }
     },
     "marcus": {
-      "file": "marcus.png",
+      "file": "marcus.webp",
       "size": [
         256,
         256
@@ -288,7 +288,7 @@
       }
     },
     "priya": {
-      "file": "priya.png",
+      "file": "priya.webp",
       "size": [
         256,
         256
@@ -321,7 +321,7 @@
       }
     },
     "oliver": {
-      "file": "oliver.png",
+      "file": "oliver.webp",
       "size": [
         256,
         256
@@ -354,7 +354,7 @@
       }
     },
     "sofia": {
-      "file": "sofia.png",
+      "file": "sofia.webp",
       "size": [
         256,
         256
@@ -387,7 +387,7 @@
       }
     },
     "kenji": {
-      "file": "kenji.png",
+      "file": "kenji.webp",
       "size": [
         256,
         256
@@ -420,7 +420,7 @@
       }
     },
     "amara": {
-      "file": "amara.png",
+      "file": "amara.webp",
       "size": [
         256,
         256
@@ -453,7 +453,7 @@
       }
     },
     "lucas": {
-      "file": "lucas.png",
+      "file": "lucas.webp",
       "size": [
         256,
         256
@@ -486,7 +486,7 @@
       }
     },
     "hana": {
-      "file": "hana.png",
+      "file": "hana.webp",
       "size": [
         256,
         256
@@ -519,7 +519,7 @@
       }
     },
     "tariq": {
-      "file": "tariq.png",
+      "file": "tariq.webp",
       "size": [
         256,
         256
@@ -552,7 +552,7 @@
       }
     },
     "chloe": {
-      "file": "chloe.png",
+      "file": "chloe.webp",
       "size": [
         256,
         256
@@ -585,7 +585,7 @@
       }
     },
     "devon": {
-      "file": "devon.png",
+      "file": "devon.webp",
       "size": [
         256,
         256
@@ -618,7 +618,7 @@
       }
     },
     "elena": {
-      "file": "elena.png",
+      "file": "elena.webp",
       "size": [
         256,
         256
@@ -651,7 +651,7 @@
       }
     },
     "mateo": {
-      "file": "mateo.png",
+      "file": "mateo.webp",
       "size": [
         256,
         256
@@ -684,7 +684,7 @@
       }
     },
     "zoe": {
-      "file": "zoe.png",
+      "file": "zoe.webp",
       "size": [
         256,
         256
@@ -717,7 +717,7 @@
       }
     },
     "arthur": {
-      "file": "arthur.png",
+      "file": "arthur.webp",
       "size": [
         256,
         256
@@ -750,7 +750,7 @@
       }
     },
     "nadia": {
-      "file": "nadia.png",
+      "file": "nadia.webp",
       "size": [
         256,
         256
@@ -783,7 +783,7 @@
       }
     },
     "kai": {
-      "file": "kai.png",
+      "file": "kai.webp",
       "size": [
         256,
         256

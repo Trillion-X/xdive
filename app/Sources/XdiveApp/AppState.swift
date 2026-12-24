@@ -1089,7 +1089,10 @@ final class AppState: ObservableObject {
     }
     /// Every actor row the brain reports (actors.updated), in the order sent: the Teammates list.
     @Published var actors: [ActorSeen] = [] {
-        didSet { syncOverlayActors() }
+        didSet {
+            syncOverlayActors()
+            AvatarStyleStore.shared.know(actors)
+        }
     }
     /// How the app talks to its daemon. Only the app's own state may: one built on other settings
     /// (a test) must never change the person's real rooms, voices or volume.
@@ -1441,6 +1444,11 @@ final class AppState: ObservableObject {
         overlay.screenLayer.setTheme(Theme.webThemePayload(for: initialPreset.id, isDark: effectiveIsDark))
         overlay.screenLayer.setVisibleToModel(drawingsVisible)
         if !drawingOn { overlay.screenLayer.setPaused(true) }
+        if reachesDaemon {
+            AvatarStyleStore.shared.keepCharacter = { [weak self] actor, character in
+                Task { @MainActor [weak self] in self?.setCharacter(of: actor, to: character) }
+            }
+        }
         ActorAudioPreferencesStore.shared.onActorAudioChanged = { [weak self] actor, levels in
             Task { @MainActor [weak self] in
                 self?.applyActorAudioLevels(levels, for: actor)
@@ -2884,6 +2892,7 @@ final class AppState: ObservableObject {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             let hasStreamSlot = (row["has_stream_slot"] as? Bool) ?? (row["hasStreamSlot"] as? Bool)
+            let character = row["character"] as? String
             out.append(
                 ActorSeen(
                     id: id,
@@ -2910,7 +2919,8 @@ final class AppState: ObservableObject {
                     harnessId: (harnessId?.isEmpty == false) ? harnessId : nil,
                     windowTitle: (windowTitle?.isEmpty == false) ? windowTitle : nil,
                     capabilities: (capabilities?.isEmpty == false) ? capabilities : nil,
-                    hasStreamSlot: hasStreamSlot
+                    hasStreamSlot: hasStreamSlot,
+                    character: character
                 )
             )
         }
@@ -5033,17 +5043,37 @@ final class AppState: ObservableObject {
     func persistPeerIdentityRename(canonicalKey: String, name: String, fallbackSeatKey: String? = nil) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 40 else { return }
-        // Appending encodes the key. Encoded here too, the service kept the name under a key no AI has, and said yes.
+        let kept = await postPeerIdentity(canonicalKey, [
+            "call_name": trimmed,
+            "name": trimmed,
+            "name_locked": true,
+        ])
+        if !kept {
+            session?.setSeat(fallbackSeatKey ?? canonicalKey, name: trimmed)
+        }
+    }
+
+    /// Gives an AI its picture, "set/name", or with no words takes it back. The same way as a rename.
+    @MainActor
+    func setCharacter(of actor: ActorSeen, to character: String) {
+        if let index = actors.firstIndex(where: { $0.id == actor.id }) {
+            actors[index].character = character.isEmpty ? nil : character
+        }
+        Task { @MainActor [weak self] in
+            _ = await self?.postPeerIdentity(actor.canonicalKey ?? actor.id, ["character": character])
+        }
+    }
+
+    /// Writes to who an AI is (`POST /api/peers/{canonicalKey}/identity`). False when the service didn't take it.
+    @MainActor
+    private func postPeerIdentity(_ canonicalKey: String, _ body: [String: Any]) async -> Bool {
+        // Appending encodes the key. Encoded here too, the service saved "t3:…" under "t3%3A…" and said yes.
         let url = ScreenLayerHostController.daemonURL().appendingPathComponent("api/peers/\(canonicalKey)/identity")
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 3.0
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "call_name": trimmed,
-            "name": trimmed,
-            "name_locked": true,
-        ])
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         var succeeded = false
         if let customTransport = peerTransport {
@@ -5065,10 +5095,7 @@ final class AppState: ObservableObject {
                 succeeded = true
             }
         }
-
-        if !succeeded {
-            session?.setSeat(fallbackSeatKey ?? canonicalKey, name: trimmed)
-        }
+        return succeeded
     }
 
     /// Renames a peer seat (1 to 40 characters), routing through daemon `POST /api/peers/{canonicalKey}/identity`

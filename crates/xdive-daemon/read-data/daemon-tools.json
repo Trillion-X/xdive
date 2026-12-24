@@ -370,6 +370,29 @@
       }
     },
     {
+      "id": "xdive_change_ai",
+      "daemon_op": "change_ai",
+      "mcp_exposed": true,
+      "description": "Gives an AI, or you, another name or face, when the person asks for it.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "who": {
+            "type": "string",
+            "description": "Whose, by the name xdive_actors says. Leave it out for yourself."
+          },
+          "name": {
+            "type": "string",
+            "description": "The new name, up to 40 characters."
+          },
+          "face": {
+            "type": "string",
+            "description": "Like flat-cool-animals/fox or emoji/🦊. Just fox is enough too. \"\" takes it back."
+          }
+        }
+      }
+    },
+    {
       "id": "xdive_steer",
       "daemon_op": "actor_steer",
       "mcp_exposed": true,

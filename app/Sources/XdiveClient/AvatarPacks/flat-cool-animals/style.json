@@ -1,0 +1,42 @@
+{
+  "id": "flat-cool-animals",
+  "name": "Cool Flat Animals",
+  "description": "23 crisp flat-outline cool animals",
+  "subtitle": "23 crisp flat-outline cool animals",
+  "kind": "image-pack",
+  "avatars": [
+    "avatars/cat.webp",
+    "avatars/frog.webp",
+    "avatars/duck.webp",
+    "avatars/penguin.webp",
+    "avatars/bear.webp",
+    "avatars/fox.webp",
+    "avatars/owl.webp",
+    "avatars/dog.webp",
+    "avatars/shark.webp",
+    "avatars/capybara.webp",
+    "avatars/panda.webp",
+    "avatars/bunny.webp",
+    "avatars/raccoon.webp",
+    "avatars/tiger.webp",
+    "avatars/octopus.webp",
+    "avatars/flamingo.webp",
+    "avatars/sloth.webp",
+    "avatars/wolf.webp",
+    "avatars/gorilla.webp",
+    "avatars/koala.webp",
+    "avatars/hedgehog.webp",
+    "avatars/bull.webp",
+    "avatars/llama.webp"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "No licence written; Google's terms for its image tool",
+    "url": "https://policies.google.com/terms",
+    "made_by": "Google's image tool, run for Trillion-X",
+    "made": "2026-12-20",
+    "may_pass_on": false,
+    "credit_line": "Cool Flat Animals, made with Google's image tool for Trillion-X"
+  }
+}

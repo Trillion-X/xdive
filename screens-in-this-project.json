@@ -41,6 +41,10 @@
       "part_of": "screen:xdive/surface-viewer"
     },
     {
+      "symbol": "AvatarCharacterPicker",
+      "part_of": "screen:xdive/actor-hover-card"
+    },
+    {
       "symbol": "CursorsOnPicture",
       "part_of": "screen:xdive/surface-viewer"
     },

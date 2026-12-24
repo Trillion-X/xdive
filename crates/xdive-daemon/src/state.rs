@@ -3340,6 +3340,7 @@ impl DaemonState {
                 && ephemeral_filter.is_none_or(|wanted| (row["ephemeral"] == true) == wanted)
                 && room_filter.as_ref().is_none_or(|wanted| row["room_id"] == wanted.as_str())
         });
+        self.identities.give_characters(&mut actors);
         json!({
             "ok": true,
             "count": actors.len(),
@@ -3684,14 +3685,21 @@ impl DaemonState {
             .unwrap_or(true);
 
         let chat = self.chats.key_of(trimmed);
-        let ident = self
-            .identities
-            .rename_identity(chat.as_deref().unwrap_or(trimmed), new_name, new_voice, pinned, provider, lock_as_user)
-            .map_err(DaemonError::BadRequest)?;
-
-        self.chats.changed(&ident);
-        self.call_them_by_name();
-        {
+        let key = chat.as_deref().unwrap_or(trimmed);
+        let character = body.get("character").and_then(Value::as_str);
+        if let Some(character) = character {
+            self.identities.set_character(key, character, lock_as_user).map_err(DaemonError::BadRequest)?;
+        }
+        // A character alone names nobody, so nothing else about the AI is touched.
+        let ident = if character.is_some() && [new_name, new_voice, provider].iter().all(Option::is_none) && pinned.is_none() {
+            None
+        } else {
+            let ident = self
+                .identities
+                .rename_identity(key, new_name, new_voice, pinned, provider, lock_as_user)
+                .map_err(DaemonError::BadRequest)?;
+            self.chats.changed(&ident);
+            self.call_them_by_name();
             let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
             if let Some(sp) = g.spawned_peers.get_mut(trimmed) {
                 sp.name = ident.call_name.clone();
@@ -3699,17 +3707,20 @@ impl DaemonState {
                     let _ = self.identities.save_spawned_peer(&sp.id, &val);
                 }
             }
-        }
+            Some(ident)
+        };
         self.invalidate_discovered_actors_cache();
         let actors_now = self.list_actors(None)["actors"].clone();
         self.broadcast_ws(&json!({
             "type": "actors:updated",
             "actors": actors_now,
         }));
+        let canonical_key = ident.as_ref().map_or(key, |ident| &ident.canonical_key);
         Ok(json!({
             "ok": true,
             "identity": ident,
-            "canonical_key": ident.canonical_key,
+            "canonical_key": canonical_key,
+            "character": self.identities.character_of(canonical_key),
         }))
     }
 

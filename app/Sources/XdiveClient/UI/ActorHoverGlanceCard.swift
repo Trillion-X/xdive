@@ -1669,6 +1669,8 @@ public struct ActorHoverGlanceCard: View {
     public var renamingExpanded: Binding<Bool>?
     /// The hover group of the "Open in" list, when whoever shows the card also has to close that list.
     public var openInGroup: ScreenLookHoverPopoverGroup?
+    /// The sets of faces are unfolded under this AI's face.
+    public var characterExpanded: Binding<Bool>?
 
     @StateObject private var ownOpenInGroup = ScreenLookHoverPopoverGroup.xdive()
     @ObservedObject private var audioStore: ActorAudioPreferencesStore
@@ -1682,6 +1684,7 @@ public struct ActorHoverGlanceCard: View {
     @ViewState private var fallbackAudioMixer = false
     @ViewState private var fallbackDraggingSlider = false
     @ViewState private var fallbackRenaming = false
+    @ViewState private var fallbackCharacter = false
     @ViewState private var renameDraft = ""
     @ViewState private var messageDraft = ""
     /// What you had begun to write to each AI, so a card that closes loses none of it.
@@ -1725,6 +1728,7 @@ public struct ActorHoverGlanceCard: View {
         isDraggingAudioSlider: Binding<Bool>? = nil,
         renamingExpanded: Binding<Bool>? = nil,
         openInGroup: ScreenLookHoverPopoverGroup? = nil,
+        characterExpanded: Binding<Bool>? = nil,
         audioStore: ActorAudioPreferencesStore = .shared,
         cursorVisibilityStore: CursorSettings = .shared,
         onLoadHarnesses: (() -> Void)? = nil,
@@ -1759,6 +1763,7 @@ public struct ActorHoverGlanceCard: View {
         self.isDraggingAudioSlider = isDraggingAudioSlider
         self.renamingExpanded = renamingExpanded
         self.openInGroup = openInGroup
+        self.characterExpanded = characterExpanded
         self._audioStore = ObservedObject(wrappedValue: audioStore)
         self._cursorVisibilityStore = ObservedObject(wrappedValue: cursorVisibilityStore)
         self.onLoadHarnesses = onLoadHarnesses
@@ -1837,6 +1842,7 @@ public struct ActorHoverGlanceCard: View {
                     harness: hm.harness,
                     model: hm.model
                 )
+                .overlay(alignment: .leading) { faceButton(name: model.spokenName) }
 
                 VStack(alignment: .leading, spacing: 2) {
                     if isRenamingBinding.wrappedValue {
@@ -1948,7 +1954,11 @@ public struct ActorHoverGlanceCard: View {
 
             // 2. Adaptive visual surface: real live desktop/window frame scaled to FIT (never cropping off
             //    browser edges), clickable to open the live surface; else clean activity / "Not working" card.
-            if let cgImage = thumbnail {
+            if (characterExpanded ?? $fallbackCharacter).wrappedValue {
+                AvatarCharacterPicker(actor: actor, width: Self.previewWidth) {
+                    (characterExpanded ?? $fallbackCharacter).wrappedValue = false
+                }
+            } else if let cgImage = thumbnail {
                 ZStack(alignment: .bottomLeading) {
                     Color.black.opacity(0.92)
                     Image(decorative: cgImage, scale: 1.0)
@@ -2033,6 +2043,26 @@ public struct ActorHoverGlanceCard: View {
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06), radius: 3, y: 1)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(model.spokenName), \(model.statusLabel)")
+    }
+
+    /// A click on the face itself (not on the logos beside it) unfolds the sets of faces, where a choice can be kept.
+    @ViewBuilder
+    private func faceButton(name: String) -> some View {
+        if AvatarStyleStore.shared.keepCharacter != nil {
+            let open = characterExpanded ?? $fallbackCharacter
+            Button {
+                if !open.wrappedValue {
+                    (messageExpanded ?? $fallbackMessage).wrappedValue = false
+                    (audioMixerExpanded ?? $fallbackAudioMixer).wrappedValue = false
+                    (openInPresented ?? $fallbackOpenIn).wrappedValue = false
+                }
+                open.wrappedValue.toggle()
+            } label: {
+                Color.clear.frame(width: 28, height: 28).contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Change \(name)'s face")
+        }
     }
 
     @ViewBuilder
@@ -2682,10 +2712,11 @@ public final class ActorHoverGlanceState: ObservableObject {
     @Published public var renamingExpanded: Bool = false
     /// The card sits above its AI and grows upward; otherwise below it, growing downward.
     @Published public var flippedAbove: Bool = false
+    @Published public var characterExpanded: Bool = false
 
     public var isInteracting: Bool { messageExpanded || isChoosing }
 
-    var isChoosing: Bool { openInPresented || audioMixerExpanded || isDraggingAudioSlider || renamingExpanded }
+    var isChoosing: Bool { openInPresented || audioMixerExpanded || isDraggingAudioSlider || renamingExpanded || characterExpanded }
 
     /// You have begun something here. A click on a cursor opens the message box by itself, so an empty one is not that.
     @MainActor var isInUse: Bool {
@@ -2711,6 +2742,7 @@ public final class ActorHoverGlanceState: ObservableObject {
         audioMixerExpanded = false
         isDraggingAudioSlider = false
         renamingExpanded = false
+        characterExpanded = false
     }
 }
 
@@ -2787,6 +2819,7 @@ private struct ActorHoverGlanceHostView: View {
                     isDraggingAudioSlider: $state.isDraggingAudioSlider,
                     renamingExpanded: $state.renamingExpanded,
                     openInGroup: openInGroup,
+                    characterExpanded: $state.characterExpanded,
                     cursorVisibilityStore: cursorVisibilityStore,
                     onLoadHarnesses: { onLoadHarnesses?(actor) },
                     onOpenIn: onOpenIn,
@@ -2816,6 +2849,13 @@ private struct ActorHoverGlanceHostView: View {
                 }
                 .onChange(of: state.renamingExpanded) { _, _ in
                     onInteractionChanged(state.isInteracting)
+                }
+                .onChange(of: state.characterExpanded) { _, _ in
+                    onInteractionChanged(state.isInteracting)
+                }
+                // A message box or the sound mixer takes the place of the faces.
+                .onChange(of: state.messageExpanded || state.audioMixerExpanded) { _, other in
+                    if other { state.characterExpanded = false }
                 }
                 .background(GeometryReader { g in
                     Color.clear.preference(key: HoverGlanceCardSizeKey.self, value: g.size)
@@ -3122,7 +3162,7 @@ public final class ActorHoverGlanceController: ObservableObject {
     }
 
     public func interactionChanged(_ interacting: Bool) {
-        let needsKeyboard = state.messageExpanded || state.renamingExpanded
+        let needsKeyboard = state.messageExpanded || state.renamingExpanded || state.characterExpanded
         panel?.allowKeyWindow = needsKeyboard
         if state.audioMixerExpanded {
             XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
@@ -3251,12 +3291,14 @@ public final class ActorHoverGlanceController: ObservableObject {
             state.audioMixerExpanded = false
             state.isDraggingAudioSlider = false
             state.renamingExpanded = false
+            state.characterExpanded = false
             onLoadHarnesses?(actor)
         }
         // Before the card is measured, so a box that opens with it is part of its first picture.
         if expandMessage {
             state.audioMixerExpanded = false
             state.openInPresented = false
+            state.characterExpanded = false
             state.messageExpanded = true
         }
         state.isPresented = true

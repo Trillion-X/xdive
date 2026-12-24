@@ -749,6 +749,8 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
     public var capabilities: [String]?
     /// True when the daemon currently holds an active streaming audio/data slot for this peer.
     public var hasStreamSlot: Bool?
+    /// The picture the person or the AI chose for it, "set/name". Without one it is drawn in the style everybody has.
+    public var character: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -776,6 +778,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         case windowTitle = "window_title"
         case capabilities
         case hasStreamSlot = "has_stream_slot"
+        case character
     }
 
     /// Resolved call status: explicit `on_call` when provided by the brain, else inferred from live socket id or speech.
@@ -809,7 +812,8 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         harnessId: String? = nil,
         windowTitle: String? = nil,
         capabilities: [String]? = nil,
-        hasStreamSlot: Bool? = nil
+        hasStreamSlot: Bool? = nil,
+        character: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -836,6 +840,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.windowTitle = windowTitle
         self.capabilities = capabilities
         self.hasStreamSlot = hasStreamSlot
+        self.character = character
     }
 
     public init(from decoder: Decoder) throws {
@@ -865,6 +870,7 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.windowTitle = try c.decodeIfPresent(String.self, forKey: .windowTitle)
         self.capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities)
         self.hasStreamSlot = try c.decodeIfPresent(Bool.self, forKey: .hasStreamSlot)
+        self.character = try c.decodeIfPresent(String.self, forKey: .character)
     }
 }
 

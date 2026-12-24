@@ -1,0 +1,42 @@
+{
+  "id": "sport-ball-mascots",
+  "name": "Sport Ball Mascots",
+  "description": "23 expressive 1930s rubber-hose cartoon sport-ball and gear mascots with transparent backgrounds and live eye-blink overlay",
+  "subtitle": "23 retro rubber-hose sport mascots",
+  "kind": "image-pack",
+  "avatars": [
+    "avatars/basketball.webp",
+    "avatars/football.webp",
+    "avatars/soccer-ball.webp",
+    "avatars/baseball.webp",
+    "avatars/golf-ball.webp",
+    "avatars/bowling-ball.webp",
+    "avatars/volleyball.webp",
+    "avatars/hockey-puck.webp",
+    "avatars/rugby-ball.webp",
+    "avatars/ping-pong-ball.webp",
+    "avatars/eight-ball.webp",
+    "avatars/cricket-ball.webp",
+    "avatars/shuttlecock.webp",
+    "avatars/kettlebell.webp",
+    "avatars/boxing-glove.webp",
+    "avatars/skate-wheel.webp",
+    "avatars/frisbee.webp",
+    "avatars/lacrosse-ball.webp",
+    "avatars/dodgeball.webp",
+    "avatars/cue-ball.webp",
+    "avatars/softball.webp",
+    "avatars/curling-stone.webp",
+    "avatars/trophy-cup.webp"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "No licence written; Google's terms for its image tool",
+    "url": "https://policies.google.com/terms",
+    "made_by": "Google's image tool, run for Trillion-X",
+    "made": "2026-12-20",
+    "may_pass_on": false,
+    "credit_line": "Sport Ball Mascots, made with Google's image tool for Trillion-X"
+  }
+}

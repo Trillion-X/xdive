@@ -385,7 +385,12 @@ public struct LivingActorAvatar: View {
 
     /// Resolved avatar style: explicit override -> environment override -> live user preference.
     public var effectiveStyle: AvatarStylePreference {
-        styleOverride ?? styleOverrideEnv ?? styleStore.style
+        styleOverride ?? styleOverrideEnv ?? character?.style ?? styleStore.style
+    }
+
+    /// The picture this AI was given, unless whoever draws it asks for a style.
+    private var character: AvatarCharacter? {
+        styleOverride == nil && styleOverrideEnv == nil ? styleStore.character(for: actorId) : nil
     }
 
     /// Resolved DATA-driven style definition from `AvatarStyleRegistry`.
@@ -441,6 +446,7 @@ public struct LivingActorAvatar: View {
         let activeEmotion = globEmotion
         let badgeBrand = resolvedBrand
         let badgeSize = Self.cornerBadgeSize(for: size)
+        let drawnAs = character?.name ?? actorId
         return Group {
             if paused {
                 avatarCanvas(
@@ -452,7 +458,8 @@ public struct LivingActorAvatar: View {
                     vTraits: vTraits,
                     activeDefinition: activeDefinition,
                     activeKind: activeKind,
-                    activeEmotion: activeEmotion
+                    activeEmotion: activeEmotion,
+                    drawnAs: drawnAs
                 )
             } else {
                 // Blinks and glances stay smooth at 15 frames a second. A moving mouth needs 30.
@@ -466,7 +473,8 @@ public struct LivingActorAvatar: View {
                         vTraits: vTraits,
                         activeDefinition: activeDefinition,
                         activeKind: activeKind,
-                        activeEmotion: activeEmotion
+                        activeEmotion: activeEmotion,
+                        drawnAs: drawnAs
                     )
                 }
             }
@@ -504,7 +512,8 @@ public struct LivingActorAvatar: View {
         vTraits: VrmActorTraits,
         activeDefinition: AvatarStyleDefinition,
         activeKind: AvatarStyleKind,
-        activeEmotion: GlobEmotion
+        activeEmotion: GlobEmotion,
+        drawnAs: String
     ) -> some View {
         let gaze = resolvedGaze(traits: tTraits, now: now, paused: paused)
         let blink = resolvedBlink(traits: tTraits, now: now, paused: paused)
@@ -532,7 +541,7 @@ public struct LivingActorAvatar: View {
                 ImagePackAvatarRenderer.drawImagePackPortrait(
                     in: &context,
                     size: canvasSize,
-                    actorId: actorId,
+                    actorId: drawnAs,
                     definition: activeDefinition,
                     isDark: colorScheme == .dark,
                     look: gaze,

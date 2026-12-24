@@ -856,6 +856,92 @@ mod tests {
     }
 
     #[test]
+    fn three_ais_keep_their_own_character_over_a_reconnect_and_a_restart() {
+        let state = state("characters");
+        let dir = state.data_dir_resolved();
+        let threads = ["thread-1", "thread-2", "thread-3"];
+        let sets = ["emoji/🦊", "flat-cool-animals/fox", "dimensional-studio/lisa"];
+        let come = |state: &DaemonState, round: u32| {
+            for (n, thread) in threads.iter().enumerate() {
+                connect(state, &format!("mcp_rust_{round}{n}_90{round}00{n}"), t3(thread, &format!("s{n}")));
+            }
+        };
+        let give = |state: &DaemonState, key: &str, character: &str, by_person: bool| {
+            state.rename_peer_identity(key, json!({ "character": character, "lock_as_user": by_person }).as_object().unwrap()).unwrap()
+        };
+        let worn = |state: &DaemonState| {
+            let rows = list(state);
+            threads.map(|thread| {
+                let row = rows.iter().find(|row| row["thread_id"] == thread && row["present"] == 1).unwrap_or_else(|| panic!("{thread} in {rows:?}"));
+                text(row, "character").to_string()
+            })
+        };
+        come(&state, 1);
+        assert!(list(&state).iter().all(|row| row.get("character").is_none()), "nobody has one until it is chosen");
+        let before: HashMap<String, Value> = list(&state).iter().map(|row| (text(row, "thread_id").to_string(), row["name"].clone())).collect();
+        for (thread, set) in threads.iter().zip(sets) {
+            let rows = list(&state);
+            let key = text(rows.iter().find(|row| row["thread_id"] == *thread).unwrap(), "canonical_key");
+            assert_eq!(give(&state, key, set, true)["character"], set);
+        }
+        assert_eq!(worn(&state), sets);
+        assert!(list(&state).iter().all(|row| before[text(row, "thread_id")] == row["name"] && row["named_by_you"] == false), "a face renames nobody");
+
+        for (n, _) in threads.iter().enumerate() {
+            state.release_present(&format!("mcp_rust_1{n}_90100{n}"));
+        }
+        come(&state, 2);
+        assert_eq!(worn(&state), sets, "after a reconnect");
+        drop(state);
+        let state = state_in(&dir);
+        come(&state, 3);
+        assert_eq!(worn(&state), sets, "after a restart");
+
+        // An AI gives itself one by its connection, and never over the person's choice.
+        give(&state, "mcp_rust_30_903000", "pastel-vinyl-toys/sky-seal", false);
+        assert_eq!(worn(&state), sets);
+        give(&state, "mcp_rust_30_903000", "", true);
+        assert_eq!(worn(&state)[0], "", "taken back");
+        give(&state, "mcp_rust_30_903000", "pastel-vinyl-toys/sky-seal", false);
+        assert_eq!(worn(&state)[0], "pastel-vinyl-toys/sky-seal");
+        for bad in ["fox", "../x", "a/../b", "/etc/passwd", "set/"] {
+            assert!(state.rename_peer_identity("mcp_rust_30_903000", json!({ "character": bad }).as_object().unwrap()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_merged_ai_keeps_the_character_the_person_chose() {
+        let store = crate::identities::IdentityStore::open_in_memory().unwrap();
+        let ai = |key: &str| store.resolve_or_assign(ResolveIdentityReq { canonical_key: key.into(), ..Default::default() }).unwrap();
+        let older = ai("t3:one");
+        std::thread::sleep(Duration::from_millis(2));
+        ai("session:two");
+        store.set_character("session:two", "bright-badge-animals/panda", true).unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+        store.set_character(&older.canonical_key, "flat-cool-animals/cat", false).unwrap();
+        let one = store.register_alias("t3:one", "session:two", "same_chat").unwrap();
+        for key in [one.as_str(), "t3:one", "session:two"] {
+            assert_eq!(store.character_of(key).as_deref(), Some("bright-badge-animals/panda"), "{key}");
+        }
+        // A face chosen for it while it only had a seat goes with it when it says who it is.
+        ai("seat:codex:a:1");
+        store.set_character("seat:codex:a:1", "emoji/🤖", true).unwrap();
+        store.identity_of_chat(&["t3:three".to_string()], Some("seat:codex:a:1"), ResolveIdentityReq::default()).unwrap();
+        assert_eq!(store.character_of("t3:three").as_deref(), Some("emoji/🤖"));
+        assert_eq!(store.character_of("seat:codex:a:1"), None, "the seat is free again");
+        // One it gave itself in its seat never takes the place of one the person chose.
+        ai("seat:codex:b:1");
+        store.set_character("seat:codex:b:1", "flat-cool-animals/dog", false).unwrap();
+        store.identity_of_chat(&["t3:three".to_string()], Some("seat:codex:b:1"), ResolveIdentityReq::default()).unwrap();
+        assert_eq!(store.character_of("t3:three").as_deref(), Some("emoji/🤖"));
+        assert_eq!(store.character_of("seat:codex:b:1"), None);
+        // One that was only seen at work has no name here, and can still be given a face.
+        store.set_character("agy:only-seen", "flat-cool-animals/owl", true).unwrap();
+        assert_eq!(store.character_of("agy:only-seen").as_deref(), Some("flat-cool-animals/owl"));
+        assert!(store.get_identity("agy:only-seen").is_none());
+    }
+
+    #[test]
     fn removing_an_ai_removes_every_connection_of_its_chat() {
         let state = state("remove");
         connect(&state, "mcp_rust_1a_900501", t3("thread-1", "s1"));

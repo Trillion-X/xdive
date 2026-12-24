@@ -335,6 +335,7 @@ pub fn dispatch_op(
             Ok(state.whoami(c))
         }
         "actors" if req.get("in_words") == Some(&json!(true)) => Ok(Value::String(state.who_is_here(client))),
+        "change_ai" => crate::change_ai::change_ai(state, req, client),
         "actors" | "actors_live" => {
             let mut listed = state.list_actors(Some(req));
             // An AI hears who is here, not which folders the others work in.

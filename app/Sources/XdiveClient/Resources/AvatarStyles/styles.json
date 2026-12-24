@@ -94,49 +94,5 @@
     },
     "placement": {"x": 0, "y": 0, "scale": 1},
     "framing": {"fov": 22, "camera_y": 1.35, "camera_z": 1.9, "look_y": 1.3}
-  },
-  {
-    "id": "dimensional-studio",
-    "name": "Dimensional",
-    "subtitle": "24 studio 3D portraits",
-    "description": "24 cohesive 3D matte-clay character bust portraits with code-driven live eye-blink overlay",
-    "kind": "image-pack",
-    "pack_dir": "read-data/packs/dimensional-studio",
-    "avatars": [
-      "avatars/coordinator.png",
-      "avatars/lisa.png",
-      "avatars/cassandra.png",
-      "avatars/jennifer.png",
-      "avatars/robbie.png",
-      "avatars/alec.png",
-      "avatars/maya.png",
-      "avatars/marcus.png",
-      "avatars/priya.png",
-      "avatars/oliver.png",
-      "avatars/sofia.png",
-      "avatars/kenji.png",
-      "avatars/amara.png",
-      "avatars/lucas.png",
-      "avatars/hana.png",
-      "avatars/tariq.png",
-      "avatars/chloe.png",
-      "avatars/devon.png",
-      "avatars/elena.png",
-      "avatars/mateo.png",
-      "avatars/zoe.png",
-      "avatars/arthur.png",
-      "avatars/nadia.png",
-      "avatars/kai.png"
-    ],
-    "blink_overlay": "eye-blink-overlay.json",
-    "default_emotion": "neutral",
-    "licence": {
-      "name": "original work of Trillion-X",
-      "url": null,
-      "read": "2026-12-20",
-      "terms_source": "read-data/packs/dimensional-studio/ (24 cohesive 3D matte-clay studio portraits + eye-blink-overlay.json)",
-      "authors": ["Trillion-X"],
-      "credit_line": "Dimensional Studio 24-character pack, original work of Trillion-X"
-    }
   }
 ]
