@@ -489,10 +489,6 @@
       "part_of": "screen:xdive/pane-voice"
     },
     {
-      "symbol": "StarterStickerStrip",
-      "part_of": "screen:xdive/gifs-and-stickers"
-    },
-    {
       "symbol": "StepGlyph",
       "part_of": "screen:xdive/menu-bar-popover"
     },

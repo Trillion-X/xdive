@@ -178,6 +178,11 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     private var displays: [DisplayGeometry] = []
     private var toggleObserver: NSObjectProtocol?
     private var escapeMonitor: Any?
+    /// The layer a placement lands on when none is named. The web host resolves it to the layer the person has active.
+    public static let defaultLayerPath = "layer:default"
+    private static let maxPendingQueued = 128
+    /// Queued updates dropped because no panel was ready to take them. Counted, so none is lost in silence.
+    public private(set) var droppedQueuedCount = 0
     private var pendingScripts: [String] = []
     private var pendingMarkOperations: [[String: Any]] = []
     private var pendingItems: [[String: Any]] = []
@@ -567,7 +572,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             var item: [String: Any] = [
                 "id": op.id ?? "item-\(UUID().uuidString.prefix(8).lowercased())",
                 "kind": op.kind == "answer" ? "markdown" : "note",
-                "layer_path": op.layer ?? "layer:default",
+                "layer_path": op.layer ?? Self.defaultLayerPath,
                 "made_by": op.by ?? "agent:xdive",
                 "data": ["markdown": op.text ?? "", "text": op.text ?? ""],
             ]
@@ -704,24 +709,24 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     }
 
     private func queueScript(_ script: String) {
-        pendingScripts.append(script)
-        if pendingScripts.count > 128 {
-            pendingScripts.removeFirst(pendingScripts.count - 128)
-        }
+        enqueue(script, into: &pendingScripts)
     }
 
     private func queueMarkOperation(_ operation: [String: Any]) {
-        pendingMarkOperations.append(operation)
-        if pendingMarkOperations.count > 128 {
-            pendingMarkOperations.removeFirst(pendingMarkOperations.count - 128)
-        }
+        enqueue(operation, into: &pendingMarkOperations)
     }
 
     private func queueItem(_ item: [String: Any]) {
-        pendingItems.append(item)
-        if pendingItems.count > 128 {
-            pendingItems.removeFirst(pendingItems.count - 128)
-        }
+        enqueue(item, into: &pendingItems)
+    }
+
+    /// Keeps the newest `maxPendingQueued` entries. Each one dropped is counted and logged.
+    private func enqueue<T>(_ element: T, into queue: inout [T]) {
+        queue.append(element)
+        guard queue.count > Self.maxPendingQueued else { return }
+        queue.removeFirst()
+        droppedQueuedCount += 1
+        NSLog("xdive: screen layer queue full, dropped the oldest update (%d dropped so far)", droppedQueuedCount)
     }
 
     // MARK: - WKNavigationDelegate
@@ -1191,40 +1196,6 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     public static func scriptForSetPointerStyle(_ style: PointerStyleID) -> String {
         let raw = encodeJSONString(style.rawValue) ?? "\"standard\""
         return "window.xdiveLayerBridge?.setPointerStyle(\(raw));"
-    }
-
-    /// Encode a live window/browser bounds + scroll update for window-anchored notes (`ledger:item:089`).
-    public static func scriptForWindowAnchorMove(
-        windowId: String,
-        frame: CGRect,
-        scrollDX: Double = 0,
-        scrollDY: Double = 0
-    ) -> String? {
-        guard let idJSON = encodeJSONString(windowId) else { return nil }
-        let frameObj: [String: Any] = [
-            "x": Double(frame.origin.x),
-            "y": Double(frame.origin.y),
-            "width": Double(frame.size.width),
-            "height": Double(frame.size.height),
-        ]
-        guard let frameJSON = encodeJSON(frameObj) else { return nil }
-        return "window.xdiveLayerBridge?.syncWindowBounds(\(idJSON),\(frameJSON),\(scrollDX),\(scrollDY));"
-    }
-
-    /// Broadcast a browser/app window move or scroll to every hosted Screen-Layer WebView (`ledger:item:089`).
-    public func notifyWindowBoundsChanged(
-        windowId: String,
-        frame: CGRect,
-        scrollDX: Double = 0,
-        scrollDY: Double = 0
-    ) {
-        guard let script = Self.scriptForWindowAnchorMove(
-            windowId: windowId,
-            frame: frame,
-            scrollDX: scrollDX,
-            scrollDY: scrollDY
-        ) else { return }
-        evaluateInAll(script)
     }
 
     // MARK: - Window Hit Lookup (Preserved for ClientSession & Capture)

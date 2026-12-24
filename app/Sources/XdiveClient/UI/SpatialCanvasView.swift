@@ -289,21 +289,6 @@ public final class SpatialCanvasState: ObservableObject {
         selectedTileID = id
     }
 
-    public func moveTile(id: String, byScreenDelta delta: CGSize) {
-        guard var placement = placements[id] else { return }
-        let safeZoom = SpatialCanvasMath.clampZoom(zoom)
-        placement.x += delta.width / safeZoom
-        placement.y += delta.height / safeZoom
-        placements[id] = placement
-    }
-
-    public func pan(by delta: CGSize) {
-        panOffset = CGSize(
-            width: panOffset.width + delta.width,
-            height: panOffset.height + delta.height
-        )
-    }
-
     public func zoomBy(_ deltaStep: CGFloat, around anchor: CGPoint? = nil, viewportSize: CGSize) {
         let target = SpatialCanvasMath.clampZoom(zoom + deltaStep)
         let resolvedAnchor = anchor ?? CGPoint(x: viewportSize.width / 2, y: viewportSize.height / 2)
@@ -331,6 +316,11 @@ public final class SpatialCanvasState: ObservableObject {
         zoom = updated.zoom
     }
 
+    /// Pinch zooms about the fingers: the world point under `anchor` stays under it.
+    public func pinch(from startZoom: CGFloat, magnification: CGFloat, at anchor: CGPoint, viewportSize: CGSize) {
+        setZoomScale(startZoom * magnification, around: anchor, viewportSize: viewportSize)
+    }
+
     public func fitAll(viewportSize: CGSize) {
         let fitted = SpatialCanvasMath.fitAll(
             placements: Array(placements.values),
@@ -352,24 +342,9 @@ public final class SpatialCanvasState: ObservableObject {
         zoom = updated.zoom
     }
 
-    public func resetView() {
-        panOffset = .zero
-        zoom = 1.0
-        followActorID = nil
-    }
-
     public func setFollowActor(_ actorID: String?) {
         let trimmed = actorID?.trimmingCharacters(in: .whitespacesAndNewlines)
         followActorID = (trimmed?.isEmpty == false) ? trimmed : nil
-    }
-
-    public func toggleFollowActor(_ actorID: String?) {
-        let trimmed = actorID?.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let candidate = (trimmed?.isEmpty == false ? trimmed : nil) else {
-            followActorID = nil
-            return
-        }
-        followActorID = (followActorID == candidate) ? nil : candidate
     }
 
     /// Smoothly pans the spatial camera so `worldPoint` stays centered when following `actorID`.
@@ -392,11 +367,6 @@ public final class SpatialCanvasState: ObservableObject {
 public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View where TileItem.ID == String {
     public let items: [TileItem]
     @ObservedObject public var canvasState: SpatialCanvasState
-    public var stickers: [StickerPlacement]
-    public var onSelectSticker: ((String?) -> Void)?
-    public var onMoveSticker: ((String, CGPoint) -> Void)?
-    public var onResizeSticker: ((String, CGSize) -> Void)?
-    public var onDeleteSticker: ((String) -> Void)?
     public let tileContent: (TileItem, SpatialTilePlacement, Bool) -> TileContent
 
     @Environment(\.colorScheme) private var colorScheme
@@ -404,25 +374,14 @@ public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View
     @ViewState private var activeTileDragStart: [String: CGPoint] = [:]
     @ViewState private var pinchStartZoom: CGFloat? = nil
     @ViewState private var didInitialFit: Bool = false
-    @ViewState private var selectedStickerID: String? = nil
 
     public init(
         items: [TileItem],
         canvasState: SpatialCanvasState,
-        stickers: [StickerPlacement] = [],
-        onSelectSticker: ((String?) -> Void)? = nil,
-        onMoveSticker: ((String, CGPoint) -> Void)? = nil,
-        onResizeSticker: ((String, CGSize) -> Void)? = nil,
-        onDeleteSticker: ((String) -> Void)? = nil,
         @ViewBuilder tileContent: @escaping (TileItem, SpatialTilePlacement, Bool) -> TileContent
     ) {
         self.items = items
         self.canvasState = canvasState
-        self.stickers = stickers
-        self.onSelectSticker = onSelectSticker
-        self.onMoveSticker = onMoveSticker
-        self.onResizeSticker = onResizeSticker
-        self.onDeleteSticker = onDeleteSticker
         self.tileContent = tileContent
     }
 
@@ -461,13 +420,13 @@ public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View
                             }
                     )
                     .gesture(
-                        MagnificationGesture()
-                            .onChanged { mag in
+                        MagnifyGesture()
+                            .onChanged { value in
                                 if pinchStartZoom == nil {
                                     pinchStartZoom = canvasState.zoom
                                 }
                                 if let base = pinchStartZoom {
-                                    canvasState.setZoomScale(base * mag, viewportSize: viewport)
+                                    canvasState.pinch(from: base, magnification: value.magnification, at: value.startLocation, viewportSize: viewport)
                                 }
                             }
                             .onEnded { _ in
@@ -516,42 +475,6 @@ public struct SpatialCanvasView<TileItem: Identifiable, TileContent: View>: View
                                     }
                             )
                     }
-                }
-
-                // Transparent placed stickers synced on the Spatial Canvas layer
-                ForEach(stickers) { sticker in
-                    let worldCenter = CGPoint(
-                        x: sticker.origin.x + sticker.size.width * 0.5,
-                        y: sticker.origin.y + sticker.size.height * 0.5
-                    )
-                    let screenCenter = SpatialCanvasMath.canvasToScreen(
-                        worldCenter,
-                        panOffset: canvasState.panOffset,
-                        zoom: canvasState.zoom,
-                        viewportSize: viewport
-                    )
-                    TransparentStickerView(
-                        sticker: sticker,
-                        selected: selectedStickerID == sticker.id,
-                        interactive: true,
-                        onSelect: {
-                            selectedStickerID = sticker.id
-                            onSelectSticker?(sticker.id)
-                        },
-                        onMove: { nextOrigin in
-                            onMoveSticker?(sticker.id, nextOrigin)
-                        },
-                        onResize: { nextSize in
-                            onResizeSticker?(sticker.id, nextSize)
-                        },
-                        onDelete: {
-                            if selectedStickerID == sticker.id { selectedStickerID = nil }
-                            onDeleteSticker?(sticker.id)
-                        }
-                    )
-                    .scaleEffect(canvasState.zoom)
-                    .position(screenCenter)
-                    .zIndex(500)
                 }
 
                 // Compact floating spatial HUD (bottom trailing) — zero clipped controls

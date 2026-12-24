@@ -658,7 +658,7 @@ public struct StickerPlacement: Identifiable, Equatable, Sendable {
         id: String = "sticker-\(UUID().uuidString.prefix(8).lowercased())",
         title: String = "Sticker",
         src: String,
-        layer: String = "overlay",
+        layer: String = ScreenLayerHostController.defaultLayerPath,
         madeBy: String = "actor:me",
         origin: CGPoint = CGPoint(x: 180, y: 180),
         size: CGSize = CGSize(width: 168, height: 168),
@@ -682,30 +682,6 @@ public struct StickerPlacement: Identifiable, Equatable, Sendable {
     }
 
     public static let directEditableKinds: Set<String> = ["sticker", "gif", "meme", "image"]
-
-    public init?(placedItem item: PlacedItem) {
-        guard Self.directEditableKinds.contains(item.kind.lowercased()) else { return nil }
-        let src = item.payload["src"]?.string
-            ?? item.payload["data_uri"]?.string
-            ?? item.payload["url"]?.string
-            ?? ""
-        guard !src.isEmpty else { return nil }
-        let width = item.payload["width"]?.double ?? 168
-        let height = item.payload["height"]?.double ?? 168
-        let rot = item.payload["rotation_deg"]?.double ?? 0
-        self.init(
-            id: item.item_id,
-            title: item.payload["title"]?.string ?? "Sticker",
-            src: src,
-            layer: item.layer,
-            madeBy: item.made_by,
-            origin: CGPoint(x: item.at?.x ?? 180, y: item.at?.y ?? 180),
-            size: CGSize(width: width, height: height),
-            rotationDegrees: rot,
-            stickerID: item.payload["sticker_id"]?.string,
-            mime: item.payload["mime"]?.string ?? "image/png"
-        )
-    }
 
     /// Parses a canonical board/placed item dictionary returned by daemon `GET /api/items`
     /// (covering both user-placed and agent-placed stickers, GIFs, and memes).
@@ -740,7 +716,7 @@ public struct StickerPlacement: Identifiable, Equatable, Sendable {
         let height = doubleValue(dict["height"]) ?? doubleValue(dataObj["height"]) ?? 168
         let rot = doubleValue(dict["rotation_deg"]) ?? doubleValue(dataObj["rotation_deg"]) ?? 0
         let title = (dict["title"] as? String) ?? (dataObj["title"] as? String) ?? "Sticker"
-        let layer = (dict["layer_path"] as? String) ?? (dict["layer"] as? String) ?? "overlay"
+        let layer = (dict["layer_path"] as? String) ?? (dict["layer"] as? String) ?? ScreenLayerHostController.defaultLayerPath
         let madeBy = (dict["made_by"] as? String) ?? "actor:me"
         let stickerID = (dataObj["sticker_id"] as? String) ?? (dict["sticker_id"] as? String)
         let mime = (dataObj["mime"] as? String) ?? (kind == "gif" ? "image/gif" : "image/png")
@@ -763,33 +739,6 @@ public struct StickerPlacement: Identifiable, Equatable, Sendable {
         let w = size.width.isFinite ? min(maxEdge, max(minEdge, size.width)) : 168
         let h = size.height.isFinite ? min(maxEdge, max(minEdge, size.height)) : 168
         return CGSize(width: w, height: h)
-    }
-
-    /// Converts back to the canonical `PlacedItem` record owned by `placed_items_engine`.
-    public func toPlacedItem(space: String = "screen", placedAt: String = "") -> PlacedItem {
-        var payload: [String: JSONValue] = [
-            "src": .string(src),
-            "title": .string(title),
-            "width": .number(Double(size.width)),
-            "height": .number(Double(size.height)),
-            "rotation_deg": .number(rotationDegrees),
-            "transparent": .bool(true),
-            "mime": .string(mime),
-        ]
-        if let stickerID, !stickerID.isEmpty {
-            payload["sticker_id"] = .string(stickerID)
-        }
-        return PlacedItem(
-            item_id: id,
-            space: space,
-            kind: "sticker",
-            layer: layer,
-            persistence: "persistent",
-            made_by: madeBy,
-            at: PlacedPoint(x: Double(origin.x), y: Double(origin.y)),
-            payload: payload,
-            placed_at: placedAt
-        )
     }
 
     /// Canonical control-socket `place_sticker` payload routed into `placed_items_engine`.
@@ -1210,6 +1159,21 @@ public enum StickerOverlayHitTest {
     ) -> CGRect {
         let m = max(0, chromeMargin)
         return CGRect(origin: sticker.origin, size: sticker.size).insetBy(dx: -m, dy: -m)
+    }
+
+    /// The one map from a desktop point (top-left, shared by every display) to a point on `display`.
+    /// Drawing and hit testing both use it, so a sticker is grabbed exactly where it is drawn.
+    public static func displayPoint(forWorldPoint world: CGPoint, on display: DisplayGeometry) -> CGPoint {
+        CGPoint(x: world.x - display.x, y: world.y - display.y)
+    }
+
+    /// The stickers as they sit on `display`, ready to hit test against a display-local pointer.
+    public static func localStickers(_ stickers: [StickerPlacement], on display: DisplayGeometry) -> [StickerPlacement] {
+        stickers.map { sticker in
+            var local = sticker
+            local.origin = displayPoint(forWorldPoint: sticker.origin, on: display)
+            return local
+        }
     }
 
     /// Topmost placed sticker/meme hit at `pointer` (reverse array order = highest z-order first), or `nil` on empty screen.
@@ -1639,7 +1603,7 @@ public final class StickerDirectOverlayController: ObservableObject {
             )
             let capture = StickerOverlayHitTest.shouldCaptureMouseEvents(
                 pointer: localPt,
-                stickers: visibleStickers,
+                stickers: StickerOverlayHitTest.localStickers(visibleStickers, on: win.display),
                 isDraggingOrResizing: isInteracting,
                 isDrawModeActive: drawActive
             )
@@ -1661,10 +1625,7 @@ private struct StickerDirectOverlaySurfaceView: View {
                 .allowsHitTesting(false)
 
             ForEach(controller.visibleStickers) { sticker in
-                let localOrigin = CGPoint(
-                    x: sticker.origin.x - display.x,
-                    y: sticker.origin.y - display.y
-                )
+                let localOrigin = StickerOverlayHitTest.displayPoint(forWorldPoint: sticker.origin, on: display)
                 TransparentStickerView(
                     sticker: sticker,
                     selected: controller.selectedStickerID == sticker.id,
@@ -2066,55 +2027,6 @@ public struct StickerGifMemePickerView: View {
         }
         .onAppear {
             model.scheduleFetch(immediate: true)
-        }
-    }
-}
-
-/// Compact 1-click starter sticker bar retained for lightweight call sites.
-public struct StarterStickerStrip: View {
-    public let entries: [StickerCatalogEntry]
-    public let onSelect: (StickerCatalogEntry) -> Void
-
-    public init(
-        entries: [StickerCatalogEntry] = StickerCatalog.entries,
-        onSelect: @escaping (StickerCatalogEntry) -> Void
-    ) {
-        self.entries = entries
-        self.onSelect = onSelect
-    }
-
-    public var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                ForEach(entries) { entry in
-                    Button {
-                        onSelect(entry)
-                    } label: {
-                        VStack(spacing: 4) {
-                            if let img = StickerCatalog.image(for: entry) {
-                                Image(nsImage: img)
-                                    .resizable()
-                                    .interpolation(.high)
-                                    .aspectRatio(contentMode: .fit)
-                                    .frame(width: 42, height: 42)
-                            }
-                            Text(entry.label)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(Theme.Palette.ink2)
-                                .lineLimit(1)
-                        }
-                        .frame(width: 68, height: 66)
-                        .background(
-                            RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                                .fill(Theme.Palette.glassWell)
-                        )
-                    }
-                    .buttonStyle(.plain)
-                    .xdiveTooltip("Drop \"\(entry.label)\" sticker on active layer")
-                    .accessibilityLabel("Drop \(entry.label) sticker")
-                }
-            }
-            .padding(.vertical, 2)
         }
     }
 }

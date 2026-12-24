@@ -137,7 +137,7 @@ final class SpaceLayersController: ObservableObject {
         silenceUnexpectedMediaPickerSound()
         ensureDirectStickerOverlayActive()
 
-        let layer = appState.activeSpaceLayerID ?? "overlay"
+        let layer = landingLayerID
         let actorID = localActorID
         let origin = point ?? CGPoint(x: 220, y: 180)
         let resolvedSrc = entry.resolvedPlacementSrc(daemonOrigin: appState.daemonHTTPOrigin)
@@ -170,7 +170,7 @@ final class SpaceLayersController: ObservableObject {
         silenceUnexpectedMediaPickerSound()
         ensureDirectStickerOverlayActive()
 
-        let layer = appState.activeSpaceLayerID ?? "overlay"
+        let layer = landingLayerID
         let actorID = localActorID
         let origin = point ?? CGPoint(x: 240, y: 180)
         let sz = media.fittedSize
@@ -239,6 +239,11 @@ final class SpaceLayersController: ObservableObject {
             .replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression)
             .trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         return slug.isEmpty ? "actor:me" : "actor:\(slug)"
+    }
+
+    /// Where a new sticker lands when none is picked: the layer the list has selected, else the first one listed.
+    var landingLayerID: String {
+        activeLayerID ?? layers.first?.id ?? ScreenLayerHostController.defaultLayerPath
     }
 
     var localDisplayName: String {
@@ -728,72 +733,6 @@ final class SpaceLayersController: ObservableObject {
         }
         return result
     }
-
-    static func previewSample(offline: Bool = false) -> SpaceLayersController {
-        let ctrl = SpaceLayersController()
-        ctrl.isOffline = offline
-        if offline {
-            ctrl.layers = []
-            return ctrl
-        }
-        ctrl.layers = orderHierarchically([
-            SpaceLayerRow(
-                id: "layer:me",
-                title: "My canvas",
-                actorID: "actor:alex",
-                actorName: "Alex",
-                actorKind: "actor",
-                provider: nil,
-                parentLayerID: nil,
-                depth: 0,
-                visible: true,
-                itemCount: 4,
-                order: 0
-            ),
-            SpaceLayerRow(
-                id: "layer:review-callouts",
-                title: "Design review notes",
-                actorID: "actor:alex",
-                actorName: "Alex",
-                actorKind: "actor",
-                provider: nil,
-                parentLayerID: "layer:me",
-                depth: 1,
-                visible: true,
-                itemCount: 2,
-                order: 1
-            ),
-            SpaceLayerRow(
-                id: "layer:ada",
-                title: "Ada · Research",
-                actorID: "actor:ada",
-                actorName: "Ada",
-                actorKind: "actor",
-                provider: "anthropic",
-                parentLayerID: nil,
-                depth: 0,
-                visible: true,
-                itemCount: 5,
-                order: 2
-            ),
-            SpaceLayerRow(
-                id: "layer:theo",
-                title: "Theo · Layout check",
-                actorID: "actor:theo",
-                actorName: "Theo",
-                actorKind: "actor",
-                provider: "openai",
-                parentLayerID: "layer:ada",
-                depth: 1,
-                visible: false,
-                itemCount: 1,
-                order: 3
-            ),
-        ])
-        ctrl.activeLayerID = "layer:me"
-        ctrl.soloLayerID = nil
-        return ctrl
-    }
 }
 
 // MARK: - Settings Pane View (Settings > Layers)
@@ -819,12 +758,14 @@ struct SpaceLayersView: View {
 
     @ViewBuilder
     private var sectionsContent: some View {
-        LayersStackMiniPreview(
-            layers: controller.layers,
-            activeLayerID: controller.activeLayerID,
-            soloLayerID: controller.soloLayerID,
-            onSelectLayer: { controller.selectActiveLayer($0) }
-        )
+        if !controller.layers.isEmpty {
+            LayersStackMiniPreview(
+                layers: controller.layers,
+                activeLayerID: controller.activeLayerID,
+                soloLayerID: controller.soloLayerID,
+                onSelectLayer: { controller.selectActiveLayer($0) }
+            )
+        }
 
         if controller.isOffline && controller.layers.isEmpty {
             offlineEmptyCard
@@ -894,16 +835,6 @@ struct SpaceLayersView: View {
                         withAnimation(Theme.Motion.snappy) {
                             controller.isAddingLayer.toggle()
                         }
-                    }
-
-                    ScreenLookTactileButton(
-                        title: "GIFs & Stickers",
-                        symbol: "face.smiling",
-                        variant: .secondary,
-                        tooltip: "Open live overlay toolbar to drop GIFs, memes & stickers",
-                        accessibilityLabelText: "Open GIFs and Stickers toolbar"
-                    ) {
-                        controller.openDrawingToolbar()
                     }
 
                     ScreenLookTactileButton(
@@ -1029,11 +960,19 @@ struct SpaceLayersView: View {
     private var stackedLayersSection: some View {
         SettingsSection(title: "Stacked layers") {
             if controller.layers.isEmpty {
-                VStack(spacing: 10) {
-                    SettingsSidebarIconTile(symbol: "square.3.layers.3d", selected: false, size: 36)
-                    Text("No layers yet")
+                VStack(spacing: 12) {
+                    Text("Nothing here yet. Draw something, or ask an AI to.")
                         .font(.system(size: 13.5, weight: .semibold))
                         .foregroundStyle(P.ink)
+                        .multilineTextAlignment(.center)
+                    ScreenLookTactileButton(
+                        title: "Draw",
+                        symbol: "pencil.and.outline",
+                        variant: .secondary,
+                        accessibilityLabelText: "Draw"
+                    ) {
+                        controller.openDrawingToolbar()
+                    }
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
@@ -1210,19 +1149,11 @@ struct LayersStackMiniPreview: View {
         let accent: Color
         let symbol: String
         let visible: Bool
-        let isReal: Bool
     }
 
     private var planes: [PreviewPlane] {
         let accents: [Color] = [P.sky, P.canopy, P.landed, P.hold]
         let symbols = ["pencil.tip", "sparkles", "hand.point.up.left", "note.text"]
-        if layers.isEmpty {
-            return [
-                PreviewPlane(id: "demo-base", title: "Your canvas", actorLabel: "You", accent: P.sky, symbol: "pencil.tip", visible: true, isReal: false),
-                PreviewPlane(id: "demo-agent", title: "AI callouts", actorLabel: "Agent", accent: P.canopy, symbol: "sparkles", visible: true, isReal: false),
-                PreviewPlane(id: "demo-notes", title: "Review pins", actorLabel: "Teammate", accent: P.landed, symbol: "mappin", visible: true, isReal: false),
-            ]
-        }
         return Array(layers.prefix(4).enumerated()).map { idx, row in
             PreviewPlane(
                 id: row.id,
@@ -1230,8 +1161,7 @@ struct LayersStackMiniPreview: View {
                 actorLabel: row.actorName,
                 accent: accents[idx % accents.count],
                 symbol: symbols[idx % symbols.count],
-                visible: row.visible,
-                isReal: true
+                visible: row.visible
             )
         }
     }
@@ -1256,7 +1186,7 @@ struct LayersStackMiniPreview: View {
 
                         ForEach(Array(items.enumerated()), id: \.element.id) { index, plane in
                             let isSolo = soloLayerID == plane.id
-                            let isActive = activeLayerID == plane.id || (!plane.isReal && index == 1)
+                            let isActive = activeLayerID == plane.id
                             let dimmedBySolo = soloLayerID != nil && !isSolo
                             let effectiveOpacity: Double = !plane.visible ? 0.22 : (dimmedBySolo ? 0.30 : 1.0)
                             let isHovered = hoveredID == plane.id
@@ -1264,9 +1194,7 @@ struct LayersStackMiniPreview: View {
                             let yShift = CGFloat(items.count - 1 - index) * 12 - 14 + (isSolo || isHovered ? -4 : 0)
 
                             Button {
-                                if plane.isReal {
-                                    onSelectLayer(plane.id)
-                                }
+                                onSelectLayer(plane.id)
                             } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: plane.symbol)

@@ -25,6 +25,17 @@ import WebKit
     }
 
     @MainActor
+    @Test func queueOverflowIsCountedNotSilent() {
+        _ = NSApplication.shared
+        let ctrl = ScreenLayerHostController()
+        // No panel is ready, so every update waits in the queue. The newest 128 stay and the rest are counted.
+        for i in 0..<130 {
+            ctrl.setActiveLayer("layer:\(i)")
+        }
+        #expect(ctrl.droppedQueuedCount == 2)
+    }
+
+    @MainActor
     @Test func interactiveModeRaisesPanelWithNonZeroHitBackingAndRestoresCleanly() {
         _ = NSApplication.shared
         let ctrl = ScreenLayerHostController()
@@ -82,12 +93,10 @@ import WebKit
         let screenLayerPanel = ScreenLayerPanel(display: display, mainHeight: 900)
         let hoverCardPanel = ActorHoverGlancePanel(contentRect: rect)
         let tooltipPanel = XdiveTooltipPanel(contentRect: rect)
-        let quickActionPanel = FloatingActorActionPanel(contentRect: rect)
 
         #expect(screenLayerPanel.sharingType == .readOnly)
         #expect(hoverCardPanel.sharingType == .readOnly)
         #expect(tooltipPanel.sharingType == .readOnly)
-        #expect(quickActionPanel.sharingType == .readOnly)
 
         if let screen = NSScreen.main ?? NSScreen.screens.first {
             let overlayPanel = OverlayPanel(screen: screen, displayID: CGMainDisplayID())
