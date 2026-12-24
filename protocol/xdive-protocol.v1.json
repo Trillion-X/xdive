@@ -192,6 +192,9 @@
             "room.item.local",
             "room.message.out",
             "room.cursor.show",
+            "desktops",
+            "desktop.look",
+            "desktop.rest",
             "room.cursor.forget",
             "mark.show",
             "mark.clear"
@@ -1141,6 +1144,56 @@
           "if": {
             "properties": {
               "type": {
+                "const": "desktops"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Desktops"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "desktop.look"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/DesktopRef"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "desktop.rest"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/DesktopRef"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
                 "const": "room.cursor.forget"
               }
             }
@@ -1314,6 +1367,11 @@
             "linux"
           ],
           "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."
+        },
+        "desktop": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "This session shows one AI's own desktop, by its id in desktops, not the person's screen."
         },
         "app_notes": {
           "type": "boolean"
@@ -4050,6 +4108,12 @@
             "null"
           ]
         },
+        "actor_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "actor_id": {
           "type": [
             "string",
@@ -4352,6 +4416,82 @@
           "type": "boolean"
         }
       }
+    },
+    "Desktops": {
+      "description": "The desktops the AIs have on this computer now, and whose each one is, in every spelling the app knows. The service opens a session of its own for one only when its AI asks.",
+      "x-direction": "client-to-brain",
+      "x-events": [
+        "desktops"
+      ],
+      "type": "object",
+      "required": [
+        "desktops"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "desktops": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "of"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "of": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 256
+                }
+              }
+            }
+          }
+        }
+      },
+      "examples": [
+        {
+          "desktops": [
+            {
+              "id": "desktop:1",
+              "of": [
+                "present:mcp_nova"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "DesktopRef": {
+      "description": "desktop.look: an AI wants to see its desktop, so the app opens a session for that one (session.create with desktop). desktop.rest: it has not asked for a while, so the app ends that session.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "desktop.look",
+        "desktop.rest"
+      ],
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "examples": [
+        {
+          "id": "desktop:1"
+        }
+      ]
     },
     "RoomCursorForget": {
       "description": "A friend and their AIs left the room, were removed, or the share ended: the app forgets their cursors (LiveCursors.forget). whose is the friend the daemon checked.",

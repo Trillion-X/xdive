@@ -4,7 +4,7 @@
 
 use super::line::{self, Line, On};
 use super::things::{Asking, NoThing, MAY_TAKE};
-use super::{make_rpc_envelope, shown_as, signs, text, who, yes, ComputerRpcHub, FailedStep, NEXT_CMD_SEQ, NEXT_CONFIRM_SEQ, NOT_OPEN, ONLY_THE_PERSON_ALLOWS_DRIVE};
+use super::{make_rpc_envelope, shown_as, signs, text, who, yes, ComputerRpcHub, FailedStep, NEXT_CMD_SEQ, NOT_OPEN, ONLY_THE_PERSON_ALLOWS_DRIVE};
 use crate::action_ladder::{load_ladder_config, resolve_ladder};
 use crate::element_store::AxElementRecord;
 use crate::look_up::{is_nameless, said, thing_at};
@@ -381,15 +381,7 @@ impl Call<'_> {
     /// Asks the person and waits for the answer.
     fn ask(&self, id: &str, question: &str, tier: &str) -> bool {
         let ms = self.req.get("confirm_timeout_ms").and_then(Value::as_u64).unwrap_or(MS_FOR_THE_PERSON).clamp(250, 120_000);
-        let asked = format!("cfm_{:012}", NEXT_CONFIRM_SEQ.fetch_add(1, Ordering::Relaxed));
-        let (tell, told) = mpsc::channel::<bool>();
-        self.hub.lock().pending_confirm_waiters.insert(asked.clone(), tell);
-        self.tell("computer.label.updated", json!({ "label": "Waiting for you" }));
-        self.tell("confirm.request", json!({ "confirm_id": asked, "cmd_id": id, "summary": question, "countdown_s": ms as f64 / 1000.0, "confirmation_tier": tier }));
-        let yes = told.recv_timeout(Duration::from_millis(ms)).unwrap_or(false);
-        self.hub.lock().pending_confirm_waiters.remove(&asked);
-        self.tell("computer.label.updated", json!({ "label": "Working" }));
-        yes
+        self.hub.ask_the_person(id, question, tier, Duration::from_millis(ms))
     }
 
     /// Gives it to the app and waits until it is done.

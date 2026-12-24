@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -35,10 +36,17 @@ public final class RecordingPoster: EventPoster {
 }
 
 /// Builds CGEvents tagged with `Xdive.eventTag` and posts them.
+///
+/// An event for one process goes to one of its windows, by number and with a spot inside it. That is what makes an app in the
+/// back (AppKit, SwiftUI and Chromium alike) take clicks, scrolls and keys while the person's pointer and front app stay put.
 public final class CGEventPoster: EventPoster {
     let source: CGEventSource?
     /// Last position we sent to each target, used for button events without coordinates.
     var lastPoint: [PostTarget: CGPoint] = [:]
+    /// Keys go to the window that was last pointed at.
+    private var keyWindow: Executor.BackgroundWindow?
+    private var downStrokes: [String: KeyStroke] = [:]
+    private var eventNumber = 1
 
     public init() {
         source = CGEventSource(stateID: .privateState)
@@ -49,54 +57,39 @@ public final class CGEventPoster: EventPoster {
 
     public static var canPost: Bool { CGPreflightPostEventAccess() }
 
-    /// kCGMouseEventWindowUnderMousePointer(ThatCanHandleThisEvent).
-    static let windowUnderPointer = CGEventField(rawValue: 91)!
-    static let windowThatCanHandle = CGEventField(rawValue: 92)!
-
-    /// The target app's on-screen window under `p`, else its frontmost normal window.
-    public static func windowID(pid: pid_t, at p: CGPoint) -> CGWindowID? {
-        guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            return nil
+    /// The next keys for this process go to its window at this spot. With no window there, they stay with the one they went to.
+    func aimKeys(pid: pid_t, at point: CGPoint?) {
+        if let point, let window = Executor.liveBackgroundWindow(for: pid, at: point) {
+            keyWindow = window
+        } else if keyWindow?.pid != pid {
+            keyWindow = nil
         }
-        var fallback: CGWindowID?
-        for w in info {
-            guard (w[kCGWindowOwnerPID as String] as? pid_t) == pid, (w[kCGWindowLayer as String] as? Int) == 0,
-                let id = w[kCGWindowNumber as String] as? CGWindowID,
-                let b = w[kCGWindowBounds as String] as? [String: CGFloat]
-            else { continue }
-            let r = CGRect(x: b["X"] ?? 0, y: b["Y"] ?? 0, width: b["Width"] ?? 0, height: b["Height"] ?? 0)
-            if r.contains(p) { return id }
-            if fallback == nil { fallback = id }
-        }
-        return fallback
     }
 
-    func tag(_ ev: CGEvent, flags: UInt64) {
+    private func window(_ target: PostTarget, at point: CGPoint?) -> Executor.BackgroundWindow? {
+        guard case .process(let pid) = target else { return nil }
+        if point == nil, let keyWindow, keyWindow.pid == pid { return keyWindow }
+        guard let found = Executor.liveBackgroundWindow(for: pid, at: point) else { return nil }
+        keyWindow = found
+        return found
+    }
+
+    private func deliver(_ ev: CGEvent, _ target: PostTarget, to window: Executor.BackgroundWindow?, pointed: Bool = true, flags: UInt64) {
         ev.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
         ev.flags = CGEventFlags(rawValue: flags)
-    }
-
-    func deliver(_ ev: CGEvent, _ target: PostTarget) {
+        if let window {
+            let fields = pointed ? [Executor.windowIDField, Executor.windowUnderPointerField, Executor.windowThatCanHandleField] : [Executor.windowIDField]
+            for field in fields { ev.setIntegerValueField(field, value: Int64(window.wid)) }
+        }
         switch target {
         case .system: ev.post(tap: .cghidEventTap)
         case .process(let pid): ev.postToPid(pid)
         }
     }
 
-    func mouseTypes(_ b: MouseButton) -> (down: CGEventType, up: CGEventType, drag: CGEventType, cg: CGMouseButton) {
-        switch b {
-        case .left: return (.leftMouseDown, .leftMouseUp, .leftMouseDragged, .left)
-        case .right: return (.rightMouseDown, .rightMouseUp, .rightMouseDragged, .right)
-        case .middle: return (.otherMouseDown, .otherMouseUp, .otherMouseDragged, .center)
-        }
+    private func currentPoint(_ target: PostTarget) -> CGPoint {
+        lastPoint[target] ?? CGEvent(source: nil)?.location ?? .zero
     }
-
-    func currentPoint(_ target: PostTarget) -> CGPoint {
-        if let p = lastPoint[target] { return p }
-        return CGEvent(source: nil)?.location ?? .zero
-    }
-
-    private var downStrokes: [String: KeyStroke] = [:]
 
     public func post(_ e: OSEvent, to target: PostTarget) throws {
         let point = (e.x != nil && e.y != nil) ? CGPoint(x: e.x!, y: e.y!) : currentPoint(target)
@@ -104,54 +97,84 @@ public final class CGEventPoster: EventPoster {
         case .sleep:
             if e.ms > 0 { usleep(useconds_t(e.ms) * 1000) }
         case .mouseMove, .mouseDown, .mouseUp, .mouseDrag:
-            let t = mouseTypes(e.button)
-            let type: CGEventType
-            switch e.kind {
-            case .mouseMove: type = .mouseMoved
-            case .mouseDown: type = t.down
-            case .mouseUp: type = t.up
-            default: type = t.drag
-            }
-            guard let ev = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: t.cg) else {
-                throw PostError.createFailed(e.kind.rawValue)
-            }
-            if e.kind == .mouseDown || e.kind == .mouseUp {
-                ev.setIntegerValueField(.mouseEventClickState, value: Int64(e.clickState))
-            }
-            if case .process(let pid) = target, let wid = Self.windowID(pid: pid, at: point) {
-                // Events posted to a process skip the window server's hit test;
-                // without a window number AppKit cannot route the click.
-                ev.setIntegerValueField(Self.windowUnderPointer, value: Int64(wid))
-                ev.setIntegerValueField(Self.windowThatCanHandle, value: Int64(wid))
-            }
-            tag(ev, flags: e.flags)
-            deliver(ev, target)
+            let window = self.window(target, at: point)
+            guard let ev = window.flatMap({ mouse(e, at: point, in: $0) }) ?? mouse(e, at: point) else { throw PostError.createFailed(e.kind.rawValue) }
+            deliver(ev, target, to: window, flags: e.flags)
             lastPoint[target] = point
+            // An app in the back needs a moment between the button going down and coming up.
+            if e.kind == .mouseDown, window != nil { usleep(15_000) }
         case .keyDown, .keyUp:
             // Character keys follow the user's layout (AZERTY code 0 is "q").
             guard let key = e.key, let stroke = downStrokes[key] ?? KeyboardLayout.shared.resolveStroke(key),
                 let ev = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(stroke.code), keyDown: e.kind == .keyDown)
             else { throw PostError.createFailed(e.kind.rawValue) }
-            tag(ev, flags: e.flags | stroke.flags)
-            deliver(ev, target)
+            deliver(ev, target, to: window(target, at: nil), pointed: false, flags: e.flags | stroke.flags)
             downStrokes[key] = e.kind == .keyDown ? stroke : nil
         case .unicode:
-            let units = Array((e.text ?? "").utf16)
+            let units = Array((e.text ?? "").utf16), window = self.window(target, at: nil)
             for down in [true, false] {
                 guard let ev = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: down) else {
                     throw PostError.createFailed("unicode")
                 }
                 units.withUnsafeBufferPointer { ev.keyboardSetUnicodeString(stringLength: units.count, unicodeString: $0.baseAddress) }
-                tag(ev, flags: e.flags)
-                deliver(ev, target)
+                deliver(ev, target, to: window, pointed: false, flags: e.flags)
             }
         case .scroll:
+            let window = self.window(target, at: point)
+            lastPoint[target] = point
+            if let window, let ev = Executor.makeWindowTargetedScrollEvent(
+                dx: e.dx, dy: e.dy, flags: e.flags, point: point, window: window,
+                mainScreenHeight: CGDisplayBounds(CGMainDisplayID()).height, eventNumber: nextNumber()
+            ) {
+                deliver(ev, target, to: window, flags: e.flags)
+                return
+            }
             guard let ev = CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 2, wheel1: Int32(e.dy), wheel2: Int32(e.dx), wheel3: 0) else {
                 throw PostError.createFailed("scroll")
             }
             ev.location = point
-            tag(ev, flags: e.flags)
-            deliver(ev, target)
+            deliver(ev, target, to: window, flags: e.flags)
         }
+    }
+
+    private func nextNumber() -> Int {
+        defer { eventNumber += 1 }
+        return eventNumber
+    }
+
+    private func mouse(_ e: OSEvent, at point: CGPoint) -> CGEvent? {
+        let types: (down: CGEventType, up: CGEventType, drag: CGEventType, button: CGMouseButton)
+        switch e.button {
+        case .left: types = (.leftMouseDown, .leftMouseUp, .leftMouseDragged, .left)
+        case .right: types = (.rightMouseDown, .rightMouseUp, .rightMouseDragged, .right)
+        case .middle: types = (.otherMouseDown, .otherMouseUp, .otherMouseDragged, .center)
+        }
+        let type: CGEventType = e.kind == .mouseMove ? .mouseMoved : e.kind == .mouseDown ? types.down : e.kind == .mouseUp ? types.up : types.drag
+        let ev = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: types.button)
+        if e.kind == .mouseDown || e.kind == .mouseUp { ev?.setIntegerValueField(.mouseEventClickState, value: Int64(e.clickState)) }
+        return ev
+    }
+
+    /// The same, with its spot inside another app's window. Only AppKit writes that spot into an event.
+    private func mouse(_ e: OSEvent, at point: CGPoint, in window: Executor.BackgroundWindow) -> CGEvent? {
+        let types: (down: NSEvent.EventType, up: NSEvent.EventType, drag: NSEvent.EventType)
+        switch e.button {
+        case .left: types = (.leftMouseDown, .leftMouseUp, .leftMouseDragged)
+        case .right: types = (.rightMouseDown, .rightMouseUp, .rightMouseDragged)
+        case .middle: types = (.otherMouseDown, .otherMouseUp, .otherMouseDragged)
+        }
+        let ev = NSEvent.mouseEvent(
+            with: e.kind == .mouseMove ? .mouseMoved : e.kind == .mouseDown ? types.down : e.kind == .mouseUp ? types.up : types.drag,
+            location: Executor.nsEventLocation(globalQuartz: point, windowBounds: window.bounds, mainScreenHeight: CGDisplayBounds(CGMainDisplayID()).height),
+            modifierFlags: Executor.nsModifiers(from: e.flags),
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: Int(window.wid),
+            context: nil,
+            eventNumber: nextNumber(),
+            clickCount: e.kind == .mouseDown || e.kind == .mouseUp ? e.clickState : 0,
+            pressure: e.kind == .mouseDown || e.kind == .mouseDrag ? 1 : 0
+        )?.cgEvent
+        if e.button == .middle, e.kind != .mouseMove { ev?.setIntegerValueField(.mouseEventButtonNumber, value: 2) }
+        return ev
     }
 }

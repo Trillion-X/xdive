@@ -12,12 +12,12 @@ import XdiveCore
 /// Pure, unit-testable chrome geometry constants for the unified Surface Viewer window.
 enum SurfaceViewerChrome {
     /// Single tight unified titlebar/toolbar height (34-38pt target; zero double titlebar).
-    static let headerHeight: CGFloat = 36
+    static let headerHeight: CGFloat = 44
     /// Leading clearance for macOS window traffic lights inside the unified 36pt bar.
     static let trafficLightLeadingClearance: CGFloat = 68
 }
 
-/// Pure, unit-testable responsive toolbar rule preventing `Talk`, `Drop`, `Focus`, `Grid`
+/// Pure, unit-testable responsive toolbar rule preventing `Talk`, `Drop` and `Step in`
 /// from ever clipping to `T` / `D` / `Fc` or wrapping onto a second line when a tile is narrow.
 enum SurfaceTileActionLayout {
     /// Below this tile width, tile footer action buttons switch cleanly from icon+label
@@ -35,18 +35,6 @@ enum SurfaceTileActionLayout {
         width < compactLabelThresholdWidth
     }
 
-    /// Concise 1-word `Screen Look` status text (never verbose `"Standing by"` that clips to `"Standing..."`).
-    static func conciseStatusLabel(for status: ActorAvatarStatus) -> String {
-        switch status {
-        case .speaking: return "Speaking"
-        case .needsYou: return "Waiting"
-        case .working: return "Active"
-        case .idle: return "Ready"
-        }
-    }
-
-    /// Short attach trigger label guaranteed never to clip to `"Attach..."`.
-    static let attachDisplayLabel: String = "Attach"
 }
 
 // MARK: - Direct-on-Surface Drawing State (Normalized `0...1` Coordinates Per Actor Surface)
@@ -179,95 +167,37 @@ struct SurfaceDrawingState: Equatable, Sendable {
     }
 }
 
-// MARK: - Adaptive `1 / K / All` Surface Viewer Layout Math
-
-/// Pure, unit-testable adaptive grid calculator for `1 / K / All` live actor surfaces.
-/// Maps `1` -> sleek 1×1 PiP, `2` -> `2×1`, `3...4` -> `2×2`, `5...6` -> `3×2`, `7+` -> `3×N` scrollable.
-struct SurfaceViewerGridSpec: Equatable, Sendable {
-    let columns: Int
-    let rows: Int
-    let idealWindowSize: CGSize
-    let minWindowSize: CGSize
-    let captureMaxEdgePx: Int
-    let targetFPS: Int
-    let isSinglePiP: Bool
+/// How big and how often pictures are taken. On the wall they are small and calm; the one that's open is sharp.
+enum PictureCare {
+    static let wall = (edge: 960, fps: 10)
+    static let open = (edge: 2560, fps: 60)
 }
 
-enum SurfaceViewerLayout {
-    static func spec(forCount count: Int) -> SurfaceViewerGridSpec {
-        switch count {
-        case ...1:
-            return SurfaceViewerGridSpec(
-                columns: 1,
-                rows: 1,
-                idealWindowSize: CGSize(width: 640, height: 430),
-                minWindowSize: CGSize(width: 420, height: 300),
-                captureMaxEdgePx: 1280,
-                targetFPS: 30,
-                isSinglePiP: true
-            )
-        case 2:
-            return SurfaceViewerGridSpec(
-                columns: 2,
-                rows: 1,
-                idealWindowSize: CGSize(width: 860, height: 420),
-                minWindowSize: CGSize(width: 560, height: 300),
-                captureMaxEdgePx: 720,
-                targetFPS: 12,
-                isSinglePiP: false
-            )
-        case 3, 4:
-            return SurfaceViewerGridSpec(
-                columns: 2,
-                rows: 2,
-                idealWindowSize: CGSize(width: 860, height: 590),
-                minWindowSize: CGSize(width: 580, height: 420),
-                captureMaxEdgePx: 640,
-                targetFPS: 8,
-                isSinglePiP: false
-            )
-        case 5, 6:
-            return SurfaceViewerGridSpec(
-                columns: 3,
-                rows: 2,
-                idealWindowSize: CGSize(width: 1080, height: 590),
-                minWindowSize: CGSize(width: 720, height: 420),
-                captureMaxEdgePx: 520,
-                targetFPS: 6,
-                isSinglePiP: false
-            )
-        default:
-            let rows = max(2, Int(ceil(Double(count) / 3.0)))
-            return SurfaceViewerGridSpec(
-                columns: 3,
-                rows: rows,
-                idealWindowSize: CGSize(width: 1080, height: 640),
-                minWindowSize: CGSize(width: 720, height: 440),
-                captureMaxEdgePx: 480,
-                targetFPS: 4,
-                isSinglePiP: false
-            )
-        }
-    }
-}
-
-// MARK: - Demand-Tiered Live Surface Viewer Controller (`0 Hz` when closed; real Phase S2/S3 `SCStream`, Spatial Canvas, Remote WebRTC, Focus-Safe Input Routing)
+// MARK: - The window's state
 
 @MainActor
 final class SurfaceViewerController: ObservableObject {
-    /// Open string mode (`"all"` | `"subset"` | `"single"` | `"spatial_canvas"` — zero closed enums).
-    @Published var viewMode: String = "all"
-    @Published var selectedActorIDs: [String] = []
-    @Published var focusedActorID: String? = nil
-    @Published var focusedTileID: String? = nil
-    @Published var showIdleZombies: Bool = false
-    @Published var snapshots: [String: ActorGlanceSnapshot] = [:]
+    /// The one picture that is open. Nil shows the wall.
+    @Published private(set) var openTileID: String?
+    /// Every picture on a board the person arranges.
+    @Published private(set) var arranging = false
+    /// Only these AIs, when the window was opened for a few of them.
+    @Published var chosenActorIDs: Set<String> = []
+    @Published var query = ""
+    @Published var makingNew = false
+    @Published private(set) var desktops: [AIDesktop] = []
     @Published var frames: [String: ActorSurfaceFrame] = [:]
     @Published var feedStates: [String: ActorSurfaceFeedState] = [:]
     @Published var attachments: [String: ActorSurfaceAttachment] = [:]
     @Published var availableWindows: [ActorSurfaceWindowCandidate] = []
-    @Published var remoteTiles: [SurfaceTile] = []
-    @Published var interactiveRoutingEnabled: Bool = false
+    @Published private(set) var shared: [SharedScreen] = []
+    /// Where the window the person is carrying would land.
+    @Published var landing: HandOverTarget?
+    /// What happened to an app that was let go there.
+    @Published var handOverWords: [HandOverTarget: String] = [:]
+    /// The person has the hands in the open picture.
+    @Published private(set) var steppedIn = false
+    private var steppedInto: String?
     @Published var lastInputStatus: String? = nil
     @Published var isVisible: Bool = false
     /// Actor IDs currently in inline surface-draw mode (disables window-background drag while drawing).
@@ -275,41 +205,40 @@ final class SurfaceViewerController: ObservableObject {
 
     let surfaceHub: ActorSurfaceStreamHub
     let spatialCanvasState = SpatialCanvasState()
-    let remoteBridge: RemoteWebRTCSurfaceBridge
     let inputRouter: SurfaceInputRouter
-    var onInputRouted: ((SurfaceRoutedInput) -> Void)?
-    var onInputRefused: ((Error) -> Void)?
 
     private var topologyTask: Task<Void, Never>?
+    private var inputLine: Task<Void, Never>?
+    /// Pictures scrolled out of sight. They keep their last picture and cost nothing.
+    private var outOfSight: Set<String> = []
+    /// False while the whole window is covered, minimised or on another Space.
+    private var windowIsSeen = true
+    /// The shelf an app is carried to is out, and shows every desktop.
+    private var shelfIsOpen = false
+    /// Where each picture on the wall is, from the top-left corner of the window.
+    var wallPlaces: [String: CGRect] = [:]
+    /// Where the window is on the screen, in Quartz points. Nil while it can't be seen.
+    var windowFrame: () -> CGRect? = { nil }
     private var cancellables: Set<AnyCancellable> = []
     private weak var appState: AppState?
 
-    var virtualDisplayAvailable: Bool { surfaceHub.virtualDisplayAvailable }
+    /// The same cursors that stand on the screens.
+    var cursors: LiveCursors? { appState?.overlay.cursors }
+    var canOpenDesktops: Bool { surfaceHub.desktops.canOpen }
     var screenRecordingGranted: Bool { surfaceHub.screenRecordingGranted }
     var isDrawingAnySurface: Bool { !activeDrawingActorIDs.isEmpty }
-    var shouldDisableWindowBackgroundDrag: Bool { isDrawingAnySurface || viewMode == "spatial_canvas" }
+    var shouldDisableWindowBackgroundDrag: Bool { isDrawingAnySurface || arranging || steppedIn }
 
     init(
         appState: AppState,
         surfaceHub: ActorSurfaceStreamHub? = nil,
-        remoteBridge: RemoteWebRTCSurfaceBridge? = nil,
         inputRouter: SurfaceInputRouter? = nil
     ) {
         self.appState = appState
         let hub = surfaceHub ?? appState.actorSurfaceHub
         self.surfaceHub = hub
-        let bridge = remoteBridge ?? RemoteWebRTCSurfaceBridge()
-        self.remoteBridge = bridge
-        self.inputRouter = inputRouter ?? SurfaceInputRouter(
-            dispatcher: NonActivatingSurfaceInputDispatcher(
-                poster: CGEventPoster(),
-                remoteHandler: { [weak bridge] routed in
-                    try await bridge?.forwardInput(routed)
-                }
-            )
-        )
+        self.inputRouter = inputRouter ?? SurfaceInputRouter(poster: CGEventPoster())
         bindHub(hub)
-        bindRemoteBridge(bridge)
         bindActors(appState)
     }
 
@@ -326,7 +255,6 @@ final class SurfaceViewerController: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] frames in
                 self?.frames = frames
-                self?.snapshots = frames.mapValues { $0.asGlanceSnapshot() }
             }
             .store(in: &cancellables)
 
@@ -334,6 +262,26 @@ final class SurfaceViewerController: ObservableObject {
             .receive(on: RunLoop.main)
             .sink { [weak self] states in
                 self?.feedStates = states
+            }
+            .store(in: &cancellables)
+
+        hub.desktops.$all
+            .receive(on: RunLoop.main)
+            .sink { [weak self] all in
+                guard let self else { return }
+                withAnimation(Theme.Motion.snappy) { self.desktops = all }
+                if let open = self.openTileID, open.hasPrefix("tile:desktop:"), !all.contains(where: { "tile:\($0.id)" == open }) { self.showWall() }
+                if self.isVisible { self.syncActiveStreams() }
+            }
+            .store(in: &cancellables)
+
+        hub.$shared
+            .receive(on: RunLoop.main)
+            .sink { [weak self] screens in
+                guard let self else { return }
+                withAnimation(Theme.Motion.snappy) { self.shared = screens }
+                if let open = self.openTileID, open.hasPrefix("tile:shared:"), self.openTile() == nil { self.showWall() }
+                if self.arranging { self.spatialCanvasState.reconcile(tileIDs: self.wallTiles().map(\.id)) }
             }
             .store(in: &cancellables)
 
@@ -352,29 +300,15 @@ final class SurfaceViewerController: ObservableObject {
             .store(in: &cancellables)
     }
 
-    private func bindRemoteBridge(_ bridge: RemoteWebRTCSurfaceBridge) {
-        bridge.$remoteTiles
-            .receive(on: RunLoop.main)
-            .sink { [weak self] tiles in
-                guard let self else { return }
-                self.remoteTiles = tiles
-                if self.viewMode == "spatial_canvas" {
-                    self.spatialCanvasState.reconcile(tileIDs: self.unifiedTiles().map(\.id))
-                }
-            }
-            .store(in: &cancellables)
-    }
-
     private func bindActors(_ state: AppState) {
         state.$actors
             .dropFirst()
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
+            .sink { [weak self] actors in
+                self?.surfaceHub.desktops.follow(actors)
                 guard let self, self.isVisible else { return }
                 self.syncActiveStreams()
-                if self.viewMode == "spatial_canvas" {
-                    self.spatialCanvasState.reconcile(tileIDs: self.unifiedTiles().map(\.id))
-                }
+                if self.arranging { self.spatialCanvasState.reconcile(tileIDs: self.wallTiles().map(\.id)) }
             }
             .store(in: &cancellables)
     }
@@ -384,190 +318,259 @@ final class SurfaceViewerController: ObservableObject {
         return ActiveActors.strip(from: state.actors, connectedNames: state.connectedActorNames)
     }
 
-    /// Actors currently displayed in the grid (`1`, `K`, `All`, or `Spatial`).
-    func displayedActors() -> [ActorSeen] {
-        let strip = activeStrip()
-        let active = strip.visible
-        if viewMode == "single" {
-            if let focusedActorID,
-               let single = (active + strip.idleZombies).first(where: { $0.id == focusedActorID }) {
-                return [single]
-            }
-            if let focusedTileID, remoteTiles.contains(where: { $0.id == focusedTileID }) {
-                return []
-            }
-        }
-        if viewMode == "subset", !selectedActorIDs.isEmpty {
-            let byID = Dictionary(uniqueKeysWithValues: (active + strip.idleZombies).map { ($0.id, $0) })
-            let subset = selectedActorIDs.compactMap { byID[$0] }
-            if !subset.isEmpty { return subset }
-        }
-        return active
+    // MARK: What is on the wall
+
+    private func owner(of desktop: AIDesktop) -> ActorSeen? {
+        guard let id = desktop.ownerID, let actors = appState?.actors else { return nil }
+        return actors.first { $0.id == id } ?? actors.first { $0.name == id || ActiveActors.shortName(for: $0.name) == id }
     }
 
-    /// Unified `SurfaceTile` list combining local actors and remote WebRTC peer tiles side-by-side
-    /// under the exact same contract (zero human-vs-AI or local-vs-remote structural split).
-    func unifiedTiles() -> [SurfaceTile] {
-        let localTiles: [SurfaceTile] = displayedActors().map { actor in
-            SurfaceTile.fromLocal(
-                actor: actor,
-                feedState: feedStates[actor.id],
-                frame: frames[actor.id],
-                attachment: attachments[actor.id]
-            )
-        }
-        if viewMode == "single" {
-            if let focusedTileID, let remote = remoteTiles.first(where: { $0.id == focusedTileID }) {
-                return [remote]
-            }
-            if let firstLocal = localTiles.first {
-                return [firstLocal]
-            }
-            return remoteTiles.first.map { [$0] } ?? []
-        }
-        return localTiles + remoteTiles
+    func status(of actor: ActorSeen) -> ActorAvatarStatus { ActiveActors.status(for: actor, needsAttention: false) }
+
+    /// The AIs this window is about. A search also finds the ones that are resting.
+    private func actors() -> [ActorSeen] {
+        let strip = activeStrip()
+        let all = strip.visible + (query.isEmpty ? [] : strip.idleZombies)
+        return chosenActorIDs.isEmpty ? all : all.filter { chosenActorIDs.contains($0.id) }
     }
+
+    /// Every desktop, then the window of each AI that has no desktop, then friends' screens. Not searched.
+    private func everyTile() -> [SurfaceTile] {
+        let owned = desktops.map { ($0, owner(of: $0)) }
+        let withDesktop = Set(owned.compactMap(\.1?.id))
+        let own = owned
+            .filter { chosenActorIDs.isEmpty || $0.1.map { chosenActorIDs.contains($0.id) } == true }
+            .map { SurfaceTile.fromDesktop($0.0, owner: $0.1, feedState: feedStates[$0.0.id], frame: frames[$0.0.id]) }
+        let windows = actors()
+            .filter { !withDesktop.contains($0.id) && (frames[$0.id] != nil || attachments[$0.id] != nil) }
+            .map(windowTile)
+        return own + windows + (chosenActorIDs.isEmpty ? shared.map(SurfaceTile.fromShared) : [])
+    }
+
+    private func windowTile(_ actor: ActorSeen) -> SurfaceTile {
+        SurfaceTile.fromLocal(actor: actor, feedState: feedStates[actor.id], frame: frames[actor.id], attachment: attachments[actor.id])
+    }
+
+    func wallTiles() -> [SurfaceTile] {
+        guard !query.isEmpty else { return everyTile() }
+        return everyTile().filter { DesktopWall.matches(query, DesktopWall.words(for: $0, status: status(of: $0.actor))) }
+    }
+
+    /// AIs with nothing to show: no desktop, and no window xDive can find.
+    func quietActors() -> [ActorSeen] {
+        let shown = Set(everyTile().map(\.actor.id))
+        return actors().filter { actor in
+            !shown.contains(actor.id) && DesktopWall.matches(query, [actor.name, actor.working_on ?? "", DesktopWall.asked(status(of: actor))])
+        }
+    }
+
+    /// The picture that is open. An AI without one still opens, to talk to it or give it a desktop.
+    func openTile() -> SurfaceTile? {
+        guard let openTileID else { return nil }
+        if let tile = everyTile().first(where: { $0.id == openTileID }) { return tile }
+        let strip = activeStrip()
+        return (strip.visible + strip.idleZombies).first { "tile:local:\($0.id)" == openTileID }.map(windowTile)
+    }
+
+    // MARK: Moving around
 
     func open(actors: [ActorSeen]) {
-        if actors.count == 1, let only = actors.first {
-            focusedActorID = only.id
-            focusedTileID = "tile:local:\(only.id)"
-            selectedActorIDs = [only.id]
-            viewMode = "single"
-        } else if actors.count >= 2 {
-            selectedActorIDs = actors.map(\.id)
-            focusedActorID = nil
-            focusedTileID = nil
-            viewMode = "subset"
-        } else {
-            selectedActorIDs = []
-            focusedActorID = nil
-            focusedTileID = nil
-            viewMode = "all"
-        }
         isVisible = true
-        syncActiveStreams()
+        let everybody = Set(activeStrip().visible.map(\.id))
+        chosenActorIDs = actors.count > 1 && Set(actors.map(\.id)) != everybody ? Set(actors.map(\.id)) : []
+        if actors.count == 1, let only = actors.first { focusActor(only) } else { showWall() }
         startTopologyWatchdog()
     }
 
+    /// Opens this AI's desktop, or its window when it has none.
     func focusActor(_ actor: ActorSeen) {
-        focusedActorID = actor.id
-        focusedTileID = "tile:local:\(actor.id)"
-        viewMode = "single"
+        let own = desktops.first { owner(of: $0)?.id == actor.id }
+        go { $0.openTileID = own.map { "tile:\($0.id)" } ?? "tile:local:\(actor.id)" }
+    }
+
+    func focusTile(_ tile: SurfaceTile) { go { $0.openTileID = tile.id } }
+
+    func focusDesktop(_ id: String) { go { $0.openTileID = "tile:\(id)" } }
+
+    func showWall() { go { _ in } }
+
+    func showBoard() {
+        go { $0.arranging = true }
+        spatialCanvasState.reconcile(tileIDs: wallTiles().map(\.id))
+    }
+
+    private func go(_ there: (SurfaceViewerController) -> Void) {
+        handBack()
+        withAnimation(Theme.Motion.snappy) {
+            openTileID = nil
+            arranging = false
+            there(self)
+        }
         syncActiveStreams()
     }
 
-    func focusTile(_ tile: SurfaceTile) {
-        focusedTileID = tile.id
-        focusedActorID = tile.isRemoteWebRTC ? nil : tile.actor.id
-        viewMode = "single"
+    /// The person takes the hands. The AI waits, and is told why when it tries something.
+    func stepIn() {
+        steppedIn = true
+        if let id = openTile()?.desktop?.id {
+            steppedInto = id
+            surfaceHub.desktops.stepIn(id)
+        }
+    }
+
+    func handBack() {
+        steppedIn = false
+        lastInputStatus = nil
+        guard let id = steppedInto else { return }
+        steppedInto = nil
+        let before = inputLine
+        inputLine = Task { [inputRouter] in
+            await before?.value
+            inputRouter.giveKeysBack()
+        }
+        // Only an AI that was held up is told: the others never noticed.
+        guard surfaceHub.desktops.handBack(id), let owner = surfaceHub.desktops[id].flatMap(owner(of:)) else { return }
+        Task { _ = await appState?.steerActor(owner, text: "I'm done on your desktop. It's yours again: look first, things may have moved.") }
+    }
+
+    // MARK: Desktops
+
+    /// It stands on the wall at once, as starting.
+    @discardableResult
+    func newDesktop(name: String, owner: ActorSeen?) -> String {
+        makingNew = false
+        return surfaceHub.desktops.open(name: name, ownerID: owner?.id, ownerName: owner?.name)
+    }
+
+    /// The first AI here that has no desktop yet.
+    func nextOwner(_ actors: [ActorSeen]) -> ActorSeen? {
+        let have = Set(desktops.compactMap { owner(of: $0)?.id })
+        return actors.first { !have.contains($0.id) }
+    }
+
+    func closeDesktop(_ id: String) { surfaceHub.desktops.close(id) }
+
+    // MARK: Handing an app over
+
+    /// With no AI and no desktop there is nobody to hand anything to.
+    var canTakeApps: Bool { canOpenDesktops && (!desktops.isEmpty || appState?.actors.isEmpty == false) }
+
+    /// Everywhere an app can go: this computer's desktops, then the AIs that get one when it arrives.
+    func takers() -> [SurfaceTile] {
+        let owned = desktops.map { ($0, owner(of: $0)) }
+        let withDesktop = Set(owned.compactMap(\.1?.id))
+        return owned
+            .filter { if case .failed = $0.0.state { return false } else { return true } }
+            .map { SurfaceTile.fromDesktop($0.0, owner: $0.1, feedState: feedStates[$0.0.id], frame: frames[$0.0.id]) }
+            + activeStrip().visible.filter { !withDesktop.contains($0.id) }.map(windowTile)
+    }
+
+    func avatarKey(for actor: ActorSeen) -> String {
+        let strip = activeStrip()
+        return PopoverView.distinctAvatarKeys(for: strip.visible + strip.idleZombies)[actor.id] ?? actor.id
+    }
+
+    /// The picture in the window at this spot of the screen.
+    func wallTarget(at point: CGPoint) -> HandOverTarget? {
+        guard isVisible, windowIsSeen, let window = windowFrame(), window.contains(point) else { return nil }
+        if let open = openTile() { return open.shared != nil ? nil : HandOverTarget(open) }
+        let spot = CGPoint(x: point.x - window.minX, y: point.y - window.minY)
+        guard !arranging, spot.y > SurfaceViewerChrome.headerHeight else { return nil }
+        return wallTiles().first { $0.shared == nil && wallPlaces[$0.id]?.contains(spot) == true }.map(HandOverTarget.init)
+    }
+
+    func setShelfOpen(_ open: Bool) {
+        shelfIsOpen = open
         syncActiveStreams()
     }
 
-    func showAll() {
-        focusedActorID = nil
-        focusedTileID = nil
-        viewMode = "all"
-        syncActiveStreams()
+    /// Moves the window there and tells the AI. An AI without a desktop gets one.
+    func give(_ window: PlacedWindow?, home: CGRect, to target: HandOverTarget) async -> Bool {
+        guard let window else { return false }
+        let desktops = surfaceHub.desktops
+        var made: String?
+        let id: String
+        switch target {
+        case .desktop(let desktopID): id = desktopID
+        case .actor(let actorID):
+            let owner = appState?.actors.first { $0.id == actorID }
+            id = newDesktop(name: owner.map { ActiveActors.shortName(for: $0.name) } ?? "Desktop", owner: owner)
+            made = id
+        }
+        guard await desktops.move(window, to: id, home: home) else {
+            made.map(desktops.close)
+            return false
+        }
+        if let desktop = desktops[id], let owner = owner(of: desktop) {
+            _ = await appState?.steerActor(owner, text: """
+                I put my \(window.appName) window on your own desktop, "\(desktop.name)". Work in it there: \
+                xdive_observe shows you that desktop now.
+                """)
+        }
+        return true
     }
 
-    func showSubset() {
-        guard !selectedActorIDs.isEmpty else {
-            showAll()
+    /// The windows on a desktop, one row for each, front to back.
+    func windows(on id: String) -> [PlacedWindow] { surfaceHub.desktops.windows(on: id) }
+
+    /// Puts it back where the person had it, and in front: they asked for it.
+    func takeBack(_ window: PlacedWindow, from id: String) async {
+        let owner = surfaceHub.desktops[id].flatMap(owner(of:))
+        guard await surfaceHub.desktops.takeBack(window, from: id, inFront: true) else {
+            lastInputStatus = "\(window.appName) didn't move. Try again."
             return
         }
-        focusedActorID = nil
-        focusedTileID = nil
-        viewMode = selectedActorIDs.count == 1 ? "single" : "subset"
-        if selectedActorIDs.count == 1, let firstID = selectedActorIDs.first {
-            focusedActorID = firstID
-            focusedTileID = "tile:local:\(firstID)"
+        lastInputStatus = nil
+        if let owner { _ = await appState?.steerActor(owner, text: "I took my \(window.appName) window back from your desktop.") }
+    }
+
+    /// Told by the wall as pictures scroll in and out of sight.
+    func setSeen(_ seen: Bool, _ tile: SurfaceTile) {
+        let changed = seen ? outOfSight.remove(tile.id) != nil : outOfSight.insert(tile.id).inserted
+        if changed, openTileID == nil, isVisible { syncActiveStreams() }
+    }
+
+    func setWindowSeen(_ seen: Bool) {
+        guard windowIsSeen != seen else { return }
+        windowIsSeen = seen
+        if isVisible { syncActiveStreams() }
+    }
+
+    /// One thing the person did on a picture they are in. They are sent one after the other, in the order they happened.
+    func input(_ kind: SurfaceInputEventKind, at spot: CGPoint?, _ more: StepInNSView.More = .init(), on tile: SurfaceTile) {
+        let before = inputLine
+        inputLine = Task { [weak self] in
+            await before?.value
+            await self?.route(kind, at: spot, more, on: tile)
         }
-        syncActiveStreams()
     }
 
-    func showSpatialCanvas() {
-        focusedActorID = nil
-        focusedTileID = nil
-        viewMode = "spatial_canvas"
-        spatialCanvasState.reconcile(tileIDs: unifiedTiles().map(\.id))
-        syncActiveStreams()
-    }
-
-    func connectRemoteRoom(signalURL: URL, roomID: String, token: String) async throws {
-        try await remoteBridge.connect(signalURL: signalURL, roomID: roomID, token: token)
-        remoteTiles = remoteBridge.remoteTiles
-        if viewMode == "spatial_canvas" {
-            spatialCanvasState.reconcile(tileIDs: unifiedTiles().map(\.id))
-        }
-    }
-
-    func disconnectRemoteRoom() {
-        remoteBridge.disconnect()
-        remoteTiles = remoteBridge.remoteTiles
-    }
-
-    /// Translates a viewer tap at `(point, viewportSize)` into normalized `(u, v)` and dispatches
-    /// through `SurfaceInputRouter` with zero foreground focus stealing (`stealsFocus == false`).
+    /// Sends it to the app at that spot. The person's own pointer and the app they have in front stay as they are.
     @discardableResult
-    func routeInteractiveTap(
-        at point: CGPoint,
-        in viewportSize: CGSize,
-        tile: SurfaceTile,
-        localActorID: String = "actor:local",
-        approval: SurfaceInputControlApproval? = nil
-    ) async -> SurfaceRoutedInput? {
-        let mapped = SurfaceInputCoordMath.viewerToNormalized(
-            point: point,
-            viewerSize: viewportSize,
-            streamSize: CGSize(width: tile.bounds.streamW, height: tile.bounds.streamH),
-            clamp: false
-        )
-        guard mapped.insideVideo else {
-            let err = SurfaceInputAccessError.outsideVideoBounds
-            lastInputStatus = nil
-            onInputRefused?(err)
-            return nil
-        }
-        let ev = SurfaceInputEvent(
-            actorID: localActorID,
-            surfaceID: tile.surfaceID,
-            kind: .click,
-            u: mapped.u,
-            v: mapped.v
+    func route(_ kind: SurfaceInputEventKind, at spot: CGPoint?, _ more: StepInNSView.More = .init(), on tile: SurfaceTile) async -> SurfaceRoutedInput? {
+        let event = SurfaceInputEvent(
+            kind: kind, u: spot?.x, v: spot?.y, dx: more.dx, dy: more.dy,
+            button: more.button, clicks: more.clicks, key: more.key, text: more.text, modifiers: more.modifiers
         )
         do {
-            let routed = try await inputRouter.routeAndDispatch(
-                ev,
-                tile: tile,
-                peerACLMode: tile.aclMode,
-                isOwner: !tile.isRemoteWebRTC,
-                approval: approval
-            )
-            lastInputStatus = nil
-            onInputRouted?(routed)
+            let routed = try await inputRouter.send(event, to: tile)
+            if kind != .mouseMove { lastInputStatus = nil }
             return routed
         } catch {
-            switch error as? SurfaceInputAccessError {
-            case .aclRefused, .controlApprovalRequired: lastInputStatus = "Click not sent: you can only watch this screen"
-            default: lastInputStatus = "Click not sent: this screen can't take clicks"
+            if kind != .mouseMove {
+                lastInputStatus = error as? SurfaceInputAccessError == .nothingThere ? "Not sent: there's no app at that spot" : "Not sent: this screen can't take that"
             }
-            onInputRefused?(error)
             return nil
         }
     }
 
     func stop() {
+        handBack()
         isVisible = false
         activeDrawingActorIDs.removeAll()
         topologyTask?.cancel()
         topologyTask = nil
         surfaceHub.stopAll()
-    }
-
-    @discardableResult
-    func attachVirtualDisplay(for actor: ActorSeen) -> ActorSurfaceAttachment? {
-        surfaceHub.attachVirtualDisplay(for: actor)
     }
 
     @discardableResult
@@ -584,21 +587,29 @@ final class SurfaceViewerController: ObservableObject {
     }
 
     private func syncActiveStreams() {
-        guard isVisible else {
+        if shelfIsOpen {
+            surfaceHub.setActiveTargets([], desktops: desktops.map(\.id), maxEdgePx: PictureCare.wall.edge, targetFPS: PictureCare.wall.fps)
+            return
+        }
+        guard isVisible, windowIsSeen else {
             surfaceHub.stopAll()
             return
         }
-        let targets = displayedActors()
-        guard !targets.isEmpty else {
-            surfaceHub.stopAll()
+        if openTileID != nil {
+            let tile = openTile()
+            surfaceHub.setActiveTargets(
+                tile.map { $0.desktop == nil && $0.shared == nil ? [$0.actor] : [] } ?? [],
+                desktops: tile?.desktop.map { [$0.id] } ?? [],
+                maxEdgePx: PictureCare.open.edge, targetFPS: PictureCare.open.fps
+            )
             return
         }
-        let spec = SurfaceViewerLayout.spec(forCount: targets.count)
+        // An AI without a desktop is always asked for, so its window shows up when it opens one.
+        let withDesktop = Set(desktops.compactMap { owner(of: $0)?.id })
         surfaceHub.setActiveTargets(
-            targets,
-            tierID: "live",
-            maxEdgePx: spec.captureMaxEdgePx,
-            targetFPS: spec.targetFPS
+            actors().filter { !withDesktop.contains($0.id) && (arranging || !outOfSight.contains("tile:local:\($0.id)")) },
+            desktops: desktops.map(\.id).filter { arranging || !outOfSight.contains("tile:\($0)") },
+            maxEdgePx: PictureCare.wall.edge, targetFPS: PictureCare.wall.fps
         )
     }
 
@@ -617,7 +628,7 @@ final class SurfaceViewerController: ObservableObject {
     }
 }
 
-// MARK: - Non-Activating Floating `1 / K / All` Surface Viewer Panel (Zero Focus Stealing)
+// MARK: - The window (it never takes the focus from the app in front)
 
 /// Floating `NSPanel` that displays live actor surfaces alongside Jibran's active Dia tab or T3 Code
 /// without stealing application focus (`nonactivatingPanel` + `becomesKeyOnlyIfNeeded = true`).
@@ -656,24 +667,26 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         self.state = state
         self.controller = SurfaceViewerController(appState: state, surfaceHub: surfaceHub)
         super.init()
-        self.drawingCancellable = Publishers.CombineLatest(
+        self.drawingCancellable = Publishers.CombineLatest3(
             controller.$activeDrawingActorIDs,
-            controller.$viewMode
+            controller.$arranging,
+            controller.$steppedIn
         )
         .receive(on: RunLoop.main)
-        .sink { [weak self] activeIDs, mode in
-            self?.window?.isMovableByWindowBackground = activeIDs.isEmpty && mode != "spatial_canvas"
+        .sink { [weak self] drawing, arranging, steppedIn in
+            self?.window?.isMovableByWindowBackground = drawing.isEmpty && !arranging && !steppedIn
+        }
+        controller.windowFrame = { [weak self] in
+            guard let window = self?.window, window.isVisible else { return nil }
+            return CGRect(origin: Displays.toAppKit(CGPoint(x: window.frame.minX, y: window.frame.maxY)), size: window.frame.size)
         }
     }
 
     func show(actors: [ActorSeen]) {
         controller.open(actors: actors)
-        let displayedCount = max(1, controller.unifiedTiles().count)
-        let spec = SurfaceViewerLayout.spec(forCount: displayedCount)
 
         if let existing = window {
             existing.appearance = state.appearanceMode.nsAppearance
-            existing.minSize = spec.minWindowSize
             existing.isMovableByWindowBackground = !controller.shouldDisableWindowBackgroundDrag
             existing.orderFront(nil)
             return
@@ -690,11 +703,12 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         host.safeAreaRegions = []
         let panel = SurfaceViewerPanel(contentViewController: host)
         panel.appearance = state.appearanceMode.nsAppearance
-        panel.minSize = spec.minWindowSize
-        panel.setContentSize(spec.idealWindowSize)
+        panel.minSize = NSSize(width: 480, height: 340)
+        panel.setContentSize(NSSize(width: 1080, height: 680))
         panel.center()
+        panel.setFrameAutosaveName("xdive-desktops")
         panel.delegate = self
-        panel.setAccessibilityLabel("xdive live actor surfaces")
+        panel.setAccessibilityLabel("Every AI's desktop")
         window = panel
         panel.orderFront(nil)
     }
@@ -704,6 +718,11 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         window?.orderOut(nil)
     }
 
+    func windowDidChangeOcclusionState(_ notification: Notification) {
+        guard let window else { return }
+        controller.setWindowSeen(window.occlusionState.contains(.visible))
+    }
+
     nonisolated func windowWillClose(_ notification: Notification) {
         Task { @MainActor [weak self] in
             self?.controller.stop()
@@ -711,151 +730,72 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
     }
 }
 
-// MARK: - Surface Viewer SwiftUI Content
+// MARK: - What the window shows
 
 struct SurfaceViewerView: View {
     @ObservedObject var state: AppState
     @ObservedObject var controller: SurfaceViewerController
     var onClose: () -> Void = {}
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.popoverShotStatic) private var shotStatic
 
-    private var strip: ActiveActors.Strip {
-        ActiveActors.strip(from: state.actors, connectedNames: state.connectedActorNames)
-    }
-
-    private var displayed: [ActorSeen] {
-        controller.displayedActors()
-    }
-
-    private var tiles: [SurfaceTile] {
-        controller.unifiedTiles()
-    }
-
-    private var spec: SurfaceViewerGridSpec {
-        SurfaceViewerLayout.spec(forCount: max(1, tiles.count))
-    }
+    private var strip: ActiveActors.Strip { controller.activeStrip() }
 
     private var avatarKeys: [String: String] {
-        PopoverView.distinctAvatarKeys(for: strip.visible + strip.idleZombies + controller.remoteTiles.map(\.actor))
-    }
-
-    private var liveStreamCount: Int {
-        tiles.filter { $0.feedState.isLiveStreaming }.count
-    }
-
-    private var remoteTileCount: Int {
-        tiles.filter(\.isRemoteWebRTC).count
+        PopoverView.distinctAvatarKeys(for: strip.visible + strip.idleZombies + controller.shared.map { SurfaceTile.fromShared($0).actor })
     }
 
     var body: some View {
-        let isDark = colorScheme == .dark
+        let open = controller.openTile()
         VStack(spacing: 0) {
-            toolbarHeader
-
-            if tiles.isEmpty {
-                emptyState
-            } else if controller.viewMode == "spatial_canvas" {
+            toolbar(open)
+            if let open {
+                tileView(for: open, isOpen: true)
+                    .padding([.horizontal, .bottom], Theme.Space.s16)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if controller.arranging {
                 ScreenOpener.open("screen:xdive/spatial-canvas") {
-                    SpatialCanvasView(items: tiles, canvasState: controller.spatialCanvasState) { tile, _, isSelected in
-                        tileView(for: tile, fillsAvailableHeight: true, isSelectedInCanvas: isSelected)
+                    SpatialCanvasView(items: controller.wallTiles(), canvasState: controller.spatialCanvasState) { tile, _, isSelected in
+                        tileView(for: tile, isSelectedInCanvas: isSelected)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if spec.isSinglePiP, let only = tiles.first {
-                // Single-actor PiP fills available window height cleanly with ZERO forced scrollbars.
-                VStack(alignment: .leading, spacing: 8) {
-                    tileView(for: only, fillsAvailableHeight: true)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if !strip.idleZombies.isEmpty {
-                        quietZombiesDisclosure(strip.idleZombies)
-                    }
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if tiles.count <= 6 && !controller.showIdleZombies {
-                // Adaptive 2x1, 2x2, 3x2 grid fills viewport cleanly without scrollbars.
-                VStack(alignment: .leading, spacing: 8) {
-                    fittedMultiGrid(tiles: tiles, columns: spec.columns, rows: spec.rows)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                    if !strip.idleZombies.isEmpty {
-                        quietZombiesDisclosure(strip.idleZombies)
-                    }
-                }
-                .padding(10)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollView(.vertical, showsIndicators: true) {
-                    VStack(alignment: .leading, spacing: 10) {
-                        let gridColumns = Array(
-                            repeating: GridItem(.flexible(minimum: 220), spacing: 10),
-                            count: spec.columns
-                        )
-                        LazyVGrid(columns: gridColumns, spacing: 10) {
-                            ForEach(tiles, id: \.id) { tile in
-                                tileView(for: tile, fillsAvailableHeight: false)
-                            }
-                        }
-
-                        if !strip.idleZombies.isEmpty {
-                            quietZombiesDisclosure(strip.idleZombies)
-                        }
-                    }
-                    .padding(10)
-                }
+                DesktopWallView(controller: controller, avatarKeys: avatarKeys, status: controller.status(of:))
             }
         }
-        .background(isDark ? Color(white: 0.08) : Color(white: 0.965))
+        .background(P.surfaceBase)
+        .overlay {
+            if controller.makingNew {
+                ZStack {
+                    Color.black.opacity(0.35).onTapGesture { controller.makingNew = false }
+                    NewDesktopCard(actors: strip.visible, avatarKeys: avatarKeys, suggested: controller.nextOwner(strip.visible)?.id) { name, owner in
+                        controller.newDesktop(name: name, owner: owner)
+                    } cancel: {
+                        controller.makingNew = false
+                    }
+                }
+                .transition(.opacity)
+            }
+        }
+        .animation(Theme.Motion.overlayEnter, value: controller.makingNew)
         .ignoresSafeArea(.container, edges: .top)
     }
 
-    @ViewBuilder
-    private func fittedMultiGrid(tiles: [SurfaceTile], columns: Int, rows: Int) -> some View {
-        let safeCols = max(1, columns)
-        let rowChunks: [[SurfaceTile]] = stride(from: 0, to: tiles.count, by: safeCols).map { start in
-            Array(tiles[start..<min(start + safeCols, tiles.count)])
-        }
-        VStack(spacing: 10) {
-            ForEach(Array(rowChunks.enumerated()), id: \.offset) { _, rowTiles in
-                HStack(spacing: 10) {
-                    ForEach(rowTiles, id: \.id) { tile in
-                        tileView(for: tile, fillsAvailableHeight: true)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    if rowTiles.count < safeCols {
-                        ForEach(0..<(safeCols - rowTiles.count), id: \.self) { _ in
-                            Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        }
-    }
-
-    private func tileView(
-        for tile: SurfaceTile,
-        fillsAvailableHeight: Bool,
-        isSelectedInCanvas: Bool = false
-    ) -> some View {
+    private func tileView(for tile: SurfaceTile, isOpen: Bool = false, isSelectedInCanvas: Bool = false) -> some View {
         let actor = tile.actor
         return ActorSurfaceTileView(
             actor: actor,
             tile: tile,
             avatarKey: avatarKeys[actor.id] ?? PopoverView.avatarIdentityKey(for: actor),
             connectedNames: state.connectedActorNames,
-            snapshot: tile.isRemoteWebRTC ? nil : controller.snapshots[actor.id],
-            feedState: tile.isRemoteWebRTC ? tile.feedState : controller.feedStates[actor.id],
-            attachment: tile.isRemoteWebRTC ? nil : controller.attachments[actor.id],
+            attachment: controller.attachments[actor.id],
             availableWindows: controller.availableWindows,
-            virtualDisplayAvailable: controller.virtualDisplayAvailable,
+            canGiveDesktop: controller.canOpenDesktops && tile.desktop == nil && tile.shared == nil,
             screenRecordingGranted: controller.screenRecordingGranted,
-            isSinglePiP: spec.isSinglePiP && controller.viewMode != "spatial_canvas",
-            fillsAvailableHeight: fillsAvailableHeight,
-            interactiveEnabled: controller.interactiveRoutingEnabled && tile.supportsInputRouting,
+            isOpen: isOpen,
+            steppedIn: isOpen && controller.steppedIn,
+            cursors: controller.cursors,
             isSelectedInCanvas: isSelectedInCanvas,
             onTalk: { text in
                 await state.steerActor(actor, text: text)
@@ -866,13 +806,17 @@ struct SurfaceViewerView: View {
             onDrawingModeChanged: { active in
                 controller.setDrawing(active, for: actor.id)
             },
-            onInteractiveTap: { point, viewportSize in
-                Task { @MainActor in
-                    await controller.routeInteractiveTap(at: point, in: viewportSize, tile: tile)
-                }
+            onInput: { controller.input($0, at: $1, $2, on: tile) },
+            onStepIn: { controller.steppedIn ? controller.handBack() : controller.stepIn() },
+            onGiveDesktop: {
+                let id = controller.newDesktop(name: ActiveActors.shortName(for: actor.name), owner: actor)
+                controller.focusDesktop(id)
             },
-            onAttachVirtualDisplay: {
-                _ = controller.attachVirtualDisplay(for: actor)
+            onCloseDesktop: { tile.desktop.map { controller.closeDesktop($0.id) } },
+            windowsHere: { tile.desktop.map { controller.windows(on: $0.id) } ?? [] },
+            onTakeBack: { window in
+                guard let id = tile.desktop?.id else { return }
+                Task { await controller.takeBack(window, from: id) }
             },
             onAttachWindow: { candidate in
                 _ = controller.attachWindow(candidate, for: actor)
@@ -883,197 +827,43 @@ struct SurfaceViewerView: View {
             onRefreshWindows: {
                 Task { await controller.refreshAvailableWindows() }
             },
-            onFocus: {
-                if controller.viewMode == "single" && (strip.visible.count + controller.remoteTiles.count) > 1 {
-                    controller.showAll()
-                } else {
-                    controller.focusTile(tile)
-                }
-            }
+            onFocus: { controller.focusTile(tile) }
         )
     }
 
-    private var toolbarHeader: some View {
-        HStack(spacing: 8) {
+    private func toolbar(_ open: SurfaceTile?) -> some View {
+        HStack(spacing: Theme.Space.s8) {
             Spacer().frame(width: SurfaceViewerChrome.trafficLightLeadingClearance)
-
-            XdiveMark(size: 15)
-
-            Text(headerTitle)
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(P.ink)
-                .lineLimit(1)
-
-            Text(controller.lastInputStatus ?? surfaceCountSummary)
-                .font(.system(size: 10.5, weight: .medium).monospacedDigit())
-                .foregroundStyle(P.ink3)
-                .fixedSize()
-
-            Spacer(minLength: 8)
-
-            // Focus-safe interactive input routing toggle (zero foreground focus stealing)
-            ScreenLookTactileButton(
-                title: controller.interactiveRoutingEnabled ? "Control" : "Observe",
-                symbol: controller.interactiveRoutingEnabled ? "cursorarrow.click.2" : "eye",
-                variant: .subtle,
-                isActive: controller.interactiveRoutingEnabled,
-                tooltip: controller.interactiveRoutingEnabled
-                    ? "Interactive input routing active (zero focus steal)"
-                    : "Enable non-focus-stealing click/scroll input routing"
-            ) {
-                controller.interactiveRoutingEnabled.toggle()
-            }
-
-            // 1 / K / All / Spatial selector pills (open string modes, zero closed enums)
-            HStack(spacing: 2) {
-                if let first = tiles.first {
-                    viewerModeButton(
-                        title: "1",
-                        active: controller.viewMode == "single",
-                        tooltip: "Single focused PiP surface"
-                    ) {
-                        controller.focusTile(first)
+            if open != nil {
+                ScreenLookTactileButton(symbol: "chevron.left", variant: .subtle, tooltip: "Every desktop", accessibilityLabelText: "Back to every desktop") {
+                    controller.showWall()
+                }
+                .keyboardShortcut(controller.steppedIn ? nil : KeyboardShortcut.cancelAction)
+                if let trouble = controller.lastInputStatus {
+                    Text(trouble).font(T.callout).foregroundStyle(P.hold).lineLimit(1)
+                }
+                Spacer(minLength: Theme.Space.s8)
+            } else {
+                ScreenLookSearchField(prompt: "Search", text: $controller.query, isStatic: shotStatic, height: ScreenLookControlMetrics.height)
+                    .frame(maxWidth: 260)
+                Spacer(minLength: Theme.Space.s8)
+                if !controller.chosenActorIDs.isEmpty {
+                    ScreenLookTactileButton(title: "Show everyone", variant: .subtle) {
+                        controller.chosenActorIDs = []
+                        controller.showWall()
                     }
                 }
-                if controller.selectedActorIDs.count >= 2 && controller.selectedActorIDs.count < strip.visible.count {
-                    viewerModeButton(
-                        title: "\(controller.selectedActorIDs.count)",
-                        active: controller.viewMode == "subset",
-                        tooltip: "Show \(controller.selectedActorIDs.count) selected surfaces"
-                    ) {
-                        controller.showSubset()
-                    }
+                ScreenLookTactileButton(symbol: "square.on.square.dashed", variant: .subtle, isActive: controller.arranging, tooltip: "Arrange them yourself") {
+                    controller.arranging ? controller.showWall() : controller.showBoard()
                 }
-                viewerModeButton(
-                    title: "All",
-                    active: controller.viewMode == "all",
-                    tooltip: "Show all active actor surfaces in an adaptive grid"
-                ) {
-                    controller.showAll()
-                }
-                viewerModeButton(
-                    title: "Spatial",
-                    active: controller.viewMode == "spatial_canvas",
-                    tooltip: "Pan & zoom spatial canvas board"
-                ) {
-                    controller.showSpatialCanvas()
+                if controller.canOpenDesktops {
+                    ScreenLookTactileButton(title: "New", symbol: "plus") { controller.makingNew = true }
+                        .keyboardShortcut("n")
                 }
             }
-            .padding(2)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous).fill(P.glassWell))
-            .fixedSize()
         }
-        .padding(.horizontal, 10)
+        .padding(.trailing, Theme.Space.s12)
         .frame(height: SurfaceViewerChrome.headerHeight)
-    }
-
-    private var surfaceCountSummary: String {
-        if remoteTileCount > 0 {
-            return "\(tiles.count) live · \(remoteTileCount) remote"
-        }
-        if liveStreamCount > 0 {
-            return "\(liveStreamCount)/\(tiles.count) streaming"
-        }
-        return "\(tiles.count) active"
-    }
-
-    private var headerTitle: String {
-        if controller.viewMode == "single", let first = tiles.first {
-            return ActiveActors.shortName(for: first.actor.name)
-        }
-        return "Live surfaces"
-    }
-
-    private func viewerModeButton(title: String, active: Bool, tooltip: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 11.5, weight: active ? .semibold : .medium))
-                .foregroundStyle(active ? P.ink : P.ink2)
-                .padding(.horizontal, 8)
-                .frame(height: 24)
-                .background {
-                    if active {
-                        TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 2))
-                    }
-                }
-                .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 2), style: .continuous))
-        }
-        .buttonStyle(TactilePressStyle())
-        .xdiveTooltip(tooltip, visibleTriggerLabel: title)
-        .accessibilityLabel(tooltip)
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "rectangle.on.rectangle.angled")
-                .font(.system(size: 26, weight: .regular))
-                .foregroundStyle(P.ink3)
-            Text("No active actors right now")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(P.ink)
-            Text("Invite a teammate or start an AI session to see their live surfaces side-by-side here.")
-                .font(T.callout)
-                .foregroundStyle(P.ink3)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 320)
-            if !strip.idleZombies.isEmpty {
-                quietZombiesDisclosure(strip.idleZombies)
-                    .padding(.top, 8)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
-    }
-
-    private func quietZombiesDisclosure(_ zombies: [ActorSeen]) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button {
-                withAnimation(Theme.Motion.snappy) {
-                    controller.showIdleZombies.toggle()
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: controller.showIdleZombies ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                    Text("Idle background terminals (\(zombies.count))")
-                        .font(.system(size: 11, weight: .medium))
-                }
-                .foregroundStyle(P.ink3)
-            }
-            .buttonStyle(.plain)
-            .xdiveTooltip("Quiet background terminals hidden from your live strip")
-
-            if controller.showIdleZombies {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(zombies, id: \.id) { z in
-                        HStack(spacing: 8) {
-                            Circle().fill(P.ink3.opacity(0.4)).frame(width: 6, height: 6)
-                            Text(ActiveActors.shortName(for: z.name))
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(P.ink2)
-                            if let work = z.working_on, !work.isEmpty {
-                                Text("· \(work)")
-                                    .font(T.caption)
-                                    .foregroundStyle(P.ink3)
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                            ScreenLookTactileButton(
-                                title: "View",
-                                variant: .subtle,
-                                tooltip: "Inspect \(ActiveActors.shortName(for: z.name))"
-                            ) {
-                                controller.focusActor(z)
-                            }
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous).fill(P.glassWell))
-                    }
-                }
-            }
-        }
-        .padding(.top, 2)
     }
 }
 
@@ -1151,28 +941,32 @@ private struct SurfaceDrawInputOverlay: NSViewRepresentable {
     }
 }
 
-// MARK: - Single Actor Live Surface Tile (Live Isolated Frame or Honest Live Activity Card — NEVER a Black Box)
+// MARK: - One picture, open: talk to the AI, draw on its screen, drop something, or step in
 
 struct ActorSurfaceTileView: View {
     let actor: ActorSeen
-    var tile: SurfaceTile? = nil
+    let tile: SurfaceTile
     let avatarKey: String
     let connectedNames: Set<String>
-    let snapshot: ActorGlanceSnapshot?
-    let feedState: ActorSurfaceFeedState?
     let attachment: ActorSurfaceAttachment?
     let availableWindows: [ActorSurfaceWindowCandidate]
-    let virtualDisplayAvailable: Bool
+    let canGiveDesktop: Bool
     let screenRecordingGranted: Bool
-    let isSinglePiP: Bool
-    var fillsAvailableHeight: Bool = true
-    var interactiveEnabled: Bool = false
+    /// Open in the window, rather than one of many on the board.
+    let isOpen: Bool
+    /// The person has the hands here.
+    let steppedIn: Bool
+    let cursors: LiveCursors?
     var isSelectedInCanvas: Bool = false
     let onTalk: (String) async -> Bool
     let onDrop: (String, [[String: Any]], Data?) async -> Bool
     var onDrawingModeChanged: (Bool) -> Void = { _ in }
-    var onInteractiveTap: ((CGPoint, CGSize) -> Void)? = nil
-    let onAttachVirtualDisplay: () -> Void
+    let onInput: (SurfaceInputEventKind, CGPoint?, StepInNSView.More) -> Void
+    let onStepIn: () -> Void
+    let onGiveDesktop: () -> Void
+    let onCloseDesktop: () -> Void
+    let windowsHere: () -> [PlacedWindow]
+    let onTakeBack: (PlacedWindow) -> Void
     let onAttachWindow: (ActorSurfaceWindowCandidate) -> Void
     let onDetachSurface: () -> Void
     let onRefreshWindows: () -> Void
@@ -1189,20 +983,10 @@ struct ActorSurfaceTileView: View {
     @ViewState private var drawingState = SurfaceDrawingState()
     @ViewState private var escMonitor: Any? = nil
     @ViewState private var tileWidth: CGFloat = 0
-    @ViewState private var lastClickIndicator: CGPoint? = nil
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.popoverShotStatic) private var shotStatic
 
-    private var isRemoteWebRTC: Bool {
-        tile?.isRemoteWebRTC == true
-    }
-
-    private var previewImage: CGImage? {
-        tile?.frameImage ?? snapshot?.image
-    }
-
     private var effectiveTileWidth: CGFloat {
-        tileWidth > 1 ? tileWidth : (isSinglePiP ? 580 : 340)
+        tileWidth > 1 ? tileWidth : (isOpen ? 580 : 340)
     }
 
     private var showsActionLabels: Bool {
@@ -1218,79 +1002,22 @@ struct ActorSurfaceTileView: View {
         return hasText
     }
 
-    private var hasVirtualDisplay: Bool {
-        snapshot?.providerID == "virtual_display"
-            || feedState?.providerID == "virtual_display"
-            || attachment?.providerID == "virtual_display"
-    }
-
     private var projection: ActorHoverGlanceProjection {
         ActorHoverGlanceProjection.make(
             for: actor,
             connectedNames: connectedNames,
-            windowAppName: snapshot?.appName,
-            windowTitle: snapshot?.windowTitle,
-            hasLiveThumbnail: snapshot != nil,
-            hasVirtualDisplay: hasVirtualDisplay
+            windowTitle: tile.title,
+            hasLiveThumbnail: tile.frameImage != nil || tile.shared != nil,
+            hasVirtualDisplay: tile.desktop != nil
         )
-    }
-
-    private var statusColor: Color {
-        switch projection.status {
-        case .speaking: return P.canopy
-        case .needsYou: return P.hold
-        case .working: return P.landed
-        case .idle: return P.ink3
-        }
-    }
-
-    private var sourceBadgeTooltip: String {
-        guard let feedState else {
-            return snapshot != nil ? "Live isolated surface capture" : "Live activity projection (no attached window)"
-        }
-        switch feedState.status {
-        case .streaming(let fps, let width, let height):
-            let roundedFPS = max(1, Int(fps.rounded()))
-            let source = feedState.providerID == "virtual_display" ? "Isolated off-screen virtual display" : "Isolated desktop-independent window"
-            return "\(source) · \(width)×\(height) @ \(roundedFPS) fps"
-        case .waitingForFirstFrame:
-            return "Connected to \(feedState.attachmentLabel ?? "isolated surface"), waiting for first frame"
-        case .noAttachedSurface(let reason):
-            return reason
-        case .dormant:
-            return "Capture paused (0 Hz)"
-        }
     }
 
     var body: some View {
-        let isDark = colorScheme == .dark
-        let cardShape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-        let previewShape = RoundedRectangle(
-            cornerRadius: Theme.Radius.concentricInner(outer: Theme.Radius.card, inset: 4),
-            style: .continuous
-        )
-
         VStack(alignment: .leading, spacing: 0) {
-            // Surface preview area: full aspect-fit frame (ZERO cropping, ZERO forced scrolling)
-            // + direct-on-surface drawing overlay scoped to THIS actor's surface
-            // + optional focus-safe interactive input forwarding (`SurfaceInputRouter`).
             ZStack {
-                if let previewImage {
-                    ZStack {
-                        (isDark ? Color.black.opacity(0.48) : Color.black.opacity(0.06))
-                        Image(decorative: previewImage, scale: 1.0)
-                            .resizable()
-                            .interpolation(.high)
-                            .aspectRatio(contentMode: .fit)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: fillsAvailableHeight ? .infinity : nil)
-                    .frame(minHeight: isSinglePiP ? 180 : 128, maxHeight: fillsAvailableHeight ? .infinity : 204)
-                } else {
-                    liveActivityCanvas(isDark: isDark)
-                        .frame(maxWidth: .infinity, maxHeight: fillsAvailableHeight ? .infinity : nil)
-                        .frame(minHeight: isSinglePiP ? 180 : 128, maxHeight: fillsAvailableHeight ? .infinity : 204)
-                }
+                DesktopPicture(tile: tile, cursors: cursors)
+                    .allowsHitTesting(isOpen && !isDrawingOnSurface)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
                 // Rendered freehand strokes directly over this actor's live surface preview
                 if drawingState.hasStrokes {
@@ -1307,95 +1034,34 @@ struct ActorSurfaceTileView: View {
                         onEscape: { exitDrawingMode() }
                     )
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if interactiveEnabled && !shotStatic, let onInteractiveTap {
-                    GeometryReader { viewportGeo in
-                        ZStack {
-                            Color.clear
-                                .contentShape(Rectangle())
-                                .gesture(
-                                    SpatialTapGesture()
-                                        .onEnded { value in
-                                            lastClickIndicator = value.location
-                                            onInteractiveTap(value.location, viewportGeo.size)
-                                        }
-                                )
-                            if let clickPt = lastClickIndicator {
-                                Circle()
-                                    .stroke(P.landed, lineWidth: 2)
-                                    .frame(width: 18, height: 18)
-                                    .position(clickPt)
-                                    .allowsHitTesting(false)
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if steppedIn && !shotStatic {
+                    StepInOverlay(send: onInput).frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
 
-                // Top overlay bar: crisp, quiet minimal Screen Look metadata (zero off-brand capsules)
-                VStack(spacing: 0) {
-                    HStack(spacing: 6) {
-                        let conciseStatus = SurfaceTileActionLayout.conciseStatusLabel(for: projection.status)
-                        HStack(spacing: 4) {
-                            Circle().fill(statusColor).frame(width: 5, height: 5)
-                            Text(conciseStatus)
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(previewImage != nil ? Color.white.opacity(0.92) : P.ink2)
-                                .fixedSize(horizontal: true, vertical: false)
-                        }
-                        .padding(.horizontal, previewImage != nil ? 6 : 2)
-                        .frame(height: 18)
-                        .background {
-                            if previewImage != nil {
-                                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                    .fill(Color.black.opacity(0.42))
-                            }
-                        }
+                // Open and only looking: one more click and the person is in.
+                if isOpen, !steppedIn, !isDrawingOnSurface, tile.supportsInputRouting, !shotStatic {
+                    Color.clear.contentShape(Rectangle()).onTapGesture(perform: onStepIn)
+                }
 
-                        if isDrawingOnSurface {
-                            HStack(spacing: 4) {
-                                Image(systemName: "pencil.tip")
-                                    .font(.system(size: 9.5, weight: .semibold))
-                                    .foregroundStyle(SurfaceDrawingState.color(forHex: drawingState.selectedColorHex))
-                                Text("Drawing")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(P.ink)
-                                    .fixedSize(horizontal: true, vertical: false)
-                            }
-                            .padding(.horizontal, 6)
-                            .frame(height: 18)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
-                        }
-
-                        Spacer(minLength: 4)
-
-                        surfaceSourceBadge
-                    }
-                    .padding(.horizontal, 9)
-                    .padding(.top, 7)
-
-                    Spacer(minLength: 0)
-
-                    // Compact in-surface drawing controls bar (swatches, Undo, Clear, Done / Esc)
-                    if isDrawingOnSurface {
-                        surfaceDrawingControlsBar
-                            .padding(.horizontal, 8)
-                            .padding(.bottom, 8)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    }
+                if isDrawingOnSurface {
+                    surfaceDrawingControlsBar
+                        .padding(8)
+                        .frame(maxHeight: .infinity, alignment: .bottom)
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
             }
             .overlay {
-                if isDrawingOnSurface {
-                    previewShape
-                        .strokeBorder(P.canopy.opacity(0.8), lineWidth: 1.5)
+                if isDrawingOnSurface || steppedIn {
+                    DesktopPicture.shape
+                        .strokeBorder(P.canopy, lineWidth: 2)
                         .allowsHitTesting(false)
                 }
             }
-            .clipShape(previewShape)
-            .padding(6)
-            .frame(maxWidth: .infinity, maxHeight: fillsAvailableHeight ? .infinity : nil)
+            .clipShape(DesktopPicture.shape)
+            // The size of the picture itself, so a drawing and a click land where they were made.
+            .aspectRatio(tile.bounds.streamW / tile.bounds.streamH, contentMode: .fit)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // Footer: full-width non-truncating actor identity + responsive Talk / Drop / Focus controls
             VStack(alignment: .leading, spacing: 6) {
                 if SurfaceTileActionLayout.usesStackedFooter(forTileWidth: effectiveTileWidth) {
                     // Narrow grid tile: give actor name full row width so names NEVER clip to `Bl...` / `C...` / `N...`
@@ -1407,7 +1073,7 @@ struct ActorSurfaceTileView: View {
                             speechLevel: actor.speaking ? 0.5 : 0,
                             provider: projection.providerSlug
                         )
-                        Text(projection.spokenName)
+                        Text(tile.desktop?.name ?? projection.spokenName)
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(P.ink)
                             .lineLimit(1)
@@ -1440,7 +1106,7 @@ struct ActorSurfaceTileView: View {
                             provider: projection.providerSlug
                         )
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(projection.spokenName)
+                            Text(tile.desktop?.name ?? projection.spokenName)
                                 .font(.system(size: 12.5, weight: .semibold))
                                 .foregroundStyle(P.ink)
                                 .lineLimit(1)
@@ -1500,8 +1166,8 @@ struct ActorSurfaceTileView: View {
                                 variant: .subtle,
                                 isActive: isDrawingOnSurface,
                                 tooltip: isDrawingOnSurface
-                                    ? "Finish drawing on \(projection.spokenName)'s surface (Esc)"
-                                    : "Draw directly on \(projection.spokenName)'s live surface"
+                                    ? "Finish drawing on \(projection.spokenName)'s screen (Esc)"
+                                    : "Draw directly on \(projection.spokenName)'s screen"
                             ) {
                                 toggleDrawingMode()
                             }
@@ -1555,18 +1221,12 @@ struct ActorSurfaceTileView: View {
                     .transition(.opacity)
                 }
             }
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
-            .padding(.top, 2)
+            .padding(.top, Theme.Space.s12)
         }
-        .background(cardShape.fill(isDark ? Color(white: 0.13) : Color.white))
-        .overlay(
-            cardShape.strokeBorder(
-                isSelectedInCanvas ? P.sky.opacity(0.65) : P.glassBorder,
-                lineWidth: isSelectedInCanvas ? 1.25 : 0.75
-            )
-        )
-        .shadow(color: Color.black.opacity(isDark ? 0.25 : 0.06), radius: 6, y: 2)
+        .padding(isOpen ? 0 : Theme.Space.s8)
+        .overlay {
+            if isSelectedInCanvas { DesktopPicture.shape.strokeBorder(P.sky, lineWidth: 1.25) }
+        }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.width }) { width in
             if width > 1 { tileWidth = width }
         }
@@ -1725,205 +1385,104 @@ struct ActorSurfaceTileView: View {
         }
     }
 
-    private var quietTileSubtitle: String? {
-        if isRemoteWebRTC {
-            return tile?.computerID
-        }
-        if let caption = projection.windowCaption, !caption.isEmpty {
-            return caption
-        }
-        if let label = attachment?.label, !label.isEmpty {
-            return label
-        }
-        return nil
-    }
+    private var quietTileSubtitle: String? { DesktopWall.doing(tile) }
 
     private var tileActionControlsRow: some View {
         HStack(spacing: 4) {
-            if !isRemoteWebRTC {
-                surfaceAttachMenu
-            }
+            // A friend is spoken to in the room, not here.
+            if tile.shared == nil {
+                pictureMenu
 
-            tileActionButton(
-                icon: "bubble.left",
-                label: "Talk",
-                active: activeComposer == "talk",
-                showsLabel: showsActionLabels,
-                tooltip: "Send a message to \(projection.spokenName)"
-            ) {
-                withAnimation(Theme.Motion.snappy) {
-                    if activeComposer == "talk" {
-                        activeComposer = ""
-                    } else {
-                        exitDrawingMode()
-                        activeComposer = "talk"
-                    }
-                }
-            }
-
-            tileActionButton(
-                icon: "scribble.variable",
-                label: "Drop",
-                active: activeComposer == "drop",
-                showsLabel: showsActionLabels,
-                tooltip: "Drop a note or draw on \(projection.spokenName)'s live surface"
-            ) {
-                withAnimation(Theme.Motion.snappy) {
-                    if activeComposer == "drop" {
-                        exitDrawingMode()
-                        activeComposer = ""
-                    } else {
-                        activeComposer = "drop"
-                    }
-                }
-            }
-
-            tileActionButton(
-                icon: isSinglePiP ? "square.grid.2x2" : "arrow.up.left.and.arrow.down.right",
-                label: isSinglePiP ? "Grid" : "Focus",
-                active: false,
-                showsLabel: showsActionLabels,
-                tooltip: isSinglePiP ? "Return to multi-actor grid" : "Focus \(projection.spokenName) in PiP view",
-                action: onFocus
-            )
-        }
-    }
-
-    @ViewBuilder
-    private var surfaceSourceBadge: some View {
-        let isLive = feedState?.isLiveStreaming == true || previewImage != nil
-        if isRemoteWebRTC || isLive || hasVirtualDisplay {
-            let badgeText = isRemoteWebRTC
-                ? (tile?.signalingState == .connected ? "WebRTC" : "Remote")
-                : (hasVirtualDisplay ? "Display" : "Live")
-            HStack(spacing: 4) {
-                if isLive {
-                    Circle().fill(P.landed).frame(width: 5, height: 5)
-                }
-                Text(badgeText)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(isRemoteWebRTC ? P.sky : (previewImage != nil ? Color.white.opacity(0.92) : P.ink2))
-                    .fixedSize(horizontal: true, vertical: false)
-            }
-            .padding(.horizontal, previewImage != nil ? 6 : 2)
-            .frame(height: 18)
-            .background {
-                if previewImage != nil {
-                    RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                        .fill(Color.black.opacity(0.42))
-                }
-            }
-            .xdiveTooltip(sourceBadgeTooltip, visibleTriggerLabel: badgeText)
-        }
-    }
-
-    private var surfaceAttachMenu: some View {
-        Menu {
-            if virtualDisplayAvailable {
-                if attachment?.providerID == "virtual_display" {
-                    Button(role: .destructive) {
-                        onDetachSurface()
-                    } label: {
-                        Label("Detach Virtual Display", systemImage: "display.trianglebadge.exclamationmark")
-                    }
-                } else {
-                    Button {
-                        onAttachVirtualDisplay()
-                    } label: {
-                        Label("Attach Isolated Virtual Display", systemImage: "display")
-                    }
-                }
-            }
-
-            Menu {
-                if availableWindows.isEmpty {
-                    Text(screenRecordingGranted ? "No eligible background windows" : "Grant Screen Recording in System Settings")
-                } else {
-                    ForEach(availableWindows.prefix(12), id: \.windowID) { cand in
-                        let title = cand.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let label = title.isEmpty ? cand.appName : "\(cand.appName) — \(title)"
-                        Button {
-                            onAttachWindow(cand)
-                        } label: {
-                            HStack {
-                                Text(label)
-                                if attachment?.windowID == cand.windowID {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
+                tileActionButton(
+                    icon: "bubble.left",
+                    label: "Talk",
+                    active: activeComposer == "talk",
+                    showsLabel: showsActionLabels,
+                    tooltip: "Send a message to \(projection.spokenName)"
+                ) {
+                    withAnimation(Theme.Motion.snappy) {
+                        if activeComposer == "talk" {
+                            activeComposer = ""
+                        } else {
+                            exitDrawingMode()
+                            activeComposer = "talk"
                         }
                     }
                 }
-                Divider()
-                Button {
-                    onRefreshWindows()
-                } label: {
-                    Label("Refresh Window List", systemImage: "arrow.clockwise")
+
+                tileActionButton(
+                    icon: "scribble.variable",
+                    label: "Drop",
+                    active: activeComposer == "drop",
+                    showsLabel: showsActionLabels,
+                    tooltip: "Drop a note or draw on \(projection.spokenName)'s screen"
+                ) {
+                    withAnimation(Theme.Motion.snappy) {
+                        if activeComposer == "drop" {
+                            exitDrawingMode()
+                            activeComposer = ""
+                        } else {
+                            activeComposer = "drop"
+                        }
+                    }
                 }
-            } label: {
-                Label("Pin Background Window", systemImage: "macwindow")
             }
 
-            if attachment != nil {
+            if !isOpen {
+                tileActionButton(
+                    icon: "arrow.up.left.and.arrow.down.right", label: "Open", active: false, showsLabel: showsActionLabels,
+                    tooltip: "Open \(projection.spokenName)", action: onFocus
+                )
+            } else if tile.supportsInputRouting {
+                ScreenLookTactileButton(
+                    title: steppedIn ? "Hand back" : "Step in",
+                    symbol: steppedIn ? "arrow.uturn.backward" : "cursorarrow",
+                    variant: steppedIn ? .primary : .secondary,
+                    action: onStepIn
+                )
+            } else if canGiveDesktop {
+                ScreenLookTactileButton(title: "Give \(projection.spokenName) a desktop", symbol: "plus", variant: .primary, action: onGiveDesktop)
+            }
+        }
+    }
+
+    /// What this picture shows, and the way out of it.
+    private var pictureMenu: some View {
+        Menu {
+            if tile.desktop != nil {
+                ForEach(windowsHere(), id: \.windowID) { window in
+                    Button("Take back \(window.appName)\(window.title.isEmpty || window.title == window.appName ? "" : ": \(window.title)")") { onTakeBack(window) }
+                }
                 Divider()
-                Button {
-                    onDetachSurface()
-                } label: {
-                    Label("Use Automatic / Activity View", systemImage: "arrow.uturn.backward")
+                Button("Close this desktop", role: .destructive, action: onCloseDesktop)
+            } else {
+                if canGiveDesktop { Button("Give \(projection.spokenName) a desktop", action: onGiveDesktop) }
+                Menu("Show a window") {
+                    if availableWindows.isEmpty {
+                        Text(screenRecordingGranted ? "No window is open" : "Allow Screen Recording in System Settings")
+                    }
+                    ForEach(availableWindows, id: \.windowID) { window in
+                        let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
+                        Toggle(title.isEmpty ? window.appName : "\(window.appName): \(title)", isOn: Binding(
+                            get: { attachment?.windowID == window.windowID },
+                            set: { $0 ? onAttachWindow(window) : onDetachSurface() }
+                        ))
+                    }
+                    Divider()
+                    Button("Look again", action: onRefreshWindows)
                 }
             }
         } label: {
-            Image(systemName: hasVirtualDisplay ? "display" : "rectangle.connected.to.line.below")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(attachment != nil ? P.canopy : P.ink2)
-                .frame(width: 24, height: 24)
-                .buttonFace(primary: false, pressed: attachment != nil, cornerRadius: Theme.Radius.chip)
+            Image(systemName: "ellipsis")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(P.ink2)
+                .frame(width: ScreenLookControlMetrics.height, height: ScreenLookControlMetrics.height)
+                .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
         .fixedSize()
-        .xdiveTooltip("Choose isolated virtual display or background window for \(projection.spokenName)")
-        .accessibilityLabel("Surface source for \(projection.spokenName)")
-    }
-
-    private func liveActivityCanvas(isDark: Bool) -> some View {
-        let fallbackNote = screenRecordingGranted ? "No display attached" : "Screen Recording off"
-        return ZStack {
-            LinearGradient(
-                colors: isDark
-                    ? [Color(white: 0.145), Color(white: 0.105)]
-                    : [Color(red: 0.96, green: 0.965, blue: 0.975), Color(red: 0.935, green: 0.942, blue: 0.958)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            VStack(alignment: .leading, spacing: 6) {
-                Spacer(minLength: 24)
-                Text(projection.activitySummary)
-                    .font(.system(size: isSinglePiP ? 14 : 12, weight: .medium))
-                    .foregroundStyle(P.ink)
-                    .lineLimit(isSinglePiP ? 4 : 2)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 4)
-                HStack(spacing: 6) {
-                    Text(fallbackNote)
-                        .font(.system(size: 10))
-                        .foregroundStyle(P.ink3)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Spacer(minLength: 4)
-                    if virtualDisplayAvailable && screenRecordingGranted && attachment == nil && !isRemoteWebRTC {
-                        ScreenLookTactileButton(
-                            title: SurfaceTileActionLayout.attachDisplayLabel,
-                            variant: .secondary,
-                            tooltip: "Attach an isolated off-screen virtual display for \(projection.spokenName)"
-                        ) {
-                            onAttachVirtualDisplay()
-                        }
-                    }
-                }
-            }
-            .padding(12)
-        }
+        .accessibilityLabel("More for \(tile.title)")
     }
 
     private func tileActionButton(

@@ -36,7 +36,9 @@ public enum EventType {
     public static let clockSync = "clock.sync"
     /// Virtual display / surface status report (client -> brain).
     public static let sessionSurface = "session.surface"
-    /// A friend's message, a friend who left, and the owner's own drawing in a shared room (RoomFrames.swift).
+    /// The desktops the AIs have, and whose (client -> brain).
+    public static let desktops = "desktops"
+    /// A room this Mac shares (room-messages.md): a friend's sealed message, someone left, and what the owner's screen shows.
     public static let roomMessageIn = "room.message.in"
     public static let roomPersonLeft = "room.person.left"
     public static let roomItemLocal = "room.item.local"
@@ -82,7 +84,10 @@ public enum EventType {
     public static let surfacePlacement = "surface.placement"
     /// Live runtime update of mode, target app, capture mode, or drive consent (brain -> client).
     public static let sessionConfigure = "session.configure"
-    /// A message for the friends in a shared room, and a friend's cursor to show or forget.
+    /// An AI looks at its own desktop, or has not for a while (brain -> client).
+    public static let desktopLook = "desktop.look"
+    public static let desktopRest = "desktop.rest"
+    /// For a room this Mac shares: a sealed message for the friends, and a friend's cursor to show here or take away.
     public static let roomMessageOut = "room.message.out"
     public static let roomCursorShow = "room.cursor.show"
     public static let roomCursorForget = "room.cursor.forget"
@@ -202,6 +207,7 @@ public struct SessionConfigure: Codable, Equatable, Sendable {
     public var drive_consent: Bool? = nil
     public var surface: String? = nil
     public var actor_id: String? = nil
+    public var actor_name: String? = nil
     public var virtual_width: Int? = nil
     public var virtual_height: Int? = nil
     public var detach_virtual: Bool? = nil

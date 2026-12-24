@@ -27,7 +27,7 @@ extension ClientSession {
             answerMarks(m.cmd_id, MarkResult(marks: m.marks.map { MarkOutcome(id: $0.id, ok: false, why: "paused") }, cleared: nil))
             return
         }
-        let mapping = latest ?? Displays.mapping(for: Self.mainDisplay)
+        let mapping = latest ?? Displays.mapping(for: ownDisplay)
         let requests = m.marks.map { mark in
             MarkRequest(mark: mark, by: m.by, at: (mark.at ?? []).map { markSource($0, mapping) }, to: mark.to.map { markSource($0, mapping) })
         }

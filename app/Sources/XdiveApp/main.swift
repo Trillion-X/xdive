@@ -137,6 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var resizeStartBubbleSize: CGSize?
     private var resizeStartFrame: CGRect?
     private var surfaceViewerController: SurfaceViewerWindowController?
+    private var handOver: HandOver?
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
     var windows: [String: NSWindow] = [:]
     lazy var settingsNavigation: SettingsNavigationState = MainActor.assumeIsolated {
@@ -288,6 +289,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.openInteractiveGuide = { [weak self] in self?.openInteractiveGuide() }
         state.openDrawingAndLayersToolbar = { [weak self] in
             self?.toggleScreenLayerInteractive()
+        }
+        MainActor.assumeIsolated {
+            let handOver = HandOver(viewer: surfaceViewer.controller)
+            handOver.start()
+            self.handOver = handOver
         }
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
@@ -841,19 +847,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.invalidateShadow()
     }
 
+    @MainActor private var surfaceViewer: SurfaceViewerWindowController {
+        if let surfaceViewerController { return surfaceViewerController }
+        let viewer = SurfaceViewerWindowController(state: state)
+        surfaceViewerController = viewer
+        return viewer
+    }
+
     func openSurfaceViewer(actors: [ActorSeen]) {
         if !popoverAnchor.isFloating {
             closePopover()
         }
         MainActor.assumeIsolated {
-            let viewer: SurfaceViewerWindowController
-            if let existing = surfaceViewerController {
-                viewer = existing
-            } else {
-                viewer = SurfaceViewerWindowController(state: state)
-                surfaceViewerController = viewer
-            }
-            viewer.show(actors: actors)
+            surfaceViewer.show(actors: actors)
         }
     }
 

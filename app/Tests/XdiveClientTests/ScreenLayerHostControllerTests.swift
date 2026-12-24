@@ -754,22 +754,20 @@ import WebKit
         #expect(ScreenLayerHostController.isVirtualDisplay(virtualDisplay, mainDisplayID: 1))
     }
 
-    @Test func virtualDisplayOffscreenOriginNeverTouchesDisplay1() {
-        let spec = VirtualDisplaySpec(name: "xdive · Worker", width: 1920, height: 1080)
-        let origin = CoreGraphicsVirtualDisplayBackend.offscreenOrigin(for: spec)
-        #expect(origin.x == -1920)
-        #expect(origin.y == 0)
-        #expect(Int64(origin.x) + Int64(spec.width) <= 0)
-
-        // Second virtual display stacks strictly left of the first (`right_edge <= -1920 <= 0`)
-        let existing = [
-            CGRect(x: 0, y: 0, width: 1728, height: 1117),
-            CGRect(x: -1920, y: 0, width: 1920, height: 1080),
-        ]
-        let secondSpec = VirtualDisplaySpec(name: "xdive · Worker 2", width: 1280, height: 800)
-        let secondOrigin = CoreGraphicsVirtualDisplayBackend.offscreenOrigin(for: secondSpec, existingBounds: existing)
-        #expect(secondOrigin.x == -3200)
-        #expect(secondOrigin.y == 0)
-        #expect(Int64(secondOrigin.x) + Int64(secondSpec.width) <= -1920)
+    @Test func aNewDesktopTouchesTheOtherScreensAtOneCornerOnlySoThePointerCannotSlideOntoIt() {
+        let spec = VirtualDisplaySpec(name: "xdive · Worker", width: 1280, height: 800)
+        let laptop = CGRect(x: 0, y: 0, width: 1728, height: 1117)
+        for real in [[laptop], [laptop, CGRect(x: -1920, y: -200, width: 1920, height: 1080)], [laptop, CGRect(x: 0, y: 1117, width: 1920, height: 1080)]] {
+            var screens = real
+            for _ in 0..<3 {
+                let origin = CoreGraphicsVirtualDisplayBackend.offscreenOrigin(for: spec, existingBounds: screens)
+                let new = CGRect(x: Int(origin.x), y: Int(origin.y), width: 1280, height: 800)
+                for other in screens {
+                    let sideBySide = min(new.maxX, other.maxX) - max(new.minX, other.minX), stacked = min(new.maxY, other.maxY) - max(new.minY, other.minY)
+                    #expect(sideBySide <= 0 && stacked <= 0 || sideBySide < 0 || stacked < 0, "no edge shared")
+                }
+                screens.append(new)
+            }
+        }
     }
 }

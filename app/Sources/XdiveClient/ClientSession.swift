@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import Foundation
 import XdiveCore
 import struct XdiveRoomKit.RoomCursorFrame // by name: the room kit has its own JSONValue
@@ -84,6 +85,8 @@ public struct SessionConfig {
     /// Active acoustic echo-cancellation backend (`"voice-processing-io"` or `"software-ducking-only"`),
     /// matching rows in `tools/tell-our-own-voice-from-what-was-heard/read-data/echo-suppression.json`.
     public var vqeBackend: String = VoiceProcessingPolicy.softwareDuckingBackend
+    /// This session is one AI's own desktop, not the person's screen.
+    public var desktopID: String?
     public init() {}
 }
 
@@ -279,6 +282,10 @@ public final class ClientSession {
         executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
         executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
         simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
+        if config.desktopID != nil {
+            let displayID = config.capture.displayID
+            executor.desktop = { ScreenPlaces().windows(on: displayID) }
+        }
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)
         let browser: () -> URL? = { [weak self] in
@@ -392,27 +399,24 @@ public final class ClientSession {
             guard let self, !self.stopped else { return }
             self.send(EventType.drawEvent, e)
         }
-        installCrashRelease()
+        if config.desktopID == nil { installCrashRelease() }
     }
-
-    private var virtualDisplays: [String: VirtualDisplayHandle] = [:]
-    private var activeVirtualDisplayID: CGDirectDisplayID?
-    private var activeVirtualActorID: String?
 
     public func close() {
         stopped = true
         connection.onEvent = nil
         connection.onOpen = nil
         connection.onClose = nil
+        desktopsWatch = nil
+        Array(desktopSessions.keys).forEach(rest)
         halt(nack: nil)
         appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
         appObservers.removeAll()
         capturing = true  // no more retries
         capturer?.stop()
-        detachAllVirtualDisplays()
         // Electron apps and browsers asked for their accessibility tree go
         // back as they were: here, not on a capture restart inside the session.
-        if capturer != nil { SecureFieldMask.restoreManualAccessibility() }
+        if capturer != nil, config.desktopID == nil { SecureFieldMask.restoreManualAccessibility() }
         tap?.stop()
         stateTimer?.invalidate()
         blankTimer?.invalidate()
@@ -428,6 +432,7 @@ public final class ClientSession {
         if case .object(var o) = data {
             o["drive_consent"] = .bool(config.driveConsent)
             o["vqe_backend"] = .string(config.vqeBackend)
+            if let id = config.desktopID { o["desktop"] = .string(id) }
             if let ms = config.endOnSilenceMs { o["end_on_silence_ms"] = .number(Double(ms)) }
             if config.addressedOnly { o["addressed_only"] = .bool(true) }
             if let token = config.ownerToken {
@@ -469,12 +474,13 @@ public final class ClientSession {
             }
         }
         brainVerified = true
-        ClientSession.current = self
+        if config.desktopID == nil { ClientSession.current = self }
         if config.captureEnabled {
             startCapture()
         } else if config.blankFrames {
             startBlankFrames()
         }
+        watchDesktops()
         stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
         return true
     }
@@ -576,256 +582,121 @@ public final class ClientSession {
         var o = config.capture
         o.targetApp = config.targetApp
         o.mode = config.captureMode
-        if let vdid = activeVirtualDisplayID {
-            o.displayID = vdid
-        } else if o.mode == .screen, let d = Displays.containing(Displays.pointer) {
+        o.isOnlyThatDisplay = config.desktopID != nil
+        if config.desktopID == nil, o.mode == .screen, let d = Displays.containing(Displays.pointer) {
             // Screen mode: the display the user is working on (the pointer's).
             o.displayID = d.id
         }
         return o
     }
 
-    private func detachAllVirtualDisplays() {
-        let all = Array(virtualDisplays.values)
-        virtualDisplays.removeAll()
-        activeVirtualDisplayID = nil
-        activeVirtualActorID = nil
-        for h in all {
-            CoreGraphicsVirtualDisplayBackend.shared.destroyDisplay(h)
-        }
+    private func report(_ actorID: String, surface: String, displayID: CGDirectDisplayID, frame: CGRect, app: String? = nil, placed: Bool? = nil, error: String? = nil) {
+        send(EventType.sessionSurface, SessionSurfaceReport(
+            actor_id: actorID, surface: surface, display_id: displayID, x: frame.minX, y: frame.minY, width: frame.width, height: frame.height,
+            available: CoreGraphicsVirtualDisplayBackend.shared.isAvailable, placed_app: app, placed_ok: placed, error: error))
     }
 
-    /// Poll `CGDisplayBounds` after creating a virtual display so CoreGraphics has time to publish non-zero bounds.
-    /// Polls every 50ms up to 1.5s by default until `bounds.width >= 100`.
-    /// IMPORTANT (macOS 26.x / SkyLight): When called on the main thread inside an active AppKit `NSApplication`,
-    /// blocking with `usleep()` freezes the main `CFRunLoop`, preventing CoreGraphics from processing WindowServer's
-    /// display-reconfiguration Mach notification and leaving `CGDisplayBounds(displayID)` stuck at `0×0`.
-    /// Pumping `CFRunLoopRunInMode(.defaultMode, ...)` allows SkyLight to refresh its display table immediately.
-    static func waitForDisplayBounds(
-        displayID: CGDirectDisplayID,
-        maxWaitSeconds: Double = 1.5,
-        pollIntervalUs: useconds_t = 50_000,
-        boundsProvider: (CGDirectDisplayID) -> CGRect = { CGDisplayBounds($0) }
-    ) -> CGRect {
-        var bounds = boundsProvider(displayID)
-        if bounds.width >= 100 { return bounds }
-        let intervalSec = Double(max(1, pollIntervalUs)) / 1_000_000.0
-        let attempts = max(1, Int((maxWaitSeconds * 1_000_000.0) / Double(max(1, pollIntervalUs))))
-        for _ in 0..<attempts {
-            if Thread.isMainThread {
-                CFRunLoopRunInMode(.defaultMode, intervalSec, false)
-            } else {
-                usleep(pollIntervalUs)
-            }
-            bounds = boundsProvider(displayID)
-            if bounds.width >= 100 { break }
-        }
-        return bounds
-    }
-
-    /// Non-blocking main-queue poll waiting for CoreGraphics/SkyLight to publish non-zero bounds
-    /// for a freshly created `CGVirtualDisplay` without freezing the main `CFRunLoop`.
-    private func waitForDisplayBoundsAsync(
-        displayID: CGDirectDisplayID,
-        deadline: DispatchTime,
-        pollIntervalMs: Int = 25,
-        completion: @escaping (CGRect) -> Void
-    ) {
-        let bounds = CGDisplayBounds(displayID)
-        if bounds.width >= 100 || DispatchTime.now() >= deadline {
-            completion(bounds)
+    /// The AI asked for a desktop of its own, and perhaps an app on it. It gets the one it has, or a new one.
+    @MainActor
+    private func useOwnDesktop(_ actorID: String, _ c: SessionConfigure) async {
+        let desktops = AIDesktops.shared
+        if let old = desktops.desktop(ownedBy: actorID), case .failed = old.state { desktops.close(old.id) }
+        let id = desktops.desktop(ownedBy: actorID)?.id ?? desktops.open(
+            name: ActiveActors.shortName(for: c.actor_name ?? (actorID == "default" ? "Desktop" : actorID)), ownerID: actorID, ownerName: c.actor_name, width: max(800, min(3840, c.virtual_width ?? 1280)), height: max(600, min(2160, c.virtual_height ?? 800)))
+        guard let frame = await desktops.ready(id), let displayID = desktops[id]?.displayID else {
+            report(actorID, surface: "virtual_display", displayID: 0, frame: .zero, error: desktops.canOpen ? "virtual_display_create_failed" : "virtual_display_unavailable")
             return
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(pollIntervalMs)) { [weak self] in
-            guard let self else { return }
-            self.waitForDisplayBoundsAsync(
-                displayID: displayID,
-                deadline: deadline,
-                pollIntervalMs: pollIntervalMs,
-                completion: completion
-            )
+        guard !stopped else { return }
+        let app = c.place_app_on_virtual?.trimmingCharacters(in: .whitespacesAndNewlines)
+        var placed: Bool?
+        if let app, !app.isEmpty {
+            if c.create_new_window == true {
+                // Never the person's own window: they were not asked for it.
+                if case .app(let path)? = executor.resolveOpen(app) { placed = await desktops.open(app: URL(fileURLWithPath: path), on: id) == nil } else { placed = false }
+            } else {
+                placed = await desktops.place(app: app, on: id)
+            }
+        }
+        tellDesktops()
+        report(actorID, surface: "virtual_display", displayID: displayID, frame: frame, app: c.place_app_on_virtual, placed: placed)
+    }
+
+    // MARK: - The AIs' own desktops
+
+    /// Each desktop is looked at over a session of its own, with its own pictures, numbers and hands. So this one always stays
+    /// with the person's screen, and nothing an AI does on its desktop can land there.
+    private var desktopSessions: [String: ClientSession] = [:]
+    private var desktopsWatch: AnyCancellable?
+    private var toldDesktops: [String: String] = [:]
+
+    /// Tells the service which desktops there are and whose, whenever that changes.
+    private func watchDesktops() {
+        guard config.desktopID == nil else { return }
+        MainActor.assumeIsolated {
+            toldDesktops = ["": ""]  // a new service knows nothing yet
+            desktopsWatch = AIDesktops.shared.$all.receive(on: DispatchQueue.main).sink { [weak self] _ in self?.tellDesktops() }
         }
     }
 
-    private func restartCaptureIfNeeded() {
-        guard config.captureEnabled else { return }
-        lastCaptureFailure = nil
-        appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
-        appObservers.removeAll()
-        capturer?.stop()
-        capturer = nil
-        capturing = false
-        startCapture()
+    private func tellDesktops() {
+        let now: [String: String] = MainActor.assumeIsolated {
+            Dictionary(uniqueKeysWithValues: AIDesktops.shared.all.compactMap { desktop in
+                if case .failed = desktop.state { return nil }
+                return desktop.ownerID.map { (desktop.id, $0) }
+            })
+        }
+        guard now != toldDesktops, !stopped else { return }
+        toldDesktops = now
+        for gone in Array(desktopSessions.keys) where now[gone] == nil { rest(gone) }
+        let rows: [JSONValue] = now.map { .object(["id": .string($0.key), "of": .array([.string($0.value)])]) }
+        connection.send(Envelope(type: EventType.desktops, session: sessionID, ts: clock.now(), data: .object(["desktops": .array(rows)])))
     }
 
-    /// Target window frame on a virtual display: inset 32pt below the top menu bar so macOS never clamps/rejects
-    /// the AX move back onto Display 1.
-    static func virtualDisplayWindowFrame(for bounds: CGRect, menuBarInset: CGFloat = 32) -> CGRect {
-        let inset = max(0, menuBarInset)
-        let origin = CGPoint(x: bounds.origin.x, y: bounds.origin.y + inset)
-        let size = CGSize(
-            width: max(640, bounds.width),
-            height: max(480, bounds.height - inset)
-        )
-        return CGRect(origin: origin, size: size)
+    /// An AI wants to see its desktop.
+    @MainActor
+    private func look(at id: String) async {
+        guard desktopSessions[id] == nil, await AIDesktops.shared.ready(id) != nil, !stopped,
+              desktopSessions[id] == nil, let displayID = AIDesktops.shared[id]?.displayID else { return }
+        var its = SessionConfig()
+        its.brainURL = config.brainURL
+        its.ownerToken = config.ownerToken
+        its.desktopID = id
+        its.capture = config.capture
+        its.capture.displayID = displayID
+        its.captureMode = .screen
+        its.captureEnabled = config.captureEnabled
+        its.settleMs = config.settleMs
+        its.flyToTargets = false
+        its.inputTap = false
+        its.sendsMicrophone = false
+        let session = ClientSession(config: its)
+        session.events.disconnected = { [weak self, weak session] _ in
+            if let self, self.desktopSessions[id] === session { self.desktopSessions[id] = nil }
+        }
+        desktopSessions[id] = session
+        session.start()
     }
 
-    /// Score an AXMenuItem as a candidate for creating a new normal window without activating the app.
-    /// Returns 0 for non-matches (including Private/Incognito/Tab/Profile items).
-    static func newWindowMenuItemPriority(
-        title: String,
-        cmdChar: String?,
-        cmdModifiers: Int?,
-        topMenuTitle: String
-    ) -> Int {
-        let norm = title
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "…", with: "")
-            .replacingOccurrences(of: "...", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .lowercased()
-        let menuNorm = topMenuTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    private func rest(_ id: String) { desktopSessions.removeValue(forKey: id)?.close() }
 
-        let excluded = ["incognito", "private", "guest", "ephemeral", "inprivate", "tor", "tab", "profile"]
-        if excluded.contains(where: { norm.contains($0) }) {
-            return 0
-        }
-
-        if norm == "new window" {
-            return (menuNorm == "file" || menuNorm == "shell") ? 100 : 90
-        }
-        if norm.hasPrefix("new ") && norm.hasSuffix(" window") {
-            return (menuNorm == "file" || menuNorm == "shell") ? 80 : 70
-        }
-        if (menuNorm == "file" || menuNorm == "shell"),
-           let ch = cmdChar?.trimmingCharacters(in: .whitespacesAndNewlines),
-           ch.caseInsensitiveCompare("n") == .orderedSame,
-           (cmdModifiers ?? 0) == 0,
-           norm.hasPrefix("new") {
-            return 60
-        }
-        return 0
+    /// The app with this name on an AI's desktop, or the front one there. On the person's screen as it always was.
+    private func appThere(target: String?, bound: ProcessIdentity?) -> NSRunningApplication? {
+        guard let there = executor.desktop else { return AXSearch.app(target: target, bound: bound) }
+        let window = there().first { target == nil || $0.appName.caseInsensitiveCompare(target!) == .orderedSame }
+        return window.flatMap { NSRunningApplication(processIdentifier: $0.pid) }
     }
 
-    /// Trigger `File -> New Window` (or equivalent) via AXMenuBar `AXPress` without activating the app or stealing focus.
-    /// Chromium/Dia and many AppKit apps ignore background `Cmd+N` CGEvents when inactive, but honor AXMenuItem `AXPress`.
-    @discardableResult
-    static func triggerNewWindowViaMenuBar(pid: pid_t) -> Bool {
-        let app = AXNode.application(pid: pid)
-        AXUIElementSetMessagingTimeout(app.element, 0.5)
-        guard let menuBar = app.node(kAXMenuBarAttribute) else { return false }
-
-        let preferredMenus: Set<String> = ["file", "shell", "window"]
-        let orderedTopItems = menuBar.children.sorted { a, b in
-            let aPref = preferredMenus.contains(a.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-            let bPref = preferredMenus.contains(b.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
-            return aPref && !bPref
+    /// `open` on an AI's own desktop: the app gets a window there. What the person has open stays theirs.
+    private func openThere(_ cmd: WireCommand, _ name: String, on id: String, ticket: UUID) {
+        let isLink = (try? OpenTarget.linkURL(name)) ?? nil != nil
+        let target = isLink ? nil : executor.resolveOpen(name)
+        Task { @MainActor in
+            var why: String? = isLink ? "On your own desktop, open a browser by its name, then type the address in it." : "open_not_found"
+            if case .app(let path)? = target { why = await AIDesktops.shared.open(app: URL(fileURLWithPath: path), on: id) }
+            guard self.generation == ticket else { return }
+            self.finish(cmd, ExecOutcome(ok: why == nil, error: why, via: why == nil ? "workspace" : "none", postedAt: self.clock.now()))
         }
-
-        var bestMatch: (node: AXNode, priority: Int)?
-        for topItem in orderedTopItems {
-            let topTitle = topItem.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if topTitle.isEmpty || topTitle == "apple" || topTitle == "help" { continue }
-            for menu in topItem.children where menu.role == "AXMenu" {
-                for item in menu.children where item.role == "AXMenuItem" && item.enabled {
-                    let priority = Self.newWindowMenuItemPriority(
-                        title: item.title,
-                        cmdChar: item.string(kAXMenuItemCmdCharAttribute),
-                        cmdModifiers: (item.attr(kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue,
-                        topMenuTitle: topTitle
-                    )
-                    guard priority > 0 else { continue }
-                    if bestMatch == nil || priority > bestMatch!.priority {
-                        bestMatch = (item, priority)
-                    }
-                }
-            }
-            if let best = bestMatch, best.priority >= 100 { break }
-        }
-
-        guard let target = bestMatch?.node else { return false }
-        return target.perform(kAXPressAction)
-    }
-
-    /// Move one window of `appName` onto `displayID` via AXUIElement without activating the app or stealing focus.
-    /// When `createNewWindow` is true, tries AXMenuBar `File -> New Window` (`AXPress`) first (works on Chromium/Dia/Safari/Finder
-    /// while inactive), then falls back to posting background Cmd+N to the app's PID so the user's active window stays untouched.
-    private func placeWindowOnDisplay(
-        appName: String,
-        displayID: CGDirectDisplayID,
-        displayBounds: CGRect? = nil,
-        createNewWindow: Bool
-    ) -> Bool {
-        guard let running = Apps.find(appName) else { return false }
-        let pid = running.processIdentifier
-        let axApp = AXUIElementCreateApplication(pid)
-
-        func currentWindows() -> [AXUIElement] {
-            var ref: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(axApp, kAXWindowsAttribute as CFString, &ref) == .success,
-                  let list = ref as? [AXUIElement] else { return [] }
-            return list
-        }
-
-        let before = currentWindows()
-        let beforeCount = before.count
-        var targetWin: AXUIElement?
-
-        func waitForNewWindow(attempts: Int, intervalUs: useconds_t) -> AXUIElement? {
-            for _ in 0..<attempts {
-                usleep(intervalUs)
-                let after = currentWindows()
-                if after.count > beforeCount {
-                    return after.first { w in !before.contains { CFEqual($0, w) } } ?? after.first
-                }
-            }
-            return nil
-        }
-
-        if createNewWindow {
-            // 1. Prefer AXMenuBar `File -> New Window` (`AXPress`) — works cleanly on Chromium/Dia/Safari/Finder without focus steal.
-            if Self.triggerNewWindowViaMenuBar(pid: pid) {
-                targetWin = waitForNewWindow(attempts: 15, intervalUs: 80_000)
-            }
-            // 2. Fallback: send background Cmd+N directly to the app's PID (no activation, no focus steal).
-            if targetWin == nil,
-               let down = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: true),
-               let up = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: false) {
-                down.flags = .maskCommand
-                up.flags = .maskCommand
-                down.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
-                up.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
-                down.postToPid(pid)
-                usleep(20_000)
-                up.postToPid(pid)
-                targetWin = waitForNewWindow(attempts: 12, intervalUs: 80_000)
-            }
-        }
-        if targetWin == nil {
-            targetWin = currentWindows().first
-        }
-        guard let win = targetWin else { return false }
-
-        let bounds = (displayBounds.flatMap { $0.width >= 100 ? $0 : nil }) ?? CGDisplayBounds(displayID)
-        let targetFrame = Self.virtualDisplayWindowFrame(for: bounds)
-        var origin = targetFrame.origin
-        var size = targetFrame.size
-        var ok = false
-        if let posVal = AXValueCreate(.cgPoint, &origin) {
-            if AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, posVal) == .success {
-                ok = true
-            }
-        }
-        if let sizeVal = AXValueCreate(.cgSize, &size) {
-            _ = AXUIElementSetAttributeValue(win, kAXSizeAttribute as CFString, sizeVal)
-        }
-        // Re-apply position after resizing in case macOS clamped the window while it still had its previous dimensions.
-        if let posVal = AXValueCreate(.cgPoint, &origin) {
-            if AXUIElementSetAttributeValue(win, kAXPositionAttribute as CFString, posVal) == .success {
-                ok = true
-            }
-        }
-        return ok
     }
 
     func applySessionConfigure(_ c: SessionConfigure) {
@@ -838,138 +709,31 @@ public final class ClientSession {
         let actorID = (c.actor_id?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "default"
 
         if c.detach_virtual == true {
-            if let existing = virtualDisplays.removeValue(forKey: actorID) {
-                CoreGraphicsVirtualDisplayBackend.shared.destroyDisplay(existing)
+            MainActor.assumeIsolated {
+                guard let desktop = AIDesktops.shared.desktop(ownedBy: actorID) else { return }
+                AIDesktops.shared.close(desktop.id)
             }
-            if activeVirtualActorID == actorID || virtualDisplays.isEmpty {
-                activeVirtualDisplayID = nil
-                activeVirtualActorID = nil
-                config.capture.displayID = CGMainDisplayID()
-                captureNeedsRestart = true
-            }
-            send(EventType.sessionSurface, SessionSurfaceReport(
-                actor_id: actorID,
-                surface: "screen",
-                display_id: CGMainDisplayID(),
-                x: 0,
-                y: 0,
-                width: Double(CGDisplayBounds(CGMainDisplayID()).width),
-                height: Double(CGDisplayBounds(CGMainDisplayID()).height),
-                available: CoreGraphicsVirtualDisplayBackend.shared.isAvailable
-            ))
+            report(actorID, surface: "screen", displayID: CGMainDisplayID(), frame: CGDisplayBounds(CGMainDisplayID()))
         } else if c.surface == "virtual_display" {
-            let backend = CoreGraphicsVirtualDisplayBackend.shared
-            var handle = virtualDisplays[actorID]
-            if handle == nil || handle?.isActive != true {
-                let w = UInt32(max(800, min(3840, c.virtual_width ?? 1280)))
-                let h = UInt32(max(600, min(2160, c.virtual_height ?? 800)))
-                let spec = VirtualDisplaySpec(
-                    name: "xdive · \(actorID)",
-                    width: w,
-                    height: h,
-                    refreshRate: 60.0,
-                    hiDPI: false,
-                    serialNumber: VirtualDisplaySpec.deterministicSerial(for: actorID)
-                )
-                handle = backend.createDisplay(actorID: actorID, spec: spec, onTerminated: { [weak self] in
-                    DispatchQueue.main.async {
-                        self?.virtualDisplays.removeValue(forKey: actorID)
-                        if self?.activeVirtualActorID == actorID {
-                            self?.activeVirtualDisplayID = nil
-                            self?.activeVirtualActorID = nil
-                        }
-                    }
-                })
-                if let handle {
-                    virtualDisplays[actorID] = handle
-                }
-            }
-            if let handle {
-                let deadline = DispatchTime.now() + .milliseconds(1500)
-                waitForDisplayBoundsAsync(displayID: handle.displayID, deadline: deadline) { [weak self] rawBounds in
-                    guard let self else { return }
-                    guard self.virtualDisplays[actorID]?.displayID == handle.displayID, handle.isActive else {
-                        return
-                    }
-                    var bounds = rawBounds
-                    if bounds.width < 100, let screen = Displays.screen(for: handle.displayID) {
-                        let mainH = CGDisplayBounds(CGMainDisplayID()).height
-                        bounds = CGRect(
-                            x: screen.frame.origin.x,
-                            y: mainH - screen.frame.origin.y - screen.frame.height,
-                            width: screen.frame.width,
-                            height: screen.frame.height
-                        )
-                    }
-                    self.activeVirtualDisplayID = handle.displayID
-                    self.activeVirtualActorID = actorID
-                    self.config.capture.displayID = handle.displayID
-                    var placedOK: Bool? = nil
-                    if let appToPlace = c.place_app_on_virtual?.trimmingCharacters(in: .whitespacesAndNewlines), !appToPlace.isEmpty {
-                        placedOK = self.placeWindowOnDisplay(
-                            appName: appToPlace,
-                            displayID: handle.displayID,
-                            displayBounds: bounds,
-                            createNewWindow: c.create_new_window == true
-                        )
-                        self.config.targetApp = appToPlace
-                        self.config.captureMode = .screen
-                    } else {
-                        self.config.targetApp = c.target_app
-                        self.config.captureMode = .screen
-                    }
-                    self.executor.targetApp = self.config.targetApp
-                    self.executor.restrictClicksToTarget = self.config.captureMode.restrictsClicks(targetApp: self.config.targetApp)
-                    self.simulation.targetApp = self.config.targetApp
-                    self.restartCaptureIfNeeded()
-                    self.send(EventType.sessionSurface, SessionSurfaceReport(
-                        actor_id: actorID,
-                        surface: "virtual_display",
-                        display_id: handle.displayID,
-                        x: Double(bounds.origin.x),
-                        y: Double(bounds.origin.y),
-                        width: Double(bounds.width),
-                        height: Double(bounds.height),
-                        available: true,
-                        placed_app: c.place_app_on_virtual,
-                        placed_ok: placedOK
-                    ))
-                }
-                return
-            } else {
-                send(EventType.sessionSurface, SessionSurfaceReport(
-                    actor_id: actorID,
-                    surface: "virtual_display",
-                    display_id: 0,
-                    x: 0,
-                    y: 0,
-                    width: 0,
-                    height: 0,
-                    available: backend.isAvailable,
-                    error: backend.isAvailable ? "virtual_display_create_failed" : "virtual_display_unavailable"
-                ))
-            }
+            Task { @MainActor in await useOwnDesktop(actorID, c) }
+            return
         }
 
         if c.clear_target_app == true {
-            if config.targetApp != nil || config.captureMode != .screen || activeVirtualDisplayID != nil {
+            if config.targetApp != nil || config.captureMode != .screen {
                 captureNeedsRestart = true
             }
-            activeVirtualDisplayID = nil
-            activeVirtualActorID = nil
             config.capture.displayID = CGMainDisplayID()
             config.targetApp = nil
             config.captureMode = .screen
-        } else if c.surface != "virtual_display",
-                  let appName = c.target_app?.trimmingCharacters(in: .whitespacesAndNewlines), !appName.isEmpty {
+        } else if let appName = c.target_app?.trimmingCharacters(in: .whitespacesAndNewlines), !appName.isEmpty {
             let nextMode: CaptureMode = (c.capture_mode == "screen") ? .screen : .app
             if config.targetApp != appName || config.captureMode != nextMode {
                 captureNeedsRestart = true
             }
             config.targetApp = appName
             config.captureMode = nextMode
-        } else if c.surface != "virtual_display",
-                  let cm = c.capture_mode, let parsed = CaptureMode(rawValue: cm), parsed != config.captureMode {
+        } else if let cm = c.capture_mode, let parsed = CaptureMode(rawValue: cm), parsed != config.captureMode {
             config.captureMode = parsed
             captureNeedsRestart = true
         }
@@ -1205,7 +969,7 @@ public final class ClientSession {
     func answerAX(_ q: AXQuery) {
         let target = config.isPrivate ? config.targetApp : q.app == "*" ? nil : q.app ?? config.targetApp
         let bound = config.isPrivate ? capturer?.bound : nil
-        let mapping = latest ?? Displays.mapping(for: Self.mainDisplay)
+        let mapping = latest ?? Displays.mapping(for: ownDisplay)
         let pointer = axPointer(on: mapping)
         let trusted = axTrusted
         let t0 = Date()
@@ -1214,8 +978,8 @@ public final class ClientSession {
             var part: AXSearch.ScreenPart?
             if !trusted() {
                 reply.error = "accessibility_off"
-            } else if let target {
-                let app = AXSearch.app(target: target, bound: bound)
+            } else if target != nil {
+                let app = self?.appThere(target: target, bound: bound)
                 reply.app = app?.localizedName ?? target
                 if let app {
                     part = AXSearch.collect(of: app, mapping: mapping, limit: 600, maxNodes: 4000, until: Date().addingTimeInterval(1.0))
@@ -1250,6 +1014,11 @@ public final class ClientSession {
         return [s.x, s.y]
     }
 
+    /// The screen this session is about: an AI's own desktop, or the person's.
+    var ownDisplay: DisplayGeometry {
+        config.desktopID == nil ? Self.mainDisplay : Displays.geometry(for: config.capture.displayID ?? 0)
+    }
+
     /// The main display, for a read before any picture exists: its shape only, no pixels. With no active display (screen locked
     /// and asleep, or a headless machine) it takes a fixed 1440 x 900 point shape instead.
     static var mainDisplay: DisplayGeometry {
@@ -1260,7 +1029,7 @@ public final class ClientSession {
 
     /// Gray frames shaped like the main display (no pixels from the screen).
     func startBlankFrames() {
-        let display = Self.mainDisplay
+        let display = ownDisplay
         let map = Displays.mapping(for: display)
         guard let jpeg = Self.grayJPEG(width: map.shotW, height: map.shotH) else { return }
         var seq: UInt32 = 0
@@ -1330,7 +1099,7 @@ public final class ClientSession {
         let target = config.targetApp
         axWork.async { [weak self] in
             let t0 = Date()
-            let app = AXSearch.app(target: target, bound: bound)
+            let app = self?.appThere(target: target, bound: bound)
             let (entries, truncated) = ElementReader.table(of: app, mapping: mapping)
             let ms = Date().timeIntervalSince(t0) * 1000
             DispatchQueue.main.async {
@@ -1435,7 +1204,7 @@ public final class ClientSession {
 
     func publishState(force: Bool = false) {
         guard mayTalk else { return }
-        let front = Apps.frontmost
+        let front = config.desktopID == nil ? Apps.frontmost : appThere(target: nil, bound: nil)
         let p = Displays.pointer
         guard !busy || force else { return }
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
@@ -1450,7 +1219,7 @@ public final class ClientSession {
         // command may have made stale, however late the read arrives.
         if AXPermission.trusted, !readingFocus {
             readingFocus = true
-            let app = AXSearch.app(target: config.targetApp, bound: capturer?.bound)
+            let app = appThere(target: config.targetApp, bound: capturer?.bound)
             let after = lastRanCmd
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let f = AXSearch.focus(of: app)
@@ -1608,6 +1377,10 @@ public final class ClientSession {
             if let w = try? env.payload(WatchLink.self) { events.watchLink(w) }
         case EventType.sessionConfigure:
             if let cfg = try? env.payload(SessionConfigure.self) { applySessionConfigure(cfg) }
+        case EventType.desktopLook:
+            if let id = env.data["id"]?.string { Task { @MainActor in await look(at: id) } }
+        case EventType.desktopRest:
+            if let id = env.data["id"]?.string { rest(id) }
         case EventType.axQuery:
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
         case EventType.liveState:
@@ -1878,6 +1651,10 @@ public final class ClientSession {
         let cmd = queue.removeFirst()
         inFlight = cmd
         busy = true
+        if let desktop = config.desktopID, !MainActor.assumeIsolated({ AIDesktops.shared.mayAct(on: desktop) }) {
+            finish(cmd, ExecOutcome(ok: false, error: AIDesktops.personIsIn, via: "none"))
+            return
+        }
         // An Insert's `type` line, checked before any backend is picked.
         if insertPending, case .type? = CommandParser.parse(cmd.line)?.command {
             insertPending = false
@@ -1918,6 +1695,10 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
+        if let desktop = config.desktopID, case .open(let name) = command {
+            openThere(cmd, name, on: desktop, ticket: ticket)
+            return
+        }
         // Never block the serial input queue (and therefore Stop) on a wait.
         if case .wait(let ms) = command {
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(ms)) { [weak self] in
@@ -1953,6 +1734,7 @@ public final class ClientSession {
                 request: verifyReq,
                 targetApp: targetApp,
                 bound: boundTarget,
+                there: self.config.desktopID == nil ? nil : self.appThere(target: nil, bound: nil),
                 customVerifier: verifierHook
             )
             DispatchQueue.main.async { self.finishWhenSettled(cmd, out, verification: verification, ticket: ticket) }
@@ -1981,7 +1763,7 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
-        let mapping = latest ?? Displays.mapping(for: Self.mainDisplay)
+        let mapping = latest ?? Displays.mapping(for: ownDisplay)
         if let c = entry.snapshot.center, !command.isShow { goes(cmd.by, to: CGPoint(x: c.x, y: c.y), for: command) }
         let verifyReq = pendingVerifications.removeValue(forKey: cmd.cmd_id)
         let targetApp = config.targetApp
@@ -1997,6 +1779,7 @@ public final class ClientSession {
                 request: verifyReq,
                 targetApp: targetApp,
                 bound: boundTarget,
+                there: self.config.desktopID == nil ? nil : self.appThere(target: nil, bound: nil),
                 customVerifier: verifierHook
             )
             DispatchQueue.main.async {
@@ -2036,6 +1819,7 @@ public final class ClientSession {
         request: AXVerifyRequest?,
         targetApp: String?,
         bound: ProcessIdentity?,
+        there: NSRunningApplication? = nil,
         customVerifier: ((AXVerifyRequest) -> AXVerificationResult)?
     ) -> AXVerificationResult? {
         guard let req = request else { return nil }
@@ -2046,7 +1830,7 @@ public final class ClientSession {
             return customVerifier(req)
         }
         let appNode: AXNode?
-        if let running = AXSearch.app(target: targetApp, bound: bound) {
+        if let running = there ?? AXSearch.app(target: targetApp, bound: bound) {
             appNode = AXNode.application(pid: running.processIdentifier)
         } else if let front = Apps.frontmost {
             appNode = AXNode.application(pid: front.processIdentifier)

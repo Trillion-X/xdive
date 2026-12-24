@@ -1,0 +1,187 @@
+import AppKit
+import ApplicationServices
+import CoreGraphics
+import XdiveCore
+
+/// Moves an app's window without bringing the app to the front.
+public protocol WindowMover: Sendable {
+    /// True when the window really stands there afterwards.
+    func move(_ window: PlacedWindow, to frame: CGRect) async -> Bool
+    /// Puts it in front of everything. Only for a window the person asked for.
+    func bringForward(_ window: PlacedWindow) async
+    /// Opens a new window of an app that is running, and says which one it is.
+    func openWindow(pid: pid_t, places: any SurfacePlaces) async -> PlacedWindow?
+    /// From now on its app sends the keys to this window. Nothing comes to the front.
+    func giveKeys(to window: PlacedWindow) async
+}
+
+/// Through Accessibility, off the main thread: an app that is slow to answer never holds xDive up.
+public struct AXWindowMover: WindowMover {
+    public init() {}
+
+    public func move(_ window: PlacedWindow, to frame: CGRect) async -> Bool {
+        await Task.detached(priority: .userInitiated) {
+            guard let found = Self.find(window) else { return false }
+            // Place, size, then place again: an app may hold a window back while it still has its old size.
+            Self.set(found, kAXPositionAttribute, .cgPoint, frame.origin)
+            Self.set(found, kAXSizeAttribute, .cgSize, frame.size)
+            Self.set(found, kAXPositionAttribute, .cgPoint, frame.origin)
+            guard let now = Self.frame(found) else { return false }
+            return abs(now.minX - frame.minX) < 4 && abs(now.minY - frame.minY) < 4
+        }.value
+    }
+
+    public func bringForward(_ window: PlacedWindow) async {
+        await Task.detached(priority: .userInitiated) {
+            _ = Self.find(window)?.perform(kAXRaiseAction)
+            NSRunningApplication(processIdentifier: window.pid)?.activate()
+        }.value
+    }
+
+    public func giveKeys(to window: PlacedWindow) async {
+        await Task.detached(priority: .userInitiated) { _ = Self.find(window)?.set(kAXMainAttribute, kCFBooleanTrue) }.value
+    }
+
+    /// An app sends its keys to one of its windows, whatever an event says, and a click changes which one (measured Dec 24 2026).
+    /// So a window that somebody works in from afar becomes that one first. What comes back gives it to the window that had it.
+    /// Nil when it had it already, or when the app doesn't say.
+    public static func borrowKeys(for window: PlacedWindow) -> (@Sendable () -> Void)? {
+        guard let its = find(window), let had = AXNode.application(pid: window.pid).node(kAXMainWindowAttribute),
+              !CFEqual(had.element, its.element), its.set(kAXMainAttribute, kCFBooleanTrue) else { return nil }
+        nonisolated(unsafe) let owner = had
+        return { _ = owner.set(kAXMainAttribute, kCFBooleanTrue) }
+    }
+
+    private static func find(_ window: PlacedWindow) -> AXNode? {
+        let app = AXNode.application(pid: window.pid)
+        AXUIElementSetMessagingTimeout(app.element, 1)
+        return match(window, in: app.allWindows.map { ($0, frame($0), $0.title) })
+    }
+
+    /// Accessibility doesn't say a window's number, so it is known by where it stands, and by its title when two stand there.
+    static func match<W>(_ window: PlacedWindow, in listed: [(W, CGRect?, String)]) -> W? {
+        let there = listed.filter { row in
+            guard let f = row.1 else { return false }
+            return abs(f.minX - window.frame.minX) < 2 && abs(f.minY - window.frame.minY) < 2
+                && abs(f.width - window.frame.width) < 2 && abs(f.height - window.frame.height) < 2
+        }
+        if there.count == 1 { return there[0].0 }
+        let titled = there.filter { $0.2 == window.title }
+        return titled.count == 1 ? titled[0].0 : nil
+    }
+
+    private static func frame(_ node: AXNode) -> CGRect? {
+        var origin = CGPoint.zero, size = CGSize.zero
+        guard let p = node.attr(kAXPositionAttribute), CFGetTypeID(p) == AXValueGetTypeID(), AXValueGetValue(p as! AXValue, .cgPoint, &origin),
+              let s = node.attr(kAXSizeAttribute), CFGetTypeID(s) == AXValueGetTypeID(), AXValueGetValue(s as! AXValue, .cgSize, &size) else { return nil }
+        return CGRect(origin: origin, size: size)
+    }
+
+    private static func set<V: BitwiseCopyable>(_ node: AXNode, _ name: String, _ type: AXValueType, _ value: V) {
+        var value = value
+        if let boxed = AXValueCreate(type, &value) { AXUIElementSetAttributeValue(node.element, name as CFString, boxed) }
+    }
+
+    public func openWindow(pid: pid_t, places: any SurfacePlaces) async -> PlacedWindow? {
+        await Task.detached(priority: .userInitiated) {
+            let before = Set(places.windows().map(\.windowID))
+            func opened(within tries: Int) async -> PlacedWindow? {
+                for _ in 0..<tries {
+                    try? await Task.sleep(for: .milliseconds(80))
+                    if let new = places.windows().first(where: { $0.pid == pid && !before.contains($0.windowID) }) { return new }
+                }
+                return nil
+            }
+            // The app's own menu works while the app is in the back. Cmd+N to that process is for apps without such a menu.
+            // What the person types next still goes to the window they had.
+            nonisolated(unsafe) let had = AXNode.application(pid: pid).node(kAXMainWindowAttribute)
+            defer { _ = had?.set(kAXMainAttribute, kCFBooleanTrue) }
+            if Self.triggerNewWindowViaMenuBar(pid: pid), let new = await opened(within: 15) { return new }
+            for down in [true, false] {
+                let key = CGEvent(keyboardEventSource: nil, virtualKey: 45, keyDown: down)
+                key?.flags = .maskCommand
+                key?.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag)
+                key?.postToPid(pid)
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            return await opened(within: 12)
+        }.value
+    }
+
+    /// Score an AXMenuItem as a candidate for creating a new normal window without activating the app.
+    /// Returns 0 for non-matches (including Private/Incognito/Tab/Profile items).
+    static func newWindowMenuItemPriority(
+        title: String,
+        cmdChar: String?,
+        cmdModifiers: Int?,
+        topMenuTitle: String
+    ) -> Int {
+        let norm = title
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "…", with: "")
+            .replacingOccurrences(of: "...", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        let menuNorm = topMenuTitle.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        let excluded = ["incognito", "private", "guest", "ephemeral", "inprivate", "tor", "tab", "profile"]
+        if excluded.contains(where: { norm.contains($0) }) {
+            return 0
+        }
+
+        if norm == "new window" {
+            return (menuNorm == "file" || menuNorm == "shell") ? 100 : 90
+        }
+        if norm.hasPrefix("new ") && norm.hasSuffix(" window") {
+            return (menuNorm == "file" || menuNorm == "shell") ? 80 : 70
+        }
+        if (menuNorm == "file" || menuNorm == "shell"),
+           let ch = cmdChar?.trimmingCharacters(in: .whitespacesAndNewlines),
+           ch.caseInsensitiveCompare("n") == .orderedSame,
+           (cmdModifiers ?? 0) == 0,
+           norm.hasPrefix("new") {
+            return 60
+        }
+        return 0
+    }
+
+    /// Trigger `File -> New Window` (or equivalent) via AXMenuBar `AXPress` without activating the app or stealing focus.
+    /// Chromium/Dia and many AppKit apps ignore background `Cmd+N` CGEvents when inactive, but honor AXMenuItem `AXPress`.
+    @discardableResult
+    static func triggerNewWindowViaMenuBar(pid: pid_t) -> Bool {
+        let app = AXNode.application(pid: pid)
+        AXUIElementSetMessagingTimeout(app.element, 0.5)
+        guard let menuBar = app.node(kAXMenuBarAttribute) else { return false }
+
+        let preferredMenus: Set<String> = ["file", "shell", "window"]
+        let orderedTopItems = menuBar.children.sorted { a, b in
+            let aPref = preferredMenus.contains(a.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            let bPref = preferredMenus.contains(b.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            return aPref && !bPref
+        }
+
+        var bestMatch: (node: AXNode, priority: Int)?
+        for topItem in orderedTopItems {
+            let topTitle = topItem.title.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if topTitle.isEmpty || topTitle == "apple" || topTitle == "help" { continue }
+            for menu in topItem.children where menu.role == "AXMenu" {
+                for item in menu.children where item.role == "AXMenuItem" && item.enabled {
+                    let priority = Self.newWindowMenuItemPriority(
+                        title: item.title,
+                        cmdChar: item.string(kAXMenuItemCmdCharAttribute),
+                        cmdModifiers: (item.attr(kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue,
+                        topMenuTitle: topTitle
+                    )
+                    guard priority > 0 else { continue }
+                    if bestMatch == nil || priority > bestMatch!.priority {
+                        bestMatch = (item, priority)
+                    }
+                }
+            }
+            if let best = bestMatch, best.priority >= 100 { break }
+        }
+
+        guard let target = bestMatch?.node else { return false }
+        return target.perform(kAXPressAction)
+    }
+}

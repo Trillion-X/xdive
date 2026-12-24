@@ -876,7 +876,7 @@
       "id": "xdive_virtual_display",
       "daemon_op": "virtual_display",
       "mcp_exposed": true,
-      "description": "Gives you a screen of your own that the person does not see, and moves an app's window onto it.",
+      "description": "Gives you a desktop of your own. From then on you see and use that one, and the person keeps theirs. They can watch it, step in, and hand you an app.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -889,24 +889,19 @@
               "status"
             ],
             "default": "attach",
-            "description": "attach turns it on, detach off, place_window moves the app there, status shows it. attach without it."
-          },
-          "actor_id": {
-            "type": "string",
-            "default": "default",
-            "description": "Whose it is, by name or id. Without it, the one everybody shares."
+            "description": "attach gives you one, detach closes it, place_window puts an app on it, status shows it. attach without it."
           },
           "app": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The app whose window goes there, like \"Safari\"."
+            "description": "The app that goes there, like \"Safari\"."
           },
           "create_new_window": {
             "type": "boolean",
             "default": false,
-            "description": "true opens a new window for the app, instead of moving an existing one."
+            "description": "true opens a new window. Without it the person's own window moves there, and they are asked first."
           },
           "width": {
             "type": "integer",

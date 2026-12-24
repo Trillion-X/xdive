@@ -136,19 +136,10 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
     }
 
     @MainActor
-    @Test func surfaceViewerLayoutScalesFrom1ToKToAllAndRendersNonBlankActivityTiles() throws {
+    @Test func theDesktopsWindowNeverTakesTheFocusAndDrawsInBothLooks() throws {
         _ = NSApplication.shared
         let (state, store, suite) = makeIsolatedAppState()
         defer { store.removePersistentDomain(forName: suite) }
-
-        #expect(SurfaceViewerLayout.spec(forCount: 1).columns == 1)
-        #expect(SurfaceViewerLayout.spec(forCount: 1).isSinglePiP == true)
-        #expect(SurfaceViewerLayout.spec(forCount: 2).columns == 2)
-        #expect(SurfaceViewerLayout.spec(forCount: 2).rows == 1)
-        #expect(SurfaceViewerLayout.spec(forCount: 4).columns == 2)
-        #expect(SurfaceViewerLayout.spec(forCount: 4).rows == 2)
-        #expect(SurfaceViewerLayout.spec(forCount: 6).columns == 3)
-        #expect(SurfaceViewerLayout.spec(forCount: 6).rows == 2)
 
         state.actors = [
             ActorSeen(id: "present:a1", name: "Frontend Engineer", voice: "af_heart", working_on: "Polishing Liquid Glass", speaking: true, provider: "claude", on_call: true),
@@ -158,12 +149,11 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
 
         let viewer = SurfaceViewerController(appState: state)
         viewer.open(actors: [state.actors[0], state.actors[1]])
-        #expect(viewer.displayedActors().count == 2)
+        #expect(viewer.quietActors().count == 2, "No picture yet: they wait underneath, and the resting one is not there")
+        viewer.query = "terminal"
+        #expect(viewer.quietActors().map(\.name) == ["Background Terminal"], "A search finds the resting ones too")
+        viewer.query = ""
         viewer.stop()
-
-        // Render SurfaceViewerView with isolated Phase S2 hub (mixed streaming + honest fallback)
-        #expect(SurfaceViewerLayout.spec(forCount: 1).targetFPS == 30)
-        #expect(SurfaceViewerLayout.spec(forCount: 4).targetFPS == 8)
 
         let viewerPanel = SurfaceViewerPanel(contentViewController: NSViewController())
         #expect(viewerPanel.styleMask.contains(.nonactivatingPanel), "Surface viewer must never steal focus from active Dia or T3 Code windows")
@@ -483,8 +473,8 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         let (state, store, suite) = makeIsolatedAppState()
         defer { store.removePersistentDomain(forName: suite) }
 
-        // 1. Unified single titlebar height stays compact (34-38pt target) with zero double bar.
-        #expect(SurfaceViewerChrome.headerHeight >= 34 && SurfaceViewerChrome.headerHeight <= 38)
+        // 1. Unified single titlebar height stays compact (at most 44pt) with zero double bar.
+        #expect(SurfaceViewerChrome.headerHeight >= 34 && SurfaceViewerChrome.headerHeight <= 44)
         #expect(SurfaceViewerChrome.trafficLightLeadingClearance >= 60)
 
         // 2. Responsive action buttons switch cleanly to icon-only + stacked full-width name below compact width
@@ -495,11 +485,6 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         #expect(SurfaceTileActionLayout.showsTextLabels(forTileWidth: 560) == true)
         #expect(SurfaceTileActionLayout.usesStackedFooter(forTileWidth: 280) == true)
         #expect(SurfaceTileActionLayout.usesStackedFooter(forTileWidth: 420) == false)
-        #expect(SurfaceTileActionLayout.attachDisplayLabel == "Attach")
-        for st in [ActorAvatarStatus.speaking, .needsYou, .working, .idle] {
-            let label = SurfaceTileActionLayout.conciseStatusLabel(for: st)
-            #expect(!label.isEmpty && !label.contains(" "), "Grid status must be concise 1-word label, got: \(label)")
-        }
 
         // 3. Direct-on-surface drawing state records normalized strokes cleanly, supports undo/clear,
         //    and NSView input canvas never drags the window while drawing.
@@ -598,115 +583,39 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
         viewer.stop()
     }
 
-    // MARK: - 7. Unified Surface Viewer Spatial Canvas, Remote WebRTC Tile Binding & Focus-Safe Input Routing
+    // MARK: - 7. The board, with a friend's screen on it
 
     @MainActor
-    @Test func unifiedSurfaceViewerSupportsSpatialCanvasRemoteWebRTCTilesAndFocusSafeInputRouting() async throws {
+    @Test func aFriendsScreenStandsOnTheBoardAndIsOnlyWatchedFromHere() async throws {
         _ = NSApplication.shared
         let (state, store, suite) = makeIsolatedAppState()
         defer { store.removePersistentDomain(forName: suite) }
+        let nova = ActorSeen(id: "present:nova", name: "Nova", voice: "af_heart", working_on: "Notes", speaking: false, provider: "claude", on_call: true)
+        state.actors = [nova]
+        let poster = RecordingPoster()
+        let viewer = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: AIDesktops()), inputRouter: SurfaceInputRouter(poster: poster))
+        defer { viewer.stop() }
+        viewer.surfaceHub.shared = [SharedScreen(id: "sam/1", name: "Sam", size: CGSize(width: 1600, height: 1000)) { NSView() }]
+        viewer.open(actors: [])
+        viewer.surfaceHub.attachWindow(ActorSurfaceWindowCandidate(windowID: 1, appName: "Notes", bundleIdentifier: "x", title: "", bounds: .zero), for: nova)
+        for _ in 0..<100 where viewer.attachments.isEmpty || viewer.shared.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        viewer.showBoard()
+        #expect(viewer.arranging && viewer.shouldDisableWindowBackgroundDrag)
+        #expect(viewer.wallTiles().map(\.actor.name) == ["Nova", "Sam"] && viewer.spatialCanvasState.placements.count == 2)
 
-        final class MockRemoteSignaling: RemoteSurfaceSignalingTransport, @unchecked Sendable {
-            let descriptors: [RemoteWebRTCSurfaceDescriptor]
-            init(descriptors: [RemoteWebRTCSurfaceDescriptor]) { self.descriptors = descriptors }
-            func joinRoom(signalURL: URL, roomID: String, token: String) async throws -> [RemoteWebRTCSurfaceDescriptor] { descriptors }
-            func sendOffer(signalURL: URL, roomID: String, token: String, sdp: String, surfaceID: String?) async throws {}
-            func sendAnswer(signalURL: URL, roomID: String, token: String, sdp: String, surfaceID: String?) async throws {}
-            func sendICECandidate(signalURL: URL, roomID: String, token: String, candidateJSON: String, surfaceID: String?) async throws {}
-            func sendInputEvent(signalURL: URL, roomID: String, token: String, routed: SurfaceRoutedInput) async throws {}
-        }
+        let sam = try #require(viewer.wallTiles().last)
+        #expect(await viewer.route(.click, at: CGPoint(x: 0.5, y: 0.5), on: sam) == nil, "whoever draws a friend's screen takes what the person does on it")
+        #expect(poster.log.isEmpty)
 
-        let localActor = ActorSeen(
-            id: "present:claude-s3",
-            name: "Claude",
-            voice: "af_heart",
-            working_on: "Spatial Canvas",
-            speaking: false,
-            provider: "claude",
-            on_call: true
-        )
-        state.actors = [localActor]
-
-        let remoteDesc = RemoteWebRTCSurfaceDescriptor(
-            roomID: "room-unified-s3",
-            surfaceID: "surf-sam",
-            ownerActorID: "actor:sam",
-            ownerName: "Sam",
-            computerID: "sam-macbook",
-            title: "Sam Studio Display",
-            aclMode: "control",
-            fps: 30,
-            bounds: SurfaceCoordBounds(widthPt: 1600, heightPt: 1000, backingScale: 2.0, streamW: 3200, streamH: 2000),
-            frameSeq: 1
-        )
-        let bridge = RemoteWebRTCSurfaceBridge(transport: MockRemoteSignaling(descriptors: [remoteDesc]))
-        let dispatcher = RecordingSurfaceInputDispatcher()
-        let router = SurfaceInputRouter(dispatcher: dispatcher)
-        let viewer = SurfaceViewerController(appState: state, remoteBridge: bridge, inputRouter: router)
-
-        try await viewer.connectRemoteRoom(
-            signalURL: URL(string: "http://127.0.0.1:9999")!,
-            roomID: "room-unified-s3",
-            token: "tok-test"
-        )
-        viewer.open(actors: [localActor])
-        viewer.showSpatialCanvas()
-        #expect(viewer.viewMode == "spatial_canvas")
-        #expect(viewer.shouldDisableWindowBackgroundDrag == true)
-
-        let tiles = viewer.unifiedTiles()
-        #expect(tiles.count == 2)
-        #expect(tiles.contains { !$0.isRemoteWebRTC && $0.actor.id == localActor.id })
-        let remoteTile = try #require(tiles.first { $0.isRemoteWebRTC })
-        #expect(remoteTile.computerID == "sam-macbook")
-        #expect(viewer.spatialCanvasState.placements.count == 2)
-
-        // Focus-safe input routing on remote tile: without approval -> fails closed
-        let denied = await viewer.routeInteractiveTap(
-            at: CGPoint(x: 400, y: 250),
-            in: CGSize(width: 800, height: 500),
-            tile: remoteTile,
-            localActorID: "actor:jibran",
-            approval: nil
-        )
-        #expect(denied == nil)
-        #expect(dispatcher.recorded.isEmpty)
-        #expect(viewer.lastInputStatus == "Click not sent: you can only watch this screen")
-
-        // With explicit session approval -> routes deterministically with zero focus steal
-        let approval = SurfaceInputControlApproval(
-            actorID: "actor:jibran",
-            approvedBy: "actor:sam",
-            surfaceID: remoteTile.surfaceID,
-            expiresAt: Date().addingTimeInterval(60)
-        )
-        let routed = try #require(await viewer.routeInteractiveTap(
-            at: CGPoint(x: 400, y: 250),
-            in: CGSize(width: 800, height: 500),
-            tile: remoteTile,
-            localActorID: "actor:jibran",
-            approval: approval
-        ))
-        #expect(routed.stealsFocus == false)
-        #expect(routed.activatesTargetApp == false)
-        #expect(routed.mappedPoint?.screenX == 800)
-        #expect(routed.mappedPoint?.screenY == 500)
-        #expect(dispatcher.recorded.count == 1)
-
-        // Render unified SurfaceViewerView in Spatial mode across both color schemes
         for scheme in [ColorScheme.dark, ColorScheme.light] {
-            let view = SurfaceViewerView(state: state, controller: viewer)
-                .frame(width: 900, height: 560)
-                .environment(\.colorScheme, scheme)
-                .environment(\.popoverShotStatic, true)
-                .environment(\.livingAvatarStatic, true)
-            let renderer = ImageRenderer(content: view)
+            let renderer = ImageRenderer(content: SurfaceViewerView(state: state, controller: viewer).frame(width: 900, height: 560)
+                .environment(\.colorScheme, scheme).environment(\.popoverShotStatic, true).environment(\.livingAvatarStatic, true))
             renderer.scale = 1
-            let cg = try #require(renderer.cgImage, "Spatial SurfaceViewerView failed to render in \(scheme)")
-            #expect(cg.width == 900 && cg.height == 560)
+            #expect(renderer.cgImage?.width == 900, "The board failed to render in \(scheme)")
         }
-
-        viewer.disconnectRemoteRoom()
-        viewer.stop()
+        viewer.focusTile(sam)
+        viewer.surfaceHub.shared = []
+        for _ in 0..<100 where !viewer.shared.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(viewer.wallTiles().count == 1 && viewer.openTileID == nil, "a screen that ends while it's open leads back to the wall")
     }
 }

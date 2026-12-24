@@ -848,7 +848,7 @@ pub fn dispatch_op(
             // What an AI is told and does is its own: its numbers, its marks, the person's rules about it.
             let mut asked = req.clone();
             asked.insert("client".to_string(), json!(client));
-            let screen = state.computer_rpc();
+            let screen = state.computer_rpc().screen_of(state, &asked)?;
             match op {
                 "observe" => screen.op_observe(&asked),
                 "find" => screen.op_find(state, &asked),
@@ -857,7 +857,16 @@ pub fn dispatch_op(
                 _ => screen.op_act(state, &asked),
             }
         }
-        "check" => state.computer_rpc().op_check(state, req),
+        "check" | "decide" | "virtual_display" => {
+            let mut asked = req.clone();
+            asked.insert("client".to_string(), json!(client));
+            let all = state.computer_rpc();
+            match op {
+                "virtual_display" => all.op_virtual_display(state, &asked),
+                "check" => all.screen_of(state, &asked)?.op_check(state, &asked),
+                _ => all.screen_of(state, &asked)?.op_decide(state, &asked),
+            }
+        }
         "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
         "tasks" => state.computer_rpc().op_tasks(),
         "task_status" => state.computer_rpc().op_task_status(req),
@@ -865,8 +874,6 @@ pub fn dispatch_op(
         "mode" | "set_mode" => state.computer_rpc().op_mode(req),
         "cancel" | "stop" => state.computer_rpc().op_cancel(req),
         "set_target" => state.computer_rpc().op_set_target(req),
-        "virtual_display" => state.computer_rpc().op_virtual_display(req),
-        "decide" => state.computer_rpc().op_decide(state, req),
         "surface_share"
         | "surface_list"
         | "surface_stop"

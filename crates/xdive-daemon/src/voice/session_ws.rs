@@ -1007,6 +1007,9 @@ fn stream_key_from_data(data: &Value) -> String {
 
 struct SessionRuntimeState {
     session_id: String,
+    /// What this connection shows: the person's screen, or one AI's own desktop.
+    screen: Arc<crate::computer_rpc::ComputerRpcHub>,
+    is_desk: bool,
     session_open: bool,
     is_owner: bool,
     mic_state: String,
@@ -1193,6 +1196,8 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
 
     let mut sess = SessionRuntimeState {
         session_id: format!("rust-sess-{}", now_epoch_ms()),
+        screen: Arc::clone(state.computer_rpc()),
+        is_desk: false,
         session_open: false,
         is_owner: false,
         mic_state: "open".to_string(),
@@ -1357,7 +1362,8 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     turn_queue.close();
     stop_actors_poll.store(true, Ordering::Release);
     state.surfaces_party().detach_app_link(&sess.session_id);
-    state.computer_rpc().detach_session(&sess.session_id);
+    sess.screen.detach_session(&sess.session_id);
+    state.computer_rpc().leave_desk(&sess.screen);
     voice_rt.unregister_session(&sess.session_id);
     drop(rpc_tx);
     tx.close_writer();
@@ -1399,7 +1405,10 @@ fn handle_binary_frame(
                 for transport in all_live_peer_transports(&sess.peer_streams) {
                     let _ = transport.offer_frame(frame.clone());
                 }
-                state.computer_rpc().record_jpeg_frame(mf.seq, mf.payload);
+                sess.screen.record_jpeg_frame(mf.seq, mf.payload);
+                if sess.is_desk {
+                    state.computer_rpc().rest_desks();
+                }
                 (Vec::new(), false)
             }
             MediaKind::Pcm16 => (mf.payload, true),
@@ -1744,7 +1753,7 @@ fn handle_text_frame(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
             {
-                state.computer_rpc().detach_session(&sess.session_id);
+                sess.screen.detach_session(&sess.session_id);
                 state.voice_runtime().unregister_session(&sess.session_id);
                 sess.session_id = id.to_string();
                 state.voice_runtime().register_session(&sess.session_id);
@@ -1805,6 +1814,29 @@ fn handle_text_frame(
                         brain_proof = Some(owner_proof(token, "xdive owner brain\n", nonce));
                     }
                 }
+            }
+
+            // Only the person's own app shows an AI's desktop. It is a screen and hands, and nothing else of a session.
+            if let Some(desk) = data.get("desktop").and_then(|v| v.as_str()) {
+                let hub = if sess.is_owner || state.owner_token().is_none() {
+                    state.computer_rpc().attach_desk(desk, &sess.session_id, rpc_tx.clone())
+                } else {
+                    None
+                };
+                let Some(hub) = hub else {
+                    let _ = tx.send(OutboundWs::Close(1008, "no such desktop".to_string()));
+                    return;
+                };
+                sess.screen = hub;
+                sess.is_desk = true;
+                state.voice_runtime().unregister_session(&sess.session_id); // nobody is spoken to there
+                sess.session_open = true;
+                let mut created = json!({ "session": sess.session_id, "session_id": sess.session_id });
+                if let Some(proof) = brain_proof {
+                    created["owner_proof"] = Value::String(proof);
+                }
+                send_envelope(tx, "session.created", Some(&sess.session_id), started, created);
+                return;
             }
 
             // Attach to computer_rpc ONLY after owner proof check so probe sockets never hijack the Mac app!
@@ -2405,7 +2437,7 @@ fn handle_text_frame(
             crate::voice::fast_reply::cancel_active_voice_turns();
             sess.session_cancel.cancel("user_nack");
             let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
-            let _ = state.computer_rpc().op_cancel(&Map::new());
+            let _ = sess.screen.op_cancel(&Map::new());
             if scope == "user-input" {
                 send_envelope(
                     tx,
@@ -2429,15 +2461,21 @@ fn handle_text_frame(
         }
 
         "computer.command.results" => {
-            state.computer_rpc().resolve_command_results(data);
+            sess.screen.resolve_command_results(data);
         }
 
         "ax.result" | "ax.elements" => {
-            state.computer_rpc().resolve_ax_result(data);
+            sess.screen.resolve_ax_result(data);
         }
 
         "session.surface" => {
             state.computer_rpc().resolve_surface_report(data);
+        }
+
+        "desktops" => {
+            if sess.is_owner || state.owner_token().is_none() {
+                state.computer_rpc().know_desks(data);
+            }
         }
 
         "draw.event" => {
@@ -2451,7 +2489,7 @@ fn handle_text_frame(
                 sess.last_frame_seq = seq as u32;
                 let w = data.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
                 let h = data.get("height").and_then(|v| v.as_u64()).map(|n| n as u32);
-                state.computer_rpc().update_frame_meta(seq as u32, w, h);
+                sess.screen.update_frame_meta(seq as u32, w, h);
             }
         }
 
@@ -2465,7 +2503,7 @@ fn handle_text_frame(
                     .filter_map(|x| x.as_str().map(String::from))
                     .collect::<Vec<_>>()
             });
-            state.computer_rpc().sync_client_state(app, held);
+            sess.screen.sync_client_state(app, held);
             if let Some(vqe) = data
                 .get("vqe_backend")
                 .and_then(|v| v.as_str())
@@ -2475,7 +2513,7 @@ fn handle_text_frame(
                 state.tts_echo().set_vqe_backend(vqe);
             }
             // Only the person's own app can say yes for them; anyone can take it back.
-            let allowed = data.get("drive_consent").and_then(|v| v.as_bool()).filter(|yes| sess.is_owner || !yes);
+            let allowed = data.get("drive_consent").and_then(|v| v.as_bool()).filter(|yes| !sess.is_desk && (sess.is_owner || !yes));
             if let Some(dc) = allowed {
                 let revoked = state.computer_rpc().sync_session_config(None, None, Some(dc));
                 if revoked {

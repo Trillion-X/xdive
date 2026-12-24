@@ -41,6 +41,42 @@
       "part_of": "screen:xdive/surface-viewer"
     },
     {
+      "symbol": "CursorsOnPicture",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "OneCursor",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "LiveMarksView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "LiveMarkView",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
+      "symbol": "DesktopColumnView",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "DesktopPicture",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "DesktopTileView",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "DesktopWallView",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
+      "symbol": "NewDesktopCard",
+      "part_of": "screen:xdive/surface-viewer"
+    },
+    {
       "symbol": "AgentSeatNamesSection",
       "part_of": "screen:xdive/pane-voice"
     },
@@ -1072,6 +1108,19 @@
         "mac"
       ],
       "opened_by": "GIFs & Stickers button in the Layers pane"
+    },
+    {
+      "address": "screen:xdive/hand-over-shelf",
+      "title": "Hand an app to an AI",
+      "level": 1,
+      "made_from": {
+        "file": "app/Sources/XdiveApp/HandOver.swift",
+        "symbol": "HandOverShelfView"
+      },
+      "opens_on": [
+        "mac"
+      ],
+      "opened_by": "Carrying a window up into the menu bar"
     },
     {
       "address": "screen:xdive/sticker-overlay",
