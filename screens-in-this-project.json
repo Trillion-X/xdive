@@ -493,6 +493,10 @@
       "part_of": "screen:xdive/settings"
     },
     {
+      "symbol": "SetupSheetHeading",
+      "part_of": "screen:xdive/voice-signature-sheet"
+    },
+    {
       "symbol": "ShareArt",
       "part_of": "screen:xdive/onboarding-express"
     },

@@ -14,6 +14,9 @@ import TrillionScreens
 //   XdiveApp --shot popover|onboarding|settings|history [--theme light|dark] --out FILE
 //                                     draw one window with sample data to a file, never on screen
 //                                     (no brain connection, no microphone, no prompts)
+//   XdiveApp --shot settings-speed --out DIR
+//                                     click through every Settings page and back: the milliseconds until
+//                                     each page was drawn, and what it looked like right then
 //   xdive --self-test DIR             onboarding to the Demo model and a dry run with the
 //                                     app's own brain, settings isolated (see SelfTest.swift)
 //   XdiveApp --render-onboarding DIR
@@ -108,6 +111,13 @@ final class PopoverPanel: ScreenLookTopPinnedPanel {
     }
 }
 
+/// The floating command box. Esc closes it, also when nothing in it has the focus.
+final class CommandBoxPanel: NSPanel {
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == Keys.escapeKeyCode { close() } else { super.keyDown(with: event) }
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let state = AppState.shared
     var statusItem: NSStatusItem?
@@ -146,9 +156,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let updateItem = NSMenuItem(title: "Check for Updates…", action: nil, keyEquivalent: "")
     let listenItem = NSMenuItem(title: "Pause listening", action: nil, keyEquivalent: "")
 
-    /// An accessory app shows no menu bar, but AppKit still finds the editing shortcuts
-    /// (Cmd+V, Cmd+C, Cmd+A, Cmd+Z) through the main menu's key equivalents. Without one,
-    /// nothing sends them to the focused field, so a key could not be pasted.
     /// Pause listening / Resume listening: the same row the voice and the brain write (ClientSession.setMicPaused).
     @objc func toggleListening() {
         guard let session = state.session else { return }
@@ -193,7 +200,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appMenu.addItem(withTitle: "Quit xdive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         main.addItem(appItem)
-        let editItem = NSMenuItem()
+        Self.standardMenus().forEach(main.addItem)
+        NSApp.mainMenu = main
+    }
+
+    /// Edit and Window. AppKit finds these shortcuts only through the main menu: without them nothing could be pasted into
+    /// a field, and Cmd+W would close no window.
+    static func standardMenus() -> [NSMenuItem] {
         let edit = NSMenu(title: "Edit")
         edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
         edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
@@ -202,9 +215,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
         edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
-        editItem.submenu = edit
-        main.addItem(editItem)
-        NSApp.mainMenu = main
+        let window = NSMenu(title: "Window")
+        window.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        window.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        return [edit, window].map { menu in
+            let item = NSMenuItem()
+            item.submenu = menu
+            return item
+        }
     }
 
     func applicationDockMenu(_ sender: NSApplication) -> NSMenu? {
@@ -1093,7 +1111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let host = AppWindows.host("screen:xdive/floating-command-panel") { command }
         host.sizingOptions = [.preferredContentSize]
         host.view.setFrameSize(host.preferredContentSize)  // placed from its real size, as the popover
-        let p = NSPanel(contentViewController: host)
+        let p = CommandBoxPanel(contentViewController: host)
         p.styleMask = [.titled, .closable, .fullSizeContentView]
         p.title = "xdive"
         p.titleVisibility = .hidden
@@ -1833,7 +1851,7 @@ let app = NSApplication.shared
 if let i = argv.firstIndex(of: "--render-onboarding"), i + 1 < argv.count {
     exit(MainActor.assumeIsolated { OnboardingRender.run(to: argv[i + 1]) } ? 0 : 1)
 } else if let i = argv.firstIndex(of: "--shot"), i + 1 < argv.count {
-    Shots.run(name: argv[i + 1], argv: argv)
+    MainActor.assumeIsolated { Shots.run(name: argv[i + 1], argv: argv) }
 } else if let i = argv.firstIndex(of: "--self-test"), i + 1 < argv.count {
     SelfTest.run(outDir: argv[i + 1])
 } else {

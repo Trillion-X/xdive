@@ -907,6 +907,7 @@ struct MembershipCardSheet: View {
                 ) {
                     dismiss()
                 }
+                .keyboardShortcut(.cancelAction)
                 .padding(12)
             }
         }

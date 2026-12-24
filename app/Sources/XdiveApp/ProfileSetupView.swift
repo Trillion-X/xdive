@@ -1666,6 +1666,24 @@ private struct LiveListeningAvatarStage: View {
     }
 }
 
+/// The title of a setup sheet and the button that closes it, which Esc presses too.
+private struct SetupSheetHeading: View {
+    let title: String
+    var button = "Close"
+    let close: () -> Void
+
+    var body: some View {
+        HStack {
+            Text(title)
+                .font(T.title)
+                .foregroundStyle(P.ink)
+            Spacer()
+            ScreenLookTactileButton(title: button, variant: .secondary, action: close)
+                .keyboardShortcut(.cancelAction)
+        }
+    }
+}
+
 // MARK: - Nuraphone Voice Signature Capture Sheet (Shared by Settings > Profiles & Onboarding Step 4)
 
 struct VoiceSignatureEnrollmentSheet: View {
@@ -1675,15 +1693,9 @@ struct VoiceSignatureEnrollmentSheet: View {
 
     var body: some View {
         VStack(spacing: Theme.Space.s16) {
-            HStack {
-                Text(controller.activeProfile?.voiceSignature.completed == true ? "Update voice" : "Add voice")
-                    .font(T.title)
-                    .foregroundStyle(P.ink)
-                Spacer()
-                ScreenLookTactileButton(title: "Close", variant: .secondary) {
-                    controller.cancelVoiceEnrollment()
-                    dismiss()
-                }
+            SetupSheetHeading(title: controller.activeProfile?.voiceSignature.completed == true ? "Update voice" : "Add voice") {
+                controller.cancelVoiceEnrollment()
+                dismiss()
             }
 
             TimelineWhileSeen(framesPerSecond: 60, paused: reduceMotion) { date in
@@ -2318,15 +2330,9 @@ struct FaceRecognitionSetupSheet: View {
     var body: some View {
         let status = controller.activeProfile?.faceRecognition ?? .empty
         VStack(spacing: Theme.Space.s16) {
-            HStack {
-                Text("Face")
-                    .font(T.title)
-                    .foregroundStyle(P.ink)
-                Spacer()
-                ScreenLookTactileButton(title: "Close", variant: .secondary) {
-                    session.cancel()
-                    dismiss()
-                }
+            SetupSheetHeading(title: "Face") {
+                session.cancel()
+                dismiss()
             }
 
             // Guided circular camera viewfinder + real-time 3-pose progress ring
@@ -2565,13 +2571,7 @@ struct SilentSpeechSetupSheet: View {
     var body: some View {
         let status = controller.activeProfile?.silentSpeech ?? .empty
         VStack(alignment: .leading, spacing: Theme.Space.s16) {
-            HStack {
-                Text("Silent speech")
-                    .font(T.title)
-                    .foregroundStyle(P.ink)
-                Spacer()
-                ScreenLookTactileButton(title: "Close", variant: .secondary) { dismiss() }
-            }
+            SetupSheetHeading(title: "Silent speech") { dismiss() }
 
             VStack(alignment: .leading, spacing: Theme.Space.s8) {
                 HStack(spacing: Theme.Space.s8) {
@@ -2699,13 +2699,7 @@ struct CustomGesturesSetupSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s16) {
-            HStack {
-                Text("Custom gestures")
-                    .font(T.title)
-                    .foregroundStyle(P.ink)
-                Spacer()
-                ScreenLookTactileButton(title: "Done", variant: .secondary) { dismiss() }
-            }
+            SetupSheetHeading(title: "Custom gestures", button: "Done") { dismiss() }
 
             SettingsGroupCard {
                 ForEach(Self.gestures, id: \.id) { gesture in
