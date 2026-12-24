@@ -1981,7 +1981,7 @@ struct PopoverView: View {
                         .fill(P.canopy.opacity(0.75))
                         .frame(width: 5, height: 5)
                         .accessibilityHidden(true)
-                    Text("No live-listening peer in room · click + to add one")
+                    Text("None of these AIs can hear you live. Click + to add one that can.")
                         .font(.system(size: 10.5, weight: .regular))
                         .foregroundStyle(P.ink3)
                         .lineLimit(1)
@@ -2095,10 +2095,10 @@ struct PopoverView: View {
                    let sole = visible.first(where: { $0.id == targetIDs[0] }) {
                     state.peerDispatchError = "\(ActiveActors.shortName(for: sole.name)) disconnected."
                 } else {
-                    state.peerDispatchError = res.error ?? "Could not deliver message to peers."
+                    state.peerDispatchError = res.error ?? "Your message didn't reach any AI."
                 }
             } else if res.targets.isEmpty || !res.delivered {
-                state.peerDispatchError = res.error ?? "No voice peer in room · click + to add a streaming peer"
+                state.peerDispatchError = res.error ?? "No AI is connected yet. Click + to add one."
             } else {
                 let labelsByID = Dictionary(
                     uniqueKeysWithValues: visible.map { ($0.id, ActiveActors.shortName(for: $0.name)) }

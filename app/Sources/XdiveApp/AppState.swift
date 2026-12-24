@@ -2344,7 +2344,7 @@ final class AppState: ObservableObject {
             guard let self else { return }
             let ok = await self.steerPeers(targetIDs: [], text: t)
             if !ok {
-                self.peerDispatchError = "No peers reachable right now."
+                self.peerDispatchError = "No AI could be reached. Click + to add one."
             }
         }
         draft = ""
@@ -2526,9 +2526,9 @@ final class AppState: ObservableObject {
                     setPeerDispatchReceipt("Heard · sent to \(targetCount) \(targetCount == 1 ? "peer" : "peers")")
                 } else {
                     setPeerDispatchReceipt(nil)
-                    // Never show a false "No peers in room" error when peers exist (e.g. turn-only peers during Live).
+                    // Never say that no AI is here when peers exist (e.g. turn-only peers during Live).
                     if visibleRoomActors.isEmpty {
-                        peerDispatchError = "No peers in room · click + to add a peer"
+                        peerDispatchError = "No AI is connected yet. Click + to add one."
                     } else {
                         peerDispatchError = nil
                     }
@@ -2547,7 +2547,7 @@ final class AppState: ObservableObject {
             } else if !delivered {
                 setPeerDispatchReceipt(nil)
                 if visibleRoomActors.isEmpty {
-                    peerDispatchError = "No peers in room · click + to add a peer"
+                    peerDispatchError = "No AI is connected yet. Click + to add one."
                 } else {
                     peerDispatchError = nil
                 }
