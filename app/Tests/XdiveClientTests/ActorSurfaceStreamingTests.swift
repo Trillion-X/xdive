@@ -12,15 +12,16 @@ final class MockVirtualDisplayBackend: VirtualDisplayBackend, @unchecked Sendabl
     var destroyedIDs: [CGDirectDisplayID] = []
     /// How often macOS still ignores where it should stand.
     var ignores = 0
-    func standsAside(_ handle: VirtualDisplayHandle) -> Bool {
-        lock.withLock { defer { ignores = max(0, ignores - 1) }; return ignores == 0 }
-    }
+    private(set) var asks = 0
+    func standAside(_ handles: [VirtualDisplayHandle]) -> Bool { lock.withLock { ignores == 0 } }
+    func putAside(_ handles: [VirtualDisplayHandle]) { lock.withLock { (ignores, asks) = (max(0, ignores - 1), asks + 1) } }
     var terminationHandlers: [String: @Sendable () -> Void] = [:]
 
     init(available: Bool = true) {
         self.available = available
     }
 
+    var isLocked = false
     var isAvailable: Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -49,6 +50,10 @@ final class MockVirtualDisplayBackend: VirtualDisplayBackend, @unchecked Sendabl
         lock.lock()
         destroyedIDs.append(handle.displayID)
         lock.unlock()
+    }
+
+    func resize(_ handle: VirtualDisplayHandle, width: UInt32, height: UInt32) -> VirtualDisplayHandle? {
+        VirtualDisplayHandle(actorID: handle.actorID, displayID: handle.displayID, spec: VirtualDisplaySpec(name: handle.spec.name, width: width, height: height, serialNumber: handle.spec.serialNumber))
     }
 
     func simulateTermination(actorID: String) {

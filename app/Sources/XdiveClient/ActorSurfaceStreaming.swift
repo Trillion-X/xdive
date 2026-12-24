@@ -23,6 +23,9 @@ public struct VirtualDisplaySpec: Equatable, Hashable, Codable, Sendable {
     public let serialNumber: UInt32
     public let vendorID: UInt32
     public let productID: UInt32
+    var size: CGSize { CGSize(width: CGFloat(width), height: CGFloat(height)) }
+    /// Nobody gets a bigger one.
+    static let biggest = VirtualDisplaySpec(name: "", width: 3840, height: 2160)
 
     public init(
         name: String,
@@ -58,6 +61,8 @@ public final class VirtualDisplayHandle: @unchecked Sendable {
     private var retainedObject: AnyObject?
     private var _isActive: Bool = true
 
+    var screen: AnyObject? { lock.withLock { retainedObject } }
+
     public var isActive: Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -89,15 +94,25 @@ public final class VirtualDisplayHandle: @unchecked Sendable {
 /// Abstract virtual display allocator so unit tests run hermetically without mutating real OS displays.
 public protocol VirtualDisplayBackend: Sendable {
     var isAvailable: Bool { get }
+    /// While this Mac is locked, macOS gives a new screen a place but never turns it on (measured Dec 24 2026).
+    var isLocked: Bool { get }
     func createDisplay(actorID: String, spec: VirtualDisplaySpec, onTerminated: (@Sendable () -> Void)?) -> VirtualDisplayHandle?
     func destroyDisplay(_ handle: VirtualDisplayHandle)
-    /// True when it touches the other screens at one corner only, so the person's pointer can't slide off their screen onto it.
-    /// Else it is put there. macOS ignores that until the display is really there, so this is asked again until it's true.
-    func standsAside(_ handle: VirtualDisplayHandle) -> Bool
+    /// The same screen in another size. It never goes away in between, and macOS notes nothing new.
+    func resize(_ handle: VirtualDisplayHandle, width: UInt32, height: UInt32) -> VirtualDisplayHandle?
+    /// True when each of them has its size, and touches the other screens at corners only, so the person's pointer can't slide off
+    /// their screen onto one.
+    func standAside(_ handles: [VirtualDisplayHandle]) -> Bool
+    /// Makes it so, all in one change: every change of the screens holds up every open app. macOS ignores it until they are really
+    /// there.
+    func putAside(_ handles: [VirtualDisplayHandle])
 }
 
 extension VirtualDisplayBackend {
-    public func standsAside(_ handle: VirtualDisplayHandle) -> Bool { true }
+    public var isLocked: Bool { false }
+    public func standAside(_ handles: [VirtualDisplayHandle]) -> Bool { true }
+    public func putAside(_ handles: [VirtualDisplayHandle]) {}
+    public func resize(_ handle: VirtualDisplayHandle, width: UInt32, height: UInt32) -> VirtualDisplayHandle? { nil }
 }
 
 /// Safe dynamic Objective-C runtime bridge to macOS `CGVirtualDisplay` APIs.
@@ -115,6 +130,10 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
             && NSClassFromString("CGVirtualDisplayDescriptor") != nil
             && NSClassFromString("CGVirtualDisplaySettings") != nil
             && NSClassFromString("CGVirtualDisplayMode") != nil
+    }
+
+    public var isLocked: Bool {
+        (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool == true
     }
 
     public func createDisplay(
@@ -136,12 +155,14 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
             Self.setUInt32(descriptor, selector: "setSerialNum:", value: spec.serialNumber)
         }
         Self.setObject(descriptor, selector: "setName:", value: spec.name as NSString)
-        Self.setUInt32(descriptor, selector: "setMaxPixelsWide:", value: spec.width)
-        Self.setUInt32(descriptor, selector: "setMaxPixelsHigh:", value: spec.height)
+        // As big as one can get, and the same for each, so another size is still the same screen to macOS.
+        let most = VirtualDisplaySpec.biggest
+        Self.setUInt32(descriptor, selector: "setMaxPixelsWide:", value: most.width)
+        Self.setUInt32(descriptor, selector: "setMaxPixelsHigh:", value: most.height)
 
         // ~110 PPI virtual physical dimensions for natural macOS point sizing.
-        let widthMm = Double(spec.width) / 110.0 * 25.4
-        let heightMm = Double(spec.height) / 110.0 * 25.4
+        let widthMm = Double(most.width) / 110.0 * 25.4
+        let heightMm = Double(most.height) / 110.0 * 25.4
         Self.setCGSize(descriptor, selector: "setSizeInMillimeters:", value: CGSize(width: widthMm, height: heightMm))
         Self.setCGPoint(descriptor, selector: "setRedPrimary:", value: CGPoint(x: 0.64, y: 0.33))
         Self.setCGPoint(descriptor, selector: "setGreenPrimary:", value: CGPoint(x: 0.30, y: 0.60))
@@ -156,26 +177,9 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
             Self.setBlock(descriptor, selector: "setTerminationHandler:", block: block as AnyObject)
         }
 
-        guard let mode = Self.createMode(
-            modeClass: modeClass,
-            width: spec.width,
-            height: spec.height,
-            refreshRate: spec.refreshRate
-        ) else {
-            return nil
-        }
-
-        guard let settings = Self.allocAndInit(settingsClass) else { return nil }
-        Self.setUInt32(settings, selector: "setHiDPI:", value: spec.hiDPI ? 1 : 0)
-        Self.setObject(settings, selector: "setModes:", value: [mode] as NSArray)
-
-        guard let display = Self.createVirtualDisplay(displayClass: displayClass, descriptor: descriptor) else {
-            return nil
-        }
-
-        guard Self.applySettings(display: display, settings: settings) else {
-            return nil
-        }
+        guard let settings = Self.settings(for: spec, settingsClass: settingsClass, modeClass: modeClass),
+              let display = Self.createVirtualDisplay(displayClass: displayClass, descriptor: descriptor),
+              Self.applySettings(display: display, settings: settings) else { return nil }
 
         let displayID = Self.getDisplayID(display: display)
         guard displayID != 0 else {
@@ -190,14 +194,56 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
         )
     }
 
-    public func standsAside(_ handle: VirtualDisplayHandle) -> Bool {
-        let here = CGDisplayBounds(handle.displayID)
-        guard here.width >= 100 else { return false }
-        let others = Self.onlineDisplayBounds(excluding: handle.displayID)
-        guard others.contains(where: { Self.shareAnEdge(here, $0) }) else { return true }
-        let origin = Self.offscreenOrigin(for: handle.spec, existingBounds: others)
-        _ = Self.positionDisplayOffscreen(displayID: handle.displayID, originX: origin.x, originY: origin.y)
-        return false
+    private static func settings(for spec: VirtualDisplaySpec, settingsClass: AnyClass, modeClass: AnyClass) -> AnyObject? {
+        guard let mode = createMode(modeClass: modeClass, width: spec.width, height: spec.height, refreshRate: spec.refreshRate),
+              let settings = allocAndInit(settingsClass) else { return nil }
+        setUInt32(settings, selector: "setHiDPI:", value: spec.hiDPI ? 1 : 0)
+        setObject(settings, selector: "setModes:", value: [mode] as NSArray)
+        return settings
+    }
+
+    public func resize(_ handle: VirtualDisplayHandle, width: UInt32, height: UInt32) -> VirtualDisplayHandle? {
+        let was = handle.spec
+        let spec = VirtualDisplaySpec(name: was.name, width: width, height: height, refreshRate: was.refreshRate, hiDPI: was.hiDPI, serialNumber: was.serialNumber, vendorID: was.vendorID, productID: was.productID)
+        guard isAvailable, let display = handle.screen, let settingsClass: AnyClass = NSClassFromString("CGVirtualDisplaySettings"),
+              let modeClass: AnyClass = NSClassFromString("CGVirtualDisplayMode"),
+              let settings = Self.settings(for: spec, settingsClass: settingsClass, modeClass: modeClass),
+              Self.applySettings(display: display, settings: settings) else { return nil }
+        return VirtualDisplayHandle(actorID: handle.actorID, displayID: handle.displayID, spec: spec, retainedObject: display, createdAt: handle.createdAt)
+    }
+
+    public func standAside(_ handles: [VirtualDisplayHandle]) -> Bool {
+        let screens = Self.onlineDisplays()
+        return handles.allSatisfy { handle in
+            guard let here = screens[handle.displayID], here.size == handle.spec.size else { return false }
+            return !screens.contains { $0.key != handle.displayID && Self.shareAnEdge(here, $0.value) }
+        }
+    }
+
+    public func putAside(_ handles: [VirtualDisplayHandle]) {
+        let ours = Set(handles.map(\.displayID))
+        var there = Self.onlineDisplays().filter { !ours.contains($0.key) }.map(\.value)
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success, let config else { return }
+        // Always in the same order, so each one keeps its corner when another comes.
+        for handle in handles {
+            let origin = Self.offscreenOrigin(for: handle.spec, existingBounds: there)
+            guard CGConfigureDisplayOrigin(config, handle.displayID, origin.x, origin.y) == .success else {
+                CGCancelDisplayConfiguration(config)
+                return
+            }
+            // A screen macOS knows comes back in the size it had last (measured Dec 24 2026), so it is told the one it should have.
+            if CGDisplayBounds(handle.displayID).size != handle.spec.size, let mode = Self.mode(of: handle) {
+                CGConfigureDisplayWithDisplayMode(config, handle.displayID, mode, nil)
+            }
+            there.append(CGRect(origin: CGPoint(x: CGFloat(origin.x), y: CGFloat(origin.y)), size: handle.spec.size))
+        }
+        CGCompleteDisplayConfiguration(config, .forSession)
+    }
+
+    private static func mode(of handle: VirtualDisplayHandle) -> CGDisplayMode? {
+        let modes = CGDisplayCopyAllDisplayModes(handle.displayID, [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary) as? [CGDisplayMode]
+        return modes?.first { $0.width == Int(handle.spec.width) && $0.height == Int(handle.spec.height) && $0.pixelWidth == $0.width }
     }
 
     /// Side by side, or one over the other. Two that only touch at a corner don't.
@@ -212,34 +258,11 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
         return (Int32(next.minX.rounded(.down)) - Int32(spec.width), Int32(next.maxY.rounded(.up)))
     }
 
-    private static func onlineDisplayBounds(excluding displayID: CGDirectDisplayID) -> [CGRect] {
+    private static func onlineDisplays() -> [CGDirectDisplayID: CGRect] {
         var ids = [CGDirectDisplayID](repeating: 0, count: 32)
         var count: UInt32 = 0
-        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success else {
-            return []
-        }
-        return ids.prefix(Int(count))
-            .filter { $0 != displayID }
-            .map { CGDisplayBounds($0) }
-    }
-
-    /// Configures `displayID`'s Quartz origin via `CGConfigureDisplayOrigin` without stealing focus.
-    @discardableResult
-    public static func positionDisplayOffscreen(
-        displayID: CGDirectDisplayID,
-        originX: Int32,
-        originY: Int32 = 0
-    ) -> Bool {
-        var config: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&config) == .success, let cfg = config else {
-            return false
-        }
-        let err = CGConfigureDisplayOrigin(cfg, displayID, originX, originY)
-        guard err == .success else {
-            CGCancelDisplayConfiguration(cfg)
-            return false
-        }
-        return CGCompleteDisplayConfiguration(cfg, .forSession) == .success
+        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success else { return [:] }
+        return Dictionary(ids.prefix(Int(count)).map { ($0, CGDisplayBounds($0)) }, uniquingKeysWith: { first, _ in first })
     }
 
     public func destroyDisplay(_ handle: VirtualDisplayHandle) {

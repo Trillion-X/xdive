@@ -38,6 +38,8 @@ public struct ScreenPlaces: SurfacePlaces {
     public init() {}
 
     public func frame(displayID: CGDirectDisplayID) -> CGRect? {
+        // One that is off still says where it would be.
+        guard CGDisplayIsOnline(displayID) != 0 else { return nil }
         let bounds = CGDisplayBounds(displayID)
         return bounds.width >= 1 && bounds.height >= 1 ? bounds : nil
     }

@@ -29,7 +29,7 @@ struct FakePlaces: SurfacePlaces {
 
     private func send(_ event: SurfaceInputEvent, to tile: SurfaceTile, _ windows: [PlacedWindow]) async throws -> RecordingPoster {
         let poster = RecordingPoster()
-        let router = SurfaceInputRouter(poster: poster, places: FakePlaces(listed: windows))
+        let router = SurfaceInputRouter(poster: poster, places: FakePlaces(listed: windows)) { _ in .itsAlready }
         try await router.send(event, to: tile)
         return poster
     }

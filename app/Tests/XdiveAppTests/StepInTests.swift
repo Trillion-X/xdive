@@ -42,12 +42,12 @@ import XdiveCore
             PlacedWindow(windowID: 3, pid: 300, appName: "Notes", title: "", frame: CGRect(x: -640, y: 32, width: 640, height: 768)),
         ]
         let poster = RecordingPoster()
-        let desktops = AIDesktops(backend: mac, places: mac, mover: mac)
+        let desktops = AIDesktops.pretend(mac)
         let viewer = SurfaceViewerController(
             appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: desktops, captureBackend: mac),
             inputRouter: SurfaceInputRouter(poster: poster, places: mac) { window in
                 keys.said.append("take \(window.appName)")
-                return { keys.said.append("back \(window.appName)") }
+                return .borrowed { keys.said.append("back \(window.appName)") }
             }
         )
         defer { withExtendedLifetime(state) { viewer.stop() } }

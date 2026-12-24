@@ -1024,6 +1024,7 @@ public final class ClientSession {
     /// for "*"). In Private mode only ever the process the capture is bound to. The things are numbered and kept, so a command can
     /// name a number later. Without permission to read names, it says so and lists nothing.
     func answerAX(_ q: AXQuery) {
+        if waitsForTheScreens({ [weak self] in self?.answerAX(q) }) { return }
         let target = config.isPrivate ? config.targetApp : q.app == "*" ? nil : q.app ?? config.targetApp
         let bound = config.isPrivate ? capturer?.bound : nil
         let mapping = latest ?? Displays.mapping(for: ownDisplay)
@@ -1135,7 +1136,15 @@ public final class ClientSession {
     }
 
     /// How a spot in the picture an AI has becomes a place on the screen, as it was in that look.
-    func mapping(of look: UInt32?) -> Mapping? { look.flatMap { liveScreen?.mapping(of: $0) ?? frames[$0] } ?? latest }
+    func mapping(of look: UInt32?) -> Mapping? {
+        var its = look.flatMap { liveScreen?.mapping(of: $0) ?? frames[$0] } ?? latest
+        // An AI's desktop may stand at another corner since that look. What is on it stands where it stood.
+        if config.desktopID != nil, let id = its?.display.id, let now = ScreenPlaces().frame(displayID: id) {
+            its?.display.x = now.minX
+            its?.display.y = now.minY
+        }
+        return its
+    }
 
     /// What a command means may be gone since the look it is about.
     func isStale(_ look: UInt32?, at point: (x: Int, y: Int)) -> Bool {
@@ -1728,9 +1737,17 @@ public final class ClientSession {
 
     // MARK: - Commands
 
+    /// On an AI's desktop: while the screens move, nothing is where it was. `again` comes a moment later.
+    private func waitsForTheScreens(_ again: @escaping () -> Void) -> Bool {
+        guard config.desktopID != nil, MainActor.assumeIsolated({ AIDesktops.shared.isSettling }) else { return false }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50), execute: again)
+        return true
+    }
+
     /// Run queued commands one at a time; acknowledge each.
     func pump() {
         guard inFlight == nil, !queue.isEmpty else { return }
+        if waitsForTheScreens({ [weak self] in self?.pump() }) { return }
         let cmd = queue.removeFirst()
         inFlight = cmd
         busy = true

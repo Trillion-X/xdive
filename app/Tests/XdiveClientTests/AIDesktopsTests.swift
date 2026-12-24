@@ -46,7 +46,12 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
 
     private func make(available: Bool = true, anyScreen: CGRect? = nil) -> (AIDesktops, MockVirtualDisplayBackend, FakeMover) {
         let backend = MockVirtualDisplayBackend(available: available), mover = FakeMover()
-        return (AIDesktops(backend: backend, places: FakePlaces(anyScreen: anyScreen ?? screen), mover: mover), backend, mover)
+        return (quick(AIDesktops(backend: backend, places: FakePlaces(anyScreen: anyScreen ?? screen), mover: mover)), backend, mover)
+    }
+
+    private func quick(_ desktops: AIDesktops) -> AIDesktops {
+        (desktops.beat, desktops.asksAgainAfter) = (.milliseconds(1), .zero)
+        return desktops
     }
 
     @Test func aNewDesktopStandsInTheListAtOnceAndIsThenLive() async {
@@ -58,22 +63,99 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
         #expect(desktops.desktop(ownedBy: "nova")?.id == id)
     }
 
-    /// With the same number again, macOS put a window that was the person's again back on the AI's next desktop.
-    @Test func theNextDesktopOfAnAIIsANewScreenToMacOS() async {
+    /// macOS keeps a note about every screen it ever saw. 171 of them brought a Mac to a standstill (Dec 24 2026).
+    @Test func howeverManyDesktopsThereEverWereMacOSKnowsOnlyAsManyScreensAsWereOpenAtOnce() async {
+        let (first, firstMac, _) = make(), (second, secondMac, _) = make()
+        for (desktops, name) in [(first, "Nova"), (second, "Kai")] {  // two starts of xDive
+            for n in 1...2 { _ = await desktops.ready(desktops.open(name: "\(name) \(n)", width: 800 + 100 * n)) }
+            desktops.closeAll()
+            _ = await desktops.ready(desktops.open(name: "Again"))
+        }
+        func known(_ mac: MockVirtualDisplayBackend) -> Set<[String]> { Set(mac.createdSpecs.values.map { [$0.name, "\($0.serialNumber) \($0.vendorID) \($0.productID)"] }) }
+        #expect(known(firstMac).count == 2 && known(firstMac) == known(secondMac))
+    }
+
+    @Test func thereIsALimitToHowOftenANewScreenIsMadeAndAnotherSizeNeedsNone() async {
         let (desktops, backend, _) = make()
-        for _ in 0..<3 {
+        var ids: [String] = []
+        for n in 0..<desktops.mostInAMinute + 1 { ids.append(desktops.open(name: "\(n)")) }
+        for id in ids.dropLast() { #expect(await desktops.ready(id) != nil) }
+        #expect(await desktops.ready(ids.last!) == nil)
+        #expect(desktops[ids.last!]?.state == .failed(AIDesktops.notNow) && backend.createdSpecs.count == desktops.mostInAMinute)
+        desktops.close(ids[0])
+        let bigger = desktops.open(name: "Bigger", width: 1600, height: 1000)
+        #expect(await desktops.ready(bigger) != nil && desktops[bigger]?.displayID == 9001, "the same screen in another size")
+        #expect(backend.createdSpecs.count == desktops.mostInAMinute && backend.destroyedIDs.isEmpty)
+    }
+
+    /// Every screen that comes or goes holds up every open app.
+    @Test func aClosedDesktopLeavesItsScreenForTheNextAI() async throws {
+        let (desktops, backend, _) = make()
+        desktops.keepsEmptyOnes = .milliseconds(60)
+        let kai = desktops.open(name: "Kai")
+        _ = await desktops.ready(kai)
+        for _ in 0..<5 {
             let id = desktops.open(name: "Inbox", ownerID: "nova")
-            _ = await desktops.ready(id)
+            #expect(await desktops.ready(id) == screen && desktops[id]?.displayID == 9002)
             desktops.close(id)
         }
-        #expect(Set(backend.createdSpecs.values.map(\.serialNumber)).count == 3)
+        #expect(backend.createdSpecs.count == 2 && backend.destroyedIDs.isEmpty)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(backend.destroyedIDs.isEmpty, "somebody still works")
+        desktops.close(kai)
+        for _ in 0..<100 where backend.destroyedIDs.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(backend.destroyedIDs.count == 2, "nobody does any more, so they go")
+    }
+
+    /// macOS does this when a screen comes or goes, and an AI's window then stands on the person's screen.
+    @Test func whatMacOSThrowsOffADesktopGoesBackAndTheAIsWait() async throws {
+        final class Mac: SurfacePlaces, WindowMover, @unchecked Sendable {
+            var window = PlacedWindow(windowID: 9, pid: 900, appName: "Text", title: "", frame: CGRect(x: -1200, y: 100, width: 500, height: 400))
+            var throwsOff = false, back: [CGRect] = [], seenSettling: [Bool] = []
+            var isSettling: () -> Bool = { false }
+            func frame(displayID: CGDirectDisplayID) -> CGRect? {
+                displayID == 9001 ? CGRect(x: -1280, y: 0, width: 1280, height: 800) : displayID == 9002 ? CGRect(x: -2560, y: 800, width: 1280, height: 800) : nil
+            }
+            func windows() -> [PlacedWindow] { [window] }
+            private func put(_ frame: CGRect) { window = PlacedWindow(windowID: 9, pid: 900, appName: "Text", title: "", frame: frame) }
+            func fall() { put(CGRect(x: 300, y: 300, width: 500, height: 400)) }
+            func move(_ window: PlacedWindow, to frame: CGRect) async -> Bool {
+                back.append(frame)
+                seenSettling.append(await MainActor.run { isSettling() })
+                put(frame)
+                return true
+            }
+            func bringForward(_ window: PlacedWindow) async {}
+            func openWindow(pid: pid_t, places: any SurfacePlaces) async -> NewWindow { .none }
+            func giveKeys(to window: PlacedWindow) async {}
+        }
+        final class Backend: VirtualDisplayBackend, @unchecked Sendable {
+            let mac: Mac
+            var made: CGDirectDisplayID = 9000
+            init(_ mac: Mac) { self.mac = mac }
+            var isAvailable: Bool { true }
+            func createDisplay(actorID: String, spec: VirtualDisplaySpec, onTerminated: (@Sendable () -> Void)?) -> VirtualDisplayHandle? {
+                made += 1
+                if made > 9001 { mac.fall() }
+                return VirtualDisplayHandle(actorID: actorID, displayID: made, spec: spec)
+            }
+            func destroyDisplay(_ handle: VirtualDisplayHandle) {}
+        }
+        let mac = Mac(), desktops = quick(AIDesktops(backend: Backend(mac), places: mac, mover: mac))
+        mac.isSettling = { desktops.isSettling }
+        _ = await desktops.ready(desktops.open(name: "One"))
+        _ = await desktops.ready(desktops.open(name: "Two"))
+        #expect(mac.back == [CGRect(x: -1200, y: 100, width: 500, height: 400)] && mac.seenSettling == [true])
+        #expect(!desktops.isSettling)
     }
 
     @Test func itIsOnlyReadyOnceItStandsAsideFromThePersonsScreen() async {
         let (desktops, backend, _) = make()
-        backend.ignores = 3
+        backend.ignores = 2
         let id = desktops.open(name: "Inbox")
         #expect(await desktops.ready(id) == screen && backend.ignores == 0)
+        backend.ignores = 100
+        #expect(await desktops.ready(desktops.open(name: "Two")) == screen && backend.asks == 5, "it doesn't go on asking: each time holds up every app")
     }
 
     @Test func anAppThatStartsGivesANewWindowAndKeepsWhatItBroughtBackForThePerson() async {
@@ -83,7 +165,7 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
         for (broughtBack, opens, goes) in [([], .opened(window(9)), 9), ([window(5)], .opened(window(9)), 9), ([window(5)], .hasNoMore, 5), ([window(5)], .none, nil), ([], .none, nil)] as [([PlacedWindow], NewWindow, CGWindowID?)] {
             let mover = FakeMover(), started = Started(broughtBack, screen)
             mover.opens = opens
-            let desktops = AIDesktops(backend: MockVirtualDisplayBackend(available: true), places: started, mover: mover)
+            let desktops = quick(AIDesktops(backend: MockVirtualDisplayBackend(available: true), places: started, mover: mover))
             desktops.launch = { _ in started.yes = true; return (900, { true }) }
             let why = await desktops.open(app: URL(fileURLWithPath: "/nowhere/Text.app"), on: desktops.open(name: "Inbox"))
             #expect(why == (goes == nil ? "Text opened, but shows no window." : nil))
@@ -115,11 +197,11 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
         #expect(mover.moves.count == 4)
     }
 
-    @Test func thereIsNoMadeUpLimitAndTwoWithTheSameNameAreStillTwo() async {
+    @Test func twoWithTheSameNameAreStillTwo() async {
         let (desktops, backend, _) = make()
-        for _ in 0..<20 { #expect(await desktops.ready(desktops.open(name: "Same", ownerID: "nova")) != nil) }
-        #expect(desktops.all.count == 20)
-        #expect(Set(backend.createdSpecs.values.map(\.serialNumber)).count == 20)
+        for _ in 0..<4 { #expect(await desktops.ready(desktops.open(name: "Same", ownerID: "nova")) != nil) }
+        #expect(desktops.all.count == 4)
+        #expect(Set(backend.createdSpecs.values.map(\.serialNumber)).count == 4)
     }
 
     @Test func aDesktopThatCannotBeMadeSaysSoInPlainWords() async {
@@ -129,14 +211,26 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
         #expect(desktops[id]?.state == .failed("This computer can't make extra desktops right now."))
     }
 
+    @Test func onALockedMacNoneIsMadeButOneThatIsThereStillServes() async {
+        let (desktops, backend, _) = make()
+        let first = desktops.open(name: "Inbox")
+        _ = await desktops.ready(first)
+        backend.isLocked = true
+        let second = desktops.open(name: "Two")
+        #expect(await desktops.ready(second) == nil && desktops[second]?.state == .failed(AIDesktops.locked))
+        #expect(backend.createdSpecs.count == 1, "macOS would never turn it on")
+        desktops.close(first)
+        #expect(await desktops.ready(desktops.open(name: "Three")) == screen && backend.createdSpecs.count == 1)
+    }
+
     @Test func closingOneFreesItAndMacOSClosingItTakesItOffTheList() async throws {
         let (desktops, backend, _) = make()
         let one = desktops.open(name: "One"), two = desktops.open(name: "Two")
         _ = await desktops.ready(one)
         _ = await desktops.ready(two)
         desktops.close(one)
-        #expect(backend.destroyedIDs.count == 1 && desktops.all.map(\.id) == [two])
-        backend.simulateTermination(actorID: two)
+        #expect(desktops.all.map(\.id) == [two])
+        backend.terminationHandlers.keys.forEach(backend.simulateTermination)
         for _ in 0..<100 where !desktops.all.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         #expect(desktops.all.isEmpty)
     }
@@ -147,6 +241,7 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
         let start = Task { await desktops.ready(id) }
         desktops.close(id)
         _ = await start.value
+        desktops.closeAll()
         #expect(desktops.all.isEmpty && backend.createdSpecs.count == backend.destroyedIDs.count)
     }
 
@@ -173,6 +268,7 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
                                                 ([mail, onADesktop, notes], notes.pid, [], [])] {
             let mover = FakeMover()
             let desktops = AIDesktops(backend: MockVirtualDisplayBackend(available: true), places: FakePlaces(anyScreen: screen, listed: listed), mover: mover)
+            _ = quick(desktops)
             desktops.frontPID = { front }
             #expect(await desktops.move(mail, to: desktops.open(name: "Inbox", ownerID: "nova")))
             #expect(mover.given == given && mover.inFront == inFront)
@@ -191,6 +287,7 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
         let main = CGRect(x: 0, y: 0, width: 1728, height: 1117)
         let mover = FakeMover()
         let desktops = AIDesktops(backend: MockVirtualDisplayBackend(available: true), places: FakePlaces(anyScreen: main), mover: mover)
+        _ = quick(desktops)
         let id = desktops.open(name: "One"), far = CGRect(x: 4000, y: 80, width: 900, height: 600)
         #expect(await desktops.move(mail, to: id, home: far))
         #expect(desktops[id]?.homes[2] == far, "where it stood before the drag, not where it was let go")

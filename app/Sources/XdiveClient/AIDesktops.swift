@@ -49,8 +49,12 @@ public struct AIDesktop: Identifiable, Equatable, Sendable {
 
 /// Every desktop this computer makes for an AI. The one list: the wall, the AI's own tool and the service all use it.
 ///
-/// When a desktop closes, or xDive quits or crashes, macOS itself puts its windows back, place and size
-/// (measured Dec 24 2026, within half a second). So nothing here saves window places to disk.
+/// When xDive quits or crashes, macOS itself puts the windows back, place and size (measured Dec 24 2026, within half a second). So
+/// nothing here saves window places to disk.
+///
+/// Each time a screen comes or goes, macOS tells every open app and waits for its answer, and it may throw windows off other screens.
+/// A few dozen times in a row held up the whole Mac (Dec 24 2026). So screens change one at a time and rarely: a closed desktop's
+/// screen stays, empty, for the next AI.
 @MainActor
 public final class AIDesktops: ObservableObject {
     public static let shared = AIDesktops()
@@ -71,6 +75,27 @@ public final class AIDesktops: ObservableObject {
     private var starts: [String: Task<CGRect?, Never>] = [:]
     private var opening: Task<String?, Never>?
     private var actors: [ActorSeen] = []
+    /// The screens of closed desktops, empty, for the next AI.
+    private var parked: [VirtualDisplayHandle] = []
+    private var unparking: Task<Void, Never>?
+    /// The screens come and go one after the other.
+    private var line: Task<Void, Never>?
+    /// When a new screen was made, in the last minute. Each one holds up every open app for a moment, so there is a limit.
+    private var made: [ContinuousClock.Instant] = []
+    /// Replaceable in tests.
+    var mostInAMinute = 4
+    static let notNow = "Too many new desktops at once. Try again in a minute."
+    static let locked = "This computer is locked. A new desktop can start once it's unlocked."
+    /// Which window stands where on each desktop, from its corner.
+    private var stood: [String: [CGWindowID: CGPoint]] = [:]
+    private var looking: Task<Void, Never>?
+    /// A screen came or went, and macOS is still moving the others. The AIs wait until everything is back in its place.
+    public private(set) var isSettling = false
+    /// How long empty screens stay after the last desktop closed, how often they are looked at while they settle, and how long
+    /// macOS gets before it is asked to move them again. Replaceable in tests.
+    var keepsEmptyOnes: Duration = .seconds(600)
+    var beat: Duration = .milliseconds(50)
+    var asksAgainAfter: Duration = .seconds(1)
     private var screens: Set<String> = []
     private var screensWatch: AnyCancellable?
     /// Starts an app in the back, and says when it has finished starting. Replaceable in tests.
@@ -144,54 +169,144 @@ public final class AIDesktops: ObservableObject {
     public func ready(_ id: String) async -> CGRect? { await starts[id]?.value }
 
     private func start(_ desktop: AIDesktop, width: Int, height: Int) async -> CGRect? {
-        guard self[desktop.id] != nil else { return nil }
         guard backend.isAvailable else { return fail(desktop.id, "This computer can't make extra desktops right now.") }
-        let taken = Set(handles.values.map(\.spec.serialNumber))
-        // Never a number macOS saw lately: it puts the windows that once stood on that screen back on it by itself, also the ones
-        // that are the person's again (measured Dec 24 2026). It keeps a note about each number, so they go round.
-        var serial = Self.nextNumber()
-        while taken.contains(serial) { serial = Self.nextNumber() }
-        let spec = VirtualDisplaySpec(name: "xdive · \(desktop.name)", width: UInt32(clamping: width), height: UInt32(clamping: height), serialNumber: serial)
-        let id = desktop.id
-        guard let handle = backend.createDisplay(actorID: id, spec: spec, onTerminated: { [weak self] in
-            Task { @MainActor in self?.forget(id) }
-        }) else { return fail(id, "macOS didn't allow another desktop. Close one and try again.") }
-        handles[id] = handle
-        // macOS tells where it is a moment later, and only while the main thread is free: so this waits without holding it.
-        for turn in 0..<120 {
-            guard self[id] != nil else { return nil }
-            // Where macOS doesn't let it stand aside, it's still better than none.
-            if let frame = places.frame(displayID: handle.displayID), frame.width >= 100, backend.standsAside(handle) || turn > 80 {
-                keepAside()
-                change(id) { $0.displayID = handle.displayID; $0.state = .live }
-                return frame
-            }
-            try? await Task.sleep(for: .milliseconds(25))
-        }
-        handles.removeValue(forKey: id).map(backend.destroyDisplay)
-        return fail(id, "The new desktop didn't start. Try again.")
+        return await next { await self.giveScreen(to: desktop, width: UInt32(clamping: width), height: UInt32(clamping: height)) }
     }
 
-    /// When a screen goes or comes, macOS moves the others together. The desktops then go back to their corner.
-    private func keepAside() {
-        screens = Self.screensNow()
-        guard screensWatch == nil else { return }
-        screensWatch = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification).sink { [weak self] _ in
-            MainActor.assumeIsolated {
-                // Only which screens there are, and how big: moving a desktop is told here too.
-                guard let self, self.screens != Self.screensNow() else { return }
-                self.screens = Self.screensNow()
-                Task {
-                    for _ in 0..<40 where !self.handles.values.allSatisfy(self.backend.standsAside) { try? await Task.sleep(for: .milliseconds(50)) }
+    /// After whatever is still going on with the screens.
+    private func next<T: Sendable>(_ work: @escaping @MainActor () async -> T) async -> T {
+        let before = line
+        let mine = Task {
+            await before?.value
+            return await work()
+        }
+        line = Task { _ = await mine.value }
+        return await mine.value
+    }
+
+    /// An empty one that is there already, else a new one.
+    private func giveScreen(to desktop: AIDesktop, width: UInt32, height: UInt32) async -> CGRect? {
+        let id = desktop.id
+        guard self[id] != nil else { return nil }
+        let there = parked.filter { places.frame(displayID: $0.displayID) != nil }
+        if let same = there.first(where: { $0.spec.width == width && $0.spec.height == height }) {
+            parked.removeAll { $0 === same }
+            handles[id] = same
+        } else if let other = there.first, remember(), let resized = backend.resize(other, width: width, height: height) {
+            parked.removeAll { $0 === other }
+            handles[id] = resized
+            await settle()
+        } else {
+            guard !backend.isLocked else { return fail(id, Self.locked) }
+            let now = ContinuousClock().now
+            made.removeAll { now - $0 > .seconds(60) }
+            guard made.count < mostInAMinute else { return fail(id, Self.notNow) }
+            made.append(now)
+            remember()
+            let before = places.windows()
+            // macOS keeps a colour profile for every screen it ever saw, and reads them all each time it is asked about one. With a new
+            // identity for each desktop there were 171 of them, and the Mac stood still (Dec 24 2026). So the first desktop is always the
+            // same screen to macOS, the second always the same second one, and so on.
+            let taken = Set((handles.values + parked).map(\.spec.serialNumber))
+            let number = (1...).first { !taken.contains($0) } ?? 1
+            let key = UUID().uuidString
+            guard let handle = backend.createDisplay(actorID: key, spec: VirtualDisplaySpec(name: "xDive", width: width, height: height, serialNumber: number), onTerminated: { [weak self] in
+                Task { @MainActor in self?.lost(key) }
+            }) else { return fail(id, "macOS didn't allow another desktop. Close one and try again.") }
+            handles[id] = handle
+            await settle(handle, before: before)
+        }
+        guard self[id] != nil, let handle = handles[id] else { return nil }
+        guard let frame = places.frame(displayID: handle.displayID), frame.width >= 100 else {
+            handles.removeValue(forKey: id).map(backend.destroyDisplay)
+            return fail(id, "The new desktop didn't start. Try again.")
+        }
+        change(id) { $0.displayID = handle.displayID; $0.state = .live }
+        watchTheScreens()
+        return frame
+    }
+
+    /// After a screen came or went, macOS lines them all up again. The desktops go back to their corner, all in one go, and the windows
+    /// it threw off go back onto them. Until then the AIs wait. Where macOS doesn't let them stand aside, it's still better than none.
+    ///
+    /// macOS also puts windows onto a screen it knows, because they stood there once. `new` was empty, so those go back to where they
+    /// stood `before`.
+    private func settle(_ new: VirtualDisplayHandle? = nil, before: [PlacedWindow] = []) async {
+        let stoodAt = Dictionary(before.map { ($0.windowID, $0.frame) }, uniquingKeysWith: { first, _ in first })
+        isSettling = true
+        defer {
+            isSettling = false
+            screens = Self.screensNow()
+        }
+        let ours = (Array(handles.values) + parked).sorted { $0.createdAt < $1.createdAt }
+        let clock = ContinuousClock()
+        var asks = 0, asked = clock.now - .seconds(60), calm = 0
+        for _ in 0..<200 where calm < 6 {
+            // macOS tells where they are a moment later, and only while the main thread is free: so this waits without holding it.
+            try? await Task.sleep(for: beat)
+            guard ours.allSatisfy({ (places.frame(displayID: $0.displayID)?.width ?? 0) >= 100 }) else { calm = 0; continue }
+            if asks < 3, !backend.standAside(ours) {
+                calm = 0
+                if clock.now - asked >= asksAgainAfter {
+                    backend.putAside(ours)
+                    (asks, asked) = (asks + 1, clock.now)
+                }
+                continue
+            }
+            let off = thrownOff(), astray = (new.map { places.windows(on: $0.displayID) } ?? []).filter { window in stoodAt[window.windowID].map { $0 != window.frame } == true }
+            calm = off.isEmpty && astray.isEmpty ? calm + 1 : 0
+            for (window, spot) in off { _ = await mover.move(window, to: spot) }
+            for window in astray { _ = await home(window, was: stoodAt[window.windowID]) }
+        }
+    }
+
+    /// The windows that stood on a desktop and don't now, and where they belong.
+    private func thrownOff() -> [(PlacedWindow, CGRect)] {
+        let there = places.windows()
+        return stood.flatMap { id, spots in
+            guard let screen = self[id]?.displayID.flatMap(places.frame(displayID:)) else { return [(PlacedWindow, CGRect)]() }
+            return there.compactMap { window in
+                guard let spot = spots[window.windowID], !screen.contains(CGPoint(x: window.frame.midX, y: window.frame.midY)) else { return nil }
+                return (window, CGRect(origin: CGPoint(x: screen.minX + spot.x, y: screen.minY + spot.y), size: window.frame.size))
+            }
+        }
+    }
+
+    /// Notes which window stands where. Not while the screens still move: then the last note counts.
+    @discardableResult
+    private func remember() -> Bool {
+        guard !isSettling, screens == Self.screensNow() || screens.isEmpty else { return true }
+        let there = places.windows()
+        stood = Dictionary(uniqueKeysWithValues: all.compactMap { desktop in
+            // Off for a while, like behind a lock: what was noted before still counts.
+            guard let screen = desktop.displayID.flatMap(places.frame(displayID:)) else { return stood[desktop.id].map { (desktop.id, $0) } }
+            let its = there.filter { screen.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) }
+            return (desktop.id, Dictionary(its.map { ($0.windowID, CGPoint(x: $0.frame.minX - screen.minX, y: $0.frame.minY - screen.minY)) }, uniquingKeysWith: { first, _ in first }))
+        })
+        return true
+    }
+
+    /// While there are desktops: a monitor that is plugged in or out moves them too, and nobody says so before.
+    private func watchTheScreens() {
+        if screensWatch == nil {
+            screensWatch = NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification).sink { [weak self] _ in
+                MainActor.assumeIsolated {
+                    // Only which screens there are, and how big: moving a desktop is told here too.
+                    guard let self, !self.isSettling, self.screens != Self.screensNow() else { return }
+                    Task { await self.next { await self.settle() } }
                 }
             }
         }
-    }
-
-    private static func nextNumber() -> UInt32 {
-        let next = UserDefaults.standard.integer(forKey: "lastDesktopNumber") % 1000 + 1
-        UserDefaults.standard.set(next, forKey: "lastDesktopNumber")
-        return UInt32(next)
+        guard looking == nil else { return }
+        looking = Task { [weak self] in
+            while let self, !Task.isCancelled, !(self.all.isEmpty && self.parked.isEmpty) {
+                self.remember()
+                // An app may open a window where its last one stood. On an empty screen nobody would ever see it.
+                for handle in self.parked { await self.sendHome(self.places.windows(on: handle.displayID), homes: [:]) }
+                try? await Task.sleep(for: .seconds(2))
+            }
+            self?.looking = nil
+        }
     }
 
     private static func screensNow() -> Set<String> {
@@ -210,18 +325,60 @@ public final class AIDesktops: ObservableObject {
 
     private func forget(_ id: String) {
         handles.removeValue(forKey: id)
+        stood.removeValue(forKey: id)
         starts.removeValue(forKey: id)?.cancel()
         all.removeAll { $0.id == id }
     }
 
-    /// Its windows go back where they were: macOS does that.
-    public func close(_ id: String) {
-        let handle = handles[id]
-        forget(id)
-        handle.map(backend.destroyDisplay)
+    /// macOS closed a screen by itself.
+    private func lost(_ key: String) {
+        parked.removeAll { $0.actorID == key }
+        handles.first { $0.value.actorID == key }.map { forget($0.key) }
     }
 
-    public func closeAll() { all.map(\.id).forEach(close) }
+    /// Its windows go back where they were, and its screen stays for the next AI.
+    public func close(_ id: String) {
+        let handle = handles[id], homes = self[id]?.homes ?? [:]
+        forget(id)
+        guard let handle else { return }
+        Task {
+            await next {
+                await self.sendHome(self.places.windows(on: handle.displayID), homes: homes)
+                if self.places.windows(on: handle.displayID).isEmpty {
+                    self.parked.append(handle)
+                } else {
+                    // An app that doesn't let its window be moved: macOS moves it when the screen goes.
+                    self.remember()
+                    self.backend.destroyDisplay(handle)
+                    await self.settle()
+                }
+            }
+            unparkLater()
+        }
+    }
+
+    /// A while after the last desktop closed, the empty screens go.
+    private func unparkLater() {
+        unparking?.cancel()
+        unparking = Task {
+            try? await Task.sleep(for: keepsEmptyOnes)
+            guard !Task.isCancelled else { return }
+            await next {
+                guard self.all.isEmpty else { return }
+                self.parked.forEach(self.backend.destroyDisplay)
+                self.parked = []
+            }
+        }
+    }
+
+    /// For when xDive quits: everything goes at once, and macOS puts the windows back.
+    public func closeAll() {
+        let screens = Array(handles.values) + parked
+        unparking?.cancel()
+        parked = []
+        all.map(\.id).forEach(forget)
+        screens.forEach(backend.destroyDisplay)
+    }
 
     // MARK: - Whose hands
 
@@ -256,6 +413,7 @@ public final class AIDesktops: ObservableObject {
         guard await mover.move(window, to: Self.fit(window.frame.size, in: frame)) else { return false }
         for desktop in all where desktop.homes[window.windowID] != nil { change(desktop.id) { $0.homes[window.windowID] = nil } }
         change(id) { $0.homes[window.windowID] = home }
+        remember()
         await personKeepsTheKeys(after: window)
         return true
     }
@@ -281,15 +439,25 @@ public final class AIDesktops: ObservableObject {
     /// `inFront` when the person asked for it, so they see it.
     @discardableResult
     public func takeBack(_ window: PlacedWindow, from id: String, inFront: Bool = false) async -> Bool {
-        // The main screen is also for a window whose own monitor is gone.
-        let spots = [self[id]?.homes[window.windowID], places.frame(displayID: CGMainDisplayID()).map { Self.fit(window.frame.size, in: $0) }]
-        for spot in spots.compactMap({ $0 }) {
-            guard await mover.move(window, to: spot) else { continue }
-            change(id) { $0.homes[window.windowID] = nil }
-            if inFront { await mover.bringForward(PlacedWindow(windowID: window.windowID, pid: window.pid, appName: window.appName, title: window.title, frame: spot)) }
-            return true
+        let stands = stood[id]?.removeValue(forKey: window.windowID)
+        guard let spot = await home(window, was: self[id]?.homes[window.windowID]) else {
+            stood[id]?[window.windowID] = stands
+            return false
         }
-        return false
+        change(id) { $0.homes[window.windowID] = nil }
+        if inFront { await mover.bringForward(PlacedWindow(windowID: window.windowID, pid: window.pid, appName: window.appName, title: window.title, frame: spot)) }
+        return true
+    }
+
+    private func sendHome(_ windows: [PlacedWindow], homes: [CGWindowID: CGRect]) async {
+        for window in windows { _ = await home(window, was: homes[window.windowID]) }
+    }
+
+    /// Where it stands now. The main screen is also for a window whose own monitor is gone.
+    private func home(_ window: PlacedWindow, was: CGRect?) async -> CGRect? {
+        let main = places.frame(displayID: CGMainDisplayID()).map { Self.fit(window.frame.size, in: $0) }
+        for spot in [was, main].compactMap({ $0 }) where await mover.move(window, to: spot) { return spot }
+        return nil
     }
 
     /// Moves the person's front window of an app here. They were asked first.

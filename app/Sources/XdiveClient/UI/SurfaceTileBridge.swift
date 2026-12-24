@@ -444,11 +444,11 @@ public final class SurfaceInputRouter: @unchecked Sendable {
     private var pressed: [String: CGWindowID] = [:]
     /// The apps the person works in from a picture, and how each goes back to the window it listened to before.
     private var borrowed: [pid_t: @Sendable () -> Void] = [:]
-    private let borrowKeys: @Sendable (PlacedWindow) -> (@Sendable () -> Void)?
+    private let borrowKeys: @Sendable (PlacedWindow) -> AXWindowMover.Keys
     private let appKeys: AppKeys
 
     public init(poster: any EventPoster, places: any SurfacePlaces = ScreenPlaces(), appKeys: AppKeys = .shared,
-                borrowKeys: @escaping @Sendable (PlacedWindow) -> (@Sendable () -> Void)? = { AXWindowMover.borrowKeys(for: $0) }) {
+                borrowKeys: @escaping @Sendable (PlacedWindow) -> AXWindowMover.Keys = { AXWindowMover.borrowKeys(for: $0) }) {
         self.poster = poster
         self.places = places
         self.borrowKeys = borrowKeys
@@ -471,7 +471,14 @@ public final class SurfaceInputRouter: @unchecked Sendable {
         guard routed.osEvents.contains(where: { $0.kind != .mouseMove && $0.kind != .scroll }),
               lock.withLock({ borrowed[routed.pid] == nil }), let window = places.windows().first(where: { $0.windowID == routed.window }) else { return }
         guard await appKeys.take(routed.pid, for: self, isPerson: true, within: 5) else { throw SurfaceInputAccessError.somebodyActsThere }
-        let giveBack = borrowKeys(window) ?? {}
+        let giveBack: @Sendable () -> Void
+        switch borrowKeys(window) {
+        case .itsAlready: giveBack = {}
+        case .borrowed(let back): giveBack = back
+        case .notThere:
+            appKeys.leave(routed.pid, for: self)
+            throw SurfaceInputAccessError.nothingThere
+        }
         lock.withLock { borrowed[routed.pid] = giveBack }
     }
 

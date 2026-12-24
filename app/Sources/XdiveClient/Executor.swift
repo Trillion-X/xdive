@@ -68,12 +68,13 @@ public final class Executor {
     /// On an AI's own desktop: the windows there, front to back. Its hands reach those and nothing else.
     public var desktop: (() -> [PlacedWindow])?
     /// Makes one of those windows the one its app listens to, and says how to give that back. Replaceable in tests.
-    var borrowKeys: (PlacedWindow) -> (() -> Void)? = { AXWindowMover.borrowKeys(for: $0) }
+    var borrowKeys: (PlacedWindow) -> AXWindowMover.Keys = { AXWindowMover.borrowKeys(for: $0) }
     /// How long ago the person last pressed a key or the button. Replaceable in tests.
     var personPause: () -> Double = {
         [CGEventType.keyDown, .leftMouseDown].map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? .infinity
     }
     static let personIsThere = "the person is using this app right now. Try again in a moment, or work in another app"
+    static let windowLeft = "your window just moved or closed. Look at the screen before you try again"
     static let anotherIsThere = "another AI is doing something in this app right now. Try again in a moment"
     /// Who acts in which app, and how long to wait for them. Replaceable in tests.
     var appKeys = AppKeys.shared
@@ -595,10 +596,12 @@ public final class Executor {
     /// Nobody else acts in this app until it's given back. On an AI's own desktop, the app listens to its window there meanwhile, and
     /// to the person's again right after. While somebody else acts there, or the person types in it, it waits a little. When they go
     /// on, nothing is done.
-    private func takeKeys(_ pid: pid_t, at point: CGPoint?) -> KeysOfAnApp {
+    ///
+    /// A click names its window, so it can't land in another one. Keys can: they are never sent when the window is not there.
+    private func takeKeys(_ pid: pid_t, at point: CGPoint?, toType: Bool) -> KeysOfAnApp {
         guard appKeys.take(pid, for: self, within: waitsForOthers) else { return .theirs(appKeys.isPersons(pid) ? Self.personIsThere : Self.anotherIsThere) }
         let leave = { self.appKeys.leave(pid, for: self) }
-        guard let window = desktop?().first(where: { w in w.pid == pid && point.map(w.frame.contains) ?? true }) else { return .ours(giveBack: leave) }
+        guard let desktop else { return .ours(giveBack: leave) }
         if frontmostPID() == pid {
             let end = Date().addingTimeInterval(waitsForOthers)
             while personPause() < 1.5 {
@@ -609,10 +612,25 @@ public final class Executor {
                 usleep(100_000)
             }
         }
-        let giveBack = borrowKeys(window)
+        var giveBack = {}, isThere = false
+        // A window that moves right now is found a moment later.
+        for _ in 0..<(toType ? 10 : 1) where !isThere {
+            for window in desktop() where !isThere && window.pid == pid && point.map(window.frame.contains) ?? true {
+                switch borrowKeys(window) {
+                case .itsAlready: isThere = true
+                case .borrowed(let back): (giveBack, isThere) = (back, true)
+                case .notThere: break  // a menu over its window has no keys of its own
+                }
+            }
+            if toType, !isThere { usleep(50_000) }
+        }
+        guard isThere || !toType else {
+            leave()
+            return .theirs(Self.windowLeft)
+        }
         return .ours {
             usleep(120_000)  // an app in the back reads its keys a moment later
-            giveBack?()
+            giveBack()
             leave()
         }
     }
@@ -641,7 +659,7 @@ public final class Executor {
         }
         lastPID = pid
         let giveBack: () -> Void
-        switch takeKeys(pid, at: cursor) {
+        switch takeKeys(pid, at: cursor, toType: cmd.point == nil) {
         case .theirs(let why): return fail(why)
         case .ours(let back): giveBack = back
         }
@@ -1139,7 +1157,7 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "ax-press", postedAt: clock.now(), observed: node.summary, cursor: center)
         }
         let giveBack: () -> Void
-        switch takeKeys(pid, at: center) {
+        switch takeKeys(pid, at: center, toType: { if case .pressElement = cmd { false } else { true } }()) {
         case .theirs(let why): return fail(why)
         case .ours(let back): giveBack = back
         }

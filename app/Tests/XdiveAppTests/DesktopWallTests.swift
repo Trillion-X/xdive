@@ -62,6 +62,15 @@ final class PretendMac: VirtualDisplayBackend, ActorSurfaceCaptureBackend, Surfa
     }
 }
 
+extension AIDesktops {
+    /// As many at once as a test wants: no real screen changes.
+    static func pretend(_ mac: PretendMac) -> AIDesktops {
+        let desktops = AIDesktops(backend: mac, places: mac, mover: mac)
+        (desktops.mostInAMinute, desktops.beat) = (.max, .milliseconds(1))
+        return desktops
+    }
+}
+
 extension PlacedWindow {
     func at(_ frame: CGRect) -> PlacedWindow { PlacedWindow(windowID: windowID, pid: pid, appName: appName, title: title, frame: frame) }
 }
@@ -88,7 +97,7 @@ extension PlacedWindow {
         let state = AppState(store: store)
         state.actors = actors
         let mac = PretendMac()
-        let desktops = AIDesktops(backend: mac, places: mac, mover: mac)
+        let desktops = AIDesktops.pretend(mac)
         let viewer = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: desktops, captureBackend: mac))
         return (state, viewer, desktops, mac, { withExtendedLifetime(state) { viewer.stop() }; store.removePersistentDomain(forName: suite) })
     }

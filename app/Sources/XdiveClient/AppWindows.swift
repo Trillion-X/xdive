@@ -53,12 +53,23 @@ public struct AXWindowMover: WindowMover {
 
     /// An app sends its keys to one of its windows, whatever an event says, and a click changes which one (measured Dec 24 2026).
     /// So a window that somebody works in from afar becomes that one first. What comes back gives it to the window that had it.
-    /// Nil when it had it already, or when the app doesn't say.
-    public static func borrowKeys(for window: PlacedWindow) -> (@Sendable () -> Void)? {
-        guard let its = find(window), let had = AXNode.application(pid: window.pid).node(kAXMainWindowAttribute),
-              !CFEqual(had.element, its.element), its.set(kAXMainAttribute, kCFBooleanTrue) else { return nil }
+    public static func borrowKeys(for window: PlacedWindow) -> Keys {
+        let app = AXNode.application(pid: window.pid)
+        // The only window of an app gets its keys, also when the app doesn't say so.
+        let unsure = app.allWindows.count == 1 ? Keys.itsAlready : .notThere
+        guard let its = find(window) else { return unsure }
+        let had = app.node(kAXMainWindowAttribute)
+        if let had, CFEqual(had.element, its.element) { return .itsAlready }
+        guard its.set(kAXMainAttribute, kCFBooleanTrue) else { return unsure }
         nonisolated(unsafe) let owner = had
-        return { _ = owner.set(kAXMainAttribute, kCFBooleanTrue) }
+        return .borrowed { _ = owner?.set(kAXMainAttribute, kCFBooleanTrue) }
+    }
+
+    public enum Keys: Sendable {
+        case itsAlready
+        case borrowed(giveBack: @Sendable () -> Void)
+        /// It moved or closed, so words would land in another window.
+        case notThere
     }
 
     private static func find(_ window: PlacedWindow) -> AXNode? {

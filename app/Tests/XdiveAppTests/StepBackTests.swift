@@ -30,7 +30,7 @@ import XdiveCore
             state = AppState(store: store)
             state.actors = names.map { ActorSeen(id: "present:\($0)", name: $0, voice: nil, working_on: "Answering Acme", speaking: false, provider: "claude", on_call: true, lifecycle: "active") }
             state.overlay.opensWindows = false
-            desktops = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: AIDesktops(backend: mac, places: mac, mover: mac), captureBackend: mac))
+            desktops = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: AIDesktops.pretend(mac), captureBackend: mac))
             var me: () -> Day? = { nil }
             screens = OwnScreens { id, care, show in
                 await MainActor.run {

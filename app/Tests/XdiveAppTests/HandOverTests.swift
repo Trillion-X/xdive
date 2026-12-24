@@ -29,7 +29,7 @@ import XdiveCore
         state.actors = actors
         let mac = PretendMac()
         mac.standing = [mail]
-        let desktops = AIDesktops(backend: mac, places: mac, mover: mac)
+        let desktops = AIDesktops.pretend(mac)
         let viewer = SurfaceViewerController(appState: state, surfaceHub: ActorSurfaceStreamHub(desktops: desktops, captureBackend: mac))
         return (HandOver(viewer: viewer, places: mac, shelf: false), viewer, desktops, mac, told, { withExtendedLifetime(state) { viewer.stop() }; store.removePersistentDomain(forName: suite) })
     }

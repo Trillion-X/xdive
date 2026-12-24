@@ -22,7 +22,7 @@ import XdiveCore
         executor.personPause = { pause }
         executor.borrowKeys = { _ in
             log.said.append("take")
-            return { log.said.append("back after \(poster.log.count)") }
+            return .borrowed { log.said.append("back after \(poster.log.count)") }
         }
         return (executor, poster, log)
     }
@@ -76,7 +76,7 @@ import XdiveCore
                 executor.appKeys = keys
                 executor.borrowKeys = { _ in
                     lock.withLock { log.said.append("take \(name)") }
-                    return { lock.withLock { log.said.append("back \(name)") } }
+                    return .borrowed { lock.withLock { log.said.append("back \(name)") } }
                 }
                 nonisolated(unsafe) let its = executor
                 all.addTask { [mapping] in for _ in 0..<3 { #expect(its.execute(.type(text: name), mapping: mapping).ok) } }
@@ -91,7 +91,7 @@ import XdiveCore
     @Test func whileThePersonIsInAPictureOfAnAppNoAIActsInIt() async throws {
         let keys = AppKeys(), poster = RecordingPoster(), (executor, _, log) = hands(front: 1, pause: 9)
         (executor.appKeys, executor.waitsForOthers) = (keys, 0.05)
-        let router = SurfaceInputRouter(poster: poster, places: FakePlaces(screens: [7: CGRect(x: -1280, y: 1117, width: 1280, height: 800)], listed: [mail]), appKeys: keys) { _ in nil }
+        let router = SurfaceInputRouter(poster: poster, places: FakePlaces(screens: [7: CGRect(x: -1280, y: 1117, width: 1280, height: 800)], listed: [mail]), appKeys: keys) { _ in .itsAlready }
         let tile = SurfaceTile(
             id: "t", actor: ActorSeen(id: "a", name: "Nova", voice: nil, working_on: nil, speaking: false), providerID: "virtual_display", locality: "local", title: "", displayID: 7,
             feedState: ActorSurfaceFeedState(actorID: "a", providerID: "virtual_display", tierID: "live", status: .dormant), bounds: SurfaceCoordBounds(widthPt: 640, heightPt: 400)
@@ -116,6 +116,21 @@ import XdiveCore
         config.capture.displayID = 7
         let options = ClientSession(config: config).configCapture()
         #expect(options.isOnlyThatDisplay && options.displayID == 7)
+    }
+
+    /// Its app would put the words into another window, maybe the person's.
+    @Test func whenItsWindowJustLeftNothingIsTyped() {
+        let (executor, poster, _) = hands(front: 1, pause: 9)
+        executor.borrowKeys = { _ in .notThere }
+        #expect(executor.execute(.type(text: "hi"), mapping: mapping).error == Executor.windowLeft)
+        #expect(poster.log.isEmpty)
+        #expect(executor.execute(.click(x: 10, y: 100, button: .left, count: 1), mapping: mapping).ok, "a click names its window, also a menu")
+        var looks = 0
+        executor.borrowKeys = { _ in
+            looks += 1
+            return looks < 3 ? .notThere : .itsAlready
+        }
+        #expect(executor.execute(.type(text: "hi"), mapping: mapping).ok, "it is found a moment later")
     }
 
     @Test func aSpotWithoutAWindowIsRefusedAndNeverThePersonsScreen() {
