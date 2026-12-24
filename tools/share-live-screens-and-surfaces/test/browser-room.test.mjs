@@ -268,12 +268,9 @@ async function inviteByHost(host, guestName, acl = 'draw') {
   await host.page.evaluate(() => navigator.clipboard.writeText('').catch(() => {}));
   host.page.once('dialog', (d) => d.accept(guestName));
   await host.page.click(acl === 'view' ? '#btnCopyViewLink' : '#btnCopyDrawLink');
-  const copied = await until(
-    () => host.page.evaluate((name) => (document.getElementById('toast')?.textContent || '').includes(`Copied invite for ${name}`), guestName),
-    { timeout: 8000 },
-  );
-  assert.ok(copied, `host copied an invite for ${guestName}`);
-  const link = await host.page.evaluate(() => window.__clipLast || '');
+  // What was copied, not the message about it: another message can take its place at once.
+  const link = await until(() => host.page.evaluate(() => window.__clipLast), { timeout: 8000 });
+  assert.ok(link, `host copied an invite for ${guestName}`);
   assert.match(link, /#t=.+&k=/, 'the copied invite carries the join token and the room key');
   return link;
 }
@@ -896,6 +893,30 @@ test('R5: with three screens from two people, each person sees the one they pick
     console.log(`R5: a screen picked from the small ones moves ${Date.now() - pickedAt} ms after it is picked`);
     assert.ok(await until(async () => await colourOf(tablet.page) === 'red', { timeout: 3000, every: 20 }), 'a screen it left comes back when picked');
     assert.ok(await only(tablet.page), 'and the other one is small again');
+
+    assert.deepEqual(await tablet.page.evaluate(() => [...document.querySelectorAll('.surface-btn span')].map((e) => e.textContent)), ["Ana Host's screen", "Ana Host's screen 2", "Ben's screen"], 'each screen has a name a person can read');
+
+    // Side by side: all three big and in full, on this page only. Drawing goes to the chosen one, and a press chooses another.
+    const { page: wide } = tablet;
+    const inkRoom = () => wide.evaluate(() => { const at = (e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); }; return { stage: at(document.getElementById('stage')), chosen: at(document.querySelector('.surface-btn.active video')), wide: [...document.querySelectorAll('.surface-btn video')].map((v) => at(v)[2]) }; });
+    await wide.click('#btnSideBySide');
+    assert.ok(await until(async () => await arriving(wide) === Array(3).fill('1280 at full rate').join(), { timeout: 8000, every: 50 }), `all three in full: ${await arriving(wide)}`);
+    let laid = await inkRoom();
+    assert.deepEqual(laid.stage, laid.chosen, 'the stage lies over the chosen screen');
+    assert.ok(laid.wide.every((w) => w > 250) && new Set(laid.wide).size === 1, `all are big: ${laid.wide}`);
+    if (SHOTS) await wide.screenshot({ path: path.join(SHOTS, 'side-by-side-tablet.png') });
+    await wide.locator('.surface-btn').nth(1).click();
+    assert.ok(await until(async () => await colourOf(wide) === 'green', { timeout: 3000, every: 20 }), 'a press chooses another');
+    laid = await inkRoom();
+    assert.deepEqual(laid.stage, laid.chosen, 'and the stage goes there');
+    await waitBridgeReady(wide);
+    const [x, y, w, h] = laid.stage;
+    const under = await wide.evaluate(([px, py]) => Boolean(document.elementFromPoint(px, py)?.closest('#screen-layer-root')), [x + w / 2, y + h / 2]);
+    assert.ok(under, 'the chosen screen takes the pen, not the picture under it');
+    await pick(wide, 0);
+    await wide.click('#btnSideBySide');
+    assert.ok(await only(wide), 'back to one: the others are small again');
+    assert.ok((await inkRoom()).stage[2] > 500, 'and the big one has the room');
 
     // Following a person: the tablet goes along with Ben, also to his own screen, until it picks one itself.
     const benId = await ben.page.evaluate(() => document.querySelector('span.peer-avatar').dataset.peerId);

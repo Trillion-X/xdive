@@ -1452,6 +1452,35 @@ function initViewer() {
 
   // With more than one screen shared, each is here small and live. The one shown big has the outline.
   const smallPictures = new Map();
+  let isSideBySide = false; // all of them big, on this page only
+  const IN_FULL_SIDE_BY_SIDE = 4; // with more, only the chosen one is sent in full: nobody's line carries more
+  const btnSideBySide = document.getElementById('btnSideBySide');
+  const narrow = matchMedia('(max-width: 640px)'); // a phone has no room for two
+  btnSideBySide.onclick = () => {
+    isSideBySide = !isSideBySide;
+    layOut();
+    tellWhatIsSmall().catch(() => {});
+  };
+  for (const [what, told] of [[window, 'resize'], [narrow, 'change']]) what.addEventListener(told, () => layOut());
+
+  // As many columns as make the pictures biggest in this window.
+  function columnsFor(count) {
+    const width = (columns) => Math.min(innerWidth / columns, (innerHeight / Math.ceil(count / columns)) * (16 / 9));
+    return Array.from({ length: count }, (_, i) => i + 1).reduce((best, columns) => (width(columns) > width(best) ? columns : best), 1);
+  }
+
+  // Where the big picture is: beside the small ones, or over its own place among them.
+  function layOut() {
+    const all = isSideBySide && surfaces.size > 1 && !narrow.matches;
+    document.body.classList.toggle('side-by-side', all);
+    btnSideBySide.classList.toggle('is-active', isSideBySide);
+    btnSideBySide.setAttribute('aria-pressed', String(isSideBySide));
+    surfaceSwitcher.style.setProperty('--columns', String(columnsFor(surfaces.size)));
+    const place = all ? smallPictures.get(activeSurfaceId)?.querySelector('video').getBoundingClientRect() : null;
+    for (const side of ['left', 'top', 'width', 'height']) stage.style[side] = place ? `${place[side]}px` : '';
+    settleInk();
+  }
+
   function renderSurfaceSwitcher() {
     const several = surfaces.size > 1;
     document.body.classList.toggle('several-screens', several);
@@ -1461,13 +1490,14 @@ function initViewer() {
       btn.remove();
       smallPictures.delete(id);
     }
-    if (!several) return;
-    for (const { surface_id: id, title } of surfaces.values()) {
+    if (!several) isSideBySide = false;
+    for (const { surface_id: id, title } of several ? surfaces.values() : []) {
       const btn = smallPictures.get(id) ?? addSmallPicture(id);
       btn.querySelector('span').textContent = title;
       btn.classList.toggle('active', id === activeSurfaceId);
       btn.setAttribute('aria-pressed', String(id === activeSurfaceId));
     }
+    layOut();
   }
 
   function addSmallPicture(id) {
@@ -1600,7 +1630,8 @@ function initViewer() {
   // not named is sent in full.
   async function tellWhatIsSmall(channels = [...peerConnections.values()].map((entry) => entry.controlDc)) {
     if (!roomKeys || !selfPeer || ended) return;
-    const small = [...surfaces.keys()].filter((id) => id !== activeSurfaceId);
+    const allBig = isSideBySide && !narrow.matches && surfaces.size <= IN_FULL_SIDE_BY_SIDE;
+    const small = [...surfaces.keys()].filter((id) => id !== activeSurfaceId && !allBig);
     const wire = await sealChannelMessage({ type: 'not_watching', surfaces: [], small });
     for (const dc of channels) if (dc) sendOn(dc, wire);
   }
@@ -2538,6 +2569,15 @@ function initViewer() {
       copyText(buildAiData().bridgeJson).then(() => toast('Copied config')).catch((e) => toast(e.message));
   }
 
+  // "Ana's screen", and the next one "Ana's screen 2". A browser's own name for it is a code, like "screen:-3:0".
+  function nameOfShare(what) {
+    const name = `${selfPeer.display_name || selfPeer.actor_id}'s ${{ window: 'window', browser: 'tab' }[what] ?? 'screen'}`;
+    const taken = new Set([...surfaces.values()].map(({ title }) => title));
+    let number = 1;
+    while (taken.has(number > 1 ? `${name} ${number}` : name)) number += 1;
+    return number > 1 ? `${name} ${number}` : name;
+  }
+
   // The sound comes with a shared tab or screen where the browser can give it, as it is and not cleaned up like a voice.
   // This page plays the friends' voices, and a whole computer's sound has them in it: it is only asked for where the browser
   // can leave this page out, or everybody would hear themselves.
@@ -2569,7 +2609,7 @@ function initViewer() {
       const pub = await api(`/rooms/${encodeURIComponent(roomId)}/surfaces`, {
         surface_id: surfaceId,
         kind: settings.displaySurface === 'window' ? 'window' : 'display',
-        title: track.label || `Shared Screen ${surfaces.size + 1}`,
+        title: nameOfShare(settings.displaySurface),
         width: settings.width || 1920,
         height: settings.height || 1080,
         fps: settings.frameRate || 30,
