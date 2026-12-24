@@ -2950,7 +2950,7 @@ impl SurfacesPartyStore {
                 Ok(reply)
             }
             "drop_list" => self.op_drop_list(req, client),
-            "drop_ack" => self.op_drop_ack(req, client),
+            "drop_ack" => self.op_drop_ack(state, req, client),
             _ => Err(DaemonError::BadRequest(format!(
                 "unsupported party/drop op: {op}"
             ))),
@@ -3040,6 +3040,10 @@ impl SurfacesPartyStore {
             .lock()
             .map_err(|_| DaemonError::Internal("surfaces_party lock poisoned".to_string()))?;
         let configured = normalize_posture_token(&g.party_policies, raw_posture);
+        if let Some(rows) = g.party_policies["postures"].as_object().filter(|rows| !rows.contains_key(&configured)) {
+            let words = rows.keys().map(String::as_str).collect::<Vec<_>>().join(", ");
+            return Err(DaemonError::BadRequest(format!("there is no mode \"{raw_posture}\": use one of {words}")));
+        }
         if configured == "open" && actor_id == OWNER && is_an_ai(client) {
             return Err(DaemonError::Forbidden(ONLY_THE_OWNER_OPENS.to_string()));
         }
@@ -3593,6 +3597,7 @@ impl SurfacesPartyStore {
             // 2. Resolve recipient effective posture (lock > dnd > knock > open)
             let effective_posture = if let Some(rp) = req
                 .get("recipient_posture")
+                .filter(|_| !is_an_ai(client)) // whether somebody is free is theirs to say
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -3833,6 +3838,7 @@ impl SurfacesPartyStore {
 
     fn op_drop_ack(
         &self,
+        state: &DaemonState,
         req: &Map<String, Value>,
         client: Option<&str>,
     ) -> Result<Value, DaemonError> {
@@ -3842,12 +3848,10 @@ impl SurfacesPartyStore {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| DaemonError::BadRequest("drop_id is required".to_string()))?;
-        let actor_id = req
-            .get("actor_id")
-            .and_then(|v| v.as_str())
-            .or(client)
-            .unwrap_or("actor:local")
-            .to_string();
+        // An AI answers for itself, whatever name it gives.
+        let said = req.get("actor_id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+        let actor_id = client.filter(|_| is_an_ai(client)).or(said).or(client).unwrap_or(OWNER).to_string();
+        let its_names = is_an_ai(client).then(|| names_of(state, &actor_id)).unwrap_or_default();
         let ts = req
             .get("now")
             .and_then(|v| v.as_str())
@@ -3861,6 +3865,10 @@ impl SurfacesPartyStore {
         let mut found: Option<Value> = None;
         for row in g.drops.drops.iter_mut() {
             if row.get("drop_id").and_then(|v| v.as_str()) == Some(drop_id) {
+                let to = row["to_actor_id"].as_str().unwrap_or_default();
+                if to != actor_id && !its_names.iter().any(|name| name == to) {
+                    return Err(DaemonError::Forbidden(format!("only {to} can say that this arrived")));
+                }
                 if let Some(obj) = row.as_object_mut() {
                     obj.insert("acked".to_string(), Value::Bool(true));
                     obj.insert("acked_at".to_string(), Value::String(ts.clone()));
@@ -4238,6 +4246,14 @@ const ONLY_THE_OWNER_OPENS: &str =
 /// An AI's connection, as `McpStdioConfig` and the service's own MCP address name it.
 pub(crate) fn is_an_ai(client: Option<&str>) -> bool {
     client.is_some_and(|name| name.starts_with("mcp_"))
+}
+
+/// Everything a connected AI can be addressed by.
+fn names_of(state: &DaemonState, client: &str) -> Vec<String> {
+    let actors = state.list_actors(None);
+    let its = |row: &&Value| row["id"] == client || row["client"] == client;
+    let row = actors["actors"].as_array().and_then(|rows| rows.iter().find(its));
+    ["id", "client", "canonical_key", "name"].iter().filter_map(|key| row?[*key].as_str()).map(String::from).collect()
 }
 
 /// Weekday (0 is Sunday) and minutes after midnight, on this Mac's clock.
@@ -5079,6 +5095,20 @@ mod tests {
             assert_eq!(set.is_ok(), may, "an AI sets the owner's room to {mode}");
         }
         assert!(ask("party_set_mode", json!({ "mode": "open" }), Some("mcp_rust_1a_501")).is_ok(), "its own room is its own");
+        let typo = ask("party_set_mode", json!({ "mode": "opne" }), Some("mcp_rust_1a_501")).unwrap_err().message().to_string();
+        assert!(["opne", "open", "knock", "dnd", "lock"].iter().all(|word| typo.contains(word)), "{typo}");
+        assert!(ask("party_set_mode", json!({ "mode": "busy" }), Some("mcp_rust_1a_501")).is_ok(), "another word for dnd");
+
+        // Only whom it was left for says that it arrived, and no AI says for them that they are free.
+        let left = ask("drop_send", json!({ "from_actor_id": OWNER, "to_actor_id": OWNER, "payload_kind": "note", "recipient_posture": "open" }), Some("mcp_rust_1a_501")).unwrap();
+        assert_eq!(left["drop"]["delivered_channel"], "inbox", "{left}");
+        let got = |by: Value, client| ask("drop_ack", json!({ "drop_id": left["drop_id"], "actor_id": by }), client);
+        assert!(matches!(got(json!(OWNER), Some("mcp_rust_1a_501")), Err(DaemonError::Forbidden(_))), "an AI answered for the owner");
+        assert!(matches!(got(json!("guest"), None), Err(DaemonError::Forbidden(_))));
+        assert_eq!(got(json!(OWNER), None).unwrap()["drop"]["acked"], true);
+        let to_ai = ask("drop_send", json!({ "from_actor_id": "mcp_rust_1a_501", "to_actor_id": "mcp_rust_1a_501", "payload_kind": "note" }), None).unwrap();
+        assert!(ask("drop_ack", json!({ "drop_id": to_ai["drop_id"] }), Some("mcp_other_2b_502")).is_err());
+        assert!(ask("drop_ack", json!({ "drop_id": to_ai["drop_id"] }), Some("mcp_rust_1a_501")).is_ok());
 
         let done = state.decision_respond(&id, "accept", None, None, None).unwrap();
         assert_eq!(done["execution"]["ok"], true, "{done}");
