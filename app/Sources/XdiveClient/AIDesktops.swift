@@ -55,6 +55,13 @@ public struct AIDesktop: Identifiable, Equatable, Sendable {
 public final class AIDesktops: ObservableObject {
     public static let shared = AIDesktops()
 
+    /// Whether AIs get desktops in this version: the one line in `ai-desktops.json`, which the service reads too. While it says no,
+    /// no screen is ever made, whoever asks, and nothing about them shows.
+    public nonisolated static let areOn: Bool = {
+        struct Switch: Decodable { let are_on: Bool }
+        return ThemeTokens.loadBundledJSON(named: "ai-desktops").flatMap { try? JSONDecoder().decode(Switch.self, from: $0) }?.are_on == true
+    }()
+
     @Published public private(set) var all: [AIDesktop] = []
 
     private let backend: any VirtualDisplayBackend

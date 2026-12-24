@@ -297,14 +297,14 @@ struct TeammatesView: View {
                         hoverGlance.dismissImmediately()
                         cb(actor)
                     }},
-                    onViewSurface: { actor in
+                    onViewSurface: onViewSurface.map { cb in { actor in
                         hoverGlance.dismissImmediately()
-                        onViewSurface?(actor)
-                    },
-                    onViewAllSurfaces: {
+                        cb(actor)
+                    }},
+                    onViewAllSurfaces: onViewAllSurfaces.map { cb in {
                         hoverGlance.dismissImmediately()
-                        onViewAllSurfaces?()
-                    },
+                        cb()
+                    }},
                     onDropNote: onDropNote.map { cb in { actor in
                         hoverGlance.dismissImmediately()
                         cb(actor)

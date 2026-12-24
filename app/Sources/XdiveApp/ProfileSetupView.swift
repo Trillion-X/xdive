@@ -2695,7 +2695,7 @@ struct CustomGesturesSetupSheet: View {
         ("undock", "Float popover"),
         ("show_everyone", "Open all actor surfaces"),
         ("party_set_mode:lock", "Lock your room"),
-    ]
+    ].filter { AIDesktops.areOn || $0.0 != "show_everyone" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s16) {

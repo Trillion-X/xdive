@@ -237,6 +237,14 @@ private final class Started: SurfacePlaces, @unchecked Sendable {
         #expect(AIDesktops.fit(CGSize(width: 2560, height: 1400), in: screen) == CGRect(x: -1280, y: 32, width: 1280, height: 768))
     }
 
+    /// Too many screens that come and go hold up the whole Mac (Dec 24 2026). When they are ready, `ai-desktops.json` says so and
+    /// this test goes.
+    @Test func noReleaseMakesAScreenBeforeDesktopsAreReady() {
+        let mac = CoreGraphicsVirtualDisplayBackend()
+        #expect(!AIDesktops.areOn && !mac.isAvailable)
+        #expect(mac.createDisplay(actorID: "nova", spec: VirtualDisplaySpec(name: "x", width: 1280, height: 800, serialNumber: 1)) == nil)
+    }
+
     @Test func theRightWindowIsKnownByItsPlaceAndThenItsTitle() {
         let listed: [(Int, CGRect?, String)] = [(1, mail.frame, "Drafts"), (2, mail.frame, "Inbox"), (3, screen, "Inbox"), (4, nil, "Inbox")]
         #expect(AXWindowMover.match(mail, in: listed) == 2)

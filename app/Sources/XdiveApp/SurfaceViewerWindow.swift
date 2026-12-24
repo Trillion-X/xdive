@@ -203,6 +203,9 @@ final class SurfaceViewerController: ObservableObject {
     /// Actor IDs currently in inline surface-draw mode (disables window-background drag while drawing).
     @Published var activeDrawingActorIDs: Set<String> = []
 
+    /// Only the screens friends share: the AIs' desktops are not in this version yet.
+    var showsOnlyFriends = false
+
     let surfaceHub: ActorSurfaceStreamHub
     let spatialCanvasState = SpatialCanvasState()
     let inputRouter: SurfaceInputRouter
@@ -329,6 +332,7 @@ final class SurfaceViewerController: ObservableObject {
 
     /// The AIs this window is about. A search also finds the ones that are resting.
     private func actors() -> [ActorSeen] {
+        guard !showsOnlyFriends else { return [] }
         let strip = activeStrip()
         let all = strip.visible + (query.isEmpty ? [] : strip.idleZombies)
         return chosenActorIDs.isEmpty ? all : all.filter { chosenActorIDs.contains($0.id) }
@@ -377,8 +381,8 @@ final class SurfaceViewerController: ObservableObject {
     func open(actors: [ActorSeen]) {
         isVisible = true
         let everybody = Set(activeStrip().visible.map(\.id))
-        chosenActorIDs = actors.count > 1 && Set(actors.map(\.id)) != everybody ? Set(actors.map(\.id)) : []
-        if actors.count == 1, let only = actors.first { focusActor(only) } else { showWall() }
+        chosenActorIDs = !showsOnlyFriends && actors.count > 1 && Set(actors.map(\.id)) != everybody ? Set(actors.map(\.id)) : []
+        if !showsOnlyFriends, actors.count == 1, let only = actors.first { focusActor(only) } else { showWall() }
         startTopologyWatchdog()
     }
 
@@ -672,6 +676,7 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         self.state = state
         self.controller = SurfaceViewerController(appState: state, surfaceHub: surfaceHub)
         super.init()
+        controller.showsOnlyFriends = !AIDesktops.areOn
         self.drawingCancellable = Publishers.CombineLatest3(
             controller.$activeDrawingActorIDs,
             controller.$arranging,
@@ -713,7 +718,7 @@ final class SurfaceViewerWindowController: NSObject, NSWindowDelegate {
         panel.center()
         panel.setFrameAutosaveName("xdive-desktops")
         panel.delegate = self
-        panel.setAccessibilityLabel("Every AI's desktop")
+        panel.setAccessibilityLabel(controller.showsOnlyFriends ? "Your friends' screens" : "Every AI's desktop")
         window = panel
         panel.orderFront(nil)
     }
@@ -859,7 +864,7 @@ struct SurfaceViewerView: View {
         HStack(spacing: Theme.Space.s8) {
             Spacer().frame(width: SurfaceViewerChrome.trafficLightLeadingClearance)
             if open != nil {
-                ScreenLookTactileButton(symbol: "chevron.left", variant: .subtle, tooltip: "Every desktop", accessibilityLabelText: "Back to every desktop") {
+                ScreenLookTactileButton(symbol: "chevron.left", variant: .subtle, tooltip: "Back", accessibilityLabelText: "Back to every screen") {
                     controller.showWall()
                 }
                 .keyboardShortcut(controller.steppedIn ? nil : KeyboardShortcut.cancelAction)

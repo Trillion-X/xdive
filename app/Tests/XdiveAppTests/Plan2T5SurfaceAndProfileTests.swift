@@ -586,6 +586,22 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
     // MARK: - 7. The board, with a friend's screen on it
 
     @MainActor
+    @Test func withoutDesktopsTheWindowShowsOnlyWhatFriendsShare() async throws {
+        let (state, store, suite) = makeIsolatedAppState()
+        defer { store.removePersistentDomain(forName: suite) }
+        let nova = ActorSeen(id: "present:nova", name: "Nova", voice: nil, working_on: "Notes", speaking: false, provider: "claude", on_call: true)
+        state.actors = [nova]
+        let window = SurfaceViewerWindowController(state: state, surfaceHub: ActorSurfaceStreamHub(desktops: AIDesktops()))
+        let viewer = window.controller
+        #expect(viewer.showsOnlyFriends && !viewer.canOpenDesktops && !viewer.canTakeApps)
+        viewer.surfaceHub.shared = [SharedScreen(id: "sam/1", name: "Sam", size: CGSize(width: 1600, height: 1000)) { NSView() }]
+        viewer.open(actors: [nova])
+        defer { viewer.stop() }
+        for _ in 0..<100 where viewer.shared.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(viewer.wallTiles().map(\.actor.name) == ["Sam"] && viewer.quietActors().isEmpty && viewer.openTileID == nil)
+    }
+
+    @MainActor
     @Test func aFriendsScreenStandsOnTheBoardAndIsOnlyWatchedFromHere() async throws {
         _ = NSApplication.shared
         let (state, store, suite) = makeIsolatedAppState()

@@ -17,6 +17,16 @@ const MS_TO_OPEN: u64 = 6_000;
 const REST_AFTER: Duration = Duration::from_secs(90);
 const DID_NOT_OPEN: &str = "Your own desktop didn't answer. Try again in a moment. Nothing was done, and nothing reached the person's screen.";
 
+/// Whether AIs get desktops in this version. The app reads the same file.
+pub fn are_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        serde_json::from_str::<Value>(include_str!("../../../../app/Sources/XdiveClient/Resources/Tokens/ai-desktops.json")).is_ok_and(|file| file["are_on"] == true)
+    })
+}
+
+pub(crate) const NOT_IN_THIS_VERSION: &str = "AIs can't have a desktop of their own in this version. Work on the person's screen.";
+
 pub(super) struct Desk {
     id: String,
     /// The connection of its AI and the chat that is, in every spelling. Never its name: two chats can have the same one.
@@ -267,6 +277,14 @@ mod tests {
         }
         state.computer_rpc().know_desks(&json!({ "desktops": [{ "id": "d1", "of": ["present:mcp_first", "chat-1"] }] }));
         assert_eq!([sees(&state, "mcp_first"), sees(&state, "mcp_second"), sees(&state, "mcp_other")], [Ok(11), Ok(11), Ok(1)]);
+    }
+
+    /// An AI whose list of tools is from before still asks. When desktops are ready this test goes.
+    #[test]
+    fn whoever_asks_for_one_hears_that_there_are_none_yet() {
+        let (state, _seen) = app(false);
+        let answer = crate::socket::dispatch_op(&state, "virtual_display", json!({ "action": "attach" }).as_object().unwrap(), Some("mcp_nova"), None);
+        assert_eq!(answer.unwrap_err().message(), NOT_IN_THIS_VERSION);
     }
 
     #[test]

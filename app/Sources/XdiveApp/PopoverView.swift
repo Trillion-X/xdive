@@ -1381,7 +1381,7 @@ struct PopoverView: View {
                 }
                 .iconTooltip(Self.allCursorsTooltip(showAll: cursorVisibility.showsEverybody))
 
-                if !liveAgents.visible.isEmpty {
+                if AIDesktops.areOn, !liveAgents.visible.isEmpty {
                     ScreenLookTactileButton(symbol: "square.grid.2x2", variant: .subtle) {
                         openSurfaceViewer(targetedActors.isEmpty ? liveAgents.visible : targetedActors)
                     }
@@ -1904,14 +1904,14 @@ struct PopoverView: View {
                     onSelectTargets: { nextTargets in
                         syncTargetedActorsToBrain(nextTargets)
                     },
-                    onViewSurface: { actor in
+                    onViewSurface: AIDesktops.areOn ? { actor in
                         openSurfaceViewer([actor])
-                    },
+                    } : nil,
                     // Read when it is asked for: a tile that wasn't built again still has the menu it was built with.
-                    onViewAllSurfaces: {
+                    onViewAllSurfaces: AIDesktops.areOn ? {
                         let shown = RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter)
                         openSurfaceViewer(RoomKindFilter.orderedForVoiceMode(shown, mode: state.voiceCaptureMode))
-                    },
+                    } : nil,
                     onDropNote: { actor in
                         quickDropText = ""
                         dropTargetActor = actor
@@ -2905,7 +2905,7 @@ struct PopoverView: View {
                     actors: targetedActors,
                     messageExpanded: $multiMessageExpanded,
                     onSendMessage: { targets, text in await sendMessage(to: targets, text: text) },
-                    onViewSurfaces: { targets in openSurfaceViewer(targets) },
+                    onViewSurfaces: AIDesktops.areOn ? { targets in openSurfaceViewer(targets) } : nil,
                     onTargetAll: clearTargets
                 )
             }
