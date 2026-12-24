@@ -9,7 +9,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_every_downloaded_model_is_credited():
     credits = (ROOT / "app/licences/speech-models.txt").read_text(encoding="utf-8")
     lists = ("tools/talk-to-my-ais-by-voice/read-data/voice-model-files.json",)
-    repos = {r for p in lists for r in re.findall(r"huggingface\.co/([\w.-]+/[\w.-]+)/resolve", (ROOT / p).read_text(encoding="utf-8"))}
+    repos = {
+        r
+        for p in lists
+        for r in re.findall(r"huggingface\.co/([\w.-]+/[\w.-]+)/resolve", (ROOT / p).read_text(encoding="utf-8"))
+    }
     assert len(repos) >= 5
     assert not [r for r in sorted(repos) if f"huggingface.co/{r}" not in credits]
 

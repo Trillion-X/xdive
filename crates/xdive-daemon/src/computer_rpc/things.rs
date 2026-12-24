@@ -96,6 +96,7 @@ impl ComputerRpcHub {
     /// What is on the screen now: in `app`, else in the one xDive works in, else everywhere in sight. False when the app did
     /// not say, and this is the last it told.
     pub(super) fn things(&self, app: Option<&str>, may_take: Duration) -> (Option<AxSnapshotTable>, bool) {
+        self.live.look(); // whoever wants the names is about to do something there
         let id = format!("ax_{:012}", NEXT_QUERY_SEQ.fetch_add(1, Ordering::Relaxed));
         let (tell, told) = mpsc::channel();
         let asked = {

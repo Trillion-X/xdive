@@ -621,8 +621,9 @@ test('2. a drawing lands at the same place on the picture on a phone, a tablet a
     await late.page.goto(await inviteByHost(host, 'Late Joiner'));
     const lateOk = await until(async () => {
       const got = await redInkNow(late.page, dims);
-      if (got.n >= 20) seen['late'] = got;
-      return got.n >= 20;
+      seen['late'] = got;
+      // Both lines, on a picture whose shape is known.
+      return got.n >= 20 && late.page.evaluate(() => document.querySelectorAll('[data-mark-ref]').length === 2 && document.getElementById('remoteVideo').videoWidth > 0);
     }, { timeout: 8000, every: 400 });
     assert.ok(lateOk, 'late joiner sees drawings that were made before it joined');
     const lateRect = await pictureRect(late.page, dims);
@@ -633,6 +634,13 @@ test('2. a drawing lands at the same place on the picture on a phone, a tablet a
     const lateD = Math.hypot(lateNorm.u - hostNorm.u, lateNorm.v - hostNorm.v);
     assert.ok(lateD <= TOLERANCE, `late joiner ink centre is ${lateD.toFixed(3)} of the picture away from the host's ink centre`);
     await keepShot(late.page, '2-late-joiner');
+    // The window gets another size: the lines stay on their place in the picture.
+    await late.page.setViewportSize({ width: 700, height: 900 });
+    await sleep(700);
+    const small = await redInkNow(late.page, dims);
+    const smallRect = await pictureRect(late.page, dims);
+    const smallD = Math.hypot((small.cx - smallRect.x) / smallRect.w - hostNorm.u, (small.cy - smallRect.y) / smallRect.h - hostNorm.v);
+    assert.ok(smallD <= TOLERANCE, `after a resize the ink centre is ${smallD.toFixed(3)} of the picture away from the host's`);
     assertNoPageErrors(people);
   } finally {
     for (const p of people) await p.context.close().catch(() => {});
@@ -789,6 +797,90 @@ test('4. stopping a share, sharing a second screen and ending the room are seen 
       const ended = await until(() => p.page.evaluate(() => /ended/i.test(document.getElementById('emptyTitle')?.textContent || '')), { timeout: 5000 });
       assert.ok(ended, `${p.name} sees the share ended within 5 s`);
     }
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// Each person looks at the screen they pick: its picture, and only the lines drawn on it.
+test('R5: with three screens from two people, each person sees the one they pick, with its own lines', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    const ben = await newPerson(env.browser, env.relay, 'ben', DESKTOP);
+    const tablet = await newPerson(env.browser, env.relay, 'tablet', TABLET, { mobile: true });
+    people.push(host, ben, tablet);
+    // Each share is one plain colour, so a picture says which screen it is.
+    for (const [person, colours] of [[host, ['#ff0000', '#00ff00']], [ben, ['#0000ff']]]) {
+      await person.context.addInitScript((list) => {
+        navigator.mediaDevices.getDisplayMedia = async () => {
+          const canvas = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 });
+          const pen = canvas.getContext('2d');
+          const colour = list.shift();
+          setInterval(() => { pen.fillStyle = colour; pen.fillRect(0, 0, 1280, 720); }, 50);
+          const stream = canvas.captureStream(20);
+          (window.__shares ||= []).push(stream);
+          return stream;
+        };
+      }, colours);
+    }
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await ben.page.goto(await inviteByHost(host, 'Ben'));
+    await tablet.page.goto(await inviteByHost(host, 'Owen Tablet'));
+    assert.ok(await waitPeers(host.page, 3), 'everybody is in');
+    await shareScreen(host.page);
+    await sleep(500);
+    await shareScreen(host.page);
+    await sleep(500);
+    await ben.page.click('#btnShareSurface');
+
+    const names = (page) => page.evaluate(() => document.querySelectorAll('#surfaceSwitcher .surface-btn').length);
+    for (const { page, name } of people) assert.ok(await until(async () => await names(page) === 3, { timeout: 8000 }), `${name} lists three screens`);
+    const colourOf = (page) => page.evaluate(() => {
+      const video = document.getElementById('remoteVideo');
+      const pen = Object.assign(document.createElement('canvas'), { width: 4, height: 4 }).getContext('2d');
+      pen.drawImage(video, 0, 0, 4, 4);
+      const [r, g, b] = pen.getImageData(1, 1, 1, 1).data;
+      return ['red', 'green', 'blue'][[r, g, b].indexOf(Math.max(r, g, b))];
+    });
+    const pick = (page, i) => page.evaluate((n) => document.querySelectorAll('#surfaceSwitcher .surface-btn')[n].click(), i);
+    for (const { page, name } of people) {
+      for (const [i, colour] of ['red', 'green', 'blue'].entries()) {
+        await pick(page, i);
+        assert.ok(await until(async () => await colourOf(page) === colour, { timeout: 8000, every: 100 }), `${name} picks ${colour} and sees ${await colourOf(page)}`);
+      }
+    }
+
+    // A line on the green screen: seen there, and on no other.
+    await pick(host.page, 1);
+    await pick(tablet.page, 1);
+    await pick(ben.page, 0);
+    await waitBridgeReady(host.page);
+    const rect = await pictureRect(host.page);
+    await drawLine(host.page, { x: rect.x + rect.w * 0.3, y: rect.y + rect.h * 0.4 }, { x: rect.x + rect.w * 0.6, y: rect.y + rect.h * 0.6 });
+    const lines = (page) => page.evaluate(() => document.querySelectorAll('[data-mark-ref]').length);
+    assert.ok(await until(async () => await lines(tablet.page) === 1, { timeout: 8000 }), 'the tablet, on the green screen, sees the line');
+    assert.equal(await lines(ben.page), 0, 'Ben, on the red one, does not');
+    await pick(ben.page, 1);
+    assert.ok(await until(async () => await lines(ben.page) === 1, { timeout: 3000 }), 'and does on the green one');
+
+    // Somebody shares or stops: who picked a screen stays on it. When that one goes, there is still a picture.
+    await pick(tablet.page, 0);
+    const stop = (n) => host.page.evaluate((i) => {
+      const [track] = window.__shares[i].getVideoTracks();
+      track.stop();
+      track.dispatchEvent(new Event('ended'));
+    }, n);
+    await stop(1);
+    assert.ok(await until(async () => await names(tablet.page) === 2, { timeout: 5000 }), 'the green screen is gone');
+    assert.equal(await colourOf(tablet.page), 'red', 'the tablet stays on the screen it picked');
+    await stop(0);
+    assert.ok(await until(async () => await colourOf(tablet.page) === 'blue', { timeout: 5000 }), 'its screen is gone, so it sees the one that is left');
     assertNoPageErrors(people);
   } finally {
     for (const p of people) await p.context.close().catch(() => {});

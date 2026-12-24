@@ -44,6 +44,24 @@ final class FakeMover: WindowMover, @unchecked Sendable {
         #expect(desktops.desktop(ownedBy: "nova")?.id == id)
     }
 
+    @Test func itIsOnlyReadyOnceItStandsAsideFromThePersonsScreen() async {
+        let (desktops, backend, _) = make()
+        backend.ignores = 3
+        let id = desktops.open(name: "Inbox")
+        #expect(await desktops.ready(id) == screen && backend.ignores == 0)
+    }
+
+    @Test func anAppThatOpensWithoutAWindowIsAskedForOne() async {
+        for opens in [PlacedWindow(windowID: 9, pid: 900, appName: "Text", title: "Untitled", frame: CGRect(x: 50, y: 50, width: 500, height: 400)), nil] {
+            let (desktops, _, mover) = make()
+            mover.opens = opens
+            desktops.launch = { _ in (900, { true }) }
+            let why = await desktops.open(app: URL(fileURLWithPath: "/nowhere/Text.app"), on: desktops.open(name: "Inbox"))
+            #expect(why == (opens == nil ? "Text opened, but shows no window." : nil))
+            #expect(mover.moves.map(\.0) == (opens == nil ? [] : [9]))
+        }
+    }
+
     @Test func thereIsNoMadeUpLimitAndTwoWithTheSameNameAreStillTwo() async {
         let (desktops, backend, _) = make()
         for _ in 0..<20 { #expect(await desktops.ready(desktops.open(name: "Same", ownerID: "nova")) != nil) }

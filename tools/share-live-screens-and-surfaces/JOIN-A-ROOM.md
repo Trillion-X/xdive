@@ -151,8 +151,8 @@ Places are always 0 to 1 across the shared picture, from its top left corner. `a
 - `erase`: the `item_id` of something you drew. It leaves everybody's picture. You can erase only your own.
 
 Make every `item_id` new and random: one that was used before, even on an earlier visit, is taken for the same drawing and not
-shown. What you drew stays when you leave. Erase it first if it should not. `surface_id` is the screen you mean, or
-`active_surface_id`. Before anybody shares a screen there is nothing to point at: send nothing.
+shown. What you drew stays when you leave. Erase it first if it should not. `surface_id` is the screen it is drawn on, and it
+shows only there. Before anybody shares a screen there is nothing to point at: send nothing.
 
 **Newcomers have not seen what you drew before.** When the control lane to a person opens, send them your own drawings that are still
 there, the same way. Others do that for you, so the first thing you get may be many old lines.
@@ -174,9 +174,9 @@ They are plain WebRTC tracks, locked between the two of you by WebRTC itself.
 
 - **To get them:** answer the offers that bring them. Take VP8 and H.264 pictures and Opus sound; more kinds are welcome.
   An audio track is their voice. A video track is a shared screen, and a person may send more than one. Its stream id (the first word
-  after `a=msid:`) is the `surface_id` when the Mac app shares it. A browser gives it an id of its own, so with one screen from
-  that person use the surface whose `owner_actor` they are. With more than one, a browser does not say which is which.
-- **To send them:** only after an offer or answer between you two was checked. Add the track, then offer again.
+  after `a=msid:`) is the `surface_id`, so you know which picture is which.
+- **To send them:** only after an offer or answer between you two was checked. Add the track, then offer again. Give
+  a screen's stream the `surface_id` as its id. If your WebRTC library picks the id itself, replace it in the text you sign and send.
 - **To share a screen:** `POST /rooms/<room id>/surfaces` first, then add the track. To stop, remove the track and
   `DELETE /rooms/<room id>/surfaces/<surface id>`.
 - **To speak:** add one audio track. To mute, send silence and keep the track.

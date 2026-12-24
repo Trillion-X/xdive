@@ -258,7 +258,12 @@ impl LivePicture {
 
     /// Whether there is a picture now.
     pub fn is_here(&self) -> bool {
-        self.board(Duration::ZERO).is_some()
+        self.comes_within(Duration::ZERO)
+    }
+
+    /// Whether there is one, waiting at most `most` for the app to begin again.
+    pub fn comes_within(&self, most: Duration) -> bool {
+        self.board(most).is_some()
     }
 
     /// Whether the app shows this screen to whoever looks. There may be no picture yet: it takes one only then.
@@ -345,11 +350,15 @@ impl LivePicture {
 
     /// What is different from what somebody knows. When nothing is, it waits for that, at most as long as was asked.
     pub fn changed_since(&self, mut ask: Wait) -> Since {
-        let end = Instant::now() + ask.most;
-        self.looks(|looks| looks.waiting += 1);
+        let (asked, end) = (now(), Instant::now() + ask.most);
+        let rested = self.looks(|looks| looks.waiting += 1);
         let found = loop {
             let left = end.saturating_duration_since(Instant::now());
             let Some(board) = self.board(left) else { break Since::Gone };
+            // "Nothing changed" is only said of a picture from after somebody asked.
+            if rested {
+                board.know_what_was_after(asked);
+            }
             // A number from before the app started again says nothing about the pictures now.
             if ask.known.number > board.view.newest() {
                 ask.known = Known::default();
@@ -1043,6 +1052,26 @@ pub(crate) mod tests {
         let t = Instant::now();
         assert_eq!(live.whole(Duration::ZERO).unwrap().number, 2);
         assert!(t.elapsed() < AWAKE_WITHIN, "after that nobody waits");
+    }
+
+    #[test]
+    fn nothing_changed_is_said_only_of_a_picture_from_after_it_was_asked() {
+        let (live, app, _over) = connected();
+        let mut screen = App::new(640, 480, 0);
+        let first = screen.paint(0, 0, 640, 480, 100);
+        screen.hand_over(&app);
+        until("the screen", || live.is_here());
+        let shows = thread::spawn(move || {
+            let mut lines = BufReader::new(app.try_clone().unwrap()).lines();
+            while !lines.next().unwrap().unwrap().contains("120") {}
+            thread::sleep(Duration::from_millis(30));
+            screen.paint(0, 0, 10, 10, 16);
+            (screen, app)
+        });
+        // While nobody looked the app showed few pictures, and this changed since the last one.
+        let Since::Told { parts, .. } = since(&live, first, None, Duration::ZERO) else { panic!() };
+        assert_eq!(parts.len(), 1);
+        let (_screen, _app) = shows.join().unwrap();
     }
 
     #[test]

@@ -765,9 +765,14 @@ import WebKit
                 for other in screens {
                     let sideBySide = min(new.maxX, other.maxX) - max(new.minX, other.minX), stacked = min(new.maxY, other.maxY) - max(new.minY, other.minY)
                     #expect(sideBySide <= 0 && stacked <= 0 || sideBySide < 0 || stacked < 0, "no edge shared")
+                    #expect(!CoreGraphicsVirtualDisplayBackend.shareAnEdge(new, other))
                 }
                 screens.append(new)
             }
+        }
+        // Where macOS puts a new one by itself, and two in the same place.
+        for wrong in [CGRect(x: -1280, y: 0, width: 1280, height: 800), CGRect(x: 100, y: 1117, width: 1280, height: 800), laptop] {
+            #expect(CoreGraphicsVirtualDisplayBackend.shareAnEdge(wrong, laptop))
         }
     }
 }

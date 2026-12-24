@@ -101,6 +101,13 @@ public protocol VirtualDisplayBackend: Sendable {
     var isAvailable: Bool { get }
     func createDisplay(actorID: String, spec: VirtualDisplaySpec, onTerminated: (@Sendable () -> Void)?) -> VirtualDisplayHandle?
     func destroyDisplay(_ handle: VirtualDisplayHandle)
+    /// True when it touches the other screens at one corner only, so the person's pointer can't slide off their screen onto it.
+    /// Else it is put there. macOS ignores that until the display is really there, so this is asked again until it's true.
+    func standsAside(_ handle: VirtualDisplayHandle) -> Bool
+}
+
+extension VirtualDisplayBackend {
+    public func standsAside(_ handle: VirtualDisplayHandle) -> Bool { true }
 }
 
 /// Safe dynamic Objective-C runtime bridge to macOS `CGVirtualDisplay` APIs.
@@ -184,17 +191,28 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
             return nil
         }
 
-        // It touches the other screens at one corner only, so the person's pointer can't slide off their screen onto it.
-        let existingBounds = Self.onlineDisplayBounds(excluding: displayID)
-        let origin = Self.offscreenOrigin(for: spec, existingBounds: existingBounds)
-        _ = Self.positionDisplayOffscreen(displayID: displayID, originX: origin.x, originY: origin.y)
-
         return VirtualDisplayHandle(
             actorID: actorID,
             displayID: displayID,
             spec: spec,
             retainedObject: display
         )
+    }
+
+    public func standsAside(_ handle: VirtualDisplayHandle) -> Bool {
+        let here = CGDisplayBounds(handle.displayID)
+        guard here.width >= 100 else { return false }
+        let others = Self.onlineDisplayBounds(excluding: handle.displayID)
+        guard others.contains(where: { Self.shareAnEdge(here, $0) }) else { return true }
+        let origin = Self.offscreenOrigin(for: handle.spec, existingBounds: others)
+        _ = Self.positionDisplayOffscreen(displayID: handle.displayID, originX: origin.x, originY: origin.y)
+        return false
+    }
+
+    /// Side by side, or one over the other. Two that only touch at a corner don't.
+    static func shareAnEdge(_ a: CGRect, _ b: CGRect) -> Bool {
+        let both = a.insetBy(dx: -1, dy: -1).intersection(b)
+        return !both.isNull && max(both.width, both.height) > 2
     }
 
     /// Down and to the left of the leftmost screen, corner to corner. macOS keeps it there (measured Dec 24 2026 with three).

@@ -107,7 +107,7 @@ pub fn call_unix_control_socket(
         // It may wait a minute for something to change.
         "observe" => Duration::from_secs(75),
         // The person has a minute for each question. One who hears "no answer" before that would do it all twice.
-        "act" | "mark" => Duration::from_secs(600),
+        "act" | "mark" | "virtual_display" => Duration::from_secs(600),
         _ => Duration::from_secs(30),
     };
     let _ = stream.set_read_timeout(Some(timeout));

@@ -292,6 +292,7 @@ function initViewer() {
   let ended = false;
   let surfaces = new Map();
   let activeSurfaceId = null;
+  let pickedByHand = false;
   let iceServers = [];
   let iceTransportPolicy = 'all';
   let dataChannelCfg = {
@@ -322,6 +323,9 @@ function initViewer() {
   const peerConnections = new Map();
   const localStreams = new Map();
   const remoteVoice = new Map();
+  // Each picture that arrives, and the id its stream came with.
+  const pictures = new WeakMap();
+  const seenSurfaces = new Set();
   const pendingRemote = [];
   const appliedOpIds = new Set();
   let selfId = tokenActorId(token);
@@ -968,6 +972,27 @@ function initViewer() {
     });
   }
 
+  // The board keeps every line in pixels of this page. When the picture moves or gets another shape (its first frame, a
+  // resized window, another screen), the lines move with it, so each stays on its place in the picture.
+  let inkFit = null;
+  function settleInk() {
+    if (!bridge) return;
+    const was = inkFit;
+    const now = stageFit();
+    inkFit = now;
+    if (!was || !['left', 'top', 'offsetX', 'offsetY', 'renderW', 'renderH'].some((side) => was[side] !== now[side])) return;
+    const { operations = [] } = bridge.getState();
+    if (!operations.length || !(was.renderW > 0 && was.renderH > 0)) return;
+    const cam = cameraOf();
+    bridge.setState({ operations: operations.map((op) => mapOpCoordinates(op.raw ?? op, (x, y) => {
+      const { u, v } = worldToPicture(x, y, cam, was);
+      const place = pictureToWorld(u, v, cam, now);
+      return [place.x, place.y];
+    })) });
+  }
+  for (const what of ['loadedmetadata', 'resize']) videoEl.addEventListener(what, settleInk);
+  new ResizeObserver(settleInk).observe(stage);
+
   // Strokes that arrived before the bridge was attached are applied as soon as it is.
   function flushPendingRemote() {
     while (bridge && pendingRemote.length) {
@@ -1151,6 +1176,7 @@ function initViewer() {
     const { event_type: type } = msg;
     let payload = msg.payload || {};
     if (type === 'mark:operation' && payload.operation) {
+      settleInk();
       const op = payload.coord_space === PICTURE_SPACE ? mapOpFromPicture(payload.operation) : payload.operation;
       // The same stroke can arrive over the DataChannel and the relay, and again after a reconnect.
       if (op.id) {
@@ -1158,7 +1184,7 @@ function initViewer() {
         appliedOpIds.add(op.id);
       }
       // A stroke is credited to the checked sender, whatever maker the message names.
-      payload = { ...payload, operation: { ...op, made_by: msg.actor_id } };
+      payload = { ...payload, operation: { ...op, made_by: msg.actor_id, target: markTargetOf(msg.surface_id) } };
     }
     withRemoteGuard(() => {
       if (type === 'mark:operation' && payload.operation) {
@@ -1208,10 +1234,12 @@ function initViewer() {
     const m = ev.mapped || ev;
     const kind = String(ev.kind || '').toLowerCase();
 
+    settleInk();
     withRemoteGuard(() => {
       if (kind === 'cursor' || kind === 'pointer') {
         if (selfId && ev.actor_id === selfId && ev.source !== 'handoff') return;
-        if (ev.gone) {
+        // A cursor on another screen than the one looked at here is not on this picture.
+        if (ev.gone || (surfaces.has(ev.surface_id) && ev.surface_id !== activeSurfaceId)) {
           takeCursorAway(ev.actor_id);
           return;
         }
@@ -1227,10 +1255,9 @@ function initViewer() {
       }
 
       const layerPath = `/actors/${ev.actor_id}`;
-      const currentTarget = bridge.getState()?.target || { address: 'screen:primary' };
       const baseOp = {
         id: ev.item_id || `remote:${ev.actor_id}:${Date.now()}`,
-        target: currentTarget,
+        target: markTargetOf(ev.surface_id),
         made_by: ev.actor_id,
         layer_path: layerPath,
         created_at: new Date().toISOString(),
@@ -1238,7 +1265,7 @@ function initViewer() {
 
       if (kind === 'clear') {
         const st = bridge.getState();
-        const refs = marksOf(st, ev.actor_id);
+        const refs = marksOf(st, ev.actor_id).map((op) => op.id);
         if (refs.length > 0) {
           bridge.pushOperation({
             ...baseOp,
@@ -1339,7 +1366,7 @@ function initViewer() {
     if (!window.xdiveLayerBridge) return false;
     bridge = window.xdiveLayerBridge;
     // The bridge may attach after the join: then its items carry this person's id from here on.
-    if (selfPeer) bridge.setState({ actor: selfPeer.actor_id });
+    bridge.setState({ target: markTargetOf(activeSurfaceId), ...(selfPeer && { actor: selfPeer.actor_id }) });
 
     // Restore clean URL once screen-layer-host has consumed ?offline=1
     if (injectedOfflineFlag) {
@@ -1366,8 +1393,34 @@ function initViewer() {
     } else {
       bridge.setInteractive(true);
     }
+    settleInk();
     flushPendingRemote();
     return true;
+  }
+
+  // Lines belong to the screen they were drawn on.
+  const markTargetOf = (surfaceId) => ({ address: `screen:${surfaceId || 'primary'}` });
+
+  // The one screen this page looks at: its picture, its lines and its cursors. The cursors come back with their next move.
+  function lookAt(surfaceId) {
+    const isOther = surfaceId !== activeSurfaceId;
+    if (isOther) cursorLeftPicture();
+    activeSurfaceId = surfaceId;
+    if (isOther) bridge?.setState({ target: markTargetOf(surfaceId), cursors: {} });
+    renderSurfaceSwitcher();
+    refreshPicture();
+    settleInk();
+    if (aiModal && !aiModal.hidden) renderAiPanel();
+  }
+
+  // Screens come and go. Who picked one by hand stays on it for as long as it is there.
+  function surfacesChanged(newest = null) {
+    for (const id of surfaces.keys()) seenSurfaces.add(id);
+    if (pickedByHand && surfaces.has(activeSurfaceId)) lookAt(activeSurfaceId);
+    else {
+      pickedByHand = false;
+      lookAt(newest ?? (surfaces.has(activeSurfaceId) ? activeSurfaceId : surfaces.keys().next().value ?? null));
+    }
   }
 
   function renderSurfaceSwitcher() {
@@ -1381,17 +1434,9 @@ function initViewer() {
       btn.className = 'surface-btn' + (s.surface_id === activeSurfaceId ? ' active' : '');
       btn.textContent = s.title;
       btn.onclick = async () => {
-        activeSurfaceId = s.surface_id;
-        renderSurfaceSwitcher();
-        if (aiModal && !aiModal.hidden) renderAiPanel();
-        if (localStreams.has(s.surface_id)) {
-          videoEl.srcObject = localStreams.get(s.surface_id);
-          fallbackImg.style.display = 'none';
-          emptyState.style.display = 'none';
-          ensureVideoPlaying();
-        } else if (!videoEl.srcObject) {
-          loadFallbackFrame(s.surface_id).catch(() => {});
-        }
+        pickedByHand = true;
+        lookAt(s.surface_id);
+        if (!videoEl.srcObject) loadFallbackFrame(s.surface_id).catch(() => {});
         try {
           await api(`/rooms/${encodeURIComponent(roomId)}/switch`, { surface_id: s.surface_id });
         } catch (err) {
@@ -1683,7 +1728,8 @@ function initViewer() {
     try {
       entry.makingOffer = true;
       await entry.pc.setLocalDescription();
-      const desc = entry.pc.localDescription;
+      const { type, sdp } = entry.pc.localDescription;
+      const desc = { type, sdp: nameStreams(sdp) };
       const signed = roomKeys
         ? await signSdpMessage({ keys: roomKeys, direction: 'offer', fromActor: selfId, toActor: entry.remoteId, kind: entry.kind, connId: entry.connId, sdp: desc.sdp })
         : null;
@@ -1789,7 +1835,8 @@ function initViewer() {
       await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
       await flushIce(entry);
       await entry.pc.setLocalDescription();
-      const desc = entry.pc.localDescription;
+      const { type, sdp } = entry.pc.localDescription;
+      const desc = { type, sdp: nameStreams(sdp) };
       const signed = roomKeys
         ? await signSdpMessage({ keys: roomKeys, direction: 'answer', fromActor: selfId, toActor: remoteId, kind: entry.kind, connId: entry.connId, offerSig: data.sdp_sig, sdp: desc.sdp })
         : null;
@@ -2062,38 +2109,56 @@ function initViewer() {
       playRemoteVoice(e.track);
       return;
     }
-    const stream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
-    showPicture(stream);
-    stream.addEventListener('removetrack', refreshPicture);
-    e.track.addEventListener('ended', refreshPicture);
+    const named = e.streams?.[0];
+    pictures.set(e.track, named?.id);
+    named?.addEventListener('removetrack', refreshPicture);
+    for (const what of ['ended', 'mute', 'unmute']) e.track.addEventListener(what, refreshPicture);
+    refreshPicture();
+  }
+
+  // Which picture is which screen: its stream carries the screen's id in what goes to the others (JOIN-A-ROOM.md). A browser
+  // cannot give a stream an id itself, so it is written in just before the offer or answer is signed.
+  function nameStreams(sdp) {
+    let named = sdp;
+    for (const [id, stream] of localStreams) named = named.split(stream.id).join(id);
+    return named;
+  }
+
+  const sends = (track) => track.readyState === 'live' && !track.muted;
+
+  // The picture of one screen, from here or from whoever shares it. Older pages do not name theirs: when somebody sends one
+  // picture and shares one screen, that is it.
+  function pictureOf(surfaceId) {
+    const own = localStreams.get(surfaceId);
+    if (own) return own;
+    let unnamed = null;
+    for (const entry of peerConnections.values()) {
+      const sent = entry.pc.getReceivers().map((r) => r.track).filter((t) => t?.kind === 'video' && sends(t));
+      const track = sent.find((t) => pictures.get(t) === surfaceId);
+      if (track) return new MediaStream([track]);
+      const isTheirs = surfaces.get(surfaceId)?.owner_actor === entry.remoteId;
+      if (isTheirs || !unnamed) unnamed = sent.find((t) => !surfaces.has(pictures.get(t))) ?? unnamed;
+    }
+    return unnamed && new MediaStream([unnamed]);
   }
 
   function showPicture(stream) {
+    const [track] = stream.getVideoTracks();
+    if (videoEl.srcObject?.getVideoTracks()[0] === track) return;
     videoEl.srcObject = stream;
     fallbackImg.style.display = 'none';
     emptyState.style.display = 'none';
     ensureVideoPlaying();
   }
 
-  // Keep the picture on a live stream: this side's own share, else any remote track still sending.
+  // The picture is the screen this page looks at. While that one is still on its way, the one before it stays, unless it is
+  // no longer shared.
   function refreshPicture() {
-    const cur = videoEl.srcObject;
-    if (cur && cur.getVideoTracks().some((t) => t.readyState === 'live')) return;
-    for (const stream of localStreams.values()) {
-      if (stream.getVideoTracks().some((t) => t.readyState === 'live')) {
-        showPicture(stream);
-        return;
-      }
-    }
-    for (const entry of peerConnections.values()) {
-      for (const receiver of entry.pc.getReceivers()) {
-        const t = receiver.track;
-        if (t && t.kind === 'video' && t.readyState === 'live' && !t.muted) {
-          showPicture(new MediaStream([t]));
-          return;
-        }
-      }
-    }
+    const stream = pictureOf(activeSurfaceId);
+    if (stream) return showPicture(stream);
+    const [now] = videoEl.srcObject?.getVideoTracks() ?? [];
+    const isGone = seenSurfaces.has(pictures.get(now)) && !surfaces.has(pictures.get(now));
+    if (now?.readyState === 'live' && activeSurfaceId && !isGone) return;
     videoEl.srcObject = null;
     emptyState.style.display = '';
   }
@@ -2346,10 +2411,7 @@ function initViewer() {
         stopLocalSurface(surfaceId);
       });
       surfaces.set(pub.surface.surface_id, pub.surface);
-      activeSurfaceId = pub.surface.surface_id;
-      showPicture(stream);
-      renderSurfaceSwitcher();
-      if (aiModal && !aiModal.hidden) renderAiPanel();
+      surfacesChanged(pub.surface.surface_id);
       // The share message goes first: a track that could not be sent reports itself during the sync, and
       // that message must be the one left on screen.
       toast(`Sharing ${pub.surface.title}`);
@@ -2417,10 +2479,7 @@ function initViewer() {
   function removeRemoteSurface(surfaceId) {
     surfaces.delete(surfaceId);
     if (localStreams.has(surfaceId)) stopLocalTracks(surfaceId);
-    if (activeSurfaceId === surfaceId) activeSurfaceId = surfaces.keys().next().value ?? null;
-    renderSurfaceSwitcher();
-    if (aiModal && !aiModal.hidden) renderAiPanel();
-    refreshPicture();
+    surfacesChanged();
   }
 
   function stopLocalTracks(surfaceId) {
@@ -2439,9 +2498,7 @@ function initViewer() {
     if (!localStreams.has(surfaceId)) return;
     stopLocalTracks(surfaceId);
     surfaces.delete(surfaceId);
-    if (activeSurfaceId === surfaceId) activeSurfaceId = surfaces.keys().next().value ?? null;
-    renderSurfaceSwitcher();
-    refreshPicture();
+    surfacesChanged();
     try {
       await api(`/rooms/${encodeURIComponent(roomId)}/surfaces/${encodeURIComponent(surfaceId)}`, null, 'DELETE');
     } catch {}
@@ -2466,10 +2523,7 @@ function initViewer() {
     renderPeerPresenceStrip();
     surfaces.clear();
     for (const s of snap.surfaces || []) surfaces.set(s.surface_id, s);
-    if (!activeSurfaceId || !surfaces.has(activeSurfaceId)) {
-      activeSurfaceId = surfaces.has(snap.active_surface_id) ? snap.active_surface_id : (surfaces.keys().next().value ?? null);
-    }
-    renderSurfaceSwitcher();
+    surfacesChanged(!surfaces.has(activeSurfaceId) && surfaces.has(snap.active_surface_id) ? snap.active_surface_id : null);
     for (const layers of Object.values(snap.layers || {})) {
       for (const layer of layers || []) {
         for (const item of layer.items || []) {
@@ -2507,7 +2561,7 @@ function initViewer() {
     forgetPerson(actorId);
   }
 
-  const marksOf = (state, actorId) => (state.operations || []).filter((op) => op.madeBy === actorId).map((op) => op.id);
+  const marksOf = (state, actorId) => (state.operations || []).filter((op) => op.madeBy === actorId);
 
   function takeCursorAway(actorId) {
     const cursors = { ...(bridge.getState().cursors || {}) };
@@ -2519,15 +2573,16 @@ function initViewer() {
   function dropPersonInk(actorId) {
     if (!bridge) return;
     const st = bridge.getState();
-    const refs = marksOf(st, actorId);
+    const marks = marksOf(st, actorId);
     const items = itemsMadeBy(st.items, actorId);
     withRemoteGuard(() => {
       for (const item of items) bridge.removeItem(item.id);
       takeCursorAway(actorId);
-      if (refs.length > 0) {
+      for (const address of new Set(marks.map((op) => op.target.address))) {
+        const refs = marks.filter((op) => op.target.address === address).map((op) => op.id);
         bridge.pushOperation({
-          id: `removed:${actorId}:${Date.now()}`,
-          target: st.target || { address: 'screen:primary' },
+          id: `removed:${actorId}:${address}:${Date.now()}`,
+          target: { address },
           made_by: actorId,
           layer_path: `/actors/${actorId}`,
           created_at: new Date().toISOString(),
@@ -2570,9 +2625,7 @@ function initViewer() {
     if (eventName === 'surface.published') {
       const { surface } = data;
       surfaces.set(surface.surface_id, surface);
-      activeSurfaceId = surface.surface_id;
-      renderSurfaceSwitcher();
-      if (aiModal && !aiModal.hidden) renderAiPanel();
+      surfacesChanged(surface.surface_id);
     } else if (eventName === 'surface.removed') {
       removeRemoteSurface(data.surface_id);
     } else if (eventName === 'peer.joined') {

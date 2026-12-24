@@ -16,7 +16,7 @@ struct SharedMicrophoneTests {
         let samples: [Int16] = [0, 16_384, -16_384, 32_767]
         let buffer = try #require(PCMConverter.floatBuffer(samples))
         #expect(buffer.frameLength == 4 && buffer.format.sampleRate == 24_000)
-        #expect((0..<4).map { buffer.floatChannelData![0][$0] } == [0, 0.5, -0.5, 32_767.0 / 32_768])
+        #expect((0..<4).map { buffer.floatChannelData![0][$0] } == [0, 0.5, -0.5, Float(32_767) / 32_768])
     }
 
     @Test func withNobodyElseTheAppHearsAsBefore() {

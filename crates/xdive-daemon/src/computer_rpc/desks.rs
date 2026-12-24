@@ -69,8 +69,8 @@ impl ComputerRpcHub {
         }
     }
 
-    /// The screen of whoever asks: their own desktop when they have one, else the one everybody shares.
-    pub fn screen_of(self: &Arc<Self>, state: &DaemonState, req: &Map<String, Value>) -> Result<Arc<ComputerRpcHub>, DaemonError> {
+    /// The desktop of whoever asks, when they have one.
+    pub(super) fn desk_of(&self, state: &DaemonState, req: &Map<String, Value>) -> Option<String> {
         // Who really calls comes first: nobody gets another AI's desktop by naming it.
         let names = match text(req, "client") {
             Some(client) => {
@@ -79,10 +79,13 @@ impl ComputerRpcHub {
             }
             None => spellings([who(req).as_str()].into_iter()),
         };
+        self.desks().iter().find(|desk| desk.of.iter().any(|of| names.contains(of))).map(|desk| desk.id.clone())
+    }
+
+    /// The screen of whoever asks: their own desktop when they have one, else the one everybody shares.
+    pub fn screen_of(self: &Arc<Self>, state: &DaemonState, req: &Map<String, Value>) -> Result<Arc<ComputerRpcHub>, DaemonError> {
+        let Some(id) = self.desk_of(state, req) else { return Ok(Arc::clone(self)) };
         let mut desks = self.desks();
-        let Some(id) = desks.iter().find(|desk| desk.of.iter().any(|of| names.contains(of))).map(|desk| desk.id.clone()) else {
-            return Ok(Arc::clone(self));
-        };
         let deadline = Instant::now() + Duration::from_millis(MS_TO_OPEN);
         let mut has_asked = false;
         loop {
@@ -294,5 +297,8 @@ mod tests {
         all.know_desks(&json!({ "desktops": [{ "id": "d2", "of": ["present:mcp_kai"] }] }));
         assert_eq!(sees(&state, "mcp_nova"), Ok(1), "without a desktop it sees what everybody sees");
         assert_eq!(sees(&state, "mcp_kai"), Ok(22));
+        // Whoever made it, the AI is told the same.
+        let told = |client: &str| all.op_virtual_display(&state, json!({ "client": client, "action": "status" }).as_object().unwrap()).unwrap().to_string();
+        assert!(told("mcp_kai").contains("a desktop of your own.") && told("mcp_nova").contains("no desktop"));
     }
 }
