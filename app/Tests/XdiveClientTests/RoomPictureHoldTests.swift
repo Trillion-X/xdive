@@ -22,7 +22,7 @@ private func heldPicture() -> CVPixelBuffer {
 @Test func aKeepOutChoiceDropsTheStoredPictureUntilTheNewFilterIsIn() {
     let clock = HoldClock()
     let count = HoldCount()
-    let sink = RoomPictureSink(clock: { clock.now }) { _, _ in count.delivered += 1 }
+    let sink = RoomPictureSink(clock: { clock.now }) { if $2 != .sharper { count.delivered += 1 } }
     sink.push(heldPicture())
     #expect(sink.latestPicture() != nil)
     sink.hold()

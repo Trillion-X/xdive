@@ -8,7 +8,7 @@ import Foundation
 @MainActor
 final class RoomSharedScreen {
     let surfaceID: String
-    let track: RTCVideoTrack
+    private let tracks: [RoomPictureWay: RTCVideoTrack]
     private let backend: any ActorSurfaceBufferCaptureBackend
     private let sink: RoomPictureSink
     private var token: ActorSurfaceStreamToken?
@@ -26,12 +26,18 @@ final class RoomSharedScreen {
     init(surfaceID: String, keepOut: ScreenKeepOutInputs, factory: RTCPeerConnectionFactory,
          backend: any ActorSurfaceBufferCaptureBackend, onEnded: @escaping @MainActor (String) -> Void) {
         (self.surfaceID, self.backend, self.onEnded, keepOutNow) = (surfaceID, backend, onEnded, keepOut)
-        let source = factory.videoSource(forScreenCast: true), capturer = RTCVideoCapturer(delegate: source)
-        track = factory.videoTrack(with: source, trackId: "xdive-screen-\(surfaceID)")
-        sink = RoomPictureSink { buffer, timeStampNs in
-            source.capturer(capturer, didCapture: RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: buffer), rotation: ._0, timeStampNs: timeStampNs))
+        // The shared encoder knows itself how a screen is sent best. WebRTC's own ones have to be told that it is one.
+        let sources = RoomPictureWay.allCases.map { way in (way, factory.videoSource(forScreenCast: way == .own)) }
+        tracks = Dictionary(uniqueKeysWithValues: sources.map { way, source in (way, factory.videoTrack(with: source, trackId: "xdive-screen-\(surfaceID)-\(way)")) })
+        let takers = sources.map { way, source in (way, source, RTCVideoCapturer(delegate: source)) }
+        sink = RoomPictureSink { picture, timeStampNs, reason in
+            SharedVideoEncoder.mark(picture, screen: surfaceID)
+            let frame = RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: picture), rotation: ._0, timeStampNs: timeStampNs)
+            for (way, source, capturer) in takers where reason != .sharper || way == .shared { source.capturer(capturer, didCapture: frame) }
         }
     }
+
+    func track(_ way: RoomPictureWay) -> RTCVideoTrack? { tracks[way] }
 
     /// False, and nothing is captured, when the chosen window or display is not there, or this was stopped meanwhile.
     func start(actorID: String, scopeID: String, scopeTarget: String?) async -> Bool {
@@ -98,9 +104,7 @@ final class RoomSharedScreen {
     func restartStill() { sink.restartStill() }
     func counts() -> (pushed: Int, handed: Int) { sink.counts() }
     /// The longer side of the picture, in pixels.
-    var longestSide: Int {
-        sink.latestPicture().map { max(CVPixelBufferGetWidth($0), CVPixelBufferGetHeight($0)) } ?? RoomVideoSender.maxEdgePx
-    }
+    var longestSide: Int { sink.longestSide ?? RoomVideoSender.maxEdgePx }
 
     // MARK: Kept out
 

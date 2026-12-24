@@ -836,7 +836,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         output: ActorSurfaceOutput,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
-        guard hasScreenRecordingAccess else { return nil }
+        guard hasScreenRecordingAccess, !output.isBuffers || AXPermission.trusted else { return nil }
         guard !Task.isCancelled else { return nil }
 
         do {
@@ -852,7 +852,8 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
                 pixelsPerPoint: CGFloat(filter.pointPixelScale),
                 maxEdgePx: maxEdgePx,
                 maxFPS: maxFPS,
-                showsCursor: Self.windowShowsCursor(buffers: output.isBuffers)
+                showsCursor: Self.windowShowsCursor(buffers: output.isBuffers),
+                isForOthers: output.isBuffers
             )
 
             let trimmedTitle = candidate.title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1031,7 +1032,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         showsPointer: Bool = true,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
-        guard hasScreenRecordingAccess else { return nil }
+        guard hasScreenRecordingAccess, !output.isBuffers || AXPermission.trusted else { return nil }
         guard !Task.isCancelled else { return nil }
 
         // A freshly created CGVirtualDisplay can take ~50-150ms to surface in SCShareableContent.
@@ -1064,7 +1065,8 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
             pixelsPerPoint: CGFloat(filter.pointPixelScale),
             maxEdgePx: maxEdgePx,
             maxFPS: maxFPS,
-            showsCursor: showsPointer
+            showsCursor: showsPointer,
+            isForOthers: output.isBuffers
         )
 
         let queue = DispatchQueue(label: "ai.xdive.surface.display.\(displayID)", qos: .userInitiated)
@@ -1148,7 +1150,8 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         pixelsPerPoint: CGFloat,
         maxEdgePx: Int,
         maxFPS: Int,
-        showsCursor: Bool
+        showsCursor: Bool,
+        isForOthers: Bool
     ) -> SCStreamConfiguration {
         let cfg = SCStreamConfiguration()
         let size = pictureSize(points: points, pixelsPerPoint: pixelsPerPoint, maxEdgePx: maxEdgePx)
@@ -1159,6 +1162,13 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         cfg.scalesToFit = true
         cfg.showsCursor = showsCursor
         cfg.queueDepth = 3
+        if isForOthers {
+            // As the video chip takes it. A program that isn't told which colours these are takes them for the ones they are.
+            cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            cfg.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_601_4
+            cfg.colorSpaceName = CGColorSpace.sRGB
+            cfg.queueDepth = 5  // up to three are held: one that is asked about, one at the chip, and the last one shown
+        }
         return cfg
     }
 }

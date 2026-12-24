@@ -800,8 +800,14 @@ final class LiveSurfaceShareController: ObservableObject {
         isStreamingMedia = started
         if started { connectCursors(roomID: roomID) }
         if !started, isSharing, self.roomID == roomID {
-            await endSharing("Nothing was shared. \(name) isn't open.")
+            await endSharing(whyNothing(name))
         }
+    }
+
+    /// macOS doesn't let xDive see the screen, or find the passwords on it. If it does, what was chosen is gone.
+    private func whyNothing(_ name: String) -> String {
+        let missing = appState.flatMap { InputReadiness.blocking($0.currentPermissions(), for: .typed) }
+        return "Nothing was shared. " + (missing?.full ?? "\(name) isn't open.")
     }
 
     /// Sharing started: this computer's cursors go to the room through `itemReporter`, and friends' cursors show here.
@@ -994,7 +1000,7 @@ final class LiveSurfaceShareController: ObservableObject {
         }
         guard isInFriendsRoom else { return }
         sharedInRoom = id
-        joinError = id != nil ? nil : guestRoom.mayPoint ? "Nothing was shared. \(name) isn't open."
+        joinError = id != nil ? nil : guestRoom.mayPoint ? whyNothing(name)
             : "Your link only lets you watch and listen. Ask for one that lets you join in."
     }
 

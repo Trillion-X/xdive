@@ -4,11 +4,24 @@ import Foundation
 /// Hands each picture to WebRTC from the capture queue. Lock-protected, so the main actor is never waited for:
 /// a busy interface cannot stall the picture or hold capture buffers. close() ends delivery at once, from any thread.
 final class RoomPictureSink: @unchecked Sendable {
-    typealias Deliver = (CVPixelBuffer, Int64) -> Void
+    /// Why a picture goes out.
+    enum Reason {
+        case new
+        /// The screen stands still. The same picture goes again right away, a while long, and gets sharper each time (SharedVideoEncoder).
+        case sharper
+        /// The same picture for everybody, twice a second.
+        case still
+    }
+    typealias Deliver = (CVPixelBuffer, Int64, Reason) -> Void
+
+    /// How soon a picture goes again to get sharper, how often, and for how long. A film has a new one before that.
+    static let sharperAfter = 0.05, sharperEvery = 1.0 / 60, sharperFor = 2.0
 
     private let lock = NSLock()
     private var deliver: Deliver?
     private var latest: CVPixelBuffer?
+    /// The longer side of the last picture, in pixels. Kept when the picture is not.
+    private var longest: Int?
     private var pacer = StillPicturePacer()
     private let clock: () -> TimeInterval
     /// Pictures that came in from capture, and pictures handed to WebRTC (counts for the measurement).
@@ -16,6 +29,10 @@ final class RoomPictureSink: @unchecked Sendable {
     private var handed = 0
     /// A keep-out choice is being applied: no picture is kept or sent until the new filter is in.
     private var held = false
+    /// When the last new one came, or somebody who has none yet, and what makes the last one sharper after that.
+    private var changedAt = 0.0
+    private var sharpening: DispatchSourceTimer?
+    private let queue = DispatchQueue(label: "ai.xdive.room-picture-sink", qos: .userInteractive)
 
     init(clock: @escaping () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }, deliver: @escaping Deliver) {
         self.clock = clock
@@ -27,11 +44,46 @@ final class RoomPictureSink: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         pushed += 1
-        guard !held, let deliver else { return }
+        guard !held, deliver != nil else { return }
         latest = buffer
-        pacer.noteSent(now: clock())
-        handed += 1
-        deliver(buffer, Int64(DispatchTime.now().uptimeNanoseconds))
+        longest = max(CVPixelBufferGetWidth(buffer), CVPixelBufferGetHeight(buffer))
+        send(.new)
+        sharpen()
+    }
+
+    /// Holding the lock. Its time is that of its sending, so pictures are never older than the one before.
+    private func send(_ reason: Reason) {
+        guard !held, let deliver, let latest else { return }
+        if reason != .sharper {
+            pacer.noteSent(now: clock())
+            handed += 1
+        }
+        deliver(latest, Int64(DispatchTime.now().uptimeNanoseconds), reason)
+    }
+
+    // MARK: Sharper
+
+    /// Holding the lock.
+    private func sharpen() {
+        changedAt = clock()
+        guard sharpening == nil else { return }
+        let timer = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
+        timer.schedule(deadline: .now() + Self.sharperEvery, repeating: Self.sharperEvery, leeway: .milliseconds(1))
+        timer.setEventHandler { [weak self] in self?.sharperIfStill() }
+        timer.resume()
+        sharpening = timer
+    }
+
+    /// Every sixtieth of a second for as long as something moves, and a while after.
+    func sharperIfStill() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let timer = sharpening else { return }
+        let since = clock() - changedAt
+        if held || latest == nil || since > Self.sharperFor {
+            timer.cancel()
+            sharpening = nil
+        } else if since >= Self.sharperAfter { send(.sharper) }
     }
 
     func counts() -> (pushed: Int, handed: Int) {
@@ -44,19 +96,22 @@ final class RoomPictureSink: @unchecked Sendable {
     func resendIfDue() {
         lock.lock()
         defer { lock.unlock() }
-        guard !held, let deliver, let latest else { return }
-        let now = clock()
-        guard pacer.isDue(now: now) else { return }
-        pacer.noteSent(now: now)
-        handed += 1
-        deliver(latest, Int64(DispatchTime.now().uptimeNanoseconds))
+        guard pacer.isDue(now: clock()) else { return }
+        send(.still)
     }
 
-    /// Someone (re)connected: the still picture is due at once.
+    /// Someone (re)connected: the still picture is due at once, and gets sharp for them too.
     func restartStill() {
         lock.lock()
         defer { lock.unlock() }
         pacer.sendNext()
+        if !held, latest != nil { sharpen() }
+    }
+
+    var longestSide: Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        return longest
     }
 
     func latestPicture() -> CVPixelBuffer? {
@@ -87,5 +142,7 @@ final class RoomPictureSink: @unchecked Sendable {
         defer { lock.unlock() }
         deliver = nil
         latest = nil
+        sharpening?.cancel()
+        sharpening = nil
     }
 }

@@ -46,9 +46,10 @@ final class SafePictures: @unchecked Sendable {
     }
 
     /// What else is black while nobody can tell where a secret goes: every window of the app that has the keyboard, or of the
-    /// only app that is shared as long as that one isn't known.
+    /// only app that is shared as long as that one isn't known. Everything, while macOS lets nobody look for passwords.
     static func unknown(_ why: SecureFieldMask.Hold, _ now: PictureGate.Moment, in scope: SecureFieldMask.Scope,
                         _ windows: (pid_t) -> [PictureGate.Window]) -> [CGRect] {
+        if why == .noAccess { return [CGRect(x: -1e6, y: -1e6, width: 2e6, height: 2e6)] }
         var app = now.isSecret || why == .noBounds ? now.front : nil
         if case .app(let only) = scope, app != only { app = why == .appUnknown ? only : nil }  // it is typed elsewhere
         return app.map(windows)?.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) } ?? []

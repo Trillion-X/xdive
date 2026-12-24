@@ -538,15 +538,20 @@ public final class RoomVideoSender {
     /// What onStopped says when the room is closed or this person was removed from it.
     public static let roomClosed = "room closed"
     /// The longer side of the picture, in pixels, at most. Shown at the real size up to this.
-    public static let maxEdgePx = 2560
+    public static let maxEdgePx = 3840
     /// Pictures a second. The screen is captured no faster than this.
-    public static let maxFPS = 60
-    /// The room's video setting, `max_bitrate_bps` in surface-policies.json (6 Mbps). Used when the row lacks it.
-    public static let rowMaxBitrateBps = 6_000_000
+    public static let maxFPS = 120
+    /// The room's video setting, `max_bitrate_bps` in surface-policies.json (60 Mbps). Used when the row lacks it.
+    public static let rowMaxBitrateBps = 60_000_000
     /// A cursor waits while more than this is still queued on its channel; the newest one then replaces it.
     private static let cursorBacklogBytes: UInt64 = 65_536
 
-    private static let sslReady: Bool = RTCInitializeSSL()
+    private static let isReady: Bool = {
+        // Every picture is shown as soon as it is there. By itself WebRTC waits, so that they come more evenly.
+        let atOnce = "min_ms:0,max_ms:0"
+        RTCInitFieldTrialDictionary(["WebRTC-ForceSendPlayoutDelay": atOnce, "WebRTC-ForcePlayoutDelay": atOnce])
+        return RTCInitializeSSL()
+    }()
 
     public private(set) var isRunning = false
     /// Where room messages and surface updates go. The view sets it to the daemon's call.
@@ -556,8 +561,8 @@ public final class RoomVideoSender {
     /// The most bits per second each person's video may take; a slow connection goes below it by itself.
     /// nil leaves WebRTC's own 2.5 Mbps, which drops a third of the pictures at 1080p. Only measurements use nil.
     public var maxBitrateBps: Int? = rowMaxBitrateBps
-    /// What a new connection is taken to manage before WebRTC has measured it. nil: WebRTC's own low start, from which it climbs.
-    public var startBitrateBps: Int?
+    /// What a new connection is taken to manage before WebRTC has measured it, a moment later. nil: WebRTC's own low start.
+    public var startBitrateBps: Int? = 2_000_000
 
     /// Where the shared window or display is now, in the points all screens share: at once if known, then on each change.
     public var onSurfaceMoved: (@MainActor (CGRect) -> Void)? {
@@ -610,14 +615,14 @@ public final class RoomVideoSender {
         personKeyFile: URL? = nil,
         guestKeys: URL? = nil
     ) {
-        _ = Self.sslReady
+        _ = Self.isReady
         self.guestKeys = guestKeys
         personKey = Task.detached { personKeyFile.flatMap { try? RoomPersonKey.kept(in: $0) } }
         self.captureBackend = captureBackend
         self.room = room
         self.factory = RTCPeerConnectionFactory(
-            encoderFactory: RTCDefaultVideoEncoderFactory(),
-            decoderFactory: RTCDefaultVideoDecoderFactory()
+            encoderFactory: SharedVideoEncoder(),
+            decoderFactory: VideoDecoders()
         )
     }
 
@@ -810,6 +815,7 @@ public final class RoomVideoSender {
     // MARK: Room
 
     private func openRoom(_ target: Target, run: UUID) {
+        Task.detached { SharedVideoEncoder.getReady() }
         keepaliveTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -1048,6 +1054,7 @@ public final class RoomVideoSender {
     /// answer is checked. True when one was added, which needs a new offer.
     @discardableResult
     private func ensureVideoSenders(_ link: RoomViewerLink) -> Bool {
+        let isFirst = link.videoSenders.isEmpty
         var added = false
         for surfaceID in shares.keys.sorted() where link.videoSenders[surfaceID] == nil {
             let ini = RTCRtpTransceiverInit()
@@ -1059,25 +1066,32 @@ public final class RoomVideoSender {
             sizePicture(link, surfaceID)
             added = true
         }
-        if added, let startBitrateBps { link.pc.setBweMinBitrateBps(nil, currentBitrateBps: NSNumber(value: startBitrateBps), maxBitrateBps: nil) }
+        if added, isFirst {
+            // WebRTC tests a line only up to the most it is told here, and up to 5 Mbps when it is told nothing.
+            link.pc.setBweMinBitrateBps(nil, currentBitrateBps: startBitrateBps.map { NSNumber(value: $0) }, maxBitrateBps: maxBitrateBps.map { NSNumber(value: $0) })
+        }
         return added
     }
 
-    /// In full, small or not at all, on this person's connection only.
+    /// In full, small or not at all, and made the way their program reads it, on this person's connection only.
     private func sizePicture(_ link: RoomViewerLink, _ surfaceID: String) {
         guard let sender = link.videoSenders[surfaceID], let share = shares[surfaceID] else { return }
-        let parameters = sender.parameters
+        let parameters = sender.parameters, size = link.size(of: surfaceID)
+        let way = RoomPictureWay(size, codecs: parameters.codecs.map(\.name))
         for encoding in parameters.encodings {
-            link.size(of: surfaceID).set(encoding, longestSide: Double(share.longestSide), maxFPS: Self.maxFPS, maxBitrateBps: maxBitrateBps)
+            size.set(encoding, way, longestSide: Double(share.longestSide), maxFPS: Self.maxFPS, maxBitrateBps: maxBitrateBps)
         }
-        parameters.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainFramerate.rawValue)
+        // The shared encoder makes the best of a slow line itself.
+        let degrade: RTCDegradationPreference = way == .own ? .maintainFramerate : .disabled
+        parameters.degradationPreference = NSNumber(value: degrade.rawValue)
         sender.parameters = parameters
+        // Not before both programs agreed on what is sent.
+        let track = RoomPeerRules.pictureSender(verified: link.verified && !parameters.codecs.isEmpty, track: share.track(way))
+        if sender.track?.trackId != track?.trackId { sender.track = track }
     }
 
     private func gate(_ link: RoomViewerLink) {
-        for (surfaceID, sender) in link.videoSenders {
-            sender.track = RoomPeerRules.pictureSender(verified: link.verified, track: shares[surfaceID]?.track)
-        }
+        for surfaceID in link.videoSenders.keys { sizePicture(link, surfaceID) }
     }
 
     private func negotiate(_ link: RoomViewerLink) async {
@@ -1643,10 +1657,11 @@ public final class RoomVideoSender {
         return number.map { CGDirectDisplayID($0.uint32Value) }
     }
 
-    /// VP9 first, then VP8: the browser answers with the first one it can play.
+    /// What the video chip makes first, then VP9 and VP8: the other program answers with the first one it can play. RTX is no
+    /// picture: with it a lost part is sent again, and the line is tested.
     static func codecPreferences(_ factory: RTCPeerConnectionFactory) -> [RTCRtpCodecCapability] {
         let all = factory.rtpSenderCapabilities(forKind: "video").codecs
-        return ["VP9", "VP8"].flatMap { name in all.filter { $0.name.uppercased() == name } }
+        return ["H265", "H264", "VP9", "VP8", "RTX"].flatMap { name in all.filter { $0.name.uppercased() == name } }
     }
 
     static func iceServer(_ entry: [String: Any]) -> RTCIceServer {

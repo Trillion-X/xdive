@@ -101,10 +101,13 @@ import Testing
 
     @Test func theVideoGoesOnWhileNobodyCanTell() throws {
         let road = Road(), picture = Self.picture()
-        for why in [SecureFieldMask.Hold.focusedUnknown, .noAccess, .webFieldUnknown] {
+        for why in [SecureFieldMask.Hold.focusedUnknown, .webFieldUnknown] {
             road.found = .hold(why)
             #expect(road.take(picture) === picture)
         }
+        // Without Accessibility nothing is known of any app, so friends see nothing.
+        road.found = .hold(.noAccess)
+        #expect(Self.light(try #require(road.take(picture))).allSatisfy { $0.allSatisfy { $0 == 16 } })
         // What is known is black all the same.
         road.found = .init(verdict: .hold(.webPageHidden), known: [Self.field])
         #expect(Self.light(try #require(road.take(picture)))[20][20] == 16)
@@ -131,6 +134,11 @@ import Testing
         #expect(SafePictures.unknown(.focusedUnknown, .init(front: 42, isSecret: false), in: .app(42), windows).isEmpty)
         #expect(SafePictures.unknown(.appUnknown, .init(front: 42, isSecret: false), in: .app(7), windows).count == 1, "nobody knows that app yet")
         #expect(SafePictures.unknown(.appUnknown, .init(front: 42, isSecret: false), in: .screen(front: 42), windows).isEmpty, "the ones nobody knows are named")
+        for scope in [SecureFieldMask.Scope.screen(front: 42), .app(7)] {
+            let all = SafePictures.unknown(.noAccess, .init(front: 42, isSecret: false), in: scope, windows)
+            let black = PictureGate.covers(fields: all, width: 3456, height: 2234, area: DisplayGeometry(id: 1, x: -1728, y: 200, widthPt: 1728, heightPt: 1117, scale: 2))
+            #expect(black?.map(\.rect) == [CGRect(x: 0, y: 0, width: 3456, height: 2234)], "without Accessibility nobody can say where a password is")
+        }
     }
 
     @Test func aPictureFromBeforeTheKeepOutChoiceIsNotShown() {

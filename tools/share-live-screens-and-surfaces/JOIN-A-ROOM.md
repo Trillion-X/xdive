@@ -175,6 +175,8 @@ Other values of `event_type` are stickers and cards on the board. Whatever you d
 They are plain WebRTC tracks, locked between the two of you by WebRTC itself.
 
 - **To get them:** answer the offers that bring them. Take VP8 and H.264 pictures and Opus sound; more kinds are welcome.
+  The Mac app sends the first of H.265, H.264, VP9 and VP8 that you take. The first two are made once for everybody, as large as
+  the screen and up to 120 a second. Say H.265 level 5.2 (`level-id=156`) or higher if you can show that many; otherwise you get 60.
   A video track is a shared screen, and a person may send more than one. Its stream id (the first word after `a=msid:`) is the
   `surface_id`, so you know which picture is which. An audio track with a screen's id is that screen's sound; any other is their
   voice. Play every one.

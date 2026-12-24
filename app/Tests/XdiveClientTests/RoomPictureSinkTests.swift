@@ -13,13 +13,18 @@ private func picture() -> CVPixelBuffer {
     return pb!
 }
 
+/// The repeats that make a still picture sharper are counted apart: a timer sends them.
 private final class Counter: @unchecked Sendable {
-    var delivered = 0
+    private let lock = NSLock()
+    private var all: [RoomPictureSink.Reason] = []
+    func add(_ why: RoomPictureSink.Reason) { lock.withLock { all.append(why) } }
+    var delivered: Int { lock.withLock { all.filter { $0 != .sharper }.count } }
+    var sharper: Int { lock.withLock { all.filter { $0 == .sharper }.count } }
 }
 
 @Test func aPictureIsDeliveredFromTheCallingThreadAndKeptAsTheLatest() {
     let counter = Counter()
-    let sink = RoomPictureSink(clock: { 0 }) { _, _ in counter.delivered += 1 }
+    let sink = RoomPictureSink(clock: { 0 }) { counter.add($2) }
     let pb = picture()
     sink.push(pb)
     #expect(counter.delivered == 1)
@@ -29,7 +34,7 @@ private final class Counter: @unchecked Sendable {
 @Test func closingStopsEveryDeliveryAtOnce() {
     let counter = Counter()
     let clock = FakeClock()
-    let sink = RoomPictureSink(clock: { clock.now }) { _, _ in counter.delivered += 1 }
+    let sink = RoomPictureSink(clock: { clock.now }) { counter.add($2) }
     sink.push(picture())
     sink.close()
     sink.push(picture())
@@ -44,7 +49,7 @@ private final class Counter: @unchecked Sendable {
 @Test func theStillPictureIsSentAgainOnlyAfterHalfASecondWithoutAPicture() {
     let counter = Counter()
     let clock = FakeClock()
-    let sink = RoomPictureSink(clock: { clock.now }) { _, _ in counter.delivered += 1 }
+    let sink = RoomPictureSink(clock: { clock.now }) { counter.add($2) }
     sink.push(picture())
     clock.now += 0.4
     sink.resendIfDue()
@@ -57,7 +62,7 @@ private final class Counter: @unchecked Sendable {
 @Test func aNewConnectionGetsTheStillPictureAtOnce() {
     let counter = Counter()
     let clock = FakeClock()
-    let sink = RoomPictureSink(clock: { clock.now }) { _, _ in counter.delivered += 1 }
+    let sink = RoomPictureSink(clock: { clock.now }) { counter.add($2) }
     sink.push(picture())
     clock.now += 0.1
     sink.restartStill()
@@ -65,13 +70,57 @@ private final class Counter: @unchecked Sendable {
     #expect(counter.delivered == 2)
 }
 
+@Test func aPictureThatStandsStillComesAgainRightAwayForAWhile() {
+    let counter = Counter()
+    let clock = FakeClock()
+    let sink = RoomPictureSink(clock: { clock.now }) { counter.add($2) }
+    sink.push(picture())
+    sink.sharperIfStill()
+    #expect(counter.sharper == 0, "the next one may be on its way")
+    clock.now += 0.1
+    sink.sharperIfStill()
+    #expect(counter.sharper >= 1 && counter.delivered == 1)
+    clock.now += 2
+    sink.sharperIfStill()
+    let sharp = counter.sharper
+    sink.sharperIfStill()
+    #expect(counter.sharper == sharp, "it is sharp by then")
+    sink.restartStill()
+    clock.now += 0.1
+    sink.sharperIfStill()
+    #expect(counter.sharper > sharp, "somebody came who has none yet")
+}
+
+/// The owner keeps something out: a repeat that was due before that doesn't go out after it.
+@Test func aRepeatThatWasDueNeverGoesOutAfterAKeepOutChoice() async throws {
+    let counter = Counter()
+    let sink = RoomPictureSink { counter.add($2) }
+    for _ in 0..<20 {
+        sink.push(picture())
+        try await Task.sleep(for: .milliseconds(Int.random(in: 45...75)))  // about when the first repeats are due
+        sink.hold()
+        let before = (counter.delivered, counter.sharper)
+        sink.sharperIfStill()
+        sink.restartStill()
+        sink.resendIfDue()
+        try await Task.sleep(for: .milliseconds(40))
+        sink.release()
+        sink.sharperIfStill()
+        sink.resendIfDue()
+        #expect((counter.delivered, counter.sharper) == before, "not even once the new filter is in: only a new picture has it")
+    }
+    #expect(counter.sharper > 0)
+}
+
 @Suite struct SharedPictureSizeTests {
     @Test func aSharpScreenIsSentInItsRealPixels() {
         // A 3456 x 2234 screen that macOS calls 1728 x 1117 points: up to the limit, not at half.
-        let screen = ScreenCaptureKitSurfaceBackend.pictureSize(points: CGSize(width: 1728, height: 1117), pixelsPerPoint: 2, maxEdgePx: 2560)
-        #expect(screen == (2560, 1655))
+        let screen = ScreenCaptureKitSurfaceBackend.pictureSize(points: CGSize(width: 1728, height: 1117), pixelsPerPoint: 2, maxEdgePx: RoomVideoSender.maxEdgePx)
+        #expect(screen == (3456, 2234))
+        let large = ScreenCaptureKitSurfaceBackend.pictureSize(points: CGSize(width: 2560, height: 1440), pixelsPerPoint: 2, maxEdgePx: RoomVideoSender.maxEdgePx)
+        #expect(large == (3840, 2160))
         // A small window on it has every pixel it shows.
-        let window = ScreenCaptureKitSurfaceBackend.pictureSize(points: CGSize(width: 800, height: 600), pixelsPerPoint: 2, maxEdgePx: 2560)
+        let window = ScreenCaptureKitSurfaceBackend.pictureSize(points: CGSize(width: 800, height: 600), pixelsPerPoint: 2, maxEdgePx: RoomVideoSender.maxEdgePx)
         #expect(window == (1600, 1200))
     }
 
