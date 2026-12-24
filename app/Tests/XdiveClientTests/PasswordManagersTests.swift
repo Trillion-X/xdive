@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import XdiveClient
@@ -36,31 +37,44 @@ import Testing
         #expect(PasswordManagers.among([1, 2, 3, 4], but: ["com.example.safe"], app: running).isEmpty)
     }
 
-    /// On a shared screen a manager's window is black, wherever it stands, and for a moment where it just was.
-    @Test func aManagersWindowIsCoveredOnASharedScreen() {
-        final class Now: @unchecked Sendable { var windows: [SecureFieldMask.Window] = [], time = 0.0 }
-        let now = Now()
-        let safe = CGRect(x: 10, y: 20, width: 300, height: 200), moved = safe.offsetBy(dx: 500, dy: 0)
-        now.windows = [.init(id: 1, pid: 7, rect: safe, layer: 3), .init(id: 2, pid: 8, rect: CGRect(x: 0, y: 0, width: 900, height: 900))]
-        let managers = ManagerWindows(windows: { now.windows }, isOne: { Set($0).intersection([7]) }, now: { now.time })
-        #expect(managers.toCover() == [safe])
-        (now.time, now.windows[0].rect) = (0.5, moved)
-        #expect(managers.toCover() == [safe, moved])
-        (now.time, now.windows) = (1.2, [])
-        #expect(managers.toCover() == [moved])
-        now.time = 3
-        #expect(managers.toCover().isEmpty)
+    /// The windows there are, whose each is, and which apps the pictures are made without.
+    final class Windows: @unchecked Sendable {
+        var all: [CGWindowID: pid_t] = [1: 5, 2: 8], leftOut: Set<pid_t> = [5], asked: [CGWindowID] = [], isKnown = true, isUnknown = false
+        lazy var watch = ManagerWatch(windows: { [unowned self] in isKnown ? all.keys.sorted() : nil }, owner: { [unowned self] in asked.append($0); return isUnknown ? nil : all[$0] },
+                                      isOne: { [5, 7].contains($0) }, isLeftOut: { [unowned self] in leftOut.contains($0) })
     }
 
-    /// Behind another window it is hidden already, and that window stays whole. xDive's own aren't in the picture, so they hide nothing.
-    @Test func onlyWhatIsSeenOfAManagersWindowIsCovered() {
-        let safe = CGRect(x: 0, y: 0, width: 400, height: 400), front = CGRect(x: 200, y: 0, width: 400, height: 400)
-        func covered(by pid: pid_t) -> [CGRect] {
-            ManagerWindows(windows: { [.init(id: 1, pid: pid, rect: front), .init(id: 2, pid: 7, rect: safe)] }, isOne: { _ in [7] }).toCover(without: { $0.pid == 9 })
-        }
-        let inside = CGPoint(x: 300, y: 200), left = CGPoint(x: 100, y: 200)
-        #expect(covered(by: 8).contains { $0.contains(left) } && !covered(by: 8).contains { $0.contains(inside) })
-        #expect(covered(by: 9) == [safe])
+    @Test func noPictureGoesOutBetweenAManagersFirstWindowAndTheFilterThatFollows() {
+        let now = Windows()
+        #expect(!now.watch.mayShowOne(), "one runs already, and the pictures are made without it")
+        now.all[3] = 8
+        now.all[4] = 5
+        #expect(!now.watch.mayShowOne(), "it opens another window, and so does an ordinary app")
+        // One is started while the screen is shared.
+        now.all[6] = 7
+        #expect(now.watch.mayShowOne())
+        #expect(now.watch.mayShowOne(), "until the filter has followed")
+        now.leftOut = [5, 7]
+        #expect(!now.watch.mayShowOne())
+        now.all[9] = 7
+        #expect(!now.watch.mayShowOne(), "and with every window it opens later")
+        #expect(now.asked == [1, 2, 3, 4, 6, 9], "nobody asks about the same window twice")
+        // macOS doesn't say whose a window is.
+        now.isUnknown = true
+        now.all[10] = 11
+        #expect(!now.watch.mayShowOne())
+        now.isUnknown = false
+        now.all[10] = 7
+        now.leftOut = [5]
+        #expect(now.watch.mayShowOne(), "it is asked about again until macOS does")
+        now.isKnown = false
+        #expect(now.watch.mayShowOne(), "nobody can say what is there")
+    }
+
+    @Test func macOSSaysWhichWindowsThereAreAndWhoseTheyAre() throws {
+        let all = try #require(ManagerWatch.allWindows())
+        for id in all.prefix(3) { #expect(ManagerWatch.owner(id).map { $0 > 0 } ?? true) }
+        #expect(!ManagerWatch(isLeftOut: { _ in true }).mayShowOne())
     }
 
     /// What leaves this Mac goes through the check; what the person sees of their own AIs doesn't need it.

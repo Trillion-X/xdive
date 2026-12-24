@@ -767,6 +767,19 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
         }
     }
 
+    /// A picture of how it looks now, for friends. By itself none comes while nothing changes.
+    func getNewer(_ filter: SCContentFilter, _ config: SCStreamConfiguration) async {
+        let asked = DispatchTime.now().uptimeNanoseconds
+        if let picture = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config) { safe?.take(picture, asked: asked) }
+    }
+
+    /// Nothing more goes out, and whoever shares hears why.
+    func end(_ why: String) {
+        let isOver = lock.withLock { stopped }
+        stop()
+        if !isOver { onEnded(why) }
+    }
+
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
         guard type == .screen else { return }
         lock.lock()
@@ -826,6 +839,58 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
             : "Attached window closed or unavailable"
         onEnded(reason)
     }
+}
+
+/// The filter a screen is shared with: everything but xDive itself and the apps that keep the person's passwords. When one of those
+/// opens its first window during the share, no picture goes out until the filter leaves it out too.
+private final class FriendsFilter: @unchecked Sendable {
+    private let displayID: CGDirectDisplayID, config: SCStreamConfiguration
+    private let lock = NSLock()
+    private var filter: SCContentFilter, without: Set<pid_t>
+    /// Pictures from before that were made with an older one. On the computer's own clock, in nanoseconds.
+    private var since: UInt64 = 0
+    private var isChanging = false
+    /// Only on the queue of the pictures.
+    private lazy var watch = ManagerWatch(isLeftOut: { [unowned self] in leavesOut($0) })
+    weak var stream: SCStream?
+    weak var adapter: IsolatedSCStreamAdapter?
+
+    init(_ display: SCDisplay, _ content: SCShareableContent, _ config: SCStreamConfiguration) {
+        (displayID, self.config, (filter, without)) = (display.displayID, config, Self.make(display, content))
+    }
+
+    private static func make(_ display: SCDisplay, _ content: SCShareableContent) -> (SCContentFilter, Set<pid_t>) {
+        let without = PasswordManagers.among(content.applications.map(\.processID)).union([getpid()])
+        return (SCContentFilter(display: display, excludingApplications: content.applications.filter { without.contains($0.processID) }, exceptingWindows: []), without)
+    }
+
+    var now: SCContentFilter { lock.withLock { filter } }
+    func leavesOut(_ app: pid_t) -> Bool { app == getpid() || lock.withLock { without.contains(app) } }
+
+    /// On the queue of the pictures: whether one that the screen showed then may have a password manager in it.
+    func mayShowOne(_ shown: UInt64) -> Bool {
+        guard watch.mayShowOne() else { return lock.withLock { shown < since } }
+        follow()
+        return true
+    }
+
+    private func follow() {
+        guard lock.withLock({ defer { isChanging = true }; return !isChanging }) else { return }
+        Task {
+            defer { lock.withLock { isChanging = false } }
+            guard let stream, let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
+                  let display = content.displays.first(where: { $0.displayID == displayID }) else { adapter?.end("The screen could not be checked again."); return }
+            let new = Self.make(display, content)
+            do { try await stream.updateContentFilter(new.0) } catch { adapter?.end("The screen's filter could not be changed."); return }
+            // One that was made with the old one may still be on its way, and a little newer than now.
+            let soon = 0.1
+            lock.withLock { (filter, without, since) = (new.0, new.1, DispatchTime.now().uptimeNanoseconds + UInt64(soon * 1e9)) }
+            try? await Task.sleep(for: .seconds(soon * 1.5))
+            await getNewer()
+        }
+    }
+
+    func getNewer() async { await adapter?.getNewer(now, config) }
 }
 
 /// Real macOS ScreenCaptureKit backend for isolated `virtual_display` and `desktop_independent_window` streams.
@@ -909,16 +974,16 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
             let queue = DispatchQueue(label: "ai.xdive.surface.window.\(candidate.windowID)", qos: .userInitiated)
             let stream = SCStream(filter: filter, configuration: config, delegate: adapter)
             if isForFriends {
-                adapter.safe = SafePictures(.window(candidate.windowID, of: scWindow.owningApplication?.processID ?? 0), queue: queue) { [weak adapter] in adapter?.show($0) }
+                let safe = SafePictures(.window(candidate.windowID, of: scWindow.owningApplication?.processID ?? 0), queue: queue) { [weak adapter] in adapter?.show($0) }
+                safe.gate.getNewer = { [weak adapter] in Task { await adapter?.getNewer(filter, config) } }
+                adapter.safe = safe
             }
             try stream.addStreamOutput(adapter, type: .screen, sampleHandlerQueue: queue)
             adapter.attach(stream: stream)
 
             // Seed one immediate real frame via desktopIndependentWindow screenshot so static windows
             // appear right away even before the window next repaints (still zero focus stealing).
-            if let safe = adapter.safe {
-                if let first = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config), !Task.isCancelled { safe.take(first) }
-            } else if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
+            if isForFriends { await adapter.getNewer(filter, config) } else if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
                !Task.isCancelled {
                 onFrame(ActorSurfaceFrame(
                     actorID: actorID,
@@ -981,8 +1046,6 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
         }
 
         let me = ProcessInfo.processInfo.processIdentifier
-        let ownWindows = content.windows.filter { $0.owningApplication?.processID == me }
-        let filter = SCContentFilter(display: scDisplay, excludingWindows: ownWindows)
         let config = Self.streamConfiguration(
             sourceWidth: CGFloat(scDisplay.width),
             sourceHeight: CGFloat(scDisplay.height),
@@ -990,6 +1053,8 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
             maxFPS: maxFPS,
             showsCursor: true
         )
+        let friends = isForFriends ? FriendsFilter(scDisplay, content, config) : nil
+        let filter = friends?.now ?? SCContentFilter(display: scDisplay, excludingWindows: content.windows.filter { $0.owningApplication?.processID == me })
 
         let adapter = IsolatedSCStreamAdapter(
             actorID: actorID,
@@ -1006,13 +1071,15 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
         do {
             let queue = DispatchQueue(label: "ai.xdive.surface.display.\(displayID)", qos: .userInitiated)
             let stream = SCStream(filter: filter, configuration: config, delegate: adapter)
-            if isForFriends { adapter.safe = SafePictures(.display(displayID), queue: queue) { [weak adapter] in adapter?.show($0) } }
+            if let friends {
+                let safe = SafePictures(.display(displayID), queue: queue, isLeftOut: { friends.leavesOut($0.pid) }, isFromBefore: { friends.mayShowOne($0) }) { [weak adapter] in adapter?.show($0) }
+                safe.gate.getNewer = { Task { await friends.getNewer() } }
+                (friends.stream, friends.adapter, adapter.safe) = (stream, adapter, safe)
+            }
             try stream.addStreamOutput(adapter, type: .screen, sampleHandlerQueue: queue)
             adapter.attach(stream: stream)
 
-            if let safe = adapter.safe {
-                if let first = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config), !Task.isCancelled { safe.take(first) }
-            } else if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
+            if isForFriends { await adapter.getNewer(filter, config) } else if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
                !Task.isCancelled {
                 onFrame(ActorSurfaceFrame(
                     actorID: actorID,

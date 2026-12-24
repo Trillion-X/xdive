@@ -22,7 +22,7 @@ import Testing
         let c = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { box.frames.append($0) }
         c.display = SecureFieldMaskTests.area
         c.fullDisplay = SecureFieldMaskTests.area
-        c.secureFields = { _ in .mask([]) }
+        c.secureFields = { _, _ in .mask([]) }
         let now = c.clock.now()
         c.lastCallback = now - quiet
         c.lastSent = now - quiet
@@ -82,7 +82,7 @@ import Testing
 
     @Test func theSnapshotGoesThroughTheSameMaskAndHolds() throws {
         let (c, box) = try capturer(quiet: 1.5)
-        c.secureFields = { _ in .hold(.focusedUnknown) }
+        c.secureFields = { _, _ in .hold(.focusedUnknown) }
         c.quietTick()
         drain(c)
         #expect(box.asked == 1 && box.frames.isEmpty)  // held like any frame

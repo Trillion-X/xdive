@@ -35,7 +35,7 @@ import Testing
         c.bound = try #require(ProcessIdentity.of(getpid()))
         c.display = Self.first
         c.fullDisplay = Self.first
-        c.secureFields = { _ in .mask([]) }
+        c.secureFields = { _, _ in .mask([]) }
         c.appWindows = { _ in box.windows }
         c.displays = { [Self.first, Self.second] }
         c.onError = { box.errors.append($0) }

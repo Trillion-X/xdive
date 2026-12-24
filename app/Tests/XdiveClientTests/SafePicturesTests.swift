@@ -49,7 +49,9 @@ import Testing
         var found = SecureFieldMask.Found.mask([])
         var windows: [pid_t: [PictureGate.Window]] = [:]
         var moment = PictureGate.Moment(front: 42, isSecret: false)
-        var before: UInt64 = 0, now = 100.0, shown = 0.0, leavesOut = false, managersRun = false
+        var before: UInt64 = 0, now = 100.0, shown = 0.0, leavesOut = false, newer = 0
+        /// Where a shared window is, each time somebody asks. The last one stays.
+        var frames = [CGRect(x: 100, y: 50, width: 64, height: 40)]
         var asked: [SecureFieldMask.Scope] = [], got: [CVPixelBuffer] = []
         let shared: SafePictures.Shared
         lazy var safe: SafePictures = {
@@ -60,9 +62,11 @@ import Testing
                                         return self?.found ?? .hold(.focusedUnknown)
                                     },
                                     windows: { [weak self] in self?.windows[$0] ?? [] },
-                                    managers: ManagerWindows(windows: { [] }, isOne: { _ in [] }, areRunning: { [weak self] in self?.managersRun ?? false }), display: { _ in SafePicturesTests.area },
-                                    isFromBefore: { [weak self] in $0 < self?.before ?? 0 }, onPicture: { [weak self] in self?.got.append($0) })
+                                    frame: { [weak self] _ in self.map { $0.frames.count > 1 ? $0.frames.removeFirst() : $0.frames[0] } },
+                                    display: { _ in SafePicturesTests.area }, isFromBefore: { [weak self] in $0 < self?.before ?? 0 },
+                                    onPicture: { [weak self] in self?.got.append($0) })
             safe.gate.beside = beside
+            safe.gate.getNewer = { [weak self] in self?.newer += 1 }
             safe.gate.rests = 1_000_000
             safe.gate.now = { [weak self] in self?.now ?? 0 }
             safe.gate.moment = { [weak self] in self?.moment ?? .init(front: nil, isSecret: false) }
@@ -114,14 +118,17 @@ import Testing
         #expect(Self.light(try #require(road.take(picture)))[20][20] == 16)
     }
 
-    /// A password manager may open or be dragged between two pictures, with no other app coming to the front.
-    @Test func whileAPasswordManagerRunsEveryPictureIsAskedAbout() throws {
-        for (runs, asked) in [(false, 1), (true, 3)] {
-            let road = Road()
-            road.managersRun = runs
-            for _ in 0..<3 { _ = try #require(road.take(later: 0.02)) }
-            #expect(road.asked.count == asked)
-        }
+    /// The share begins, and a password is found only a moment after the first picture was taken. Its window may have moved in between.
+    @Test func aPictureFromBeforeAPasswordWasFoundIsNeverSeen() throws {
+        let road = Road(), picture = Self.picture()
+        (road.found, road.found.isTooOld) = (.mask([Self.field]), true)
+        #expect(road.take(at: 5) == nil)
+        for _ in 0..<200 where road.queue.sync(execute: { road.newer }) < 2 { Thread.sleep(forTimeInterval: 0.01) }
+        #expect(road.queue.sync { road.newer } >= 2, "nothing moves, so no other one comes by itself: it is asked for until one does")
+        #expect(road.take(at: 5.05) == nil)
+        road.found.isTooOld = false
+        #expect(road.take(at: 4) == nil, "one that took longer than the one after it")
+        #expect(Self.light(try #require(road.take(picture, at: 6)))[20][20] == 16)
     }
 
     @Test func whileASecretIsTypedNobodyKnowsWhereThatAppIsBlack() throws {
@@ -147,6 +154,22 @@ import Testing
         #expect(SafePictures.unknown(.appUnknown, .init(front: 42, isSecret: false), in: .screen(front: 42), windows).isEmpty, "the ones nobody knows are named")
     }
 
+    /// The window went on by 300 points between its picture and the look at it. In the picture the password is where it always is in it.
+    @Test func aPasswordIsBlackWhereItIsInAWindowThatMoves() throws {
+        let road = Road(.window(9, of: 42)), picture = Self.picture()
+        let light = { (seconds: Double) in Self.light(try #require(road.take(picture, at: seconds))) }
+        road.found = .mask([Self.field])
+        let still = try light(5)
+        #expect(still[20][30] == 16 && still[60][30] == 200)
+        (road.frames, road.found) = ([road.frames[0].offsetBy(dx: 300, dy: 0)], .mask([Self.field.offsetBy(dx: 300, dy: 0)]))
+        #expect(try light(6) == still)
+        // It moves in the middle of the look, while the letters can be read.
+        road.found.servesOnce = true
+        road.frames = [road.frames[0], road.frames[0], road.frames[0].offsetBy(dx: 8, dy: 0)]
+        #expect(road.take(picture, at: 7) == nil)
+        #expect(try light(8).contains { $0.contains(16) }, "the one after that is seen again")
+    }
+
     @Test func aPictureFromBeforeTheKeepOutChoiceIsNotShown() {
         let road = Road()
         road.before = 6_000_000_000
@@ -169,13 +192,11 @@ import Testing
         #expect(road.take() == nil)
     }
 
-    /// As macOS wrote it beside a picture of a window at 200 100, 800 x 600 points, drawn at half its size in the middle of a wider picture.
+    /// As macOS wrote it beside a picture of a window of 800 x 600 points, drawn at half its size in the middle of a wider picture.
     @Test func whereAWindowIsInItsPicture() throws {
-        func rect(_ r: CGRect) -> CFDictionary { r.dictionaryRepresentation }
-        let info: [SCStreamFrameInfo: Any] = [.screenRect: rect(CGRect(x: 200, y: 100, width: 800, height: 600)), .contentRect: rect(CGRect(x: 50, y: 0, width: 400, height: 300)),
-                                              .scaleFactor: 2.0, .contentScale: 0.5]
+        let info: [SCStreamFrameInfo: Any] = [.contentRect: CGRect(x: 50, y: 0, width: 400, height: 300).dictionaryRepresentation, .scaleFactor: 2.0, .contentScale: 0.5]
         let area = try #require(SafePictures.area(info, 1000, 600))
-        #expect(area.x == 100 && area.y == 100 && area.widthPt == 1000 && area.heightPt == 600)
+        #expect(area.x == -100 && area.y == 0 && area.widthPt == 1000 && area.heightPt == 600)
         #expect(SafePictures.area([:], 1000, 600) == nil)
     }
 }
