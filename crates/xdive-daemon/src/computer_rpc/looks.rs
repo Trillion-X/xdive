@@ -76,7 +76,8 @@ impl ComputerRpcHub {
             }
             let g = self.lock();
             let left = end.saturating_duration_since(Instant::now());
-            if g.latest_frame.is_some() || g.active_session.is_none() || left.is_zero() {
+            // When the app says why it holds the picture back, whoever asks hears that at once.
+            if g.latest_frame.is_some() || g.active_session.is_none() || g.held_back.is_some() || left.is_zero() {
                 return g.latest_frame.is_some();
             }
             // Either road wakes this. A live picture may begin a moment after the app says it will come.

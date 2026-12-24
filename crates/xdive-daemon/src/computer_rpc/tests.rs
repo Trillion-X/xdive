@@ -753,6 +753,24 @@ fn a_step_after_a_rest_has_its_picture_from_before() {
 }
 
 #[test]
+fn an_ai_hears_at_once_why_the_picture_is_held_back() {
+    let app = App::open(bank());
+    let (_line, _) = line_to(&app.state, None, json!({ "session": "pretended" }));
+    let hub = app.state.computer_rpc();
+    let asks = || format!("{:?}", hub.op_observe(&app.state, &Map::new()).unwrap_err());
+    thread::scope(|all| {
+        let waits = all.spawn(asks);
+        thread::sleep(Duration::from_millis(50));
+        assert!(!waits.is_finished(), "a picture may still come");
+        hub.sync_held_back(Some("frame held: focused password field has no bounds"));
+        assert!(waits.join().unwrap().contains("held back now: focused password field has no bounds."));
+    });
+    let began = Instant::now();
+    assert!(asks().contains("held back now"));
+    assert!(began.elapsed() < Duration::from_secs(2));
+}
+
+#[test]
 fn only_the_persons_own_app_may_show_a_screen() {
     let app = App::open(bank());
     let refused = |state: &Arc<DaemonState>, client, asked| line_to(state, client, asked).1["error"].as_str().map(String::from);
