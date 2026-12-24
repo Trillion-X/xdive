@@ -1101,6 +1101,74 @@ test('R5: on a phone a press on the faces lists everybody, and one on a name goe
   }
 });
 
+// A camera is a view in the room like a screen: everybody can point and draw on it, and it takes no screen's place.
+test('R12: a phone shows its camera, a friend draws on it, it turns around, and one tap stops it', { timeout: 120000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    const phone = await newPerson(env.browser, env.relay, 'phone', PHONE, { mobile: true });
+    const watcher = await newPerson(env.browser, env.relay, 'watcher', PHONE, { mobile: true });
+    people.push(host, phone, watcher);
+    await phone.context.addInitScript(() => {
+      navigator.mediaDevices.getDisplayMedia = undefined; // as on a real phone
+      const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async (asked) => { const stream = await open(asked); (window.__cameras ||= []).push([asked.video?.facingMode?.ideal, stream.getVideoTracks()[0]]); return stream; };
+    });
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    await phone.page.goto(await inviteByHost(host, 'Maya'));
+    await watcher.page.goto(await inviteByHost(host, 'Watcher', 'view'));
+    assert.ok(await waitLive(phone.page, 15000), 'the phone sees the screen');
+    assert.equal(await phone.page.locator('#btnShareSurface').isVisible(), false, 'no Share where the browser cannot share a screen');
+    assert.equal(await watcher.page.locator('#btnDockCamera').isDisabled(), true, 'who may only watch has no camera here');
+
+    await phone.page.tap('#btnDockCamera');
+    const names = (page) => page.evaluate(() => [...document.querySelectorAll('.surface-btn')].map((b) => `${b.textContent}${b.classList.contains('active') ? ' *' : ''}`));
+    assert.ok(await until(async () => (await names(host.page)).length === 2, { timeout: 8000 }), 'the camera is in the room');
+    assert.deepEqual(await names(host.page), ["Ana Host's screen *", "Maya's camera"], 'and the screen stays the one shown');
+    const cameras = () => phone.page.evaluate(() => (window.__cameras || []).map(([side, track]) => `${side} ${track.readyState}`));
+    assert.deepEqual(await cameras(), ['environment live'], 'a phone starts with what is in front of it');
+    const arriving = () => host.page.evaluate(async () => {
+      const read = async () => { for (const pc of window.__pcs) for (const s of (await pc.getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video' && s.framesDecoded) return s; return {}; };
+      const before = await read(); await new Promise((done) => { setTimeout(done, 1500); }); const after = await read();
+      return { perSecond: ((after.framesDecoded ?? 0) - (before.framesDecoded ?? 0)) / 1.5, wide: after.frameWidth };
+    });
+    assert.ok(await until(async () => { const a = await arriving(); return a.wide <= 320 && a.perSecond >= 8; }, { timeout: 10000 }), `small it is still smooth: ${JSON.stringify(await arriving())}`);
+
+    await host.page.locator('.surface-btn').nth(1).click();
+    assert.ok(await until(async () => (await arriving()).wide >= 640, { timeout: 8000 }), 'chosen, it comes in full');
+    await phone.page.locator('.surface-btn').nth(1).tap();
+    await Promise.all([waitBridgeReady(host.page), waitBridgeReady(phone.page)]);
+    const rect = await pictureRect(host.page);
+    await drawLine(host.page, { x: rect.x + rect.w * 0.3, y: rect.y + rect.h * 0.4 }, { x: rect.x + rect.w * 0.6, y: rect.y + rect.h * 0.6 });
+    const lines = () => phone.page.evaluate(() => document.querySelectorAll('[data-mark-ref]').length);
+    assert.ok(await until(async () => await lines() === 1, { timeout: 5000 }), 'the line shows on the phone');
+    if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await phone.page.screenshot({ path: path.join(SHOTS, 'camera-phone.png') }); await host.page.screenshot({ path: path.join(SHOTS, 'camera-computer.png') }); }
+
+    await phone.page.tap('#btnFlipCamera');
+    assert.ok(await until(async () => (await cameras()).join() === 'environment ended,user live', { timeout: 5000 }), `the other one: ${await cameras()}`);
+    assert.ok(await until(async () => (await arriving()).perSecond >= 8, { timeout: 8000 }), 'its picture goes on for the friend');
+    assert.equal(await lines(), 1, 'the line stays');
+
+    await phone.page.tap('#btnDockCamera');
+    assert.ok(await until(async () => (await names(host.page)).length === 0, { timeout: 5000 }), 'it is gone for everybody');
+    assert.equal((await cameras()).at(-1), 'user ended', 'and the camera is off');
+    assert.equal(await phone.page.locator('#btnFlipCamera').isVisible(), false);
+
+    // Not taken by the server: the camera does not go on running for nobody.
+    await phone.context.route('**/surfaces', (route) => route.fulfill({ status: 500, json: { error: 'no' } }));
+    await phone.page.tap('#btnDockCamera');
+    assert.ok(await until(async () => (await cameras()).length === 3 && (await cameras()).at(-1).endsWith('ended'), { timeout: 5000 }), 'a refused camera is switched off');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
 // A restart of the room server while people talk: they notice nothing, and a link nobody had opened yet still works.
 test('a restart of the server keeps the call going, and a friend with an older link comes in', { timeout: 120000, skip: SKIP }, async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdive-state-'));

@@ -1459,9 +1459,13 @@ function initViewer() {
     renderSurfaceSwitcher();
     refreshPicture();
     settleInk();
+    paintCamera();
     tellWhatIsSmall().catch(() => {});
     if (aiModal && !aiModal.hidden) renderAiPanel();
   }
+
+  // A camera that somebody turns on never takes the place of a screen that is being shown.
+  const worthLookingAt = ({ surface_id: id, kind }) => (kind === 'camera' && surfaces.has(activeSurfaceId) ? null : id);
 
   // Following a person: this page looks at what they look at, until a screen is picked by hand here.
   function follow(actorId) {
@@ -1686,6 +1690,10 @@ function initViewer() {
   const SMALL_SIDE = 320;
   const SMALL = { maxFramerate: 5, maxBitrate: 100_000 };
   const FULL = { maxFramerate: undefined, maxBitrate: 20_000_000 };
+  // Faces and hands move: smooth goes before sharp, also when small.
+  const CAMERA = { maxFramerate: 30, maxBitrate: 2_500_000 };
+  const SMALL_CAMERA = { maxFramerate: 15, maxBitrate: 200_000 };
+  const isCamera = (id) => surfaces.get(id)?.kind === 'camera';
   const SOUND = { maxFramerate: undefined, maxBitrate: 128_000 }; // music, not only a voice
   function howItIsSent(entry, id, track) {
     if (track.kind === 'audio') return { active: !entry.notWatching.has(id), ...SOUND };
@@ -1694,7 +1702,7 @@ function initViewer() {
     return {
       active: !entry.notWatching.has(id),
       scaleResolutionDownBy: isSmall ? Math.max(1, Math.max(width, height) / SMALL_SIDE) : 1,
-      ...(isSmall ? SMALL : FULL),
+      ...(isCamera(id) ? (isSmall ? SMALL_CAMERA : CAMERA) : isSmall ? SMALL : FULL),
     };
   }
   async function sendWhatIsWatched(entry) {
@@ -1715,7 +1723,7 @@ function initViewer() {
           Object.assign(encoding, want);
           if (!want.maxFramerate) delete encoding.maxFramerate;
         }
-        if (sender.track?.kind === 'video') settings.degradationPreference = 'maintain-resolution'; // on a slow line, words stay sharp
+        if (sender.track?.kind === 'video') settings.degradationPreference = isCamera(id) ? 'maintain-framerate' : 'maintain-resolution'; // on a slow line, words stay sharp
         await sender.setParameters(settings).catch(() => {});
       }
     }
@@ -2616,7 +2624,7 @@ function initViewer() {
 
   // "Ana's screen", and the next one "Ana's screen 2". A browser's own name for it is a code, like "screen:-3:0".
   function nameOfShare(what) {
-    const name = `${selfPeer.display_name || selfPeer.actor_id}'s ${{ window: 'window', browser: 'tab' }[what] ?? 'screen'}`;
+    const name = `${selfPeer.display_name || selfPeer.actor_id}'s ${{ window: 'window', browser: 'tab', camera: 'camera' }[what] ?? 'screen'}`;
     const taken = new Set([...surfaces.values()].map(({ title }) => title));
     let number = 1;
     while (taken.has(number > 1 ? `${name} ${number}` : name)) number += 1;
@@ -2636,11 +2644,9 @@ function initViewer() {
 
   // Anyone who may share (not view-only) presses Share. The room key exists before the first
   // track is added, so the picture and the offer are encrypted and signed from the start.
+  const canShareScreen = typeof navigator.mediaDevices?.getDisplayMedia === 'function'; // phones cannot: they have Camera
   btnShareSurface.onclick = async () => {
     try {
-      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
-        throw new Error('Screen sharing is not supported in this browser');
-      }
       await ensureRoomKeys();
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: 60, max: 60 } },
@@ -2649,32 +2655,121 @@ function initViewer() {
       const track = stream.getVideoTracks()[0];
       const [sound] = stream.getAudioTracks();
       if (sound) sound.contentHint = 'music';
-      const settings = track.getSettings();
-      const surfaceId = `surf-${Math.random().toString(16).slice(2, 8)}`;
-      const pub = await api(`/rooms/${encodeURIComponent(roomId)}/surfaces`, {
-        surface_id: surfaceId,
-        kind: settings.displaySurface === 'window' ? 'window' : 'display',
-        title: nameOfShare(settings.displaySurface),
-        width: settings.width || 1920,
-        height: settings.height || 1080,
-        fps: settings.frameRate || 30,
-        acl_mode: 'draw',
-      });
-      localStreams.set(surfaceId, stream);
-      track.addEventListener('ended', () => {
-        stopLocalSurface(surfaceId);
-      });
-      surfaces.set(pub.surface.surface_id, pub.surface);
-      surfacesChanged(pub.surface.surface_id);
-      // The share message goes first: a track that could not be sent reports itself during the sync, and
-      // that message must be the one left on screen.
-      toast(`Sharing ${pub.surface.title}${sound ? '' : ', without sound'}`);
-      syncTracksAll();
-      for (const peer of roomPeers.values()) announcePeer(peer);
+      const what = track.getSettings().displaySurface;
+      const { title } = await share(stream, what === 'window' ? 'window' : 'display', what);
+      toast(`Sharing ${title}${sound ? '' : ', without sound'}`);
     } catch (err) {
-      toast(err.message);
+      if (err.name !== 'NotAllowedError') toast(err.message); // closing the browser's picker needs no answer
     }
   };
+
+  // A screen, a window, a tab or a camera: one way for all, so pointing, drawing and following work on each.
+  async function share(stream, kind, what) {
+    const [track] = stream.getVideoTracks();
+    const settings = track.getSettings();
+    const surfaceId = `surf-${Math.random().toString(16).slice(2, 8)}`;
+    const pub = await api(`/rooms/${encodeURIComponent(roomId)}/surfaces`, {
+      surface_id: surfaceId,
+      kind,
+      title: nameOfShare(what),
+      width: settings.width || 1920,
+      height: settings.height || 1080,
+      fps: settings.frameRate || 30,
+      acl_mode: 'draw',
+    }).catch((err) => {
+      for (const each of stream.getTracks()) each.stop(); // nobody gets it, so nothing goes on being taken
+      throw err;
+    });
+    localStreams.set(surfaceId, stream);
+    track.addEventListener('ended', () => {
+      stopLocalSurface(surfaceId);
+    });
+    surfaces.set(pub.surface.surface_id, pub.surface);
+    surfacesChanged(worthLookingAt(pub.surface));
+    // After the caller's own message: a track that could not be sent says so, and that must be the one left on screen.
+    setTimeout(() => {
+      syncTracksAll();
+      for (const peer of roomPeers.values()) announcePeer(peer);
+    });
+    return pub.surface;
+  }
+
+  // The camera. A phone starts with the one at the back, to show what is in front of the person; a computer has one.
+  const cameraButtons = [document.getElementById('btnDockCamera'), document.getElementById('btnCameraDesktop')];
+  const btnFlipCamera = document.getElementById('btnFlipCamera');
+  const isHandheld = matchMedia('(pointer: coarse)').matches;
+  const myCamera = () => [...localStreams.keys()].find(isCamera);
+  let cameraFacing = isHandheld ? 'environment' : 'user';
+  let cameraIsOpening = false;
+  for (const button of cameraButtons) button.onclick = () => useCamera(async () => (myCamera() ? stopLocalSurface(myCamera()) : share(await openCamera(), 'camera', 'camera')));
+  btnFlipCamera.onclick = () => useCamera(turnCameraAround);
+
+  async function useCamera(act) {
+    if (cameraIsOpening) return;
+    cameraIsOpening = true;
+    try {
+      await ensureRoomKeys();
+      await act();
+    } catch (err) {
+      toast(cameraErrorText(err));
+    } finally {
+      cameraIsOpening = false;
+      paintCamera();
+    }
+  }
+
+  async function openCamera() {
+    if (typeof navigator.mediaDevices?.getUserMedia !== 'function') throw Object.assign(new Error('no camera API'), { name: 'NotSupportedError' });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: cameraFacing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
+    if (ended) {
+      for (const track of stream.getTracks()) track.stop();
+      throw new Error('This share has ended');
+    }
+    return stream;
+  }
+
+  // The other camera takes the place of this one: the same view for everybody, with its lines. A phone opens one at a time.
+  async function turnCameraAround() {
+    const id = myCamera();
+    const stream = localStreams.get(id);
+    if (!stream) return;
+    const [before] = stream.getVideoTracks();
+    before.stop();
+    cameraFacing = cameraFacing === 'user' ? 'environment' : 'user';
+    let after;
+    try {
+      [after] = (await openCamera()).getVideoTracks();
+    } catch (err) {
+      await stopLocalSurface(id);
+      throw err;
+    }
+    if (localStreams.get(id) !== stream) return after.stop(); // turned off meanwhile
+    stream.removeTrack(before);
+    stream.addTrack(after);
+    after.addEventListener('ended', () => stopLocalSurface(id));
+    for (const { pc } of peerConnections.values()) {
+      for (const sender of pc.getSenders()) if (sender.track === before) await sender.replaceTrack(after).catch(() => {});
+    }
+    syncTracksAll();
+    refreshPicture();
+  }
+
+  function paintCamera() {
+    const isOn = Boolean(myCamera());
+    for (const button of cameraButtons) {
+      button.classList.toggle('is-active', isOn);
+      button.setAttribute('aria-pressed', String(isOn));
+    }
+    btnFlipCamera.hidden = !(isOn && isHandheld && activeSurfaceId === myCamera());
+  }
+
+  function cameraErrorText(err) {
+    if (err?.name === 'NotAllowedError' || err?.name === 'SecurityError') return 'Camera is blocked. Allow it for this page to show it.';
+    if (err?.name === 'NotFoundError' || err?.name === 'OverconstrainedError') return 'No camera found.';
+    if (err?.name === 'NotSupportedError') return "This browser can't open a camera.";
+    if (err?.name === 'NotReadableError') return 'Another app is using the camera.';
+    return err?.message || 'The camera could not start.';
+  }
 
   async function copyInvite(aclMode) {
     const rawName = prompt('Participant name:', 'guest');
@@ -2862,7 +2957,8 @@ function initViewer() {
     const mayDraw = selfPeer.acl_mode !== 'view';
     bridge?.setInteractive(mayDraw);
     for (const button of [btnDockDraw, btnDockPullCursor, btnPullCursorDesktop]) if (button) button.disabled = !mayDraw;
-    btnShareSurface.style.display = mayDraw ? '' : 'none';
+    btnShareSurface.style.display = mayDraw && canShareScreen ? '' : 'none';
+    for (const button of cameraButtons) button.disabled = !mayDraw;
     aclBadge.textContent = `${selfPeer.display_name || selfPeer.actor_id} · ${selfPeer.acl_mode}`;
   }
 
@@ -2880,7 +2976,7 @@ function initViewer() {
     if (eventName === 'surface.published') {
       const { surface } = data;
       surfaces.set(surface.surface_id, surface);
-      surfacesChanged(surface.surface_id);
+      surfacesChanged(worthLookingAt(surface));
     } else if (eventName === 'surface.removed') {
       removeRemoteSurface(data.surface_id);
     } else if (eventName === 'peer.joined') {
@@ -2979,6 +3075,7 @@ function initViewer() {
     showWhatIMayDo();
     const isHost = Boolean(selfPeer.is_host || mode === 'host');
     if (btnVoiceDesktop) btnVoiceDesktop.style.display = '';
+    document.getElementById('btnCameraDesktop').style.display = '';
     if (isHost) {
       btnCopyDrawLink.style.display = '';
       btnCopyViewLink.style.display = '';
