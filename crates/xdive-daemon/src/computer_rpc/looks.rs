@@ -79,7 +79,13 @@ impl ComputerRpcHub {
                 return g.latest_frame.is_some();
             }
             // Either road wakes this. A live picture may begin a moment after the app says it will come.
-            drop(self.frame_cv.wait_timeout(g, left.min(Duration::from_millis(20))));
+            let nap = left.min(Duration::from_millis(20));
+            if self.live.can_show() {
+                drop(g);
+                self.live.comes_within(nap);
+            } else {
+                drop(self.frame_cv.wait_timeout(g, nap));
+            }
         }
     }
 
@@ -123,7 +129,8 @@ impl ComputerRpcHub {
     /// waits at most `most` for the first one. Not where there never was one: a step by name needs none.
     pub(super) fn picture_before_a_step(&self, most: Duration) -> Option<u32> {
         let was_here = self.live.can_show() && self.live.size().is_some();
-        if was_here && !self.live.is_here() && self.live.comes_within(most) {
+        // It may have come since the step began, when there was none to remember.
+        if was_here && self.live.comes_within(most) && self.lock().before_act.is_none() {
             self.remember_before();
         }
         self.picture_number()

@@ -408,7 +408,8 @@ impl LivePicture {
     }
 
     /// Talks with the app that shows this screen, until either of them goes: takes each board it hands over, and tells it
-    /// how many pictures a second are wanted. `came` is called for each board, and `tick` every now and then.
+    /// how many pictures a second are wanted. `came` is called for each board before anybody sees it, and `tick` every now
+    /// and then.
     pub fn keep(&self, app: UnixStream, over: &AtomicBool, came: impl Fn(), tick: impl Fn()) -> io::Result<()> {
         let (waker, woken) = UnixStream::pair()?;
         waker.set_nonblocking(true)?;
@@ -445,9 +446,10 @@ impl LivePicture {
                         }
                         let board = Arc::new(Board { view, made: Mutex::default() });
                         kept = Some(Arc::clone(&board));
+                        // Whoever sees it may remember it at once, so what was known before goes first.
+                        came();
                         *locked(&self.now) = Some(board);
                         self.came.notify_all();
-                        came();
                     }
                 }
                 // The app took the picture away. Whoever still reads it does so for a moment, then its memory is free.
@@ -886,6 +888,19 @@ pub(crate) mod tests {
         drop(app);
         until("the picture to go", || !live.is_here());
         assert!(live.whole(none).is_none());
+    }
+
+    #[test]
+    fn what_was_known_goes_before_anybody_sees_a_new_picture() {
+        let (live, (told, heard)) = (Arc::new(LivePicture::default()), std::sync::mpsc::channel());
+        let (app, service) = UnixStream::pair().unwrap();
+        let its = Arc::clone(&live);
+        thread::spawn(move || its.keep(service, &AtomicBool::new(false), || told.send(its.is_here()).unwrap(), || ()));
+        let mut screen = App::new(640, 480, 0);
+        screen.paint(0, 0, 640, 480, 235);
+        screen.hand_over(&app);
+        assert!(!heard.recv().unwrap(), "whoever sees it may remember it at once");
+        assert!(live.comes_within(Duration::from_secs(20)));
     }
 
     #[test]
