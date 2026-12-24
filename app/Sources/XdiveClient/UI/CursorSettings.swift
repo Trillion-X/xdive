@@ -8,7 +8,7 @@ import Foundation
 public final class CursorSettings: ObservableObject {
     public static let shared = CursorSettings()
 
-    public enum Show: String, Codable, Sendable { case all, needsMe = "needs-me", none }
+    public enum Show: String, Codable, Sendable, CaseIterable { case all, needsMe = "needs-me", none }
     /// What of a cursor is there. `news`: its card opens when it does something new. `words`: its card is always open.
     /// `past`: the last things it did are there as well.
     public enum Part: String, Codable, Sendable, CaseIterable { case arrow, face, name, news, words, past }
@@ -31,6 +31,24 @@ public final class CursorSettings: ObservableObject {
             self.place = place
             self.moves = moves
         }
+
+        /// Everything `next` says, on top of this.
+        mutating func take(_ next: Choice) {
+            (show, parts, size, place) = (next.show ?? show, next.parts ?? parts, next.size ?? size, next.place ?? place)
+            moves = (moves ?? [:]).merging(next.moves ?? [:]) { $1 }.nonEmpty
+        }
+
+        /// What this says of the things `other` says something about, and the rest.
+        func split(by other: Choice) -> (same: Choice, rest: Choice) {
+            var same = Choice(), rest = self
+            if other.show != nil { (same.show, rest.show) = (show, nil) }
+            if other.parts != nil { (same.parts, rest.parts) = (parts, nil) }
+            if other.size != nil { (same.size, rest.size) = (size, nil) }
+            if other.place != nil { (same.place, rest.place) = (place, nil) }
+            same.moves = moves?.filter { other.moves?[$0.key] != nil }.nonEmpty
+            rest.moves = moves?.filter { other.moves?[$0.key] == nil }.nonEmpty
+            return (same, rest)
+        }
     }
 
     public static let everybody = "all"
@@ -52,17 +70,15 @@ public final class CursorSettings: ObservableObject {
 
     // MARK: Asking
 
-    /// `who` is everything they go by, the most exact first.
-    public func value<Value>(_ what: KeyPath<Choice, Value?>, for who: [String]) -> Value? {
-        for choices in laid.reversed().map(\.choices) + [choices] {
-            for one in who { if let value = choices[one]?[keyPath: what] { return value } }
+    /// Everything that counts for somebody now. `who` is all they go by, the most exact first.
+    public func now(for who: [String], usual: Choice = Choice()) -> Choice {
+        ([choices] + laid.map(\.choices)).reduce(into: usual) { now, layer in
+            for one in who.reversed() { if let choice = layer[one] { now.take(choice) } }
         }
-        return nil
     }
 
-    public func motion(for what: String, who: [String]) -> String? {
-        value(\.moves?[what], for: who)
-    }
+    public func value<Value>(_ what: KeyPath<Choice, Value?>, for who: [String]) -> Value? { now(for: who)[keyPath: what] }
+    public func motion(for what: String, who: [String]) -> String? { now(for: who).moves?[what] }
 
     // MARK: Changing
 
@@ -73,7 +89,20 @@ public final class CursorSettings: ObservableObject {
         keep(next)
     }
 
-    /// All of yours at once: what they were before, or what somebody asked for.
+    /// Chooses all of this for these, and nothing any more for what `forget` says something about. Said about everybody, it counts
+    /// for those too who had their own. `others` stay as they are now.
+    public func choose(_ choice: Choice, forget: Choice = Choice(), for who: [String], but others: [String: Choice] = [:]) {
+        var next = choices, about = forget
+        about.take(choice)
+        for key in who.map(Self.key) {
+            for one in key == Self.everybody ? Array(next.keys) : [key] { next[one] = next[one]?.split(by: about).rest }
+            next[key, default: Choice()].take(choice)
+        }
+        for (key, now) in others { next[key, default: Choice()].take(now.split(by: about).same) }
+        keep(next.filter { $0.value != Choice() })
+    }
+
+    /// All of yours at once, as they were before.
     public func keep(_ next: [String: Choice]) {
         guard next != choices else { return }
         choices = next
@@ -118,4 +147,8 @@ public final class CursorSettings: ObservableObject {
         if defaults.object(forKey: all) != nil, !defaults.bool(forKey: all) { choices[everybody] = Choice(show: Show.none) }
         return choices
     }
+}
+
+extension Collection {
+    var nonEmpty: Self? { isEmpty ? nil : self }
 }

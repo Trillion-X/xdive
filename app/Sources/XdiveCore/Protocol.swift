@@ -65,6 +65,8 @@ public enum EventType {
     /// Marks an AI draws on the screen, and takes away (MarkMessages.swift).
     public static let markShow = "mark.show"
     public static let markClear = "mark.clear"
+    /// How an AI changes cursors when the person asks for it (CursorMessages.swift).
+    public static let cursorChange = "cursor.change"
     public static let safetyStarted = "computer.safety.started"
     public static let safetyFinished = "computer.safety.finished"
     public static let confirmRequest = "confirm.request"

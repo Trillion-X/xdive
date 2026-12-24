@@ -180,6 +180,7 @@
             "voice_gate_rejected",
             "voice.routing.receipt",
             "mic.state",
+            "cursor.change",
             "pointer.taken",
             "clock.sync",
             "clock.sync.reply",
@@ -624,6 +625,23 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/MicState"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "cursor.change"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/CursorChange"
               }
             }
           }
@@ -2983,6 +3001,118 @@
         {
           "state": "paused",
           "how": "app"
+        }
+      ]
+    },
+    "CursorChange": {
+      "description": "How the person told an AI to change cursors. Only what is named changes. The app answers what changed, or why nothing did, in the observed of a command result (says).",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "cursor.change"
+      ],
+      "type": "object",
+      "required": [
+        "cmd_id",
+        "by"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cmd_id": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string",
+          "description": "The id of the AI that asks."
+        },
+        "who": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Whose cursors: names, programs or everyone. Without it, the AI's own."
+        },
+        "but": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "They stay as they are."
+        },
+        "show": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "parts": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "at": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Where they stand from now on, in frame pixels."
+        },
+        "back": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "They go where they work again."
+        },
+        "moves": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Which motion they make when something happens."
+        },
+        "play": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A motion they make once, now."
+        }
+      },
+      "examples": [
+        {
+          "cmd_id": "c_1",
+          "by": "claude",
+          "who": [
+            "everyone"
+          ],
+          "but": [
+            "Juno"
+          ],
+          "show": "none"
         }
       ]
     },

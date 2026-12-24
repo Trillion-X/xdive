@@ -6,10 +6,9 @@ import XdiveCore
 /// What an AI draws on the screen (`mark.show`, `mark.clear`): each spot is checked, the AI is told what will be seen, then
 /// `LiveMarks` draws it.
 extension ClientSession {
-    /// The answer to a mark command, sent before anything is drawn.
-    func answerMarks(_ cmdID: String, _ result: MarkResult) {
-        let observed = try? JSONValue.from(result)
-        send(EventType.commandResults, CommandResults(results: [CommandResult(cmdID: cmdID, ok: true, at: clock.now(), observed: observed)]))
+    /// The answer to what an AI asked for on the screen, sent before anything is drawn.
+    func answer(_ cmdID: String, ok: Bool = true, _ observed: some Encodable) {
+        send(EventType.commandResults, CommandResults(results: [CommandResult(cmdID: cmdID, ok: ok, at: clock.now(), observed: try? JSONValue.from(observed))]))
     }
 
     /// `mark.show`: each spot is checked off the main thread, then the answer goes out, then the marks are drawn.
@@ -20,11 +19,11 @@ extension ClientSession {
         }
         // A program without a screen: every mark is ok, and nothing is drawn.
         guard let o = overlay else {
-            answerMarks(m.cmd_id, MarkResult(marks: m.marks.map { MarkOutcome(id: $0.id, ok: true) }, cleared: nil))
+            answer(m.cmd_id, MarkResult(marks: m.marks.map { MarkOutcome(id: $0.id, ok: true) }, cleared: nil))
             return
         }
         if o.screenLayer.isPaused {
-            answerMarks(m.cmd_id, MarkResult(marks: m.marks.map { MarkOutcome(id: $0.id, ok: false, why: "paused") }, cleared: nil))
+            answer(m.cmd_id, MarkResult(marks: m.marks.map { MarkOutcome(id: $0.id, ok: false, why: "paused") }, cleared: nil))
             return
         }
         let mapping = latest ?? Displays.mapping(for: ownDisplay)
@@ -37,7 +36,7 @@ extension ClientSession {
             let checked = requests.map { self.checkMark($0, sight: sight) }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated { () -> Void in
-                    self.answerMarks(m.cmd_id, MarkResult(marks: checked.map { $0.0 }, cleared: nil))
+                    self.answer(m.cmd_id, MarkResult(marks: checked.map { $0.0 }, cleared: nil))
                     o.marks.show(checked.compactMap { $0.1 }, now: BuddyModel.now)
                 }
             }
@@ -53,7 +52,7 @@ extension ClientSession {
         DispatchQueue.main.async {
             MainActor.assumeIsolated { () -> Void in
                 let cleared = self.overlay?.marks.clear(by: c.by, ids: c.ids ?? []) ?? 0
-                self.answerMarks(c.cmd_id, MarkResult(marks: nil, cleared: cleared))
+                self.answer(c.cmd_id, MarkResult(marks: nil, cleared: cleared))
             }
         }
     }

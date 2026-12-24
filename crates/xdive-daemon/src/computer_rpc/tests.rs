@@ -32,6 +32,8 @@ struct Pretended {
     looked_in: Value,
     /// Why it does not draw the next marks.
     draws_not: VecDeque<Value>,
+    /// Why it does not change the cursors.
+    changes_not: Option<&'static str>,
     seen: Vec<String>,
     has_heard_all: bool,
 }
@@ -126,6 +128,14 @@ impl App {
         (words.join("\""), self.seen())
     }
 
+    /// What an AI is told when it changes cursors, and what the app was asked for.
+    fn cursor(&self, ask: Value) -> (String, Vec<String>) {
+        let mut ask = ask.as_object().unwrap().clone();
+        ask.entry("client").or_insert(json!("claude-code"));
+        let told = self.state.computer_rpc().op_cursor(&self.state, &ask);
+        (told.map_or_else(|e| format!("no: {}", e.message()), |told| told.as_str().unwrap().to_string()), self.seen())
+    }
+
     /// The list as an AI reads it.
     fn look(&self, ask: Value) -> String {
         let mut ask = ask.as_object().unwrap().clone();
@@ -190,6 +200,11 @@ impl Pretended {
             "mark.clear" => {
                 self.seen.push(format!("clear {}", data["ids"]));
                 hub.resolve_command_results(&json!({ "results": [{ "cmd_id": data["cmd_id"], "ok": true, "observed": { "cleared": 2 } }] }));
+            }
+            "cursor.change" => {
+                let said: Map<String, Value> = data.as_object().unwrap().iter().filter(|(key, value)| *key != "cmd_id" && !value.is_null()).map(|(key, value)| (key.clone(), value.clone())).collect();
+                self.seen.push(json!(said).to_string());
+                hub.resolve_command_results(&json!({ "results": [{ "cmd_id": data["cmd_id"], "ok": self.changes_not.is_none(), "observed": { "says": self.changes_not.unwrap_or("Done.") } }] }));
             }
             "say" | "computer.escalated" => self.seen.push(what.to_string()),
             "is that all" => self.has_heard_all = true,
@@ -612,6 +627,38 @@ fn marks_keep_to_the_persons_rules_and_go_when_they_are_cleared() {
     assert_eq!(app.mark(json!({ "clear": "m3, m4" })).1, ["clear [\"m3\",\"m4\"]"]);
     assert_eq!(app.mark(json!({ "clear": "all", "at": "Next" })).1, ["clear []", "circle 100 200 80 30 #2"]);
     assert_eq!(app.mark(json!({ "clear": false, "at": "Next" })).1, ["circle 100 200 80 30 #2"]);
+}
+
+/// What there is to choose is the app's. The service says who asks, and finds the place.
+#[test]
+fn an_ai_changes_cursors_when_the_person_asks() {
+    let app = App::open(bank());
+    for (ask, asked) in [
+        (json!({}), json!({})),
+        (json!({ "size": 3 }), json!({ "size": 3.0 })),
+        (json!({ "who": "everyone", "but": ["Juno", "Codex"], "show": "none" }), json!({ "who": ["everyone"], "but": ["Juno", "Codex"], "show": "none" })),
+        (json!({ "parts": "face", "when": { "finished": "jump" }, "play": "wave" }), json!({ "parts": ["face"], "moves": { "finished": "jump" }, "play": "wave" })),
+        // Beside a thing it stands at its corner, so it points at it and covers nothing of it.
+        (json!({ "at": "Next" }), json!({ "at": [180.0, 230.0] })),
+        (json!({ "at": "640 400" }), json!({ "at": [640.0, 400.0] })),
+        (json!({ "at": "back" }), json!({ "back": true })),
+    ] {
+        let mut asked = asked;
+        asked["by"] = json!("claude-code");
+        assert_eq!(app.cursor(ask.clone()), ("Done.".to_string(), vec![asked.to_string()]), "{ask}");
+    }
+    // A place that is not clear is a question, and nothing is changed.
+    let (told, asked) = app.cursor(json!({ "at": "Open", "size": 2 }));
+    assert!(told.starts_with("no: 2 things are named \"Open\", from the top: #1 ") && asked.is_empty(), "{told}");
+    assert_eq!(app.cursor(json!({ "at": "#2" })).1, [json!({ "at": [140.0, 560.0], "by": "claude-code" }).to_string()]);
+    assert!(app.cursor(json!({ "size": "huge" })).0.starts_with("no: Nothing was changed: invalid type: string \"huge\""));
+    app.is().changes_not = Some("Nobody here is called \"Zoe\".");
+    assert_eq!(app.cursor(json!({ "who": "Zoe", "size": 2 })).0, "no: Nobody here is called \"Zoe\".");
+    app.state.computer_rpc().detach_session("pretended");
+    assert_eq!(app.cursor(json!({ "size": 2 })), (format!("no: {NOT_OPEN}"), vec![]));
+
+    let app = App::with_rules(bank(), r#"{"rules":[{"tool_id":"all","label":"Hands off","decision":"off"}]}"#);
+    assert_eq!(app.cursor(json!({ "show": "none" })), ("no: Nothing was changed, because the person has a rule: Hands off.".to_string(), vec![]));
 }
 
 #[test]

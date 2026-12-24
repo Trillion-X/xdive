@@ -74,7 +74,7 @@ fn kind(word: &str) -> Option<&'static Kind> {
 }
 
 /// What a mark goes on.
-enum Where {
+pub(super) enum Where {
     Thing(On),
     Screen,
 }
@@ -178,7 +178,7 @@ impl Asked {
 }
 
 /// `"Send"`, `"#7"`, `"640 400"`, `[640, 400]`, or a list of such.
-fn things(value: Option<&Value>) -> Result<Vec<Where>, String> {
+pub(super) fn things(value: Option<&Value>) -> Result<Vec<Where>, String> {
     Ok(match value {
         None | Some(Value::Null) => Vec::new(),
         Some(Value::String(words)) if words.trim().is_empty() => Vec::new(),

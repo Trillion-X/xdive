@@ -1333,6 +1333,8 @@ public final class ClientSession {
             if let marks = try? env.payload(MarkShow.self) { showMarks(marks) }
         case EventType.markClear:
             if let marks = try? env.payload(MarkClear.self) { clearMarks(marks) }
+        case EventType.cursorChange:
+            if let ask = try? env.payload(CursorChange.self) { changeCursors(ask) }
         case EventType.roomMessageOut:
             if let message = try? env.payload(RoomMessageOutData.self) {
                 // handle runs on the main queue (BrainConnection), so the order the daemon sent them is kept.

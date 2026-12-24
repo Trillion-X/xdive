@@ -226,7 +226,7 @@ extension Trait where Self == HeldMotion {
             return day.cursors.shown.map(\.name).sorted()
         }
         let ada = try #require(day["Ada"])
-        day.cursors.change("Ada is hidden", at: ada, now: day.now) { $0.change(ada.actor.id) { $0.show = CursorSettings.Show.none } }
+        day.cursors.change("Ada is hidden", at: ada) { $0.change(ada.actor.id) { $0.show = CursorSettings.Show.none } }
         #expect(shown() == ["Kai", "Neon"] && day.cursors.note?.words == "Ada is hidden")
         #expect(day.cursors.others().map(\.isHidden) == [true])
         // The line says it for a while, and pressing it takes it back.
@@ -252,7 +252,7 @@ extension Trait where Self == HeldMotion {
         settings.show([:])
         #expect(shown() == names.sorted() && settings.choices.isEmpty)
         // The line goes by itself.
-        day.cursors.change("Everyone is hidden", at: ada, now: day.now) { $0.show([all: .none]) }
+        day.cursors.change("Everyone is hidden", at: ada) { $0.show([all: .none]) }
         day.pass(7)
         #expect(day.cursors.note == nil && day.cursors.shown.isEmpty)
         settings.toggleEverybody()
@@ -399,6 +399,95 @@ extension Trait where Self == HeldMotion {
         choose(try #require(next.items.first { $0.title == "Show everyone again" }))
         day.pass(1)
         #expect(day["Neon"] != nil)
+    }
+
+    /// "Make yours huge", "hide everyone but Neon": you tell an AI, and it asks here.
+    @Test func anAIChangesCursorsWhenYouAskItTo() throws {
+        let names = ["Ada", "Neon", "Kai"]
+        let day = try Day(names)
+        let settings = day.cursors.settings
+        day.cursors.hear(names.map { Day.row($0) }, now: day.now)
+        day.pass(5)
+        func ask(_ words: [String: Any], at place: CGPoint? = nil) throws -> String {
+            let whole = words.merging(["cmd_id": "c1", "by": "chat-Ada"]) { $1 }
+            let change = try JSONDecoder().decode(CursorChange.self, from: JSONSerialization.data(withJSONObject: whole))
+            defer { day.pass(0.2) }
+            return try day.cursors.change(change, place: place)
+        }
+        func sizes() -> [Double?] { names.map { day[$0]?.size } }
+        let back = ". The person can take it back with one click."
+
+        #expect(try ask(["size": 3]) == "Ada is 3 times as big" + back)
+        #expect(sizes() == [3, 1, 1] && day.cursors.note?.words == "Ada is 3 times as big")
+        settings.change("Kai") { $0.size = 2 }
+        #expect(try ask(["who": ["everyone"], "but": ["Ada"], "size": 1.5]) == "Everyone but Ada is 1.5 times as big" + back)
+        #expect(sizes() == [3, 1.5, 1.5], "also who had their own")
+        #expect(try ask(["who": ["Neon"], "size": 1]) == "Neon is as big as usual" + back)
+        #expect(sizes() == [3, 1, 1.5], "the usual size, whatever everybody has")
+        day.cursors.takeBack()
+        day.pass(0.2)
+        #expect(sizes() == [3, 1.5, 1.5], "one click takes back what it did last")
+
+        // You were away: the line that says who did it waits for you.
+        #expect(try ask(["who": ["everyone"], "but": ["Neon"], "show": "none"]) == "Everyone but Neon is hidden" + back)
+        day.pass(60)
+        #expect(day.cursors.shown.map(\.name) == ["Neon"] && day.cursors.note?.words == "Ada: Everyone but Neon is hidden")
+        day.pointer.x += 5
+        day.pass(7)
+        #expect(day.cursors.note == nil)
+        #expect(try ask(["who": ["everyone"], "show": "all"]) == "Everyone is shown" + back)
+        day.pass(2)
+        #expect(day.cursors.shown.count == 3)
+
+        // By the program they are, and by the one they work in.
+        for program in ["Claude Code", "claude", "Chat"] {
+            settings.keep([:])
+            #expect(try ask(["who": [program], "parts": ["face"]]) == "Everyone in \(program) shows only face" + back)
+            #expect(day["Kai"]?.parts == [.face])
+        }
+        settings.keep([:])
+
+        // Where it stays, and that it may go again.
+        let there = CGPoint(x: 700, y: 500)
+        #expect(try ask([:], at: there) == "Ada stays there now" + back)
+        day.pass(2)
+        #expect(day["Ada"]?.place.tip == there)
+        #expect(try ask(["back": true]) == "Ada goes where it works again" + back)
+        day.pass(2)
+        #expect(day["Ada"]?.place.tip != there && settings.choices.isEmpty)
+        _ = try ask(["who": ["everyone"]], at: there)
+        #expect(throws: LiveCursors.No(says: "Ada was put there together with others. To let all of them go, give who everyone.")) { try ask(["back": true]) }
+        _ = try ask(["who": ["everyone"], "back": true])
+        #expect(settings.choices.isEmpty)
+
+        // What it does when, and right now.
+        #expect(try ask(["moves": ["finished": "jump", "step": "none"], "size": 2])
+            == "Ada is 2 times as big. Ada, when it is done: jumps high. Ada, when it starts something new: holds still" + back)
+        #expect(day.cursors.note?.words == "Ada looks different" && settings.motion(for: "finished", who: ["present:ada"]) == "jump")
+        #expect(try ask(["who": ["everyone"], "but": ["Kai"], "play": "dance"]) == "Everyone but Kai: dances on the spot.")
+        #expect(day["Neon"]?.face?.motion == "dance" && day["Kai"]?.face?.motion != "dance")
+        #expect(try ask([:]).hasPrefix("Ada is 2 times as big. Ada, when it is done: jumps high. Ada, when it starts something new: holds still.\nwhen takes clicks, "))
+        #expect(try ask(["who": ["everyone"]]).hasPrefix("Ada is 2 times as big."), "who looks different is told with everyone")
+        #expect(try ask(["who": ["Neon", "Kai"]]).hasPrefix("Neon and Kai look as usual.\n"))
+    }
+
+    @Test func whatAnAIAsksWronglyChangesNothingAndSaysWhatThereIs() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada"))
+        day.pass(5)
+        func no(_ words: String, by: String = "chat-Ada") throws -> String? {
+            let change = try JSONDecoder().decode(CursorChange.self, from: Data(#"{"cmd_id":"c1","by":"\#(by)",\#(words)}"#.utf8))
+            do { return "changed: \(try day.cursors.change(change))" } catch { return (error as? LiveCursors.No)?.says }
+        }
+        #expect(try no(#""who":["Zoe"],"size":2"#) == "Nobody here is called \"Zoe\". who takes Ada, Neon, Chat, claude and everyone.")
+        #expect(try no(#""size":2"#, by: "chat-Zoe") == "You have no cursor here. who takes Ada, Neon, Chat, claude and everyone.")
+        #expect(try no(#""show":"off""#) == "show takes all, needs-me and none, not \"off\".")
+        #expect(try no(#""parts":["hat"]"#) == "parts takes arrow, face, name, news, words and past, not \"hat\".")
+        #expect(try no(#""parts":["news"]"#) == "Something of it is always there: arrow, face or name. To see nothing of it, give show none.")
+        #expect(try no(#""moves":{"sneezes":"jump"}"#)?.hasPrefix("There is no \"sneezes\". when takes clicks, ") == true)
+        #expect(try no(#""moves":{"clicks":"explode"}"#)?.hasPrefix("There is no motion \"explode\". The motions are blink, bounce, ") == true)
+        #expect(try no(#""who":["Neon"],"play":"wave""#) == "Neon has no cursor on the screen now, so nobody would see it.")
+        #expect(day.cursors.settings.choices.isEmpty && day.cursors.note == nil)
     }
 
     @Test func theOthersComeWhenYouCallThem() throws {

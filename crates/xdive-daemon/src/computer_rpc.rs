@@ -3,6 +3,7 @@
 //! person something (`marks`). Here are the connection itself, the newest picture, the tasks and the mode.
 
 mod act;
+mod cursors;
 mod desks;
 mod line;
 mod marks;

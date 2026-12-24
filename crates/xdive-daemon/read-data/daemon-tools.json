@@ -2,7 +2,7 @@
   "_what": "Every tool an AI gets from xDive, in the words it reads (mcp_stdio.rs). daemon_op: what the service is asked to do. always: goes with every call, whatever the AI says. Write to the AI as you, in plain words, and say what to do next.",
   "version": 1,
   "instructions": [
-    "You are on the person's screen as a cursor with your name. It follows your work by itself: there is nothing to turn on and nothing to report.",
+    "You are on the person's screen as a cursor with your name. It follows your work by itself: there is nothing to turn on and nothing to report. When the person asks to hide, move or change cursors, yours or anybody's, call xdive_cursor.",
     "People can click your cursor to write to you. Their words reach you as a normal message, or through xdive_listen while you wait.",
     "To use the screen, call xdive_act with the words you see on it, like click \"Send\". xdive_observe gives you a picture of the screen, xdive_elements the names on it.",
     "To show the person something on their screen, call xdive_mark with the words on it, like at \"Send\". Your cursor circles it. Do this whenever you talk about something they can see.",
@@ -133,6 +133,88 @@
               }
             ],
             "description": "true takes all your marks away. An id like \"m3\" takes away that one."
+          }
+        }
+      }
+    },
+    {
+      "id": "xdive_cursor",
+      "daemon_op": "cursor",
+      "mcp_exposed": true,
+      "description": "Changes how cursors look on the person's screen, when they ask for it: hide everyone but Juno, make yours huge, show only your face, stay next to \"Send\". Without who it is your own cursor. They see what changed and can take it back with one click. With no input it says how yours looks now, and which motions there are.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "who": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ],
+            "description": "Whose cursor: a name, a program like \"Codex\", or \"everyone\". A list means several. Without it, your own."
+          },
+          "but": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            ],
+            "description": "Who stays as they are. who \"everyone\", but \"Juno\", show \"none\" leaves only Juno."
+          },
+          "show": {
+            "type": "string",
+            "enum": [
+              "all",
+              "needs-me",
+              "none"
+            ],
+            "description": "none hides it, all shows it, needs-me shows it only while it has a question for the person."
+          },
+          "size": {
+            "type": "number",
+            "description": "How many times as big as usual: 1 is usual, 3 is huge. From 0.6 to 8."
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "arrow",
+                "face",
+                "name",
+                "news",
+                "words",
+                "past"
+              ]
+            },
+            "description": "All there is of it, like [\"face\"]. news: its card opens for new work. words: it stays open. past: what it did before."
+          },
+          "at": {
+            "type": "string",
+            "description": "Where it stays: the words on a thing, like \"Send\", or a place like \"640 400\". \"back\": it goes where it works again."
+          },
+          "when": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Which motion it makes when, like {\"finished\": \"jump\"}. \"none\" keeps it still."
+          },
+          "play": {
+            "type": "string",
+            "description": "A motion it makes now, once, like \"wave\" or \"cheer\"."
           }
         }
       }

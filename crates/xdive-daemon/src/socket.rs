@@ -840,7 +840,7 @@ pub fn dispatch_op(
             .voice_runtime()
             .speaker_gate()
             .enroll_voice_sample(state, req),
-        "observe" | "find" | "elements" | "act" | "mark" => {
+        "observe" | "find" | "elements" | "act" | "mark" | "cursor" => {
             // Whom the person sent away neither sees the screen nor touches it.
             if state.is_kicked_request(client, req) {
                 return Err(DaemonError::Forbidden(crate::hub_ops::KICKED_REFUSAL_ERROR.to_string()));
@@ -854,6 +854,8 @@ pub fn dispatch_op(
                 "find" => screen.op_find(state, &asked),
                 "elements" => screen.op_elements(&asked),
                 "mark" => screen.op_mark(state, &asked),
+                // The cursors are on the person's own screen.
+                "cursor" => state.computer_rpc().op_cursor(state, &asked),
                 _ => screen.op_act(state, &asked),
             }
         }

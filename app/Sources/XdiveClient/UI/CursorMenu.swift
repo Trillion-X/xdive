@@ -36,7 +36,11 @@ final class CursorMenu: NSMenu, NSMenuDelegate {
         menu.add("Show", "eye", menu.parts(cursor))
         menu.add("Motions", "figure.wave", menu.motions(cursor))
         menu.add("Everyone like \(name)", "person.2") {
-            cursors.change("Everyone looks like \(name)", at: cursor) { Self.everybodyLike(cursor, $0, cursors.names(of: cursor)) }
+            // Also those who had their own size, parts and motions.
+            let like = CursorSettings.Choice(parts: cursor.parts, size: cursor.size, moves: cursors.settings.now(for: cursors.names(of: cursor)).moves)
+            cursors.change("Everyone looks like \(name)", at: cursor) {
+                $0.choose(like, forget: .init(moves: cursors.usual.moves), for: [CursorSettings.everybody])
+            }
         }
         if menu.settings.choices[CursorSettings.key(cursor.actor.id)]?.place != nil {
             menu.add("Let \(name) move again", "arrow.uturn.backward") { cursors.settings.change(cursor.actor.id) { $0.place = nil } }
@@ -110,17 +114,6 @@ final class CursorMenu: NSMenu, NSMenuDelegate {
         return whens
     }
 
-    /// Everybody gets its size, its parts and its motions, also those who had their own.
-    private static func everybodyLike(_ cursor: LiveCursor, _ settings: CursorSettings, _ names: [String]) {
-        var all = settings.choices
-        for who in all.keys { (all[who]!.size, all[who]!.parts, all[who]!.moves) = (nil, nil, nil) }
-        var everybody = all[CursorSettings.everybody] ?? .init()
-        (everybody.size, everybody.parts) = (cursor.size, cursor.parts)
-        everybody.moves = names.reversed().reduce(into: [:]) { $0.merge(settings.choices[$1]?.moves ?? [:]) { $1 } }.nonEmpty
-        all[CursorSettings.everybody] = everybody
-        settings.keep(all.filter { $0.value != .init() })
-    }
-
     // MARK: The others
 
     /// Everybody at work who has no cursor on the screen now. Choose one, and it comes to you.
@@ -188,8 +181,4 @@ private final class CursorMenuItem: NSMenuItem {
     required init(coder: NSCoder) { fatalError("made in code only") }
 
     @objc private func chosen() { choose() }
-}
-
-private extension Dictionary {
-    var nonEmpty: Self? { isEmpty ? nil : self }
 }
