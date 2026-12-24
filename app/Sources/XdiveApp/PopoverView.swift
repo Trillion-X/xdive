@@ -1986,7 +1986,6 @@ struct PopoverView: View {
                     attentionActorID: attentionActorID,
                     focusedActorID: $focusedActorID,
                     targetedActorIDs: $targetedActorIDs,
-                    showFocusedDetail: false,
                     installedHarnesses: installedHarnesses,
                     loadingHarnesses: loadingHarnesses,
                     inviteCopied: inviteCopied,

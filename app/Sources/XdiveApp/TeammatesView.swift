@@ -60,7 +60,7 @@ enum TeammatesSelection {
 
 /// Compact single-line horizontal strip of ALL live active agents (horizontally scrollable).
 /// Click any chip to focus/target that agent (click again to return to ALL); Shift/⌘-click or right-click
-/// to toggle multi-target subsets (N×N). Shares `ActiveActors`, `AgentOpenInPopover`, and `FocusedActorDetailStrip`
+/// to toggle multi-target subsets (N×N). Shares `ActiveActors` and `AgentOpenInPopover`
 /// directly from `XdiveClient` so Menu Bar and floating on-screen actor cursors/avatars stay 100% unified.
 struct TeammatesView: View {
     let actors: [ActorSeen]
@@ -79,7 +79,6 @@ struct TeammatesView: View {
     var attentionActorID: String? = nil
     @Binding var focusedActorID: String?
     @Binding var targetedActorIDs: [String]
-    var showFocusedDetail: Bool = true
     var installedHarnesses: [InstalledHarnessItem] = []
     var loadingHarnesses: Bool = false
     var inviteCopied: Bool = false
@@ -101,8 +100,6 @@ struct TeammatesView: View {
     var mutedActorIDs: Set<String> = []
     var isLiveDuplex: Bool = false
     var onToggleMute: ((ActorSeen) -> Void)? = nil
-    @ViewState private var localOpenInPresented = false
-    @ViewState private var localMessageExpanded = false
     @StateObject private var hoverGlance = ActorHoverGlanceController()
     @ViewState private var memory = ListMemory()
     @Environment(\.popoverShotStatic) private var shotStatic
@@ -120,7 +117,6 @@ struct TeammatesView: View {
         attentionActorID: String? = nil,
         focusedActorID: Binding<String?> = .constant(nil),
         targetedActorIDs: Binding<[String]> = .constant([]),
-        showFocusedDetail: Bool = true,
         installedHarnesses: [InstalledHarnessItem] = [],
         loadingHarnesses: Bool = false,
         inviteCopied: Bool = false,
@@ -155,7 +151,6 @@ struct TeammatesView: View {
         self.attentionActorID = attentionActorID
         self._focusedActorID = focusedActorID
         self._targetedActorIDs = targetedActorIDs
-        self.showFocusedDetail = showFocusedDetail
         self.installedHarnesses = installedHarnesses
         self.loadingHarnesses = loadingHarnesses
         self.inviteCopied = inviteCopied
@@ -181,11 +176,6 @@ struct TeammatesView: View {
 
     private var strip: ActiveActors.Strip {
         ActiveActors.strip(from: actors, connectedNames: connectedNames)
-    }
-
-    private var focusedActor: ActorSeen? {
-        guard let id = focusedActorID else { return nil }
-        return strip.visible.first { $0.id == id }
     }
 
     private func updateSelection(tapped actor: ActorSeen, additive: Bool) {
@@ -324,12 +314,7 @@ struct TeammatesView: View {
                             focusedActorID = actor.id
                         }
                         onSelectTargets?([actor.id])
-                        if let onRequestOpenIn {
-                            onRequestOpenIn(actor)
-                        } else {
-                            onLoadHarnesses?(actor)
-                            localOpenInPresented = true
-                        }
+                        onRequestOpenIn?(actor)
                     },
                     onMessage: { actor in
                         hoverGlance.dismissImmediately()
@@ -338,11 +323,7 @@ struct TeammatesView: View {
                             focusedActorID = actor.id
                         }
                         onSelectTargets?([actor.id])
-                        if let onRequestMessage {
-                            onRequestMessage(actor)
-                        } else {
-                            localMessageExpanded = true
-                        }
+                        onRequestMessage?(actor)
                     },
                     onInvite: { actor in
                         hoverGlance.dismissImmediately()
@@ -379,26 +360,6 @@ struct TeammatesView: View {
                     onScrollStart: { hoverGlance.dismissImmediately() }
                 )
                 .equatable()
-
-                if showFocusedDetail, let selected = focusedActor {
-                    FocusedActorDetailStrip(
-                        actor: selected,
-                        connectedNames: connectedNames,
-                        installedHarnesses: installedHarnesses,
-                        loadingHarnesses: loadingHarnesses,
-                        inviteCopied: inviteCopied,
-                        isMuted: mutedActorIDs.contains(selected.id) || mutedActorIDs.contains(selected.name.lowercased()),
-                        openInPresented: $localOpenInPresented,
-                        messageExpanded: $localMessageExpanded,
-                        onLoadHarnesses: { onLoadHarnesses?(selected) },
-                        onOpenIn: onOpenIn,
-                        onSendMessage: onSendMessage,
-                        onToggleMute: onToggleMute,
-                        onInvite: onInvite,
-                        onLeave: onLeave,
-                        onRename: onRename
-                    )
-                }
             }
             // Kept up to date here, not set from a hover: a tile that wasn't built again holds what was true when it was.
             .onChange(of: installedHarnesses, initial: true) { _, next in

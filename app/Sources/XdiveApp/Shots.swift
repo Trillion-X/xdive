@@ -453,8 +453,7 @@ enum Shots {
                         actors: sampleActors,
                         connectedNames: Set(sampleActors.map(\.name)),
                         speechLevel: 0.55,
-                        attentionActorID: "ai:claude:ada",
-                        showFocusedDetail: false
+                        attentionActorID: "ai:claude:ada"
                     )
                     .frame(width: 328, alignment: .leading)
                 }

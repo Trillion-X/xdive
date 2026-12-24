@@ -229,10 +229,6 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
-      "symbol": "FocusedActorDetailStrip",
-      "part_of": "screen:xdive/menu-bar-popover"
-    },
-    {
       "symbol": "GazeCalibrationOverlayLeaf",
       "part_of": "screen:xdive/screen-overlay"
     },

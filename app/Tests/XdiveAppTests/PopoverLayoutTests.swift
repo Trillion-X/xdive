@@ -637,55 +637,15 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
 }
 
 @MainActor
-@Test func focusedActorDetailStripAndOpenInPopoverRenderCleanlyWithinPopoverWidth() throws {
-    let onCallActor = ActorSeen(
-        id: "present:mcp_neon",
-        name: "Neon",
-        voice: "am_michael",
-        working_on: "Coordinating release",
-        speaking: false,
-        provider: "antigravity",
-        on_call: true
-    )
-    let diskActor = ActorSeen(
-        id: "proc:claude:42",
-        name: "Claude Code · xdive",
-        voice: nil,
-        working_on: "Active in xdive",
-        speaking: false,
-        provider: "claude",
-        on_call: false
-    )
+@Test func theListOfAppsToOpenAChatInIsDrawn() throws {
     let harnesses: [InstalledHarnessItem] = [
         InstalledHarnessItem(id: "t3-code", name: "T3 Code", provider: "t3-code", category: "ide", app_path: "/Applications/T3 Code (Nightly).app", launch_kind: "app", is_host: true),
         InstalledHarnessItem(id: "cursor", name: "Cursor", provider: "cursor", category: "ide", app_path: "/Applications/Cursor.app", launch_kind: "app", is_host: false),
         InstalledHarnessItem(id: "claude-code", name: "Claude Code", provider: "claude", category: "cli", binary_path: "/usr/local/bin/claude", launch_kind: "terminal", is_host: false),
     ]
 
-    for actor in [onCallActor, diskActor] {
-        for expanded in [false, true] {
-            let stripView = FocusedActorDetailStrip(
-                actor: actor,
-                installedHarnesses: harnesses,
-                openInPresented: .constant(false),
-                messageExpanded: .constant(expanded),
-                onOpenIn: { _, _ in },
-                onSendMessage: { _, _ in true },
-                onInvite: { _ in },
-                onLeave: { _ in }
-            )
-            .frame(width: 328)
-            .environment(\.colorScheme, .dark)
-            let renderer = ImageRenderer(content: stripView)
-            renderer.scale = 2
-            let cg = try #require(renderer.cgImage, "FocusedActorDetailStrip failed to render for \(actor.name)")
-            #expect(cg.width == 656)
-            #expect(cg.height > 40)
-        }
-    }
-
     let popoverView = AgentOpenInPopover(
-        actorName: onCallActor.name,
+        actorName: "Neon",
         harnesses: harnesses,
         loading: false,
         onSelect: { _ in }
