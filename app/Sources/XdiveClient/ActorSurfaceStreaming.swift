@@ -711,6 +711,8 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
     private let lock = NSLock()
     private var stopped = false
     private var stream: SCStream?
+    /// Set before the stream starts: friends get only what this lets through.
+    var safe: SafePictures?
 
     init(
         actorID: String,
@@ -750,6 +752,7 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
         let s = stream
         stream = nil
         lock.unlock()
+        safe?.close()
 
         if let s {
             Task.detached(priority: .utility) {
@@ -774,7 +777,16 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
             return
         }
 
+        if let safe { return safe.add(sampleBuffer) }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        show(pixelBuffer)
+    }
+
+    func show(_ pixelBuffer: CVPixelBuffer) {
+        lock.lock()
+        let isStopped = stopped
+        lock.unlock()
+        guard !isStopped else { return }
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         let extent = ciImage.extent
         guard extent.width >= 2, extent.height >= 2,
@@ -814,8 +826,12 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
 /// Strictly zero focus stealing: never activates apps, never raises windows, never prompts OS permission dialogs.
 public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @unchecked Sendable {
     public static let shared = ScreenCaptureKitSurfaceBackend()
+    /// Its pictures leave this Mac, so a password is black in every one of them.
+    public static let forFriends = ScreenCaptureKitSurfaceBackend(isForFriends: true)
 
-    public init() {}
+    let isForFriends: Bool
+
+    public init(isForFriends: Bool = false) { self.isForFriends = isForFriends }
 
     public var hasScreenRecordingAccess: Bool {
         CGPreflightScreenCaptureAccess()
@@ -884,12 +900,17 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
 
             let queue = DispatchQueue(label: "ai.xdive.surface.window.\(candidate.windowID)", qos: .userInitiated)
             let stream = SCStream(filter: filter, configuration: config, delegate: adapter)
+            if isForFriends {
+                adapter.safe = SafePictures(.window(candidate.windowID, of: scWindow.owningApplication?.processID ?? 0), queue: queue) { [weak adapter] in adapter?.show($0) }
+            }
             try stream.addStreamOutput(adapter, type: .screen, sampleHandlerQueue: queue)
             adapter.attach(stream: stream)
 
             // Seed one immediate real frame via desktopIndependentWindow screenshot so static windows
             // appear right away even before the window next repaints (still zero focus stealing).
-            if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
+            if let safe = adapter.safe {
+                if let first = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config), !Task.isCancelled { safe.take(first) }
+            } else if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
                !Task.isCancelled {
                 onFrame(ActorSurfaceFrame(
                     actorID: actorID,
@@ -977,10 +998,13 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
         do {
             let queue = DispatchQueue(label: "ai.xdive.surface.display.\(displayID)", qos: .userInitiated)
             let stream = SCStream(filter: filter, configuration: config, delegate: adapter)
+            if isForFriends { adapter.safe = SafePictures(.display(displayID), queue: queue) { [weak adapter] in adapter?.show($0) } }
             try stream.addStreamOutput(adapter, type: .screen, sampleHandlerQueue: queue)
             adapter.attach(stream: stream)
 
-            if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
+            if let safe = adapter.safe {
+                if let first = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config), !Task.isCancelled { safe.take(first) }
+            } else if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
                !Task.isCancelled {
                 onFrame(ActorSurfaceFrame(
                     actorID: actorID,
@@ -1758,11 +1782,8 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         }
     }
 
-    public typealias DisplayFallbackCapture = @Sendable (CGDirectDisplayID) -> CGImage?
-
     private let captureBackend: any ActorSurfaceCaptureBackend
     private let uploader: any LiveShareFrameUploader
-    private let fallbackCapture: DisplayFallbackCapture
 
     private let lock = NSLock()
     private var activeRun: UUID?
@@ -1771,12 +1792,11 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
     public static let roomClosed = "room closed"
     private var activeTarget: PublishTarget?
     private var streamToken: ActorSurfaceStreamToken?
-    private var fallbackTask: Task<Void, Never>?
+    private var retry: Task<Void, Never>?
     private var seqCounter: UInt64 = 0
     private var uploadInFlight: Bool = false
     private var _publishedFrameCount: Int = 0
     private var _isRunning: Bool = false
-    private var _usingFallback: Bool = false
 
     public var isRunning: Bool {
         lock.lock()
@@ -1790,22 +1810,12 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         return _publishedFrameCount
     }
 
-    public var usingFallbackCapture: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return _usingFallback
-    }
-
     public init(
-        captureBackend: any ActorSurfaceCaptureBackend = ScreenCaptureKitSurfaceBackend.shared,
-        uploader: any LiveShareFrameUploader = URLSessionLiveShareFrameUploader(),
-        fallbackCapture: @escaping DisplayFallbackCapture = { displayID in
-            CGDisplayCreateImage(displayID)
-        }
+        captureBackend: any ActorSurfaceCaptureBackend = ScreenCaptureKitSurfaceBackend.forFriends,
+        uploader: any LiveShareFrameUploader = URLSessionLiveShareFrameUploader()
     ) {
         self.captureBackend = captureBackend
         self.uploader = uploader
-        self.fallbackCapture = fallbackCapture
     }
 
     /// Starts live capture and encrypted frame publication for `target`.
@@ -1827,7 +1837,6 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         uploadInFlight = false
         _publishedFrameCount = 0
         _isRunning = true
-        _usingFallback = false
         lock.unlock()
 
         let onFrame: @Sendable (ActorSurfaceFrame) -> Void = { [weak self] frame in
@@ -1840,8 +1849,6 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         lock.unlock()
         let chosen = target.scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let token: ActorSurfaceStreamToken?
-        var display: CGDirectDisplayID?
-
         if target.scopeID == "window" {
             let window = await captureBackend.listWindowCandidates().first {
                 !chosen.isEmpty && $0.appName.localizedCaseInsensitiveCompare(chosen) == .orderedSame
@@ -1861,22 +1868,7 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
                 token = nil
             }
         } else {
-            display = Self.displayID(for: target)
-            if let display {
-                token = await captureBackend.startDisplayStream(
-                    actorID: target.actorID,
-                    displayID: display,
-                    label: chosen.isEmpty ? "Shared Screen" : chosen,
-                    maxEdgePx: target.maxEdgePx,
-                    maxFPS: target.maxFPS,
-                    onFrame: onFrame,
-                    onEnded: { [weak self] _ in
-                        self?.startFallbackPolling(run, displayID: display, onFramePublished: onFramePublished)
-                    }
-                )
-            } else {
-                token = nil
-            }
+            token = await startDisplay(target, run, onFrame, onStopped)
         }
 
         // `stop()` may have been called while the stream was starting.
@@ -1888,13 +1880,51 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
             token?.stop()
             return false
         }
-        if token == nil {
-            guard let display else {
-                stop()
-                return false
+        if token == nil { stop() }
+        return token != nil
+    }
+
+    /// What `onStopped` hears when macOS gives no pictures of the screen any more.
+    public static let noPicture = "no picture"
+    var retryGap = 1.0
+
+    private func startDisplay(_ target: PublishTarget, _ run: UUID, _ onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
+                              _ onStopped: (@Sendable (String) -> Void)?) async -> ActorSurfaceStreamToken? {
+        guard let display = Self.displayID(for: target) else { return nil }
+        let chosen = target.scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return await captureBackend.startDisplayStream(
+            actorID: target.actorID, displayID: display, label: chosen.isEmpty ? "Shared Screen" : chosen,
+            maxEdgePx: target.maxEdgePx, maxFPS: target.maxFPS, onFrame: onFrame,
+            onEnded: { [weak self] _ in self?.startAgain(target, run, onFrame, onStopped) }
+        )
+    }
+
+    /// macOS ended the pictures of the screen, for example while it slept. They are asked for again for half a minute, the same
+    /// way: friends never get a picture that wasn't checked for passwords.
+    private func startAgain(_ target: PublishTarget, _ run: UUID, _ onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
+                            _ onStopped: (@Sendable (String) -> Void)?) {
+        let task = Task.detached { [weak self] in
+            for _ in 0..<30 {
+                guard let gap = self?.retryGap else { return }
+                try? await Task.sleep(for: .seconds(gap))
+                guard let self, !Task.isCancelled else { return }
+                guard let token = await self.startDisplay(target, run, onFrame, onStopped) else { continue }
+                if !self.keep(token, run) { token.stop() }
+                return
             }
-            startFallbackPolling(run, displayID: display, onFramePublished: onFramePublished)
+            if self?.stop(run) == true { onStopped?(Self.noPicture) }
         }
+        lock.lock()
+        defer { lock.unlock() }
+        guard activeRun == run else { return task.cancel() }
+        retry = task
+    }
+
+    private func keep(_ token: ActorSurfaceStreamToken, _ run: UUID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard activeRun == run else { return false }
+        streamToken = token
         return true
     }
 
@@ -1907,50 +1937,21 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         return current
     }
 
-    /// Immediately stops capture, cancels fallback polling, and wipes in-memory target secrets.
+    /// Immediately stops capture and wipes in-memory target secrets.
     public func stop() {
         lock.lock()
         activeRun = nil
         _isRunning = false
-        _usingFallback = false
         let token = streamToken
         streamToken = nil
-        let task = fallbackTask
-        fallbackTask = nil
+        let task = retry
+        retry = nil
         activeTarget = nil
         uploadInFlight = false
         lock.unlock()
 
         task?.cancel()
         token?.stop()
-    }
-
-    private func startFallbackPolling(
-        _ run: UUID,
-        displayID: CGDirectDisplayID,
-        onFramePublished: (@Sendable (Int) -> Void)?
-    ) {
-        lock.lock()
-        guard activeRun == run else {
-            lock.unlock()
-            return
-        }
-        let targetFPS = activeTarget?.maxFPS ?? 2
-        _usingFallback = true
-        fallbackTask?.cancel()
-        let intervalMs = max(120, 1000 / max(1, targetFPS))
-        let captureFn = fallbackCapture
-        let task = Task.detached(priority: .utility) { [weak self] in
-            while !Task.isCancelled {
-                guard let self, self.isRunning else { break }
-                if let img = captureFn(displayID) {
-                    self.handleCapturedImage(img, onFramePublished: onFramePublished)
-                }
-                try? await Task.sleep(for: .milliseconds(intervalMs))
-            }
-        }
-        fallbackTask = task
-        lock.unlock()
     }
 
     private func handleCapturedImage(

@@ -19,12 +19,27 @@ import XdiveCore
 /// - **Other password fields are best effort.** A scan of the front app's
 ///   (or the shared app's) windows, bounded by node count, a per-element
 ///   messaging timeout and a deadline, refreshes asynchronously at most
-///   every `ttl` seconds; frames use the last scan of the same app.
+///   every `ttl` seconds. The first one of an app is waited for. Each field
+///   found is asked again where it is. So it is with every other app that
+///   can be seen, which is scanned again when something in its windows
+///   changes, and ever more rarely when not.
+/// - **Nothing of an app is seen before it is scanned.** One that doesn't
+///   answer, or whose page only wakes up, gets a few seconds for it. Friends
+///   see its windows black until then, and an AI waits.
+/// - **A field that took a password stays covered.** Switched to show its
+///   letters, it says that it is an ordinary field. It is still the same
+///   one, so it is remembered for as long as it is there. When it goes away,
+///   its place stays covered until it is known what stands there now.
 ///
 /// Limits: apps that do not report their fields to Accessibility, custom
-/// controls, a field past the scan's budget or moved since the last scan.
+/// controls, a field past the scan's budget, one that has no name and showed
+/// its letters before anybody looked, one that shows them the moment it
+/// comes (for half a second), one behind a window that lets it shine
+/// through, and windows that macOS shows smaller for a moment (Mission
+/// Control).
 /// Electron apps and Chromium browsers are asked to expose their tree
-/// (AXManualAccessibility) while capture runs, and set back afterwards.
+/// (AXManualAccessibility, `askForPages`) while capture runs, and set back
+/// afterwards.
 /// When a browser reports the page (AXWebArea) as the focused element, the
 /// page is asked for its own focused element, then for the element at the
 /// caret (the start of its selected text marker range). Web pages fail
@@ -49,6 +64,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         case webFieldUnknown = "frame held: the focused field in a web page could not be checked"
         case webPageTooLarge = "frame held: the web page is too large to check for password fields"
         case webPageHidden = "frame held: the web page shows no content to Accessibility"
+        case appUnknown = "frame held: an app on the screen could not be checked for password fields yet"
 
         /// What the overlay says: "a password field" only when one is focused.
         public var overlayText: String {
@@ -59,6 +75,7 @@ public final class SecureFieldMask: @unchecked Sendable {
             case .webFieldUnknown: return "xdive can't check this page for password fields. Click into the page to continue."
             case .webPageTooLarge: return "This page is too large to check for password fields. Click into a field to continue."
             case .webPageHidden: return "xdive can't see this page's content, so it can't check it for password fields."
+            case .appUnknown: return "Screen paused: checking an app for password fields"
             }
         }
     }
@@ -78,77 +95,452 @@ public final class SecureFieldMask: @unchecked Sendable {
     public var onLog: ((String) -> Void)?
     private var cappedLogged = Set<pid_t>()
     var now: () -> Double = { ProcessInfo.processInfo.systemUptime }
-    var background: (@escaping () -> Void) -> Void = { DispatchQueue.global(qos: .utility).async(execute: $0) }
+    /// Beside the pictures, and as urgent: somebody may wait for what it finds, and behind builds that took seconds.
+    var background: (@escaping () -> Void) -> Void = { DispatchQueue.global(qos: .userInteractive).async(execute: $0) }
     let ttl = 0.5
     /// A page check counts for `pageTTL` seconds and is redone after
     /// `pageRefresh`, so a clean page keeps flowing while it is checked again.
     let pageTTL = 1.0
     let pageRefresh = 0.5
 
-    private let lock = NSLock()
-    /// The last scan: its app, when, and the password fields found.
-    private var last: (pid: pid_t, at: Double, rects: [CGRect])?
-    private var scanning = false
+    /// The field that has the focus, when it takes a password.
+    var inFocus: () -> Field? = { SecureFieldMask.fieldInFocus() }
+
+    /// Every window on the screen, front to back. None: nobody knows.
+    var windows: () -> [Window] = { SecureFieldMask.windowsOnScreen() }
+    var isRunning: (pid_t) -> Bool = { kill($0, 0) == 0 || errno != ESRCH }
+    /// The longest anybody waits for the first scan of an app, when somebody else is at it.
+    private static let firstWait = 0.3
+    /// How long an app has to say everything, and how long a place stays covered when it doesn't say what stands there now.
+    static let longestUnknown = 3.0, longestLeft = 10.0
+
+    /// What is known of one app: its password fields, when it is scanned again while it is in front, and how often and when it was.
+    private struct Known {
+        var fields: [Field] = []
+        var next = -Double.infinity
+        /// When it was scanned the first time, and the last time.
+        var scans = 0, asked: Double?, scanned = 0.0
+        /// If not, whoever asks waits for the next scan.
+        var isScanned = false
+        /// It said everything once, or had long enough for it. If not, nothing of it may be seen.
+        var isKnown = false
+        /// Something changed in its windows since the last scan began, and how long that one took.
+        var isChanged = false, took = 0.0
+        /// The text fields the last scan found that take no password.
+        var ordinary = Set<Int>()
+    }
+
+    private let lock = NSCondition()
+    private var kept: [pid_t: Known] = [:]
+    private var scanning = Set<pid_t>()
+    /// When the apps behind the one in front are looked for again, and the windows that were there the last time.
+    private var othersNext = -Double.infinity
+    private var windowsThen = Set<CGWindowID>(), appsThen = Set<pid_t>()
+    /// Where the screen changed since then. Nil: anywhere.
+    private var changes: [CGRect]?
+    private var listeners: [ObjectIdentifier: () -> Void] = [:]
     private var pageChecks: [Int: (at: Double, result: PageCheck)] = [:]
     private var pageChecking = Set<Int>()
     private var trust: (at: Double, ok: Bool)?
 
-    public func verdict(_ scope: Scope) -> Verdict {
+    /// All that is known now. `known`: the password fields, also when the frame is held. `servesOnce`: one of them shows its
+    /// letters or is on its way, so this serves only for the picture it was asked about. `hidden`: where letters are behind
+    /// something, so this serves for no picture in which that place changed. `isTooOld`: one was found only after the screen showed
+    /// that picture, so nobody knows where it was then.
+    public struct Found: Equatable, Sendable {
+        public var verdict: Verdict
+        public var known: [CGRect] = []
+        public var servesOnce = false
+        public var hidden: [CGRect] = []
+        public var isTooOld = false
+
+        static func mask(_ fields: [CGRect]) -> Found { Found(verdict: .mask(fields), known: fields) }
+        static func hold(_ why: Hold) -> Found { Found(verdict: .hold(why)) }
+    }
+
+    public func verdict(_ scope: Scope) -> Verdict { look(scope).verdict }
+
+    /// For a picture that the screen showed at `since`, or now: whatever could be seen from shortly before that on is covered.
+    /// `changed`: where the screen changed since the look before. Nil: anywhere. `without`: the windows that are not in it, so that
+    /// what is behind them is. Mostly xdive's own.
+    func look(_ scope: Scope, since: Double? = nil, changed: [CGRect]? = nil, without isLeftOut: (Window) -> Bool = { $0.pid == getpid() }) -> Found {
         guard isTrusted() else { return .hold(.noAccess) }
-        var out: [CGRect]
-        var webPage: Int?
-        switch focused(scope) {
-        case .none: out = []
-        case .webArea(let page):
-            out = []
-            webPage = page
-        case .secure(let f): out = [f]
-        case .noBounds: return .hold(.noBounds)
-        case .unknown: return .hold(.focusedUnknown)
-        case .hiddenPage: return .hold(.webPageHidden)
-        case .noAccess: return .hold(.noAccess)
-        }
         let pid: pid_t?
         switch scope {
         case .screen(let front): pid = front
         case .app(let p): pid = p
         }
-        // A page that would not say where its focus is: only once a check of
-        // that page alone found no password field in it.
-        let pageHold = webPage.flatMap { self.pageHold($0) }
-        guard let pid else { return pageHold.map { .hold($0) } ?? .mask(out) }
+        var focusedField: CGRect?, page: Int?, why: Hold?
+        switch focused(scope) {
+        case .none: break
+        case .webArea(let its): page = its
+        case .secure(let rect):
+            keep(inFocus())
+            focusedField = rect
+        case .noBounds: why = .noBounds
+        case .unknown: why = .focusedUnknown
+        case .hiddenPage: why = .webPageHidden
+        case .noAccess: why = .noAccess
+        }
+        if why == nil {
+            // A page that would not say where its focus is: only once a check of
+            // that page alone found no password field in it.
+            why = page.flatMap { pageHold($0) }
+            if let pid { scanIfDue(pid) }
+            if case .screen = scope { scanOthers(than: pid, changed) }
+        }
+        let shown = since ?? now()
+        var now = places(scope, pid, shown, isLeftOut)
+        if now.left.filter(scanIfDue).count > 0 { now = places(scope, pid, shown, isLeftOut) }
+        var known = now.rects
+        if let unknown = unknown(scope, pid, isLeftOut) {
+            why = why ?? .appUnknown
+            known += unknown
+        }
+        if let focusedField { known = [focusedField] + known.filter { $0 != focusedField } }
+        return Found(verdict: why.map { .hold($0) } ?? .mask(known), known: known, servesOnce: now.servesOnce, hidden: now.hidden, isTooOld: now.isTooOld)
+    }
+
+    /// Scans an app when that is due. What the first scan finds is waited for: nothing of that app may be seen before. True when
+    /// it was.
+    @discardableResult private func scanIfDue(_ pid: pid_t) -> Bool {
+        let end = Date(timeIntervalSinceNow: Self.firstWait)
+        /// Until somebody else's scan is over, while nothing is known of that app.
+        func wait() { while kept[pid]?.isScanned != true, scanning.contains(pid), !Thread.isMainThread, lock.wait(until: end) {} }
         lock.lock()
-        let known = last?.pid == pid ? last?.rects ?? [] : []
-        let due = !scanning && (last?.pid != pid || now() - (last?.at ?? 0) >= ttl)
-        if due { scanning = true }
+        wait()
+        let isFirst = kept[pid]?.isScanned != true
+        let due = !scanning.contains(pid) && now() >= kept[pid]?.next ?? -.infinity
+        if due { begin(pid) }
         lock.unlock()
-        if due {
-            let refresh: @Sendable () -> Void = { [self] in
-                let found = scan(pid)
-                lock.lock()
-                last = (pid, now(), found.rects)
-                scanning = false
-                let first = found.capped && cappedLogged.insert(pid).inserted
-                lock.unlock()
-                if first {
-                    onLog?("password scan of pid \(pid) stopped at its limit (1500 elements or 0.3 s): "
-                        + "password fields past it are not hidden")
-                }
-            }
-            // Public #1280: walking our own SwiftUI children from a worker can
-            // wait for main while holding the Accessibility lock the next focus
-            // check needs, so capture stalled on "may be a password field".
-            // Our own windows are scanned on main; other apps stay in the
-            // background. The focus check, the mask and every hold are unchanged.
-            if pid == getpid() {
-                DispatchQueue.main.async(execute: refresh)
-            } else {
-                background(refresh)
+        guard due else { return isFirst }
+        // Public #1280: walking our own SwiftUI children from a worker can
+        // wait for main while holding the Accessibility lock the next focus
+        // check needs, so capture stalled on "may be a password field".
+        // Our own windows are scanned on main; other apps stay in the
+        // background. The focus check, the mask and every hold are unchanged.
+        if pid == getpid() {
+            DispatchQueue.main.async { self.scanNow(pid) }
+            lock.withLock(wait)
+        } else if isFirst, !Thread.isMainThread {
+            scanNow(pid)
+        } else {
+            background { self.scanNow(pid) }
+            return false
+        }
+        return isFirst
+    }
+
+    /// With the lock.
+    private func begin(_ pid: pid_t) {
+        scanning.insert(pid)
+        kept[pid]?.isChanged = false
+    }
+
+    private func scanNow(_ pid: pid_t) {
+        let began = now()
+        let found = scan(pid)
+        // One that it did not come across may be gone, and what stands there now was found already.
+        let missed = lock.withLock { kept[pid]?.fields ?? [] }.filter { field in field.left == nil && !found.fields.contains { $0.id == field.id } }
+        let gone = Set(missed.filter { $0.now?() == .gone }.map(\.id)), t = now()
+        lock.lock()
+        let before = (kept[pid]?.fields ?? []).map { field in
+            var field = field
+            if field.left == nil, gone.contains(field.id) { field.left = began }
+            return field
+        }
+        let fields = Self.toCover(found, before: before, ordinary: kept[pid]?.ordinary ?? [], began, t)
+        // When a field went away meanwhile, this scan may not have seen what stands there now.
+        let isWhole = !before.contains { $0.left ?? began > began }, was = kept[pid], asked = was?.asked ?? began
+        let isKnown = was?.isKnown == true || !found.isPart || t - asked >= Self.longestUnknown
+        // It costs the app time too, so a long one is not made again soon, unless somebody waits for what it finds.
+        let isWaitedFor = !isKnown || fields.contains { $0.left != nil && $0.ended == nil }
+        let next = !isWhole ? -.infinity : t + (isWaitedFor ? 0.1 : max(ttl, 10 * (t - began)))
+        kept[pid] = Known(fields: fields, next: next, scans: (was?.scans ?? 0) + (found.isPart ? 0 : 1), asked: asked, scanned: began, isScanned: isWhole,
+                          isKnown: isKnown, isChanged: was?.isChanged ?? false, took: t - began, ordinary: Set(found.fields.map(\.id)).subtracting(fields.map(\.id)))
+        kept = kept.filter { $0.key == pid || isRunning($0.key) || $0.value.fields.contains { t - $0.seen < Self.mostOnItsWay } }
+        scanning.remove(pid)
+        let isLogged = found.capped && cappedLogged.insert(pid).inserted
+        let hear = fields.allSatisfy { field in before.contains { $0.id == field.id } } ? [] : Array(listeners.values)
+        lock.broadcast()
+        lock.unlock()
+        if isLogged {
+            onLog?("password scan of pid \(pid) stopped at its limit (1500 elements or 0.3 s): "
+                + "password fields past it are not hidden")
+        }
+        for tell in hear { tell() }
+    }
+
+    /// Every other app in sight may show a password too. They are looked for four times a second. The first scan of one is waited
+    /// for, all at the same time. After that it is scanned when something changed in its windows, as often as the one in front. If
+    /// not, a second later, then two, four, and at last once a minute. That begins anew when it opens a window.
+    private func scanOthers(than front: pid_t?, _ changed: [CGRect]?) {
+        lock.lock()
+        let t = now(), due = t >= othersNext
+        let places = changed.flatMap { new in changes.map { $0 + new } }.flatMap { $0.count > 200 ? nil : $0 }
+        changes = due ? [] : places
+        if due { othersNext = t + 0.25 }
+        lock.unlock()
+        guard due else { return }
+        let normal = Self.normal
+        let open = windows().filter { normal.contains($0.layer) }
+        let touched = places.flatMap { Self.owners(of: $0, open) } ?? Set(open.map(\.pid))
+        let others = Array(Set(open.map(\.pid)).subtracting([front, getpid()].compactMap(\.self)))
+        let before = lock.withLock { () -> Set<CGWindowID> in defer { (windowsThen, appsThen) = (Set(open.map(\.id)), Set(others)) }; return windowsThen }
+        let opened = Set(open.filter { !before.contains($0.id) }.map(\.pid))
+        let new = others.filter { pid in lock.withLock { kept[pid]?.isScanned != true } }
+        if !new.isEmpty, !Thread.isMainThread { DispatchQueue.concurrentPerform(iterations: new.count) { scanIfDue(new[$0]) } }
+        let again = others.filter { pid in
+            lock.withLock {
+                guard var its = kept[pid] else { return false }
+                let ago = t - its.scanned
+                guard ago > 0 else { return false }
+                if touched.contains(pid) { its.isChanged = true }
+                if opened.contains(pid) { its.scans = 0 }
+                kept[pid] = its
+                guard its.isScanned, !scanning.contains(pid) else { return false }
+                guard opened.contains(pid) || its.isChanged && ago >= max(ttl, 20 * its.took) || ago >= min(60, pow(2, Double(its.scans - 1))) else { return false }
+                begin(pid)
+                return true
             }
         }
-        if let pageHold { return .hold(pageHold) }
-        out += known
-        return .mask(out)
+        for pid in again { background { self.scanNow(pid) } }  // each by itself, so that a slow one is in nobody's way
+    }
+
+    /// The layers of windows that show what an app has to show.
+    private static let normal = 0..<Int(CGWindowLevelForKey(.dockWindow))
+
+    /// The apps whose windows can be seen at these places.
+    private static func owners(of places: [CGRect], _ windows: [Window]) -> Set<pid_t>? {
+        var rest = places, all = Set<pid_t>()
+        for window in windows where !rest.isEmpty {
+            if rest.contains(where: window.rect.intersects) { all.insert(window.pid) }
+            rest = window.hidden.reduce(rest) { rest, hidden in rest.flatMap { PictureGate.outside($0, hidden) } }
+            if rest.count > 400 { return nil }
+        }
+        return all
+    }
+
+    /// What can be seen of the apps that are not known yet. Nil: they all are.
+    private func unknown(_ scope: Scope, _ pid: pid_t?, _ isLeftOut: (Window) -> Bool) -> [CGRect]? {
+        let news = lock.withLock { appsThen.union([pid].compactMap(\.self)).filter { $0 != getpid() && kept[$0]?.isKnown != true } }
+        guard !news.isEmpty else { return nil }
+        if case .app(let its) = scope { return news.contains(its) ? [] : nil }
+        var parts = [CGRect](), over = [CGRect]()
+        for window in windows() where window.hides && !isLeftOut(window) {
+            if news.contains(window.pid) { parts += over.reduce([window.rect]) { rest, hidden in rest.flatMap { PictureGate.outside($0, hidden) } } }
+            over += window.hidden
+        }
+        guard !parts.isEmpty else { return nil }
+        news.forEach { scanIfDue($0) }
+        return parts
+    }
+
+    /// `who` hears when a scan found something else to cover than was known, until it says nil.
+    func news(for who: AnyObject, _ hear: (() -> Void)?) { lock.withLock { listeners[ObjectIdentifier(who)] = hear } }
+
+    // MARK: - The fields that are known
+
+    /// So long before the screen showed a picture, what is in it may have been where it is in the picture. And no picture comes later
+    /// than after `mostOnItsWay`.
+    static let onItsWay = 0.2, mostOnItsWay = 2.0
+    /// What an app says of a field that moves may be this late. The picture is ahead of it then.
+    static let late = 0.05
+
+    /// A text field of an app.
+    struct Field: @unchecked Sendable {
+        /// What it says of itself now.
+        enum Now: Equatable {
+            case here(CGRect, isSecure: Bool)
+            case silent  // no answer in time
+            case gone
+        }
+
+        /// The app it was found in, and the process that draws it.
+        var pid: pid_t, drawnBy: pid_t
+        var id: Int
+        var isSecure: Bool
+        /// Its name says that it takes a password, whatever kind of field it says it is.
+        var isNamedSo = false
+        /// The last scan came across it. If not, its page may be behind another tab.
+        var isFound = true
+        /// Whether something of it could be seen at the last look, and when that was so the last time.
+        var isInSight = false, seen = -Double.infinity
+        /// When it went away. Its place is covered until a later scan has found what stands there now.
+        var left: Double?
+        /// Since then that is known, so only the pictures from before are covered. Some may still be on their way.
+        var ended: Double?
+        /// The window it is in.
+        var home: Window?
+        /// Its app doesn't answer, so it isn't asked before then.
+        var quietUntil = -Double.infinity
+        /// Nil: nobody may ask it. It is where the last scan found it.
+        var now: (() -> Now)?
+        /// Whether its own app says that it can be seen where it is.
+        var isSeen: () -> Bool = { true }
+        /// Where it was lately, up to now.
+        private var trail: [(at: Double, rect: CGRect)]
+
+        init(pid: pid_t, drawnBy: pid_t? = nil, id: Int, isSecure: Bool, isNamedSo: Bool = false, rect: CGRect, now: (() -> Now)? = nil, isSeen: @escaping () -> Bool = { true }) {
+            (self.pid, self.drawnBy, self.id, self.isSecure, self.isNamedSo, self.now, self.isSeen) = (pid, drawnBy ?? pid, id, isSecure, isNamedSo, now, isSeen)
+            trail = [(-.infinity, rect)]
+        }
+
+        /// It is known from now on, and not where it was before.
+        mutating func isFound(at t: Double) { trail = [(t, rect)] }
+        func isKnown(at t: Double) -> Bool { trail[0].at <= t }
+
+        var rect: CGRect { trail[trail.count - 1].rect }
+        /// It moved a moment ago, so by the next picture it may be somewhere else.
+        func isMoving(_ t: Double) -> Bool { trail.contains { $0.rect != rect && t - $0.at < SecureFieldMask.onItsWay } }
+
+        mutating func went(to rect: CGRect, at t: Double) {
+            if rect == self.rect, trail.count > 1, trail[trail.count - 2].rect == rect { trail.removeLast() }  // at rest
+            trail.removeFirst(trail.lastIndex { t - $0.at >= SecureFieldMask.mostOnItsWay } ?? 0)
+            trail.append((t, rect))
+        }
+
+        /// Its window moved, and it doesn't say where it is by now.
+        mutating func went(with window: Window?, at t: Double) {
+            guard let window, let home, home.id == window.id, home.rect.origin != window.rect.origin else { return }
+            went(to: rect.offsetBy(dx: window.rect.minX - home.rect.minX, dy: window.rect.minY - home.rect.minY), at: t)
+        }
+
+        /// It stands where `former` stood. There may have been more than one, one after the other.
+        mutating func follows(_ former: Field, at t: Double) {
+            (home, isInSight, seen) = (former.home, isInSight || former.isInSight, max(seen, former.seen))
+            trail = (former.trail + trail.dropLast()).sorted { $0.at < $1.at } + [(t, rect)]
+        }
+
+        /// Every place where a picture that the screen showed at `since` may show it: where it was from then on, what lies between,
+        /// and where it is by now if it goes on like that.
+        func places(since: Double) -> [CGRect] {
+            let trail = trail[(trail.lastIndex { $0.at <= since } ?? 0)...]
+            var all = [trail[trail.startIndex].rect]
+            for (from, to) in zip(trail, trail.dropFirst()) where to.rect != from.rect {
+                let on = SecureFieldMask.late / max(to.at - from.at, 0.008)
+                func further(_ by: CGFloat) -> CGFloat { min(100, max(-100, by * on)) }
+                let next = to.rect.offsetBy(dx: further(to.rect.minX - from.rect.minX), dy: further(to.rect.minY - from.rect.minY))
+                all.append(from.rect.union(to.rect).union(next))
+            }
+            return all.filter { place in !all.contains { $0 != place && $0.contains(place) } }
+        }
+    }
+
+    /// The places to cover now.
+    private struct Places {
+        var rects: [CGRect] = [], hidden: [CGRect] = []
+        var servesOnce = false, isTooOld = false
+        /// The apps that took a field away, and nobody knows yet what stands there now.
+        var left = Set<pid_t>()
+    }
+
+    /// Where the known fields are and were a moment ago, because a picture on its way may show either. It counts for every app
+    /// that can be seen, not only the one in front.
+    private func places(_ scope: Scope, _ pid: pid_t?, _ shown: Double, _ isLeftOut: (Window) -> Bool) -> Places {
+        let t = now()
+        lock.lock()
+        var fields = pid.flatMap { kept[$0]?.fields } ?? []
+        if case .screen = scope { fields += kept.flatMap { $0.key == pid ? [] : $0.value.fields } }
+        lock.unlock()
+        var out = Places()
+        guard !fields.isEmpty else { return out }
+        let all = if case .screen = scope { self.windows() } else { [Window]() }
+        let windows = all.isEmpty ? nil : all.filter { !isLeftOut($0) }
+        /// Asks where it is now, and whether something of it can be seen there.
+        func ask(_ field: inout Field) {
+            let isBehind = field.pid != pid, wasInSight = field.isInSight, wasThere = field.left == nil
+            var answers = t >= field.quietUntil && wasThere
+            if answers, let now = field.now {
+                switch now() {
+                case .here(let rect, let isSecure):
+                    field.isSecure = isSecure
+                    field.went(to: rect, at: t)
+                case .silent:
+                    answers = false
+                    if isBehind { field.quietUntil = t + 2 }  // a program that hangs holds up nobody else's pictures
+                case .gone: (field.left, answers) = (t, false)
+                }
+            }
+            if !answers { field.went(with: windows?.first { $0.id == field.home?.id }, at: t) }
+            let (isInSight, home) = Self.sight(of: field, windows) { !answers || field.isSeen() }
+            (field.isInSight, field.home) = (isInSight, home)
+            if isInSight || wasInSight { field.seen = t }
+            lock.withLock {
+                guard var its = kept[field.pid], let i = its.fields.firstIndex(where: { $0.id == field.id }) else { return }
+                its.fields[i] = field
+                // What stands there now has to be known before anybody sees it.
+                if wasThere, field.left != nil { (its.isScanned, its.next, its.scans) = (false, -.infinity, 0) }
+                kept[field.pid] = its
+            }
+            if field.left != nil { out.left.insert(field.pid) }
+            if isInSight {
+                if !field.isSecure || field.isMoving(t) || field.left != nil { out.servesOnce = true }
+            } else if !field.isSecure, field.left == nil {
+                out.hidden.append(field.rect)
+            }
+        }
+        for var field in fields {
+            if field.ended == nil { ask(&field) }
+            // Nobody looked at one that was found only now, so it may have been in sight then.
+            guard field.seen > shown - Self.onItsWay || !field.isKnown(at: shown) else { continue }
+            out.rects += field.places(since: shown - Self.onItsWay).filter { !out.rects.contains($0) }
+            if !field.isKnown(at: shown) { out.isTooOld = true }
+        }
+        return out
+    }
+
+    /// Whether something of a field can be seen among these windows, front to back, and which one it is in. `asIts`: its own app
+    /// says so. That is asked when it may be behind another tab, or another window of the same app. Without windows only that counts.
+    private static func sight(of field: Field, _ windows: [Window]?, _ asIts: () -> Bool) -> (Bool, Window?) {
+        guard let windows else { return (field.isFound || asIts(), field.home) }
+        let its = windows.indices.filter { [field.pid, field.drawnBy].contains(windows[$0].pid) && windows[$0].rect.intersects(field.rect) }
+        guard let front = its.first else { return (false, nil) }
+        let rest = windows[..<front].flatMap(\.hidden).reduce([field.rect]) { rest, hidden in rest.flatMap { PictureGate.outside($0, hidden) } }
+        return (!rest.isEmpty && (field.isFound && its.count == 1 || asIts()), windows[front])
+    }
+
+    private func keep(_ field: Field?) {
+        guard var field else { return }
+        field.isFound(at: now())
+        lock.withLock { if kept[field.pid]?.fields.contains(where: { $0.id == field.id }) != true { kept[field.pid, default: Known()].fields.append(field) } }
+    }
+
+    /// The fields to cover from now on: those that are known (`before`), and every other one a scan (from `began` to `t`) found that
+    /// takes a password or stands where one stood that went away. Those the scan did not come across are remembered as long as
+    /// they are there.
+    static func toCover(_ found: Scan, before: [Field], ordinary: Set<Int> = [], _ began: Double, _ t: Double) -> [Field] {
+        var known = before.compactMap { was -> Field? in
+            var was = was
+            let its = found.fields.first { $0.id == was.id }
+            was.isFound = its != nil
+            if was.now == nil {
+                guard let its else { return nil }
+                was.isSecure = its.isSecure
+                was.went(to: its.rect, at: t)
+            }
+            return was
+        }
+        var new = found.fields.filter { field in !known.contains { $0.id == field.id && $0.left == nil } }, successors = Set<Int>()
+        for i in new.indices { new[i].isFound(at: t) }
+        for former in known where former.left != nil {
+            func far(_ i: Int) -> CGFloat {
+                let (a, b) = (former.rect, new[i].rect)
+                return abs(a.minX - b.minX) + abs(a.minY - b.minY) + abs(a.width - b.width)
+            }
+            // Its window may have moved since the last look.
+            let near = former.ended != nil ? [] : new.indices.filter { !ordinary.contains(new[$0].id) && far($0) < 40 }
+            guard let i = new.firstIndex(where: { $0.id == former.id }) ?? near.min(by: { far($0) < far($1) }) else { continue }
+            new[i].follows(former, at: t)
+            successors.insert(new[i].id)
+            known.removeAll { $0.id == former.id }
+        }
+        // Nothing took its place. The app may have been slow to say so.
+        for i in known.indices where known[i].ended == nil && began - (known[i].left ?? .infinity) >= (found.isPart ? longestLeft : 0.5) {
+            (known[i].ended, known[i].seen) = (began, min(known[i].seen, known[i].left ?? began))
+        }
+        known.removeAll { t - ($0.ended ?? .infinity) > mostOnItsWay }
+        return known + new.filter { $0.isSecure || $0.isNamedSo || successors.contains($0.id) }
     }
 
     /// Focus is somewhere in this page and the page would not say where. Held
@@ -211,6 +603,8 @@ public final class SecureFieldMask: @unchecked Sendable {
         case value(T)
         case absent
         case failed(AXError)
+
+        func isValue(_ which: (T) -> Bool) -> Bool { if case .value(let v) = self { which(v) } else { false } }
 
         init(_ err: AXError, _ value: T?) {
             switch err {
@@ -282,6 +676,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         var identity: (E) -> Int  // the same for the same element across reads (page ids)
         var onPage: (E) -> Void  // a page that would not say where its focus is (kept for `checkPage`)
         var emptyPage: (E) -> Void  // the app element, when its focused page shows no content
+        var secure: (E, _ app: E) -> Void = { _, _ in }  // the password field that has the focus (kept for `inFocus`)
         var children: (E) -> AXRead<[E]>
         var search: (E) -> AXRead<[E]>  // text fields under a page; absent when the browser does not support it
         var now: () -> Double
@@ -327,7 +722,9 @@ public final class SecureFieldMask: @unchecked Sendable {
         if case .value(let e) = focus { ax.setTimeout(e) }
         let field: FocusedField
         switch webFocus(focus, ax) {
-        case .element(let resolved): field = classify(focus: resolved, role: ax.role, subrole: ax.subrole, frame: ax.frame)
+        case .element(let resolved):
+            field = classify(focus: resolved, role: ax.role, subrole: ax.subrole, frame: ax.frame)
+            if case .secure = field, case .value(let e) = resolved, case .value(let a) = app { ax.secure(e, a) }
         case .page(let page):
             ax.onPage(page)
             field = .webArea(page: ax.identity(page))
@@ -562,8 +959,12 @@ public final class SecureFieldMask: @unchecked Sendable {
         onPage: { rememberPage($0) },
         emptyPage: { app in
             var pid: pid_t = 0
-            if AXUIElementGetPid(app, &pid) == .success { enableManualAccessibility(pid: pid, force: true) }
+            if AXUIElementGetPid(app, &pid) == .success {
+                enableManualAccessibility(pid: pid, force: true)
+                askForPages(pid: pid)
+            }
         },
+        secure: { rememberFocused($0, in: $1) },
         children: { el in
             var v: CFTypeRef?
             let err = AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &v)
@@ -660,6 +1061,22 @@ public final class SecureFieldMask: @unchecked Sendable {
         }
     }
 
+    // The password field the probe found, for `inFocus`.
+    nonisolated(unsafe) private static var passwordInFocus: Field?
+
+    static func rememberFocused(_ el: AXUIElement, in app: AXUIElement) {
+        let field = field(el, of: pid(app))
+        pagesLock.lock()
+        defer { pagesLock.unlock() }
+        passwordInFocus = field
+    }
+
+    static func fieldInFocus() -> Field? {
+        pagesLock.lock()
+        defer { pagesLock.unlock() }
+        return passwordInFocus
+    }
+
     // The pages the probe could not see into, for `checkPage` by identity.
     private static let pagesLock = NSLock()
     nonisolated(unsafe) private static var pages: [Int: AXUIElement] = [:]
@@ -743,24 +1160,23 @@ public final class SecureFieldMask: @unchecked Sendable {
 
     // MARK: - The scan (best effort)
 
-    /// Secure fields in `pid`'s windows: bounds only, never values. Every
+    /// The text fields in `pid`'s windows: bounds only, never values. Every
     /// element gets the messaging timeout, and the walk stops at `maxNodes`
     /// or after `deadline` seconds, so a hung app cannot stall later scans.
-    public struct Scan: Equatable, Sendable {
-        public var rects: [CGRect]
+    public struct Scan: Sendable {
+        var fields: [Field]
         public var capped = false  // stopped at maxNodes or the deadline: fields past it are not found
+        var isPart = false  // something did not say what is in it, or changed right then
+        /// Where the fields are that say they take a password.
+        public var rects: [CGRect] { fields.filter(\.isSecure).map(\.rect) }
     }
 
     static func scanSecure(pid: pid_t, maxNodes: Int = 1500, deadline: Double = 0.3) -> Scan {
-        // Our native windows need no Chromium flag, and main (where our own
-        // scan runs, #1280) stays off the lock held while setting it.
-        if pid != getpid() { enableManualAccessibility(pid: pid) }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, messagingTimeout)
         let end = ProcessInfo.processInfo.systemUptime + deadline
         func late() -> Bool { ProcessInfo.processInfo.systemUptime >= end }
-        func text(_ r: AXRead<String>) -> String { if case .value(let s) = r { return s }; return "" }
-        var out = Scan(rects: [])
+        var out = Scan(fields: []), pages = 0
         // (element, role): the role is read when an element is pushed, so web
         // areas can go on top and be walked before their siblings.
         func tagged(_ els: [AXUIElement]) -> [(AXUIElement, String)] {
@@ -768,23 +1184,144 @@ public final class SecureFieldMask: @unchecked Sendable {
             for el in els {
                 if late() { out.capped = true; break }
                 AXUIElementSetMessagingTimeout(el, messagingTimeout)
-                tagged.append((el, text(string(el, kAXRoleAttribute))))
+                switch string(el, kAXRoleAttribute) {
+                case .value(let role): if !leaves.contains(role) { tagged.append((el, role)) }
+                case .absent: break
+                case .failed: out.isPart = true
+                }
             }
             return tagged.filter { $0.1 != "AXWebArea" } + tagged.filter { $0.1 == "AXWebArea" }
         }
-        var stack = tagged(elements(app, kAXWindowsAttribute))
+        /// What an element says is in it. An app that has none of these says so. One that is busy says nothing.
+        func parts(_ el: AXUIElement, _ name: String) -> (AXError, [AXUIElement]) {
+            var v: CFTypeRef?
+            let err = AXUIElementCopyAttributeValue(el, name as CFString, &v)
+            if err == .cannotComplete { out.isPart = true }
+            return (err, err == .success ? v as? [AXUIElement] ?? [] : [])
+        }
+        func add(_ field: Field?) { if let field { out.fields.append(field) } else { out.isPart = true } }
+        let windows = parts(app, kAXWindowsAttribute).1
+        var stack = tagged(windows)
+        // A page nobody ever asked is woken by the first question, and says what is in it some 50 ms later.
+        var waking: [(AXUIElement, String)] = [], naps = Thread.isMainThread ? 0 : 4
         var seen = 0
-        while let (el, role) = stack.popLast() {
+        while !stack.isEmpty || !waking.isEmpty {
+            if stack.isEmpty {
+                guard naps > 0, !late() else { break }
+                naps -= 1
+                usleep(30_000)
+                (stack, waking) = (waking, [])
+            }
+            let (el, role) = stack.removeLast()
             guard seen < maxNodes, !late() else { out.capped = true; break }
             seen += 1
-            if ElementContext.isSecure(role: role, subrole: text(string(el, kAXSubroleAttribute))) {
-                if case .value(let f) = frame(el), [f.origin.x, f.origin.y, f.size.width, f.size.height].allSatisfy(\.isFinite),
-                   f.size.width > 0, f.size.height > 0 { out.rects.append(f) }
-                continue  // nothing under a password field is read
+            if role == "AXWebArea" {
+                pages += 1
+                // A browser finds the fields of a page itself, also those in its frames, in one call.
+                if case .value(let fields) = searchTextFields(el) {
+                    for el in fields { add(field(el, of: pid)) }
+                    if fields.count >= searchLimit { out.capped = true }
+                    continue
+                }
             }
-            stack += tagged(elements(el, kAXChildrenAttribute))
+            if fieldRoles.contains(role) {
+                add(field(el, of: pid))
+                continue  // nothing under a text field is read
+            }
+            let (err, children) = parts(el, kAXChildrenAttribute)
+            stack += tagged(children)
+            if err == .noValue, role == "AXGroup" { waking.append((el, role)) }
         }
+        if !waking.isEmpty { out.isPart = true }
+        if pages == 0, !windows.isEmpty { askForPages(pid: pid) }
         return out
+    }
+
+    /// What never has a text field in it, and what is one.
+    private static let leaves: Set = ["AXStaticText", "AXImage", "AXButton", "AXScrollBar"]
+    private static let fieldRoles: Set = ["AXTextField", "AXSecureTextField"]
+
+    /// This element of an app as a text field, or nil when it has no place now. xdive's own are never asked again: that can wait
+    /// for main while it holds what the next focus check needs.
+    static func field(_ el: AXUIElement, of app: pid_t) -> Field? {
+        AXUIElementSetMessagingTimeout(el, messagingTimeout)
+        guard case .here(let rect, let isSecure) = now(el) else { return nil }
+        var field = Field(pid: app, drawnBy: pid(el), id: identity(el), isSecure: isSecure, isNamedSo: !isSecure && namesAPassword(el), rect: rect)
+        if app != getpid() { (field.now, field.isSeen) = ({ now(el) }, { isSeen(el, in: app) }) }
+        return field
+    }
+
+    /// The process that draws this element.
+    private static func pid(_ el: AXUIElement) -> pid_t {
+        var pid: pid_t = 0
+        AXUIElementGetPid(el, &pid)
+        return pid
+    }
+
+    /// A window on the screen. `hides`: nobody sees what is behind it, but at its round corners.
+    struct Window {
+        var id: CGWindowID = 0
+        var pid: pid_t
+        var rect: CGRect
+        var layer = 0
+        var hides = true
+        /// Nothing can be seen through these.
+        var hidden: [CGRect] { hides ? [rect.insetBy(dx: 26, dy: 0), rect.insetBy(dx: 0, dy: 26)] : [] }
+    }
+
+    /// Every window on the screen, front to back. Only ordinary ones hide what is behind them: many apps have a clear one over
+    /// the whole screen.
+    static func windowsOnScreen() -> [Window] {
+        let all = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return all.compactMap { w in
+            guard let id = w[kCGWindowNumber as String] as? CGWindowID, let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+                  let bounds = w[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            let layer = w[kCGWindowLayer as String] as? Int ?? -1
+            return Window(id: id, pid: pid, rect: rect, layer: layer, hides: layer == 0 && w[kCGWindowAlpha as String] as? Double ?? 0 >= 1)
+        }
+    }
+
+    /// The name a page or an app gave a field, in the languages of most sign-in pages. For one that showed its letters before
+    /// anybody looked.
+    private static func namesAPassword(_ el: AXUIElement) -> Bool {
+        var read: CFArray?
+        let names = ["AXDOMIdentifier", kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue"] as CFArray
+        guard AXUIElementCopyMultipleAttributeValues(el, names, [], &read) == .success, let all = read as? [CFTypeRef] else { return false }
+        return namesAPassword(all.compactMap { $0 as? String })
+    }
+
+    static func namesAPassword(_ names: [String]) -> Bool {
+        let words = ["password", "passwd", "passcode", "passphrase", "pwd", "passwort", "kennwort", "contraseña", "mot de passe", "motdepasse", "senha", "wachtwoord",
+                     "lösenord", "adgangskode", "passord", "salasana", "hasło", "heslo", "jelszó", "şifre", "пароль", "密码", "密碼", "パスワード", "비밀번호", "كلمة المرور", "पासवर्ड"]
+        return names.contains { name in words.contains { name.range(of: $0, options: [.caseInsensitive, .diacriticInsensitive]) != nil } }
+    }
+
+    /// Whether an app says that something of its field can be seen where it is. No answer counts as yes.
+    private static func isSeen(_ el: AXUIElement, in app: pid_t) -> Bool {
+        guard case .here(let rect, _) = now(el) else { return true }
+        let at = AXUIElementCreateApplication(app)
+        AXUIElementSetMessagingTimeout(at, messagingTimeout)
+        // Something may be over a part of it.
+        return [rect.minX + min(12, rect.width / 4), rect.midX, rect.maxX - min(12, rect.width / 4)].contains { x in
+            var hit: AXUIElement?
+            guard AXUIElementCopyElementAtPosition(at, Float(x), Float(rect.midY), &hit) == .success, var part = hit else { return true }
+            for _ in 0..<3 where !CFEqual(part, el) {
+                guard case .value(let whole) = element(part, kAXParentAttribute) else { return false }
+                part = whole
+            }
+            return CFEqual(part, el)
+        }
+    }
+
+    private static func now(_ el: AXUIElement) -> Field.Now {
+        var read: CFArray?
+        let names = [kAXRoleAttribute, kAXSubroleAttribute, kAXPositionAttribute, kAXSizeAttribute] as CFArray
+        let err = AXUIElementCopyMultipleAttributeValues(el, names, [], &read)
+        guard err == .success, let all = read as? [CFTypeRef], all.count == 4 else { return err == .invalidUIElement ? .gone : .silent }
+        var point = CGPoint.zero, size = CGSize.zero
+        guard CFGetTypeID(all[2]) == AXValueGetTypeID(), AXValueGetValue(all[2] as! AXValue, .cgPoint, &point),
+              CFGetTypeID(all[3]) == AXValueGetTypeID(), AXValueGetValue(all[3] as! AXValue, .cgSize, &size) else { return .gone }
+        return .here(CGRect(origin: point, size: size), isSecure: ElementContext.isSecure(role: all[0] as? String ?? "", subrole: all[1] as? String ?? ""))
     }
 
     static func elements(_ el: AXUIElement, _ name: String) -> [AXUIElement] {
@@ -905,6 +1442,34 @@ public final class SecureFieldMask: @unchecked Sendable {
         }
     }
 
+    /// Browsers built on Chromium no longer know that flag, and describe no page (seen in Chrome 153 and Dia 1.62). They begin two
+    /// seconds after AXEnhancedUserInterface goes on, and setting it again starts those two seconds anew. They go on when it is
+    /// off again. While it is on, windows move in another way, so it is on for three seconds, and only while a browser shows no page.
+    static func askForPages(pid: pid_t) {
+        guard let id = ProcessIdentity.of(pid) else { return }
+        manualLock.lock()
+        let now = ProcessInfo.processInfo.systemUptime
+        let due = pagesAsked[id].map { now - $0 >= 15 } ?? isBrowser(NSRunningApplication(processIdentifier: pid)?.bundleURL)
+        pagesAsked[id] = due ? now : pagesAsked[id] ?? .infinity  // no browser: never asked
+        manualLock.unlock()
+        guard due else { return }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
+        var on: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, enhanced, &on) == .success, on as? Bool == true { return }  // a screen reader's
+        AXUIElementSetAttributeValue(app, enhanced, kCFBooleanTrue)  // it says "not implemented", and does it
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) { AXUIElementSetAttributeValue(app, enhanced, kCFBooleanFalse) }
+    }
+
+    nonisolated(unsafe) private static var pagesAsked: [ProcessIdentity: Double] = [:]
+    private static let enhanced = "AXEnhancedUserInterface" as CFString
+
+    /// Whether macOS opens web addresses in it.
+    static func isBrowser(_ app: URL?) -> Bool {
+        let kinds = app.flatMap { Bundle(url: $0)?.infoDictionary?["CFBundleURLTypes"] } as? [[String: Any]] ?? []
+        return kinds.contains { ($0["CFBundleURLSchemes"] as? [String])?.contains("https") == true }
+    }
+
     /// Turn AXManualAccessibility back off in every process this app turned
     /// it on for, and forget them. Called when the session closes and when
     /// the app quits, never on a capture restart inside a session (a restart
@@ -975,32 +1540,25 @@ public final class SecureFieldMask: @unchecked Sendable {
 /// frames get `unknown` until it returns, so they are held, never sent blind.
 final class Prober: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ai.xdive.secure-focus")
+    /// One probe at a time. The next waits for its turn within its own limit, and not at all behind one that hangs.
+    private let turn = DispatchSemaphore(value: 1)
     private let lock = NSLock()
-    private var busy = false
+    private var began: DispatchTime?
 
     final class Box: @unchecked Sendable { var value = SecureFieldMask.FocusedField.unknown }
 
     func run(limit: Double, _ work: @escaping () -> SecureFieldMask.FocusedField) -> SecureFieldMask.FocusedField {
-        lock.lock()
-        if busy {
-            lock.unlock()
-            return .unknown
-        }
-        busy = true
-        lock.unlock()
+        let end = DispatchTime.now() + limit
+        guard lock.withLock({ began.map { $0 + limit > .now() } ?? true }), turn.wait(timeout: end) == .success else { return .unknown }
+        lock.withLock { began = .now() }
         let done = DispatchSemaphore(value: 0)
         let box = Box()
         queue.async { [self] in
-            let r = work()
-            lock.lock()
-            box.value = r
-            busy = false
-            lock.unlock()
+            box.value = work()
+            lock.withLock { began = nil }
+            turn.signal()
             done.signal()
         }
-        guard done.wait(timeout: .now() + limit) == .success else { return .unknown }
-        lock.lock()
-        defer { lock.unlock() }
-        return box.value
+        return done.wait(timeout: end) == .success ? box.value : .unknown
     }
 }

@@ -7,6 +7,15 @@ import Testing
 @testable import XdiveClient
 @testable import XdiveCore
 
+extension SecureFieldMask.Scan {
+    /// Password fields that are here and stay as they are.
+    init(rects: [CGRect], capped: Bool = false) {
+        self.init(fields: rects.enumerated().map { i, rect in
+            SecureFieldMask.Field(pid: 0, id: i, isSecure: true, rect: rect)
+        }, capped: capped)
+    }
+}
+
 /// Password fields are blacked out before a frame is encoded; when the
 /// focused one cannot be checked or hidden, the frame is held.
 @Suite struct SecureFieldMaskTests {
@@ -31,7 +40,7 @@ import Testing
         var frames = [CapturedFrame]()
         let capture = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { frames.append($0) }
         var scopes: [SecureFieldMask.Scope] = []
-        capture.secureFields = { scope in
+        capture.secureFields = { scope, _, _ in
             scopes.append(scope)
             // One field inside the frame, one half off its left edge, one off the frame, one NaN.
             return .mask([Self.field, CGRect(x: -250, y: 80, width: 20, height: 15),
@@ -63,8 +72,8 @@ import Testing
         let capture = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { frames.append($0) }
         capture.onLog = { logs.append($0) }
         capture.onError = { errors.append($0) }
-        var verdict = SecureFieldMask.Verdict.hold(.noBounds)
-        capture.secureFields = { _ in verdict }
+        var verdict = SecureFieldMask.Found.hold(.noBounds)
+        capture.secureFields = { _, _, _ in verdict }
         for _ in 0..<3 { capture.emit(try Self.white(), width: 160, height: 120, changed: [], area: Self.area) }
         #expect(frames.isEmpty)
         #expect(logs == ["frame held: focused password field has no bounds"])
@@ -152,8 +161,539 @@ import Testing
         m.trusted = { box.trusted }
         m.background = { box.queued.append($0) }
         m.focused = focused
+        m.inFocus = { nil }
+        (m.windows, m.isRunning) = ({ [] }, { _ in true })
         m.scan = { pid in box.scans += 1; return .init(rects: pid == 42 ? [CGRect(x: 10, y: 10, width: 5, height: 5)] : []) }
         return (m, box)
+    }
+
+    // MARK: A password that is shown
+
+    /// A text field somebody can move, switch to show its letters, or take away.
+    final class Typed: @unchecked Sendable {
+        let id: Int, pid: pid_t
+        var now: SecureFieldMask.Field.Now
+        var isSeen = true
+        var isNamedSo = false
+        var isAsked: () -> Void = {}
+        init(_ id: Int, of pid: pid_t = 42, _ rect: CGRect, isSecure: Bool) { (self.id, self.pid, now) = (id, pid, .here(rect, isSecure: isSecure)) }
+        var field: SecureFieldMask.Field? {
+            guard case .here(let rect, let isSecure) = now else { return nil }
+            return .init(pid: pid, id: id, isSecure: isSecure, isNamedSo: isNamedSo, rect: rect, now: { self.isAsked(); return self.now }, isSeen: { self.isSeen })
+        }
+    }
+
+    static let here = CGRect(x: 10, y: 10, width: 100, height: 20), further = CGRect(x: 10, y: 60, width: 100, height: 20)
+
+    /// A mask over these fields of app 42, its time, and a way to scan now.
+    func watching(_ fields: Typed..., capped: @escaping () -> Bool = { false }) -> (SecureFieldMask, Box, () -> Void) {
+        let (m, box) = mask { _ in .none }
+        m.scan = { pid in .init(fields: fields.filter { $0.pid == pid }.compactMap(\.field), capped: capped()) }
+        let scan = {
+            box.t += 1
+            _ = m.look(.screen(front: 42))
+            while !box.queued.isEmpty { box.queued.removeFirst()() }
+        }
+        scan()
+        return (m, box, scan)
+    }
+
+    @Test func aPasswordStaysCoveredWhenItsLettersAreShown() {
+        let password = Typed(1, Self.here, isSecure: true), name = Typed(2, Self.further, isSecure: false)
+        let (m, box, scan) = watching(password, name)
+        #expect(m.look(.screen(front: 42)) == .mask([Self.here]))
+        // The page switches it, and it moves a little as it does. A picture on its way may show it at either place.
+        let moved = Self.here.offsetBy(dx: 4, dy: 2)
+        password.now = .here(moved, isSecure: false)
+        box.t += 0.05
+        let shown = m.look(.screen(front: 42))
+        #expect(shown.servesOnce && shown.verdict == .mask([Self.here.union(moved.offsetBy(dx: 4, dy: 2))]))
+        scan()
+        #expect(m.look(.screen(front: 42)).verdict == .mask([moved]), "it is still the same field, whatever it says it is")
+        password.now = .here(moved, isSecure: true)
+        #expect(!m.look(.screen(front: 42)).servesOnce)
+    }
+
+    @Test func aFieldThatTakesThePlaceOfAPasswordIsCoveredBeforeAnybodySeesIt() {
+        let password = Typed(1, Self.here, isSecure: true), other = Typed(2, Self.here.offsetBy(dx: 2, dy: 0), isSecure: false)
+        let (m, box, scan) = watching(password)
+        // Some pages put another field there to show the letters.
+        password.now = .gone
+        m.scan = { _ in box.scans += 1; return .init(fields: [other.field!]) }
+        let shown = m.look(.screen(front: 42))
+        #expect(box.scans == 1 && shown.servesOnce, "it is found out at once")
+        #expect(shown.known.contains { $0.contains(other.field!.rect) })
+        // The page went on to something else.
+        other.now = .gone
+        m.scan = { _ in .init(fields: []) }
+        for _ in 0..<2 { scan() }
+        #expect(m.look(.screen(front: 42)) == .mask([]))
+    }
+
+    @Test func aPlaceStaysCoveredUntilALaterScanHasSeenWhatStandsThereNow() {
+        let password = Typed(1, Self.here, isSecure: true), name = Typed(2, Self.here.offsetBy(dx: 0, dy: 30), isSecure: false)
+        let (m, box, scan) = watching(password, name)
+        var its = Self.its
+        m.windows = { [its] }
+        _ = m.look(.screen(front: 7))
+        // The page switches, and doesn't say yet what is there now. Its window goes on moving.
+        password.now = .gone
+        for _ in 0..<4 {
+            box.t += 0.12
+            its.rect.origin.x += 10
+            let found = m.look(.screen(front: 7))
+            #expect(found.servesOnce && found.known.contains { $0.contains(Self.here.offsetBy(dx: its.rect.minX, dy: 0)) })
+            while !box.queued.isEmpty { box.queued.removeFirst()() }
+        }
+        // There it is, and shows its letters. The one beside it was there all the time, so it isn't that one.
+        let other = Typed(3, Self.here.offsetBy(dx: 42, dy: 0), isSecure: false)
+        m.scan = { _ in .init(fields: [name.field!, other.field!]) }
+        box.t += 0.12
+        _ = m.look(.screen(front: 7))
+        while !box.queued.isEmpty { box.queued.removeFirst()() }
+        box.t += 0.3
+        _ = m.look(.screen(front: 7))
+        #expect(m.look(.screen(front: 7)).known == [Self.here.offsetBy(dx: 42, dy: 0)])
+        _ = scan
+    }
+
+    @Test func aScanFromBeforeAFieldWentAwaySaysNothingOfWhatStandsThereNow() {
+        let password = Typed(1, Self.here, isSecure: true), other = Typed(2, Self.here, isSecure: false)
+        let (m, box, _) = watching(password)
+        box.t += 1
+        m.scan = { _ in
+            // It has seen the page as it was. Meanwhile the page switches.
+            if box.scans == 0 {
+                password.now = .gone
+                box.t += 0.01
+                m.scan = { _ in box.scans += 1; return .init(fields: [other.field!]) }
+                _ = m.look(.app(42))
+            }
+            return .init(fields: [])
+        }
+        _ = m.look(.screen(front: 42))
+        while !box.queued.isEmpty { box.queued.removeFirst()() }
+        #expect(m.look(.screen(front: 42)).verdict == .mask([Self.here]) && box.scans == 1)
+    }
+
+    @Test func whateverStoodThereOneAfterTheOtherIsCoveredInAPictureFromThen() {
+        func at(_ y: Double) -> CGRect { Self.here.offsetBy(dx: 0, dy: y) }
+        let first = Typed(1, at(0), isSecure: true), second = Typed(2, at(15), isSecure: true), third = Typed(3, at(30), isSecure: true)
+        let (m, box, _) = watching(first)
+        func isCovered(_ y: Double, _ since: Double) -> Bool { m.look(.screen(front: 42), since: since).known.contains { $0.contains(at(y)) } }
+        // The Mac is so busy that the page scrolls and switches twice before anybody asks again. Only a scan was there meanwhile.
+        box.t = 2
+        _ = m.look(.screen(front: 42))
+        m.scan = { _ in .init(fields: [second.field!]) }
+        while !box.queued.isEmpty { box.queued.removeFirst()() }
+        (first.now, second.now) = (.gone, .gone)
+        m.scan = { _ in .init(fields: [third.field!]) }
+        box.t = 2.4
+        #expect(isCovered(0, 2.1) && isCovered(15, 2.1) && isCovered(30, 2.1), "a picture that waited since then shows the first one")
+        box.t = 2.9
+        _ = m.look(.screen(front: 42))
+        #expect(m.look(.screen(front: 42)).verdict == .mask([at(30)]))
+    }
+
+    @Test func aPictureFromBeforeAPasswordWentAwayIsCoveredHoweverLateItComes() {
+        let password = Typed(1, Self.here, isSecure: true)
+        let (m, box, scan) = watching(password)
+        box.t = 5
+        _ = m.look(.screen(front: 42))
+        password.now = .gone
+        for _ in 0..<2 { scan() }  // nothing stands there now
+        #expect(m.look(.screen(front: 42)) == .mask([]))
+        #expect(m.look(.screen(front: 42), since: 5).known == [Self.here])
+        // It comes back somewhere else.
+        password.now = .here(Self.further, isSecure: false)
+        scan()
+        box.t += 0.3
+        #expect(m.look(.screen(front: 42)).verdict == .mask([Self.further]), "it is still the same one")
+    }
+
+    @Test func whatAScanFindsWhereAPasswordWasIsNoOrdinaryField() {
+        let password = Typed(1, Self.here, isSecure: true), other = Typed(2, Self.here, isSecure: false)
+        let (m, box, scan) = watching(password)
+        box.t += 1
+        _ = m.look(.screen(front: 42))
+        // Before the scan that is due comes to it, the page puts another one there, which says nothing of itself.
+        password.now = .gone
+        m.scan = { _ in .init(fields: [other.field!]) }
+        while !box.queued.isEmpty { box.queued.removeFirst()() }
+        for _ in 0..<3 {
+            #expect(m.look(.screen(front: 42)).verdict == .mask([Self.here]))
+            scan()
+        }
+    }
+
+    // MARK: What is in front of it
+
+    typealias Window = SecureFieldMask.Window
+    /// The window that all these fields are in.
+    static let its = Window(id: 1, pid: 42, rect: CGRect(x: 0, y: 0, width: 400, height: 300))
+    static let over = Window(id: 2, pid: 7, rect: CGRect(x: -100, y: -100, width: 400, height: 400))
+
+    @Test func aPasswordInAnAppBehindIsCoveredAsLongAsItCanBeSeen() {
+        let password = Typed(1, Self.here, isSecure: true)
+        let (m, box, _) = watching(password)
+        m.windows = { [Self.its] }
+        #expect(m.look(.screen(front: 7)) == .mask([Self.here]), "it may be switched to letters at any time")
+        password.now = .here(Self.here, isSecure: false)
+        #expect(m.look(.screen(front: 7)).servesOnce)
+        #expect(m.look(.app(7)) == .mask([]), "only that app is shared")
+        // Another window comes over it. A picture on its way may be from before that.
+        m.windows = { [Self.over, Self.its] }
+        box.t += 0.1
+        #expect(m.look(.screen(front: 7)).verdict == .mask([Self.here]))
+        box.t += 0.25
+        #expect(m.look(.screen(front: 7)) == .init(verdict: .mask([]), hidden: [Self.here]), "its letters are there, and nobody sees them")
+        m.windows = { [Self.its, Self.over] }
+        #expect(m.look(.screen(front: 7)).verdict == .mask([Self.here]), "back at once")
+        // A program that hangs is left alone for a moment. Its field stays where it was.
+        var asked = 0
+        password.now = .silent
+        password.isAsked = { asked += 1 }
+        for _ in 0..<5 {
+            box.t += 0.1
+            #expect(m.look(.screen(front: 7)).verdict == .mask([Self.here]))
+        }
+        #expect(asked == 1)
+    }
+
+    @Test func onlyWhatHidesAllOfItHidesIt() {
+        let password = Typed(1, Self.here, isSecure: true)
+        func isCovered(_ windows: [Window], without isLeftOut: (Window) -> Bool = { _ in false }) -> Bool {
+            let (m, box, _) = watching(password)
+            m.windows = { windows }
+            box.t += 9
+            _ = m.look(.screen(front: 7), without: isLeftOut)
+            box.t += 9
+            return m.look(.screen(front: 7), without: isLeftOut).verdict != .mask([])
+        }
+        #expect(!isCovered([Self.over, Self.its]))
+        #expect(isCovered([Self.over, Self.its], without: { $0.id == 2 }), "that one is not in the picture")
+        #expect(!isCovered([Self.its], without: { $0.pid == 42 }), "nor is this one, so its place shows something else")
+        #expect(!isCovered([Self.over]), "its window is not on the screen")
+        var clear = Self.over
+        clear.hides = false
+        #expect(isCovered([clear, Self.its]))
+        // Two that hide one half each, and one that leaves a part free.
+        let left = Window(pid: 7, rect: CGRect(x: -100, y: -100, width: 170, height: 400)), right = Window(pid: 8, rect: CGRect(x: 0, y: -100, width: 300, height: 400))
+        #expect(!isCovered([left, right, Self.its]) && isCovered([left, Self.its]))
+        // Something shows at a round corner.
+        #expect(isCovered([Window(pid: 7, rect: CGRect(x: 8, y: 8, width: 400, height: 400)), Self.its]))
+        // Another window of the same app may be over it, or another tab in front. Only the app knows.
+        let two = [Window(id: 3, pid: 42, rect: Self.its.rect), Self.its]
+        password.isSeen = false
+        #expect(!isCovered(two))
+        password.isSeen = true
+        #expect(isCovered(two))
+    }
+
+    @Test func aPasswordOnItsWayIsCoveredWhereverAPictureMayShowIt() {
+        let password = Typed(1, Self.here, isSecure: false)
+        password.isNamedSo = true
+        let (m, box, _) = watching(password)
+        let looks = { (places: [CGRect]) in
+            for place in places {
+                password.now = .here(place, isSecure: false)
+                box.t += 0.05
+                _ = m.look(.screen(front: 42))
+            }
+            box.t += 0.05
+            guard case .mask(let covered) = m.look(.screen(front: 42)).verdict else { return [CGRect]() }
+            return covered
+        }
+        // The page scrolls: everything between the last places, and right before them, is covered.
+        let steps = (0...3).map { Self.here.offsetBy(dx: 0, dy: Double($0) * 60) }
+        let covered = looks(steps)
+        for y in 10..<210 { #expect(covered.contains { $0.contains(CGRect(x: 10, y: y, width: 100, height: 1)) }, "\(y)") }
+        // What the page says is a moment late: it is further by now.
+        #expect(covered.contains { $0.contains(CGRect(x: 10, y: 215, width: 100, height: 10)) } && !covered.contains { $0.maxY > 280 })
+        // It jumps.
+        box.t += 1
+        _ = m.look(.screen(front: 42))
+        let far = Self.here.offsetBy(dx: 0, dy: 900), jumped = looks([far])
+        #expect([steps[3], far].allSatisfy { place in jumped.contains { $0.contains(place) } } && jumped.allSatisfy { $0.minX == 10 && $0.width == 100 })
+        box.t += 1
+        #expect(m.look(.screen(front: 42)).verdict == .mask([far]), "it is at rest")
+    }
+
+    @Test func aPictureThatWaitedLongIsCoveredWhereItWasTaken() {
+        let password = Typed(1, Self.here, isSecure: true)
+        let (m, box, _) = watching(password)
+        for y in stride(from: 0.0, through: 400, by: 40) {
+            password.now = .here(Self.here.offsetBy(dx: 0, dy: y), isSecure: true)
+            box.t += 0.1
+            _ = m.look(.screen(front: 42))
+        }
+        func isCovered(_ y: Double, _ since: Double?) -> Bool { m.look(.screen(front: 42), since: since).known.contains { $0.contains(Self.here.offsetBy(dx: 0, dy: y)) } }
+        #expect(!isCovered(200, nil) && isCovered(360, nil))
+        #expect(isCovered(200, box.t - 0.5) && !isCovered(40, box.t - 0.5), "from where it was then")
+        box.t += 3
+        _ = m.look(.screen(front: 42))
+        #expect(m.look(.screen(front: 42), since: 0).known == [Self.here.offsetBy(dx: 0, dy: 400)], "no picture is older than that")
+    }
+
+    @Test func nobodyKnowsWhereAPasswordWasBeforeItWasFound() {
+        let password = Typed(1, Self.here, isSecure: true)
+        let (m, box) = mask { _ in .none }
+        m.scan = { _ in .init(fields: [password.field!]) }
+        box.t = 10
+        #expect(m.look(.screen(front: 42), since: 9.9).isTooOld)
+        #expect(!m.look(.screen(front: 42), since: 10).isTooOld)
+        // Another one that takes its place is known from where that one was.
+        let other = Typed(2, Self.here, isSecure: true)
+        password.now = .gone
+        m.scan = { _ in .init(fields: [other.field!]) }
+        box.t = 11
+        let found = m.look(.screen(front: 42), since: 10.9)
+        #expect(!found.isTooOld && found.known.contains { $0.contains(Self.here) })
+    }
+
+    @Test func whileAPasswordMovesNoAnswerServesTwice() {
+        let password = Typed(1, Self.here, isSecure: true)
+        let (m, box, _) = watching(password)
+        #expect(!m.look(.screen(front: 42)).servesOnce)
+        password.now = .here(Self.further, isSecure: true)
+        #expect(m.look(.screen(front: 42)).servesOnce, "it may be somewhere else by the next picture")
+        box.t += 0.1
+        #expect(m.look(.screen(front: 42)).servesOnce)
+        box.t += 0.3
+        _ = m.look(.screen(front: 42))
+        #expect(!m.look(.screen(front: 42)).servesOnce, "dots at rest")
+    }
+
+    @Test func aFieldThatSaysItsNameIsAPasswordIsCoveredThoughNobodySawItsDots() {
+        let password = Typed(1, Self.here, isSecure: false), name = Typed(2, Self.further, isSecure: false)
+        password.isNamedSo = true
+        #expect(watching(password, name).0.look(.screen(front: 42)).verdict == .mask([Self.here]))
+        for word in ["Password", "new-password", "Repeat your PASSWORD", "Contrasena", "Mot de passe", "パスワードを入力"] { #expect(SecureFieldMask.namesAPassword(["", word]), "\(word)") }
+        for word in ["Search", "Passport number", "E-mail", "Pass the salt"] { #expect(!SecureFieldMask.namesAPassword([word]), "\(word)") }
+    }
+
+    @Test func aFieldTheScanDidNotComeAcrossStaysCoveredWhileItCanBeSeen() {
+        let password = Typed(1, Self.here, isSecure: true)
+        var isCapped = false
+        let (m, box, scan) = watching(password, capped: { isCapped })
+        isCapped = true
+        m.scan = { _ in .init(fields: [], capped: isCapped) }
+        scan()
+        #expect(m.look(.screen(front: 42)).verdict == .mask([Self.here]))
+        // Its page is behind another tab, and there it is switched to show its letters.
+        isCapped = false
+        password.isSeen = false
+        password.now = .here(Self.here, isSecure: false)
+        scan()
+        box.t += 0.3
+        #expect(m.look(.screen(front: 42)).verdict == .mask([]))
+        password.isSeen = true
+        #expect(m.look(.screen(front: 42)).verdict == .mask([Self.here]), "back in its tab, nobody forgot what it is")
+        password.now = .gone
+        for _ in 0..<2 { scan() }
+        #expect(m.look(.screen(front: 42)) == .mask([]))
+    }
+
+    @Test func theFieldInFocusIsRememberedWhateverAScanFinds() {
+        let password = Typed(1, Self.here, isSecure: true)
+        let (m, box) = mask { _ in if case .here(let rect, true) = password.now { .secure(rect) } else { .none } }
+        m.inFocus = { password.field }
+        m.scan = { _ in .init(fields: []) }  // it is in a panel that the app does not list
+        #expect(m.look(.screen(front: 42)) == .mask([Self.here]))
+        password.now = .here(Self.here, isSecure: false)
+        box.t = 9
+        #expect(m.look(.screen(front: 42)).verdict == .mask([Self.here]))
+    }
+
+    // MARK: What nobody looked at before
+
+    @Test func nothingOfAnAppIsSeenBeforeItsFirstScan() {
+        let password = Typed(1, Self.here, isSecure: true)
+        let (m, box) = mask { _ in .none }
+        m.scan = { _ in box.scans += 1; return .init(fields: [password.field!]) }
+        #expect(m.look(.screen(front: 42)) == .mask([Self.here]) && box.scans == 1, "waited for")
+        box.t = 1
+        #expect(m.look(.screen(front: 42)) == .mask([Self.here]) && box.scans == 1 && box.queued.count == 1, "the next ones run beside the pictures")
+    }
+
+    /// Says nothing of what is in it.
+    static let nothing: SecureFieldMask.Scan = { var scan = SecureFieldMask.Scan(fields: []); scan.isPart = true; return scan }()
+
+    @Test func nothingOfAnAppIsSeenUntilItSaidEverything() {
+        let password = Typed(1, of: 7, Self.here, isSecure: false)
+        password.isNamedSo = true
+        let front = Window(id: 1, pid: 42, rect: CGRect(x: 0, y: 200, width: 400, height: 300)), behind = Window(id: 2, pid: 7, rect: CGRect(x: 0, y: 0, width: 400, height: 300))
+        let (m, box) = mask { _ in .none }
+        m.windows = { [front, behind] }
+        m.scan = { pid in pid == 7 ? Self.nothing : .init(fields: []) }
+        func looks(_ from: Double, _ to: Double) -> SecureFieldMask.Found {
+            for t in stride(from: from, through: to, by: 0.05) {
+                box.t = t
+                _ = m.look(.screen(front: 42))
+                while !box.queued.isEmpty { box.queued.removeFirst()() }
+            }
+            return m.look(.screen(front: 42))
+        }
+        // An AI waits, and a friend sees its window black, but not the one in front of it.
+        let found = looks(0, 1)
+        #expect(found.verdict == .hold(.appUnknown))
+        func isBlack(_ x: Double, _ y: Double) -> Bool { found.known.contains { $0.contains(CGPoint(x: x, y: y)) } }
+        #expect(isBlack(5, 5) && isBlack(395, 195) && !isBlack(200, 250))
+        #expect(m.look(.app(42)).verdict == .mask([]), "only that app is shared")
+        // Then it does.
+        m.scan = { pid in .init(fields: pid == 7 ? [password.field!] : []) }
+        #expect(looks(1.05, 1.3).verdict == .mask([Self.here]))
+        // One that never says it is like any other after a while.
+        let (n, nbox) = mask { _ in .none }
+        n.scan = { _ in nbox.scans += 1; return Self.nothing }
+        for i in 0..<100 {
+            nbox.t = Double(i) * 0.05
+            #expect(n.look(.app(42)).verdict == (nbox.t < 3.1 ? .hold(.appUnknown) : .mask([])), "\(nbox.t)")
+            while !nbox.queued.isEmpty { nbox.queued.removeFirst()() }
+        }
+    }
+
+    @Test func aPlaceStaysCoveredWhileItsAppSaysNothing() {
+        let password = Typed(1, Self.here, isSecure: true)
+        let (m, box, scan) = watching(password)
+        password.now = .gone
+        m.scan = { _ in Self.nothing }
+        for _ in 0..<9 {
+            scan()
+            #expect(m.look(.screen(front: 42)).known == [Self.here])
+        }
+        m.scan = { _ in .init(fields: []) }
+        scan()
+        box.t += 0.3
+        #expect(m.look(.screen(front: 42)).verdict == .mask([]))
+    }
+
+    @Test func aFieldFoundTooLateIsCoveredThoughItsWindowWentAway() {
+        let password = Typed(1, Self.here, isSecure: true)
+        let (m, box) = mask { _ in .none }
+        // When the picture was taken, its window was in front. Now another one is.
+        m.windows = { [Self.over, Self.its] }
+        m.scan = { pid in .init(fields: pid == 42 ? [password.field!] : []) }
+        box.t = 10
+        let found = m.look(.screen(front: 7), since: 9.9)
+        #expect(found.known == [Self.here] && found.isTooOld)
+        #expect(m.look(.screen(front: 7), since: 10).verdict == .mask([]))
+    }
+
+    @Test func whoeverComesWhileAnAppIsScannedForTheFirstTimeWaitsToo() {
+        let (m, _) = mask { _ in .none }
+        let began = DispatchSemaphore(value: 0), goOn = DispatchSemaphore(value: 0)
+        m.scan = { _ in began.signal(); goOn.wait(); return .init(rects: [Self.here]) }
+        let first = DispatchGroup()
+        DispatchQueue.global().async(group: first) { _ = m.look(.app(42)) }
+        began.wait()
+        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { goOn.signal() }
+        #expect(m.look(.app(42)).verdict == .mask([Self.here]))
+        first.wait()
+    }
+
+    @Test func anAppBehindIsScannedWhenSomethingChangesInItsWindows() {
+        let (m, box) = mask { _ in .none }
+        let front = Window(id: 1, pid: 42, rect: CGRect(x: 0, y: 200, width: 400, height: 300)), behind = Window(id: 2, pid: 7, rect: CGRect(x: 0, y: 0, width: 400, height: 500))
+        m.windows = { [front, behind] }
+        var took = 0.0
+        m.scan = { pid in if pid == 7 { box.scans += 1; box.t += took }; return .init(fields: []) }
+        func looks(_ seconds: Double, changed: [CGRect]?) -> Int {
+            box.scans = 0
+            for _ in 0..<Int(seconds / 0.05) {
+                box.t += 0.05
+                _ = m.look(.screen(front: 42), changed: changed)
+                while !box.queued.isEmpty { box.queued.removeFirst()() }
+            }
+            return box.scans
+        }
+        _ = looks(100, changed: [])
+        #expect(looks(10, changed: []) == 0)
+        #expect(looks(10, changed: [CGRect(x: 100, y: 300, width: 50, height: 50)]) == 0, "that is in the window in front of it")
+        #expect((13...20).contains(looks(10, changed: [CGRect(x: 100, y: 100, width: 50, height: 50)])))
+        #expect((13...20).contains(looks(10, changed: nil)), "nobody knows where")
+        took = 0.1
+        #expect((4...6).contains(looks(10, changed: nil)), "a long one is made more rarely")
+        // What changed while nobody looked for it isn't forgotten.
+        took = 0
+        _ = looks(9, changed: [])
+        _ = m.look(.screen(front: 42), changed: [CGRect(x: 100, y: 100, width: 1, height: 1)])
+        #expect(looks(1, changed: []) == 1)
+    }
+
+    @Test func everyOtherAppInSightIsScannedBeforeItIsSeenAndThenEverMoreRarely() {
+        let shown = Typed(1, of: 7, Self.here, isSecure: false)
+        shown.isNamedSo = true  // it showed its letters before anybody looked
+        let (m, box) = mask { _ in .none }
+        let lock = NSLock()
+        var scanned: [pid_t: [Double]] = [:]
+        m.windows = { [(42, 0), (7, 0), (8, 3), (9, 25)].map { Window(pid: $0.0, rect: CGRect(x: 0, y: 0, width: 400, height: 300), layer: $0.1) } }
+        m.scan = { pid in lock.withLock { scanned[pid, default: []].append(box.t) }; return .init(fields: pid == 7 ? [shown.field!] : []) }
+        #expect(m.look(.screen(front: 42)).verdict == .mask([Self.here]) && scanned.count == 3)
+        #expect(m.look(.app(42)).verdict == .mask([]), "only that app is shared")
+        for t in 1...200 {
+            box.t = Double(t)
+            _ = m.look(.screen(front: 42), changed: [])
+            while !box.queued.isEmpty { box.queued.removeFirst()() }
+        }
+        #expect(scanned[8] == [0, 1, 3, 7, 15, 31, 63, 123, 183] && scanned[7] == scanned[8])
+        #expect(scanned[42]?.count == 201)
+    }
+
+    @Test func anAppBehindIsScannedAtOnceWhenItOpensAWindow() {
+        let (m, box) = mask { _ in .none }
+        var open = [Window(id: 1, pid: 42, rect: Self.its.rect), Window(id: 2, pid: 7, rect: Self.its.rect)]
+        m.windows = { open }
+        m.scan = { pid in if pid == 7 { box.scans += 1 }; return .init(fields: []) }
+        func looks(_ times: Int) {
+            for _ in 0..<times {
+                box.t += 0.25
+                _ = m.look(.screen(front: 42), changed: [])
+                while !box.queued.isEmpty { box.queued.removeFirst()() }
+            }
+        }
+        looks(40)
+        #expect(box.scans == 4, "at 0, 1, 3 and 7 seconds")
+        open.append(Window(id: 3, pid: 7, rect: Self.over.rect))
+        looks(1)
+        #expect(box.scans == 5)
+        looks(4)
+        #expect(box.scans == 6, "and a second later")
+        open.append(Window(id: 4, pid: 7, rect: Self.over.rect, layer: 101))
+        looks(2)
+        #expect(box.scans == 6, "a menu is no window")
+    }
+
+    @Test func whoShowsPicturesHearsWhenThereIsMoreToHide() {
+        var fields: [CGRect] = []
+        let (m, box) = mask { _ in .none }
+        m.scan = { _ in .init(rects: fields) }
+        let who = Box()
+        m.news(for: who) { who.scans += 1 }
+        let scan = {
+            box.t += 1
+            _ = m.look(.app(42))
+            while !box.queued.isEmpty { box.queued.removeFirst()() }
+        }
+        scan()
+        #expect(who.scans == 0, "nothing is news")
+        fields = [Self.here]
+        scan()
+        #expect(who.scans == 1)
+        scan()
+        #expect(who.scans == 1)
+        m.news(for: who, nil)
+        fields = []
+        scan()
+        #expect(who.scans == 1)
+    }
+
+    @Test func aHeldFrameSaysWhichFieldsAreKnown() {
+        let password = Typed(1, Self.here, isSecure: true)
+        let (m, _, _) = watching(password)
+        m.focused = { _ in .unknown }
+        let found = m.look(.screen(front: 42))
+        #expect(found.verdict == .hold(.focusedUnknown) && found.known == [Self.here])
     }
 
     /// Public #1280: our own windows are scanned on main (a worker walking our
@@ -170,13 +710,15 @@ import Testing
                 #expect(Thread.isMainThread)
                 return .init(rects: [other])
             }
-            let first = await Task.detached { m.verdict(scope) }.value
-            #expect(first == .mask([Self.secureField]))
-            // Wait behind the queued refresh without guessing how long it takes.
+            // Somebody waits for the first one, so main has to be free for it.
+            _ = await Task.detached { m.verdict(scope) }.value
             await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
             #expect(box.queued.isEmpty)
             #expect(m.verdict(scope) == .mask([Self.secureField, other]))
             // A different process keeps its background scan and its own mask.
+            m.scan = { _ in .init(rects: []) }
+            #expect(m.verdict(.app(pid + 1)) == .mask([Self.secureField]))
+            box.t = 1
             #expect(m.verdict(.app(pid + 1)) == .mask([Self.secureField]))
             #expect(box.queued.count == 1)
         }
@@ -198,12 +740,11 @@ import Testing
 
     @Test func theFocusedFieldIsMaskedOnEveryFrameAndTheScanIsCached() {
         let (m, box) = mask { _ in .secure(CGRect(x: 1, y: 1, width: 5, height: 5)) }
-        #expect(m.verdict(.screen(front: 42)) == .mask([CGRect(x: 1, y: 1, width: 5, height: 5)]))
-        #expect(box.queued.count == 1 && box.scans == 0)
-        box.queued.removeFirst()()
-        box.t = 0.2
         guard case .mask(let two) = m.verdict(.screen(front: 42)) else { Issue.record("held"); return }
-        #expect(two.count == 2 && box.queued.isEmpty)
+        #expect(two.count == 2 && box.scans == 1)
+        box.queued.removeAll()
+        box.t = 0.2
+        #expect(m.verdict(.screen(front: 42)) == .mask(two) && box.queued.isEmpty)
         box.t = 0.6
         _ = m.verdict(.screen(front: 42))
         #expect(box.queued.count == 1)  // stale: rescans in the background, old result meanwhile
@@ -260,8 +801,8 @@ import Testing
         let capture = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { _ in }
         var reports: [SecureFieldMask.Hold?] = []
         capture.onHold = { why, _ in reports.append(why) }
-        var verdict = SecureFieldMask.Verdict.hold(.noBounds)
-        capture.secureFields = { _ in verdict }
+        var verdict = SecureFieldMask.Found.hold(.noBounds)
+        capture.secureFields = { _, _, _ in verdict }
         // Under the threshold (2 s by default): nothing reported yet.
         capture.emit(try Self.white(), width: 160, height: 120, changed: [], area: Self.area)
         #expect(reports.isEmpty && capture.holdSince != nil)
@@ -298,10 +839,9 @@ import Testing
         m.scan = { _ in .init(rects: [], capped: true) }
         var logs: [String] = []
         m.onLog = { logs.append($0) }
-        _ = m.verdict(.screen(front: 42))
-        box.queued.removeFirst()()
+        _ = m.verdict(.app(42))
         box.t = 1
-        _ = m.verdict(.screen(front: 42))
+        _ = m.verdict(.app(42))
         box.queued.removeFirst()()
         #expect(logs.count == 1 && logs[0].contains("stopped at its limit"))
     }
