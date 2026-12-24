@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -95,6 +96,12 @@ def test_leak_patterns(gate):
     for ok in ("a" + "@" + "example.com", "1+a" + "@" + "users.noreply.github.com", "1" + "@" + "friend.invalid"):
         assert gate.EMAIL_OK.search(gate.EMAIL.search(ok).group(0))
     assert not gate.EMAIL.search("cargo-deny" + "@" + "0.22.1")  # a version, not an address
+    # One glued to another is found too, and a very long line without one takes no time.
+    at = "@"
+    assert gate.emails(f"see a{at}b.co+c{at}d.org, or {mail}.") == [f"a{at}b.co", f"+c{at}d.org", f"{mail}."]
+    started = time.monotonic()
+    assert gate.emails("x" * 300_000) == []
+    assert time.monotonic() - started < 2
 
 
 def test_conflict_markers_are_found(gate, tmp_path):

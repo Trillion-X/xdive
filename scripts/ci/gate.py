@@ -46,6 +46,11 @@ def tracked_text_files(skip: tuple[str, ...] = SKIP_DIRS) -> list[Path]:
     return files
 
 
+def emails(line: str) -> list[str]:
+    """Every address in a line. Looks only at the pieces with an @: on a line of 200,000 letters the pattern alone takes minutes."""
+    return [m for piece in re.findall(r"[\w.+@-]+", line) if "@" in piece for m in EMAIL.findall(piece)]
+
+
 def leaks() -> list[str]:
     problems = []
     for p in tracked_text_files():
@@ -57,8 +62,8 @@ def leaks() -> list[str]:
         for i, line in enumerate(text.splitlines(), start=1):
             if MACHINE_PATH.search(line):
                 problems.append(f"{rel}:{i}: machine path: {line.strip()[:160]}")
-            for m in EMAIL.finditer(line):
-                if not EMAIL_OK.search(m.group(0)) and not str(rel).startswith(LICENCES):
+            for address in emails(line):
+                if not EMAIL_OK.search(address) and not str(rel).startswith(LICENCES):
                     problems.append(f"{rel}:{i}: email: {line.strip()[:160]}")
     return problems
 
