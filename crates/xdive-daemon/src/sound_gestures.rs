@@ -1041,7 +1041,6 @@ fn resolve_pending_decision(
                 Some("sound"),
                 Some("user"),
                 Some(params.clone()),
-                None,
             )
             .is_ok()
         {
@@ -1129,6 +1128,11 @@ pub fn dispatch_sound_gesture_operation(
     match lower.as_str() {
         // 3. Approve / confirm pending confirmations & Coordinator decisions
         "approve_pending" | "decision.approve" | "decision.confirm" | "confirm_pending" | "approve_active_suggestion" => {
+            if params.get("by_an_ai").and_then(Value::as_bool) == Some(true) {
+                state.broadcast_ws(&json!({ "type": "sound_gesture:operation", "operation": trimmed, "dispatched": false,
+                    "reason": "an AI can't approve; only the person can" }));
+                return false;
+            }
             // A key press or a mouse click sounds like a snap. The shipped sounds never say yes for a person.
             if params.get("modality").and_then(|v| v.as_str()) == Some("sound")
                 && params.get("kind").and_then(|v| v.as_str()) == Some("builtin")
@@ -1168,6 +1172,11 @@ pub fn dispatch_sound_gesture_operation(
 
         // 4. Reject / dismiss pending confirmations & Coordinator decisions
         "reject_pending" | "decision.reject" | "decision.dismiss" | "dismiss_pending" | "dismiss_active_suggestion" => {
+            if params.get("by_an_ai").and_then(Value::as_bool) == Some(true) {
+                state.broadcast_ws(&json!({ "type": "sound_gesture:operation", "operation": trimmed, "dispatched": false,
+                    "reason": "an AI can't dismiss; only the person can" }));
+                return false;
+            }
             let target_id = params
                 .get("decision_id")
                 .or_else(|| params.get("confirm_id"))

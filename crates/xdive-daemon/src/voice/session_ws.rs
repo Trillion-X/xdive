@@ -2515,7 +2515,7 @@ fn handle_text_frame(
                 let resolved_act = state.computer_rpc().resolve_confirm_reply(cid, approved);
                 if !resolved_act {
                     let choice = if approved { "approve" } else { "reject" };
-                    let _ = state.decision_respond(cid, choice, Some("confirm"), Some("user"), None, None);
+                    let _ = state.decision_respond(cid, choice, Some("confirm"), Some("user"), None);
                 }
             }
         }
@@ -2658,7 +2658,7 @@ fn handle_text_frame(
             let modality = val.get("modality").and_then(|v| v.as_str());
             let actor = val.get("actor").and_then(|v| v.as_str());
             let metadata = val.get("metadata").cloned();
-            let reply = match state.decision_respond(decision_id, choice_id, modality, actor, metadata, obj) {
+            let reply = match state.decision_respond(decision_id, choice_id, modality, actor, metadata) {
                 Ok(res) => json!({ "type": "decision.updated", "ok": true, "value": res }),
                 Err(e) => json!({ "type": "decision.updated", "ok": false, "error": e.message() }),
             };

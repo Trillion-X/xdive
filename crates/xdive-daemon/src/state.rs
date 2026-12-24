@@ -7821,7 +7821,6 @@ impl DaemonState {
         modality: Option<&str>,
         actor: Option<&str>,
         metadata: Option<Value>,
-        extra_req: Option<&Map<String, Value>>,
     ) -> Result<Value, DaemonError> {
         let raw_dec_id = decision_id.trim();
         let cid = choice_id.trim();
@@ -7845,9 +7844,8 @@ impl DaemonState {
             .unwrap_or("actor:local")
             .to_string();
 
-        // Lookup decision (by decision_id or by board item_id). If caller supplied inline
-        // creation fields (`title`/`rule_pattern`/`tool`) for a direct ad-hoc decision response,
-        // materialize it cleanly; otherwise return 404 NotFound matching screen_layer_bridge.py.
+        // Only a decision that was already asked can be answered. A response never creates one,
+        // so nothing can ask and answer in one call.
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         let resolved_id = if guard.decisions.contains_key(raw_dec_id) {
             raw_dec_id.to_string()
@@ -7858,59 +7856,6 @@ impl DaemonState {
             .map(|d| d.decision_id.clone())
         {
             alt_id
-        } else if let Some(extra) = extra_req.filter(|m| {
-            m.get("rule_pattern").is_some()
-                || m.get("title").is_some()
-                || m.get("auto_create").and_then(|v| v.as_bool()) == Some(true)
-        }) {
-            let title = extra
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or(raw_dec_id)
-                .to_string();
-            let rule_pattern = extra
-                .get("rule_pattern")
-                .and_then(|v| v.as_str())
-                .unwrap_or(&title)
-                .to_string();
-            let dec = Decision {
-                decision_id: raw_dec_id.to_string(),
-                item_id: raw_dec_id.to_string(),
-                title,
-                summary: extra
-                    .get("summary")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string(),
-                made_by: extra
-                    .get("made_by")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(&norm_actor)
-                    .to_string(),
-                worker_id: extra
-                    .get("worker_id")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-                rule_pattern,
-                tool: extra
-                    .get("tool")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-                action_kind: extra
-                    .get("action_kind")
-                    .and_then(|v| v.as_str())
-                    .map(String::from),
-                confidence: extra.get("confidence").and_then(|v| v.as_f64()),
-                source_refs: Vec::new(),
-                choices: default_decision_choices(),
-                status: "pending".to_string(),
-                chosen_id: None,
-                responses: Vec::new(),
-                metadata: Value::Object(Map::new()),
-                created_at: now_iso_utc(),
-            };
-            guard.decisions.insert(raw_dec_id.to_string(), dec);
-            raw_dec_id.to_string()
         } else {
             return Err(DaemonError::NotFound(format!(
                 "unknown decision: {raw_dec_id}"
@@ -7921,6 +7866,10 @@ impl DaemonState {
             .decisions
             .get_mut(&resolved_id)
             .ok_or_else(|| DaemonError::NotFound(format!("unknown decision: {resolved_id}")))?;
+        // Not by comparing with who asked: anyone can write that name, and the person's own answer would be refused.
+        if crate::surfaces_party::is_an_ai(Some(&norm_actor)) {
+            return Err(DaemonError::Forbidden("Only the person can answer a question.".to_string()));
+        }
 
         let choice = decision
             .choices

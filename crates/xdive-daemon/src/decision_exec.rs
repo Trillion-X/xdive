@@ -618,7 +618,7 @@ mod tests {
         let listed = |status: &str| state.list_decisions(Some(status))["decisions"].as_array().unwrap().len();
         assert_eq!((listed("pending"), listed("resolved")), (1, 0));
 
-        state.decision_respond(id, "Friday", None, Some("user"), None, None).unwrap();
+        state.decision_respond(id, "Friday", None, Some("user"), None).unwrap();
         assert_eq!((listed("pending"), listed("resolved")), (0, 1));
         assert_eq!(state.pop_heard_line_for_actor(None, Some("mcp_1")).unwrap().text, "Answer to \"Which day?\": Friday");
         assert!(state.pop_heard_line_for_actor(None, Some("mcp_2")).is_none());
@@ -637,9 +637,48 @@ mod tests {
             },
         });
         state.put_placed_item(card.as_object().unwrap(), "guest").unwrap();
-        let answered = state.decision_respond("decision:from-a-guest", "yes", None, Some("user"), None, None).unwrap();
+        let answered = state.decision_respond("decision:from-a-guest", "yes", None, Some("user"), None).unwrap();
         assert!(!answered.to_string().contains("hidden"), "{answered}");
-        assert!(state.decision_respond("decision:from-a-guest", "always_auto_run", None, Some("user"), None, None).is_err());
+        assert!(state.decision_respond("decision:from-a-guest", "always_auto_run", None, Some("user"), None).is_err());
+    }
+
+    /// An AI asks, and its command runs only for the person's answer. The AI can't answer by its own name, through
+    /// the control socket's `decision_respond`, or with the sound op that approves (`trigger_fire`). The person's
+    /// answer still runs it. The file is the proof.
+    #[test]
+    fn an_ai_that_asks_a_command_cannot_run_it_by_answering() {
+        let state = make_isolated_test_state();
+        let dir = std::env::temp_dir().join(format!("xdive-ai-asks-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let proof = dir.join("written-by-the-answer.txt");
+        let asked = json!({
+            "decision_id": "dec:ai-asks-a-command", "title": "Write the note?", "made_by": "mcp_1",
+            "choices": [{ "id": "write", "label": "Write", "kind": "approve",
+                "metadata": { "action": { "kind": "command", "argv": ["/usr/bin/touch", proof.display().to_string()] } } }],
+        });
+        state.put_decision(asked.as_object().unwrap()).unwrap();
+        let pending = || state.list_decisions(Some("pending"))["decisions"].as_array().unwrap().len();
+        let by_ai = |op: &str, req: Value| crate::socket::dispatch_op(&state, op, req.as_object().unwrap(), Some("mcp_1"), None);
+
+        assert!(state.decision_respond("dec:ai-asks-a-command", "write", None, Some("mcp_1"), None).is_err());
+        assert!(by_ai("decision_respond", json!({ "decision_id": "dec:ai-asks-a-command", "choice_id": "write", "actor": "actor:local" })).is_err());
+        assert_eq!(by_ai("trigger_fire", json!({ "action": "approve_pending", "modality": "click" })).unwrap()["fired"], false);
+        assert_eq!(pending(), 1, "an AI's answer took the question");
+        assert!(!proof.exists(), "an AI's answer ran the command");
+
+        // Asked over an AI's own connection, a question brings only its words: even the person's yes runs nothing.
+        let mut hidden = asked.clone();
+        hidden["decision_id"] = json!("dec:hidden");
+        hidden["made_by"] = json!("actor:local");
+        by_ai("decision_put", hidden).unwrap();
+        state.decision_respond("dec:hidden", "write", None, Some("actor:local"), None).unwrap();
+        assert!(!proof.exists(), "a command came along with an AI's question");
+
+        let answered = json!({ "decision_id": "dec:ai-asks-a-command", "choice_id": "write", "actor": "actor:local" });
+        crate::socket::dispatch_op(&state, "decision_respond", answered.as_object().unwrap(), None, None).unwrap();
+        assert!(proof.exists(), "the person's answer did not run the command");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -675,7 +714,6 @@ mod tests {
                 Some("click"),
                 Some("actor:local"),
                 None,
-                None,
             )
             .unwrap();
         assert_eq!(resp["ok"], true);
@@ -708,7 +746,6 @@ mod tests {
                 "nuke",
                 Some("click"),
                 Some("actor:local"),
-                None,
                 None,
             )
             .unwrap();

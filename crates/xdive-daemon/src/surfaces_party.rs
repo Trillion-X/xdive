@@ -4958,13 +4958,13 @@ mod tests {
         }
         assert!(ask("party_set_mode", json!({ "mode": "open" }), Some("mcp_rust_1a_501")).is_ok(), "its own room is its own");
 
-        let done = state.decision_respond(&id, "accept", None, None, None, None).unwrap();
+        let done = state.decision_respond(&id, "accept", None, None, None).unwrap();
         assert_eq!(done["execution"]["ok"], true, "{done}");
         assert_eq!(status(&id), "accepted");
         assert!(waiting().is_empty());
 
         let id = knock();
-        state.decision_respond(&id, "decline", None, None, None, None).unwrap();
+        state.decision_respond(&id, "decline", None, None, None).unwrap();
         assert_eq!(status(&id), "declined");
 
         let id = knock();

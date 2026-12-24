@@ -436,7 +436,6 @@ fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                         }
                     }
                     "decision:respond" => {
-                        let obj = val.as_object();
                         let decision_id = val
                             .get("decision_id")
                             .and_then(|v| v.as_str())
@@ -449,14 +448,7 @@ fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                         let modality = val.get("modality").and_then(|v| v.as_str());
                         let actor = val.get("actor").and_then(|v| v.as_str());
                         let metadata = val.get("metadata").cloned();
-                        let _ = state.decision_respond(
-                            decision_id,
-                            choice_id,
-                            modality,
-                            actor,
-                            metadata,
-                            obj,
-                        );
+                        let _ = state.decision_respond(decision_id, choice_id, modality, actor, metadata);
                         let _ = send_ws_json(
                             &mut stream,
                             &json!({ "type": "state", "state": state.http_state_snapshot() }),

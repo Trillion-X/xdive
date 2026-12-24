@@ -296,6 +296,10 @@ pub fn dispatch_op(
     kind: Option<&str>,
 ) -> Result<Value, DaemonError> {
     match op {
+        // Only the person answers a question. An AI's connection (named mcp_…) can ask one, not answer it.
+        "decision_respond" if crate::surfaces_party::is_an_ai(client) => Err(DaemonError::Forbidden(
+            "Only the person can answer a question. An AI can ask it.".to_string(),
+        )),
         "status" | "hello" => Ok(state.status_payload()),
         "ping" => Ok(json!({ "ok": true, "pong": true, "daemon": crate::state::DAEMON_NAME })),
         "metrics" => Ok(state.metrics_payload()),
@@ -389,6 +393,9 @@ pub fn dispatch_op(
                 .filter(|s| !s.is_empty());
             Ok(state.list_decisions(status_filter))
         }
+        "decision_put" | "proactive_suggest" if crate::surfaces_party::is_an_ai(client) => {
+            state.put_decision(&crate::state::question_in_words(req))
+        }
         "decision_put" | "proactive_suggest" => state.put_decision(req),
         "decision_respond" => {
             let decision_id = req
@@ -407,7 +414,7 @@ pub fn dispatch_op(
                 .or(client)
                 .or(Some("actor:local"));
             let metadata = req.get("metadata").cloned();
-            state.decision_respond(decision_id, choice_id, modality, actor, metadata, Some(req))
+            state.decision_respond(decision_id, choice_id, modality, actor, metadata)
         }
         "auto_approve_rules" => Ok(json!({
             "ok": true,
@@ -733,7 +740,8 @@ pub fn dispatch_op(
                 .sound_gestures()
                 .bound_operation(word("modality"), word("key"))
                 .unwrap_or_else(|| word("action").to_string());
-            let params = json!({ "modality": word("modality"), "key": word("key") });
+            // Set here from the connection, never copied from the caller: an AI's sound can't approve or dismiss.
+            let params = json!({ "modality": word("modality"), "key": word("key"), "by_an_ai": crate::surfaces_party::is_an_ai(client) });
             let fired = crate::sound_gestures::dispatch_sound_gesture_operation(state, &operation, &params);
             Ok(json!({ "ok": true, "fired": fired, "operation": operation }))
         }

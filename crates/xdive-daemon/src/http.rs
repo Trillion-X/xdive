@@ -1136,14 +1136,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             let modality = obj.get("modality").and_then(|v| v.as_str());
             let actor = obj.get("actor").and_then(|v| v.as_str());
             let metadata = obj.get("metadata").cloned();
-            match state.decision_respond(
-                decision_id,
-                choice_id,
-                modality,
-                actor,
-                metadata,
-                Some(obj),
-            ) {
+            match state.decision_respond(decision_id, choice_id, modality, actor, metadata) {
                 Ok(v) => (200, v),
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
@@ -1179,14 +1172,7 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             let modality = obj.get("modality").and_then(|v| v.as_str());
             let actor = obj.get("actor").and_then(|v| v.as_str());
             let metadata = obj.get("metadata").cloned();
-            match state.decision_respond(
-                &decision_id,
-                choice_id,
-                modality,
-                actor,
-                metadata,
-                Some(obj),
-            ) {
+            match state.decision_respond(&decision_id, choice_id, modality, actor, metadata) {
                 Ok(v) => (200, v),
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
