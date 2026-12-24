@@ -72,7 +72,7 @@ extension LiveCursors {
                 who.names.append([CursorSettings.app(program), CursorSettings.everybody])
                 called.append("Everyone in \(word)")
             } else {
-                let here = Self.list(seen.map { ActiveActors.shortName(for: $0.name) } + programs + Self.all.prefix(1))
+                let here = Self.list(seen.map { ActiveActors.shortName(for: $0.name) } + programs + Array(Self.all.prefix(1)))
                 throw No(says: (isItself ? "You have no cursor here." : "Nobody here is called \"\(word)\".") + " who takes \(here).")
             }
         }
