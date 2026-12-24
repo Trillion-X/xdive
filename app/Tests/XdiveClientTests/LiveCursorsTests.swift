@@ -147,6 +147,7 @@ extension Trait where Self == HeldMotion {
 
     @Test func whoSaysSomethingHasACursorForThatLong() throws {
         let day = try Day()
+        day.pointer = CGPoint(x: 800, y: 500)
         #expect(day.cursors.say("Hello", by: "present:Neon", now: day.now))
         day.pass(0.5)
         let neon = try #require(day["Neon"])
@@ -471,12 +472,12 @@ extension Trait where Self == HeldMotion {
         #expect(sizes() == [3, 1.5, 1.5], "also who had their own")
         #expect(try ask(["who": ["Neon"], "size": 1]) == "Neon is as big as usual" + back)
         #expect(sizes() == [3, 1, 1.5], "the usual size, whatever everybody has")
-        #expect(try ask(["who": ["everyone"], "but": ["Kai"], "things": false]) == "What everyone but Kai put on the screen is hidden" + back)
-        #expect(settings.now(for: ["present:neon", "all"]).things == false && settings.now(for: ["present:kai", "all"]).things == nil)
-        #expect(try ask(["who": ["everyone"], "things": true]) == "What everyone put on the screen shows" + back)
         day.cursors.takeBack()
         day.pass(0.2)
         #expect(sizes() == [3, 1.5, 1.5], "one click takes back what it did last")
+        #expect(try ask(["who": ["everyone"], "but": ["Kai"], "things": false]) == "What everyone but Kai put on the screen is hidden" + back)
+        #expect(settings.now(for: ["present:neon", "all"]).things == false && settings.now(for: ["present:kai", "all"]).things != false)
+        #expect(try ask(["who": ["everyone"], "things": true]) == "What everyone put on the screen shows" + back)
 
         // You were away: the line that says who did it waits for you.
         #expect(try ask(["who": ["everyone"], "but": ["Neon"], "show": "none"]) == "Everyone but Neon is hidden" + back)

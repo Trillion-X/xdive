@@ -71,7 +71,7 @@ enum SettingsHelpCatalog {
     static let drawingOn = SettingHelpContent(
         id: "settings.drawing-on",
         title: "Draw on screen",
-        summary: "Lets xdive place boxes, arrows, numbered steps, and written notes directly on your screen. Press Esc to clear them, click a mark's × button, or right-click to erase it."
+        summary: "Lets your AIs circle, point and write on your screen to show you something. One Esc takes their marks off."
     )
 
     static let modelSeesDrawings = SettingHelpContent(

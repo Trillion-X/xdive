@@ -250,6 +250,8 @@ function initViewer() {
   // Both Voice buttons (phone dock and computer bar) show the same state.
   const voiceButtons = [btnDockVoice, btnVoiceDesktop].filter(Boolean);
   const btnDockDraw = document.getElementById('btnDockDraw');
+  const drawButtons = [document.getElementById('btnDrawDesktop'), btnDockDraw].filter(Boolean);
+  const onPhone = window.matchMedia('(max-width: 640px)');
   const btnDockPullCursor = document.getElementById('btnDockPullCursor');
   const btnDockMore = document.getElementById('btnDockMore');
   const handoffPortal = document.getElementById('handoffPortal');
@@ -316,7 +318,7 @@ function initViewer() {
   const VOICE_KEY = 'voice';
   let voiceOn = false;
   let micOpening = false;
-  let mobileDrawOpen = false;
+  let penBarOpen = false;
   let activeHandoffAnimations = [];
   const seenHandoffIds = new Set();
   const roomPeers = new Map();
@@ -1043,9 +1045,6 @@ function initViewer() {
   }
   for (const what of ['loadedmetadata', 'resize']) videoEl.addEventListener(what, settleInk);
   new ResizeObserver(settleInk).observe(stage);
-  // On a phone the bar on the right takes the room that this one leaves.
-  const roomBar = document.querySelector('.room-bar');
-  new ResizeObserver(() => document.body.style.setProperty('--room-bar-end', `${roomBar.getBoundingClientRect().right}px`)).observe(roomBar);
 
   // Strokes that arrived before the bridge was attached are applied as soon as it is.
   function flushPendingRemote() {
@@ -1064,6 +1063,7 @@ function initViewer() {
     }
     if (bridge) {
       try { bridge.setInteractive(false); } catch {}
+      showPenBar(false);
     }
     if (sseAbort) {
       try { sseAbort.abort(); } catch {}
@@ -1412,6 +1412,16 @@ function initViewer() {
     applyStandardOverlayToBridge(ev);
   }
 
+  // Whether the bar with your pen is there. Your pen is on from the start. On a phone its bar waits until you press Draw.
+  function showPenBar(on) {
+    penBarOpen = on;
+    document.body.classList.toggle('mobile-draw-open', on);
+    for (const button of drawButtons) {
+      button.classList.toggle('is-active', on);
+      button.setAttribute('aria-pressed', String(on));
+    }
+  }
+
   function attachScreenLayerBridge() {
     if (bridge) return true;
     if (!window.xdiveLayerBridge) return false;
@@ -1434,16 +1444,13 @@ function initViewer() {
           kind: 'action',
           payload: ev.payload || {},
         }).catch(() => {});
-      } else if (ev.type === 'toolbar:done') {
-        toast('Overlay paused');
+      } else if (ev.type === 'mode:interactive') {
+        const on = ev.payload?.interactive === true;
+        if (!on || !onPhone.matches) showPenBar(on);
       }
     });
 
-    if (selfPeer) {
-      bridge.setInteractive(selfPeer.acl_mode !== 'view');
-    } else {
-      bridge.setInteractive(true);
-    }
+    bridge.setInteractive(selfPeer?.acl_mode !== 'view');
     settleInk();
     flushPendingRemote();
     return true;
@@ -2585,15 +2592,10 @@ function initViewer() {
   for (const type of ['pointerdown', 'touchend', 'click', 'keydown']) {
     document.addEventListener(type, () => resumeRemoteVoice(), true);
   }
-  if (btnDockDraw) {
-    btnDockDraw.onclick = () => {
-      mobileDrawOpen = !mobileDrawOpen;
-      document.body.classList.toggle('mobile-draw-open', mobileDrawOpen);
-      btnDockDraw.classList.toggle('is-active', mobileDrawOpen);
-      btnDockDraw.setAttribute('aria-pressed', mobileDrawOpen ? 'true' : 'false');
-      if (bridge && selfPeer?.acl_mode !== 'view') {
-        bridge.setInteractive(mobileDrawOpen);
-      }
+  for (const button of drawButtons) {
+    button.onclick = () => {
+      showPenBar(!penBarOpen);
+      bridge?.setInteractive(penBarOpen);
     };
   }
   if (aiModal) {
@@ -2977,7 +2979,7 @@ function initViewer() {
   function showWhatIMayDo() {
     const mayDraw = selfPeer.acl_mode !== 'view';
     bridge?.setInteractive(mayDraw);
-    for (const button of [btnDockDraw, btnDockPullCursor, btnPullCursorDesktop]) if (button) button.disabled = !mayDraw;
+    for (const button of [...drawButtons, btnDockPullCursor, btnPullCursorDesktop]) if (button) button.disabled = !mayDraw;
     btnShareSurface.style.display = mayDraw && canShareScreen ? '' : 'none';
     for (const button of cameraButtons) button.disabled = !mayDraw;
     aclBadge.textContent = `${selfPeer.display_name || selfPeer.actor_id} · ${selfPeer.acl_mode}`;

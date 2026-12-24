@@ -2,7 +2,6 @@ import AppKit
 import CoreGraphics
 import Foundation
 import Testing
-import WebKit
 import XdiveCore
 @testable import XdiveClient
 
@@ -15,6 +14,7 @@ import XdiveCore
         let day: LiveCursorsTests.Day
         let marks = LiveMarks(look: MarkDay.look, card: MarkDay.card)
         let hand = StickerDirectOverlayController(transport: { _ in (Data(), 200) })
+        let panel = ScreenLayerHostController()
         let things: WhoseThings
         var onPanel: [ScreenLayerHostController.MadeThing] = [
             .init(id: "line", by: "chat-Juno", kind: "mark"), .init(id: "note", by: "actor:human", kind: "note"), .init(id: "x", by: "mcp_rust_1f", kind: "mark"),
@@ -24,8 +24,8 @@ import XdiveCore
         init() async throws {
             day = try LiveCursorsTests.Day(["Juno", "Kai"])
             hand.displays = { [] }
-            things = WhoseThings(cursors: day.cursors, marks: marks, panel: ScreenLayerHostController(), stickers: hand)
-            things.yours = { "actor:alex" }
+            things = WhoseThings(cursors: day.cursors, marks: marks, panel: panel, stickers: hand)
+            things.yours = { ("Alex", "actor:alex") }
             things.look = { [unowned self] in onPanel }
             marks.runLook = { work, back in back(work()) }
             marks.screens = [MarkDay.screen]
@@ -133,15 +133,11 @@ import XdiveCore
 
     /// The page that ships with the app does what it is told, for lines and for everything else.
     @Test func theRealPanelHidesAndTakesOffByMaker() async throws {
-        let page = try #require(ScreenLayerHostController.bundledFallbackURL())
-        let web = WKWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600)), loaded = Loaded()
-        web.navigationDelegate = loaded
-        web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
-        await loaded.wait()
-
-        func run(_ script: String?) async throws { _ = try await web.evaluateJavaScript("\(try #require(script));0") }
+        let page = try await DrawingPage()
+        func run(_ script: String?) async throws { try await page.run(script) }
         func seen() async throws -> [Int] {
-            try #require(try await web.evaluateJavaScript("[document.querySelectorAll('g[data-mark-ref]').length, document.querySelectorAll('.sl-item-card').length]") as? [Int])
+            let seen = try await page.seen()
+            return [seen.lines, seen.cards]
         }
         for (id, by, y) in [("one", "chat-Juno", 100.0), ("two", "Juno", 150), ("mine", "actor:human", 200)] {
             var line = ScreenLayerOp(kind: "line", nums: [100, y, 300, y], id: id)
@@ -150,27 +146,36 @@ import XdiveCore
         }
         try await run(ScreenLayerHostController.scriptForPutItem(["id": "note", "kind": "note", "made_by": "chat-Juno", "x": 20, "y": 300, "data": ["text": "Hi"]]))
         #expect(try await seen() == [3, 1])
-        try await run(ScreenLayerHostController.scriptForMakers(others: true, by: ["chat-juno": false, "juno": false]))
+        try await run(ScreenLayerHostController.scriptForMakers(.init(by: ["chat-juno": false, "juno": false])))
         #expect(try await seen() == [1, 0])
-        try await run(ScreenLayerHostController.scriptForMakers(others: false, by: ["juno": true]))
+        try await run(ScreenLayerHostController.scriptForMakers(.init(others: false, by: ["juno": true])))
         #expect(try await seen() == [1, 0])
         // Rubbing out counts, whoever is hidden.
         try await run(ScreenLayerHostController.scriptForPushOperation(ScreenLayerOp(kind: "erase", id: "two").bridgeOperationPayload()))
         #expect(try await seen() == [0, 0])
-        try await run(ScreenLayerHostController.scriptForMakers(others: true, by: [:]))
+        try await run(ScreenLayerHostController.scriptForMakers(.init()))
         #expect(try await seen() == [2, 1])
         try await run(ScreenLayerHostController.scriptForTakeAway(["chat-Juno"]))
         #expect(try await seen() == [1, 0])
     }
 
-    private final class Loaded: NSObject, WKNavigationDelegate {
-        private var done = false
-        private var waiting: CheckedContinuation<Void, Never>?
-        func wait() async { if !done { await withCheckedContinuation { waiting = $0 } } }
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            done = true
-            waiting?.resume()
-            waiting = nil
-        }
+    /// While you draw, the bar has the face of everybody whose things are there. Pressing one shows only theirs, and again everybody's.
+    @Test func theDrawingBarHasTheirFaces() async throws {
+        let screen = try await Screen()
+        #expect(screen.panel.makers?.people.map(\.name) == ["You", "An AI", "Juno"] && screen.panel.makers?.people.contains { !$0.face.isEmpty } == false)
+        screen.panel.setInteractive(true)
+        defer { screen.panel.setInteractive(false) }
+        await screen.look()
+        let people = try #require(screen.panel.makers?.people)
+        #expect(people.allSatisfy { $0.face.hasPrefix("data:image/png;base64,") && $0.shown } && Set(people.map(\.face)).count == 3)
+        #expect(people.first?.makers == ["actor:alex", "actor:human"])
+        #expect(screen["You"]?.face == "Alex")
+
+        func press(_ name: String) async { screen.panel.handleScriptMessage(body: ["type": "people:only", "payload": ["id": people.first { $0.name == name }?.id]]); await screen.look() }
+        await press("Juno")
+        #expect(screen.panel.makers?.others == false && screen.panel.makers?.by["juno"] == true && screen.stickers == ["star"])
+        #expect(screen.panel.makers?.people.map(\.shown) == [false, false, true])
+        await press("Juno")
+        #expect(screen.panel.makers?.others == true && screen.panel.makers?.by == [:] && screen.stickers == ["cat", "star"])
     }
 }

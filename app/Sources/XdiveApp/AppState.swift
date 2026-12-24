@@ -665,7 +665,11 @@ final class AppState: ObservableObject {
     /// Screen Layer (Settings > General): the model may draw marks on screen, sees
     /// the Screen Layer in full-screen frames (on by default), and the companion glides at this speed.
     @Published var drawingOn: Bool {
-        didSet { defaults.set(drawingOn, forKey: "drawingOn"); overlay.screenLayer.setPaused(!drawingOn) }
+        didSet {
+            defaults.set(drawingOn, forKey: "drawingOn")
+            overlay.screenLayer.isPaused = !drawingOn
+            if !drawingOn { MainActor.assumeIsolated { overlay.marks.clearAll() } }
+        }
     }
     @Published var drawingsVisible: Bool {
         didSet {
@@ -1450,7 +1454,7 @@ final class AppState: ObservableObject {
         let initialPreset = Theme.selectLook(screenLookID, notify: false)
         overlay.screenLayer.setTheme(Theme.webThemePayload(for: initialPreset.id, isDark: effectiveIsDark))
         overlay.screenLayer.setVisibleToModel(drawingsVisible)
-        if !drawingOn { overlay.screenLayer.setPaused(true) }
+        overlay.screenLayer.isPaused = !drawingOn
         if reachesDaemon {
             AvatarStyleStore.shared.keepCharacter = { [weak self] actor, character in
                 Task { @MainActor [weak self] in self?.setCharacter(of: actor, to: character) }
@@ -1513,7 +1517,7 @@ final class AppState: ObservableObject {
         }
         MainActor.assumeIsolated {
             overlay.cursors.ask = { [weak self] id in await self?.exactWork(of: id) ?? [] }
-            overlay.things.yours = { [weak self] in self?.yourID }
+            overlay.things.yours = { [weak self] in self.map { ($0.activeProfileName, $0.yourID) } }
             overlay.hand.onAsk = { [weak self] in self?.hearQuestion() }
             overlay.hand.keep = { [weak self] in self?.saveDroppedPhoto($0, mimeType: "image/jpeg") }
             overlay.whoIsAsked = { [weak self] in self?.whoIsAsked($0) }

@@ -330,18 +330,17 @@ public final class ClientSession {
     /// Silence now (talk shortcut, Esc). Queued lines are dropped too.
     public func stopSpeaking() { speaker?.stop() }
 
-    /// One Esc: stop talking, exit interactive screen-layer mode if active, and wipe marks.
+    /// One Esc: stop talking and leave drawing, or take off the marks the AIs show you. What was put on the drawing panel stays.
     /// Esc twice still stops everything.
     func escapePressed() {
         stopSpeaking()
-        overlay?.model.clearInk()
-        if overlay?.screenLayer.isInteractive == true {
-            overlay?.screenLayer.setInteractive(false)
-        }
-        overlay?.screenLayer.clear(byUser: true)
-        if let marks = overlay?.marks {
-            DispatchQueue.main.async { MainActor.assumeIsolated { marks.clearAll() } }
-        }
+        if overlay?.screenLayer.escapeLeaves() != true { takeMarksOff() }
+    }
+
+    private func takeMarksOff() {
+        guard let overlay else { return }
+        overlay.model.clearInk()
+        DispatchQueue.main.async { MainActor.assumeIsolated { overlay.marks.clearAll() } }
     }
 
     /// What this client tells the brain it can do.
@@ -398,10 +397,6 @@ public final class ClientSession {
         overlay?.model.onLog = { [weak self] line in self?.events.log(line) }
         overlay?.model.onConfirm = { [weak self] id, ok in
             self?.send(EventType.confirmReply, ConfirmReply(confirmID: id, approved: ok))
-        }
-        overlay?.screenLayer.onEvent = { [weak self] e in
-            guard let self, !self.stopped else { return }
-            self.send(EventType.drawEvent, e)
         }
         if config.desktopID == nil { installCrashRelease() }
     }
@@ -1656,7 +1651,7 @@ public final class ClientSession {
         switch mark.kind {
         case "clear":
             o.model.clearInk()
-            o.screenLayer.clear(byUser: false)
+            o.screenLayer.takeAway([by ?? "agent:xdive"])
         case "point":
             guard let p = mark.point else { return }
             if !shows(by, c, at: p) { o.model.point(to: p) }
@@ -1667,6 +1662,7 @@ public final class ClientSession {
                     "kind": "box",
                     "tool": "box",
                     "made_by": by ?? "agent:xdive",
+                    "color": colour(of: by) ?? "",
                     "layer_path": "layer:default",
                     "points": [[Double(padded.minX), Double(padded.minY)], [Double(padded.maxX), Double(padded.maxY)]],
                     "rect": [Double(padded.minX), Double(padded.minY), Double(padded.width), Double(padded.height)],
@@ -1679,6 +1675,7 @@ public final class ClientSession {
                     "kind": "text",
                     "tool": "text",
                     "made_by": by ?? "agent:xdive",
+                    "color": colour(of: by) ?? "",
                     "layer_path": "layer:default",
                     "text": label,
                     "points": [[Double(p.x), Double(below)]],
@@ -1687,6 +1684,12 @@ public final class ClientSession {
         default:
             break
         }
+    }
+
+    /// What an AI draws has the colour of its cursor.
+    private func colour(of by: String?) -> String? {
+        guard let by, let overlay else { return nil }
+        return MainActor.assumeIsolated { overlay.cursors.hex(of: by) }
     }
 
     /// Forward an open screen-layer operation into the canonical ScreenLayerHostController,
@@ -1699,6 +1702,7 @@ public final class ClientSession {
         }
         var op = asked
         op.params["by"] = op.params["by"] ?? cmd.by.map(JSONValue.string)
+        op.params["color"] = op.params["color"] ?? colour(of: cmd.by).map(JSONValue.string)
         if op.kind == "erase" {
             o.screenLayer.applyScreenLayerOp(op, mapping: mapping, elementFrame: element?.frame)
             events.guide(GuideMark(kind: "erase", label: op.id))
@@ -2045,6 +2049,7 @@ public final class ClientSession {
         if scope == .escape {
             voice.flush()
             escapePressed()
+            takeMarksOff()
         }
         inFlight = nil
         busy = false

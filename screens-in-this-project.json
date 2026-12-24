@@ -125,6 +125,10 @@
       "part_of": "screen:xdive/step-back"
     },
     {
+      "symbol": "SomebodysThings",
+      "part_of": "screen:xdive/pane-on-your-screen"
+    },
+    {
       "symbol": "Who",
       "part_of": "screen:xdive/step-back"
     },

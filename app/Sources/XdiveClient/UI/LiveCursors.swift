@@ -423,6 +423,9 @@ public final class LiveCursors: ObservableObject {
         return (actor.map { ActiveActors.shortName(for: $0.name) } ?? "AI", look.colour(for: actor?.id ?? by, taken: Set(shown.map(\.colour))))
     }
 
+    /// That colour, as a web page or a friend's computer reads it.
+    func hex(of by: String) -> String { hexes[look(of: by).colour] }
+
     func goes(_ cursor: LiveCursor, by: String) -> Bool { cursor.id == by || cursor.whose == nil && Self.goes(cursor.actor, by: by) }
     /// By its chat, or by its connection.
     static func goes(_ actor: ActorSeen, by: String) -> Bool { actor.id == by || actor.sessionId == by || actor.id == byChat + by }

@@ -343,8 +343,7 @@ export interface ScreenLayerState {
   toolbarVisible: boolean;
   toolbarDock: ToolbarDockEdge;
   toolbarPosition: ToolbarPosition | null;
-  layersHudOpen: boolean;
-  sessionsDrawerOpen: boolean;
+  panel: DrawingPanel | null;
   sessions: SessionSnapshotRecord[];
   replay: ReplayState;
   themeId: string;
@@ -365,10 +364,41 @@ export interface ScreenLayerState {
   pointerStyle: PointerStyleMode;
 }
 
-/** Whose things show: each maker by name, and everybody else. */
+/** What is open at the drawing bar. */
+export type DrawingPanel = 'pens' | 'stickers' | 'more' | 'layers' | 'replay';
+
+/** Whose things show: each maker by name, and everybody else. `people`: the faces at the drawing bar. */
 export interface MakersShown {
   others: boolean;
   by: Record<string, boolean>;
+  people?: PersonHere[];
+}
+
+/** Somebody whose things are here. `makers`: the names they made them under. */
+export interface PersonHere {
+  id: string;
+  name: string;
+  isYou: boolean;
+  face: string;
+  shown: boolean;
+  makers: string[];
+}
+
+/** Left, top, width and height, in the points all screens share. */
+export type Box = [number, number, number, number];
+
+/** The screen this page lies on, whether it is the main one, and every screen there is now. */
+export interface OwnScreen {
+  here: Box;
+  main: boolean;
+  all: Box[];
+}
+
+/** Something on its way to the service: a line, a note, a layer. */
+export interface Saving {
+  path: string;
+  body: Record<string, unknown>;
+  method: 'POST' | 'PATCH' | 'DELETE';
 }
 
 /** One thing on the layer. `kind` is an item's kind, or `mark` for a line. */
@@ -404,7 +434,12 @@ export interface XdiveLayerBridge {
   setFilters(partial: Partial<ScreenLayerFilterState>): void;
   setMakers(makers: MakersShown): void;
   whose(): MadeThing[];
+  /** What the service doesn't have yet: the app gives it to the page that comes after this one. */
+  unsaved(): Saving[];
+  save(more: Saving[]): void;
   takeAway(makers: string[]): void;
+  undo(): boolean;
+  redo(): boolean;
   finishJob(jobId: string): string[];
   setDefaultMarkFade(fade: ItemFadePolicy | null): void;
   setLayers(layers: LayerRecord[]): void;

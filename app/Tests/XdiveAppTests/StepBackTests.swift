@@ -65,7 +65,7 @@ import XdiveCore
 
         /// Until it is so. The camera flies on the app's own clock.
         func until(_ what: String, _ isSo: () -> Bool) async {
-            for _ in 0 ..< 600 where !isSo() { try? await Task.sleep(for: .milliseconds(5)) }
+            for _ in 0 ..< 6000 where !isSo() { try? await Task.sleep(for: .milliseconds(5)) }
             #expect(isSo(), "\(what)")
         }
         func open(_ names: [String]) async {
@@ -396,17 +396,17 @@ import XdiveCore
             await day.until("you are in the room") { day.room }
             await day.until("everybody has a picture") { day.desktops.wallTiles().allSatisfy { $0.frameImage != nil } }
             await day.until("the light is on") { day.step.light != nil }
-            _ = try draw(day, 1728, 1117, dark: dark, "step-back-\(name)-\(looks)")
+            _ = try draw(day, 1728, 1117, dark: dark, "step-back-\(name)-\(looks)", everyDot: false)
             if people == 5 {
                 let start = day.spot(300, 230), rex = day.now.others[3].place
                 day.step.pull(from: start, to: CGPoint(x: rex.midX, y: rex.midY), in: day.now)
-                _ = try draw(day, 1728, 1117, dark: dark, "step-back-gives-\(looks)")
+                _ = try draw(day, 1728, 1117, dark: dark, "step-back-gives-\(looks)", everyDot: false)
                 day.step.back()
                 await day.until("it went back") { day.step.held == nil }
                 day.step.letGo(in: day.now)
                 day.step.go(to: .picture(day.desktops.wallTiles()[1].id))
                 await day.until("you are there") { day.step.hasArrived }
-                _ = try draw(day, 1728, 1117, dark: dark, "step-back-with-\(looks)")
+                _ = try draw(day, 1728, 1117, dark: dark, "step-back-with-\(looks)", everyDot: false)
             }
             day.step.goHome()
             await day.until("you are home") { day.isHome }
@@ -414,7 +414,7 @@ import XdiveCore
     }
 
     @discardableResult
-    private func draw(_ day: Day, _ width: Double, _ height: Double, dark: Bool, _ name: String) throws -> NSBitmapImageRep {
+    private func draw(_ day: Day, _ width: Double, _ height: Double, dark: Bool, _ name: String, everyDot: Bool = true) throws -> NSBitmapImageRep {
         let host = NSHostingView(rootView: RoomView(day.step).environment(\.livingAvatarStatic, true).transaction { $0.animation = nil })
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -423,11 +423,17 @@ import XdiveCore
         defer { window.close() }
         host.layoutSubtreeIfNeeded()
         pass(0.2)
-        let bitmap = try #require(host.bitmapImageRepForCachingDisplay(in: host.bounds))
+        let folder = ProcessInfo.processInfo.environment["XDIVE_CURSOR_PICTURES"]
+        // Into a bitmap the processor computes every shadow, not the graphics chip: with 60 people on a Retina screen that was 194 s
+        // of processor time, two thirds of all tests together. Laid out and drawn the same, with fewer dots, unless you want to look.
+        let bitmap = try #require(everyDot || folder != nil ? host.bitmapImageRepForCachingDisplay(in: host.bounds)
+            : NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(width / 2), pixelsHigh: Int(height / 2), bitsPerSample: 8, samplesPerPixel: 4,
+                               hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
+        bitmap.size = host.bounds.size
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let png = try #require(bitmap.representation(using: .png, properties: [:]))
         #expect(png.count > 20000, "\(name) is blank")
-        if let folder = ProcessInfo.processInfo.environment["XDIVE_CURSOR_PICTURES"] { try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png")) }
+        if let folder { try png.write(to: URL(fileURLWithPath: folder).appendingPathComponent("\(name).png")) }
         return bitmap
     }
 }

@@ -34,7 +34,8 @@ import Testing
         defer { store.removePersistentDomain(forName: "ai.xdive.tests.your-screen") }
         let state = AppState(store: store)
         state.activeProfileName = " Alex O'Neil "
-        #expect(state.yourID == "actor:alex-o-neil" && state.overlay.things.yours() == state.yourID)
+        #expect(state.yourID == "actor:alex-o-neil" && state.overlay.things.yours()?.id == state.yourID)
+        #expect(state.overlay.things.yours()?.name == state.activeProfileName, "your face is your profile's")
         state.activeProfileName = ""
         #expect(state.yourID == "actor:me")
     }

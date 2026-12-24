@@ -1082,7 +1082,7 @@ public final class OverlayController {
             observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                self?.screenLayer.rebuild()
+                self?.screenLayer.screensChanged()
                 self?.rebuild()
             }
         }

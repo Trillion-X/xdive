@@ -58,8 +58,8 @@ on one side and not here fails the tests.
 - Accessibility reads only the bound target. Secure text fields and everything
   under them are never read or listed. Another app's name never goes to the
   brain (`client.state.frontmost_app` is the target's name or null).
-- Esc twice stops everything (`computer.input.nack` with scope `escape`). A client
-  that draws clears its drawings on one Esc and says so (`draw.event` cleared).
+- Esc twice stops everything (`computer.input.nack` with scope `escape`). One Esc
+  leaves drawing mode, or takes off the marks an AI shows. What was drawn stays.
 - Drawings never post input and are never drawn over a password field.
 - A client without UI denies every `confirm.request`.
 - The brain listens on loopback only unless the user opts into a remote brain.

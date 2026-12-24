@@ -29,7 +29,6 @@ public enum EventType {
     /// Type an answer into the focused field (safety gate and mode apply).
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
-    public static let drawEvent = "draw.event"
     /// The user names an agent from agents.updated ("": back to its own name).
     public static let agentName = "agent.name"
     /// The app's monotonic clock at send; the brain answers with clock.sync.reply (D11, brain side first).
@@ -528,20 +527,6 @@ public struct InputTextAppend: Codable, Equatable, Sendable {
         self.text = text
         self.replay = replay
         self.spoken = spoken
-    }
-}
-
-/// The user (or the client) changed the model's drawings: cleared, dismissed,
-/// moved with a window, paused or resumed. One feedback line for the planner.
-public struct DrawEvent: Codable, Equatable, Sendable {
-    public enum Kind: String, Codable, Sendable { case cleared, dismissed, moved, paused, resumed }
-    public var kind: String
-    public var ids: [String]?
-    public var by: String?
-    public init(kind: Kind, ids: [String] = [], byUser: Bool = true) {
-        self.kind = kind.rawValue
-        self.ids = ids.isEmpty ? nil : Array(ids.prefix(32))
-        self.by = byUser ? "user" : "client"
     }
 }
 

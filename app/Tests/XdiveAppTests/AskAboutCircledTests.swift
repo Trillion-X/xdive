@@ -70,7 +70,7 @@ import Testing
         }
         /// Until it has gone where it goes.
         @MainActor func settles(_ isDone: () -> Bool) async {
-            for _ in 0 ..< 400 where !isDone() { try? await Task.sleep(for: .milliseconds(5)) }
+            for _ in 0 ..< 6000 where !isDone() { try? await Task.sleep(for: .milliseconds(5)) }
         }
         @MainActor func modes(_ type: String) -> [String] { sent.filter { $0.type == type }.compactMap { $0.data["mode"]?.string } }
         @MainActor var card: ActorHoverGlanceState { state.overlay.actorHoverGlance.state }

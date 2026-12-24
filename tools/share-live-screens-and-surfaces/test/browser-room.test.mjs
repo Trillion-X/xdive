@@ -363,7 +363,7 @@ async function shotB64(page, { hideVideo = true } = {}) {
 async function keepShot(page, name) {
   if (!SHOTS) return;
   fs.mkdirSync(SHOTS, { recursive: true });
-  await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+  await page.screenshot({ path: path.join(SHOTS, `${name}.png`), animations: 'disabled' });  // how it looks once it stands still
 }
 
 // Ink = saturated pixels (any tool colour) inside the middle band of the picture that changed
@@ -644,6 +644,46 @@ test('2. a drawing lands at the same place on the picture on a phone, a tablet a
     const smallRect = await pictureRect(late.page, dims);
     const smallD = Math.hypot((small.cx - smallRect.x) / smallRect.w - hostNorm.u, (small.cy - smallRect.y) / smallRect.h - hostNorm.v);
     assert.ok(smallD <= TOLERANCE, `after a resize the ink centre is ${smallD.toFixed(3)} of the picture away from the host's`);
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// The bar with your pen: Done puts it away, and Draw brings it back.
+test('2b. Done puts the pen away and Draw brings it back, on a computer and on a phone', { timeout: 120000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    for (const [name, size, draw] of [['computer', DESKTOP, '#btnDrawDesktop'], ['phone', PHONE, '#btnDockDraw']]) {
+      const mobile = name === 'phone';
+      const p = await newPerson(env.browser, env.relay, name, size, { mobile });
+      people.push(p);
+      await p.page.goto(mobile ? await inviteByHost(people[0], 'Maya Phone') : room.hostUrl);
+      const now = () => p.page.evaluate((draw) => {
+        const bar = getComputedStyle(document.querySelector('[data-testid="mark-toolbar"]'));
+        return [window.xdiveLayerBridge.getInteractive(), bar.display !== 'none' && Number(bar.opacity) > 0.5, document.querySelector(draw).getAttribute('aria-pressed') === 'true'];
+      }, draw);
+      const is = async (what, pen, bar) => {
+        let seen;
+        assert.ok(await until(async () => JSON.stringify(seen = await now()) === JSON.stringify([pen, bar, bar])), `${name}, ${what}: pen, bar and button are ${JSON.stringify(seen)}`);
+        await keepShot(p.page, `2b-${name}-${what}`);
+      };
+      await is('at the start', true, !mobile);
+      if (mobile) {
+        await p.page.click(draw);
+        await is('Draw', true, true);
+      }
+      await p.page.click('[data-testid="toolbar-done"]');
+      await is('Done', false, false);
+      await p.page.click(draw);
+      await is('Draw again', true, true);
+      await p.page.click(draw);
+      await is('Draw once more', false, false);
+    }
     assertNoPageErrors(people);
   } finally {
     for (const p of people) await p.context.close().catch(() => {});

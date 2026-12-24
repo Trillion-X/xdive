@@ -79,7 +79,7 @@ private struct SomebodysThings: View {
     var body: some View {
         MacSettingsRow(
             title: one.name, subtitle: (one.isShown ? [one.what] : ["Hidden", one.what]).filter { !$0.isEmpty }.joined(separator: " · "),
-            leading: AnyView(ActorIdentityStack(actorId: one.name, size: 26, provider: one.actor?.provider, showsLogos: one.actor != nil))
+            leading: AnyView(ActorIdentityStack(actorId: one.face, size: 26, provider: one.actor?.provider, showsLogos: one.actor != nil))
         ) {
             HStack(spacing: ScreenLookControlMetrics.gap) {
                 if !isAlone || !things.showsEverybodys {

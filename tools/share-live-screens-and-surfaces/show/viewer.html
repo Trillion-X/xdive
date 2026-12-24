@@ -158,30 +158,6 @@
       touch-action: none;
     }
 
-    /* Safe-area alignment & optical baseline match with top-left room bar */
-    #screen-layer-root .sl-layers-hud {
-      top: calc(12px + env(safe-area-inset-top, 0px));
-      right: calc(12px + env(safe-area-inset-right, 0px));
-      max-width: calc(100vw - 136px - env(safe-area-inset-right, 0px));
-    }
-
-    #screen-layer-root .sl-hud-bar {
-      height: 36px;
-      align-items: center;
-      border-radius: 12px;
-      max-width: 100%;
-      overflow-x: auto;
-      scrollbar-width: none;
-      -webkit-overflow-scrolling: touch;
-      background: var(--surface-panel);
-      backdrop-filter: blur(20px) saturate(160%);
-      -webkit-backdrop-filter: blur(20px) saturate(160%);
-    }
-
-    #screen-layer-root .sl-hud-bar::-webkit-scrollbar {
-      display: none;
-    }
-
     #screen-layer-root .sl-toolbar-shell[data-dock="bottom"] {
       bottom: calc(12px + env(safe-area-inset-bottom, 0px));
       max-width: calc(100vw - 24px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
@@ -191,7 +167,7 @@
       top: calc(60px + env(safe-area-inset-top, 0px));
     }
 
-    /* Minimal floating top-left room chrome (concentric 12px outer / 8px inner, matching HUD bar) */
+    /* Minimal floating top-left room chrome (concentric 12px outer / 8px inner) */
     .room-bar {
       position: fixed;
       top: calc(12px + env(safe-area-inset-top, 0px));
@@ -1078,6 +1054,7 @@
       }
 
       .room-bar .bar-btn.ai-trigger,
+      .room-bar .bar-btn.draw-desktop,
       .room-bar .bar-btn.pull-cursor-desktop,
       .room-bar .bar-btn.voice-desktop,
       .room-bar .bar-btn.side-by-side-switch {
@@ -1096,27 +1073,6 @@
         height: auto;
       }
 
-      #screen-layer-root .sl-layers-hud {
-        max-width: calc(100vw - var(--room-bar-end, 160px) - 20px - env(safe-area-inset-right, 0px));
-      }
-
-      #screen-layer-root .sl-hud-bar {
-        gap: 2px;
-        padding: 0 4px;
-      }
-
-      #screen-layer-root .sl-hud-bar > .sl-hud-btn.is-icon,
-      #screen-layer-root .sl-hud-bar > .sl-zoom-pill,
-      #screen-layer-root .sl-hud-bar > .sl-hud-sep:first-of-type {
-        display: none;
-      }
-
-      #screen-layer-root .sl-hud-bar > .sl-hud-btn,
-      #screen-layer-root .sl-hud-bar > .sl-mode-pill {
-        padding: 0 6px;
-        font-size: 11px;
-      }
-
       /* Default clean L083 mobile stage: hide screen-layer-host bottom toolbar until Draw is tapped */
       body:not(.mobile-draw-open) #screen-layer-root .sl-toolbar-shell[data-dock="bottom"] {
         opacity: 0;
@@ -1125,7 +1081,7 @@
       }
 
       #screen-layer-root .sl-toolbar-shell[data-dock="bottom"] {
-        bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+        bottom: calc(80px + env(safe-area-inset-bottom, 0px));
         max-width: calc(100vw - 16px - env(safe-area-inset-left, 0px) - env(safe-area-inset-right, 0px));
         transition: opacity 160ms var(--ease-out), transform 180ms var(--ease-out);
       }
@@ -1217,6 +1173,13 @@
     <span id="aclBadge" class="sr-only">Joining</span>
     <div id="peerPresenceStrip" class="peer-strip" role="group" aria-label="Active room peers"></div>
     <div class="bar-actions">
+      <button id="btnDrawDesktop" class="bar-btn draw-desktop" type="button" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M12 20h9" />
+          <path d="M16.5 3.5a2.1 2.1 0 1 1 3 3L7 19l-4 1 1-4Z" />
+        </svg>
+        <span>Draw</span>
+      </button>
       <button id="btnPullCursorDesktop" class="bar-btn pull-cursor-desktop" type="button" title="Pull cursor to this screen">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M5 12h12" />
