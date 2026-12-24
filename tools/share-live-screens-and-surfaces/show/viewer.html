@@ -17,6 +17,8 @@
       color-scheme: dark light;
       --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
       --backdrop-scrim: rgba(0, 0, 0, 0.56);
+      --space-1: 4px;
+      --space-3: 12px;
     }
 
     @media (prefers-color-scheme: light) {
@@ -229,50 +231,65 @@
     .status-dot.live { background: var(--color-success); }
     .status-dot.ended { background: var(--color-error); }
 
+    /* The shared screens, small and live, beside the big one. They take their own room, so they never cover it. */
     .surface-switcher {
-      display: flex;
-      align-items: center;
-      gap: 2px;
-      min-width: 0;
-      max-width: 240px;
-      overflow-x: auto;
-      scrollbar-width: none;
-      -webkit-overflow-scrolling: touch;
-      margin-left: 2px;
-      padding-left: 6px;
-      border-left: 1px solid var(--border-subtle);
-    }
-
-    .surface-switcher:empty,
-    .surface-switcher[data-single="true"] {
+      position: fixed;
+      top: calc(56px + env(safe-area-inset-top, 0px));
+      bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
+      left: env(safe-area-inset-left, 0px);
+      z-index: 60;
       display: none;
+      flex-direction: column;
+      gap: var(--space-3);
+      padding: var(--space-1) var(--space-3);
+      overflow: auto;
+      overscroll-behavior: contain;
+      scrollbar-width: none;
     }
 
     .surface-switcher::-webkit-scrollbar { display: none; }
+    .several-screens .surface-switcher { display: flex; }
+    .several-screens .stage-wrap {
+      left: calc(160px + env(safe-area-inset-left, 0px));
+      width: auto;
+    }
 
     .surface-btn {
-      height: 28px;
-      padding: 0 9px;
+      flex: 0 0 auto;
+      width: 136px;
+      padding: 0;
       border: 0;
-      border-radius: 9px;
       background: transparent;
-      color: var(--text-muted);
-      font-family: inherit;
-      font-size: 12px;
-      font-weight: 500;
-      white-space: nowrap;
+      color: var(--text-primary);
+      font: 500 12px/1.4 var(--font-sans);
+      text-align: left;
       cursor: pointer;
       touch-action: manipulation;
       -webkit-tap-highlight-color: transparent;
-      transition: background-color 140ms ease, color 140ms ease, transform 120ms var(--ease-out);
+      transition: transform 120ms var(--ease-out);
     }
 
-    .surface-btn.active {
-      background: var(--surface-active);
-      color: var(--text-primary);
+    .surface-btn video {
+      display: block;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      object-fit: cover;
+      border-radius: var(--radius-control);
+      background: var(--surface-elevated);
+      box-shadow: var(--shadow-card);
+      transition: box-shadow 120ms var(--ease-out);
     }
 
-    .surface-btn:active { transform: scale(0.96); }
+    .surface-btn span {
+      display: block;
+      margin-top: var(--space-1);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .surface-btn.active video { box-shadow: 0 0 0 2px var(--text-primary); }
+    .surface-btn:active { transform: scale(0.97); }
 
     .bar-actions {
       display: flex;
@@ -871,11 +888,10 @@
     }
 
     @media (hover: hover) and (pointer: fine) {
-      .surface-btn:hover { color: var(--text-primary); background: var(--surface-hover); }
-      .surface-btn.active:hover { background: var(--surface-active); }
+      .surface-btn:hover video { opacity: 0.9; }
       .bar-btn:hover { background: var(--surface-hover); }
       .bar-btn.ai-trigger:hover { background: var(--surface-hover); border-color: var(--border-strong); }
-      .bar-btn.primary:hover { opacity: 0.9; }
+      .bar-btn.primary:hover { background: var(--accent-primary); opacity: 0.9; }
       .bar-btn.danger:hover { background: var(--status-danger-bg); }
       .close-btn:hover { color: var(--text-primary); background: var(--surface-hover); }
       .cta-primary:hover { opacity: 0.92; }
@@ -886,7 +902,7 @@
     @media (max-width: 640px) {
       /* On narrow mobile viewports keep top-left bar compact and show the L083 thumb-zone dock */
       .room-bar {
-        max-width: 142px;
+        max-width: none;
         gap: 5px;
         padding: 3px 5px 3px 8px;
       }
@@ -911,11 +927,19 @@
       }
 
       .surface-switcher {
-        max-width: 72px;
+        right: 0;
+        bottom: auto;
+        flex-direction: row;
+      }
+
+      .several-screens .stage-wrap {
+        top: calc(168px + env(safe-area-inset-top, 0px));
+        left: 0;
+        height: auto;
       }
 
       #screen-layer-root .sl-layers-hud {
-        max-width: calc(100vw - 170px - env(safe-area-inset-right, 0px));
+        max-width: calc(100vw - var(--room-bar-end, 160px) - 20px - env(safe-area-inset-right, 0px));
       }
 
       #screen-layer-root .sl-hud-bar {
@@ -1028,7 +1052,6 @@
     <span id="statusBadge" class="sr-only">Connecting</span>
     <span id="aclBadge" class="sr-only">Joining</span>
     <div id="peerPresenceStrip" class="peer-strip" role="group" aria-label="Active room peers"></div>
-    <div id="surfaceSwitcher" class="surface-switcher" data-single="true" aria-label="Shared screens"></div>
     <div class="bar-actions">
       <button id="btnPullCursorDesktop" class="bar-btn pull-cursor-desktop" type="button" title="Pull cursor to this screen">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -1056,6 +1079,8 @@
       </button>
     </div>
   </header>
+
+  <nav id="surfaceSwitcher" class="surface-switcher" aria-label="Shared screens"></nav>
 
   <!-- 520 ms Mac <-> Phone cursor_handoff edge-portal animation layer -->
   <div id="handoffLayer" class="handoff-layer" aria-hidden="true">
