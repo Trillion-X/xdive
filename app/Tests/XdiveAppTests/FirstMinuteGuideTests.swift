@@ -336,6 +336,23 @@ import XdiveCore
         #expect(guide.card?.id == "circle" && guide.isHere)
     }
 
+    @Test(arguments: [FirstMinute.Beat.hello, .hands, .ears]) func whoHasEnoughHasTheirDesktopBackAtOnce(at beat: FirstMinute.Beat) {
+        let guide = guide(at: beat, onStage: true)
+        var day = 0
+        guide.onReady = { day += 1 }
+        if beat == .ears {
+            guide.press()
+            world.facts.ears = true
+            guide.look(now: 1)
+        }
+        guide.leave()
+        #expect(day == 1 && guide.minute.beat == .bye && guide.card == nil && !guide.isHere)
+        #expect(beat != .ears || world.did.contains("stop listening"), "the microphone closes")
+        guide.stage = nil
+        SampleFirstMinute.arrive(guide, from: 1)
+        #expect(guide.card?.id == "bye" && guide.isHere)
+    }
+
     @Test func theLightGoesWhereTheTalkIsAndAtTheEndItIsDay() throws {
         let file = try #require(Bundle.xdiveClient.file("show.json", in: "mac-look-app")), show = try JSONDecoder().decode(Show.self, from: Data(contentsOf: file))
         let stage = ShowStage(size: CGSize(width: 1470, height: 956), pointer: .zero), places = StepsPlaces(stage: stage), film = ShowNow(show, at: show.ends, on: stage, name: ""), home = CGPoint(x: 1200, y: 14)

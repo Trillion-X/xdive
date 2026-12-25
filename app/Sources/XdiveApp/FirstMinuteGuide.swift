@@ -168,12 +168,13 @@ struct AIHere: Equatable {
     var onReady: (() -> Void)?
 
     /// The stage while it is there: where its lamp hangs, and its middle.
-    var stage: (lamp: CGPoint, middle: CGPoint)? { didSet { if (stage == nil) != (oldValue == nil), isHere || minute.beat != nil { look(now: now) } } }
+    var stage: (lamp: CGPoint, middle: CGPoint)? { didSet { if hasBegun, (stage == nil) != (oldValue == nil) { look(now: now) } } }
 
     let world: any FirstMinuteWorld
     let look: FirstMinuteLook
     private let cursor: CursorLook
     private(set) var minute: FirstMinute
+    private var hasBegun = false
     /// You pressed the button of this beat: the words are copied, or macOS was asked.
     private var hasPressed = false
     private var wasInRoom = false, isFlying = false
@@ -209,7 +210,7 @@ struct AIHere: Equatable {
         glide = CursorGlideState(initialPoint: stage?.lamp ?? world.icon.map { CGPoint(x: $0.midX, y: $0.midY) } ?? home)
         (apps, opensAtLogin, name) = (world.apps(), world.opensAtLogin, world.person)
         joined = Set(apps.filter(\.isIn).map(\.id))
-        self.now = now
+        (self.now, hasBegun) = (now, true)
         starts()
         look(now: now)
     }
@@ -266,12 +267,23 @@ struct AIHere: Equatable {
         show()
     }
 
+    /// Enough for now: the lights go up, and it only says where it is from now on.
+    func leave() {
+        guard let before = minute.beat, before != .bye else { return }
+        while let beat = minute.beat, beat != .bye { minute.goOn(from: beat, facts) }
+        began(after: before)
+        show()
+    }
+
+    /// This one is said on the stage.
+    func isLit(_ beat: FirstMinute.Beat?) -> Bool { beat.map { look.lights[$0.rawValue] != nil } ?? false }
+
     private func began(after before: FirstMinute.Beat) {
         if heard != nil { world.listen(nil) }
         if hasPressed, [.hands, .eyes, .ears].contains(before) { world.tidy() }
         (hasPressed, said, trouble, since, answered, heard, calling, cameNot, bands) = (false, nil, nil, nil, nil, nil, nil, nil, [])
         world.remember(minute.beat)
-        if before == .ready { onReady?() }
+        if isLit(before), !isLit(minute.beat) { onReady?() }
         starts()
         if minute.beat == nil { end() }
     }
@@ -439,9 +451,9 @@ struct AIHere: Equatable {
         case .room: world.isInRoom ? nil : "room"
         case .voice, .you, .ready, .bye: beat.rawValue
         }
-        let hasLight = look.lights[beat.rawValue] != nil, isOnStage = stage != nil && hasLight && !isAsking
+        let isOnStage = stage != nil && isLit(beat) && !isAsking
         // What is said without the stage waits until it is day.
-        let isDawn = stage != nil && !hasLight
+        let isDawn = stage != nil && !isLit(beat)
         stand(at: isOnStage ? (home, false) : spot(beat))
         let next = isDawn ? nil : id.flatMap { id in look.cards[id].map { Card(id: id, words: filled($0), shows: shows(beat), isOnStage: isOnStage) } }
         // It says nothing while it flies: first there, then the words. On the stage nobody has to fly anywhere.

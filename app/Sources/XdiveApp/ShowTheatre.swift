@@ -112,8 +112,12 @@ import XdiveCore
         if !isCalm || model.hasSound { sound.play(.score, at: began) }
     }
 
-    /// The steps without the film: it was seen before macOS closed the app.
+    /// The steps without the film: it was seen before macOS closed the app. Those that need no stage are said by day.
     func goOn() {
+        guard guide.isLit(guide.minute.beat) else {
+            onSteps?()
+            return end()
+        }
         open()
         clock = ShowClock(show, began: CACurrentMediaTime())
         beginSteps(isLit: false, at: CACurrentMediaTime())
@@ -334,6 +338,7 @@ private struct ShowFront: View {
             HStack(spacing: 14) {
                 IconButton(name: model.hasSound ? "Turn the sound off" : "Turn the sound on", symbol: model.hasSound ? "speaker.wave.2.fill" : "speaker.slash.fill", variant: .subtle, action: listen)
                 if model.part == .plays { IconButton(name: "Skip", title: "Skip", shortcut: "esc", variant: .subtle, action: press) }
+                if !isFilm { IconButton(name: "Finish this later", symbol: "xmark", variant: .subtle, action: guide.leave) }
             }
             .opacity(isFilm ? min(max((now.alive - 2.5) / 0.8, 0), 0.75) : 0.75)
             .padding(22)
