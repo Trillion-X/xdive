@@ -94,7 +94,9 @@ pub fn same_thing<'a>(then: &AxElementRecord, known: &[AxElementRecord], table: 
     if twins.len() > 1 || known.iter().filter(|el| is_twin(el, then)).nth(1).is_some() {
         twins.retain(|now| gap(now, then) == 0.0 && (now.x - then.x).abs() <= then.w / 2 && (now.y - then.y).abs() <= then.h / 2);
     }
-    if twins.len() == 1 { twins.pop() } else { None }
+    // A browser lists a choice of a page's drop-down twice in one place. A press there is the same for both.
+    let place = |el: &AxElementRecord| (el.x, el.y, el.w, el.h);
+    if twins.iter().all(|now| place(now) == place(twins[0])) { twins.first().copied() } else { None }
 }
 
 /// What a click at a place lands on: the smallest thing there, and a button before the text or picture on it. That it is

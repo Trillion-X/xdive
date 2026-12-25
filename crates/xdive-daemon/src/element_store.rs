@@ -736,6 +736,11 @@ fn parse_ax_element(raw: &Value, fallback_n: u32, redact_roles: &[String]) -> Ax
     } else {
         opt_str(raw, "value")
     };
+    // A browser gives a choice of a page's own drop-down its words as a value. They are its name, and are judged as one.
+    let (title, value) = match (title, value) {
+        (None, words) if role == "AXMenuItem" && label.is_none() => (words, None),
+        both => both,
+    };
     let help = opt_str(raw, "help");
     let ancestor = opt_str(raw, "ancestor");
     let dialog = opt_str(raw, "dialog");

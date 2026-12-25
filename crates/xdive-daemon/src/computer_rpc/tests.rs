@@ -443,6 +443,36 @@ fn without_the_app_nothing_is_done_and_it_says_so() {
     }
 }
 
+/// Chromium says what a choice is called in its value (Dia, Dec 25 2026). It was pressed as "something without a name".
+#[test]
+fn a_choice_of_a_pages_drop_down_is_judged_by_its_words() {
+    let choice = |words: &str, y: i32| {
+        let mut it = thing("AXMenuItem", "", 100, y, 120, 20);
+        it["value"] = json!(words);
+        it
+    };
+    let app = App::open(vec![choice("Technology", 100), choice("Delete account", 130)]);
+    app.look(json!({}));
+    assert_eq!(app.act("click #1"), "(ok, \"Technology\", a menu item)");
+    assert!(app.act("click #2").starts_with("(declined: "));
+    assert_eq!(app.seen().into_iter().filter(|seen| seen.ends_with('?')).collect::<Vec<_>>(), ["Press \"Delete account\"?"]);
+}
+
+/// It lists each choice twice in the same place, one with its words as a title and one with them as a value. Either can be pressed.
+#[test]
+fn a_choice_that_is_listed_twice_can_be_pressed() {
+    let by_value = |words: &str, y: i32| {
+        let mut it = thing("AXMenuItem", "", 100, y, 120, 20);
+        it["value"] = json!(words);
+        it
+    };
+    let app = App::open(vec![by_value("Music", 100), thing("AXMenuItem", "Music", 100, 100, 120, 20), by_value("Technology", 130), thing("AXMenuItem", "Technology", 100, 130, 120, 20)]);
+    app.look(json!({}));
+    for line in ["click #3", "click #4", "click \"Technology\""] {
+        assert_eq!(app.act(line), "(ok, \"Technology\", a menu item)", "{line}");
+    }
+}
+
 /// The app opens no session before the person agreed. Even a picture that somehow got here isn't told then, and nothing is done.
 #[test]
 fn without_the_persons_yes_nothing_on_the_screen_is_told() {
