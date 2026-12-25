@@ -863,10 +863,10 @@ pub fn dispatch_op(
         "profile_get" => state.profile_stateful_op("get", req, kind),
         "voice_list_stack" => Ok(state.voice_runtime().voice_stack_status()),
         "voice_configure_stack" => state
-            .configure_voice_stack(req)
+            .configure_voice_stack(req, state.owner_token().is_none())
             .map_err(DaemonError::BadRequest),
         "voice_register_engine" => state
-            .register_voice_engine(req)
+            .register_voice_engine(req, state.owner_token().is_none())
             .map_err(DaemonError::BadRequest),
         "profile_rename" => state.profile_stateful_op("rename", req, kind),
         "profile_set_calibration" => state.profile_stateful_op("set_calibration", req, kind),

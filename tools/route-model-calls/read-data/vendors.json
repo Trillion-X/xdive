@@ -1,5 +1,6 @@
 {
-  "about": "Each vendor's facts, read once at start by src/vendors.py. `module`: the planner module in src/providers that serves this alias. `label`: human-readable name. `warm`: pre-warm local server. `model_optional`: spec may omit model. `keyless`: local server needs no key. `agent_clis`: CLI sign-in checks (src/accounts.py). `catalog`: vendor publishes a public model list (src/catalog.py). `live`: realtime speech-to-speech backend in src/live. `live_default_model`: default Live model. `cli_key`, `ping_model`, `app_names`, `key_vendor`, `key_env`, `base_url`: vendor routing metadata.",
+  "about": "Each vendor's facts, read once at start by src/vendors.py. `module`: the planner module in src/providers that serves this alias. `label`: human-readable name. `warm`: pre-warm local server. `model_optional`: spec may omit model. `keyless`: local server needs no key. `agent_clis`: CLI sign-in checks (src/accounts.py). `catalog`: vendor publishes a public model list (src/catalog.py). `live`: realtime speech-to-speech backend in src/live. `live_default_model`: default Live model. `cli_key`, `ping_model`, `app_names`, `key_vendor`, `key_env`, `base_url`: vendor routing metadata. `chat_path`: where a question goes, after `base_url`, in OpenAI's format; a row with one can be picked for what the voice thinks with (crates/xdive-daemon/src/voice/thinks_with.rs). `company`: who gets the words, when `label` doesn't say it. `headers`: sent with every question. `cannot_talk`: parts of the names of models that can't hold a conversation, for every vendor or for one.",
+  "cannot_talk": ["embed", "embedding", "embeddings", "rerank", "reranker", "moderation", "guard", "safeguard", "tts", "speech", "whisper", "transcribe", "transcription", "audio", "realtime", "live", "image", "images", "imagen", "dall", "sora", "veo", "lyria", "robotics", "computer", "aqa", "babbage", "davinci"],
   "vendors": {
     "openai": {
       "label": "OpenAI",
@@ -13,6 +14,8 @@
         "OPENAI_API_KEY"
       ],
       "base_url": "https://api.openai.com/v1",
+      "chat_path": "/chat/completions",
+      "cannot_talk": ["codex", "pro", "research", "instruct"],
       "cli_key": true,
       "ping_model": "openai:gpt-6-luna",
       "app_names": [
@@ -47,6 +50,8 @@
         "CLAUDE_API_KEY"
       ],
       "base_url": "https://api.anthropic.com/v1",
+      "chat_path": "/chat/completions",
+      "headers": { "anthropic-version": "2026-10-21" },
       "cli_key": true,
       "ping_model": "anthropic:claude-haiku-5-5",
       "app_names": [
@@ -70,6 +75,8 @@
         "GOOGLE_API_KEY"
       ],
       "base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "chat_path": "/openai/chat/completions",
+      "company": "Google",
       "cli_key": true,
       "ping_model": "gemini:gemini-3.1-flash-lite",
       "app_names": [
@@ -103,6 +110,7 @@
         "OPENROUTER_API_KEY"
       ],
       "base_url": "https://openrouter.ai/api/v1",
+      "chat_path": "/chat/completions",
       "cli_key": true,
       "ping_model": "openrouter:google/gemini-3.1-flash-lite",
       "app_names": [
@@ -122,6 +130,7 @@
         "DEEPSEEK_API_KEY"
       ],
       "base_url": "https://api.deepseek.com",
+      "chat_path": "/chat/completions",
       "cli_key": true,
       "ping_model": "deepseek:deepseek-flash",
       "app_names": [
@@ -161,7 +170,7 @@
       "key_vendor": null
     },
     "ollama": {
-      "label": "Local",
+      "label": "Ollama",
       "app_display_name": "Local",
       "app_order": 60,
       "default_model": "qwen3-vl:4b-instruct",
@@ -169,19 +178,24 @@
       "key_hint": "Runs on this Mac with Ollama, no key needed",
       "module": "openai_compatible",
       "base_url": "http://localhost:11434/v1",
+      "chat_path": "/chat/completions",
       "app_names": [
         "local"
       ],
       "key_vendor": null
     },
     "lmstudio": {
+      "label": "LM Studio",
       "module": "openai_compatible",
       "base_url": "http://localhost:1234/v1",
+      "chat_path": "/chat/completions",
       "key_vendor": null
     },
     "vllm": {
+      "label": "vLLM",
       "module": "openai_compatible",
       "base_url": "http://localhost:8000/v1",
+      "chat_path": "/chat/completions",
       "key_vendor": null
     },
     "chatgpt": {

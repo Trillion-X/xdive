@@ -2570,8 +2570,8 @@ impl DaemonState {
         self.voice_runtime.hear(&self.chats().names_of_listener(called, client), most, stop)
     }
 
-    pub fn configure_voice_stack(&self, patch: &Map<String, Value>) -> Result<Value, String> {
-        let updated = self.voice_runtime.configure_voice_stack(patch)?;
+    pub fn configure_voice_stack(&self, patch: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
+        let updated = self.voice_runtime.configure_voice_stack(patch, by_person)?;
         self.broadcast_ws(&json!({
             "type": "voice_stack:updated",
             "voice_stack": updated,
@@ -2579,8 +2579,8 @@ impl DaemonState {
         Ok(updated)
     }
 
-    pub fn register_voice_engine(&self, payload: &Map<String, Value>) -> Result<Value, String> {
-        let updated = self.voice_runtime.register_custom_voice_engine(payload)?;
+    pub fn register_voice_engine(&self, payload: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
+        let updated = self.voice_runtime.register_custom_voice_engine(payload, by_person)?;
         self.broadcast_ws(&json!({
             "type": "voice_stack:updated",
             "voice_stack": updated,

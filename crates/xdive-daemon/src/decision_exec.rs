@@ -551,7 +551,7 @@ fn execute_http_callback(
         });
     }
     let body = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_string());
-    match simple_json_request(url, method, &body, None, Duration::from_secs(5)) {
+    match simple_json_request(url, method, &body, &[], Duration::from_secs(5)) {
         Ok((status, resp_body)) => {
             let ok = (200..300).contains(&status);
             json!({
@@ -569,7 +569,7 @@ fn execute_http_callback(
             "ok": false,
             "kind": "callback",
             "url": url,
-            "error": err,
+            "error": err.to_string(),
             "summary": format!("Callback failed for '{}': {err}", choice.label),
         }),
     }

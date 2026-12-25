@@ -365,6 +365,12 @@ fn handle_desk_sse(
     state.unsubscribe_ws(sub_id);
 }
 
+/// Whether the app this service belongs to asks, so the person did it. A service that somebody started by hand belongs to nobody.
+fn is_its_app(state: &DaemonState, req: &HttpRequest) -> bool {
+    let shown: Vec<String> = req.headers.get("authorization").cloned().into_iter().collect();
+    state.owner_token().is_none_or(|token| crate::mcp_ops::check_bearer_auth(&shown, &format!("Bearer {token}")))
+}
+
 /// An AI at the web address (`mcp_web.rs`): a call, or its goodbye.
 fn answer_web_ai(state: &DaemonState, req: &HttpRequest) -> crate::screen_pages::RawHttpResponse {
     let failed = |status: u16, code: i64, why: &str| (status, Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": code, "message": why } })), None);
@@ -1663,16 +1669,17 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
                 return (400, json!({ "ok": false, "error": "invalid JSON body" }));
             };
-            match state.configure_voice_stack(&map) {
+            match state.configure_voice_stack(&map, is_its_app(state, req)) {
                 Ok(v) => (200, v),
                 Err(msg) => (400, json!({ "ok": false, "error": msg })),
             }
         }
+        ("GET", "/v1/voice-stack/thinks-with") | ("GET", "/api/voice-stack/thinks-with") => (200, crate::voice::thinks_with::offered(state)),
         ("POST", "/v1/voice-stack/register") | ("POST", "/api/voice-stack/register") => {
             let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
                 return (400, json!({ "ok": false, "error": "invalid JSON body" }));
             };
-            match state.register_voice_engine(&map) {
+            match state.register_voice_engine(&map, is_its_app(state, req)) {
                 Ok(v) => (200, v),
                 Err(msg) => (400, json!({ "ok": false, "error": msg })),
             }
@@ -1960,6 +1967,8 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/voice-stack")
         | (_, "/v1/voice-stack/register")
         | (_, "/api/voice-stack/register")
+        | (_, "/v1/voice-stack/thinks-with")
+        | (_, "/api/voice-stack/thinks-with")
         | (_, "/v1/byo/models")
         | (_, "/api/byo/models")
         | (_, "/v1/moment-tours/publish")
@@ -2664,6 +2673,7 @@ mod context_http_tests {
         cfg.http_port = 0;
         cfg.socket_path = dir.join("c.sock");
         cfg.auto_approve_rules_path = dir.join("rules.json");
+        cfg.owner_token = Some("o".repeat(64));
         let mut handle = crate::DaemonHandle::start(cfg).expect("start daemon");
         let addr = handle.http_addr();
 
@@ -2712,6 +2722,15 @@ mod context_http_tests {
             &json!({ "ai_interruption_mode": "nonexistent_mode" }).to_string(),
         );
         assert_eq!(bad_code, 400);
+
+        // 5. What the voice can think with. Only the app the service belongs to can add a server on another computer.
+        let (code, _, body) = raw_http_call(addr, "GET", "/api/voice-stack/thinks-with", &[], "");
+        let offered: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((code, &offered["active"]["pick"]), (200, &Value::Null));
+        assert!(offered["makers"].as_array().unwrap().iter().any(|m| m["company"] == "OpenAI"), "{offered}");
+        let away = json!({ "kind": "maker", "id": "mine", "label": "Mine", "base_url": "https://models.example.com/v1" }).to_string();
+        let add = |token: &str| raw_http_call(addr, "POST", "/api/voice-stack/register", &[("Authorization", &format!("Bearer {token}"))], &away).0;
+        assert_eq!((add("somebody else"), add(&"o".repeat(64))), (400, 200));
 
         handle.stop();
         let _ = std::fs::remove_dir_all(&dir);

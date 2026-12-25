@@ -5,6 +5,7 @@
 
 use crate::state::DaemonState;
 use crate::voice::own_voice_echo::TtsEchoTracker;
+use crate::voice::thinks_with;
 use crate::voice::turn_pipeline::TurnDecision;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -796,10 +797,12 @@ impl FastReplyClient {
         {
             if let Some(entry) = engine_entry {
                 let t_llm = Instant::now();
-                let (reply_raw, model_used) =
-                    generate_local_cascade_reply(state, &entry, trimmed_user_text);
+                let voice = state.voice_runtime();
+                // Without an answer the person hears why.
+                let (reply_text, model_used) =
+                    thinks_with::answer(voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry), trimmed_user_text)
+                        .unwrap_or_else(|why| (why, "none".to_string()));
                 let llm_ms = t_llm.elapsed().as_secs_f64() * 1000.0;
-                let reply_text = sanitize_spoken_reply(&reply_raw);
 
                 if !reply_text.is_empty()
                     && !cancel_flag.load(Ordering::Acquire)
@@ -873,11 +876,7 @@ impl FastReplyClient {
                         model_used,
                     };
                 }
-                // Say why in the log: a turn that ends with no answer must never look like one that worked.
-                eprintln!(
-                    "[voice] answer_dropped llm_ms={llm_ms:.0} model={model_used} reason={}",
-                    if reply_text.is_empty() { "the model said nothing" } else { "stopped or a newer turn came" }
-                );
+                eprintln!("[voice] answer_dropped llm_ms={llm_ms:.0} model={model_used} reason=stopped or a newer turn came");
             }
         }
 
@@ -920,7 +919,7 @@ fn resolve_local_cascade_peer(
 }
 
 /// Strips hidden `<think>...</think>` blocks and markdown formatting so TTS speaks clean prose.
-fn sanitize_spoken_reply(raw: &str) -> String {
+pub(super) fn sanitize_spoken_reply(raw: &str) -> String {
     let mut s = raw.to_string();
     while let Some(start) = s.to_ascii_lowercase().find("<think>") {
         if let Some(rel_end) = s[start..].to_ascii_lowercase().find("</think>") {
@@ -938,168 +937,14 @@ fn sanitize_spoken_reply(raw: &str) -> String {
         .join(" ")
 }
 
-/// Executes the JSON-declared `reply_provider_order` for a `local_cascade_inproc` engine
-/// (100% open-DATA: reads `multimodal-endpoints.json`, `voice-engines.json`, and `voice-config.json`
-/// with zero hardcoded model names in Rust).
-fn generate_local_cascade_reply(
-    state: &Arc<DaemonState>,
-    engine_entry: &Value,
-    user_text: &str,
-) -> (String, String) {
-    let endpoints_doc: Value = serde_json::from_str(
-        crate::check_verifier::DEFAULT_MULTIMODAL_ENDPOINTS_JSON,
-    )
-    .unwrap_or_else(|_| json!({}));
-
-    let order: Vec<String> = engine_entry
-        .get("reply_provider_order")
-        .and_then(|v| v.as_array())
-        .or_else(|| {
-            endpoints_doc
-                .get("roles")
-                .and_then(|r| r.get("voice_reply"))
-                .and_then(|vr| vr.get("fallback_order"))
-                .and_then(|v| v.as_array())
-        })
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(String::from))
-                .collect()
-        })
-        .unwrap_or_else(|| vec!["configured_voice_llm".to_string(), "local_coreai_npu".to_string()]);
-
-    let system_prompt = engine_entry
+/// What the voice is told before a question: how to talk, and the person's notes for the app in use.
+fn instructions(state: &DaemonState, engine: &Value) -> String {
+    let how = engine
         .get("system_prompt")
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .unwrap_or("You are xdive, a live real-time voice assistant running on the user's Mac. Every word you output is automatically spoken aloud to the user right now through their local voice synthesizer, so you CAN speak out loud — never say you are a text-only model or cannot speak out loud. Reply in 1 to 2 short natural spoken sentences with no markdown.");
-    let system_prompt = &format!("{system_prompt}{}", state.app_notes_block());
-
-    let voice_cfg = read_coordinator_config_at(state.voice_runtime().coordinator_config_path());
-
-    for provider_id in order {
-        if provider_id == "engine_endpoint" {
-            if let (Some(base_url), Some(model)) = (
-                engine_entry.get("base_url").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()),
-                engine_entry
-                    .get("model")
-                    .or_else(|| engine_entry.get("default_model"))
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.trim().is_empty()),
-            ) {
-                if let Some(reply) = call_openai_compatible_chat(base_url, model, system_prompt, user_text, 12_000) {
-                    return (reply, model.to_string());
-                }
-            }
-            continue;
-        }
-
-        let provider_spec = endpoints_doc
-            .get("providers")
-            .and_then(|p| p.get(&provider_id));
-        let kind = provider_spec
-            .and_then(|p| p.get("kind").and_then(|v| v.as_str()))
-            .unwrap_or(provider_id.as_str());
-
-        match kind {
-            "openai_compatible_voice_config" => {
-                if let (Some(base_url), Some(model)) = (
-                    voice_cfg.get("base_url").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()),
-                    voice_cfg.get("model").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()),
-                ) {
-                    let timeout = provider_spec
-                        .and_then(|p| p.get("timeout_ms").and_then(|v| v.as_u64()))
-                        .unwrap_or(12_000);
-                    if let Some(reply) = call_openai_compatible_chat(base_url, model, system_prompt, user_text, timeout) {
-                        return (reply, model.to_string());
-                    }
-                }
-            }
-            "openai_compatible" => {
-                let env_key = provider_spec
-                    .and_then(|p| p.get("base_url_env").and_then(|v| v.as_str()));
-                let base_url = env_key
-                    .and_then(|k| std::env::var(k).ok())
-                    .filter(|s| !s.trim().is_empty())
-                    .or_else(|| {
-                        provider_spec
-                            .and_then(|p| p.get("base_url").and_then(|v| v.as_str()))
-                            .map(String::from)
-                    });
-                let model = provider_spec
-                    .and_then(|p| p.get("model").and_then(|v| v.as_str()))
-                    .map(String::from);
-                if let (Some(url), Some(mdl)) = (base_url, model) {
-                    let timeout = provider_spec
-                        .and_then(|p| p.get("timeout_ms").and_then(|v| v.as_u64()))
-                        .unwrap_or(12_000);
-                    if let Some(reply) = call_openai_compatible_chat(&url, &mdl, system_prompt, user_text, timeout) {
-                        return (reply, mdl);
-                    }
-                }
-            }
-            "litert_coreai_npu" => {
-                if state.litert_coreai().is_available() {
-                    let max_tokens = provider_spec
-                        .and_then(|p| p.get("max_output_tokens").and_then(|v| v.as_i64()))
-                        .unwrap_or(160) as i32;
-                    let prompt = format!("{system_prompt}\nUser: {user_text}\nAssistant:");
-                    match state.litert_coreai().generate_text(&prompt, max_tokens) {
-                        Ok(reply) if !reply.trim().is_empty() => {
-                            let mdl = provider_spec
-                                .and_then(|p| p.get("model").and_then(|v| v.as_str()))
-                                .unwrap_or("local_coreai_npu")
-                                .to_string();
-                            return (reply, mdl);
-                        }
-                        Ok(_) => {}
-                        Err(err) => {
-                            eprintln!("[voice] local_coreai_npu generate_text error: {err}");
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-
-    (String::new(), "none".to_string())
-}
-
-fn call_openai_compatible_chat(
-    base_url: &str,
-    model: &str,
-    system_prompt: &str,
-    user_text: &str,
-    timeout_ms: u64,
-) -> Option<String> {
-    let endpoint = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let parsed = parse_http_url(&endpoint)?;
-    let body = serde_json::to_vec(&json!({
-        "model": model,
-        "messages": [
-            { "role": "system", "content": system_prompt },
-            { "role": "user", "content": user_text }
-        ],
-        "max_tokens": 160,
-        "temperature": 0.4,
-        "stream": false
-    }))
-    .ok()?;
-    let (status, resp_bytes) =
-        http_request_bytes(&parsed, "POST", &body, Duration::from_millis(timeout_ms)).ok()?;
-    if !(200..300).contains(&status) {
-        return None;
-    }
-    let val: Value = serde_json::from_slice(&resp_bytes).ok()?;
-    val.get("choices")?
-        .as_array()?
-        .first()?
-        .get("message")?
-        .get("content")?
-        .as_str()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
+    format!("{how}{}", state.app_notes_block())
 }
 
 fn is_clause_ready(buf: &str) -> bool {
