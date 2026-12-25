@@ -24,6 +24,22 @@ public struct PointerShape: Shape {
     static func fitting(_ rect: CGRect) -> CGAffineTransform {
         CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: rect.width / box.width, y: rect.height / box.height)
     }
+
+    /// Somebody pulls at the arrow, and it gives like rubber: the side they hold comes along to `end`, the other side stays, and it gets
+    /// thinner. All of it from the tip. An `end` that it reaches anyway changes nothing.
+    public static func pulled(to end: CGVector, size: Double = 1) -> CGAffineTransform {
+        let far = hypot(end.dx, end.dy), x = end.dx / max(far, 1), y = end.dy / max(far, 1)
+        let along = corners.map { ($0.dx * x + $0.dy * y) * size }.sorted(), back = along[0], front = along[along.count - 1]
+        guard far > front, far >= 1 else { return .identity }
+        let long = (far - back) / (front - back) - 1, thin = 1 / (long + 1).squareRoot() - 1
+        let middle = (middle.dy * x - middle.dx * y) * size
+        return CGAffineTransform(a: 1 + long * x * x + thin * y * y, b: (long - thin) * x * y, c: (long - thin) * x * y, d: 1 + long * y * y + thin * x * x,
+                                 tx: thin * middle * y - long * back * x, ty: -thin * middle * x - long * back * y)
+    }
+
+    /// Its tip, its tail and its other end, and its middle, from the tip.
+    static let corners = [CGVector(dx: 0, dy: 0), CGVector(dx: 6.4, dy: 22.2), CGVector(dx: 20.2, dy: 12.6)]
+    static let middle = CGVector(dx: 8.8, dy: 11.6)
 }
 
 /// The light along the arrow's upper edge.

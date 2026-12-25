@@ -107,6 +107,8 @@
     "hears": { "of": "face", "move": "nod" },
     "is-here": { "says": "I’m here", "of": "both", "move": "jump" },
     "shaken": { "of": "both", "move": "wobble" },
+    "waves": { "says": "Look over here", "of": "both", "move": "wave" },
+    "met": { "of": "both", "move": "hop" },
     "cannot-come": { "says": "Can’t hear you here", "of": "face", "move": "shake" },
     "screen": { "of": "face", "move": "look-around" },
     "think": { "of": "face", "move": "tilt" },

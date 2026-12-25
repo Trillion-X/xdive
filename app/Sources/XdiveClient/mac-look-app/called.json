@@ -1,0 +1,17 @@
+{
+  "_about": "\"Yo, look over here\", when a friend waves on a screen you share (XdiveClient/UI/CalledOver.swift). Their cursor comes to your pointer, takes your arrow by the sleeve and pulls. Seconds: `waits` is how long they wait for you to stop typing or dragging before they give up. `holds` is how long they pull until they let go. `rests` is how long it takes until the same friend can pull at you again. `beat` is one pull, there are two, and `every` so often they pull again. Points: `near` is how close to what they mean you are when they needn't come, or when you have gone there yourself. `sleeve` is how long your sleeve gets before you drag them along. `pull` is how far one pull goes. `beside` is where your arrow stands from theirs while you look together. `behind` is how many seconds yours is behind when theirs moves on. `moves` is how far your hand moves until your cursor is back in it.",
+  "waits": 8,
+  "holds": 9,
+  "rests": 30,
+  "near": 160,
+  "sleeve": 72,
+  "pull": 16,
+  "beat": 0.26,
+  "every": 2.2,
+  "beside": {
+    "x": -34,
+    "y": 8
+  },
+  "behind": 0.25,
+  "moves": 24
+}

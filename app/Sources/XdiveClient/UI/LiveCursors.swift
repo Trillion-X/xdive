@@ -53,6 +53,9 @@ public final class LiveCursor: ObservableObject, Identifiable {
     public final class Place: ObservableObject {
         @Published public fileprivate(set) var tip: CGPoint
         @Published public fileprivate(set) var arm: StretchyArmGeometry?
+        /// Somebody pulls at its arrow: from its tip to where they hold it.
+        @Published public fileprivate(set) var pull = CGVector.zero
+        var isFlying: Bool { glide.isFlying }
         /// It has just opened a menu, or does something in one.
         fileprivate var worksInMenus = false
         /// Then it stands over the one it points into. At the corner that came out of its click it does so, too.
@@ -108,7 +111,7 @@ public final class LiveCursor: ObservableObject, Identifiable {
     fileprivate var before: [(word: String, until: Double)] = []
     /// A word of its own that comes before what its work says, for a moment: "Clicking".
     fileprivate var aside: (word: String, until: Double)?
-    fileprivate var did: SharedCursor.Did?
+    private var last: (did: SharedCursor.Did, at: Double)?
     fileprivate var runs = 0
     fileprivate var doneSince: Double?
     fileprivate var goodbye: Goodbye?
@@ -147,6 +150,10 @@ public final class LiveCursor: ObservableObject, Identifiable {
         }
         if move.ring == true { clicks += 1 }
     }
+
+    /// It did that on the screen. Friends hear of it for a moment only, so nobody who comes later sees an old wave.
+    fileprivate func does(_ did: SharedCursor.Did, now: Double) { last = (did, now) }
+    fileprivate func did(now: Double) -> SharedCursor.Did? { last.flatMap { now - $0.at < 3 ? $0.did : nil } }
 
     /// The middle of what your pointer can meet: its card, and its arrow unless that shows you something.
     fileprivate func middles(_ look: CursorLook) -> [CGPoint] {
@@ -218,12 +225,16 @@ public final class LiveCursors: ObservableObject {
 
     @Published public private(set) var shown: [LiveCursor] = []
     /// What your own pointer goes by while something gives it a cursor (`you`). That one is exactly on your pointer and only an
-    /// arrow, unless something is chosen for this name. It takes no place and no click, and no friend sees it. Nil: none.
+    /// arrow, unless something is chosen for this name. It takes no place and no click, and no friend sees it until it does
+    /// something for them (`yours(does:)`). Nil: none.
     public var yours: String? {
         didSet {
             guard yours != oldValue else { return }
+            (isYoursSeen, yoursAt) = (false, nil)
             guard let yours else {
-                you?.goodbye = .since(lastStep)
+                if let you, you.place.tip != pointer { you.place.glide.glide(to: pointer, at: lastStep) }
+                you?.place.pull = .zero
+                you?.goodbye = .onItsWay
                 return
             }
             let actor = ActorSeen(id: yours, name: yours, voice: nil, working_on: nil, speaking: false)
@@ -232,6 +243,8 @@ public final class LiveCursors: ObservableObject {
         }
     }
     @Published public private(set) var you: LiveCursor?
+    /// Friends see it, with your face, and where it is while it isn't on your pointer.
+    private var isYoursSeen = false, yoursAt: CGPoint?
     /// Everybody's, and yours on top.
     var all: [LiveCursor] { shown + [you].compactMap { $0 } }
     /// The screen you stepped back from. Its cursors are on its picture in the room meanwhile, and don't take your clicks.
@@ -316,6 +329,12 @@ public final class LiveCursors: ObservableObject {
     private var heads: [(id: String, at: Double, isLeft: Bool)] = []
     /// Screens filled by a film, a game or a talk.
     private var watched: [CGRect] = []
+    /// The friend whose cursor has come to your pointer.
+    private var visitor: String?
+    /// How often anybody did something here, so each time has a number of its own.
+    private var dids = 0
+    /// A friend did something with their own hand: a word of `cursor.json`'s `moves`.
+    var onFriend: ((LiveCursor, String) -> Void)?
     /// AIs that did or said something here before the service told that they work, each by its chat: one that xdive starts anew for each
     /// answer comes over another connection every time.
     private var early: [String: AIAtWork] = [:]
@@ -505,9 +524,14 @@ public final class LiveCursors: ObservableObject {
         let id = "\(whose)/\(cursor.id)", before = friends[id]?.cursor
         guard before != cursor else { return }
         friends[id] = cursor.gone ? nil : (cursor, now)
+        let isNew = cursor.did != nil && cursor.did != before?.did
+        if isNew, self.cursor(id) == nil { arrange(now: now) }
         if let mine = self.cursor(id) {
-            mine.place.glide.follow(to: cursor.tip, behind: look.motion.follow.hand)
-            if let did = cursor.did, did != before?.did { play(did.what, on: mine) }
+            if visitor != id { mine.place.glide.follow(to: cursor.tip, behind: look.motion.follow.hand) }
+            if isNew, let what = cursor.did?.what {
+                play(what, on: mine)
+                if cursor.isPerson { onFriend?(mine, what) }
+            }
         }
         var moved = before
         moved?.tip = cursor.tip
@@ -542,14 +566,17 @@ public final class LiveCursors: ObservableObject {
             if let cursor = cursor(head.id) { play(Self.looksUp, on: cursor, isMirrored: head.isLeft) }
         }
         rest(isStill: isStill, pressed: pressed, now: now)
-        if let share { tellFriends(share) }
+        if let share { tellFriends(share, now: now) }
     }
 
-    private func tellFriends(_ share: (SharedCursor) -> Void) {
+    private func tellFriends(_ share: (SharedCursor) -> Void, now time: Double) {
         var now: [String: SharedCursor] = [:]
         for cursor in shown where cursor.whose == nil && cursor.here {
             now[cursor.id] = SharedCursor(id: cursor.id, name: ActiveActors.nameForFriends(cursor.actor), colour: hexes[cursor.colour],
-                                          tip: cursor.place.tip, state: cursor.status, say: cursor.word, did: cursor.did)
+                                          tip: cursor.place.tip, state: cursor.status, say: cursor.word, did: cursor.did(now: time))
+        }
+        if let you, isYoursSeen {
+            now[you.id] = SharedCursor(id: you.id, name: you.actor.name, isPerson: true, colour: hexes[you.colour], tip: you.place.tip, did: you.did(now: time))
         }
         for (id, cursor) in now where shared[id] != cursor { share(cursor) }
         for (id, var cursor) in shared where now[id] == nil {
@@ -562,13 +589,13 @@ public final class LiveCursors: ObservableObject {
     // MARK: Your hand on it
 
     /// What of ours your pointer is on.
-    private enum Under { case note(CGRect), others(CGRect), cursor(LiveCursor) }
+    private enum Under { case note(CGRect), others(CGRect), cursor(LiveCursor), visitor(LiveCursor) }
     private var under: Under? {
         if isElsewhere { return nil }
         if let note, case let frame = CGRect(origin: note.tip, size: note.size), frame.contains(pointer) { return .note(frame) }
         if isOnOthers, let more { return .others(CGRect(origin: more.spot.tip, size: moreSize)) }
-        // There is no way yet to write to a friend from here, and their hand is often where you work.
-        return (resting ?? reached).flatMap(cursor).flatMap { $0.whose == nil ? .cursor($0) : nil }
+        // There is no way yet to write to a friend from here, and their hand is often where you work, unless it came to you.
+        return (resting ?? reached).flatMap(cursor).flatMap { $0.whose == nil ? .cursor($0) : $0.id == visitor ? .visitor($0) : nil }
     }
 
     /// Nothing of ours is under your pointer on the screen you stepped back from, and on an open menu.
@@ -580,7 +607,7 @@ public final class LiveCursors: ObservableObject {
         if grabbed != nil, away == nil { return CGRect(origin: pointer, size: .zero).insetBy(dx: -Self.graspAround, dy: -Self.graspAround) }
         switch under {
         case .note(let frame), .others(let frame): return frame
-        case .cursor(let cursor): return cursor.touchFrame(look)
+        case .cursor(let cursor), .visitor(let cursor): return cursor.touchFrame(look)
         case nil: return nil
         }
     }
@@ -592,6 +619,7 @@ public final class LiveCursors: ObservableObject {
         case .note: takeBack()
         case .others: grabbed = more.map { (nil, pointer, $0.spot.tip, false) }
         case .cursor(let cursor): grabbed = (cursor.id, pointer, cursor.place.tip, false)
+        case .visitor(let cursor): onTouch?(cursor, .write)
         case nil: break
         }
     }
@@ -608,7 +636,7 @@ public final class LiveCursors: ObservableObject {
         switch under {
         case .cursor(let cursor): .of(cursor, in: self)
         case .others: .ofOthers(in: self)
-        case .note, nil: nil
+        case .note, .visitor, nil: nil
         }
     }
 
@@ -705,7 +733,7 @@ public final class LiveCursors: ObservableObject {
             let target = targets[one.row.id], names = names(one.actor, app: one.row.windows?.first), own = names.prefix { !CursorSettings.isMany($0) }
             return CursorPlaces.Someone(
                 id: one.row.id, needsYou: one.row.needsYou, speaks: says[one.row.id] != nil || one.row.id == kept, since: max(one.since, target?.at ?? one.since, says[one.row.id]?.since ?? one.since),
-                pointsAt: one.friend?.tip ?? (held.contains(one.row.id) ? cursor(one.row.id)?.place.tip : goal(one.row.id)),
+                pointsAt: one.friend.map { visitor == one.row.id ? cursor(one.row.id)?.place.glide.target ?? $0.tip : $0.tip } ?? (held.contains(one.row.id) ? cursor(one.row.id)?.place.tip : goal(one.row.id)),
                 isHand: one.friend?.isPerson == true,
                 put: settings.value(\.place, for: Array(own)), line: settings.value(\.place, for: names.dropFirst(own.count).dropLast()) ?? line,
                 isHeld: held.contains(one.row.id), size: size(one.choice),
@@ -778,7 +806,7 @@ public final class LiveCursors: ObservableObject {
         }
         // A person's name is always there: that is how you know who points.
         let held = !one.row.isWorking || !others.isEmpty || cursor.isPerson
-        let isLooked = [resting, menuOf, grabbed.flatMap { $0.isCarried ? $0.id : nil }].contains(cursor.id)
+        let isLooked = [resting, menuOf, visitor, grabbed.flatMap { $0.isCarried ? $0.id : nil }].contains(cursor.id)
         if cursor.settle(one.row, held: held, resting: isLooked, isSeen: untouched() < Self.awayAfter, now: now, look.seconds) {
             // A new kind of work, a question or an end: the face shows it with the word.
             play(one.row.isWorking ? one.row.kind : one.row.state, on: cursor)
@@ -809,7 +837,7 @@ public final class LiveCursors: ObservableObject {
     // MARK: Moving
 
     private func send(_ cursor: LiveCursor, to spot: CursorPlaces.Spot, held: Bool, now: Double) {
-        guard !held else { return }
+        guard !held, cursor.id != visitor else { return }
         cursor.set(\.onLeft, spot.cardOnLeft)
         // You carry their line: they come along one after another, each a little behind the one before.
         if lineInHand != nil, case .line(let step) = spot.reason { return cursor.place.glide.follow(to: spot.tip, behind: look.motion.follow.hand * Double(step + 1)) }
@@ -829,7 +857,7 @@ public final class LiveCursors: ObservableObject {
         if !place.glide.isMoving, let target = targets[cursor.id], let what = target.still.first, now >= target.next, target.point == nil || spots[cursor.id]?.tip == place.tip {
             targets[cursor.id]?.still.removeFirst()
             targets[cursor.id]?.next = now + look.seconds.betweenActs
-            cursor.did = SharedCursor.Did(what: what, run: (cursor.did?.run ?? 0) + 1)
+            cursor.does(newDid(what), now: now)
             play(what, on: cursor)
             place.spring.triggerPoke()
         }
@@ -848,10 +876,11 @@ public final class LiveCursors: ObservableObject {
         guard let you else { return }
         if case .since(let left) = you.goodbye, now - left >= Self.goodbyeSeconds { return self.you = nil }
         let choice = settings.now(for: names(of: you))
-        you.set(\.parts, choice.parts ?? [.arrow])
+        you.set(\.parts, choice.parts ?? (isYoursSeen ? Self.usualParts : [.arrow]))
         you.set(\.size, size(choice))
-        you.set(\.here, you.screen != nil && you.goodbye == nil)
-        you.place.glide.follow(to: pointer, behind: 0)
+        if case .onItsWay = you.goodbye, !you.isMoving { you.goodbye = .since(now) }
+        if case .since = you.goodbye { you.set(\.here, false) } else { you.set(\.here, you.screen != nil) }
+        if yoursAt == nil { you.place.glide.follow(to: pointer, behind: 0) }
         move(you, by: passed, now: now)
     }
 
@@ -964,8 +993,8 @@ public final class LiveCursors: ObservableObject {
     var inYourHand: LiveCursor? { grabbed.flatMap { $0.isCarried ? $0.id : nil }.flatMap(cursor) }
 
     /// The AI whose cursor is nearest to a point. One that does nothing when you wave isn't meant.
-    func nearest(to point: CGPoint) -> ActorSeen? {
-        looking.filter { settings.motion(for: Self.looksUp, who: names(of: $0)) != Self.noMotion }.min { far($0, point) < far($1, point) }?.actor
+    func nearest(to point: CGPoint, within most: CGFloat = .infinity) -> ActorSeen? {
+        looking.filter { settings.motion(for: Self.looksUp, who: names(of: $0)) != Self.noMotion && far($0, point) <= most }.min { far($0, point) < far($1, point) }?.actor
     }
 
     /// Everybody turns their head to a point, the nearest first. The last of many looks the wrong way first.
@@ -1005,6 +1034,58 @@ public final class LiveCursors: ObservableObject {
     /// When they said what is still being read, or heard.
     func saidAt(_ who: ActorSeen) -> Double? { shown.first { goes($0, by: who.id) }.flatMap { isSaying($0) ? says[$0.id]?.since : nil } }
 
+    // MARK: Friends and your own cursor
+
+    private func newDid(_ what: String) -> SharedCursor.Did {
+        dids += 1
+        return .init(what: what, run: dids)
+    }
+
+    /// Your own cursor does this where your friends see it, with your face: on your pointer, or at a point it flies to and stays at.
+    func yours(does what: String, at point: CGPoint? = nil, now: Double) {
+        guard let you, let move = look.moves[what] else { return }
+        (isYoursSeen, yoursAt) = (true, point)
+        if let point { you.place.glide.glide(to: point, at: now) }
+        you.does(newDid(what), now: now)
+        play(what, on: you)
+        you.set(\.word, move.says ?? "")
+        you.set(\.open, move.says != nil)
+    }
+
+    /// It stays beside something that moves, some seconds behind it.
+    func yours(goesAlong point: CGPoint, behind seconds: Double) {
+        yoursAt = point
+        you?.place.glide.follow(to: point, behind: seconds)
+    }
+
+    /// Somebody has your arrow by the sleeve there. It reaches from your pointer to them. Nil: they let go.
+    func pullYours(to point: CGPoint?) {
+        guard let you else { return }
+        let pull = point.map { CGVector(dx: $0.x - you.place.tip.x, dy: $0.y - you.place.tip.y) } ?? .zero
+        if you.place.pull != pull { you.place.pull = pull }
+    }
+
+    /// A friend's cursor comes to your pointer, says why, and stands there.
+    func visit(_ friend: LiveCursor, at point: CGPoint, onLeft: Bool, now: Double) {
+        friend.set(\.onLeft, onLeft)
+        if visitor == friend.id { return friend.place.glide.follow(to: point, behind: look.motion.follow.hand) }
+        (visitor, nextArrange) = (friend.id, 0)
+        friend.aside = look.moves[Self.waves]?.says.map { ($0, .infinity) }
+        friend.place.glide.glide(to: point, at: now)
+    }
+
+    /// It goes back to where they really point.
+    func leaveYou(_ friend: LiveCursor, now: Double) {
+        (visitor, friend.aside, nextArrange) = (nil, nil, 0)
+        if let there = tip(of: friend) { friend.place.glide.glide(to: there, at: now) }
+    }
+
+    /// Your pointer is on the friend who came to you.
+    var isOnVisitor: Bool { visitor != nil && pointerOn?.id == visitor }
+
+    /// Where a friend really points. Nil: they are gone.
+    func tip(of friend: LiveCursor) -> CGPoint? { friends[friend.id]?.cursor.tip }
+
     // MARK: Resting on one
 
     /// You rest on a cursor once you went to it and stayed. One that comes to you waits until you move, and one you clicked
@@ -1039,13 +1120,13 @@ public final class LiveCursors: ObservableObject {
     }
 
     private func opens(_ cursor: LiveCursor, now: Double) -> Bool {
-        guard let on = pointerOn, on.isLeftAlone == nil, now - on.since >= look.seconds.rest, !cursor.isMoving else { return false }
+        guard let on = pointerOn, on.isLeftAlone == nil, now - on.since >= look.seconds.rest, !cursor.isMoving || cursor.id == visitor else { return false }
         return see == nil || knownSince >= on.since
     }
 
     /// What you can press under its face comes first, as soon as that is known. It is asked when your pointer comes near.
     private func stops(on cursor: LiveCursor, now: Double) -> Bool {
-        guard let on = pointerOn, on.isLeftAlone == nil, !cursor.isMoving, cursor.seenCard(look).contains(pointer) else { return false }
+        guard let on = pointerOn, on.isLeftAlone == nil, !cursor.isMoving || cursor.id == visitor, cursor.seenCard(look).contains(pointer) else { return false }
         return (see == nil || knowsNear || now - on.since >= look.seconds.rest) && !desk.controls.contains { $0.contains(pointer) }
     }
 
@@ -1114,7 +1195,7 @@ public final class LiveCursors: ObservableObject {
     private func cursor(_ id: String) -> LiveCursor? { shown.first { $0.id == id } }
 
     /// Words of `cursor.json`'s `moves` that no AI and no kind of work says.
-    private static let anyStep = "step", pickedUp = "picked-up", putDown = "put-down", looksUp = "looks-up"
+    private static let anyStep = "step", pickedUp = "picked-up", putDown = "put-down", looksUp = "looks-up", waves = "waves"
     /// How the id of an AI begins that is known by its chat.
     static let byChat = "session:"
     /// How far your hand moves before it carries, and how much around it is yours meanwhile.

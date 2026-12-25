@@ -63,6 +63,7 @@ private struct LiveCursorView: View {
                     .frame(width: screen.width, height: screen.height)
             }
             LiveCursorFigure(cursor: cursor, chosen: chosen)
+                .transformEffect(PointerShape.pulled(to: place.pull, size: cursor.size))
                 .offset(x: place.tip.x - screen.minX, y: place.tip.y - screen.minY)
         }
         .clipShape(BesideMenus(menus: menus.filter { !place.isOver($0) }, screen: screen))

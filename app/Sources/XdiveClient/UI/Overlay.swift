@@ -913,6 +913,8 @@ public final class OverlayController {
     public var whoIsAsked: ((String) -> (actor: ActorSeen, isSure: Bool)?)?
     /// Somebody who comes and looks at something with you, because you waved.
     public let lookHere: LookHere
+    /// A friend who wants you to look at something.
+    public let called: CalledOver
     /// False in tests: nothing opens on the screen.
     var opensWindows = true
     /// Light or dark for all that lies over your screen. Nil: as this Mac is.
@@ -967,6 +969,7 @@ public final class OverlayController {
         marks = LiveMarks()
         hand = HandMarks()
         lookHere = LookHere(cursors: cursors, hand: hand)
+        called = CalledOver(cursors: cursors)
         things = WhoseThings(cursors: cursors, marks: marks, panel: screenLayer, stickers: .shared)
         screenLayer.onGive = { [weak self] drawing in
             self?.hand.give(drawing)
@@ -987,10 +990,15 @@ public final class OverlayController {
         cursors.talkingTo = { [weak self] in self?._actorHoverGlance.flatMap { $0.isPresented ? $0.state.actor?.id : nil } }
         ActorHoverGlanceCard.isAtWork = { [weak cursors] in cursors?.isAtWork($0) ?? false }
         cursors.onTouch = { [weak self] cursor, touch in
-            guard let self else { return }
+            guard let self, !called.yes(cursor) else { return }
             presentActorHoverGlance(for: cursor.actor, anchorRect: cursor.cardFrame(MacLook.current.rows()), expandMessage: touch == .write, openPanelWindow: opensWindows)
             if touch == .character { actorHoverGlance.chooseCharacter() }
         }
+        cursors.onFriend = { [lookHere, called] friend, what in
+            if what == "waves" { called.wave(from: friend) } else if what == "looks-with-you" { lookHere.came(friend) }
+        }
+        lookHere.shakesOff = { [called] in called.no() }
+        called.name = { [things] in things.yours()?.name }
         lookHere.whom = { [weak self] in self?.whoIsAsked?("").flatMap { one in one.isSure && self?.cursors.actors.contains { $0.id == one.actor.id } == true ? one.actor : nil } }
         lookHere.tell = { [weak self] actor in
             guard let self, let send = actorActions.onSendMessage else { return false }
@@ -1267,6 +1275,9 @@ public final class OverlayController {
         MainActor.assumeIsolated { (marks.screens, hand.screens) = (visible, visible) }
     }
 
+    /// You are in the middle of a word.
+    private static var isTyping: Bool { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .keyDown) < 1.5 }
+
     func step() {
         let pointer = Displays.pointer
         // While the pen is out your sheet lies over all of this, so all of this goes on top of it, and the card on top of that.
@@ -1285,6 +1296,7 @@ public final class OverlayController {
             let isAsking = _actorHoverGlance?.isPresented == true
             hand.step(pointer: pointer, pressed: pressed, isOpen: isAsking, now: BuddyModel.now)
             lookHere.step(pointer: pointer, pressed: pressed, isAsking: isAsking, isPenOut: isPenOut, now: BuddyModel.now)
+            called.step(pointer: pointer, isBusy: pressed || isPenOut || isAsking || hand.isHeld || cursors.isWatched(pointer) || Self.isTyping, now: BuddyModel.now)
             if let glance = _actorHoverGlance, glance.isPresented {
                 glance.keepUp(level: model.micLevel, connected: cursors.connectedNames)
             }

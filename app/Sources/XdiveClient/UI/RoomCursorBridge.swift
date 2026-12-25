@@ -16,11 +16,14 @@ public protocol RoomCursorPort: AnyObject {
 @MainActor
 public final class LiveCursorRoomPort: RoomCursorPort {
     private weak var cursors: LiveCursors?
+    /// Whose computer this is, in the room.
+    private let you: String
     /// A person's display name by actor id, from the room's peer list (`peer.joined`). nil: not known.
     private let peerName: (String) -> String?
 
-    public init(cursors: LiveCursors, peerName: @escaping (String) -> String?) {
+    public init(cursors: LiveCursors, you: String, peerName: @escaping (String) -> String?) {
         self.cursors = cursors
+        self.you = you
         self.peerName = peerName
     }
 
@@ -47,13 +50,13 @@ public final class LiveCursorRoomPort: RoomCursorPort {
     /// Sharing starts: each of this computer's cursors reaches the room through `reporter`. `share` never gives
     /// a friend's cursor, and anything with `whose` set is refused here as well.
     public func connectShare(_ reporter: RoomItemReporter) {
-        cursors?.share = { cursor in
+        cursors?.share = { [you] cursor in
             guard cursor.whose == nil else { return }
-            let kind = cursor.isPerson ? "person" : "ai"
+            let kind = cursor.isPerson ? "person" : "ai", id = cursor.isPerson ? you : cursor.id
             let item: ShownItem = cursor.gone
-                ? .cursorGone(actorID: cursor.id, actorKind: kind)
+                ? .cursorGone(actorID: id, actorKind: kind)
                 : .cursor(
-                    actorID: cursor.id,
+                    actorID: id,
                     actorKind: kind,
                     at: cursor.tip,
                     name: cursor.name,

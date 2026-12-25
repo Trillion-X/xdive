@@ -824,8 +824,11 @@ final class LiveSurfaceShareController: ObservableObject {
         // The video knows where the window is, now and when it moves; until it says so, no cursor is on it.
         reporter.startSharing(SharedSurface(surfaceID: activeSurfaceID, origin: .zero, size: .zero))
         videoSender.onSurfaceMoved = { [weak reporter] frame in reporter?.surfaceMoved(to: frame.origin, size: frame.size) }
-        let port = LiveCursorRoomPort(cursors: cursors, peerName: { [weak self] id in self?.videoSender.displayName(of: id) })
+        let port = LiveCursorRoomPort(cursors: cursors, you: hostActorID, peerName: { [weak self] id in self?.videoSender.displayName(of: id) })
         port.connectShare(reporter)
+        appState?.overlay.lookHere.nameForFriends = { [weak self] in
+            self?.videoSender.hasCompany == true ? self?.appState?.overlay.things.yours()?.name : nil
+        }
         itemReporter = reporter
         cursorPort = port
     }

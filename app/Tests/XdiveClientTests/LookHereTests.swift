@@ -216,6 +216,48 @@ import XdiveCore
         #expect(desk.look.who == nil && desk.hand.rings.isEmpty && desk.told.isEmpty)
     }
 
+    // MARK: With friends
+
+    @Test func whileFriendsSeeYourScreenAWaveIsForThem() async throws {
+        let desk = try Desk()
+        var seen: [SharedCursor] = []
+        desk.day.cursors.share = { if $0.isPerson { seen.append($0) } }
+        desk.look.nameForFriends = { "Alex" }
+        let spot = CGPoint(x: 1350, y: 850)
+        desk.wave(at: spot)
+        await desk.know()
+        #expect(desk.look.who == nil && desk.day.cursors.you?.word == "Look over here" && desk.day.cursors.you?.face?.motion == "wave")
+        desk.pass(2.5)
+        await desk.know()
+        #expect(desk.told.isEmpty && seen.last?.name == "Alex" && seen.last?.did?.what == "waves" && seen.last?.tip == spot)
+        #expect(desk["Ada"].face?.motion == "look-up", "everybody looks up all the same")
+        desk.pass(1)
+        #expect(seen.last?.did == nil && seen.last?.gone == false, "who comes later sees you there, and no old wave")
+        // Sam comes.
+        let sam = SharedCursor(id: "hand", name: "Sam", whose: "sam", isPerson: true, tip: CGPoint(x: 1316, y: 858), did: .init(what: "looks-with-you", run: 1))
+        desk.day.cursors.onFriend = { friend, what in if what == "looks-with-you" { desk.look.came(friend) } }
+        desk.day.cursors.show(sam, now: desk.day.now)
+        #expect(desk.day.cursors.you?.face?.motion == "hop" && desk.day.cursors.you?.open == false, "you are glad, and need not say it again")
+        desk.day.pointer = CGPoint(x: 300, y: 200)
+        desk.pass(2)
+        #expect(desk.day.cursors.you == nil && seen.last?.gone == true && desk.hand.rings.isEmpty)
+    }
+
+    @Test func waveRightAtAnAIAndItIsForTheAI() async throws {
+        let desk = try Desk()
+        desk.look.nameForFriends = { "Alex" }
+        let tip = desk["Neon"].place.tip
+        desk.wave(at: CGPoint(x: tip.x - 60, y: tip.y + 40))
+        #expect(desk.look.who != nil && desk.day.cursors.you == nil)
+    }
+
+    @Test func whoShakesOffAFriendCallsNobody() throws {
+        let desk = try Desk()
+        desk.look.shakesOff = { true }
+        desk.wave(at: Self.middle)
+        #expect(desk.look.who == nil && desk.hand.rings.isEmpty)
+    }
+
     @Test func whoShallDoNothingWhenYouWaveIsLeftAlone() throws {
         let desk = try Desk()
         for name in ["Ada", "Neon"] {

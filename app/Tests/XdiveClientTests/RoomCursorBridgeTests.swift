@@ -18,7 +18,7 @@ import Testing
         let sent = Sent()
         let reporter = RoomItemReporter(roomID: "room-1") { sent.frames.append($0) }
         reporter.startSharing(SharedSurface(surfaceID: "s1", origin: surface.origin, size: surface.size))
-        let port = LiveCursorRoomPort(cursors: day.cursors, peerName: { $0 == "friend-7" ? "Sam" : nil })
+        let port = LiveCursorRoomPort(cursors: day.cursors, you: "alex", peerName: { $0 == "friend-7" ? "Sam" : nil })
         port.connectShare(reporter)
         return (port, sent)
     }
@@ -52,6 +52,24 @@ import Testing
         let v = try #require(event["v"] as? Double)
         #expect(abs(u - Double(ada.place.tip.x / 1600)) < 0.002)
         #expect(abs(v - Double(ada.place.tip.y / 1000)) < 0.002)
+    }
+
+    @Test func yourOwnCursorGoesOutAsYouWhenItWavesAtFriends() throws {
+        let day = try LiveCursorsTests.Day([])
+        let (_, sent) = Self.share(day)
+        day.pointer = CGPoint(x: 800, y: 500)
+        day.cursors.yours = "Alex"
+        day.pass(0.2)
+        #expect(sent.frames.isEmpty, "until then it is only for you")
+        day.cursors.yours(does: "waves", now: day.now)
+        day.pass(0.2)
+        let event = try #require(sent.frames.last?["event"] as? [String: Any])
+        #expect(event["actor_id"] as? String == "alex" && event["actor_kind"] as? String == "person")
+        #expect(event["u"] as? Double == 0.5 && event["v"] as? Double == 0.5)
+        #expect((event["did"] as? [String: Any])?["what"] as? String == "waves")
+        day.cursors.yours = nil
+        day.pass(0.1)
+        #expect((sent.frames.last?["event"] as? [String: Any])?["gone"] as? Bool == true)
     }
 
     @Test func aFriendsCursorShowsOnThisScreenAtItsPlace() throws {

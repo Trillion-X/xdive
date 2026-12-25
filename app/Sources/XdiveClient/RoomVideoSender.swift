@@ -1078,6 +1078,8 @@ public final class RoomVideoSender {
 
     /// A person's display name in this room, from the room's list. Never taken from a message.
     public func displayName(of actorID: String) -> String? { names[actorID] }
+    /// Somebody is here, on a connection that was checked.
+    public var hasCompany: Bool { links.values.contains(where: \.checked) }
 
     private func announce(_ peer: [String: Any]) {
         guard isRunning, let id = peer["actor_id"] as? String, id != selfID, !refused.contains(id) else { return }
