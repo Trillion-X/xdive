@@ -555,7 +555,7 @@ public final class RoomVideoSender {
     /// The room's video setting, `max_bitrate_bps` in surface-policies.json (60 Mbps). Used when the row lacks it.
     public static let rowMaxBitrateBps = 60_000_000
     /// A cursor waits while more than this is still queued on its channel; the newest one then replaces it.
-    private static let cursorBacklogBytes: UInt64 = 65_536
+    private static let cursorBacklogBytes: UInt64 = 2_048
 
     private static let isReady: Bool = {
         // A friend's connection can close while something is written to it, as when this Mac wakes. macOS ends a program for that,
@@ -563,7 +563,11 @@ public final class RoomVideoSender {
         signal(SIGPIPE, SIG_IGN)
         // Every picture is shown as soon as it is there. By itself WebRTC waits, so that they come more evenly.
         let atOnce = "min_ms:0,max_ms:0"
-        RTCInitFieldTrialDictionary(["WebRTC-ForceSendPlayoutDelay": atOnce, "WebRTC-ForcePlayoutDelay": atOnce])
+        RTCInitFieldTrialDictionary(["WebRTC-ForceSendPlayoutDelay": atOnce, "WebRTC-ForcePlayoutDelay": atOnce,
+                                    // Its newer guess from what gets lost keeps a line slow for many seconds after it was gone for a moment.
+                                    "WebRTC-Bwe-LossBasedBweV2": "Enabled:false",
+                                    // It measures a line that was almost gone also while no picture goes over it (see RoomLine).
+                                    "WebRTC-Bwe-ProbingBehavior": "min_packet_size:0"])
         return RTCInitializeSSL()
     }()
 
@@ -799,12 +803,47 @@ public final class RoomVideoSender {
     // MARK: Pictures
 
     /// Every 100 ms: a still picture is sent again, queued cursors and control messages go out, and every
-    /// half second the surface bounds are checked against the window or display.
+    /// half second the surface bounds are checked against the window or display. A line that is down is asked about at
+    /// once, any other once a second.
     private func tick() {
         for share in shares.values { share.resendIfDue() }
-        for link in links.values where link.checked { flushLanes(link) }
+        for link in links.values where link.checked {
+            flushLanes(link)
+            if link.line?.isUrgent(at: Self.now()) == true || tickCount % 10 == 0 { askLine(link) }
+        }
         tickCount += 1
         if tickCount % 5 == 0, let target { checkBounds(target) }
+    }
+
+    /// What this person's line carries now, and whether WebRTC is to measure it again (see RoomLine).
+    private func askLine(_ link: RoomViewerLink) {
+        guard link.line != nil, !link.isAsked else { return }
+        link.isAsked = true
+        link.pc.statistics { [weak self, weak link] report in
+            let says = RoomLine.Says(report)
+            Task { @MainActor in
+                guard let self, let link else { return }
+                link.isAsked = false
+                let wasThin = link.line?.isThin
+                if let (guess, most) = link.line?.burst(says, at: Self.now()) {
+                    // WebRTC looks at whether answers get later or sooner only when its guess of the line changes, so that changes a little.
+                    link.pc.setBitrates(start: guess * 1.01, most: most - 1)
+                    link.pc.setBitrates(most: most)
+                }
+                if link.line?.fell == true { self.beginAnew(link) } else if link.line?.isThin != wasThin { self.gate(link) }
+            }
+        }
+    }
+
+    /// Pictures that wait for a line that is gone keep every newer one from it, for seconds after it is back. WebRTC forgets what waits
+    /// when a picture is switched off, and begins with a whole one when it is on again.
+    private func beginAnew(_ link: RoomViewerLink) {
+        for sender in link.videoSenders.values {
+            let parameters = sender.parameters
+            parameters.encodings.forEach { $0.isActive = false }
+            sender.parameters = parameters
+        }
+        gate(link)
     }
 
     // MARK: Surface bounds
@@ -1115,7 +1154,8 @@ public final class RoomVideoSender {
         }
         if added, isFirst {
             // WebRTC tests a line only up to the most it is told here, and up to 5 Mbps when it is told nothing.
-            link.pc.setBweMinBitrateBps(nil, currentBitrateBps: startBitrateBps.map { NSNumber(value: $0) }, maxBitrateBps: maxBitrateBps.map { NSNumber(value: $0) })
+            link.pc.setBitrates(start: startBitrateBps.map(Double.init), most: maxBitrateBps.map(Double.init))
+            link.line = maxBitrateBps.map { RoomLine(most: Double($0)) }
         }
         return added
     }
@@ -1124,7 +1164,7 @@ public final class RoomVideoSender {
     private func sizePicture(_ link: RoomViewerLink, _ surfaceID: String) {
         guard let sender = link.videoSenders[surfaceID], let share = shares[surfaceID] else { return }
         let parameters = sender.parameters, size = link.size(of: surfaceID)
-        let way = RoomPictureWay(size, codecs: parameters.codecs.map(\.name))
+        let way = RoomPictureWay(size, codecs: parameters.codecs.map(\.name), isThin: link.line?.isThin == true)
         for encoding in parameters.encodings {
             size.set(encoding, way, longestSide: Double(share.longestSide), maxFPS: Self.maxFPS, maxBitrateBps: maxBitrateBps)
         }
@@ -1796,6 +1836,8 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     var videoSenders: [String: RTCRtpSender] = [:]
     var shows: [String: Any] = [:]
     func size(of surfaceID: String) -> RoomPictureSize { RoomPictureSize.asked(in: shows, for: surfaceID) ?? .full }
+    /// What their line carried lately, and whether it is asked about right now.
+    var line: RoomLine?, isAsked = false
     var voiceSender: RTCRtpSender?
     let joiner = RoomPartsJoiner()
     /// What this person shares with us, by surface id.
