@@ -2860,6 +2860,13 @@
             "null"
           ],
           "description": "The picture that stands for it, as \"set/name\", when the person or the AI chose one."
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The lasting key of the AI that started it. Nobody else has one."
         }
       }
     },
