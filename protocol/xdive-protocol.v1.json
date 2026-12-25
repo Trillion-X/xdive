@@ -4654,6 +4654,7 @@
           "type": "string",
           "maxLength": 400
         },
+        "did": { "description": "The last thing it did, and a new number for each. null: nothing just now.", "type": ["object", "null"], "required": ["what", "run"], "additionalProperties": false, "properties": { "what": { "type": "string", "pattern": "^[a-z-]{1,24}$" }, "run": { "type": "integer", "minimum": 0, "maximum": 1000000000 } } },
         "gone": {
           "type": "boolean"
         }

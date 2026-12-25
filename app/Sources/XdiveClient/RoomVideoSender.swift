@@ -1473,7 +1473,7 @@ public final class RoomVideoSender {
 
     /// What this person does on a friend's screen while watching it. Places are 0 to 1 across the picture, Y down.
     public enum Pointing: Sendable {
-        case at(CGPoint)
+        case at(CGPoint, did: CursorDid? = nil)
         /// The pointer left the picture, last seen here.
         case left(CGPoint)
         case drew(id: String, [CGPoint])
@@ -1497,12 +1497,13 @@ public final class RoomVideoSender {
         var event: [String: Any] = ["actor_id": selfID, "surface_id": screen.surfaceID]
         var lane = "control"
         switch pointing {
-        case .at(let place), .left(let place):
+        case .at(let place, _), .left(let place):
             lane = "cursor"
             event["kind"] = "cursor"
             event["u"] = place.x
             event["v"] = place.y
             if case .left = pointing { event["gone"] = true }
+            if case .at(_, let did?) = pointing { event["did"] = did.wire }
         case .drew(let id, let points):
             event["kind"] = "stroke"
             event["item_id"] = id

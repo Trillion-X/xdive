@@ -187,6 +187,40 @@ final class RoomItemReportTests: XCTestCase {
         XCTAssertEqual(frame?.gone, false)
     }
 
+    func testWhatACursorDidGoesOutWithItAndIsReadAgain() throws {
+        let sent = Sent()
+        let r = reporter(sent)
+        let did = try XCTUnwrap(CursorDid(["what": "needs-you", "run": 3] as [String: Any]))
+        r.report(.cursor(actorID: "ai-1", actorKind: "ai", at: CGPoint(x: 300, y: 200), name: "Claude", colour: "#00E5FF", state: nil, say: nil, did: did), madeBy: .owner)
+        r.report(pointer(x: 300), madeBy: .owner)
+        // Through JSON, as it travels: numbers and true look alike there.
+        let wire = try JSONSerialization.jsonObject(with: JSONSerialization.data(withJSONObject: event(sent.frames[0]))) as? [String: Any]
+        XCTAssertEqual(CursorDid(wire?["did"]), did)
+        XCTAssertNil(event(sent.frames[1])["did"], "it did nothing")
+    }
+
+    func testAFriendCursorFrameSaysWhatItDidAndComesWithoutItWhenThatIsWrong() throws {
+        func frame(_ did: Any) throws -> RoomCursorFrame? {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "room_id": "room-1", "whose": "friend-7", "id": "ai-2", "name": "Ava", "is_person": false,
+                "colour": "#7CFF6B", "tip": ["x": 412.5, "y": 96.0], "state": "idle", "say": "", "did": did, "gone": false,
+            ] as [String: Any])
+            return RoomCursorFrame(try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:])
+        }
+        let good = try XCTUnwrap(frame(["what": "waves", "run": 1] as [String: Any]))
+        XCTAssertEqual(good.did?.what, "waves")
+        XCTAssertEqual(good.did?.run, 1)
+        let wrongs: [[String: Any]] = [
+            ["what": 7, "run": 3], ["what": "waves", "run": -1], ["what": String(repeating: "a", count: 25), "run": 3],
+            ["what": "", "run": 3], ["what": "Waves!", "run": 3], ["what": "waves", "run": 1_000_000_001],
+            ["what": "waves", "run": 1.5], ["what": "waves", "run": true], ["what": "waves"],
+        ]
+        for wrong in wrongs as [Any] + ["waves", NSNull()] {
+            let shown = try XCTUnwrap(frame(wrong), "the cursor always arrives: \(wrong)")
+            XCTAssertNil(shown.did, "\(wrong)")
+        }
+    }
+
     func testAFriendCursorFrameWithABadColourOrPlaceIsRefused() {
         let base: [String: Any] = [
             "room_id": "room-1", "whose": "friend-7", "id": "ai-2", "name": "Ava", "is_person": false,

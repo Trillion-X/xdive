@@ -181,6 +181,14 @@ pub fn sanitize_draw_id(raw: &str, max_len: usize) -> String {
     chosen.chars().take(max_len.saturating_sub(number.len())).collect::<String>() + &number
 }
 
+/// The last thing a cursor did, `{"what": "waves", "run": 3}`. None when anything about it is wrong: the cursor goes on without it.
+fn cursor_did(raw: Option<&Value>) -> Option<Value> {
+    let what = raw?.get("what")?.as_str()?;
+    let run = raw?.get("run")?.as_u64()?;
+    let is_word = (1..=24).contains(&what.len()) && what.bytes().all(|b| b.is_ascii_lowercase() || b == b'-');
+    (is_word && run <= 1_000_000_000).then(|| json!({ "what": what, "run": run }))
+}
+
 pub fn sanitize_color(raw: Option<&str>) -> String {
     let text = raw.unwrap_or("cyan").trim();
     if let Some(hex) = text.strip_prefix('#') {
@@ -702,7 +710,7 @@ impl OverlayEventTranslator {
             };
             let say = sanitize_label(obj.get("say").and_then(|v| v.as_str()), self.config.max_label_len);
             if !hidden {
-                socket_payloads.push(json!({
+                let mut put = json!({
                     "op": "put",
                     "client": actor_id,
                     "item_id": format!("surface:{surface_id}:cursor:{actor_id}"),
@@ -717,7 +725,11 @@ impl OverlayEventTranslator {
                     "say": say,
                     "layer": layer_id,
                     "surface_id": surface_id,
-                }));
+                });
+                if let Some(did) = cursor_did(obj.get("did")) {
+                    put["did"] = did;
+                }
+                socket_payloads.push(put);
             }
             socket_payloads.push(json!({
                 "op": "space_layer_publish",

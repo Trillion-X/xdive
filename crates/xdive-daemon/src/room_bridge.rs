@@ -169,8 +169,18 @@ impl RoomBridge {
         let host = lock(&self.shared.translator).host_actor.clone();
         let actor = event.get("actor_id").and_then(Value::as_str).unwrap_or("");
         let (_, out) = self.prepare_local(event, "draw", actor == host)?;
-        if let Some(out) = &out {
-            self.remember(out);
+        // What a cursor just did is over for whoever connects later, so it is kept without that.
+        let kept = if event.get("did").is_some() {
+            let mut still = event.clone();
+            if let Some(obj) = still.as_object_mut() {
+                obj.remove("did");
+            }
+            self.prepare_local(&still, "draw", actor == host)?.1
+        } else {
+            out.clone()
+        };
+        if let Some(kept) = &kept {
+            self.remember(kept);
         }
         Ok(out)
     }
@@ -290,6 +300,7 @@ pub fn cursor_frame(room_id: &str, item: &TranslatedOverlayEvent, put: &Value) -
         "tip": { "x": put["x"], "y": put["y"] },
         "state": put["state"],
         "say": put["say"],
+        "did": put["did"],
         "gone": put["gone"],
     })
 }
@@ -386,6 +397,43 @@ mod tests {
         assert_eq!(plain["type"], "overlay.event");
         assert_eq!(plain["event"]["actor_id"], "ai-claude");
         assert_eq!(plain["event"]["u"], 0.5);
+    }
+
+    #[test]
+    fn what_a_cursor_did_goes_out_and_is_not_kept_for_whoever_connects_later() {
+        let b = bridge();
+        let key = RoomDataKey::derive(ROOT, "room-t").unwrap();
+        let event = |out: &OutMessage| {
+            let wire: Value = serde_json::from_str(&out.payload).unwrap();
+            open_envelope(&key, &wire["envelope"]).unwrap()["event"].clone()
+        };
+        let mut clicked = cursor(0.5);
+        clicked["did"] = json!({ "what": "clicks", "run": 3 });
+        let out = b.share_local(&clicked).unwrap().expect("on the shared screen");
+        assert_eq!(event(&out)["did"], clicked["did"], "who is here sees the click");
+        let kept = b.replay();
+        assert_eq!(kept.len(), 1, "the cursor itself is kept");
+        assert_eq!(event(&kept[0]), cursor(0.5), "all of it, only without the click");
+    }
+
+    #[test]
+    fn a_friends_cursor_frame_says_what_it_did_or_null() {
+        let b = bridge();
+        let frame = |did: Value| {
+            let mut event = cursor(0.5);
+            event["did"] = did;
+            let (shown, _) = b.prepare_local(&event, "draw", false).unwrap();
+            cursor_frames("room-t", &[shown]).pop().expect("the cursor always arrives")
+        };
+        let waves = json!({ "what": "waves", "run": 3 });
+        assert_eq!(frame(waves.clone())["did"], waves);
+        for wrong in [
+            json!({ "what": 7, "run": 3 }),
+            json!({ "what": "waves", "run": -1 }),
+            json!({ "what": "a".repeat(25), "run": 3 }),
+        ] {
+            assert_eq!(frame(wrong.clone()).get("did"), Some(&Value::Null), "{wrong}");
+        }
     }
 
     #[test]

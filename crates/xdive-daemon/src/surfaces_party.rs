@@ -994,7 +994,7 @@ impl SurfacesPartyStore {
         // A point or a click carries only its position. Words belong to drawings and stickers only.
         let mut ev = event.clone();
         if ev.get("kind").and_then(Value::as_str) == Some("cursor") {
-            ev.retain(|k, _| matches!(k.as_str(), "kind" | "surface_id" | "actor_id" | "actor_kind" | "u" | "v" | "item_id" | "name" | "color" | "state" | "say" | "gone"));
+            ev.retain(|k, _| matches!(k.as_str(), "kind" | "surface_id" | "actor_id" | "actor_kind" | "u" | "v" | "item_id" | "name" | "color" | "state" | "say" | "did" | "gone"));
         }
         let out = bridge
             .share_local(&Value::Object(ev))
@@ -5254,13 +5254,14 @@ mod tests {
         assert_eq!(frames().len(), 1, "clear goes out once");
 
         send(json!({ "kind": "cursor", "surface_id": "s1", "actor_id": "actor:ai-1", "u": 0.6, "v": 0.4,
-            "label": "Send", "text": "hunter2", "title": "Mail" })).unwrap();
+            "label": "Send", "text": "hunter2", "title": "Mail", "did": { "what": "clicks", "run": 3 } })).unwrap();
         let f = frames();
         assert_eq!(f.len(), 1);
         assert_eq!(f[0]["data"]["lane"], "cursor");
         let plain = opened(&f[0]);
         assert!(plain["event"].get("label").is_none() && plain["event"].get("text").is_none() && plain["event"].get("title").is_none(),
             "a click sends its position only: {plain}");
+        assert_eq!(plain["event"]["did"], json!({ "what": "clicks", "run": 3 }), "and that it was a click");
 
         // A friend's item never goes out, whatever id it carries.
         let friend = send(json!({ "kind": "circle", "surface_id": "s1", "actor_id": "actor:friend", "u": 0.3, "v": 0.3, "radius_norm": 0.02, "item_id": "F" }));

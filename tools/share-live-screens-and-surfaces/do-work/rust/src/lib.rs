@@ -835,6 +835,38 @@ mod tests {
         assert_eq!(put["title"], "Maya");
     }
 
+    #[test]
+    fn a_cursor_brings_what_it_did_last_and_comes_without_it_when_that_is_wrong() {
+        let t = fixture_translator();
+        let put = |did: Value| {
+            let event = json!({"kind": "cursor", "u": 0.25, "v": 0.5, "surface_id": "surf-1", "actor_id": "friend", "did": did});
+            let shown = t.translate(&event, "draw", false, None, None).unwrap();
+            shown.socket_payloads.into_iter().find(|p| p["op"] == "put").expect("the cursor always arrives")
+        };
+        for good in [
+            json!({"what": "waves", "run": 3}),
+            json!({"what": "needs-you", "run": 0}),
+            json!({"what": "a".repeat(24), "run": 1_000_000_000}),
+        ] {
+            assert_eq!(put(good.clone())["did"], good);
+        }
+        for wrong in [
+            json!({"what": 7, "run": 3}),
+            json!({"what": "waves", "run": -1}),
+            json!({"what": "a".repeat(25), "run": 3}),
+            json!({"what": "", "run": 3}),
+            json!({"what": "Waves!", "run": 3}),
+            json!({"what": "waves", "run": 1_000_000_001}),
+            json!({"what": "waves", "run": 1.5}),
+            json!({"what": "waves", "run": true}),
+            json!({"what": "waves"}),
+            json!("waves"),
+            Value::Null,
+        ] {
+            assert!(put(wrong.clone()).get("did").is_none(), "{wrong}");
+        }
+    }
+
 
     #[test]
     fn c_abi_surface_bridge_round_trip() {

@@ -84,6 +84,22 @@ import enum XdiveCore.RoomDataSeal
         #expect(await roomSettles { others.cursors.shown.map(\.name) == ["Ben"] })
     }
 
+    @Test func aCursorDoesHereWhatItDidThereAndComesWithoutItWhenThatIsWrong() async throws {
+        let others = room(), place = others.place(of: "s1")
+        try say(event("cursor", ["u": 0.1, "v": 0.5]), from: "ben", to: others)
+        #expect(await roomSettles { !others.cursors.shown.isEmpty })
+        let ben = try #require(others.cursors.shown.first)
+        let wrong: [[String: Any]] = [["what": 7, "run": 3], ["what": "clicks", "run": -1], ["what": String(repeating: "a", count: 25), "run": 3]]
+        for (number, did) in wrong.enumerated() {
+            let u = 0.3 + 0.2 * Double(number)
+            try say(event("cursor", ["u": u, "v": 0.5, "did": did]), from: "ben", to: others)
+            #expect(await roomSettles { abs(ben.place.tip.x - place.minX - u * place.width) < 2 })
+            #expect(ben.arrow == nil && ben.clicks == 0)
+        }
+        try say(event("cursor", ["u": 0.5, "v": 0.5, "did": ["what": "clicks", "run": 3]]), from: "ben", to: others)
+        #expect(ben.clicks == 1)
+    }
+
     @Test func somebodyRemovedTakesTheirLinesWithThem() throws {
         let others = room()
         for who in ["ana", "ben"] { try say(event("stroke", ["item_id": "a", "points": points], by: who), from: who, to: others) }

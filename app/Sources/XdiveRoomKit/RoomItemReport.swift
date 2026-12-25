@@ -20,10 +20,31 @@ public enum ItemMadeBy: Equatable {
     case friend
 }
 
+/// The last thing a cursor did (a word of `cursor.json`'s `moves`), and a new number for each.
+public struct CursorDid: Equatable, Sendable {
+    public let what: String
+    public let run: Int
+
+    /// nil unless `what` is 1 to 24 of a to z and "-", and `run` a whole number from 0 to 1,000,000,000.
+    public init?(_ data: Any?) {
+        guard let data = data as? [String: Any],
+              let what = data["what"] as? String, (1...24).contains(what.unicodeScalars.count),
+              what.unicodeScalars.allSatisfy({ ("a"..."z").contains($0) || $0 == "-" }),
+              // JSON's `true` would pass for a 1.
+              let number = data["run"] as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
+              let run = number as? Int, (0...1_000_000_000).contains(run)
+        else { return nil }
+        self.what = what
+        self.run = run
+    }
+
+    public var wire: [String: Any] { ["what": what, "run": run] }
+}
+
 /// What the overlay shows, in screen points. A cursor carries its name, colour and, for an AI, its state and
 /// what it does (`say`): never a click's target label, a window's title or typed text.
 public enum ShownItem: Equatable {
-    case cursor(actorID: String, actorKind: String, at: CGPoint, name: String, colour: String, state: String?, say: String?)
+    case cursor(actorID: String, actorKind: String, at: CGPoint, name: String, colour: String, state: String?, say: String?, did: CursorDid? = nil)
     case cursorGone(actorID: String, actorKind: String)
     case stroke(itemID: String, actorID: String, actorKind: String, points: [CGPoint], colour: String?)
     case circle(itemID: String, actorID: String, actorKind: String, centre: CGPoint, radius: CGFloat, colour: String?)
@@ -47,6 +68,8 @@ public struct RoomCursorFrame: Equatable {
     public var tip: CGPoint
     public var state: String
     public var say: String
+    /// nil as well when it is wrong: the cursor is shown without it.
+    public var did: CursorDid?
     public var gone: Bool
 
     /// nil when a field is missing, has the wrong type, or is out of range.
@@ -71,6 +94,7 @@ public struct RoomCursorFrame: Equatable {
         self.tip = CGPoint(x: x, y: y)
         self.state = state
         self.say = say
+        self.did = CursorDid(data["did"])
         self.gone = (data["gone"] as? Bool) ?? false
     }
 }
@@ -128,7 +152,7 @@ public final class RoomItemReporter {
     public func report(_ item: ShownItem, madeBy: ItemMadeBy) {
         guard let shared = surface, madeBy == .owner else { return }
         switch item {
-        case let .cursor(actorID, actorKind, at, name, colour, state, say):
+        case let .cursor(actorID, actorKind, at, name, colour, state, say, did):
             cursors[actorID] = item
             guard let uv = normalized(at, shared) else {
                 takeAway(actorID, actorKind, shared)
@@ -144,6 +168,7 @@ public final class RoomItemReporter {
                 event["state"] = state ?? "idle"
                 event["say"] = say ?? ""
             }
+            if let did { event["did"] = did.wire }
             emit(event)
 
         case let .cursorGone(actorID, actorKind):

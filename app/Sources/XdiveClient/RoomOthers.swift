@@ -94,7 +94,7 @@ public final class RoomOthers: ObservableObject {
                 isPerson: isPerson, colour: Self.colour(event["color"]),
                 tip: CGPoint(x: place.minX + tip.x * place.width, y: place.minY + tip.y * place.height),
                 state: (event["state"] as? String).flatMap(ActorAvatarStatus.init) ?? .idle, say: event["say"] as? String ?? "",
-                gone: event["gone"] as? Bool ?? false))
+                did: CursorDid(event["did"]).map { .init(what: $0.what, run: $0.run) }, gone: event["gone"] as? Bool ?? false))
             keepMoving()
             return
         case "erase":

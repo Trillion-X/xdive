@@ -35,6 +35,7 @@ public final class LiveCursorRoomPort: RoomCursorPort {
             tip: frame.tip,
             state: ActorAvatarStatus(rawValue: frame.state) ?? .idle,
             say: frame.say,
+            did: frame.did.map { .init(what: $0.what, run: $0.run) },
             gone: frame.gone
         ))
     }
@@ -58,7 +59,8 @@ public final class LiveCursorRoomPort: RoomCursorPort {
                     name: cursor.name,
                     colour: cursor.colour,
                     state: cursor.isPerson ? nil : cursor.state.rawValue,
-                    say: cursor.isPerson ? nil : cursor.say
+                    say: cursor.isPerson ? nil : cursor.say,
+                    did: cursor.did.flatMap { CursorDid(["what": $0.what, "run": $0.run] as [String: Any]) }
                 )
             reporter.report(item, madeBy: .owner)
         }

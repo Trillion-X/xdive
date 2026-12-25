@@ -23,13 +23,14 @@ import Testing
         return (port, sent)
     }
 
-    static func friend(_ id: String, person: Bool, name: String?, at tip: CGPoint, gone: Bool = false) -> RoomCursorFrame {
+    static func friend(_ id: String, person: Bool, name: String?, at tip: CGPoint, did: [String: Any]? = nil, gone: Bool = false) -> RoomCursorFrame {
         var data: [String: Any] = [
             "room_id": "room-1", "whose": "friend-7", "id": id, "is_person": person,
             "colour": "#7CFF6B", "tip": ["x": Double(tip.x), "y": Double(tip.y)],
             "state": "speaking", "say": "Drafting", "gone": gone,
         ]
         if let name { data["name"] = name }
+        if let did { data["did"] = did }
         return RoomCursorFrame(data)!
     }
 
@@ -61,6 +62,39 @@ import Testing
         let cursor = try #require(day.cursors.shown.first { $0.whose == "friend-7" })
         #expect(abs(cursor.place.tip.x - 412.5) < 2)
         #expect(abs(cursor.place.tip.y - 96) < 2)
+    }
+
+    @Test func aClickOnTheSharedScreenGoesOutWithTheCursor() throws {
+        let day = try LiveCursorsTests.Day()
+        let (_, sent) = Self.share(day)
+        day.hear(LiveCursorsTests.Day.row("Ada"))
+        day.pass(1)
+        day.act("Ada", 400, 300)
+        day.pass(1.5)
+        let event = try #require(sent.frames.last?["event"] as? [String: Any])
+        let did = try #require(CursorDid(event["did"]))
+        #expect(did.what == "clicks" && did.run == 1)
+    }
+
+    @Test func aFriendsCursorClicksHereTooAndComesWithoutItWhenThatIsWrong() throws {
+        let day = try LiveCursorsTests.Day()
+        let (port, _) = Self.share(day)
+        func show(_ x: CGFloat, _ did: [String: Any]?) {
+            port.showFriendCursor(Self.friend("ai-2", person: false, name: "Ava", at: CGPoint(x: x, y: 96), did: did))
+            day.pass(1)
+        }
+        show(400, nil)
+        let ava = try #require(day.cursors.shown.first { $0.whose == "friend-7" })
+        let wrong: [[String: Any]] = [["what": 7, "run": 3], ["what": "clicks", "run": -1], ["what": String(repeating: "a", count: 25), "run": 3]]
+        for (number, did) in wrong.enumerated() {
+            let x = CGFloat(500 + 100 * number)
+            show(x, did)
+            #expect(abs(ava.place.tip.x - x) < 2 && ava.arrow == nil && ava.clicks == 0)
+        }
+        show(400, ["what": "clicks", "run": 3])
+        #expect(ava.clicks == 1)
+        show(500, ["what": "clicks", "run": 3])
+        #expect(ava.clicks == 1, "said again, it is still the same click")
     }
 
     @Test func aFriendsCursorIsNeverSentBackOut() throws {

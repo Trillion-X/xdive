@@ -149,6 +149,7 @@ Places are always 0 to 1 across the shared picture, from its top left corner. `a
     {"type":"overlay.event","event":{"kind":"cursor","u":0.5,"v":0.5,"surface_id":"...","actor_id":"..."}}
 
 - `cursor`: when it leaves the picture, send the last place once more with `"gone": true`.
+  `"did": {"what": "waves", "run": 3}` says what it just did: 1 to 24 of a to z and `-`, and a new whole number each time.
 - `stroke`: `item_id` and `points`, a list of `{"u","v"}`. Also `circle`, `box`, `arrow` and `line`.
 - `erase`: the `item_id` of something you drew. It leaves everybody's picture. You can erase only your own.
 

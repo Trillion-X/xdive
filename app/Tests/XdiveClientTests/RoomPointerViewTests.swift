@@ -23,7 +23,7 @@ import Testing
     @Test func theMouseOverAFriendsScreenIsThisPersonsCursorThere() {
         let (view, window, heard) = made()
         view.mouseMoved(with: mouse(.mouseMoved, 100, 150, in: window))
-        guard case .at(let place) = heard.all.last else { Issue.record("no cursor was sent"); return }
+        guard case .at(let place, _) = heard.all.last else { Issue.record("no cursor was sent"); return }
         #expect(place == CGPoint(x: 0.25, y: 0.25)) // The window counts up, the picture counts down.
         view.mouseExited(with: mouse(.mouseMoved, 500, 150, in: window))
         guard case .left(let last) = heard.all.last else { Issue.record("the cursor stayed"); return }
