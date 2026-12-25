@@ -1163,6 +1163,11 @@ final class AppState: ObservableObject {
         picks[agent] = voice
         companion.agentVoices = picks
     }
+    /// The voice the person chose for the one who is here. The service keeps it, also for what they say while no session is open.
+    func setVoice(_ voice: String, of actor: ActorSeen) {
+        setVoice(voice, of: actor.name)
+        Task { @MainActor [weak self] in _ = await self?.postPeerIdentity(actor.canonicalKey ?? actor.id, ["voice": voice]) }
+    }
     func sendAgentVoices() { session?.setVoices(companion.agentVoices ?? [:]) }
 
     private func startIfAlwaysListening() {

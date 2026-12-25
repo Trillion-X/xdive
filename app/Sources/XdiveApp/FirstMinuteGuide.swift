@@ -382,9 +382,11 @@ struct AIHere: Equatable {
         }
     }
 
-    /// The one that was started doesn't come.
+    /// The one that was started doesn't come. A reason of one word is a machine's, and is for its log.
     func couldNot(_ why: String) {
-        trouble = why
+        let isSaid = why.contains(" ")
+        if !isSaid { NSLog("first minute: %@ doesn't come: %@", calling?.id ?? "somebody", why) }
+        trouble = isSaid ? why : look.cards["call-silent"]?.text ?? ""
         show()
     }
 

@@ -26,10 +26,10 @@ import XdiveCore
     private var hadSettings = false
     private var stopsListening: (() -> Void)?
 
-    init(state: AppState, statusItem: @escaping () -> NSStatusItem? = { nil }, popover: @escaping () -> NSWindow? = { nil }) {
+    init(state: AppState, icon: @escaping () -> CGRect? = { nil }, popover: @escaping () -> NSWindow? = { nil }) {
         self.state = state
         send = state.overlay.actorActions.onSendMessage
-        super.init(statusItem: statusItem, popover: popover)
+        super.init(icon: icon, popover: popover)
         isLive = state.session != nil
         if !isLive { state.serveOnly() }
         // Whoever has just come and chose nothing yet is heard only while they hold the keys.
@@ -123,11 +123,15 @@ import XdiveCore
     func call(_ app: AIApp, _ words: String) async -> String? {
         let folder = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".xdive/hello", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let ask: [String: Any] = ["op": "trigger", "modality": "first-minute", "force_spawn": true, "wait_for_spawns": true, "harness": app.id, "project": folder.path, "text": words]
         do {
-            let answer = try await state.controlSocketSend(state.controlSocketPath, ask, 130)
+            let answer = try await state.controlSocketSend(state.controlSocketPath, Self.toStart(app, in: folder.path, words), 130)
             return answer["ok"] as? Bool == false ? answer["error"] as? String ?? "It could not be started." : nil
         } catch { return error.localizedDescription }
+    }
+
+    /// Starts one, whatever names are in the words: the name of somebody who is here would call one more.
+    static func toStart(_ app: AIApp, in folder: String, _ words: String) -> [String: Any] {
+        ["op": "trigger", "force_spawn": true, "wait_for_spawns": true, "harness": app.id, "project": folder, "text": words, "target_actors": ["hello"]]
     }
 
     func lead(to place: CGPoint) {
@@ -154,7 +158,7 @@ import XdiveCore
     /// The one who is here has it from now on, and who comes later without a voice of their own, too.
     func keep(voice: String) {
         if let one = here, let seat = state.seatsByAgent[one.actor.name] ?? state.seatsByAgent[one.name] { state.session?.setSeat(seat.key, voice: voice) }
-        if let one = here { state.setVoice(voice, of: one.actor.name) }
+        if let one = here { state.setVoice(voice, of: one.actor) }
     }
 
     func listen(_ hears: (([Double]) -> Void)?) {

@@ -25,6 +25,8 @@ import XdiveCore
     private let isCalm: Bool
     private let floor: ShowFloor
     private let screen: NSScreen
+    /// The screen it plays on.
+    var display: CGDirectDisplayID? { (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value }
     private var stage: ShowStage
     private var clock: ShowClock
     private var windows: [ShowPanel] = []

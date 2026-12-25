@@ -125,7 +125,7 @@ enum Shots {
             let card = name == "first-minute" ? "hello" : String(name.dropFirst("first-minute-".count)), sides = option("--size")?.split(separator: "x").compactMap { Double($0) } ?? [1470, 956]
             let desk = option("--desk").flatMap { NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }, size = CGSize(width: sides[0], height: sides[1])
             let look: FirstMinuteLook = MacLook.current.rows()
-            for one in card == "all" ? look.cards.keys.sorted().filter({ $0 != "call-quiet" }) : [card] {
+            for one in card == "all" ? look.cards.keys.sorted().filter({ look.cards[$0]?.title != "" }) : [card] {
                 let picture = SampleFirstMinute.picture(showing: one, on: size, desk: desk, isDark: isDark)
                 save(picture.map(NSBitmapImageRep.init(cgImage:)), to: card == "all" ? out.appendingPathComponent("\(one).png") : out)
             }

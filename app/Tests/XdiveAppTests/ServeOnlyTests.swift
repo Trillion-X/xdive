@@ -136,6 +136,14 @@ import Testing
         #expect(FirstMinuteInApp(state: state).person == "Maya")
     }
 
+    /// The service starts nobody for a kind of trigger it doesn't know (the kinds stand in `flow_dispatch.rs`), and one more for each
+    /// name of somebody who is here.
+    @Test func oneAIIsStartedAndNobodyElse() throws {
+        let app = AIApp(try #require(HarnessCatalog.loadOrDefault().first)), ask = FirstMinuteInApp.toStart(app, in: "/tmp/hello", "Say hi to Ada.")
+        #expect(ask["op"] as? String == "trigger" && ask["harness"] as? String == app.id && ask["text"] as? String == "Say hi to Ada.")
+        #expect(ask["modality"] == nil && (ask["target_actors"] as? [String])?.count == 1)
+    }
+
     @Test func theLineThatCallsAnAICanBeRunAsItIs() throws {
         final class Kept: PasteboardWriting {
             var text = ""

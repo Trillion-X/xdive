@@ -261,6 +261,15 @@ import XdiveCore
         #expect(guide.card?.words.text == "It started, but it didn’t show up here.")
     }
 
+    /// What one program says to another isn't said to a person.
+    @Test func aReasonOnlyAMachineUnderstandsIsNotShown() async throws {
+        world.starts = world.here.prefix(1).map(\.id)
+        world.calls = { _ in "undeclared-modality:first-minute" }
+        let guide = guide(at: .call)
+        try await until { guide.card?.id == "call-failed" }
+        #expect(guide.card?.words.text == "It didn’t say why.")
+    }
+
     // MARK: On the stage
 
     @Test func onTheStageTheWordsStandThereAndItsCursorStaysInTheLamp() {
@@ -445,7 +454,7 @@ import XdiveCore
     /// to look at those in the window; `XdiveApp --shot first-minute-all` draws them as a person sees them.
     @Test func everyCardComesUpAndFits() throws {
         let folder = ProcessInfo.processInfo.environment["XDIVE_CURSOR_PICTURES"].map(URL.init(fileURLWithPath:))
-        for id in look.cards.keys.sorted() where id != "call-quiet" {
+        for id in look.cards.keys.sorted() where look.cards[id]?.title != "" {
             for count in id == "hello" ? [1, 3, 11] : [3] {
                 let guide = SampleFirstMinute.guide(showing: id, apps: count)
                 let card = try #require(guide.card, "\(id)")

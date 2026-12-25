@@ -127,6 +127,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var popoverMoveObserver: NSObjectProtocol?
     private var screenParamsObserver: NSObjectProtocol?
     private var popoverScreen: NSScreen?
+    /// The screen on which somebody is shown the icon, by a tour or in the first minute: the one they look at.
+    private var shownOn: CGDirectDisplayID?
     private var popoverLastBubbleSize = CGSize(width: PopoverView.fixedWidth, height: 200)
     private var headerDragStartMouse: CGPoint?
     private var headerDragStartTopLeft: CGPoint?
@@ -283,7 +285,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
             }
-        state.showDisclosure = { [weak self] in self?.show("disclosure") }
+        // The first minute asks for this itself, in a step of its own.
+        state.showDisclosure = { [weak self] in if self?.firstMinute == nil { self?.show("disclosure") } }
         state.showMeRound = { [weak self] in
             self?.windows["settings"]?.close()
             MainActor.assumeIsolated { self?.beginFirstMinute() }
@@ -291,7 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             state.startTour = { [weak self] in self?.startTour($0) }
             state.tours.world = { [weak self, state] in
-                TourInApp(state: state, statusItem: { self?.statusItem }, popover: { self?.shownPopover }, room: { self?.stepBack }) { screen in
+                TourInApp(state: state, icon: { self?.statusItemButtonScreenFrame() }, click: { self?.statusItem?.button?.performClick(nil) }, popover: { self?.shownPopover }, room: { self?.stepBack }) { screen in
                     switch screen {
                     case "screen:xdive/pane-general": self?.showSettings(pane: .general)
                     default: self?.openCommandBox()
@@ -390,7 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         theatre?.end()
         firstMinute?.looks.end()
         firstMinute?.window.end()
-        let world = FirstMinuteInApp(state: state, statusItem: { [weak self] in self?.statusItem }, popover: { [weak self] in self?.shownPopover })
+        let world = FirstMinuteInApp(state: state, icon: { [weak self] in self?.statusItemButtonScreenFrame() }, popover: { [weak self] in self?.shownPopover })
         let guide = FirstMinuteGuide(world: world, saved: beat), window = GuideWindow(guide.pointer), looks = Looks()
         world.tell(guide)
         world.window = { [weak window] in window }
@@ -399,10 +402,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.end()
             world.end()
             self?.firstMinute = nil
+            self?.isShown()
         }
         // Without a screen there is nothing to see, and nobody to ask.
         guard let theatre = ShowTheatre(name: world.person, guide: guide) else { return }
-        (firstMinute, self.theatre) = ((guide, window, looks), theatre)
+        (firstMinute, self.theatre, shownOn) = ((guide, window, looks), theatre, theatre.display)
         theatre.onSteps = { [weak state] in
             guide.begin()
             window.begin()
@@ -450,7 +454,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let startFloating = savedPlacement.isFloating
         let buttonFrame = statusItemButtonScreenFrame()
         let activeScreen: NSScreen? = {
-            if !startFloating, let s = statusItem?.button?.window?.screen { return s }
+            if !startFloating, let s = menuBarScreen { return s }
             return NSScreen.main ?? NSScreen.screens.first
         }()
         guard let screen = activeScreen else {
@@ -577,7 +581,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.onUserDragEnded = { [weak self] in self?.handleFloatingPanelDragEnded() }
         panel.topPinnedFrameAdjuster = { [weak self, weak panel] proposed in
             guard let self else { return proposed }
-            let activeScreen = (!self.popoverAnchor.isFloating ? self.statusItem?.button?.window?.screen : nil)
+            let activeScreen = (!self.popoverAnchor.isFloating ? self.menuBarScreen : nil)
                 ?? self.popoverScreen ?? panel?.screen ?? NSScreen.main
             guard let visible = activeScreen?.visibleFrame else { return proposed }
             let btnFrame = self.popoverAnchor.isFloating ? nil : self.statusItemButtonScreenFrame()
@@ -750,7 +754,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let startSize = resizeStartBubbleSize,
               let startFrame = resizeStartFrame else { return }
 
-        let screen = statusItem?.button?.window?.screen ?? popoverScreen ?? panel.screen ?? NSScreen.main
+        let screen = menuBarScreen ?? popoverScreen ?? panel.screen ?? NSScreen.main
         let screenMaxHeight = screen.map { CommandBox.maxHeight(visibleFrame: $0.visibleFrame) }
 
         let dx = mouseLocation.x - startMouse.x
@@ -947,10 +951,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The screen in whose menu bar the icon is meant now.
+    private var menuBarScreen: NSScreen? { shownOn.flatMap(Displays.screen) ?? statusItem?.button?.window?.screen }
+
     private func statusItemButtonScreenFrame() -> CGRect? {
         guard let b = statusItem?.button, let w = b.window else { return nil }
-        return w.convertToScreen(b.convert(b.bounds, to: nil))
+        let frame = w.convertToScreen(b.convert(b.bounds, to: nil))
+        guard let own = w.screen, let other = menuBarScreen, other != own else { return frame }
+        return CommandBox.button(frame, on: own.frame, also: other.frame, visible: other.visibleFrame)
     }
+
+    /// Nobody is shown the icon any more, so it's meant where macOS says it is. An open popover stays where it hangs.
+    private func isShown() { if firstMinute == nil, MainActor.assumeIsolated({ state.tours.running == nil }), !isPopoverShown { shownOn = nil } }
 
     private func installPopoverDismissMonitors(panel: PopoverPanel) {
         removePopoverDismissMonitors()
@@ -1055,6 +1067,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popoverHostController = nil
         popoverScreen = nil
         state.setPopoverOpen(false)
+        isShown()
     }
 
     /// Re-anchors the open `PopoverPanel` whenever SwiftUI content grows or shrinks
@@ -1063,7 +1076,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func repositionPopover(bubbleSize: CGSize) {
         guard let panel = popoverPanel else { return }
         if panel.isUserResizing || panel.isUserDragging { return }
-        let screen = (!popoverAnchor.isFloating ? statusItem?.button?.window?.screen : nil)
+        let screen = (!popoverAnchor.isFloating ? menuBarScreen : nil)
             ?? popoverScreen ?? panel.screen ?? NSScreen.main
         let screenMaxHeight = screen.map { CommandBox.maxHeight(visibleFrame: $0.visibleFrame) } ?? PopoverView.maxHeight
         let expandedSectionOpen = state.coordinatorChatExpanded || state.addPeerLauncherOpen
@@ -1114,7 +1127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// so `frame.maxY` stays glued below the menu-bar icon with exact clamped `arrowOffsetX`.
     func keepPopoverOnScreen() {
         guard let panel = popoverPanel,
-              let screen = statusItem?.button?.window?.screen ?? popoverScreen ?? panel.screen,
+              let screen = menuBarScreen ?? popoverScreen ?? panel.screen,
               let buttonFrame = statusItemButtonScreenFrame() else { return }
         let pinned = ScreenLookDockMath.topPinnedFrame(
             currentFrame: panel.frame,
@@ -1150,11 +1163,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     var commandBoxPresentation: CommandBox.Presentation {
-        guard let b = statusItem?.button, let w = b.window else { return .floating }
-        let frame = w.convertToScreen(b.convert(b.bounds, to: nil))
-        let screen = w.screen
+        guard let w = statusItem?.button?.window else { return .floating }
+        let screen = menuBarScreen
         let notch = screen.flatMap { CommandBox.notch(leftArea: $0.auxiliaryTopLeftArea, rightArea: $0.auxiliaryTopRightArea) }
-        return CommandBox.presentation(button: frame, visible: w.occlusionState.contains(.visible),
+        return CommandBox.presentation(button: statusItemButtonScreenFrame(), visible: w.occlusionState.contains(.visible),
                                        screen: screen?.frame, notch: notch)
     }
 
@@ -1423,7 +1435,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor func startTour(_ tour: Tour) {
         closePopover()
         commandPanel?.orderOut(nil)
-        Task { await state.tours.start(tour) }
+        shownOn = Displays.containing(Displays.pointer)?.id
+        Task { await state.tours.start(tour) { [weak self] in self?.isShown() } }
     }
 
     @MainActor private func toursMenu() -> NSMenuItem {

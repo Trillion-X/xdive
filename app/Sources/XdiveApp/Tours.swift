@@ -101,13 +101,12 @@ struct ToursSection: View {
 
 /// Where things are on this computer.
 @MainActor class GroundInApp: GuideGround {
-    private let statusItem: () -> NSStatusItem?
+    private let shownIcon: () -> CGRect?
     private let shownPopover: () -> NSWindow?
 
-    init(statusItem: @escaping () -> NSStatusItem? = { nil }, popover: @escaping () -> NSWindow? = { nil }) { (self.statusItem, shownPopover) = (statusItem, popover) }
+    init(icon: @escaping () -> CGRect? = { nil }, popover: @escaping () -> NSWindow? = { nil }) { (shownIcon, shownPopover) = (icon, popover) }
 
-    var button: NSStatusBarButton? { statusItem()?.button }
-    var icon: CGRect? { button?.window.map { OwnControls.shared($0.frame) } }
+    var icon: CGRect? { shownIcon().map(OwnControls.shared) }
     var popover: CGRect? { shownPopover().map { OwnControls.shared($0.frame) } }
     var screens: [CGRect] { NSScreen.screens.map { OwnControls.shared($0.visibleFrame) } }
 }
@@ -115,7 +114,7 @@ struct ToursSection: View {
 /// A tour on this computer: where the things of `tour-words.json` are, what presses them, and what is true now.
 @MainActor final class TourInApp: GroundInApp, TourWorld {
     private let state: AppState
-    private let opens: (String) -> Void
+    private let click: () -> Void, opens: (String) -> Void
     private let room: () -> StepBack?
     private let controls = OwnControls()
     private let cursorLook: CursorLook = MacLook.current.rows()
@@ -124,10 +123,10 @@ struct ToursSection: View {
     private var before = (wrote: 0, drew: 0, circled: 0, rooms: 0, says: [String: String]())
     private var circled = 0, hadRings = false, rooms = 0, wasInRoom = false, front: pid_t?
 
-    /// `opens`: opens the popover or a pane of Settings, by the address of the screen.
-    init(state: AppState, statusItem: @escaping () -> NSStatusItem?, popover: @escaping () -> NSWindow?, room: @escaping () -> StepBack?, opens: @escaping (String) -> Void) {
-        (self.state, self.room, self.opens) = (state, room, opens)
-        super.init(statusItem: statusItem, popover: popover)
+    /// `click`: on the icon. `opens`: opens the popover or a pane of Settings, by the address of the screen.
+    init(state: AppState, icon: @escaping () -> CGRect?, click: @escaping () -> Void, popover: @escaping () -> NSWindow?, room: @escaping () -> StepBack?, opens: @escaping (String) -> Void) {
+        (self.state, self.click, self.room, self.opens) = (state, click, room, opens)
+        super.init(icon: icon, popover: popover)
         controls.read(true)
     }
 
@@ -203,7 +202,7 @@ struct ToursSection: View {
     /// Only what `tour-words.json` lets xdive's cursor do. The service has checked that too, when the tour was saved.
     func press(_ target: Tour.Target) {
         guard TourWords.cursorMay(target) == .press else { return }
-        if target.screen == "menu-bar" { button?.performClick(nil) } else if found?.target == target { found?.control.press() }
+        if target.screen == "menu-bar" { click() } else if found?.target == target { found?.control.press() }
     }
 
     func write(_ text: String, into target: Tour.Target) async {
