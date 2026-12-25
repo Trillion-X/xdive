@@ -700,14 +700,11 @@ final class AppState: ObservableObject {
     @Published var consent: Disclosure.Consent {
         didSet { defaults.set(consent.stored, forKey: "disclosureRecipients") }
     }
-    /// Live was asked for, but its company is not accepted yet: the
-    /// disclosure names it, and accepting turns Live on.
+    /// Live was asked for before the person agreed: agreeing turns it on.
     @Published var wantsLive = false
-    /// Who receives data right now (with the Live model while Live is on or asked for).
-    var shownRecipients: [String] { recipients(includeLive: live || wantsLive) }
     /// Accepted, and the acceptance covers everyone who would receive data now.
     /// No frame is sent before this (connect() waits for it).
-    var disclosureAccepted: Bool { consent.covers(shownRecipients) }
+    var disclosureAccepted: Bool { consent.covers(recipients) }
     /// Set when something wanted to connect before the disclosure was accepted.
     @Published var needsDisclosure = false
     /// Shows the disclosure window (set by the app delegate).
@@ -1260,7 +1257,7 @@ final class AppState: ObservableObject {
     var readPermissions: () -> InputReadiness.Permissions = { PermissionsModel.current }
     /// Models Ollama has pulled on this Mac (loopback only, no proxy); replaced in tests.
     lazy var listOllamaModels: (@escaping ([String]) -> Void) -> Void = { [unowned self] done in
-        AppState.pulledOllamaModels(baseURL: self.localBaseURL, done: done)
+        AppState.pulledOllamaModels(done: done)
     }
     /// `codex login status` into `chatgptSignIn`; replaced in tests (no process runs).
     lazy var checkCodexSignIn: (@escaping () -> Void) -> Void = { [unowned self] done in
@@ -1435,8 +1432,7 @@ final class AppState: ObservableObject {
         // counts as accepted for the current recipients (Live off): turning
         // Live on, or a new company, asks again.
         consent = Disclosure.Consent.load(stored: d.stringArray(forKey: "disclosureRecipients"),
-                                          legacyAccepted: d.bool(forKey: "disclosureAccepted"),
-                                          legacyRecipients: { self.recipients(includeLive: false) })
+                                          legacyAccepted: d.bool(forKey: "disclosureAccepted"))
         if d.object(forKey: "disclosureAccepted") != nil {
             d.set(consent.stored, forKey: "disclosureRecipients")
             d.removeObject(forKey: "disclosureAccepted")
@@ -1600,11 +1596,8 @@ final class AppState: ObservableObject {
     /// What the connected brain says about its speech-to-text
     /// (`session.created.voice_local`); nil before it says so or for an older brain.
     @Published var brainReportsVoiceLocal: Bool?
-    /// The planner, safety check and speech-to-text the connected brain
-    /// reported (`session.created`; speech-to-text only when it leaves the
-    /// Mac). A brain the app did not start can use other companies than the
-    /// settings say, so the disclosure names these too (public #1250).
-    @Published var brainReportsSpecs: [String] = []
+    /// What the connected brain sends with the models picked now, and to whom (`session.created.goes_to`).
+    @Published var brainGoesTo: Disclosure.GoesTo = [:]
 
     /// True only when the connected brain reported that the voice stays on
     /// this Mac: what the disclosure says, and what drops the Live model's
@@ -1621,53 +1614,15 @@ final class AppState: ObservableObject {
 
     // MARK: - What leaves the Mac
 
-    /// Who receives data: the model's company, the Live model's (only while
-    /// Live is on), OpenAI when its key is saved (speech-to-text and the
-    /// safety check), and whoever the connected brain reported it uses.
-    func recipients(includeLive: Bool) -> [String] {
-        Disclosure.recipients(provider: provider, model: model, liveProvider: includeLive ? LiveProviders.forApp(liveProvider) : nil,
-                              openAIKey: KeychainStore.has(account: "OPENAI_API_KEY"), localBaseURL: localBaseURL,
-                              voiceLocal: voiceStaysLocal, decider: deciderSpec,
-                              brainSpecs: brainReportsSpecs,
-                              baseURL: { self.brainBaseURL(vendor: $0) })
+    /// What xdive itself sends now, and to whom: what the brain says, and the text of its answers while the app speaks them with OpenAI.
+    var goesTo: Disclosure.GoesTo {
+        voiceEngine == .openai ? brainGoesTo.merging(["speech": "OpenAI"]) { $1 } : brainGoesTo
     }
 
-    /// Where the Local (Ollama) model runs, as the brain will read it.
-    var localBaseURL: String? { brainBaseURL(vendor: "ollama") }
+    var recipients: [String] { Set(goesTo.values).sorted() }
 
-    /// What the connected brain says its safety checker is
-    /// (`session.created.decider`); nil before it says so.
-    @Published var brainReportsDecider: String?
-
-    /// The safety checker: what the connected brain reported, else what the
-    /// brain the app starts will read (environment, then its config file).
-    var deciderSpec: String? {
-        if let reported = brainReportsDecider { return reported }
-        return Disclosure.deciderSpec(env: ProcessInfo.processInfo.environment, configText: brainConfigText)
-    }
-
-    var brainConfigText: String? {
-        let primary = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/config.toml")
-        if let text = try? String(contentsOf: primary, encoding: .utf8) { return text }
-        let legacy = XdiveDataMove.legacyConfigURL(fileName: "config.toml")
-        return try? String(contentsOf: legacy, encoding: .utf8)
-    }
-
-    /// A vendor's custom base URL as the brain will read it (environment, then
-    /// its config file); nil for the company's own API. The key check sends
-    /// the key there, as the brain will.
-    func brainBaseURL(vendor: String) -> String? {
-        Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
-    }
-
-    /// Who receives per-app notes (the planner only), named like the disclosure.
-    var notesRecipient: String? {
-        Disclosure.notesRecipient(provider: provider, model: model, localBaseURL: localBaseURL)
-    }
-
-    var disclosureText: String {
-        Disclosure.toAgree(recipients: shownRecipients, voiceLocal: voiceStaysLocal)
-    }
+    /// What an AI can see and what xdive itself sends: in the first minute, before the first connection and in Settings > Privacy.
+    var disclosureText: String { Disclosure.text(capture: captureMode, targetApp: sharedApp, goesTo: goesTo) }
 
     /// The app Private mode shares, nil when none is picked.
     var sharedApp: String? { privateApp.isEmpty ? nil : privateApp }
@@ -1701,12 +1656,6 @@ final class AppState: ObservableObject {
         )
     }
 
-    /// The streaming indicator line, while connected.
-    var sendingText: String {
-        Disclosure.indicator(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                             active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
-    }
-
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
         guard changed, session != nil else { return }
@@ -1716,7 +1665,7 @@ final class AppState: ObservableObject {
     func acceptDisclosure() {
         let wanted = needsDisclosure  // something tried to connect before
         let liveWanted = wantsLive
-        consent.accept(shownRecipients)
+        consent.accept(recipients)
         needsDisclosure = false
         wantsLive = false
         if liveWanted {
@@ -1729,12 +1678,7 @@ final class AppState: ObservableObject {
     /// Shown under the disclosure when it comes back: the companies added
     /// since the user last agreed (nil on the first run).
     var disclosureNewLine: String? {
-        consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(shownRecipients))
-    }
-
-    var menuBarTitle: String {
-        Disclosure.menuBarTitle(capture: captureMode, targetApp: sharedApp, recipients: recipients(includeLive: live),
-                                active: menuBarActivity.isActive)
+        consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(recipients))
     }
 
     /// What the session gets: Demo forces dry run whatever the mode switch says.
@@ -1860,8 +1804,7 @@ final class AppState: ObservableObject {
         session?.close()
         session = nil
         brainReportsVoiceLocal = nil  // the next brain says for itself
-        brainReportsSpecs = []
-        brainReportsDecider = nil
+        brainGoesTo = [:]
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
             status = .off
@@ -2132,17 +2075,10 @@ final class AppState: ObservableObject {
             self.syncVoiceVolume()
             self.brainSession = created.session
             self.brainReportsVoiceLocal = created.voice_local
-            self.brainReportsDecider = created.decider
-            // An older brain reports its planner and checker but not `stt`:
-            // its speech-to-text is named as unknown unless the voice stays here.
-            let reportsJobs = created.provider != nil || created.decider != nil
-            let stt = created.voice_local == true
-                ? nil : created.stt ?? (reportsJobs ? Disclosure.unknownSpeechSpec : nil)
-            self.brainReportsSpecs = [created.provider, created.decider, stt].compactMap { $0 }
-            // The brain sends screen, text or audio to a company the user
-            // has not accepted (a hand-started brain with a key in its shell,
-            // or a safety checker set outside the config file the app reads):
-            // close before anything is sent, and ask with that company named.
+            self.brainGoesTo = created.goes_to ?? [:]
+            // The brain sends something to somebody the user has not accepted
+            // (settings from another Mac, or changed outside the app): close
+            // before anything is sent, and ask with the name of who gets it.
             // Queued requests wait for the answer.
             guard self.disclosureAccepted else {
                 s.close()
@@ -3825,7 +3761,7 @@ final class AppState: ObservableObject {
         let localCascaded = voiceKeptLocal || voiceStaysLocal
         // Cloud realtime Live requires consent for the live provider; local cascaded_duplex streams no voice to cloud.
         if !localCascaded {
-            guard consent.covers(recipients(includeLive: true)) else {
+            guard disclosureAccepted else {
                 wantsLive = true
                 needsDisclosure = true
                 showDisclosure()

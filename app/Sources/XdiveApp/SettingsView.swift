@@ -1196,7 +1196,7 @@ struct SettingsPrivacyPane: View {
             SettingsSection(title: "Screen sharing") {
                 SettingsRow(
                     title: "Share",
-                    subtitle: state.sendingText,
+                    subtitle: state.disclosureText,
                     help: SettingsHelpCatalog.shareScope
                 ) {
                     ScreenLookSegmentedControl(

@@ -1911,17 +1911,6 @@ struct InlineHarnessSetupDrawer: View {
 
     // MARK: - Actions
 
-    private static func resolveKeyCheckProvider(from raw: String?) -> String? {
-        guard let candidate = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !candidate.isEmpty else { return nil }
-        for p in BrainLaunch.providers {
-            if p.name.lowercased() == candidate || KeyCheck.vendor(provider: p.name)?.lowercased() == candidate {
-                return p.name
-            }
-        }
-        return nil
-    }
-
     private func triggerCatalogRefresh() async {
         if let onRefreshCatalog {
             await onRefreshCatalog()
@@ -1938,27 +1927,14 @@ struct InlineHarnessSetupDrawer: View {
         apiKeyStatusIsError = false
         apiKeyRefusedOfferSaveAnyway = false
 
-        let checkProvider = skipVerify
-            ? nil
-            : Self.resolveKeyCheckProvider(from: method.verifyProvider ?? method.provider ?? item.provider)
-
         Task { @MainActor in
-            if let checkProvider {
-                let base = KeyCheck.vendor(provider: checkProvider).flatMap { state?.brainBaseURL(vendor: $0) }
-                let env = ProcessInfo.processInfo.environment
-                let cleartext = (env["XDIVE_ALLOW_CLEARTEXT_BASE_URL"] ?? XdiveDataMove.legacyEnv("ALLOW_CLEARTEXT_BASE_URL", in: env)) == "1"
-                let verdict = await KeyCheck.check(
-                    provider: checkProvider,
-                    key: trimmed,
-                    baseURL: base,
-                    allowCleartext: cleartext,
-                    send: { request in
-                        let session = URLSession(configuration: .ephemeral)
-                        defer { session.finishTasksAndInvalidate() }
-                        guard let (_, resp) = try? await session.data(for: request) else { return nil }
-                        return (resp as? HTTPURLResponse)?.statusCode
-                    }
-                )
+            if !skipVerify, let question = KeyCheck.request(account: account, key: trimmed) {
+                let verdict = await KeyCheck.check(question) { request in
+                    let session = URLSession(configuration: .ephemeral)
+                    defer { session.finishTasksAndInvalidate() }
+                    guard let (_, resp) = try? await session.data(for: request) else { return nil }
+                    return (resp as? HTTPURLResponse)?.statusCode
+                }
                 if !verdict.saves {
                     apiKeyBusy = false
                     apiKeyStatus = verdict.message

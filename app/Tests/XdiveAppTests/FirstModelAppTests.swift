@@ -70,26 +70,6 @@ private func freshState(suite: String = "ai.xdive.app.first-model-tests") -> (Ap
     #expect(s.provider == "Anthropic")
 }
 
-/// The disclosure names the company of the provider actually picked: a pick
-/// that changes the company needs a new consent before anything is sent.
-@MainActor @Test func aPickThatChangesTheCompanyAsksForTheDisclosureAgain() {
-    let (s, _) = freshState()
-    s.consent = Disclosure.Consent(accepted: Set(s.recipients(includeLive: false)))  // consent given for Demo
-    s.keyIsSaved = { $0 == "OPENROUTER_API_KEY" }
-    var finished = false
-    s.pickFirstModel { finished = true }
-    #expect(finished)
-    #expect(s.provider == "OpenRouter")
-    #expect(s.providerSpec == ModelChoice.defaultSpec)
-    #expect(!s.disclosureAccepted, "OpenRouter was never shown in the disclosure")
-    var disclosures = 0
-    s.showDisclosure = { disclosures += 1 }
-    s.connect()
-    #expect(disclosures == 1)
-    #expect(s.session == nil, "nothing is sent before the user accepts the new company")
-    #expect(s.disclosureText.contains("OpenRouter"))
-}
-
 /// An install from before the pick saved the provider only when it changed:
 /// it keeps OpenAI and its model, and is never picked for.
 @MainActor @Test func anExistingInstallWithNoSavedProviderKeepsOpenAI() {
@@ -105,21 +85,6 @@ private func freshState(suite: String = "ai.xdive.app.first-model-tests") -> (Ap
         #expect(!s.providerPickedForMe)
         #expect(store.string(forKey: "provider") == "OpenAI", "saved, so it stays the same next launch")
     }
-}
-
-/// The old disclosureAccepted flag becomes consent to the companies of the
-/// provider the install used (OpenAI), never to one a pick would choose.
-@MainActor @Test func legacyConsentNeverNamesACompanyTheUserDidNotSee() {
-    KeychainStore.service = "ai.xdive.first-model-tests"
-    let suite = "ai.xdive.app.first-model-legacy"
-    let store = UserDefaults(suiteName: suite)!
-    store.removePersistentDomain(forName: suite)
-    store.set(true, forKey: "disclosureAccepted")
-    let s = AppState(store: store)
-    #expect(s.provider == "OpenAI")
-    #expect(s.consent.covers(["OpenAI"]))
-    let openRouter = Disclosure.recipients(provider: "OpenRouter", model: ModelChoice.defaultModel, liveProvider: nil, openAIKey: false)
-    #expect(!s.consent.covers(openRouter), "OpenRouter was never shown to this user")
 }
 
 /// A model the user typed is their choice: the next launch's pick keeps it.

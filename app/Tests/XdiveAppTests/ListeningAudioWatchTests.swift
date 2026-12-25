@@ -52,7 +52,7 @@ private func watchState(_ mic: FakeMic) -> AppState {
     s.model = "gpt-6-luna"
     s.captureMode = .screen
     s.voiceOn = true
-    s.consent = Disclosure.Consent(accepted: Set(s.recipients(includeLive: true)))
+    s.consent = Disclosure.Consent(accepted: Set(s.recipients))
     s.startAudioWatch = { _ in { } }  // no timer in tests: tests call the check directly
     s.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
     s.recordReadiness = { _ in }

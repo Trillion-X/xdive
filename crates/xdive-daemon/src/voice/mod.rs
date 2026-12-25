@@ -767,6 +767,7 @@ impl VoiceRuntime {
                 "ai_interruption_mode": active_int_mode,
                 "thinks_with": thinks_with::picked(&cfg, &custom_path),
             },
+            "goes_to": self.goes_to(),
         })
     }
 
@@ -805,6 +806,21 @@ impl VoiceRuntime {
                     .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(fallback_id))
             })
             .cloned()
+    }
+
+    /// What xdive itself sends with what is picked now, and to whom, by the name a person knows: `{"words": "Anthropic"}`. Empty: it all
+    /// stays on this Mac. What a connected AI sees isn't meant here; that goes to its own company.
+    pub fn goes_to(&self) -> Value {
+        let mut all = Map::new();
+        let picked = thinks_with::picked(&read_coordinator_config_at(&self.config_path), &custom_voice_engines_path_for(&self.config_path));
+        if picked["company"].is_string() {
+            all.insert("words".to_string(), picked["company"].clone());
+        }
+        let looks_with = crate::endpoint_cfg::load_vision_settings(self.config_path.parent()).base_url;
+        if let Some(server) = looks_with.as_deref().and_then(crate::endpoint_cfg::your_server_elsewhere) {
+            all.insert("pictures".to_string(), Value::String(server));
+        }
+        Value::Object(all)
     }
 
     /// Registers or updates a custom voice, TTS, or STT engine in `~/.xdive/custom-voice-engines.json`
@@ -1675,6 +1691,11 @@ mod voice_stack_tests {
         merge_coordinator_config_at(&cfg_path, &row(kept)).unwrap();
         let now = &rt.voice_stack_status()["active"]["thinks_with"];
         assert_eq!((&now["name"], &now["company"]), (&json!("A"), &json!("OpenAI")));
+        assert_eq!(rt.voice_stack_status()["goes_to"], json!({ "words": "OpenAI" }));
+        fs::write(tmp.join("vision-endpoint.json"), r#"{"base_url":"https://looks.example.com/v1"}"#).unwrap();
+        assert_eq!(rt.goes_to()["pictures"], "your server at looks.example.com");
+        fs::write(tmp.join("vision-endpoint.json"), r#"{"base_url":"http://127.0.0.1:9/v1"}"#).unwrap();
+        assert_eq!(rt.goes_to(), json!({ "words": "OpenAI" }));
         assert_eq!(rt.configure_voice_stack(&row(json!({ "thinks_with": null })), false).unwrap()["active"]["thinks_with"]["pick"], Value::Null);
         assert!(read_coordinator_config_at(&cfg_path).get("thinks_with_name").is_none());
         for (key, away) in [("thinks_with", "openai:a"), ("voice_engine_id", "openai_realtime_gpt_live"), ("tts_url", "https://voices.example.com/v1")] {

@@ -628,10 +628,8 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var routines: Bool? = nil
     public var session: String
     public var brain: String?
-    public var provider: String?
-    public var decider: String?
-    /// The brain's speech-to-text spec. Absent from older brains.
-    public var stt: String? = nil
+    /// What the brain itself sends with the models picked now, and to whom ("words": "Anthropic").
+    public var goes_to: Disclosure.GoesTo? = nil
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
     /// The brain speaks every `say` on this Mac (its voice server): the client never speaks them a second time.

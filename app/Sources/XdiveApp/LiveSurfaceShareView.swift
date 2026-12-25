@@ -2178,8 +2178,7 @@ struct DisclosureView: View {
                     .labelsHidden().frame(width: 200)
                     .accessibilityLabel("App to share in Private mode")
                 }
-                .padding(.bottom, 6)
-                Text(state.sendingText).font(T.callout).foregroundStyle(P.ink2).padding(.bottom, 12)
+                .padding(.bottom, 12)
             } else {
                 Text(Disclosure.privateModeHint).font(T.callout).foregroundStyle(P.ink2).padding(.bottom, 12)
             }

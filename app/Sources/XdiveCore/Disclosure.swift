@@ -1,276 +1,30 @@
 import Foundation
 
-/// What xdive tells people about the data it sends, and to whom. Pure, so
-/// the wording is tested and the same in the first minute, the popover and the
-/// menu bar.
+/// What xdive tells people about where their data goes. Pure, so the wording is tested and the same in the first minute, the consent
+/// window and Settings. What xdive itself sends, and to whom, the service says (`goes_to`): it knows what is picked.
 public enum Disclosure {
-    /// The company that receives data for a brain vendor prefix; nil when
-    /// nothing leaves the Mac (a local model, the scripted Demo).
-    public static func company(vendor: String) -> String? {
-        switch vendor.lowercased() {
-        case "openrouter": return "OpenRouter"
-        case "openai", "openai-responses", "openai-realtime", "realtime": return "OpenAI"
-        case "openai-decisions", "decisions": return "OpenAI"  // the safety check's Decisions API
-        case "chatgpt", "codex": return "OpenAI"  // ChatGPT plan: screenshots go to OpenAI through the Codex CLI
-        case "anthropic", "claude": return "Anthropic"
-        case "gemini", "google", "gemini-live", "gemini-duplex", "gemini-computer-use": return "Google"
-        case "deepseek": return "DeepSeek"
-        case "dashscope", "qwen", "qwen-omni": return "Alibaba Cloud"
-        case "vercel": return "Vercel"
-        case "groq": return "Groq"  // speech-to-text
-        case "jev", "typesafe": return "TypeSafe"  // the Jev safety check
-        default: return nil
+    /// What goes somewhere, and to whom ("words": "Anthropic"). Empty: it all stays on this Mac.
+    public typealias GoesTo = [String: String]
+
+    /// What an AI can see, and what xdive itself sends.
+    public static func text(capture: CaptureMode, targetApp: String?, goesTo: GoesTo) -> String {
+        let sees = switch capture {
+        case .screen: "An AI sees your screen only when it looks, and what it sees goes to the company behind it."
+        case .app: targetApp.map { "An AI sees only \($0), and only when it looks. What it sees goes to the company behind it." } ?? "Pick the app that AIs may see."
         }
-    }
-
-    /// The company behind a routed model id (`google/gemini-3.1-flash-lite`
-    /// on OpenRouter -> Google); nil when the prefix is unknown.
-    public static func modelCompany(_ model: String) -> String? {
-        guard let prefix = model.split(separator: "/").first, model.contains("/") else { return nil }
-        switch prefix.lowercased() {
-        case "google": return "Google"
-        case "openai": return "OpenAI"
-        case "anthropic": return "Anthropic"
-        case "meta-llama", "meta": return "Meta"
-        case "mistralai", "mistral": return "Mistral"
-        case "qwen": return "Alibaba Cloud"
-        case "x-ai", "xai": return "xAI"
-        case "deepseek": return "DeepSeek"
-        case "moonshotai": return "Moonshot AI"
-        case "z-ai": return "Zhipu AI"
-        case "amazon": return "Amazon"
-        case "microsoft": return "Microsoft"
-        case "cohere": return "Cohere"
-        default: return nil
-        }
-    }
-
-    /// The planner's recipient as people read it: "OpenAI", or for a router
-    /// that passes the request on, "OpenRouter (Google model)".
-    public static func plannerName(provider: String, model: String?) -> String? {
-        guard let company = company(vendor: BrainLaunch.provider(named: provider).vendor) else { return nil }
-        guard let model, let routed = modelCompany(model), routed != company else { return company }
-        return "\(company) (\(routed) model)"
-    }
-
-    /// Brain specs that send nothing anywhere: the offline safety checks, the
-    /// scripted fakes, push to talk turned off, the loopback Whisper server and
-    /// the speech models the brain runs itself (audio/local_speech.py).
-    private static let offlineSpecs: Set<String> = [
-        "local", "heuristic", "none", "fake", "off", "whisper-local", "parakeet", "canary", "whisper",
-    ]
-    /// Servers the user runs: named only when their address is not loopback.
-    private static let selfHosted: [String: String] = [
-        "ollama": "Ollama", "lmstudio": "LM Studio", "vllm": "vLLM", "nemotron": "Nemotron", "openai-compatible": "model",
-    ]
-
-    /// Stands in for the speech-to-text of an older brain that reports its
-    /// planner and checker but not `stt`: named, since it may leave the Mac.
-    public static let unknownSpeechSpec = "unknown-speech-to-text"
-
-    /// Who a brain spec sends data to (`session.created.provider`, `decider`
-    /// or `stt`): "OpenAI", "OpenRouter (Google model)", "the vLLM server at
-    /// gpu-box.lan". nil when it runs on this Mac (an offline check, a speech
-    /// model the brain runs, a server at a loopback address). A vendor this
-    /// list does not know is named by its own id, never left out.
-    /// `baseURL`: a self-hosted vendor's address as the brain reads it.
-    public static func recipient(spec: String?, baseURL: (String) -> String? = { _ in nil }) -> String? {
-        guard let raw = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        if raw == unknownSpeechSpec { return "an unknown speech-to-text service" }
-        let parts = raw.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
-        let vendor = parts[0].trimmingCharacters(in: .whitespaces).lowercased()
-        let rest = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
-        if offlineSpecs.contains(vendor) { return nil }
-        if vendor == "structured" { return recipient(spec: rest, baseURL: baseURL) }  // structured:<provider spec>
-        if vendor == "jev" || vendor == "typesafe", rest.lowercased().hasPrefix("openrouter:") { return "OpenRouter" }
-        if let label = selfHosted[vendor] { return remoteServer(baseURL: baseURL(vendor), label: label) }
-        guard let company = company(vendor: vendor) else { return vendor }
-        if let routed = modelCompany(rest), routed != company { return "\(company) (\(routed) model)" }
-        return company
-    }
-
-    /// Who receives data while xdive runs: the planner's company (with the
-    /// model's company when a router forwards it), the Live model's (pass it
-    /// only while Live is on), and OpenAI when its key is saved
-    /// (push-to-talk speech-to-text and the safety check).
-    /// `localBaseURL`: where the Local (Ollama) model runs. Only a loopback
-    /// address keeps frames on this Mac; any other host is named.
-    /// `voiceLocal`: the connected brain reported that speech-to-text runs on
-    /// this Mac (`session.created.voice_local`). It refuses Live, so no voice
-    /// goes to the Live model's company and it is not named. OpenAI stays
-    /// named with its key saved: the safety check still uses it.
-    /// `decider`: the brain's safety checker spec (`gemini-decision:...`),
-    /// named by its company (`deciderCompany`).
-    /// `brainSpecs`: the planner, safety check and speech-to-text the
-    /// connected brain reported (`session.created`), named with `recipient`.
-    /// A brain the app did not start can use other companies than the app's
-    /// settings say (a key in the shell it was started from).
-    public static func recipients(provider: String, model: String? = nil, liveProvider: String?, openAIKey: Bool,
-                                  localBaseURL: String? = nil, voiceLocal: Bool = false,
-                                  decider: String? = nil,
-                                  brainSpecs: [String] = [], baseURL: (String) -> String? = { _ in nil }) -> [String] {
-        var out: [String] = []
-        func add(_ name: String?) { if let name, !out.contains(name) { out.append(name) } }
-        add(plannerName(provider: provider, model: model))
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { add(localServer(baseURL: localBaseURL)) }
-        if !voiceLocal, let live = liveProvider, let vendor = live.split(separator: ":").first {
-            add(company(vendor: String(vendor)))
-        }
-        add(deciderCompany(decider))
-        if openAIKey { add("OpenAI") }
-        brainSpecs.forEach { add(recipient(spec: $0, baseURL: baseURL)) }
-        return out
-    }
-
-    /// A self-hosted server off this Mac ("the vLLM server at gpu-box.lan");
-    /// nil for no address (the brain's default, on this Mac) or a loopback one.
-    static func remoteServer(baseURL: String?, label: String) -> String? {
-        guard let raw = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else { return nil }
-        guard let host = URL(string: raw)?.host, !host.isEmpty else { return "the \(label) server at \(raw)" }
-        return isLoopback(host: host) ? nil : "the \(label) server at \(host)"
-    }
-
-    /// The company a decider (the safety check, `decider` in the brain's
-    /// config) sends the proposed action, the task and the newest frame to.
-    /// nil for the offline and self-hosted checkers, and for OpenAI Decisions
-    /// (the default): it runs only with the OpenAI key, which already names
-    /// OpenAI. `structured:<provider>` is named by that provider's company.
-    public static func deciderCompany(_ spec: String?) -> String? {
-        guard let spec = spec?.trimmingCharacters(in: .whitespacesAndNewlines), !spec.isEmpty else { return nil }
-        let parts = spec.split(separator: ":", maxSplits: 1).map(String.init)
-        let vendor = parts[0].lowercased()
-        let rest = parts.count > 1 ? parts[1] : ""
-        switch vendor {
-        case "gemini-decision", "gemini": return "Google"  // gemini:gemini-decision-2 too
-        case "jev", "typesafe": return rest.hasPrefix("openrouter:") ? "OpenRouter" : "TypeSafe"
-        case "structured":
-            guard let inner = rest.split(separator: ":").first else { return nil }
-            return inner.lowercased() == "openai" ? nil : company(vendor: String(inner))
-        default: return nil  // local, heuristic, none, fake, nemotron, openai and its aliases
-        }
-    }
-
-    /// The decider the brain the app starts will use: XDIVE_DECIDER,
-    /// else the top-level `decider` in the brain's config file. nil when
-    /// neither is set (the brain's default, OpenAI Decisions).
-    public static func deciderSpec(env: [String: String], configText: String?) -> String? {
-        if let v = env["XDIVE_DECIDER"] ?? XdiveDataMove.legacyEnv("DECIDER", in: env), !v.isEmpty { return v }
-        return configValue(section: "", key: "decider", configText: configText)
-    }
-
-    /// One `key = "value"` of the brain's TOML config, in `section` ("" is the
-    /// top level); a dotted `section.key` at the top level counts too.
-    static func configValue(section wanted: String, key wantedKey: String, configText: String?) -> String? {
-        guard let text = configText else { return nil }
-        var section = ""
-        for raw in text.split(separator: "\n", omittingEmptySubsequences: false) {
-            let line = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? ""
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("[") { section = t.trimmingCharacters(in: CharacterSet(charactersIn: "[] ")); continue }
-            guard let eq = t.firstIndex(of: "=") else { continue }
-            let key = t[..<eq].trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "\"", with: "")
-            let value = t[t.index(after: eq)...].trimmingCharacters(in: .whitespaces)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
-            let dotted = wanted.isEmpty ? wantedKey : "\(wanted).\(wantedKey)"
-            if (section == wanted && key == wantedKey) || (section.isEmpty && key == dotted) {
-                return value.isEmpty ? nil : value
-            }
-        }
-        return nil
-    }
-
-    /// True for localhost and loopback addresses (127.0.0.0/8, ::1), the same
-    /// rule the brain uses; any other name may resolve off this Mac.
-    public static func isLoopback(host: String) -> Bool {
-        let h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if h == "localhost" || h == "::1" || h == "0:0:0:0:0:0:0:1" { return true }
-        let parts = h.split(separator: ".", omittingEmptySubsequences: false)
-        return parts.count == 4 && parts[0] == "127" && parts.allSatisfy { UInt8($0) != nil }
-    }
-
-    /// The Local model's server when it is not on this Mac ("the Ollama
-    /// server at gpu-box.lan"); nil for the default or a loopback address.
-    public static func localServer(baseURL: String?) -> String? {
-        remoteServer(baseURL: baseURL, label: "Ollama")
-    }
-
-    /// The Ollama base URL the brain the app starts will use: the
-    /// XDIVE_OLLAMA_BASE_URL variable, else `ollama` under
-    /// `[base_urls]` (or `base_urls.ollama`) in the brain's config file.
-    public static func ollamaBaseURL(env: [String: String], configText: String?) -> String? {
-        baseURL(vendor: "ollama", env: env, configText: configText)
-    }
-
-    /// A vendor's base URL as the brain the app starts will read it
-    /// (`Config.base_url_unchecked`): XDIVE_<VENDOR>_BASE_URL, else
-    /// `<vendor>` under `[base_urls]` (or `base_urls.<vendor>`) in the config
-    /// file. nil when neither is set (the brain's default).
-    public static func baseURL(vendor: String, env: [String: String], configText: String?) -> String? {
-        let suffix = "\(vendor.uppercased().replacingOccurrences(of: "-", with: "_"))_BASE_URL"
-        if let v = env["XDIVE_\(suffix)"] ?? XdiveDataMove.legacyEnv(suffix, in: env), !v.isEmpty { return v }
-        return configValue(section: "base_urls", key: vendor, configText: configText)
+        let sent = [
+            goesTo["words"].map { "What you say to xdive goes to \($0) as text." },
+            goesTo["pictures"].map { "Pictures of your screen go to \($0) when an AI has xdive check something." },
+            goesTo["speech"].map { "What xdive says goes to \($0) as text, for its voice." },
+            goesTo["voice"].map { "Your voice goes to \($0) while you talk live." } ?? "Your voice stays on this Mac.",
+        ]
+        return ([sees] + sent.compactMap { $0 }).joined(separator: " ")
     }
 
     /// "OpenAI", "OpenAI and Google", "OpenRouter, Google and OpenAI".
     public static func list(_ names: [String]) -> String {
-        switch names.count {
-        case 0: return ""
-        case 1: return names[0]
-        default: return names.dropLast().joined(separator: ", ") + " and " + names[names.count - 1]
-        }
-    }
-
-    /// What the person agrees to before an AI sees anything here: where that goes, and who gets something from xdive itself.
-    public static func toAgree(recipients: [String], voiceLocal: Bool) -> String {
-        "An AI sees your screen only when it looks, and what it sees goes to the company behind it. "
-            + (recipients.isEmpty ? "Your voice stays on this Mac." : firstRun(recipients: recipients, voiceLocal: voiceLocal))
-    }
-
-    /// The first-run screen, shown once before any frame is sent. With
-    /// `voiceLocal`, speech becomes text on this Mac and the voice is not sent.
-    public static func firstRun(recipients: [String], voiceLocal: Bool = false) -> String {
-        guard !recipients.isEmpty else {
-            return "xdive reads your screen, your voice and the text of the app you are using on this Mac only, while it is running."
-        }
-        return voiceLocal
-            ? "xdive sends your screen and the text of the app you are using to \(list(recipients)), while it is running. Your voice stays on this Mac."
-            : "xdive sends your screen, your voice and the text of the app you are using to \(list(recipients)), while it is running."
-    }
-
-    static let voiceStays = "; your voice stays on this Mac"
-
-    /// Push to talk's last speech path (XdiveClient/OnDeviceSpeech.swift),
-    /// shown under the first-run text: it sends nothing, so it adds no company.
-    public static let onDeviceSpeech =
-        "If your speech setting cannot turn a push to talk into text, Apple's speech recognition does it on this Mac. Nothing is sent for that."
-
-    /// Who receives per-app notes: the planner only (they go into its prompt),
-    /// named as in `recipients`; for the Local model, its server when that is
-    /// not on this Mac. nil: they stay on this Mac.
-    public static func notesRecipient(provider: String, model: String?, localBaseURL: String?) -> String? {
-        if BrainLaunch.provider(named: provider).vendor == "ollama" { return localServer(baseURL: localBaseURL) }
-        return plannerName(provider: provider, model: model)
-    }
-
-    /// Per-app notes (Settings > Privacy), in "What leaves your Mac" and the notes section.
-    public static func appNotesLine(recipient: String?) -> String {
-        guard let recipient else {
-            return "Notes for one app stay on this Mac: the model you picked runs here."
-        }
-        return "Notes for one app go to \(recipient) with requests while that app is the one xdive works in or the one in front."
-    }
-
-    /// The first-run screen for the current setup. The Live model's company
-    /// is named only while Live is on: with Live off nothing goes to it, so
-    /// the Demo model with Live off and no OpenAI key stays on this Mac.
-    /// Turning Live on later asks again with it named (`Consent`).
-    public static func firstRun(provider: String, model: String?, liveProvider: String, liveOn: Bool,
-                                openAIKey: Bool, localBaseURL: String? = nil, voiceLocal: Bool = false,
-                                decider: String? = nil) -> String {
-        firstRun(recipients: recipients(provider: provider, model: model, liveProvider: liveOn ? liveProvider : nil,
-                                        openAIKey: openAIKey, localBaseURL: localBaseURL, voiceLocal: voiceLocal,
-                                        decider: decider),
-                 voiceLocal: voiceLocal)
+        guard let last = names.last, names.count > 1 else { return names.first ?? "" }
+        return names.dropLast().joined(separator: ", ") + " and " + last
     }
 
     /// What the user agreed to: the set of companies named in the disclosure
@@ -303,12 +57,9 @@ public enum Disclosure {
         /// The stored form (sorted names), nil before the first acceptance.
         public var stored: [String]? { accepted.map { $0.sorted() } }
 
-        /// From UserDefaults. `legacyAccepted` is the old plain flag: an
-        /// install that accepted before the set existed agreed to what that
-        /// screen named, `legacyRecipients`.
-        public static func load(stored: [String]?, legacyAccepted: Bool, legacyRecipients: () -> [String]) -> Consent {
-            if let stored { return Consent(accepted: Set(stored)) }
-            return legacyAccepted ? Consent(accepted: Set(legacyRecipients())) : Consent()
+        /// From UserDefaults. `legacyAccepted` is the old plain flag, from before the set existed.
+        public static func load(stored: [String]?, legacyAccepted: Bool) -> Consent {
+            Consent(accepted: stored.map(Set.init) ?? (legacyAccepted ? [] : nil))
         }
     }
 
@@ -319,38 +70,4 @@ public enum Disclosure {
 
     /// The line under it, next to the Private mode link.
     public static let privateModeHint = "Private mode sends only the windows of one app you pick."
-
-    /// The menu-bar line. While xdive works on something (a task, push to
-    /// talk, Live): "Screen → OpenAI", "Safari → OpenAI, Google". While idle
-    /// frames stay with the brain on this Mac until you ask: "Shared with
-    /// OpenAI when you ask".
-    public static func menuBarTitle(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true) -> String {
-        let app = targetApp.flatMap { $0.isEmpty ? nil : $0 }
-        if capture == .app && app == nil { return "Private: no app picked" }
-        if recipients.isEmpty { return "Stays on this Mac" }
-        guard active else { return "Shared with \(list(recipients)) when you ask" }
-        return "\(capture == .screen ? "Screen" : app ?? "") → \(recipients.joined(separator: ", "))"
-    }
-
-    /// The indicator sentence (tooltip, popover, Settings): what is sent, and
-    /// to whom; while idle, that it is shared only when you ask.
-    public static func indicator(capture: CaptureMode, targetApp: String?, recipients: [String], active: Bool = true,
-                                 voiceLocal: Bool = false) -> String {
-        let stays = voiceLocal ? voiceStays : ""
-        switch capture {
-        case .screen:
-            if recipients.isEmpty { return "Your screen, voice and app text stay on this Mac" }
-            if voiceLocal {
-                return active ? "Sending your screen and app text to \(list(recipients))\(stays)"
-                    : "Shared with \(list(recipients)) when you ask: your screen and app text\(stays)"
-            }
-            return active ? "Sending your screen, voice and app text to \(list(recipients))"
-                : "Shared with \(list(recipients)) when you ask: your screen, voice and app text"
-        case .app:
-            guard let app = targetApp, !app.isEmpty else { return "Private mode: pick an app to share in Settings" }
-            if recipients.isEmpty { return "Private: only \(app), and it stays on this Mac" }
-            return active ? "Private: sending only \(app) to \(list(recipients))\(stays)"
-                : "Private: \(app) only, shared with \(list(recipients)) when you ask\(stays)"
-        }
-    }
 }

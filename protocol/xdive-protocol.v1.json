@@ -2428,24 +2428,19 @@
         "brain": {
           "type": "string"
         },
-        "provider": {
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "decider": {
-          "type": [
-            "string",
-            "null"
-          ]
+        "goes_to": {
+          "type": "object",
+          "description": "What the brain itself sends with the models picked now, and to whom, by the name a person knows: words (what is said to it, as text), pictures (of the screen). Empty: it all stays on this Mac. The app connects only when the person agreed to everybody named here.",
+          "additionalProperties": {
+            "type": "string"
+          }
         },
         "stt": {
           "type": [
             "string",
             "null"
           ],
-          "description": "speech-to-text spec; the app names its company in the disclosure unless voice_local"
+          "description": "speech-to-text spec"
         },
         "routines": {
           "type": "boolean",
@@ -2504,10 +2499,10 @@
         {
           "session": "s_1",
           "brain": "xdive/0.3",
-          "provider": "fake:demo",
-          "decider": "local",
-          "stt": "off",
-          "voice_local": false
+          "goes_to": {
+            "words": "Anthropic"
+          },
+          "voice_local": true
         }
       ]
     },

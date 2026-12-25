@@ -7,7 +7,7 @@
 //! custom-voice-engines.json under `makers`. Which models there are, each of them says itself. When the picked model can't
 //! answer, the voice says why, and no other model answers in its place.
 
-use crate::endpoint_cfg::{is_loopback_host, parse_http_or_https_url, simple_json_request, NoAnswer};
+use crate::endpoint_cfg::{is_loopback_host, parse_http_or_https_url, simple_json_request, your_server_elsewhere, NoAnswer};
 use crate::litert_coreai::LiteRtHandle;
 use crate::state::DaemonState;
 use crate::voice::custom_voice_engines_path_for;
@@ -136,7 +136,7 @@ impl Maker {
         let address = parse_http_or_https_url(&chat)?;
         let on_this_mac = is_loopback_host(&address.host);
         let (name, is_own) = (text("label").unwrap_or(id).to_string(), chat_path.is_some());
-        let company = if is_own { format!("your server at {}", address.host) } else { text("company").unwrap_or(&name).to_string() };
+        let company = if is_own { your_server_elsewhere(&chat) } else { (!on_this_mac).then(|| text("company").unwrap_or(&name).to_string()) };
         let key_names = words(&row["key_env"]);
         // A key never goes over an open line to another computer.
         if !key_names.is_empty() && !address.is_https && !on_this_mac {
@@ -144,7 +144,7 @@ impl Maker {
         }
         Some(Self {
             id: id.to_string(),
-            company: (!on_this_mac).then_some(company),
+            company,
             is_own,
             name,
             chat,

@@ -111,6 +111,7 @@
       ],
       "base_url": "https://openrouter.ai/api/v1",
       "chat_path": "/chat/completions",
+      "key_check_path": "/key",
       "cli_key": true,
       "ping_model": "openrouter:google/gemini-3.1-flash-lite",
       "app_names": [

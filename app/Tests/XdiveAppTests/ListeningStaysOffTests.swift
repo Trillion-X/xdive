@@ -25,7 +25,7 @@ import Testing
         state.keyIsSaved = { _ in true }
         state.provider = "OpenAI"
         state.model = "gpt-6-luna"
-        state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+        state.consent = Disclosure.Consent(accepted: Set(state.recipients))
         state.startAudioWatch = { _ in {} }
         state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
         state.recordReadiness = { _ in }

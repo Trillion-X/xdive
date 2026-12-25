@@ -57,12 +57,9 @@ extension AppState {
         applyBrainSettings()  // before the consent this only stops a brain; never sends
     }
 
-    /// GET <base>/models on Ollama's OpenAI-compatible API, only when it runs
-    /// on this Mac, with no proxy and a 1 s limit. Any failure is "none pulled".
-    static func pulledOllamaModels(baseURL: String?, done: @escaping ([String]) -> Void) {
-        let base = (baseURL ?? "http://127.0.0.1:11434/v1").trimmingCharacters(in: CharacterSet(charactersIn: "/ "))
-        guard let url = URL(string: base + "/models"), let host = url.host,
-              ["127.0.0.1", "localhost", "::1"].contains(host.lowercased()) else {
+    /// The models of Ollama on this Mac, with no proxy and a 1 s limit. Any failure is "none pulled".
+    static func pulledOllamaModels(done: @escaping ([String]) -> Void) {
+        guard let url = URL(string: "http://127.0.0.1:11434/v1/models") else {
             DispatchQueue.main.async { done([]) }
             return
         }

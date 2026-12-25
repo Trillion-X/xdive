@@ -110,6 +110,11 @@ pub fn is_loopback_host(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
+/// What a person calls a server of their own that isn't on this Mac. None for one that is.
+pub fn your_server_elsewhere(url: &str) -> Option<String> {
+    parse_http_or_https_url(url).filter(|it| !is_loopback_host(&it.host)).map(|it| format!("your server at {}", it.host))
+}
+
 pub fn chat_completions_url(base_url: &str) -> String {
     let clean = base_url.trim().trim_end_matches('/');
     if clean.ends_with("/chat/completions") {

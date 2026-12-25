@@ -18,6 +18,6 @@ func onboardingState(loginItem: LaunchAtLogin = LaunchAtLogin()) -> AppState {
     s.model = "gpt-6-luna"
     s.captureMode = .screen
     s.voiceOn = true
-    s.consent = Disclosure.Consent(accepted: Set(s.recipients(includeLive: false)))
+    s.consent = Disclosure.Consent(accepted: Set(s.recipients))
     return s
 }

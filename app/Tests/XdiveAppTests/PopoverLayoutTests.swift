@@ -403,7 +403,7 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     state.provider = "OpenAI"
     state.model = "gpt-6-luna"
     state.status = .connected
-    state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+    state.consent = Disclosure.Consent(accepted: Set(state.recipients))
     state.startAudioWatch = { _ in {} }
     state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
     state.recordReadiness = { _ in }
