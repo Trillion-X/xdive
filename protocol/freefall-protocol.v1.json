@@ -2169,6 +2169,19 @@
         },
         "frame": {
           "$ref": "#/$defs/Size"
+        },
+        "table": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The client keeps this list under this id, as it keeps the ones of ax.elements: `press #N` presses its number N."
+        },
+        "truncated": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "examples": [

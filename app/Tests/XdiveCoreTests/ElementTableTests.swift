@@ -72,14 +72,18 @@ import Testing
         #expect(all[3].info.enabled == false && all[0].info.enabled == nil)
         let (few, cut2) = ElementOrdering.numbered(items, limit: 2)
         #expect(few.map(\.ref) == [5, 3] && cut2)
-        #expect(ElementOrdering.sameTable(all, ElementOrdering.numbered(items).0))
-        #expect(!ElementOrdering.sameTable(all, few))
+        var kept = ElementTableStore<Int>()
+        let id = kept.add(all)
+        #expect(kept.add(few) != id && kept.add(ElementOrdering.numbered(items).0) == id && kept.latest == id)
+        var readAgain = all
+        readAgain[0].ref = 99
+        #expect(kept.add(readAgain) == id && kept.lookup(table: id, n: 1)?.ref == 99)
     }
 
     @Test func storeKeepsTheLastTables() {
         var s = ElementTableStore<Int>(capacity: 2)
-        let (t, _) = ElementOrdering.numbered([entry("AXButton", 0, 0, actionable: true, ref: 9)])
-        let a = s.add(t), b = s.add(t), c = s.add(t)
+        let lists = [0, 50, 100].map { ElementOrdering.numbered([entry("AXButton", $0, 0, actionable: true, ref: 9)]).0 }
+        let a = s.add(lists[0]), b = s.add(lists[1]), c = s.add(lists[2])
         #expect(Set([a, b, c]).count == 3 && s.latest == c)
         #expect(s.lookup(table: a, n: 1) == nil)  // evicted
         #expect(s.lookup(table: c, n: 1)?.ref == 9 && s.lookup(table: c, n: 2) == nil)

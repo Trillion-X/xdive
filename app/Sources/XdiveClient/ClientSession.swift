@@ -1178,13 +1178,15 @@ public final class ClientSession {
         let t0 = Date()
         axWork.async { [weak self] in
             let app = AXSearch.app(target: target, bound: bound)
-            let (name, els) = AXSearch.elements(of: app, mapping: mapping)
+            // Kept like the list after each frame, so that `press #N` from this answer finds what N is here.
+            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping, limit: 300)
             let wins = AXSearch.windowRects(of: app, mapping: mapping)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.send(EventType.axResult, AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
-                                                          frame: mapping.map { [$0.shotW, $0.shotH] }))
-                self.events.axQuery(q, els.count, Date().timeIntervalSince(t0) * 1000)
+                self.send(EventType.axResult, AXResult(queryID: q.query_id, app: mapping == nil ? nil : app?.localizedName,
+                                                       elements: entries.map(\.info), windows: wins, frame: mapping.map { [$0.shotW, $0.shotH] },
+                                                       table: self.tables.add(entries), truncated: truncated))
+                self.events.axQuery(q, entries.count, Date().timeIntervalSince(t0) * 1000)
             }
         }
     }
@@ -1241,7 +1243,7 @@ public final class ClientSession {
     // MARK: element tables (ax.elements)
 
     var tables = ElementTableStore<AXNode>()
-    var lastTable: (id: String, entries: [ElementEntry<AXNode>], size: [Int])?
+    var lastTable: (id: String, size: [Int])?
     var readingElements = false
     var pendingElements: (seq: UInt32, mapping: Mapping)?
     public private(set) var elementReads: [Double] = []  // ms per table read, for logs and benches
@@ -1284,12 +1286,12 @@ public final class ClientSession {
     func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
         guard connection.isOpen else { return }
         let size = [mapping.shotW, mapping.shotH]
-        if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries) {
-            send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
+        let id = tables.add(entries)
+        if let last = lastTable, last == (id, size) {
+            send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
             return
         }
-        let id = tables.add(entries)
-        lastTable = (id, entries, size)
+        lastTable = (id, size)
         send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: entries.map(\.info),
                                               truncated: truncated ? true : nil))
     }

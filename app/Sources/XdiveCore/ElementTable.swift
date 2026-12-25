@@ -86,11 +86,6 @@ public enum ElementOrdering {
         }
         return (out, items.count > out.count)
     }
-
-    /// Same elements, same names, same rects: the brain's table still holds.
-    public static func sameTable<Ref>(_ a: [ElementEntry<Ref>], _ b: [ElementEntry<Ref>]) -> Bool {
-        a.count == b.count && zip(a, b).allSatisfy { $0.info == $1.info }
-    }
 }
 
 /// The client's last few tables, so a command written against a table the
@@ -103,13 +98,17 @@ public struct ElementTableStore<Ref> {
 
     public init(capacity: Int = 8) { self.capacity = capacity }
 
-    /// Store a numbered table; returns its id.
+    /// Store a numbered table; returns its id. The same elements, names and rects as in one still kept: that one's id, with
+    /// the handles read just now.
     public mutating func add(_ entries: [ElementEntry<Ref>]) -> String {
-        counter += 1
-        let id = "e\(counter)"
         var byN: [Int: ElementEntry<Ref>] = [:]
         for e in entries { if let n = e.info.n { byN[n] = e } }
+        let infos = byN.mapValues(\.info)
+        let known = order.last { tables[$0]?.mapValues(\.info) == infos }
+        if known == nil { counter += 1 }
+        let id = known ?? "e\(counter)"
         tables[id] = byN
+        order.removeAll { $0 == id }
         order.append(id)
         while order.count > capacity { tables[order.removeFirst()] = nil }
         return id
