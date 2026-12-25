@@ -49,3 +49,7 @@ c0b666707738e39ceadeea327a3e3baebf013f4a:app/Tests/XdiveRoomKitTests/RoomPersonK
 c0b666707738e39ceadeea327a3e3baebf013f4a:tools/share-live-screens-and-surfaces/do-work/rust/tests/data/room-e2ee-rust.json:generic-api-key:61
 c0b666707738e39ceadeea327a3e3baebf013f4a:tools/share-live-screens-and-surfaces/do-work/rust/tests/make_browser_fixtures.mjs:generic-api-key:12
 c0b666707738e39ceadeea327a3e3baebf013f4a:tools/share-live-screens-and-surfaces/do-work/rust/tests/data/room-e2ee-browser.json:generic-api-key:3
+app/Tests/XdiveRoomKitTests/RoomPersonKeyTests.swift:generic-api-key:8
+tools/share-live-screens-and-surfaces/do-work/rust/tests/data/room-e2ee-rust.json:generic-api-key:61
+tools/share-live-screens-and-surfaces/do-work/rust/tests/make_browser_fixtures.mjs:generic-api-key:12
+tools/share-live-screens-and-surfaces/do-work/rust/tests/data/room-e2ee-browser.json:generic-api-key:3
