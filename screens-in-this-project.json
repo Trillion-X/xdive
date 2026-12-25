@@ -919,7 +919,7 @@
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/PopoverView.swift",
-        "symbol": "kindFilterTrigger"
+        "symbol": "kindFilterList"
       },
       "opens_on": [
         "mac"

@@ -4,14 +4,18 @@ import SwiftUI
 /// choices the apps differ in come from the `small.wrap` row (`WrapRows`). Use it as `WrapLayout(look: look) { ... }`.
 public struct WrapLayout: Layout {
     private let rows: WrapRows
+    private let isCentred: Bool
 
-    /// `spacing` replaces both gaps of the row, for a caller with its own gap. Nil keeps the row's.
-    public init(look: MacLook, spacing: Double? = nil) {
+    /// `spacing` replaces both gaps of the row, for a caller with its own gap, and `lineSpacing` the one between lines. Nil keeps the
+    /// row's. `isCentred`: every line stands in the middle, and all are about as long, so no word is left alone.
+    public init(look: MacLook, spacing: Double? = nil, lineSpacing: Double? = nil, isCentred: Bool = false) {
         var wrap = look.rows(SmallLook.self).wrap
         if let spacing {
             wrap.horizontalSpacing = spacing
             wrap.verticalSpacing = spacing
         }
+        if let lineSpacing { wrap.verticalSpacing = lineSpacing }
+        self.isCentred = isCentred
         rows = wrap
     }
 
@@ -29,9 +33,17 @@ public struct WrapLayout: Layout {
 
     public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        let arranged = Self.arrange(sizes, limit: bounds.width, tolerance: CGFloat(rows.placementTolerance), rows: rows)
+        var arranged = Self.arrange(sizes, limit: bounds.width, tolerance: CGFloat(rows.placementTolerance), rows: rows)
+        while isCentred {
+            let closer = Self.arrange(sizes, limit: arranged.width - 1, tolerance: 0, rows: rows)
+            guard closer.height == arranged.height, closer.width < arranged.width else { break }
+            arranged = closer
+        }
         for (index, subview) in subviews.enumerated() {
-            let origin = arranged.origins[index]
+            var origin = arranged.origins[index]
+            if isCentred, let last = arranged.origins.lastIndex(where: { $0.y == origin.y }) {
+                origin.x += max(bounds.width - arranged.origins[last].x - sizes[last].width, 0) / 2
+            }
             subview.place(
                 at: CGPoint(x: bounds.minX + origin.x, y: bounds.minY + origin.y),
                 anchor: .topLeading,

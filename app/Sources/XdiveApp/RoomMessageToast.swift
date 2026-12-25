@@ -213,7 +213,7 @@ final class RoomMessageToastController {
     }
 }
 
-private struct RoomMessageToastView: View {
+struct RoomMessageToastView: View {
     @ObservedObject var model: RoomMessageToastModel
     let onReply: (RoomToastMessage) -> Void
     let onWriteTo: (ActorSeen?) -> Void

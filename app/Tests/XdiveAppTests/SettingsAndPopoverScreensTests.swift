@@ -16,9 +16,8 @@ extension OpenedScreensTests {
             for pane in SettingsView.Pane.allCases {
                 navigation.navigate(to: pane)
                 try await settle(window, 12)
-                let words = labels(in: window.contentView)
-                let drawn = SettingsView.Pane.allCases.filter { heading in words.contains { $0.contains(heading.subtitle) } }
-                #expect(drawn == [pane])
+                let headings = labels(in: window.contentView, role: "AXHeading")
+                #expect(SettingsView.Pane.allCases.filter { headings.contains($0.rawValue) } == [pane])
                 #expect(ScreenOpener().row(pane.address)?.title == pane.rawValue)
             }
         }
@@ -103,12 +102,12 @@ extension OpenedScreensTests {
 }
 
 /// What a screen reader would say for each thing in the view.
-@MainActor func labels(in element: Any?, depth: Int = 0) -> [String] {
+@MainActor func labels(in element: Any?, role: String? = nil, depth: Int = 0) -> [String] {
     guard let element = element as? NSObject, depth < 60 else { return [] }
     func ask(_ name: String) -> Any? {
         let question = NSSelectorFromString(name)
         return element.responds(to: question) ? element.perform(question)?.takeUnretainedValue() : nil
     }
-    let own = ["accessibilityLabel", "accessibilityValue"].compactMap { ask($0) as? String }
-    return own + ((ask("accessibilityChildren") as? [Any]) ?? []).flatMap { labels(in: $0, depth: depth + 1) }
+    let own = role == nil || ask("accessibilityRole") as? String == role ? ["accessibilityLabel", "accessibilityValue"].compactMap { ask($0) as? String } : []
+    return own + ((ask("accessibilityChildren") as? [Any]) ?? []).flatMap { labels(in: $0, role: role, depth: depth + 1) }
 }

@@ -1067,89 +1067,45 @@ struct PopoverView: View {
         }
     }
 
-    private var dropsInboxPopoverView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Drops inbox")
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(P.ink)
-                Spacer()
-                Button {
-                    Task { _ = await state.refreshDropsInbox() }
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(P.ink2)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Refresh drops inbox")
-            }
-
+    var dropsInboxPopoverView: some View {
+        MenuCard(state.dropsInbox.isEmpty ? nil : "Drops") {
             if state.dropsInbox.isEmpty {
-                Text("No waiting drops right now.")
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(P.ink3)
-                    .padding(.vertical, 8)
+                EmptyPlace("No drops", symbol: "tray")
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: Theme.Space.s16) {
                         ForEach(state.dropsInbox) { drop in
-                            HStack(alignment: .top, spacing: 8) {
+                            HStack(alignment: .top, spacing: Theme.Space.s8) {
+                                LivingActorAvatar(actorId: drop.fromActorID, size: 28, showCornerBadge: false)
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(drop.senderDisplayName)
-                                        .font(.system(size: 11.5, weight: .semibold))
-                                        .foregroundStyle(P.ink)
-                                    Text(drop.summaryText)
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(P.ink2)
-                                        .lineLimit(2)
+                                    Text(drop.senderDisplayName).font(T.headline).foregroundStyle(P.ink)
+                                    Text(drop.summaryText).font(T.callout).foregroundStyle(P.ink2).lineLimit(3)
                                 }
-                                Spacer(minLength: 4)
-                                ScreenLookTactileButton(title: "Done", variant: .secondary) {
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                ScreenLookTactileButton(title: "Done", variant: .subtle, accessibilityLabelText: "Done with the drop from \(drop.senderDisplayName)") {
                                     Task { _ = await state.acknowledgeDrop(dropID: drop.id) }
                                 }
-                                .fixedSize()
-                                .accessibilityLabel("Acknowledge drop from \(drop.senderDisplayName)")
                             }
-                            .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(P.glassHover))
                         }
                     }
                 }
-                .frame(maxHeight: 220)
+                .frame(maxHeight: 240)
+                .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(12)
-        .frame(width: 280)
     }
 
-    private func quickDropPopoverView(for actor: ActorSeen) -> some View {
+    func quickDropPopoverView(for actor: ActorSeen) -> some View {
         let short = ActiveActors.shortName(for: actor.name)
-        let label = short.isEmpty ? actor.name : short
-        return VStack(alignment: .leading, spacing: 8) {
-            Text("Drop to \(label)")
-                .font(.system(size: 12.5, weight: .semibold))
-                .foregroundStyle(P.ink)
-            TextField("Write a quick note…", text: $quickDropText)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 12))
-                .onSubmit {
-                    submitQuickDrop(to: actor)
-                }
-            HStack {
-                Spacer()
-                ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
-                    dropTargetActor = nil
-                }
-                ScreenLookTactileButton(title: "Drop", variant: .primary, isBusy: quickDropSending) {
+        return MenuCard("Note to \(short.isEmpty ? actor.name : short)") {
+            HStack(spacing: Theme.Space.s8) {
+                ScreenLookTextField(placeholder: "Write a note", text: $quickDropText) { submitQuickDrop(to: actor) }
+                ScreenLookTactileButton(symbol: "arrow.up", variant: .primary, isBusy: quickDropSending, tooltip: "Send", accessibilityLabelText: "Send") {
                     submitQuickDrop(to: actor)
                 }
                 .disabled(quickDropText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
-        .padding(12)
-        .frame(width: 260)
-        .background(P.surface)
     }
 
     private func submitQuickDrop(to actor: ActorSeen) {
@@ -1339,6 +1295,7 @@ struct PopoverView: View {
                             surfaceShare: state.surfaceShare,
                             roomDisplayName: state.activeRoomDisplayName,
                             controlSocketPort: state.controlSocketPort,
+                            onTryAgain: ensureInviteLinkReady,
                             inviteCopied: $inviteCopied,
                             showShareQRPopover: $showShareQRPopover,
                             // Otherwise this closes, and the list with it, as soon as the pointer moves onto the list.
@@ -1406,7 +1363,7 @@ struct PopoverView: View {
                             voiceVolume: $state.voiceVolume,
                             sfxMuted: sfxMutedBinding,
                             sfxVolume: $soundEngine.volume,
-                            isSpeakingNow: speakingActor != nil,
+                            speaker: speakingActor.map { ActiveActors.shortName(for: $0.name) },
                             onSkipCurrentReply: { state.stopSpeakingNow() },
                             peers: liveAgents.visible,
                             mutedActorIDs: state.mutedActorIDs,
@@ -1420,7 +1377,6 @@ struct PopoverView: View {
                             }
                         )
                     }
-                    .frame(width: 276)
                 }
                 .accessibilityLabel("Adjust AI voice, sound effects, and peer mutes")
 
@@ -1540,7 +1496,7 @@ struct PopoverView: View {
     }
 
     @ViewBuilder
-    private var roomSwitcherCard: some View {
+    var roomSwitcherCard: some View {
         let roomsList = state.rooms.isEmpty
             ? [RoomSummary(id: "main", name: "Main", peerCount: liveAgents.visible.count, shared: state.surfaceShare.isLive)]
             : state.rooms
@@ -1794,7 +1750,6 @@ struct PopoverView: View {
     /// Open-DATA Row-2 filter trigger + hover-popover listing `"All"` plus every declared `harness_kind`.
     @ViewBuilder
     private var kindFilterTrigger: some View {
-        let kinds = RoomKindFilter.availableKinds(actors: liveAgents.visible, catalog: state.peerCatalog)
         let active = hoverPopoverGroup.activeID == "filter"
         let labelText: String = {
             guard let selectedKindFilter, !selectedKindFilter.isEmpty else { return "Filter" }
@@ -1812,37 +1767,40 @@ struct PopoverView: View {
             hoverPopoverGroup.toggleClickPin(id: "filter")
         }
         .screenLookHoverPopover(id: "filter", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
-            ScreenOpener.open("screen:xdive/filter-popover") {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Filter by how they work")
-                        .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(P.ink3)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-
-                    kindFilterRow(label: "All", kind: nil)
-
-                    ForEach(ActorCapabilities.sixInteractionTypes) { interaction in
-                        kindFilterRow(label: interaction.label, kind: "type:\(interaction.id)")
-                    }
-
-                    if !kinds.isEmpty {
-                        Divider()
-                            .padding(.vertical, 3)
-                            .padding(.horizontal, 6)
-                        ForEach(kinds, id: \.self) { kind in
-                            kindFilterRow(
-                                label: RoomKindFilter.displayLabel(for: kind, catalog: state.peerCatalog),
-                                kind: kind
-                            )
-                        }
-                    }
-                }
-                .padding(4)
-                .frame(width: 248)
-            }
+            ScreenOpener.open("screen:xdive/filter-popover") { kindFilterList }
         }
         .accessibilityLabel("Filter peers by kind: \(labelText)")
+    }
+
+    var kindFilterList: some View {
+        let kinds = RoomKindFilter.availableKinds(actors: liveAgents.visible, catalog: state.peerCatalog)
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("Filter by how they work")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(P.ink3)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 2)
+
+            kindFilterRow(label: "All", kind: nil)
+
+            ForEach(ActorCapabilities.sixInteractionTypes) { interaction in
+                kindFilterRow(label: interaction.label, kind: "type:\(interaction.id)")
+            }
+
+            if !kinds.isEmpty {
+                Divider()
+                    .padding(.vertical, 3)
+                    .padding(.horizontal, 6)
+                ForEach(kinds, id: \.self) { kind in
+                    kindFilterRow(
+                        label: RoomKindFilter.displayLabel(for: kind, catalog: state.peerCatalog),
+                        kind: kind
+                    )
+                }
+            }
+        }
+        .padding(4)
+        .frame(width: 248)
     }
 
     private func kindFilterRow(label: String, kind: String?) -> some View {
@@ -3017,6 +2975,7 @@ struct InviteHoverPopoverView: View {
     @ObservedObject var surfaceShare: LiveSurfaceShareController
     let roomDisplayName: String
     let controlSocketPort: Int
+    var onTryAgain: () -> Void = {}
     @Binding var inviteCopied: Bool
     @Binding var showShareQRPopover: Bool
     var onShareListOpenChanged: (Bool) -> Void = { _ in }
@@ -3024,74 +2983,52 @@ struct InviteHoverPopoverView: View {
     @ViewState private var shareListAnchor = NSView()
 
     var body: some View {
-        let liveLink = surfaceShare.shareLink ?? ""
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Invite anyone to \(roomDisplayName)")
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(P.ink)
-
-            HStack(spacing: 8) {
-                if !liveLink.isEmpty {
-                    Text(liveLink)
-                        .font(.system(size: 10.5, weight: .regular, design: .monospaced))
-                        .foregroundStyle(P.ink2)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else if surfaceShare.isOffline {
-                    Text("Not connected — copy local invite")
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(P.ink3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    Text("Starting room link…")
-                        .font(.system(size: 11, weight: .regular))
-                        .foregroundStyle(P.ink3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-
-                ScreenLookTactileButton(symbol: inviteCopied ? "checkmark" : "doc.on.doc", variant: .subtle, tint: inviteCopied ? P.landed : nil) {
-                    let textToCopy = liveLink.isEmpty ? GroupCallInvite.line(port: controlSocketPort) : liveLink
-                    let pb = NSPasteboard.general
-                    pb.clearContents()
-                    pb.setString(textToCopy, forType: .string)
-                    surfaceShare.linkHandedOut()
-                    withAnimation(Theme.Motion.snappy) { inviteCopied = true }
-                    Task { @MainActor in
-                        try? await Task.sleep(for: .milliseconds(1500))
-                        withAnimation(Theme.Motion.snappy) { inviteCopied = false }
+        let link = surfaceShare.shareLink ?? ""
+        if link.isEmpty, surfaceShare.isOffline {
+            MenuCard("No connection", isNarrow: true) {
+                MenuCardLines {
+                    ScreenLookMenuRow(label: "Try again", symbol: "arrow.clockwise", action: onTryAgain)
+                    ScreenLookMenuRow(label: inviteCopied ? "Copied" : "Copy invite for an AI", symbol: inviteCopied ? "checkmark" : "sparkles") {
+                        copy(GroupCallInvite.line(port: controlSocketPort))
                     }
                 }
-                .iconTooltip("Copy link and share your screen")
-
-                if !liveLink.isEmpty {
-                    ScreenLookTactileButton(symbol: "square.and.arrow.up", variant: .subtle, isOpen: shareListOpen) {
-                        RoomLinkShareList.open(liveLink, sharing: surfaceShare, from: shareListAnchor) {
+            }
+        } else {
+            MenuCard("Invite to \(roomDisplayName)", isNarrow: true) {
+                MenuCardLines {
+                    ScreenLookMenuRow(label: inviteCopied ? "Copied" : "Copy link", symbol: inviteCopied ? "checkmark" : "link") { copy(link) }
+                        .iconTooltip("Copy link and share your screen")
+                    ScreenLookMenuRow(label: "Send link…", symbol: "square.and.arrow.up", isHighlighted: shareListOpen) {
+                        RoomLinkShareList.open(link, sharing: surfaceShare, from: shareListAnchor) {
                             shareListOpen = $0
                             onShareListOpenChanged($0)
                         }
                     }
                     .background(ShareListAnchor(view: shareListAnchor))
                     .iconTooltip("Send link and share your screen")
-
-                    ScreenLookTactileButton(symbol: "qrcode", variant: .subtle, isOpen: showShareQRPopover) {
+                    ScreenLookMenuRow(label: "QR code", symbol: "qrcode", isHighlighted: showShareQRPopover) {
                         showShareQRPopover.toggle()
                         surfaceShare.linkHandedOut()
                     }
                     .iconTooltip("Show QR code and share your screen")
                     .popover(isPresented: $showShareQRPopover, arrowEdge: .bottom) {
-                        ScreenOpener.open("screen:xdive/share-qr-popover") { ShareQRCodePopoverContent(link: liveLink) }
+                        ScreenOpener.open("screen:xdive/share-qr-popover") { ShareQRCodePopoverContent(link: link) }
                     }
                 }
+                .disabled(link.isEmpty)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
-            .background(
-                BorderlessTonalGlassWell(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, lifted: false)
-            )
         }
-        .padding(4)
-        .frame(width: 288)
+    }
+
+    private func copy(_ text: String) {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+        surfaceShare.linkHandedOut()
+        withAnimation(Theme.Motion.snappy) { inviteCopied = true }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            withAnimation(Theme.Motion.snappy) { inviteCopied = false }
+        }
     }
 }
 

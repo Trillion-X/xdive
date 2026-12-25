@@ -135,27 +135,11 @@ struct SettingsHistoryPane: View {
         }
     }
 
-    private var emptyStateCard: some View {
-        SettingsGroupCard {
-            VStack(spacing: 12) {
-                SettingsSidebarIconTile(symbol: "clock.arrow.circlepath", selected: false, size: 36)
-                VStack(spacing: 4) {
-                    Text("No history yet")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(P.ink)
-                    Text("Completed tasks and voice requests appear here automatically.")
-                        .font(T.callout)
-                        .foregroundStyle(P.ink2)
-                        .multilineTextAlignment(.center)
-                }
-                ScreenLookTactileButton(title: "Start interactive tour", variant: .secondary) {
-                    state.openInteractiveGuide()
-                }
-                .padding(.top, 2)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
-            .padding(.vertical, 36)
+    @ViewBuilder private var emptyStateCard: some View {
+        if state.status == .connected {
+            EmptyPlace("Nothing yet", symbol: "clock.arrow.circlepath")
+        } else {
+            EmptyPlace("xdive isn't answering.", symbol: "bolt.horizontal", press: "Try again", isBusy: state.status == .connecting) { state.connect() }
         }
     }
 

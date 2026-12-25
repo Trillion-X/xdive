@@ -263,10 +263,10 @@ import XdiveCore
         }
     }
 
-    // MARK: - 6. Native macOS 26 Tahoe Settings Window Chrome, Hero Subtitles, Back/Forward Stack & Zero Row Hover
+    // MARK: - 6. Native macOS 26 Tahoe Settings Window Chrome, Back/Forward Stack & Zero Row Hover
 
     @MainActor
-    @Test func settingsNativeWindowChromeHeroSubtitlesHistoryStackAndZeroRowHover() throws {
+    @Test func settingsNativeWindowChromeHistoryStackAndZeroRowHover() throws {
         _ = NSApplication.shared
 
         // 1. SettingsRow must carry ZERO hover background state (non-clickable rows never turn gray on hover).
@@ -276,27 +276,7 @@ import XdiveCore
         #expect(!rowFieldNames.contains("_hovered"), "SettingsRow must not track hover state")
         #expect(!rowFieldNames.contains("hovered"), "SettingsRow must not track hover state")
 
-        // 2. Every Pane has a concise 1-line plain-English subtitle.
-        let expectedSubtitles: [SettingsView.Pane: String] = [
-            .general: "Appearance, avatars, and how xdive behaves on this computer.",
-            .screen: "What you and your AIs drew, stuck and wrote on top of your apps.",
-            .sharing: "Share your screen, a display, or one app, and choose who can join.",
-            .history: "Recent tasks, steps, and timings from this computer.",
-            .profiles: "Voiceprint, face, silent speech, and custom gestures.",
-            .voice: "Microphone, on-device speech, and spoken replies.",
-            .harnesses: "Connected harnesses, streaming engines, custom adapters, and context pointers.",
-            .models: "Who answers when you talk to xdive, and your API keys.",
-            .safety: "Confirmations, emergency stop, and direct control.",
-            .shortcuts: "Hotkeys for talking, typing, and stopping everything.",
-            .privacy: "Screen sharing scope, local memory, and permissions.",
-            .about: "Version, membership card, and diagnostics.",
-        ]
-        for pane in SettingsView.Pane.allCases {
-            #expect(!pane.subtitle.isEmpty)
-            #expect(pane.subtitle == expectedSubtitles[pane])
-        }
-
-        // 3. Back / Forward pane navigation stack works cleanly (visit, dedupe, back, forward, branch truncate).
+        // 2. Back / Forward pane navigation stack works cleanly (visit, dedupe, back, forward, branch truncate).
         var history = SettingsPaneHistory(initial: .general)
         #expect(history.current == .general)
         #expect(!history.canGoBack)

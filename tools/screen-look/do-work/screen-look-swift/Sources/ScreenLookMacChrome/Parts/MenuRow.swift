@@ -90,6 +90,8 @@ public struct ScreenLookMenuRow: View {
     public var mark: AnyView?
     public var destructive: Bool
     public var trailingText: String?
+    /// A symbol at the end that says how it stands: a speaker, crossed out when it is quiet.
+    public var trailingSymbol: String?
     public var isSelected: Bool
     /// Shown as hovered: the keyboard's highlight in a dropdown.
     public var isHighlighted: Bool
@@ -100,6 +102,7 @@ public struct ScreenLookMenuRow: View {
     @Environment(\.macLook) private var look
     @Environment(\.colorScheme) private var scheme
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.menuRowMarksChoice) private var marksChoice
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(
@@ -110,6 +113,7 @@ public struct ScreenLookMenuRow: View {
         mark: AnyView? = nil,
         destructive: Bool = false,
         trailingText: String? = nil,
+        trailingSymbol: String? = nil,
         isSelected: Bool = false,
         isHighlighted: Bool = false,
         action: @escaping () -> Void
@@ -121,6 +125,7 @@ public struct ScreenLookMenuRow: View {
         self.mark = mark
         self.destructive = destructive
         self.trailingText = trailingText
+        self.trailingSymbol = trailingSymbol
         self.isSelected = isSelected
         self.isHighlighted = isHighlighted
         self.action = action
@@ -131,10 +136,11 @@ public struct ScreenLookMenuRow: View {
         let shape = RoundedRectangle(cornerRadius: CGFloat(rows.cornerRadius), style: .continuous)
         let hasSubtitle = !(subtitle ?? "").isEmpty
         let isLit = hovered || isHighlighted
-        let labelWeight = isSelected ? rows.label.selectedWeight : rows.label.weight
+        let isMarked = isSelected && marksChoice
+        let labelWeight = isMarked ? rows.label.selectedWeight : rows.label.weight
         let labelFont = Font.system(size: CGFloat(rows.label.size), weight: labelWeight.value)
-        let labelColour = rows.label.tones.colour(isDestructive: destructive, isSelected: isSelected, isLit: isLit)
-        let symbolColour = rows.symbol.tones.colour(isDestructive: destructive, isSelected: isSelected, isLit: isLit)
+        let labelColour = rows.label.tones.colour(isDestructive: destructive, isSelected: isMarked, isLit: isLit)
+        let symbolColour = rows.symbol.tones.colour(isDestructive: destructive, isSelected: isMarked, isLit: isLit)
         let fillColour = rows.fill.colour(isDestructive: destructive, isSelected: isSelected, isLit: isLit)
 
         Button(action: action) {
@@ -148,11 +154,7 @@ public struct ScreenLookMenuRow: View {
                         .frame(width: CGFloat(rows.dot.frame))
                         .accessibilityHidden(true)
                 } else if let symbol {
-                    Image(systemName: symbol)
-                        .font(.system(size: CGFloat(rows.symbol.size), weight: rows.symbol.weight.value))
-                        .foregroundStyle(look.colour(symbolColour, scheme: scheme))
-                        .frame(width: CGFloat(rows.symbol.frame))
-                        .accessibilityHidden(true)
+                    image(symbol, rows: rows.symbol, colour: symbolColour)
                 }
 
                 VStack(alignment: .leading, spacing: CGFloat(rows.textSpacing)) {
@@ -171,7 +173,7 @@ public struct ScreenLookMenuRow: View {
 
                 Spacer(minLength: CGFloat(rows.trailingGap))
 
-                if isSelected, let check = rows.checkmark {
+                if isMarked, let check = rows.checkmark {
                     Image(systemName: check.symbol)
                         .font(check.font)
                         .foregroundStyle(look.colour(check.colour, scheme: scheme))
@@ -180,6 +182,9 @@ public struct ScreenLookMenuRow: View {
                     Text(trailingText)
                         .font(rows.trailing.font.font)
                         .foregroundStyle(look.colour(rows.trailing.colour, scheme: scheme))
+                }
+                if let trailingSymbol {
+                    image(trailingSymbol, rows: rows.symbol, colour: symbolColour)
                 }
             }
             .padding(.horizontal, CGFloat(rows.horizontalPadding))
@@ -194,6 +199,19 @@ public struct ScreenLookMenuRow: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onHover { hovered = $0 }
     }
+
+    private func image(_ name: String, rows: MenuRowSymbolRows, colour: LookColour) -> some View {
+        Image(systemName: name)
+            .font(.system(size: CGFloat(rows.size), weight: rows.weight.value))
+            .foregroundStyle(look.colour(colour, scheme: scheme))
+            .frame(width: CGFloat(rows.frame))
+            .accessibilityHidden(true)
+    }
+}
+
+public extension EnvironmentValues {
+    /// Whether a chosen row also has a check mark and letters and a symbol of their own. Off where its ground alone says it (`MenuCardLines`).
+    @Entry var menuRowMarksChoice = true
 }
 
 /// A minimum height only when the rows name one (a row with no minimum names none).

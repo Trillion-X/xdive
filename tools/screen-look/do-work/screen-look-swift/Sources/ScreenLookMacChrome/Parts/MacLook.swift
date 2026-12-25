@@ -499,6 +499,14 @@ public enum AnimationLook: Codable, Sendable, Equatable {
             return .timingCurve(x1, y1, x2, y2, duration: seconds)
         }
     }
+
+    /// How long it takes. For a spring: until it looks still.
+    public var seconds: Double {
+        switch self {
+        case .spring(let response, _): return response * 2
+        case .easeOut(let seconds), .curve(_, _, _, _, let seconds): return seconds
+        }
+    }
 }
 
 private struct MacLookKey: EnvironmentKey {

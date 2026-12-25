@@ -38,6 +38,7 @@ public struct IconButtonSizes: Codable, Sendable, Equatable {
     public var compact: IconButtonSize
     public var small: IconButtonSize
     public var large: IconButtonSize
+    public var big: IconButtonSize
 }
 
 public struct IconButtonInk: Codable, Sendable, Equatable {
@@ -78,6 +79,8 @@ public struct IconButton: View {
         case small
         /// 24 points square, the largest of the icon-only buttons.
         case large
+        /// The answers of a big question.
+        case big
     }
 
     public var name: String
@@ -306,6 +309,7 @@ public struct IconButtonDrawing: View {
         case .compact: return sizes.compact
         case .small: return sizes.small
         case .large: return sizes.large
+        case .big: return sizes.big
         }
     }
 

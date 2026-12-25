@@ -1,0 +1,14 @@
+{
+  "_about": "How things feel, in one place for the web, the Mac and the phone. `arrive`: how something big comes: it rises by a part of its own height, out of a blur that is a part of its height too, from a little smaller (`scale`), and its pieces follow one another by `each` seconds. `leave`: how it goes. The light on one thing has its own rows (light-on.json), a press too (press.json).",
+  "arrive": {
+    "motion": { "curve": { "x1": 0.22, "y1": 1, "x2": 0.36, "y2": 1, "seconds": 0.7 } },
+    "each": 0.06,
+    "rise": 0.32,
+    "blur": 0.12,
+    "scale": 0.96
+  },
+  "leave": {
+    "motion": { "curve": { "x1": 0.4, "y1": 0, "x2": 1, "y2": 1, "seconds": 0.22 } },
+    "scale": 0.97
+  }
+}

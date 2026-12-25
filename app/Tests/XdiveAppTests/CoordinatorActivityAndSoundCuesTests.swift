@@ -496,8 +496,7 @@ struct CoordinatorActivityAndSoundCuesTests {
                 voiceVolume: .constant(0.8),
                 sfxMuted: .constant(false),
                 sfxVolume: .constant(0.65),
-                isSpeakingNow: true,
-                onSkipCurrentReply: {}
+                speaker: "Ada"
             )
             .frame(width: 336)
             .environment(\.colorScheme, scheme)

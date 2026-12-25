@@ -1,0 +1,13 @@
+{
+  "_about": "A place with nothing in it yet, or one that could not be filled (EmptyPlace): the real thing it is about, one line, and the button that fills it or tries again. `wide` is where the line breaks.",
+  "symbolSize": 30,
+  "symbolWeight": "regular",
+  "thingGap": 14,
+  "lineSize": 15,
+  "lineWeight": "semibold",
+  "buttonGap": 16,
+  "wide": 320,
+  "around": 32,
+  "ink": "ink",
+  "symbolInk": "ink_2"
+}

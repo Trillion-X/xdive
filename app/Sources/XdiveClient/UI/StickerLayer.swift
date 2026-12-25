@@ -1677,7 +1677,7 @@ public final class StickerDirectOverlayController: ObservableObject {
 
 }
 
-private struct StickerDirectOverlaySurfaceView: View {
+struct StickerDirectOverlaySurfaceView: View {
     @ObservedObject var controller: StickerDirectOverlayController
     let display: DisplayGeometry
 

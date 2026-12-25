@@ -385,24 +385,6 @@ struct SettingsView: View {
             }
         }
 
-        /// Concise 1-line Grade-5 plain-English subtitle rendered under the centered Hero Header.
-        var subtitle: String {
-            switch self {
-            case .general: return "Appearance, avatars, and how xdive behaves on this computer."
-            case .screen: return "What you and your AIs drew, stuck and wrote on top of your apps."
-            case .sharing: return "Share your screen, a display, or one app, and choose who can join."
-            case .history: return "Recent tasks, steps, and timings from this computer."
-            case .profiles: return "Voiceprint, face, silent speech, and custom gestures."
-            case .voice: return "Microphone, on-device speech, and spoken replies."
-            case .harnesses: return "Connected harnesses, streaming engines, custom adapters, and context pointers."
-            case .models: return "Who answers when you talk to xdive, and your API keys."
-            case .safety: return "Confirmations, emergency stop, and direct control."
-            case .shortcuts: return "Hotkeys for talking, typing, and stopping everything."
-            case .privacy: return "Screen sharing scope, local memory, and permissions."
-            case .about: return "Version, membership card, and diagnostics."
-            }
-        }
-
         /// Plain-language search terms matched by the sidebar filter.
         var searchKeywords: [String] {
             switch self {
@@ -1631,37 +1613,16 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
 
 // MARK: - Unified Settings Primitives (ONE Card, ONE Row, ONE Segmented Control, ZERO Card-in-Card)
 
-/// Raycast-style large centered Hero Header rendered at the top of every Settings pane:
-/// 52×52 crisp squircle icon (`XdiveMark` for About, `SettingsSidebarIconTile` for all other panes),
-/// 24pt bold centered title, and 13pt `P.ink3` 1-line plain-English subtitle.
+/// The top of a Settings page: what it is about, and its name.
 struct SettingsPaneHeroHeader: View {
     let pane: SettingsView.Pane
 
     var body: some View {
-        VStack(spacing: 10) {
-            if pane == .about {
-                XdiveMark(size: 52)
-            } else {
-                SettingsSidebarIconTile(symbol: pane.iconSymbol, selected: true, size: 52)
-            }
-
-            VStack(spacing: 4) {
-                Text(pane.rawValue)
-                    .font(.system(size: 24, weight: .bold))
-                    .foregroundStyle(P.ink)
-                    .multilineTextAlignment(.center)
-
-                Text(pane.subtitle)
-                    .font(.system(size: 13))
-                    .foregroundStyle(P.ink3)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+        if pane == .about {
+            PageTop(pane.rawValue) { XdiveMark(size: 40) }
+        } else {
+            PageTop(pane.rawValue, symbol: pane.iconSymbol)
         }
-        .frame(maxWidth: .infinity)
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -2952,16 +2913,10 @@ struct SettingsHarnessesPane: View {
                         HStack(spacing: Theme.Space.s12) {
                             ProviderLogoView(provider: item.id, maker: item.provider, size: 17)
                                 .frame(width: 24, height: 24)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.name)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(P.ink)
-                                    .lineLimit(1)
-                                Text(item.harnessKind.isEmpty ? "harness" : item.harnessKind)
-                                    .font(T.caption)
-                                    .foregroundStyle(P.ink3)
-                                    .lineLimit(1)
-                            }
+                            Text(item.name)
+                                .font(.system(size: 13, weight: .medium))
+                                .foregroundStyle(P.ink)
+                                .lineLimit(1)
                             Spacer(minLength: Theme.Space.s12)
                             Button {
                                 if isOn {
