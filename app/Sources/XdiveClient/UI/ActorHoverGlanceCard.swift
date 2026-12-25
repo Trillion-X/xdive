@@ -2579,6 +2579,13 @@ public final class ActorHoverGlanceController: ObservableObject {
         watchForClose()
     }
 
+    /// Unfolds every character there is, as a click on the face does.
+    func chooseCharacter() {
+        state.messageExpanded = false
+        state.characterExpanded = true
+        interactionChanged(true)
+    }
+
     // MARK: Closing a card you opened with a click
 
     /// It closes on Escape, on a click elsewhere, and once your pointer has left it, unless you have begun something in it.

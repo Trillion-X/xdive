@@ -125,7 +125,8 @@ struct AvatarCharacterTests {
         var twin = actors[3]
         twin.name = "Ada"
         AvatarStyleStore.shared.know([actors[0], twin])
-        #expect(AvatarStyleStore.shared.character(for: "Ada") == nil)
+        let nobodys = AvatarStyleStore.shared.character(for: "Ada")
+        #expect(nobodys != AvatarStyleStore.shared.character(for: actors[0].id) && nobodys != AvatarStyleStore.shared.character(for: twin.id))
         #expect(AvatarStyleStore.shared.character(for: actors[0].id)?.text == "emoji/🦊")
 
         // A set that is gone leaves the face everybody has.
@@ -339,7 +340,7 @@ struct AvatarCharacterTests {
             store.keepCharacter = nil
             Self.forget()
         }
-        let ada = AppState.parseActors(from: Self.rows(given: []))[0]
+        let ada = AppState.parseActors(from: Self.rows(given: []))[0], own = store.character(for: ada.id)
         let glance = ActorHoverGlanceController(hoverDelayMs: 0, captureSnapshot: { _, _ in nil })
         glance.ordersPanelFront = false
         // A card opened by a click closes once the pointer leaves it, and the person is using theirs.
@@ -378,7 +379,7 @@ struct AvatarCharacterTests {
             print("MEASURED characters: the card's face changed by \(changed)")
             #expect(changed > 0.1 && kept.isEmpty, "\(changed)")
             store.stopTrying(AvatarCharacter(set: "bright-badge-animals", name: "alligator"))
-            #expect(store.character(for: ada.id) == nil)
+            #expect(own != nil && store.character(for: ada.id) == own)
 
             try Self.pressControl("alligator", in: try Self.panel(of: glance).contentView)
             try await Self.settleCard(glance)

@@ -202,7 +202,7 @@ public final class LiveCursor: ObservableObject, Identifiable {
 @MainActor
 public final class LiveCursors: ObservableObject {
     /// What you can do with a cursor.
-    public enum Touch: Sendable { case write, everything }
+    public enum Touch: Sendable { case write, character, everything }
     public static let usualParts: Set<CursorSettings.Part> = [.arrow, .face, .news]
     /// Instead of the name of a motion: it holds still.
     public static let noMotion = "none"

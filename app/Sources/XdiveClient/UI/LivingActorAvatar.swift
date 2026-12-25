@@ -388,16 +388,16 @@ public struct LivingActorAvatar: View {
 
     /// Resolved avatar style: explicit override -> environment override -> live user preference.
     public var effectiveStyle: AvatarStylePreference {
-        styleOverride ?? styleOverrideEnv ?? character?.style ?? styleStore.style
+        styleOverride ?? styleOverrideEnv ?? character?.style ?? styleStore.style ?? .illustratedCharacter
     }
 
-    /// The picture this AI was given, unless whoever draws it asks for a style.
+    /// The character this AI has, unless whoever draws it asks for a style.
     private var character: AvatarCharacter? {
-        styleOverride == nil && styleOverrideEnv == nil ? styleStore.character(for: actorId) : nil
+        styleOverride == nil && styleOverrideEnv == nil && definitionOverride == nil ? styleStore.character(for: actorId) : nil
     }
 
     /// One AI has one face, whatever name it is drawn by. Whoever asks for a style draws a picture by its name.
-    private var face: String { styleOverride == nil && definitionOverride == nil ? styleStore.face(for: actorId) : actorId }
+    private var drawnAs: String { character?.name ?? (styleOverride == nil && definitionOverride == nil ? styleStore.face(for: actorId) : actorId) }
 
     /// Resolved DATA-driven style definition from `AvatarStyleRegistry`.
     public var effectiveStyleDefinition: AvatarStyleDefinition {
@@ -405,21 +405,21 @@ public struct LivingActorAvatar: View {
     }
 
     private var traits: LivingCharacterTraits {
-        LivingCharacterTraits.forActor(face)
+        LivingCharacterTraits.forActor(drawnAs)
     }
 
     private var globTraits: GlobCharacterTraits {
-        GlobCharacterTraits.forActor(face)
+        GlobCharacterTraits.forActor(drawnAs)
     }
 
     private var geometricTraits: GeometricActorTraits {
-        GeometricActorTraits.forActor(face)
+        GeometricActorTraits.forActor(drawnAs)
     }
 
     private var vrmTraits: VrmActorTraits {
         let requestedModel = effectiveStyle.canonicalId
         let overrideId = requestedModel == "vrm" ? nil : requestedModel
-        return VrmActorTraits.forActor(face, registry: styleStore.registry, modelIdOverride: overrideId)
+        return VrmActorTraits.forActor(drawnAs, registry: styleStore.registry, modelIdOverride: overrideId)
     }
 
     private var globEmotion: GlobEmotion {
@@ -452,7 +452,7 @@ public struct LivingActorAvatar: View {
         let activeEmotion = globEmotion
         let badgeBrand = resolvedBrand
         let badgeSize = Self.cornerBadgeSize(for: size)
-        let drawnAs = character?.name ?? face
+        let drawnAs = drawnAs
         return Group {
             if paused {
                 avatarCanvas(

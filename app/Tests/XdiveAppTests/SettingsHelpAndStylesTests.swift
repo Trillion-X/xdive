@@ -62,8 +62,7 @@ import XdiveCore
         defer { isolated.removePersistentDomain(forName: suite) }
 
         let store = AvatarStyleStore(defaults: isolated)
-        #expect(store.style == .illustratedCharacter)
-        #expect(store.style == .notion) // legacy alias compatibility
+        #expect(store.style == nil, "everybody's character comes from any family")
 
         let stylesToVerify: [AvatarStylePreference] = [
             .illustratedCharacter,

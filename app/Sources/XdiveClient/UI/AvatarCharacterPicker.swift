@@ -66,7 +66,7 @@ public struct AvatarCharacterPicker: View {
 
     public var body: some View {
         // The card's row is from when it opened. The store hears of every new list.
-        let worn: AvatarCharacter? = store.characters[actor.id.lowercased()]
+        let worn = store.worn(by: actor.id)
         VStack(alignment: .leading, spacing: Theme.Space.s8) {
             searchField
             list(worn: worn)

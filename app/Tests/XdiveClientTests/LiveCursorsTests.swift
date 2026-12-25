@@ -547,6 +547,20 @@ extension Trait where Self == HeldMotion {
         #expect(settings.isShown("present:Neon") && !settings.isShown("present:Ada") && CursorSettings(defaults: store).choices == settings.choices)
     }
 
+    /// "It can be any one": "Character…" in its menu unfolds every family in its card.
+    @Test func itsMenuShowsEveryCharacterThereIs() throws {
+        let day = try Day(), overlay = OverlayController(), card = overlay.actorHoverGlance
+        overlay.opensWindows = false
+        day.hear(Day.row("Ada"))
+        day.pass(5)
+        let ada = try #require(day["Ada"])
+        overlay.cursors.onTouch?(ada, .character)
+        #expect(card.isPresented && card.state.actor?.id == ada.actor.id && card.state.characterExpanded && !card.state.messageExpanded)
+        overlay.cursors.onTouch?(ada, .write)
+        #expect(card.state.messageExpanded && !card.state.characterExpanded)
+        card.dismissImmediately()
+    }
+
     @Test func theMenuShowsWhatYouPointAtAndKeepsWhatYouChoose() throws {
         let day = try Day()
         day.hear(Day.row("Ada"), Day.row("Neon"))
@@ -572,7 +586,7 @@ extension Trait where Self == HeldMotion {
             _ = item.target?.perform(item.action)
             day.pass(0.2)
         }
-        #expect(menu.items.map(\.title) == ["Write to Ada", "", "Hide Ada", "Hide more", "Size", "Show", "Motions", "Everyone like Ada", "", "Everything about Ada…"])
+        #expect(menu.items.map(\.title) == ["Write to Ada", "", "Hide Ada", "Hide more", "Character…", "Size", "Show", "Motions", "Everyone like Ada", "", "Everything about Ada…"])
         #expect(try item("Hide more").submenu?.items.map(\.title) == ["Everyone but Ada", "Everyone in Chat", "Everyone, until they need you", "Everyone"])
         day.pointer = CGPoint(x: 1200, y: 600)  // on the menu, away from her
         point(at: try item("Size", "Huge"))
