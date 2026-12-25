@@ -106,6 +106,21 @@ import XdiveCore
         #expect(arrived == ["Pay now", nil] && session.executor.postedCount == 0)
     }
 
+    /// Seen in the real app: "Berlin" stood in the field, the AI heard "ok", and the form was never sent.
+    @Test(arguments: [InputMode.background, .drive]) func aTextThatEndsWithReturnPressesIt(mode: InputMode) {
+        let (executor, poster) = hands(mode) { nil }
+        func sends(_ text: String) -> [String] {
+            let before = poster.log.count
+            #expect(executor.execute(.type(text: text), mapping: nil).ok)
+            return poster.log.dropFirst(before).map { $0.0.kind == .unicode ? $0.0.text ?? "" : "\($0.0.kind.rawValue) \($0.0.key ?? "")" }
+        }
+        #expect(sends("Berlin\n") == ["Berlin\n"], "in a larger text it only begins the next line, and nobody knows what else it is")
+        executor.writesInOneLine = { _ in true }
+        #expect(sends("Berlin\n") == ["Berlin", "key_down return", "key_up return"])
+        #expect(sends("\n") == ["key_down return", "key_up return"])
+        #expect(sends("Berlin") == ["Berlin"] && executor.held.isEmpty)
+    }
+
     /// The service says which look it judged. A yes for an older one presses nothing.
     @Test func onlyTheLastLookCounts() async throws {
         let command = try JSONDecoder().decode(WireCommand.self, from: Data(#"{"cmd_id":"c2","line":"press return","judged":"c1"}"#.utf8))

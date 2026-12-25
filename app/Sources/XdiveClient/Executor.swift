@@ -508,9 +508,19 @@ public final class Executor {
     /// What a key would press right now, and whether a larger text has the keys, where a tab is a tab. Replaceable in tests.
     var buttonUnderKey: (pid_t, String, Bool) -> KeyOnButton? = { KeyOnButton.now(in: $0, key: $1, typed: $2) }
     var writesInALargerText: (pid_t) -> Bool = { AXNode.application(pid: $0).focused?.role == "AXTextArea" }
+    var writesInOneLine: (pid_t) -> Bool = { AXNode.application(pid: $0).focused.map { $0.isText && $0.role != "AXTextArea" } ?? false }
     /// The one that was judged, for the command that runs now.
     var judged: KeyOnButton?
     static let oneAtATime = "nothing was pressed: a tab can take the cursor to a button, so xdive looks again before the next key. Send the tab as a step of its own, then the rest"
+
+    /// A field of one line has no next line, so what an AI means by a line break at the end is the key.
+    private func withReturn(_ planned: [OSEvent], _ cmd: Command, _ pid: pid_t?) -> [OSEvent] {
+        guard case .type(let text) = cmd, text.last?.isNewline == true, let last = planned.last, let words = last.text, pid.map(writesInOneLine) == true else { return planned }
+        var events = Array(planned.dropLast()), rest = last
+        rest.text = String(words.dropLast())
+        if rest.text?.isEmpty == false { events.append(rest) }
+        return events + [OSEvent(.keyDown, key: "return", flags: last.flags), OSEvent(.keyUp, key: "return", flags: last.flags)]
+    }
 
     /// Return and Space press the button that has the keys, and Return in a field one of its form. Such a key is held back
     /// until that button is judged, like a click on it.
@@ -650,7 +660,7 @@ public final class Executor {
             let observed = whoGetsKeys(gets)
             let t = clock.now()
             do {
-                try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
+                try postAll(sendsKeys ? withReturn(planned, cmd, gets) : planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
             } catch is TargetLeftFront {
                 // Keys stop only on the pid path, so what went out went to the pid.
                 return ExecOutcome(ok: false, error: Self.targetChanged, via: keysTo != nil ? "pid-events" : "hid-events",
@@ -871,7 +881,7 @@ public final class Executor {
         // Fallback: events to the process; the real pointer stays put.
         let t = clock.now()
         do {
-            try postAll(planned, to: .process(pid), beforeKey: stays)
+            try postAll(withReturn(planned, cmd, pid), to: .process(pid), beforeKey: stays)
         } catch is TargetLeftFront {
             return ExecOutcome(ok: false, error: Self.targetChanged, via: "pid-events", postedAt: t, planned: planned, cursor: cursor)
         } catch let refused as RefusedKeys {
@@ -1054,7 +1064,8 @@ public final class Executor {
             guard node.isText, node.pid == app.pid else { return false }
             return window == nil || node.node(kAXWindowAttribute).map { CFHash($0.element) == window } ?? true
         }
-        guard let node = candidates.first else { return nil }
+        // Into a field of one line it would write the words and drop the Return.
+        guard let node = candidates.first, node.role == "AXTextArea" || text.last?.isNewline != true else { return nil }
         return axType(text, field: AXTextField(node), planned: planned)
     }
 
