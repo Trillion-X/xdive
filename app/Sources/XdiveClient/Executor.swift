@@ -24,6 +24,8 @@ public struct ExecOutcome: Sendable {
     /// `point #N`: the element's frame now (global points), for the overlay.
     /// Local only, never sent.
     public var area: CGRect?
+    /// The button a held-back key would press. Local only: `observed` says it.
+    var heldBack: KeyOnButton?
 
     public init(ok: Bool, error: String? = nil, via: String, postedAt: Double? = nil, observed: [String: String] = [:],
                 planned: [OSEvent] = [], cursor: CGPoint? = nil)
@@ -493,6 +495,36 @@ public final class Executor {
         AXNode.application(pid: pid).focused.map { CFEqual(node.element, $0.element) } ?? false
     }
 
+    /// What a key would press right now, and whether a larger text has the keys, where a tab is a tab. Replaceable in tests.
+    var buttonUnderKey: (pid_t, String, Bool) -> KeyOnButton? = { KeyOnButton.now(in: $0, key: $1, typed: $2) }
+    var writesInALargerText: (pid_t) -> Bool = { AXNode.application(pid: $0).focused?.role == "AXTextArea" }
+    /// The one that was judged, for the command that runs now.
+    var judged: KeyOnButton?
+    static let oneAtATime = "nothing was pressed: a tab can take the cursor to a button, so xdive looks again before the next key. Send the tab as a step of its own, then the rest"
+
+    /// Return and Space press the button that has the keys, and Return in a field one of its form. Such a key is held back
+    /// until that button is judged, like a click on it.
+    private func needsALook(_ cmd: Command, _ pid: pid_t?) -> ExecOutcome? {
+        let keys: Set<String>
+        var typed = false, movesOn = false
+        switch cmd {
+        case .press(let pressed): keys = Self.chordKeys(held.keys + pressed)
+        case .hold(let key): keys = Self.chordKeys(held.keys + [key])
+        case .type(let text) where text.contains(where: \.isWhitespace):
+            (keys, typed) = ([text.contains(where: \.isNewline) ? "return" : "space"], true)
+            movesOn = text.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false).dropFirst().contains { $0.contains(where: \.isWhitespace) }
+                && pid.map(writesInALargerText) != true
+        default: return nil
+        }
+        guard !keys.contains("cmd"), let key = ["return", "space"].first(where: keys.contains), key == "return" || !keys.contains("control") else { return nil }
+        // Each key is judged with what has the keys when it goes out, so none may move them on the way.
+        if movesOn || keys.subtracting(["control", "option", "shift"]).count > 1 { return ExecOutcome(ok: false, error: Self.oneAtATime, via: "none") }
+        guard let now = pid.map({ buttonUnderKey($0, key, typed) }) ?? KeyOnButton(), judged.map(now.isStill) != true else { return nil }
+        var out = ExecOutcome(ok: false, error: "needs_a_look", via: "none", observed: now.says)
+        out.heldBack = now
+        return out
+    }
+
     /// Marks the time this executor acts, so nothing it posts can approve
     /// the confirmation pill.
     var injected = InjectedInput.shared
@@ -603,6 +635,7 @@ public final class Executor {
                 return ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor)
             }
             typedIn = gets.flatMap(cursorsWindow)
+            if sendsKeys, let look = needsALook(cmd, gets) { return look }
             let observed = whoGetsKeys(gets)
             let t = clock.now()
             do {
@@ -854,6 +887,7 @@ public final class Executor {
             if let why = isElsewhere(pid, for: cmd) { return fail(why) }
             typedIn = cursorsWindow(pid)
         }
+        if let look = needsALook(cmd, pid) { return look }
         let stays = staysInItsWindow(cmd, typedIn?.id, pid)
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)

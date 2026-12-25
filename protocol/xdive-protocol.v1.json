@@ -2971,6 +2971,10 @@
           "description": "Only with an element line that took the safety gate's fast path: act through AX only. If the element refuses AX focus, refuse the line with `ax_focus_failed` instead of clicking or typing at its centre; the brain checks it the normal way and sends it again without this flag.",
           "type": "boolean"
         },
+        "judged": {
+          "type": "string",
+          "description": "Only with a key the client held back with `needs_a_look`, because it would press a button: the `cmd_id` it was held back from. The button is judged now, and the key goes out if it would still press the same."
+        },
         "image": {
           "description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",
           "type": "object",

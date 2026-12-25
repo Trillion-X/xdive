@@ -1441,6 +1441,9 @@ impl ComputerRpcHub {
             let stale_retries_allowed = resolver_policy.stale_target_retry_limit;
             let mut stale_attempt = 0u32;
             let mut active_line = plain.clone();
+            // The app didn't send the key: it would press a button, and that is judged first.
+            let mut held_back: Option<HeldKey> = None;
+            let mut looks = 0;
 
             'stale_loop: loop {
                 let mut resolved_handle: Option<(String, u32)> = None;
@@ -1643,7 +1646,8 @@ impl ComputerRpcHub {
                     let ask_the_gate = |thing: Option<&AxElementRecord>| {
                         let known = thing.map(|el| el.to_safe_json(&resolver_policy.redact_secure_roles));
                         let mut gate_cmd = cmd_input.clone();
-                        if let (Some(action), Some(known)) = (&resolved_action_name, &known) {
+                        let action = resolved_action_name.as_deref().or(held_back.as_ref().map(|_| "el_press"));
+                        if let (Some(action), Some(known)) = (action, &known) {
                             gate_cmd["verb"] = json!(action);
                             gate_cmd["element"] = known.clone();
                         }
@@ -1659,13 +1663,18 @@ impl ComputerRpcHub {
                         }))
                     };
                     let mut lies_over_another = false;
+                    let goes = |el: &AxElementRecord| ask_the_gate(Some(el)).is_ok_and(|said| said["verdict"]["action"] == "allow");
                     let thing = match (&resolved_handle, place) {
+                        _ if held_back.is_some() => held_back.as_ref().and_then(|key| {
+                            let sends = |el: &AxElementRecord| key.in_a_field && crate::owner_rules::only_sends(el.display_name());
+                            let risky = key.presses.iter().find(|el| !sends(el) && (says_nothing(el) || !goes(el)));
+                            risky.or(key.presses.iter().find(|el| !sends(el))).cloned()
+                        }),
                         (Some((table, n)), _) => self.inner.lock().ok().and_then(|g| g.element_store.lookup_element(table, *n).cloned()),
                         (None, Some(place)) => {
                             // Any of them can be the one in front, so the riskiest is judged.
                             let (here, is_over) = self.things_at(place);
                             lies_over_another = is_over;
-                            let goes = |el: &AxElementRecord| ask_the_gate(Some(el)).is_ok_and(|said| said["verdict"]["action"] == "allow");
                             let risky = here.iter().find(|el| !AREAS.contains(&el.role.as_str()) && (says_nothing(el) || !goes(el)));
                             risky.or(here.first()).cloned()
                         }
@@ -1675,7 +1684,7 @@ impl ComputerRpcHub {
                     let holds_the_mouse = verb == "hold" && cmd_input["key"] == "mouse";
                     let is_unknown = match &thing {
                         Some(el) => says_nothing(el) || lies_over_another && ask_the_gate(Some(el)).is_ok_and(|said| said["verdict"]["action"] == "allow"),
-                        None => resolved_handle.is_some() || place.is_some() || holds_the_mouse,
+                        None => resolved_handle.is_some() || place.is_some() || holds_the_mouse || held_back.as_ref().is_some_and(|key| key.presses.is_empty()),
                     };
                     let gate_resp = ask_the_gate(thing.as_ref())?;
                     let mut action = gate_resp
@@ -1745,9 +1754,12 @@ impl ComputerRpcHub {
                     let label = match &thing {
                         Some(_) if is_unknown => "", // the name of the row around it is not its own
                         Some(el) => el.display_name(),
-                        None => cmd_input["element"]["name"].as_str().unwrap_or(""),
+                        None => match held_back.as_ref().and_then(|key| key.presses.first()) {
+                            Some(el) => el.display_name(),
+                            None => cmd_input["element"]["name"].as_str().unwrap_or(""),
+                        },
                     };
-                    let rule = crate::owner_rules::check(state, &who, &apps, &verb, label);
+                    let rule = crate::owner_rules::check(state, &who, &apps, if held_back.is_some() { "press" } else { &verb }, label);
                     // What nobody can name, nobody can judge: it asks, unless a rule lets this AI or this app be.
                     if is_unknown && action == "allow" && !rule.as_ref().is_some_and(|(decision, _)| decision == "auto") {
                         action = "confirm".to_string();
@@ -1796,8 +1808,8 @@ impl ComputerRpcHub {
                             })?;
                             g.pending_confirm_waiters.insert(confirm_id.clone(), cfm_tx);
                         }
-                        let into = resolved_handle.is_some() || place.is_some();
-                        let summary = question(&active_line, &verb, cmd_input["text"].as_str(), into.then_some(label), apps.first(), &reason);
+                        let into = resolved_handle.is_some() || place.is_some() || held_back.is_some();
+                        let summary = question(&active_line, if held_back.is_some() { "press" } else { &verb }, cmd_input["text"].as_str(), into.then_some(label), apps.first(), &reason);
                         let _ = tx.send(make_rpc_envelope(
                             "computer.label.updated",
                             session_id.as_deref(),
@@ -1888,6 +1900,9 @@ impl ComputerRpcHub {
                 if let Some(ref sem_act) = resolved_action_name {
                     item["action"] = json!(sem_act);
                 }
+                if let Some(ref key) = held_back {
+                    item["judged"] = json!(key.cmd_id);
+                }
                 if let Some(fs) = frame_seq {
                     item["seq"] = json!(fs);
                     item["frame_seq"] = json!(fs);
@@ -1945,6 +1960,14 @@ impl ComputerRpcHub {
                             .get("error")
                             .and_then(|v| v.as_str())
                             .unwrap_or("command failed");
+
+                        // Judged now, and sent again. Something else may have got the keys while the person thought about it:
+                        // that is judged too, and then it's enough.
+                        if !cmd_ok && err_str == "needs_a_look" && looks < 2 {
+                            looks += 1;
+                            held_back = Some(HeldKey::read(&cmd_id, &reply["observed"]));
+                            continue 'stale_loop;
+                        }
 
                         if !cmd_ok
                             && err_str == "stale_target"
@@ -3064,6 +3087,27 @@ fn question(line: &str, verb: &str, text: Option<&str>, on: Option<&str>, app: O
     format!("{does}{place}{why}")
 }
 
+/// A Return or Space the app held back, because it would press a button.
+struct HeldKey {
+    cmd_id: String,
+    /// The button that has the keys, or for a Return in a field those of its form. Empty when nobody can tell.
+    presses: Vec<AxElementRecord>,
+    in_a_field: bool,
+}
+
+impl HeldKey {
+    fn read(cmd_id: &str, said: &Value) -> Self {
+        let text = |key: &str| said[key].as_str().filter(|text| !text.is_empty());
+        let one = |name: &str| {
+            let el = json!({ "n": 0, "stable_key": "", "role": text("role").unwrap_or("AXButton"), "title": name, "dialog": text("dialog"),
+                "enabled": true, "x": 0, "y": 0, "w": 0, "h": 0 });
+            serde_json::from_value(el).ok()
+        };
+        let presses = said["presses"].as_str().map(|names| names.split('\u{1f}').filter_map(one).collect());
+        Self { cmd_id: cmd_id.to_string(), presses: presses.unwrap_or_default(), in_a_field: said["in_a_field"] == "true" }
+    }
+}
+
 /// What only holds other things. A window called "Delete account" makes nothing in it risky.
 const AREAS: &[&str] = &["AXWindow", "AXWebArea", "AXToolbar", "AXTabGroup", "AXSheet", "AXDialog", "AXPopover", "AXMenu", "AXTable", "AXOutline", "AXList", "AXGroup"];
 
@@ -3883,6 +3927,59 @@ mod tests {
         assert_eq!(seen[..3], ["Press \"Delete account\"?"; 3]);
         assert_eq!(seen[3..6], ["Press something without a name?"; 3]);
         assert_eq!(seen[6..], ["press #2", "press #2", "click 130 215", "click 150 415", "type #3 \"hello\"", "press cmd+l"]);
+    }
+
+    /// Tab to a button, then Return: nobody was asked. Now the app says first what the key would press.
+    #[test]
+    fn a_key_that_presses_a_button_is_judged_like_a_click_on_it() {
+        let pressed = |held: Vec<Value>, line: &str| {
+            let state = Arc::new(DaemonState::new(DaemonConfig { enable_native_engines: true, ..DaemonConfig::default() }));
+            let (tell, told) = mpsc::channel::<String>();
+            state.computer_rpc().attach_session_owned("bank", true, tell);
+            let app = {
+                let state = Arc::clone(&state);
+                thread::spawn(move || {
+                    let (mut seen, mut held, mut last) = (Vec::new(), held.into_iter(), Value::Null);
+                    while let Ok(raw) = told.recv_timeout(Duration::from_millis(700)) {
+                        let env: Value = serde_json::from_str(&raw).unwrap();
+                        if env["type"] == "confirm.request" {
+                            seen.push(env["data"]["summary"].as_str().unwrap().to_string());
+                            state.computer_rpc().resolve_confirm_reply(env["data"]["confirm_id"].as_str().unwrap(), true);
+                        }
+                        if env["type"] == "computer.commands" {
+                            let cmd = &env["data"]["cmds"][0];
+                            assert_eq!(cmd["judged"], last, "it says which look it was");
+                            last = cmd["cmd_id"].clone();
+                            let result = match held.next() {
+                                Some(said) => json!({ "cmd_id": last, "ok": false, "error": "needs_a_look", "observed": said }),
+                                None => json!({ "cmd_id": last, "ok": true }),
+                            };
+                            state.computer_rpc().resolve_command_results(&json!({ "results": [result] }));
+                        }
+                    }
+                    seen
+                })
+            };
+            let heard = act(&state, line);
+            (heard, app.join().unwrap())
+        };
+        let on = |name: &str| json!({ "presses": name, "role": "AXButton" });
+        let field = |names: &str| json!({ "presses": names, "in_a_field": "true" });
+        let ok = |line: &str| format!("{line} (ok)");
+        assert_eq!(pressed(vec![], "press return"), (ok("press return"), vec![]), "it presses no button");
+        assert_eq!(pressed(vec![on("Next")], "press space"), (ok("press space"), vec![]));
+        for line in ["press return", "press space", "hold return", "type \" \""] {
+            assert_eq!(pressed(vec![on("Delete account")], line), (ok(line), vec!["Press \"Delete account\"".to_string()]), "{line}");
+        }
+        let (_, asked) = pressed(vec![on("OK").as_object().map(|o| { let mut o = o.clone(); o.insert("dialog".into(), json!("Delete “Report 12”? This cannot be undone.")); Value::Object(o) }).unwrap()], "press return");
+        assert_eq!(asked, ["Press \"OK\""]);
+        assert_eq!(pressed(vec![json!({})], "press return").1, ["Press something without a name"], "nobody can tell what has the keys");
+        assert_eq!(pressed(vec![field("Back\u{1f}Pay now")], "press return").1, ["Press \"Pay now\" (your rule: Purchases & billing)"]);
+        assert_eq!(pressed(vec![field("Attach\u{1f}Send")], "press return").1, Vec::<String>::new(), "a chat message goes out as before");
+        assert_eq!(pressed(vec![field("Send money")], "press return").1.len(), 1);
+        // While the person thought about it, another button got the keys: that is another question. Then it's enough.
+        assert_eq!(pressed(vec![on("Delete account"), on("Pay now")], "press return").1.len(), 2);
+        assert!(pressed(vec![on("Next"); 3], "press return").0.contains("needs_a_look"));
     }
 
     /// The list has the things of all windows of an app, and doesn't say which window is in front.

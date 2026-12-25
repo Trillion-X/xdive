@@ -1134,6 +1134,9 @@ public final class ClientSession {
         return true
     }
 
+    /// The key that was held back last, until the button it would press is judged.
+    private var heldBack: (cmd: String, key: KeyOnButton)?
+
     /// Set while an Insert waits for its `type` line (the brain refuses an
     /// Insert while anything else runs, so the next `type` is the Insert's).
     var insertPending = false
@@ -1868,6 +1871,7 @@ public final class ClientSession {
             let g = m.toGlobal(Double(pt.x), Double(pt.y))
             o.model.fly(to: CGPoint(x: g.x, y: g.y))
         }
+        let judged = heldBack.flatMap { $0.cmd == cmd.judged ? $0.key : nil }
         let verifyReq = pendingVerifications.removeValue(forKey: cmd.cmd_id)
         let targetApp = config.targetApp
         let boundTarget = config.isPrivate ? capturer?.bound : nil
@@ -1875,7 +1879,9 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            backend.judged = judged
             let out = backend.inItsWindow(command, mapping: mapping) { backend.execute(command, mapping: mapping) }
+            backend.judged = nil
             let verification = Self.runPostActionVerification(
                 out: out,
                 request: verifyReq,
@@ -2017,6 +2023,7 @@ public final class ClientSession {
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
+        heldBack = out.heldBack.map { (cmd.cmd_id, $0) }
         let res = commandResult(cmd, out, verification: verification)
         if let v = verification,
            mayTalk,
