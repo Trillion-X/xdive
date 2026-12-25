@@ -39,7 +39,7 @@ struct AIFitting: View {
                 GeometryReader { space in
                     AvatarCharacterPicker(actor: first, others: Array(actors.dropFirst()), width: space.size.width) { list.fitting = nil }
                 }
-                .frame(height: AvatarCharacterPicker.listHeight + 76)
+                .frame(minHeight: 200, idealHeight: AvatarCharacterPicker.listHeight + 76, maxHeight: AvatarCharacterPicker.listHeight + 76)
             }
         }
     }

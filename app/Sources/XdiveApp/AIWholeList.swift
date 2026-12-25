@@ -33,6 +33,8 @@ struct AIWholeList: View {
     static let gap: CGFloat = 2
     static let indent: CGFloat = 16
     static let maxHeight: CGFloat = 396
+    /// When something else needs the room, at least four lines stay.
+    static let leastHeight: CGFloat = 4 * rowHeight + 3 * gap
 
     @ObservedObject var list: AIList
     let ais: [(key: String, actor: ActorSeen)]
@@ -161,6 +163,21 @@ struct AIWholeList: View {
     }
 }
 
+/// As tall as what is in it wants to be, and never taller than there is room. Then the list in it gives way, so whatever
+/// stands above and below it can still be seen.
+struct GivesWay: Layout {
+    let most: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let wants = subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return wants.height > most ? subviews[0].sizeThatFits(ProposedViewSize(width: proposal.width, height: most)) : wants
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews[0].place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
+    }
+}
+
 /// The lines in their order, or making room for the ones in the air.
 private struct LinesInMotion<Line: View, Floating: View>: View {
     @ObservedObject var drag: ReorderDrag<String>
@@ -188,15 +205,15 @@ private struct LinesInMotion<Line: View, Floating: View>: View {
 
     var body: some View {
         let shown = shown
-        let length = shown.reduce(-AIWholeList.gap) { $0 + $1.length + AIWholeList.gap }
+        let length = min(AIWholeList.maxHeight, max(0, shown.reduce(-AIWholeList.gap) { $0 + $1.length + AIWholeList.gap }))
         Group {
             if shotStatic {
                 Color.clear.overlay(alignment: .top) { rows(shown) }.clipped()
             } else {
-                ScrollView(.vertical) { rows(shown) }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.never)
+                ScrollView(.vertical) { rows(shown) }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.never).modifier(ChatStreamScrollFadeModifier())
             }
         }
-        .frame(height: min(AIWholeList.maxHeight, max(0, length)))
+        .frame(minHeight: min(AIWholeList.leastHeight, length), idealHeight: length, maxHeight: length)
         .overlay(alignment: .topLeading) {
             ReorderFloat(drag, axis: .vertical) { id in
                 if let one = lines.first(where: { $0.id == id }) {

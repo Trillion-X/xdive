@@ -105,7 +105,7 @@ public struct AvatarCharacterPicker: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(height: Self.listHeight)
+        .frame(minHeight: 120, idealHeight: Self.listHeight, maxHeight: Self.listHeight)
     }
 
     /// One set: its name, and its faces beside each other.

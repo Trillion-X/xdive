@@ -303,6 +303,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
         }
+        RoomMessageToastController.shared.icon = { [weak self] in self?.statusItemButtonScreenFrame() }
         state.onPeerMessageToast = { [weak self] speakerID, speakerName, provider, harness, model, sessionTitle, text in
             Task { @MainActor in
                 RoomMessageToastController.shared.onReply = { [weak self] message in

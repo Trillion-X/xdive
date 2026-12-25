@@ -805,7 +805,9 @@ struct PopoverView: View {
             let bottomChrome: CGFloat = state.current != nil ? 0 : (liveAgents.visible.isEmpty ? 50 : 108)
             let chromeHeight: CGFloat = arrowH + 32 + 28 + 10 + 26 + 10 + 10 + bottomChrome
             let maxMiddle = max(100, (maxH - chromeHeight).rounded(.down))
-            if middleContentHeight > maxMiddle {
+            if state.aiListIsTall, !coordinatorChatExpanded, !showAddPeerLauncher, !showRoomSwitcherCard {
+                GivesWay(most: maxMiddle) { measured }
+            } else if middleContentHeight > maxMiddle {
                 ScrollView(.vertical, showsIndicators: true) {
                     measured
                 }

@@ -91,7 +91,8 @@ public enum NoticeListing {
     /// One row as one sentence for a screen reader: who, what, when, how many times, and whether it is unread.
     public static func sentence(who: String?, title: String, detail: String?, when: String, count: Int, unread: Bool) -> String {
         var parts: [String] = []
-        if let who, !who.isEmpty { parts.append(who) }
+        // A title that begins with the name says it already: "Ada needs you".
+        if let who, !who.isEmpty, !title.lowercased().hasPrefix(who.lowercased()) { parts.append(who) }
         parts.append(title.isEmpty ? NoticeKinds.untitled : title)
         if let detail, !detail.isEmpty { parts.append(detail) }
         parts.append(when)

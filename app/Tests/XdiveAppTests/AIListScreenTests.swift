@@ -296,6 +296,25 @@ extension ActorListScrollTests {
         #expect(stage.list.arrangement.row(group)?.isFolded == true, "and folds it")
     }
 
+    /// The list scrolls and nothing around it does, so the search above it and a notice below it can always be seen.
+    @Test func theWholeListGivesWayToANotice() async throws {
+        let stage = try await Stage(Made.ais(42))
+        defer { stage.close() }
+        func scrolling() -> [NSScrollView] {
+            found(NSScrollView.self, in: stage.window.contentView).filter { ($0.documentView?.frame.height ?? 0) > $0.contentView.bounds.height + 1 }
+        }
+        stage.list.isWhole = true
+        try await stage.wait(600)
+        let alone = try #require(scrolling().first?.frame.height)
+        #expect(scrolling().count == 1 && abs(alone - AIWholeList.maxHeight) < 1, "\(scrolling().map(\.frame))")
+        stage.state.shortcutNote = "Another app has the shortcut ⌥Space. Choose a different one in Settings, under Shortcuts."
+        try await stage.wait(600)
+        let beside = try #require(scrolling().first?.frame.height)
+        #expect(scrolling().count == 1 && beside < alone && beside > AIWholeList.leastHeight, "\(scrolling().map(\.frame))")
+        #expect(stage.window.frame.height <= PopoverView.maxListHeight)
+        try stage.picture("menu-whole-list-with-a-notice")
+    }
+
     /// The first group brings room above every tile, also above those that did not change.
     @Test func everyTileStandsOnOneLine() async throws {
         let stage = try await Stage(Made.ais(6))
