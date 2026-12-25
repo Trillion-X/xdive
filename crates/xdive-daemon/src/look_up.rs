@@ -344,6 +344,9 @@ impl<'a> Screen<'a> {
             return Found::Nothing(Vec::new());
         }
 
+        if let Some(found) = self.counted(&asked, near) {
+            return found;
+        }
         let readings = self.readings(&asked.words);
         let named = |reading: &Reading<'a>| {
             let hits = self.that(|thing| thing.every_name().any(|name| name.same_letters(&reading.core)));
@@ -437,6 +440,21 @@ impl<'a> Screen<'a> {
                 ways.map(|(core, roles, only_a_kind)| Reading { core: Said::of(core), roles, nth, only_a_kind }).collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    /// "Field 3" when no name says that and no field is called just "3": the third field from the top.
+    fn counted(&self, asked: &Said, near: Option<&Near<'a>>) -> Option<Found<'a>> {
+        let (number, kind) = asked.words.split_last()?;
+        let nth = number.parse().ok().filter(|nth| (1..100).contains(nth))?;
+        let kind = kind.strip_suffix(&["number".to_string()]).or_else(|| kind.strip_suffix(&["#".to_string()])).unwrap_or(kind);
+        let reading = Some(kind).filter(|kind| !kind.is_empty()).and_then(|kind| self.readings(kind).into_iter().find(|it| it.only_a_kind && it.nth.is_none()))?;
+        let number = Said::new(number);
+        let is_one = |thing: &Thing| reading.roles.iter().any(|role| role.eq_ignore_ascii_case(&thing.el.role));
+        let says_it = |thing: &Thing| thing.names.iter().any(|name| !name.text && (name.said.holds(asked) || is_one(thing) && name.said.same_letters(&number)));
+        if self.things.iter().any(says_it) {
+            return None;
+        }
+        self.choose(self.that(is_one), &Reading { nth: Some(nth), ..reading }, near, true)
     }
 
     /// "Reply next to Anna", "Save in the toolbar": the first part names the thing, the last says where.
@@ -871,6 +889,24 @@ mod tests {
             ("Ben: the new plan", "", MARK, "5"),
             ("Ben: the new plan", "", WORDS, "6"),
         ]);
+    }
+
+    /// "Field 3": what is called so, else the third one from the top. Never a field with a 3 typed in it, or the only one there is.
+    #[test]
+    fn a_kind_and_a_number_is_a_name_first_and_then_a_place() {
+        let field = |name: &'static str, y: i32, value: &str| ("AXTextField", name, json!({ "x": 50, "y": y, "value": value }));
+        let form = screen(&[field("Name", 100, "3"), field("City", 300, ""), field("Street", 200, ""), ("AXButton", "3", json!({ "y": 400 })), ("AXButton", "4", json!({ "y": 500 }))]);
+        check(&form, &[
+            ("Field 3", "", For::Action, "2"),
+            ("the field number 2", "", For::Action, "3"),
+            ("field #1", "", MARK, "1"),
+            ("Field 4", "", For::Action, "1 3 2"),
+            // A key of a calculator.
+            ("button 3", "", For::Action, "4"),
+        ]);
+        let odd = screen(&[field("Field 3", 100, ""), field("Field 1", 200, ""), field("City", 300, ""), field("Field 2 (optional)", 400, "")]);
+        check(&odd, &[("field 3", "", For::Action, "1"), ("Field 1", "", For::Action, "2"), ("Field 2", "", For::Action, "4")]);
+        check(&screen(&[field("Name", 100, "")]), &[("Field 3", "", For::Action, "none")]);
     }
 
     #[test]
