@@ -538,6 +538,27 @@ fn a_click_by_its_place_on_an_app_that_keeps_passwords_asks_nobody() {
     assert_eq!(app.act("click 130 115"), declined("Press \"Delete account\""));
 }
 
+/// Seen in the browser Dia: it pressed "Count this press" and was told "Reload", from the page of the window behind.
+#[test]
+fn a_press_by_its_place_is_told_by_what_was_pressed() {
+    let window = |name: &str, x: i32| thing("AXWindow", name, x, 0, 600, 500);
+    let mut app = App::open(vec![window("Terms", 0), window("News", 50), thing("AXButton", "Reload", 100, 100, 40, 30)]);
+    let mut told = |things: Option<Vec<Value>>, line: &str, observed: Value| {
+        if let Some(things) = things { app = App::open(things); }
+        app.is().allows = Some(true);
+        app.is().name = Some("Bank");
+        app.is().answers = [json!({ "ok": true, "observed": observed })].into();
+        app.act(line)
+    };
+    let saw = |via: &str| json!({ "via": via, "role": "AXButton", "title": "Count this press" });
+    assert_eq!(told(None, "click 110 115", saw("ax-press")), "(ok, \"Count this press\", a button)");
+    // After a click with the mouse the app says what has the keyboard.
+    assert_eq!(told(None, "click 110 115", saw("pid-events")), "(ok, but what it pressed there isn't known. Look whether it did what you meant, or name the thing)");
+    assert_eq!(told(None, "click \"Reload\"", saw("ax-press")), "(ok, \"Reload\", a button)");
+    let one = vec![window("Terms", 0), thing("AXButton", "Reload", 100, 100, 40, 30)];
+    assert_eq!(told(Some(one), "click 110 115", saw("pid-events")), "(ok, \"Reload\", a button)", "one window: the list knows it");
+}
+
 /// Words can go to another app than the AI thinks. It hears where they went.
 #[test]
 fn an_ai_hears_where_its_keys_went() {
