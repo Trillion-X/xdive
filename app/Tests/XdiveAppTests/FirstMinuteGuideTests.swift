@@ -380,11 +380,12 @@ import XdiveCore
         let stage = ShowStage(size: CGSize(width: 1470, height: 956), pointer: .zero), places = StepsPlaces(stage: stage), film = ShowNow(show, at: show.ends, on: stage, name: ""), home = CGPoint(x: 1200, y: 14)
         somebodyComes()
         let guide = guide(at: .hi, onStage: true), goal = StepsLight.Goal(guide, after: film, show, places, at: nil) { $0 }
-        #expect(goal.light.on == CGPoint(x: 515, y: 360) && goal.opens.isEmpty)
+        let there = try #require(world.somebody.map { CGPoint(x: $0.at.midX, y: $0.at.midY) })
+        #expect(goal.light.on == there && abs(there.x - 735) < 1 && goal.opens.isEmpty, "whoever is here comes into the light, wherever they were before")
         var light = StepsLight(after: film, isLit: false)
         #expect(light.light.dark == 0 && light.mark.seen == 0)
         for at in 1...240 { light.go(to: goal, at: Double(at) / 60, by: 1 / 60, home: home, unit: stage.unit) }
-        #expect(abs(light.light.dark - goal.light.dark) < 0.01 && hypot(light.light.on.x - 515, light.light.on.y - 360) < 1 && light.mark.seen > 0.99)
+        #expect(abs(light.light.dark - goal.light.dark) < 0.01 && hypot(light.light.on.x - there.x, light.light.on.y - there.y) < 1 && light.mark.seen > 0.99)
         light.rise(at: 4)
         for at in 241...(240 + Int(StepsLight.day * 60) + 1) { light.go(to: goal, at: Double(at) / 60, by: 1 / 60, home: home, unit: stage.unit) }
         #expect(light.light.dark < 0.01 && light.mark.seen == 0 && hypot(light.mark.at.x - home.x, light.mark.at.y - home.y) < 1, "the mark is in its icon, and the desktop is as it was")
