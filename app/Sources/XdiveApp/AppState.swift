@@ -1880,6 +1880,9 @@ final class AppState: ObservableObject {
         // Nothing is captured or sent before the user accepted the disclosure.
         guard disclosureAccepted else {
             status = .off
+            // Whoever said "Later" in the first minute is asked when they want something that needs it. Until then the service runs alone.
+            let isWanted = live || wantsLive || demo == .running || !pendingText.isEmpty
+            guard isWanted || consent.accepted != nil else { return serveOnly() }
             needsDisclosure = true
             showDisclosure()
             return

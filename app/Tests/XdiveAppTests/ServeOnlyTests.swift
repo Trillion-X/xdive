@@ -37,9 +37,21 @@ import Testing
         var asked = 0
         state.showDisclosure = { asked += 1 }
         state.serveOnly()
-        state.connect()
+        state.ask("What is on my screen?", replay: true)
         #expect(asked == 1 && state.needsDisclosure && state.session == nil)
+        state.startListening()
+        #expect(asked == 2 && state.session == nil && !state.listening)
         #expect(started() == ["fake:demo"])
+    }
+
+    /// The next start of the app, a closed window, a changed setting: xdive connects by itself, and nobody asked for anything.
+    @Test func whoSaidLaterIsLeftInPeaceAndStillSeesTheirAIs() {
+        let (state, started) = newPerson()
+        var asked = 0
+        state.showDisclosure = { asked += 1 }
+        state.connect()
+        #expect(asked == 0 && !state.needsDisclosure && state.session == nil && state.status == .off)
+        #expect(started() == ["fake:demo"] && state.brainAccounts.isEmpty, "everybody at work has a cursor")
     }
 
     @Test func afterItTheServiceGetsWhatThePersonChose() {
