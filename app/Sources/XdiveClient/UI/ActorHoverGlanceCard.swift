@@ -1414,7 +1414,7 @@ public struct ActorHoverGlanceCard: View {
     nonisolated static func doing(_ work: String?, title: String?, hasPicture: Bool, isAtWork: Bool = false) -> String? {
         let work = work?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !work.isEmpty, !["connected live", "standing by", "on the call", "ready on their own workspace"].contains(work.lowercased()) else {
-            return hasPicture || isAtWork ? nil : "Not working"
+            return hasPicture || isAtWork ? nil : "Waiting for you"
         }
         return work.lowercased() == title?.lowercased() ? nil : work
     }
