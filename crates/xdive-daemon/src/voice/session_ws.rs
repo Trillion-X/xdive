@@ -2488,7 +2488,7 @@ fn handle_text_frame(
         }
 
         "computer.command.results" => {
-            sess.screen.resolve_command_results(data);
+            sess.screen.take_from(&sess.session_id, |hub| hub.resolve_command_results(data));
         }
 
         "ax.result" | "ax.elements" => {

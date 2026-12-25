@@ -1195,6 +1195,30 @@ fn an_ai_cannot_allow_itself_to_drive_the_pointer() {
     assert_eq!(app.call(json!({ "lines": ["click Next"] })), json!(ONLY_THE_PERSON_ALLOWS_DRIVE));
 }
 
+/// The person changes what AIs may see, so another session begins. A step or a question of the one before ends then, and
+/// what that one still says reaches nobody.
+#[test]
+fn a_step_of_the_session_before_ends_when_the_next_begins() {
+    for (line, said, asked) in [("click Next", "(error: xDive did not say in time whether it happened", "press #2 of e1"), ("click \"Delete account\"", "did not answer", "Press \"Delete account\"?")] {
+        let app = App::open(bank());
+        app.is().is_busy = true;
+        let hub = app.state.computer_rpc();
+        thread::scope(|all| {
+            let step = all.spawn(|| (app.call(json!({ "client": "a", "lines": [line], "confirm_timeout_ms": 20_000, "timeout_ms": 20_000 })), Instant::now()));
+            while !app.is().seen.iter().any(|seen| seen == asked) {
+                thread::yield_now();
+            }
+            let began = Instant::now();
+            hub.attach_session_owned("the next one", true, app.tell.clone());
+            let (answer, ended) = step.join().unwrap();
+            assert!(answer[0].as_str().unwrap().contains(said), "{answer}");
+            assert!(ended - began < Duration::from_secs(5), "{line} waited {:?}", ended - began);
+        });
+        let g = hub.lock();
+        assert!(g.pending_cmd_waiters.is_empty() && g.pending_confirm_waiters.is_empty() && g.pending_ax_waiters.is_empty());
+    }
+}
+
 /// What an AI gets when it looks, waiting at most so long: the number of the picture, or why there is none.
 fn sees(state: &DaemonState, ms: u64) -> Result<u64, String> {
     let seen = state.computer_rpc().op_observe(state, json!({ "timeout_ms": ms }).as_object().unwrap());
