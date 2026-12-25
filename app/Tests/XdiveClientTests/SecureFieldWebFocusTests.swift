@@ -471,6 +471,7 @@ import XdiveCore
         m.trusted = { true }
         m.background = { c.queued.append($0) }
         m.focused = { _ in .webArea(page: page) }
+        (m.inFocus, m.windows, m.isRunning) = ({ nil }, { [] }, { _ in true })
         m.scan = { _ in .init(rects: [CGRect(x: 1, y: 2, width: 30, height: 10)]) }  // another field of the app
         m.checkPage = { c.checked.append($0); return c.result }
         return (m, c)
@@ -485,7 +486,8 @@ import XdiveCore
         #expect(c.checked == [2])
         // Clean: sent, with the app's other password fields masked.
         #expect(m.verdict(.app(42)) == .mask([CGRect(x: 1, y: 2, width: 30, height: 10)]))
-        #expect(m.verdict(.screen(front: nil)) == .mask([]))  // no app to scan, but the page is clean
+        (c.t, m.windows) = (0.3, { [.init(pid: 1, rect: .zero)] })
+        #expect(m.verdict(.screen(front: nil)) == .mask([]))  // that app is not on the screen, and the page is clean
     }
 
     @Test func aCleanPageKeepsFlowingWhileItIsCheckedAgain() {
@@ -532,6 +534,7 @@ import XdiveCore
         var page = 2
         let (m, c) = mask()
         m.focused = { _ in .webArea(page: page) }
+        (m.inFocus, m.windows, m.isRunning) = ({ nil }, { [] }, { _ in true })
         _ = m.verdict(.app(42))
         runAll(c)
         guard case .mask = m.verdict(.app(42)) else { Issue.record("held"); return }

@@ -603,7 +603,11 @@ final class LiveSurfaceShareController: ObservableObject {
         )
         let shared = selectedScopeTarget
         let started = await frameProducer.start(target: target, onStopped: { [weak self] why in
-            let because = why == LiveShareFrameProducer.roomClosed ? "the room closed. Start again for a new link" : "\(shared)'s window closed"
+            let because = switch why {
+            case LiveShareFrameProducer.roomClosed: "the room closed. Start again for a new link"
+            case LiveShareFrameProducer.noPicture: "macOS gives no picture of your screen"
+            default: "\(shared)'s window closed"
+            }
             Task { @MainActor [weak self] in await self?.endSharing("Sharing stopped because \(because).") }
         }, onFramePublished: { [weak self] count in
             Task { @MainActor [weak self] in
@@ -612,7 +616,8 @@ final class LiveSurfaceShareController: ObservableObject {
         })
         isStreamingMedia = started
         if !started, isSharing, self.roomID == roomID {
-            await endSharing("Nothing was shared. \(shared) isn't open.")
+            let missing = appState.flatMap { InputReadiness.blocking($0.currentPermissions(), for: .typed) }
+            await endSharing("Nothing was shared. " + (missing?.full ?? (shared.isEmpty ? "macOS gives no picture of your screen." : "\(shared) isn't open.")))
         }
     }
 

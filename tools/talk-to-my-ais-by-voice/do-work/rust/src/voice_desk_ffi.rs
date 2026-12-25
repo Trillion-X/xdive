@@ -10,9 +10,6 @@ use crate::realtime_visual::{
     condense_just_enough, line_directs_attention, RealtimeVisualPolicy,
 };
 use crate::stack_instructions::{StackInstructionsLoader, DEFAULT_MAX_FILE_BYTES};
-use crate::sub1ms_classifiers::{
-    extract_slop_features, extract_turn_features, SlopLinearModel,
-};
 use crate::talk_mode::TalkModeStateMachine;
 use base64::Engine as _;
 use serde_json::{json, Value};
@@ -332,23 +329,6 @@ pub fn handle_voice_desk_utility_op_json(raw: &str) -> Value {
                 Err(e) => json!({"ok": false, "code": e.code_string(), "error": e.to_string()}),
             }
         }
-        "sub1ms_features" => {
-            let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            let slop_feats = extract_slop_features(text);
-            let turn_feats = extract_turn_features(text);
-            let mut out = json!({
-                "ok": true,
-                "slop_features": slop_feats.to_vec(),
-                "turn_features": turn_feats.to_vec(),
-            });
-            if let Some(wp) = req.get("slop_weights_path").and_then(|v| v.as_str()) {
-                if let Ok(model) = SlopLinearModel::load_from_path(wp) {
-                    out["slop_score"] =
-                        serde_json::to_value(model.score(text, None)).unwrap_or(Value::Null);
-                }
-            }
-            out
-        }
         "stack_instructions_index" | "stack_instructions_read" | "stack_instructions_read_skill" => {
             let inst_files: Option<Vec<String>> = req
                 .get("instruction_files")
@@ -502,7 +482,7 @@ mod tests {
     use crate::memory_store::{build_fts_queries, ColdSeedsReader, MemoryHit};
     use crate::realtime_visual::{RealtimeVisualPresenter, RecordingCursorSink};
     use crate::sub1ms_classifiers::{
-        build_splash_escalation_request, parse_splash_escalation_response,
+        build_splash_escalation_request, extract_turn_features, parse_splash_escalation_response,
     };
     use std::collections::BTreeMap;
     use std::sync::Arc;
@@ -873,26 +853,10 @@ mod tests {
     }
 
     #[test]
-    fn sub1ms_classifiers_features_slop_model_and_stack_instructions() {
-        let slop_feats = extract_slop_features("Furthermore, let us delve into this comprehensive tapestry!");
-        assert!(slop_feats[12] >= 3.0); // ai_filler count
+    fn turn_features_and_stack_instructions() {
         let turn_feats = extract_turn_features("Hey xdive stop everything right now!");
         assert_eq!(turn_feats[0], 1.0); // wake_start
         assert!(turn_feats[7] >= 1.0); // stop_imperative
-
-        // Score against shipped slop_lexical_linear.json
-        let model_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../read-data/models/slop_lexical_linear.json");
-        if model_path.is_file() {
-            let model = SlopLinearModel::load_from_path(&model_path).unwrap();
-            let s_slop = model.score(
-                "Furthermore, it is worth noting that we can seamlessly leverage this robust paradigm. Hope this helps!",
-                None,
-            );
-            let s_human = model.score("yeah looks good ship it", None);
-            assert!(s_slop.prob > s_human.prob);
-            assert!(s_slop.latency_ms < 5.0);
-        }
 
         let req = build_splash_escalation_request("open safari", "test-model", None);
         assert_eq!(req["model"], "test-model");
