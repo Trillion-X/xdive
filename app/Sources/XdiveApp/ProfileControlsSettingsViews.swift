@@ -214,6 +214,7 @@ private enum SoundGestureRecorderBridge {
                 let input = engine.inputNode
                 let inputFormat = input.outputFormat(forBus: 0)
                 guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0,
+                      input.inputFormat(forBus: 0).sampleRate > 0,  // without it installTap ends the app
                       let targetFormat = AVAudioFormat(
                           commonFormat: .pcmFormatInt16,
                           sampleRate: 16_000,

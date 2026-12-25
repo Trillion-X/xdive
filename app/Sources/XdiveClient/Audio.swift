@@ -797,9 +797,7 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
                 }
             }
             let fmt = input.outputFormat(forBus: 0)
-            guard fmt.sampleRate > 0, fmt.channelCount > 0 else {
-                throw NSError(domain: "XdiveClient.Audio", code: 2, userInfo: [NSLocalizedDescriptionKey: "VPIO input format unavailable"])
-            }
+            guard Self.hasSound(fmt), Self.hasSound(input.inputFormat(forBus: 0)) else { throw Self.noMicrophone }
             converter = PCMConverter(from: fmt)
             // Use `format: nil` under VoiceProcessingIO so Core Audio matches the active VPIO bus format cleanly.
             input.installTap(onBus: 0, bufferSize: 1024, format: nil) { [weak self] buf, _ in self?.handle(buf) }
@@ -817,7 +815,7 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
                 _ = AudioUnitSetProperty(unit, kAudioOutputUnitProperty_CurrentDevice, kAudioUnitScope_Global, 0,
                                          &id, UInt32(MemoryLayout<UInt32>.size))
             }
-            let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0), node: input.outputFormat(forBus: 0))
+            guard let fmt = Self.tapFormat(hardware: input.inputFormat(forBus: 0)) else { throw Self.noMicrophone }
             converter = PCMConverter(from: fmt)
             input.installTap(onBus: 0, bufferSize: 1024, format: fmt) { [weak self] buf, _ in self?.handle(buf) }
             try engine.start()
@@ -934,11 +932,15 @@ public final class MicStreamer: MicrophoneStreaming, @unchecked Sendable {
     /// own (public #1207). After a switch to the saved device, the node's
     /// output format can still carry the output device's rate (44.1 kHz with
     /// the input at 48 kHz), and installTap then raises "format mismatch" and
-    /// the mic never starts. `PCMConverter` resamples either way. The node's
-    /// format stays the fallback when the hardware reports none.
-    static func tapFormat(hardware: AVAudioFormat, node: AVAudioFormat) -> AVAudioFormat {
-        hardware.sampleRate > 0 && hardware.channelCount > 0 ? hardware : node
-    }
+    /// the mic never starts. `PCMConverter` resamples either way.
+    /// Nil when the hardware reports none, as on a Mac without a microphone, or while macOS is too busy to open it: installTap
+    /// then ends the whole app ("Input HW format is invalid"), whatever format it is given.
+    static func tapFormat(hardware: AVAudioFormat) -> AVAudioFormat? { hasSound(hardware) ? hardware : nil }
+
+    static func hasSound(_ format: AVAudioFormat) -> Bool { format.sampleRate > 0 && format.channelCount > 0 }
+
+    private static let noMicrophone = NSError(domain: "XdiveClient.Audio", code: 2, userInfo: [
+        NSLocalizedDescriptionKey: "macOS gives no sound from a microphone right now. Check it in System Settings > Sound > Input, then try again."])
 
     public func stop() {
         if keepOpenForListeners() { return }
