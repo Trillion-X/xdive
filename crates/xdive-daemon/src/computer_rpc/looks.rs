@@ -5,7 +5,7 @@
 
 use super::marks::{part, part_of};
 use super::things::Asking;
-use super::{line::on, text, who, yes, base64_encode, ComputerRpcHub, NO_PICTURE_YET};
+use super::{line::on, text, who, yes, base64_encode, ComputerRpcHub, COMES_BACK_WITHIN, NO_PICTURE_YET};
 use crate::check_verifier::{diff_frame_bytes, FrameDiff};
 use crate::live_pictures::{Image, Known, Part, Since, Wait, Whole, WAKES_WITHIN};
 use crate::look_up::{said, For};
@@ -62,6 +62,12 @@ enum Seen {
 }
 
 impl ComputerRpcHub {
+    /// How long an AI waits for the first picture when it doesn't say. With "One app", none coming mostly means that this app is
+    /// closed. The AI can open it, so it hears that soon.
+    fn first(&self) -> Duration {
+        if self.lock().only_app.is_some() { COMES_BACK_WITHIN } else { FIRST }
+    }
+
     /// Whether there is a picture of the screen an AI may see, waiting at most `most` for the first one.
     fn has_picture(&self, most: Duration) -> bool {
         if self.may_look().is_err() {
@@ -73,7 +79,7 @@ impl ComputerRpcHub {
         if is_away {
             self.live.look();
         }
-        let end = Instant::now() + if wakes { most.max(WAKES_WITHIN) } else { most };
+        let end = Instant::now() + if wakes { most.max(WAKES_WITHIN.min(self.first())) } else { most };
         loop {
             if self.live.is_here() {
                 return true;
@@ -192,7 +198,8 @@ impl ComputerRpcHub {
         let settled = yes(req, "settled");
         let changed = yes(req, "changed") || settled;
         // The first picture may still be on its way. Everything else here is about one that is there.
-        if !self.has_picture(if changed { FIRST } else { waits(FIRST) }) {
+        let first = self.first();
+        if !self.has_picture(if changed { first } else { waits(first) }) {
             return Err(none());
         }
         let (who, place) = (who(req), self.place(state, req)?);

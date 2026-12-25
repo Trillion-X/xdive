@@ -1100,6 +1100,9 @@ fn a_voice(dir: &Path) -> Arc<AtomicBool> {
             let _ = call.read(&mut [0u8; 4096]);
             let says = if gone.load(Ordering::Acquire) { "500 No" } else { "200 OK" };
             let _ = write!(call, "HTTP/1.1 {says}\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{{\"ok\":true}}");
+            // The question comes in more than one piece. A connection closed with a piece unread breaks off, answer and all.
+            let _ = call.shutdown(std::net::Shutdown::Write);
+            while call.read(&mut [0u8; 4096]).is_ok_and(|read| read > 0) {}
         }
     });
     is_gone

@@ -1100,8 +1100,10 @@ fn what_was_seen_before_is_gone_when_a_session_ends_or_another_begins() {
     hub.attach_session_owned("one app", true, tell.clone());
     shows_nothing("from the session before");
     hub.sync_share(Some("app"), Some("Notes"));
-    let why = sees(&state, 50).unwrap_err();
+    let asked = Instant::now();
+    let why = hub.op_observe(&state, &Map::new()).unwrap_err().message().to_string();
     assert!(why.contains("only Notes") && why.contains("open \"Notes\""), "{why}");
+    assert!(asked.elapsed() < Duration::from_secs(4), "it waited {:?} to hear that Notes is closed", asked.elapsed());
     shows("again");
     hub.detach_session("again");
     shows_nothing("after the end");
