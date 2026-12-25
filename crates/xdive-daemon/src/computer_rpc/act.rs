@@ -52,6 +52,8 @@ struct Aim {
     /// `el_press` and the like for a thing, empty for a place.
     action: &'static str,
     on: Vec<AxElementRecord>,
+    /// Nothing else there looks like one of these.
+    is_alone: bool,
     /// What its Return or Space does.
     key: Option<ByKey>,
     /// The title of the window that has the keyboard.
@@ -59,6 +61,14 @@ struct Aim {
     /// It presses something, and nobody can tell what.
     is_unknown: bool,
     place: Option<(i32, i32)>,
+}
+
+impl Aim {
+    /// Surely what an earlier look found: it differs in its number at most, and neither time anything looked like it.
+    fn is_still(&self, before: &Aim) -> bool {
+        let but_the_number = |el: &AxElementRecord| AxElementRecord { n: 0, ..el.clone() };
+        self.is_alone && before.is_alone && self.on.iter().map(but_the_number).eq(before.on.iter().map(but_the_number))
+    }
 }
 
 /// A key does what a click does: it presses the thing that has the keyboard, or the button its window keeps for Return. Or it
@@ -289,6 +299,7 @@ impl Call<'_> {
         }
         let (mut tries, mut looks) = (self.policy.stale_target_retry_limit + 1, 0);
         (self.held_back, self.allowed) = (None, None);
+        let mut before: Option<Aim> = None;
         loop {
             let aim = match self.aim(line) {
                 Ok(aim) => aim,
@@ -297,6 +308,9 @@ impl Call<'_> {
                     return Ok(Did::not(format!("error: {said}")));
                 }
             };
+            if before.take().is_some_and(|before| !aim.is_still(&before)) {
+                self.allowed = None; // the yes was for the one before, and this may be the next one in its place
+            }
             if let (Some((x, y)), "type", None) = (aim.place, line.verb.as_str(), &aim.handle) {
                 // Only the picture shows the field: click it, then type.
                 let click = Line { verb: "click".to_string(), on: vec![On::Place(x.into(), y.into())], ..Line::default() };
@@ -320,6 +334,7 @@ impl Call<'_> {
                 Did { failed: Some(why), .. } if why == "stale_target" && tries > 1 && !line.on.is_empty() => {
                     tries -= 1;
                     self.fallbacks.push(json!({ "rung_id": self.via, "reason": "stale_target_retry" }));
+                    before = Some(aim);
                 }
                 // Judged now, and sent again. Something else may have got the keys while the person thought about it: that is
                 // judged too, and then it is enough.
@@ -338,7 +353,7 @@ impl Call<'_> {
     fn aim(&mut self, line: &Line) -> Result<Aim, NoThing> {
         let mut places: Vec<(i32, i32)> = Vec::new();
         let mut on: Vec<AxElementRecord> = Vec::new();
-        let mut handle = None;
+        let (mut handle, mut is_alone) = (None, true);
         for (at, what) in line.on.iter().enumerate() {
             if let On::Place(x, y) = what {
                 places.push((x.round() as i32, y.round() as i32));
@@ -351,6 +366,7 @@ impl Call<'_> {
             };
             let found = self.hub.meant(Asking { state: self.state, who: &self.who, policy: &self.policy }, what, want, None)?;
             handle = found.handle();
+            is_alone &= found.is_alone;
             self.attempts.extend(found.attempts);
             self.via = found.via;
             places.push((found.x, found.y));
@@ -406,7 +422,7 @@ impl Call<'_> {
             Some((_, n)) => line.for_thing(*n),
             None => (line.for_places(&places), ""),
         };
-        Ok(Aim { wire, handle, action, on, key, window, is_unknown, place })
+        Ok(Aim { wire, handle, action, on, is_alone, key, window, is_unknown, place })
     }
 
     /// What xDive's own check says about something that is done to these things.
@@ -595,6 +611,10 @@ impl Call<'_> {
         }
         if answer["error"] == NEEDS_A_LOOK {
             self.held_back = Some(HeldKey::read(id, &answer["observed"]));
+        }
+        // The app says what became of the thing: it is gone, it moved, it is called something else. Without that only the list is old.
+        if answer["error"] == "stale_target" && !answer["observed"]["detail"].is_null() {
+            self.allowed = None;
         }
         let did = match (answer["ok"] == true, expected) {
             (true, _) if self.mode == "dry-run" && !line.touches_nothing() => {

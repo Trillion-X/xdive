@@ -1400,7 +1400,7 @@ public final class Executor {
                 if out.ok { out.cursor = center }
                 return out
             }
-            var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus, axOnly: axOnly,
+            var out = typeIntoElement(text, isField: node.isText, pid: pid, mapping: mapping, focus: focus, axOnly: axOnly,
                                       axInsert: { self.axType(text, app: app, window: self.typedIn?.id, planned: []) },
                                       clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
             if out.ok { out.cursor = center }
@@ -1420,15 +1420,17 @@ public final class Executor {
     /// posts keys to the target's pid, so it needs no such check.
     /// `axOnly`: no click at the centre; a field that refuses AX focus, or a
     /// drive-mode target that is not frontmost, refuses with `ax_focus_failed`.
+    /// Only a field is clicked: a click would press anything else, and nobody was asked about that.
     static let axFocusFailed = ExecOutcome(ok: false, error: "ax_focus_failed", via: "none",
                                            observed: ["detail": "the field refused AX focus; nothing was clicked or typed"])
 
-    func typeIntoElement(_ text: String, pid: pid_t, mapping: Mapping?, focus: () -> Bool, axOnly: Bool = false,
+    func typeIntoElement(_ text: String, isField: Bool, pid: pid_t, mapping: Mapping?, focus: () -> Bool, axOnly: Bool = false,
                          axInsert: () -> ExecOutcome?, clickCenter: () -> ExecOutcome) -> ExecOutcome {
         var clicked = false
+        func click() -> ExecOutcome { isField ? clickCenter() : ExecOutcome(ok: false, error: "takes_no_keys", via: "none") }
         if !focus() {
             if axOnly { return Self.axFocusFailed }
-            let c = clickCenter()
+            let c = click()
             guard c.ok else { return c }
             clicked = true
         }
@@ -1436,7 +1438,7 @@ public final class Executor {
         if mode == .drive && frontmostPID() != pid {
             if !clicked {
                 if axOnly { return Self.axFocusFailed }
-                let c = clickCenter()
+                let c = click()
                 guard c.ok else { return c }
             }
             guard waitFrontmost(pid) else {

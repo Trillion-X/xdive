@@ -663,6 +663,34 @@ fn a_yes_counts_for_nothing_else() {
     assert_eq!(press(Some(ok(report, "A")), vec![ok(report, "B")]), 2, "the same words in another window");
 }
 
+/// The row the person said yes to is gone, and the next one slid into its place. It looks the same, so it is a question of its own.
+#[test]
+fn a_yes_never_presses_the_next_one_in_its_place() {
+    let delete = |y: i32| { let mut el = thing("AXButton", "Delete account", 100, y, 120, 30); el["inside"] = json!("Accounts"); el };
+    let app = App::open(vec![delete(100), delete(140)]);
+    app.is().allows = Some(true);
+    app.look(json!({ "client": "a" }));
+    let asks = |line: &str, detail: Option<&str>, then: Vec<Value>| {
+        app.is().answers = [json!({ "ok": false, "error": "stale_target", "observed": { "detail": detail } })].into();
+        app.is().then = Some(then);
+        let said = app.call(json!({ "client": "a", "lines": [line], "confirm_timeout_ms": 1000 }));
+        assert!(said[0].as_str().unwrap().contains("(ok"), "{said}");
+        app.seen().into_iter().filter(|seen| seen.ends_with('?')).count()
+    };
+    assert_eq!(asks("click #1", Some("element gone"), vec![delete(100)]), 2);
+    app.is().things = vec![delete(100), delete(140)];
+    assert_eq!(asks("click #1", None, vec![delete(100)]), 2, "the app doesn't say why, but there were two");
+
+    // With one there is no mix-up, and one yes is enough when only the app's list is a new one.
+    app.is().things = vec![delete(100)];
+    let named = "click \"Delete account\"";
+    assert_eq!(asks(named, None, vec![thing("AXButton", "New", 0, 0, 10, 10), delete(100)]), 1);
+    app.is().things = vec![delete(100)];
+    assert_eq!(asks(named, Some("element gone"), vec![delete(100)]), 2, "it is gone, and another one is there");
+    assert_eq!(asks(named, None, vec![delete(300)]), 2, "it is somewhere else");
+    assert_eq!(asks(named, None, vec![delete(300)]), 1);
+}
+
 /// Where the app can't give a thing the keyboard, it clicks. That is a click, and asks like one.
 #[test]
 fn to_focus_a_place_is_a_click_on_it() {

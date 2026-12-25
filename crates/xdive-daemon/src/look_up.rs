@@ -74,15 +74,24 @@ pub fn look_up<'a>(words: &str, near: Option<&str>, want: For, table: &'a AxSnap
     }
 }
 
+/// They look the same: kind, name, place in the app.
+fn is_twin(one: &AxElementRecord, other: &AxElementRecord) -> bool {
+    one.stable_key == other.stable_key && one.inside == other.inside && one.app == other.app
+}
+
+/// Nothing else in the list looks like it.
+pub fn is_alone(el: &AxElementRecord, table: &AxSnapshotTable) -> bool {
+    table.elements.iter().filter(|other| is_twin(other, el)).nth(1).is_none()
+}
+
 /// The thing `then` was, on the screen as it is now: the same kind and name in the same place of the app. None when it is gone,
 /// or when it moved and cannot be told from its twins, those there are now and those `known` from before.
 pub fn same_thing<'a>(then: &AxElementRecord, known: &[AxElementRecord], table: &'a AxSnapshotTable) -> Option<&'a AxElementRecord> {
-    let is_twin = |el: &AxElementRecord| el.stable_key == then.stable_key && el.inside == then.inside && el.app == then.app;
-    let mut twins: Vec<_> = table.elements.iter().filter(|now| is_twin(now)).collect();
+    let mut twins: Vec<_> = table.elements.iter().filter(|now| is_twin(now, then)).collect();
     if twins.len() > 1 && twins.iter().any(|now| now.value == then.value) {
         twins.retain(|now| now.value == then.value);
     }
-    if twins.len() > 1 || known.iter().filter(|el| is_twin(el)).nth(1).is_some() {
+    if twins.len() > 1 || known.iter().filter(|el| is_twin(el, then)).nth(1).is_some() {
         twins.retain(|now| gap(now, then) == 0.0 && (now.x - then.x).abs() <= then.w / 2 && (now.y - then.y).abs() <= then.h / 2);
     }
     if twins.len() == 1 { twins.pop() } else { None }
