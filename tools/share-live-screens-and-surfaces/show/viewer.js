@@ -1121,13 +1121,14 @@ function initViewer() {
         authorization: `Bearer ${token}`,
       },
       body: body !== null ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(20_000), // whatever waits for this must not wait for good
     });
     if (res.status === 410) {
       enterEndedState();
       throw new Error('This share has ended');
     }
-    const json = await res.json();
-    if (!res.ok) throw new Error(json.error || `Request failed (${res.status})`);
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok) throw Object.assign(new Error(json.error || `Request failed (${res.status})`), { status: res.status });
     return json;
   }
 
@@ -1798,6 +1799,7 @@ function initViewer() {
       initiator,
       polite: !initiator,
       connId: connId || newConnectionId(),
+      openedAt: performance.now(),
       kind: LOCAL_CONNECTION_KIND,
       remoteKind: null,
       sframe: null,
@@ -1817,6 +1819,7 @@ function initViewer() {
       askedLastWay: false,
       failedBefore: false,
       noWay: false,
+      reached: false, // we once had a connection, this one or the one before it
     };
     const early = earlyIce.get(remoteId);
     if (early?.session === session) {
@@ -1832,10 +1835,14 @@ function initViewer() {
       entry.controlDc = pc.createDataChannel(dataChannelCfg.control.label, { ordered: true });
       wireDataChannel(entry.cursorDc, remoteId);
       wireDataChannel(entry.controlDc, remoteId);
+      // An empty lane for sound and one for a picture. When both sides then add their own at the same moment, one offer gives
+      // way to the other, and browsers can do that only if both number the lanes' parts alike, which this first offer settles.
+      for (const kind of ['audio', 'video']) pc.addTransceiver(kind, { direction: 'recvonly' });
     }
     pc.ondatachannel = (e) => {
       if (e.channel.label === dataChannelCfg.cursors.label) entry.cursorDc = e.channel;
-      else entry.controlDc = e.channel;
+      else if (e.channel.label === dataChannelCfg.control.label) entry.controlDc = e.channel;
+      else return; // from a newer app: whoever doesn't know a channel leaves it alone
       wireDataChannel(e.channel, remoteId);
     };
     pc.onicecandidate = (e) => {
@@ -1973,7 +1980,12 @@ function initViewer() {
       // once, is down, and a call on it gets no answer: whoever opens the pair starts a new one.
       if (entry.initiator && entry.worked && entry.pc.connectionState !== 'connected' && entry.pc.signalingState === 'have-local-offer') {
         closeEntry(entry);
-        freshWays().then(() => { if (!ended && roomPeers.has(entry.remoteId)) entryFor(entry.remoteId, entry.session); });
+        freshWays().then(() => {
+          if (ended || !roomPeers.has(entry.remoteId)) return;
+          const next = entryFor(entry.remoteId, entry.session);
+          next.reached = true;
+          if (next.pc.connectionState !== 'connected') cannotReach(next);
+        });
         return;
       }
       if (entry.pc.signalingState === 'have-local-offer' || entry.pc.signalingState === 'stable') negotiate(entry);
@@ -2048,6 +2060,9 @@ function initViewer() {
       clearTimeout(entry.offerWatch);
       await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
       await flushIce(entry);
+      // What this side sends goes into the answer. An offer of its own right after it would cross the other side's, and after
+      // that browsers can go on calling a picture muted that does arrive; Safari then never shows it.
+      syncTracks(entry);
       await entry.pc.setLocalDescription();
       const { type, sdp } = entry.pc.localDescription;
       const desc = { type, sdp: nameStreams(sdp) };
@@ -2072,9 +2087,8 @@ function initViewer() {
       entry.answering = false;
       if (roomKeys && !answered) offerLedger.abandonOffer(data.conn_id, data.sdp_sig);
     }
-    // Tracks this side adds now are not in the answer just sent; they need their own offer. A track
-    // whose sending direction did not survive a collision (the polite side's offer was rolled back)
-    // gets one too, so no screen is left silently receive-only.
+    // A track that found no room in the answer needs its own offer. So does one whose sending direction did not survive a
+    // collision (the polite side's offer was rolled back), so no screen is left silently receive-only.
     syncTracks(entry);
     if (localTrackNotNegotiated(entry)) negotiate(entry);
   }
@@ -2126,8 +2140,28 @@ function initViewer() {
     clearTimeout(entry.offerWatch);
     await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
     await flushIce(entry);
+    giveRefusedTracksALane(entry);
     // The kind is agreed now, so this side's own tracks can go out, in an offer of their own.
     syncTracks(entry);
+  }
+
+  // A browser puts our picture on the lane the other's comes on. The Mac app takes nothing on that one, and answers so: our
+  // picture then gets a lane of its own.
+  function giveRefusedTracksALane(entry) {
+    const offered = entry.pc.currentLocalDescription?.sdp.split(/^(?=m=)/m) ?? [];
+    for (const lane of entry.pc.getTransceivers()) {
+      const { track } = lane.sender;
+      const stream = track && [...localStreams.values()].find((s) => s.getTracks().includes(track));
+      if (!stream || lane.stopped || lane.currentDirection !== 'recvonly') continue;
+      if (!offered.some((part) => part.includes(`a=mid:${lane.mid}\r\n`) && part.includes('a=sendrecv\r\n'))) continue;
+      lane.sender.replaceTrack(null).catch(() => {});
+      lane.direction = 'recvonly';
+      const own = entry.pc.addTransceiver(track, { direction: 'sendonly', streams: [stream] });
+      if (entry.sframe && !attachMediaTransform(own.sender, 'encrypt')) {
+        entry.pc.removeTrack(own.sender);
+        reportNotSent(track);
+      }
+    }
   }
 
   async function onRemoteIce(data) {
@@ -2157,11 +2191,12 @@ function initViewer() {
   function freshWays() {
     if (Date.now() >= waysGoodUntil) {
       waysGoodUntil = Date.now() + 10_000;
-      askingForWays = api(`/rooms/${encodeURIComponent(roomId)}/ice-credentials`, null, 'GET').then((given) => {
+      const asked = api(`/rooms/${encodeURIComponent(roomId)}/ice-credentials`, null, 'GET').then((given) => {
         iceServers = given.ice_servers || iceServers;
         iceTransportPolicy = given.ice_transport_policy || 'all';
         waysGoodUntil = Date.now() + (Number(given.ttl_seconds) || 600) * 500;
       }).catch(() => {});
+      askingForWays = Promise.race([asked, sleep(5000)]); // everything the room says waits for this
     }
     return askingForWays;
   }
@@ -2207,6 +2242,7 @@ function initViewer() {
       clearTimeout(entry.goneTimer);
       entry.goneTimer = null;
       entry.worked = true;
+      entry.reached = true;
       entry.failedBefore = false;
       entry.noWay = false;
       entry.askedLastWay = false; // a way that worked and stopped is worth asking for again
@@ -2374,8 +2410,10 @@ function initViewer() {
     }
     const named = e.streams?.[0];
     pictures.set(e.track, named?.id);
-    named?.addEventListener('removetrack', refreshPicture);
+    named?.addEventListener('removetrack', noLongerSent);
+    e.track.addEventListener('mute', () => arrived.delete(e.track)); // it came, and stopped: the mark is right again
     for (const what of ['ended', 'mute', 'unmute']) e.track.addEventListener(what, refreshPicture);
+    noticeFirst(e.track);
     refreshPicture();
   }
 
@@ -2387,7 +2425,23 @@ function initViewer() {
     return named;
   }
 
-  const sends = (track) => track.readyState === 'live' && !track.muted;
+  // Chrome can go on calling a picture muted that does arrive, always so after two offers crossed on a new connection. So the
+  // picture itself decides: once one has come, the mark no longer hides it.
+  const arrived = new WeakSet();
+  function noticeFirst(track) {
+    const look = Object.assign(document.createElement('video'), { muted: true, playsInline: true, srcObject: new MediaStream([track]) });
+    look.onloadeddata = () => {
+      look.srcObject = null;
+      arrived.add(track);
+      refreshPicture();
+    };
+    look.play().catch(() => {});
+  }
+  function noLongerSent({ track }) {
+    arrived.delete(track);
+    refreshPicture();
+  }
+  const sends = (track) => track.readyState === 'live' && (!track.muted || arrived.has(track));
 
   // The picture of one screen, from here or from whoever shares it. Older pages do not name theirs: when somebody sends one
   // picture and shares one screen, that is it.
@@ -2421,7 +2475,7 @@ function initViewer() {
   function sayNoWay(actorId) {
     saidNoWay ??= [emptyTitle.textContent, emptySub.textContent];
     emptyTitle.textContent = `Can't reach ${nameOfPeer(actorId)}`;
-    emptySub.textContent = peerConnections.get(actorId)?.worked
+    emptySub.textContent = peerConnections.get(actorId)?.reached
       ? 'Their computer may be asleep or offline. The picture comes back by itself.'
       : "One of your networks blocks the call. Try another one, like a phone's hotspot.";
     videoEl.srcObject = null;
@@ -2450,7 +2504,8 @@ function initViewer() {
   }
 
   // Someone else is in the room (or came back). Connect to a new page; for a known page, only
-  // restart a connection that has failed.
+  // restart a connection that has failed, or that has got nowhere for a while: one opened while a house had
+  // no internet found no way out, and never looks for one again by itself.
   function announcePeer(peer) {
     if (!peer || !peer.actor_id || peer.actor_id === selfId || removedPeople.has(peer.actor_id) || ended) return;
     const sid = peer.session_id ?? null;
@@ -2458,8 +2513,11 @@ function initViewer() {
     const cur = peerConnections.get(peer.actor_id);
     if (cur && cur.session === sid && cur.pc.connectionState !== 'closed') {
       cur.leftRoom = false;
-      if (cur.pc.connectionState === 'failed' || cur.pc.connectionState === 'disconnected') {
-        restartConnection(cur);
+      const st = cur.pc.connectionState;
+      if (st === 'failed' || st === 'disconnected' || (st !== 'connected' && performance.now() - cur.openedAt > 5000)) {
+        restartConnection(cur).then(() => {
+          if (cur.unheard || (cur.initiator && cur.pc.signalingState === 'have-local-offer')) armOfferWatch(cur, 0);
+        });
       } else if (cur.unheard || (cur.initiator && cur.pc.signalingState === 'have-local-offer')) {
         // The other page announced itself again, so it may have missed our offer: offer again now.
         armOfferWatch(cur, 300);
@@ -2510,8 +2568,12 @@ function initViewer() {
   }
 
   // Gate H4: Streaming SSE via fetch() + ReadableStream with Authorization: Bearer (zero ?token=)
+  const ROOM_SILENT_MS = 40_000;
+  window.addEventListener('online', () => sseAbort?.abort()); // the line from before the network went is dead too
+
   async function connectBearerEventStream(onEvent) {
     sseAbort = new AbortController();
+    let silent = setTimeout(() => sseAbort?.abort(), ROOM_SILENT_MS);
     const res = await fetch(`${origin}/rooms/${encodeURIComponent(roomId)}/events`, {
       method: 'GET',
       headers: {
@@ -2519,7 +2581,7 @@ function initViewer() {
         authorization: `Bearer ${token}`,
       },
       signal: sseAbort.signal,
-    });
+    }).finally(() => clearTimeout(silent));
     if (res.status === 410) {
       enterEndedState();
       return;
@@ -2535,7 +2597,10 @@ function initViewer() {
     const decoder = new TextDecoder();
     let buffer = '';
     while (!ended) {
-      const { done, value } = await reader.read();
+      // The server says something every 15 seconds. A line that is silent for longer is dead, though the browser may
+      // not notice for minutes, and this page would miss every offer: it is opened again.
+      silent = setTimeout(() => sseAbort?.abort(), ROOM_SILENT_MS);
+      const { done, value } = await reader.read().finally(() => clearTimeout(silent));
       if (done) break;
       buffer += decoder.decode(value, { stream: true });
       let idx;
@@ -3098,7 +3163,19 @@ function initViewer() {
     // The event stream opens before the join, so nothing announced during the join is missed.
     runRoomEvents();
 
-    const joined = await api(`/rooms/${encodeURIComponent(roomId)}/join`, {});
+    // Only the server's own no ends this. A network that is away for a moment, or a server that restarts, is asked again.
+    let joined = null;
+    for (let wait = 250; !joined; wait = Math.min(wait * 2, 4000)) {
+      try {
+        joined = await api(`/rooms/${encodeURIComponent(roomId)}/join`, {});
+        if (!joined.peer) throw new Error('the answer broke off');
+      } catch (err) {
+        joined = null;
+        if (ended || (err.status && err.status < 500)) throw err;
+        await sleep(wait);
+        if (ended) return;
+      }
+    }
     selfPeer = joined.peer;
     selfId = selfPeer.actor_id || selfId;
     hostId = joined.snapshot.host_actor;
@@ -3106,6 +3183,7 @@ function initViewer() {
     iceServers = joined.snapshot.transport?.ice_servers || [];
     await freshWays();
     resolveIceReady();
+    if (ended) return;
 
     bridge?.setState({ actor: selfPeer.actor_id });
     setStatus('live', 'Live');

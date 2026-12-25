@@ -248,6 +248,8 @@ struct RoomLinkSnapshot: Equatable {
     var session: String?
     var state: RoomLinkState
     var haveLocalOffer: Bool
+    /// Long enough ago that it should have connected by now.
+    var isOld = false
 }
 
 /// Which window a window share is of. The owner's choice is a window id; a name is never used to pick one.
@@ -314,7 +316,8 @@ enum RoomPeerRules {
     /// A person joined, or is listed in a snapshot (announcePeer in viewer.js).
     static func announce(opensPair: Bool, current: RoomLinkSnapshot?, peerSession: String?) -> Announce {
         if let current, current.session == peerSession, current.state != .closed {
-            if current.state == .failed || current.state == .disconnected { return .restartIce }
+            // One opened while the house had no internet found no way out, and never looks for one again by itself.
+            if current.state == .failed || current.state == .disconnected || (current.state != .connected && current.isOld) { return .restartIce }
             return opensPair && current.haveLocalOffer ? .offerAgain : .nothing
         }
         return opensPair ? .connect : .nothing
@@ -1087,12 +1090,22 @@ public final class RoomVideoSender {
         case .connect:
             linkFor(id, session: session, connectionID: nil, opens: opens)
         case .restartIce:
-            if let link = links[id] { Task { await restart(link) } }
+            guard let link = links[id] else { break }
+            Task {
+                await restart(link)
+                if link.pc.signalingState == .haveLocalOffer { offerAgain(link) }
+            }
         case .offerAgain:
-            if let link = links[id] { armOfferWatch(link, ms: 300) }
+            if let link = links[id] { offerAgain(link) }
         case .nothing:
             break
         }
+    }
+
+    /// They are here again, or our own line is: the calls nobody could hear do not count.
+    private func offerAgain(_ link: RoomViewerLink) {
+        link.offerTries = 0
+        armOfferWatch(link, ms: 300)
     }
 
     /// The connection for this person, session and connection id. The side that opens a pair picks the id;
@@ -1112,6 +1125,8 @@ public final class RoomVideoSender {
         config.iceServers = iceServers
         config.iceTransportPolicy = iceTransportPolicy
         config.sdpSemantics = .unifiedPlan
+        // When both call at the same moment, the polite side takes its own call back. Browsers always may, this library only when told.
+        config.enableImplicitRollback = true
         guard let pc = factory.peerConnection(
             with: config,
             constraints: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil),
@@ -1132,6 +1147,11 @@ public final class RoomVideoSender {
                 }
             }
             ensureVideoSenders(link)
+            // An empty lane for sound, and one for a picture if there is none. When both sides then add their own at the same moment,
+            // one offer gives way to the other, which works only if this first offer settled how the lanes' parts are numbered.
+            let empty = RTCRtpTransceiverInit()
+            empty.direction = .recvOnly
+            for kind in link.videoSenders.isEmpty ? [RTCRtpMediaType.audio, .video] : [.audio] { _ = pc.addTransceiver(of: kind, init: empty) }
         }
         return link
     }
@@ -1336,9 +1356,20 @@ public final class RoomVideoSender {
         // Removed while the answer was posted: nothing more is set up for them.
         guard stillLinked(link) else { return }
         // Our own video goes out in an offer of its own after this answer, as viewer.js does.
-        if ensureVideoSenders(link) { await negotiate(link) }
+        // An offer of ours that gave way to theirs is gone with everything in it, so what it was for is offered again.
+        if ensureVideoSenders(link) || hasUnsent(link) { await negotiate(link) }
         gate(link)
         sendVoice(link)
+    }
+
+    /// Something of ours is not agreed on yet: a screen or our voice has no lane that sends, or no answer to us was checked.
+    private func hasUnsent(_ link: RoomViewerLink) -> Bool {
+        let ours = Set((Array(link.videoSenders.values) + [link.voiceSender].compactMap { $0 }).map(\.senderId))
+        guard !ours.isEmpty else { return false }
+        return !link.verified || link.pc.transceivers.contains { lane in
+            var way = RTCRtpTransceiverDirection.inactive
+            return ours.contains(lane.sender.senderId) && !(lane.currentDirection(&way) && [.sendOnly, .sendRecv].contains(way))
+        }
     }
 
     private func handleAnswer(_ data: [String: Any]) async {
@@ -1819,6 +1850,7 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
     let session: String?
     let initiator: Bool
     let connectionID: String
+    private let openedAt = Date()
     weak var owner: RoomVideoSender?
     var pc: RTCPeerConnection!
     var makingOffer = false
@@ -1866,7 +1898,8 @@ final class RoomViewerLink: NSObject, RTCPeerConnectionDelegate, RTCDataChannelD
         RoomLinkSnapshot(
             session: session,
             state: RoomLinkState(pc.connectionState),
-            haveLocalOffer: pc.signalingState == .haveLocalOffer
+            haveLocalOffer: pc.signalingState == .haveLocalOffer,
+            isOld: Date().timeIntervalSince(openedAt) > 5
         )
     }
 

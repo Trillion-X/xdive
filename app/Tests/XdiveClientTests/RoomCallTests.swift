@@ -11,6 +11,22 @@ private final class MemoryRoom: RoomVideoRoomTransport, @unchecked Sendable {
     private let lock = NSLock()
     private var tell: [String: @Sendable (String, [String: Any]) -> Void] = [:]
     private var here: [String] = []
+    private var cutOff: String?
+    private var unsent = 0
+    /// How many offers could not leave the one who is cut off.
+    var offersLost: Int { lock.withLock { unsent } }
+
+    /// Nothing this person sends arrives.
+    func loses(_ id: String) { lock.withLock { cutOff = id } }
+
+    /// Their line to the server is open again: the server says who is here, as it does to everybody who opens one.
+    func isBack(_ id: String) {
+        let (line, others) = lock.withLock { () -> ((@Sendable (String, [String: Any]) -> Void)?, [String]) in
+            cutOff = nil
+            return (tell[id], here.filter { $0 != id })
+        }
+        line?("room.snapshot", ["peers": others.map(person)])
+    }
 
     private func person(_ id: String) -> [String: Any] {
         ["actor_id": id, "session_id": "visit-\(id)", "display_name": id, "acl_mode": "draw", "is_host": id == "host"]
@@ -26,6 +42,12 @@ private final class MemoryRoom: RoomVideoRoomTransport, @unchecked Sendable {
             for other in others { lock.withLock { tell[other] }?("peer.joined", ["peer": person(token)]) }
             return ["peer": person(token), "snapshot": ["host_actor": "host", "peers": others.map(person)]]
         }
+        let isLost = lock.withLock { () -> Bool in
+            guard token == cutOff else { return false }
+            if route == "offer" { unsent += 1 }
+            return true
+        }
+        if isLost { throw URLError(.notConnectedToInternet) }
         if ["offer", "answer", "ice"].contains(route), var body, let to = body["to_actor"] as? String {
             (body["from_actor"], body["from_session"]) = (token, "visit-\(token)")
             lock.withLock { tell[to] }?("webrtc.\(route)", body)
@@ -177,6 +199,36 @@ private let key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"
         try await Task.sleep(for: .milliseconds(700))
         try friends[1].showsSmall([])
         #expect(await comes(within: 3) { friends[1].widths().last == MadeUpScreen.width }, "\(friends[1].widths().suffix(5))")
+    }
+
+    /// A house without internet for longer than the calls are repeated. "ana" comes before "host", so she is the one who calls.
+    @Test func whoeverWasOfflineForLongCallsAgainOnceTheyAreBack() async throws {
+        let room = MemoryRoom(), host = await host(MadeUpScreen(), room)
+        room.loses("ana")
+        let ana = try Friend("ana", room)
+        defer { [host, ana.sender].forEach { $0.stop() } }
+        #expect(await comes(within: 90) { room.offersLost >= 11 }, "she gave up: \(room.offersLost)")
+        try await Task.sleep(for: .seconds(2))
+        room.isBack("ana")
+        #expect(await comes(within: 10) { !ana.widths().isEmpty }, "she sees it again by herself")
+    }
+
+    /// Both have something to send the moment they are connected, so their calls cross and one has to give way.
+    @Test func whenBothCallAtTheSameMomentBothAreSeen() async throws {
+        for _ in 0..<3 {
+            let room = MemoryRoom(), host = await host(MadeUpScreen(), room), ana = try Friend("ana", room)
+            defer { [host, ana.sender].forEach { $0.stop() } }
+            var hostSees: [String] = []
+            host.onScreens = { hostSees = $0.map(\.surfaceID) }
+            var hers: String?
+            #expect(await comes { !ana.widths().isEmpty || ana.sender.isRunning })
+            for _ in 0..<200 where hers == nil {
+                hers = await ana.sender.share(scopeID: "entire_screen", scopeTarget: nil, title: "Hers", onEnded: { _ in })
+                if hers == nil { try await Task.sleep(for: .milliseconds(5)) }
+            }
+            let id = try #require(hers)
+            #expect(await comes(within: 30) { hostSees.contains(id) && !ana.widths().isEmpty }, "host sees \(hostSees), she got \(ana.widths().count)")
+        }
     }
 
     @Test func oneOfTwoScreensEndsAndTheOtherGoesOn() async throws {

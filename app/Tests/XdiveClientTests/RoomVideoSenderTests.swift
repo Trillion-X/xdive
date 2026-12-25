@@ -246,6 +246,18 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     #expect(RoomPeerRules.announce(opensPair: true, current: failed, peerSession: "s1") == .restartIce)
 }
 
+@Test func aConnectionOpenedWithoutInternetLooksForAWayAgain() {
+    for state in [RoomLinkState.new, .connecting] {
+        for waits in [true, false] {
+            let stuck = RoomLinkSnapshot(session: "s1", state: state, haveLocalOffer: waits, isOld: true)
+            #expect(RoomPeerRules.announce(opensPair: true, current: stuck, peerSession: "s1") == .restartIce)
+            #expect(RoomPeerRules.announce(opensPair: false, current: stuck, peerSession: "s1") == .restartIce)
+        }
+    }
+    let live = RoomLinkSnapshot(session: "s1", state: .connected, haveLocalOffer: false, isOld: true)
+    #expect(RoomPeerRules.announce(opensPair: true, current: live, peerSession: "s1") == .nothing)
+}
+
 @Test func aConnectionThatWorkedAndGetsNoAnswerIsStartedAfresh() {
     #expect(RoomPeerRules.startsAfresh(opensPair: true, worked: true, state: .disconnected, unanswered: true))
     #expect(RoomPeerRules.startsAfresh(opensPair: true, worked: true, state: .failed, unanswered: true))
