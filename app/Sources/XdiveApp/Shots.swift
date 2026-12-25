@@ -53,7 +53,7 @@ enum Shots {
 
         let w: NSWindow
         switch name {
-        case "popover", "popover-demo", "popover-idle", "popover-8-actors",
+        case "popover", "popover-idle", "popover-8-actors",
              "popover-chat-typing", "popover-chat-voice", "popover-chat-working":
             configurePopoverShot(name: name, state: state)
             let live = argv.contains("--live")
@@ -245,14 +245,7 @@ enum Shots {
     }
 
     private static func configurePopoverShot(name: String, state: AppState) {
-        if name == "popover-demo" {
-            state.provider = "Demo"
-            state.model = "demo"
-            state.tasks = []
-            state.chatgptSignIn = .chatgpt
-            state.keyIsSaved = { _ in false }
-            state.overlay.model.micLevel = 0.0
-        } else if name == "popover-idle" {
+        if name == "popover-idle" {
             state.label = .idle
             state.tasks = state.tasks.filter { $0.state != "active" }
             state.overlay.model.micLevel = 0.0
@@ -841,10 +834,7 @@ enum Shots {
     /// Sample tasks shaped like the design mock. Never saved to disk.
     static func sample() -> AppState {
         let s = AppState.shared
-        s.keyIsSaved = { _ in true }  // the sample has a working model: no Keychain read, no offer
-        s.provider = "OpenAI"
-        s.model = "gpt-6-luna"
-        s.chatgptSignIn = .missing  // and the Codex CLI is never run for a shot
+        s.keyIsSaved = { _ in true }  // no Keychain read
         s.status = .connected
         s.label = .waiting
         s.mode = .background

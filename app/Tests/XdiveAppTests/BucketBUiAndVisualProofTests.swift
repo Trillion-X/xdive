@@ -192,8 +192,6 @@ import XdiveCore
 
         let state = AppState(store: store)
         state.keyIsSaved = { _ in true }
-        state.provider = "OpenAI"
-        state.model = "gpt-5.4"
         state.status = .connected
         state.activeProfileName = "Alex Mercer"
         state.actors = [

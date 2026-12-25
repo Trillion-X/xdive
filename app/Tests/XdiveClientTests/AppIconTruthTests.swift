@@ -95,7 +95,7 @@ struct AppIconTruthTests {
     @Test func nothingIsEverLettersOnAColour() throws {
         // No logo of these exists anywhere in the app: they get a plain symbol.
         var coloured: [String] = []
-        let names = ["Zorblax Studio", "cline", "roo-code", "mastra", "amp", "harnessrouter-uhp", "custom-a2a", "github-copilot-cli"]
+        let names = ["Zorblax Studio", "harnessrouter-uhp", "custom-a2a", "custom-mcp"]
         for name in names {
             let now = try drawn(name)
             let tinted = stride(from: 0, to: now.count, by: 4).filter { at in
@@ -106,5 +106,11 @@ struct AppIconTruthTests {
             if tinted.count > 40 { coloured.append(name) }
         }
         #expect(coloured.isEmpty)
+    }
+
+    @Test func theLogosAllToolsShareAreDrawnHereToo() {
+        for name in ["cline", "roo-code", "mastra", "amp", "github-copilot-cli"] {
+            #expect(ProviderBrand.resolve(name).flatMap { ProviderLogoAssets.image(for: $0) } != nil, "\(name)")
+        }
     }
 }

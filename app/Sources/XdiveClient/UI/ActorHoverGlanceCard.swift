@@ -2066,7 +2066,7 @@ public struct ActorHoverGlanceCard: View {
                         ScreenLookTactileButton(
                             symbol: "xmark",
                             variant: .subtle,
-                            tooltip: "Cancel dictation without sending",
+                            tooltip: "Cancel",
                             accessibilityLabelText: "Cancel dictation",
                             action: { voiceDictation.cancel() }
                         )
@@ -2085,25 +2085,15 @@ public struct ActorHoverGlanceCard: View {
                             appendHoverDictatedText(spoken)
                             composerFocused = true
                         }
+                        .tooltip("Stop, and edit it first")
+                        .accessibilityLabel("Stop, and edit it first")
+                        .accessibilityAddTraits(.isButton)
 
-                        // Right-1: [✓] Finish dictating into draft
-                        ScreenLookTactileButton(
-                            symbol: "checkmark",
-                            variant: .subtle,
-                            tooltip: "Done dictating (edit before sending)",
-                            accessibilityLabelText: "Finish dictating into draft",
-                            action: {
-                                let spoken = voiceDictation.finishAndCommit()
-                                appendHoverDictatedText(spoken)
-                                composerFocused = true
-                            }
-                        )
-
-                        // Right-2: [↑] Finish dictating and send immediately
+                        // Right: [↑] Finish dictating and send immediately
                         ScreenLookTactileButton(
                             symbol: "arrow.up",
                             variant: .primary,
-                            tooltip: "Finish dictating and send",
+                            tooltip: "Send",
                             accessibilityLabelText: "Finish dictating and send to \(shortName)",
                             action: {
                                 let spoken = voiceDictation.finishAndCommit()
@@ -2118,7 +2108,7 @@ public struct ActorHoverGlanceCard: View {
                         ScreenLookTactileButton(
                             symbol: "mic.fill",
                             variant: .subtle,
-                            tooltip: "Dictate a message (won't send until Done or Send)",
+                            tooltip: "Dictate",
                             accessibilityLabelText: "Dictate message to \(shortName)",
                             action: {
                                 sendError = nil

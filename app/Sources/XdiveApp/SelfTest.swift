@@ -6,18 +6,16 @@ import XdiveCore
 /// `xdive --self-test DIR`: proves this copy of the app works on this Mac,
 /// the way a first launch would, without touching the user's setup.
 ///
-/// It picks the Demo model and asks for the dry run before anybody agreed to
-/// what is sent: the gate must hold (no brain, no session, so no frame). It
-/// then agrees the way "I understand" does, and the waiting dry run starts:
-/// the app starts its own brain (the bundled one in a DMG build) on a free
-/// loopback port and waits for the scripted plan to finish. Settings live in a
-/// throwaway defaults suite, history is off, no Keychain item is read, and the
-/// session runs without screen capture or the input tap (it sends plain gray
-/// frames, which the scripted Demo model never looks at), so no permission is
-/// asked, nothing on screen is recorded, and nothing is clicked or typed
-/// (Demo is always a dry run). No window opens.
+/// It asks for a session before anybody agreed to what is sent: the gate must
+/// hold (no brain, no session, so no frame). It then agrees the way "I
+/// understand" does, and the waiting session opens: the app starts its own
+/// brain (the bundled one in a DMG build) on a free loopback port and connects
+/// to it. Settings live in a throwaway defaults suite, history is off, no
+/// Keychain item is read, and the session runs without screen capture or the
+/// input tap (it sends plain gray frames), so no permission is asked, nothing
+/// on screen is recorded, and nothing is clicked or typed. No window opens.
 ///
-/// Writes DIR/result.json and DIR/brain.log. Exits 0 when the dry run finished.
+/// Writes DIR/result.json and DIR/brain.log. Exits 0 when the session is open.
 enum SelfTest {
     static let suite = "ai.xdive.app.selftest"
     static var started = Date()
@@ -30,7 +28,6 @@ enum SelfTest {
         store.removePersistentDomain(forName: suite)
         let port = freePort()
         store.set("ws://127.0.0.1:\(port)/v1/session", forKey: "brainURL")
-        store.set("Demo", forKey: "provider")  // never the first-model pick: no key lookup, no Codex, no Ollama
         AppState.store = store
         AppState.memoryDirectory = out.appendingPathComponent("memory", isDirectory: true)
         HistoryStore.enabled = false
@@ -44,13 +41,10 @@ enum SelfTest {
         state.brain.logURL = out.appendingPathComponent("brain.log")
         result = ["bundle": Bundle.main.bundlePath, "port": port, "ok": false]
 
-        state.useDemoModel()
-        result["provider"] = state.provider
-        result["provider_spec"] = state.providerSpec
         var disclosureRequests = 0
         state.showDisclosure = { disclosureRequests += 1 }
         result["disclosure_accepted_at_start"] = state.disclosureAccepted
-        state.runDemo()
+        state.connect()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
             let held = !state.disclosureAccepted && state.session == nil && !state.brain.running
                 && state.brain.lastCommand == nil && state.needsDisclosure && disclosureRequests > 0
@@ -63,28 +57,18 @@ enum SelfTest {
     }
 
     static func poll(_ state: AppState, out: URL, deadline: Date) {
-        if state.demo == .running && Date() < deadline {
+        if state.status != .connected && Date() < deadline {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { poll(state, out: out, deadline: deadline) }
             return
         }
         result["seconds"] = (Date().timeIntervalSince(started) * 10).rounded() / 10
-        switch state.demo {
-        case .done(let planned, let said):
-            result["ok"] = result["disclosure_gate_held"] as? Bool == true
-            result["demo"] = "done"
-            result["planned_steps"] = planned
-            result["said"] = said
-        case .failed(let why): result["demo"] = "failed: " + why
-        case .running: result["demo"] = "timed out"
-        case .idle: result["demo"] = "never started"
-        }
+        result["ok"] = state.status == .connected && result["disclosure_gate_held"] as? Bool == true
+        result["session"] = "\(state.status)"
         if let cmd = state.brain.lastCommand {
             result["brain_executable"] = cmd.executable
             result["brain_arguments"] = cmd.arguments
             result["brain_bundled"] = cmd.bundled
         }
-        let log = (try? String(contentsOf: state.brain.logURL, encoding: .utf8)) ?? ""
-        result["brain_python_line"] = log.split(separator: "\n").first { $0.hasPrefix("brain python:") }.map(String.init) ?? ""
         state.session?.close()
         state.brain.stop()
         UserDefaults.standard.removePersistentDomain(forName: suite)

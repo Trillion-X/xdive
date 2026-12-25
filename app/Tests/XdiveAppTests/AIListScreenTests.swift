@@ -296,8 +296,8 @@ extension ActorListScrollTests {
         #expect(stage.list.arrangement.row(group)?.isFolded == true, "and folds it")
     }
 
-    /// The list scrolls and nothing around it does, so the search above it and a notice below it can always be seen.
-    @Test func theWholeListGivesWayToANotice() async throws {
+    /// The list scrolls and nothing around it does, so the search above it and the notices below it can always be seen.
+    @Test func theWholeListGivesWayToNotices() async throws {
         let stage = try await Stage(Made.ais(42))
         defer { stage.close() }
         func scrolling() -> [NSScrollView] {
@@ -308,6 +308,7 @@ extension ActorListScrollTests {
         let alone = try #require(scrolling().first?.frame.height)
         #expect(scrolling().count == 1 && abs(alone - AIWholeList.maxHeight) < 1, "\(scrolling().map(\.frame))")
         stage.state.shortcutNote = "Another app has the shortcut ⌥Space. Choose a different one in Settings, under Shortcuts."
+        stage.state.updateNote = "xdive 1.4 is ready"
         try await stage.wait(600)
         let beside = try #require(scrolling().first?.frame.height)
         #expect(scrolling().count == 1 && beside < alone && beside > AIWholeList.leastHeight, "\(scrolling().map(\.frame))")

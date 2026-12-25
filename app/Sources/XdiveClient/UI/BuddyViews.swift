@@ -328,7 +328,7 @@ public struct LabelPill: View {
             } else {
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(state.dot)
+                        .fill(state == .working || state == .thinking ? Theme.Palette.ink2 : state.dot)  // red says that something is wrong
                         .frame(width: 6, height: 6)
                     if heardVoiceActive || speakerVerified {
                         Image(systemName: speakerVerified ? "checkmark.seal.fill" : "waveform")
@@ -351,7 +351,7 @@ public struct LabelPill: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Resume talking")
-            } else {
+            } else if state != .done && state != .error {  // these have nothing left to stop, and go by themselves
                 Button(action: onStop) {
                     ZStack {
                         Circle().fill(Theme.Palette.ink.opacity(0.08))
@@ -366,7 +366,7 @@ public struct LabelPill: View {
             }
         }
         .padding(.leading, 10)
-        .padding(.trailing, 5)
+        .padding(.trailing, state == .done || state == .error ? 10 : 5)
         .frame(height: state == .listening ? 30 : 28)
         .modifier(LiquidOverlaySurface(shape: Capsule(), material: .ultraThinMaterial, radius: state == .listening ? 15 : 14))
         .contentShape(Capsule())
@@ -392,7 +392,7 @@ public struct LabelPill: View {
     }
 }
 
-/// What an AI wants to do, how long is left, and Cancel / Allow. Only the person answers it.
+/// What an AI wants to do, Cancel with the time that is left, and Allow. Only the person answers it.
 public struct ConfirmPill: View {
     public let summary: String
     public let remaining: Double
@@ -415,27 +415,31 @@ public struct ConfirmPill: View {
     public var body: some View {
         let secs = Int(remaining.rounded(.up))
         HStack(spacing: 8) {
-            ZStack {
-                Circle().stroke(Theme.Palette.ink.opacity(0.10), lineWidth: 2.0)
-                Circle().trim(from: 0, to: total > 0 ? remaining / total : 0)
-                    .stroke(Theme.Palette.hold, style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
-                    .rotationEffect(.degrees(-90))
-                Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
-            }
-            .frame(width: 22, height: 22)
             CappedWidthLayout(maxWidth: 420) {
                 Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(2)
             }
-            Text("\(secs) s left").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
-            Button("Cancel", action: onCancel)
-                .buttonStyle(PillTextButton(color: Theme.Palette.ink2, filled: false))
-                .keyboardShortcut(.cancelAction)
+            // The time runs in the button it presses when nobody answers.
+            Button(action: onCancel) {
+                HStack(spacing: 6) {
+                    ZStack {
+                        Circle().stroke(Theme.Palette.ink.opacity(0.10), lineWidth: 2.0)
+                        Circle().trim(from: 0, to: total > 0 ? remaining / total : 0)
+                            .stroke(Theme.Palette.hold, style: StrokeStyle(lineWidth: 2.0, lineCap: .round))
+                            .rotationEffect(.degrees(-90))
+                        Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
+                    }
+                    .frame(width: 20, height: 20)
+                    Text("Cancel")
+                }
+            }
+            .buttonStyle(PillTextButton(color: Theme.Palette.ink2, filled: false))
+            .keyboardShortcut(.cancelAction)
             // No Return shortcut: a Return still on its way from the agent's
             // own typed line must never approve. Esc still cancels.
             Button("Allow") { onApprove(Self.buttonSource()) }
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
         }
-        .padding(.leading, 7)
+        .padding(.leading, 14)
         .padding(.trailing, 6)
         .padding(.vertical, 6)
         .modifier(LiquidOverlaySurface(shape: RoundedRectangle(cornerRadius: 18, style: .continuous), material: .ultraThinMaterial, radius: 18))

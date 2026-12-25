@@ -663,7 +663,7 @@ public struct AgentOpenInPopover: View {
                     .foregroundStyle(Theme.Palette.ink2)
                     .lineLimit(1)
                 Spacer(minLength: 4)
-                if let onChatHere {
+                if let onChatHere, !harnesses.isEmpty {
                     ScreenLookTactileButton(
                         title: "Chat here",
                         symbol: "bubble.left",
@@ -677,20 +677,9 @@ public struct AgentOpenInPopover: View {
             .padding(.top, 2)
 
             if loading && harnesses.isEmpty {
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text("Checking installed apps…")
-                        .font(Theme.Typography.caption)
-                        .foregroundStyle(Theme.Palette.ink3)
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 6)
+                WaitRing().frame(maxWidth: .infinity, minHeight: 72)
             } else if harnesses.isEmpty {
-                Text("No installed harnesses found")
-                    .font(Theme.Typography.caption)
-                    .foregroundStyle(Theme.Palette.ink3)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
+                EmptyPlace("No app here opens \(ActiveActors.shortName(for: actorName))", symbol: "macwindow", press: onChatHere == nil ? nil : "Chat here", isSmall: true) { onChatHere?() }
             } else if harnesses.count <= Self.rowsBeforeScrolling {
                 // No scroll view for a short list: it would take its full height and leave a gap under the rows.
                 harnessList

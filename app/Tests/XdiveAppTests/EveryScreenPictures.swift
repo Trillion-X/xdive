@@ -1,0 +1,475 @@
+import AppKit
+import Metal
+import QuartzCore
+import ScreenLookMacChrome
+import SwiftUI
+import Testing
+@testable import XdiveApp
+@testable import XdiveClient
+import XdiveCore
+
+/// Every screen xdive can show, in its states, light and dark, drawn into the folder that XDIVE_SHOTS names:
+///
+///     XDIVE_SHOTS=/some/folder swift test --filter EveryScreenPictures
+///
+/// Each file is named after the screen's address: `task-card--asks--dark.png`. No window opens, nothing is captured, and
+/// every name in them is made up.
+@MainActor @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["XDIVE_SHOTS"] != nil, "Draws only when XDIVE_SHOTS names a folder"))
+struct EveryScreenPictures {
+    static let folder = ProcessInfo.processInfo.environment["XDIVE_SHOTS"].map { URL(fileURLWithPath: $0) }
+    /// Draws only the screens whose name starts so.
+    static let only = ProcessInfo.processInfo.environment["XDIVE_SHOTS_ONLY"] ?? ""
+
+    /// What stands around a screen when a person sees it.
+    enum Ground { case bubble, card, none }
+
+    // MARK: How a picture is made
+
+    func draw(_ name: String, _ ground: Ground = .card, size: CGSize? = nil, turns: Int = 6, still: Bool = true, waits: Double = 0, @ViewBuilder _ screen: () throws -> some View) async throws {
+        guard Self.folder != nil, name.hasPrefix(Self.only) else { return }
+        for dark in [false, true] {
+            let screen = AnyView(try screen())
+            let around = ZStack {
+                if ground != .none { Color(nsColor: dark ? NSColor(red: 0.07, green: 0.08, blue: 0.13, alpha: 1) : NSColor(red: 0.91, green: 0.89, blue: 0.84, alpha: 1)) }
+                Group {
+                    switch ground {
+                    case .bubble:
+                        // As the hover popover pads it, with room for the triangle above.
+                        screen.environment(\.bubbleInsets, PopoverBubbleShape.insets).padding(PopoverBubbleShape.insets).padding(.top, PopoverBubbleShape.defaultArrowHeight - 2)
+                            .popoverBubble(PopoverBubbleShape(), blurs: false).padding(28)
+                    case .card:
+                        screen.background(Color(nsColor: .windowBackgroundColor)).clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
+                            .shadow(color: .black.opacity(dark ? 0.5 : 0.18), radius: 18, y: 8).padding(28)
+                    case .none: screen
+                    }
+                }
+            }
+            .environment(\.colorScheme, dark ? .dark : .light)
+            .environment(\.popoverShotStatic, still)
+            .environment(\.livingAvatarStatic, true)
+            .environment(\.profileShotStatic, still)
+            // What rises into its place stands there at once.
+            .transaction { $0.disablesAnimations = true }
+            let window = hidden(around, size: size ?? CGSize(width: 400, height: 300))
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            try await settle(window, turns)
+            if waits > 0 {
+                try await Task.sleep(for: .seconds(waits))
+                try await settle(window, 2)
+            }
+            let host = try #require(window.contentView)
+            if size == nil {
+                window.setContentSize(host.fittingSize)
+                try await settle(window, 2)
+            }
+            try save(host, "\(name)--\(dark ? "dark" : "light")")
+        }
+    }
+
+    /// A window with its title bar, as macOS draws it when it isn't in front.
+    func draw(window name: String, turns: Int = 8, _ make: () throws -> NSWindow) async throws {
+        guard Self.folder != nil, name.hasPrefix(Self.only) else { return }
+        for dark in [false, true] {
+            let window = try make()
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            try await settle(window, turns)
+            let whole = try #require(window.contentView?.superview ?? window.contentView)
+            whole.layoutSubtreeIfNeeded()
+            // The graphics chip leaves a window's frame empty.
+            let picture = try #require(whole.bitmapImageRepForCachingDisplay(in: whole.bounds))
+            whole.cacheDisplay(in: whole.bounds, to: picture)
+            try write(picture, "\(name)--\(dark ? "dark" : "light")")
+        }
+    }
+
+    private func save(_ view: NSView, _ name: String) throws {
+        view.layoutSubtreeIfNeeded()
+        try write(try #require(Self.drawn(view), "\(name)"), name)
+    }
+
+    private func write(_ picture: NSBitmapImageRep, _ name: String) throws {
+        let folder = try #require(Self.folder)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try picture.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent("\(name).png"))
+    }
+
+    private static let chip = MTLCreateSystemDefaultDevice().flatMap { device in device.makeCommandQueue().map { (device, $0) } }
+
+    /// The view as the graphics chip draws it on a screen, without a screen. `cacheDisplay` draws a symbol with several
+    /// layers in plain white, and leaves out whatever only the chip can draw.
+    static func drawn(_ view: NSView, scale: CGFloat = 2) -> NSBitmapImageRep? {
+        guard let (device, queue) = chip, let layer = view.layer else { return nil }
+        let wide = Int(view.bounds.width * scale), high = Int(view.bounds.height * scale)
+        let paper = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm, width: wide, height: high, mipmapped: false)
+        (paper.usage, paper.storageMode) = ([.renderTarget, .shaderRead], .shared)
+        guard let texture = device.makeTexture(descriptor: paper), let colours = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let renderer = CARenderer(mtlTexture: texture, options: [kCARendererColorSpace: colours, kCARendererMetalCommandQueue: queue])
+        let root = CALayer(), home = layer.superlayer, place = (layer.anchorPoint, layer.position, layer.transform)
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        root.frame = CGRect(x: 0, y: 0, width: wide, height: high)
+        view.effectiveAppearance.performAsCurrentDrawingAppearance { root.backgroundColor = NSColor.windowBackgroundColor.cgColor }
+        layer.removeFromSuperlayer()
+        root.addSublayer(layer)
+        (layer.anchorPoint, layer.position, layer.transform) = (.zero, .zero, CATransform3DMakeScale(scale, scale, 1))
+        CATransaction.commit()
+        (renderer.layer, renderer.bounds) = (root, root.bounds)
+        CATransaction.flush()
+        renderer.beginFrame(atTime: CACurrentMediaTime(), timeStamp: nil)
+        renderer.addUpdate(renderer.bounds)
+        renderer.render()
+        renderer.endFrame()
+        let last = queue.makeCommandBuffer()
+        last?.commit()
+        last?.waitUntilCompleted()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.removeFromSuperlayer()
+        (layer.anchorPoint, layer.position, layer.transform) = place
+        home?.addSublayer(layer)
+        CATransaction.commit()
+        var pixels = [UInt8](repeating: 0, count: wide * high * 4)
+        texture.getBytes(&pixels, bytesPerRow: wide * 4, from: MTLRegionMake2D(0, 0, wide, high), mipmapLevel: 0)
+        guard let picture = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: wide, pixelsHigh: high, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                                             colorSpaceName: .deviceRGB, bytesPerRow: wide * 4, bitsPerPixel: 32), let out = picture.bitmapData else { return nil }
+        // The chip counts rows from below, and blue comes first.
+        for row in 0 ..< high {
+            for column in 0 ..< wide {
+                let from = ((high - 1 - row) * wide + column) * 4, to = (row * wide + column) * 4
+                (out[to], out[to + 1], out[to + 2], out[to + 3]) = (pixels[from + 2], pixels[from + 1], pixels[from], 255)
+            }
+        }
+        return picture.retagging(with: .sRGB)
+    }
+
+    // MARK: Who is there
+
+    static func ai(_ name: String, _ provider: String, _ work: String? = nil, speaking: Bool = false, model: String? = nil, harness: String? = nil, title: String? = nil) -> ActorSeen {
+        ActorSeen(id: "present:\(name.lowercased())", name: name, voice: "af_heart", working_on: work, speaking: speaking, provider: provider, on_call: true,
+                  model: model, sessionTitle: title, lifecycle: "active", harnessId: harness)
+    }
+    static let ada = ai("Ada", "claude", "Cutting the edit", speaking: true, model: "claude-opus-5-6", harness: "claude-code", title: "Cut the forehand edit")
+    static let theo = ai("Theo", "openai", "Running the tests", model: "gpt-6-luna", harness: "codex", title: "Check the release build")
+    static let mina = ai("Mina", "gemini", nil, model: "gemini-4-pro", harness: "t3-code", title: "Plan the launch week")
+    static let eight = [ada, theo, mina] + [("Juno", "cursor"), ("Rex", "windsurf"), ("Nova", "claude"), ("Kai", "openai"), ("Ivy", "goose")].map { ai($0.0, $0.1, "Watching the deploy") }
+
+    func state(_ people: [ActorSeen] = [Self.ada, Self.theo, Self.mina]) throws -> AppState {
+        let state = try OpenedScreensTests().sampleState(in: "ai.xdive.tests.every-screen")
+        state.status = .connected
+        state.label = .idle
+        state.actors = people
+        state.consent = Disclosure.Consent(accepted: [])
+        state.controlSocketSend = { _, _, _ in ["ok": true] }
+        return state
+    }
+
+    static func step(_ line: String, _ text: String, _ status: Step.Status) -> Step { Step(id: text, line: line, text: text, status: status) }
+
+    static func task(_ title: String, _ steps: [Step], state: String = "active", began: Double = -6, ended: Double? = nil) -> TaskRecord {
+        var task = TaskRecord(id: title, title: title, state: state, started: Date().addingTimeInterval(began), ended: ended.map { Date().addingTimeInterval($0) }, mode: "background")
+        task.steps = steps
+        return task
+    }
+
+    static let steps = [step("say \"search for Jev\"", "Heard \"search for Jev\"", .done), step("click search field", "Clicked the search field", .done),
+                        step("type \"Jev\"", "Typed \"Jev\"", .done), step("press Search", "Press Search", .waiting), step("done \"Check\"", "Check the results", .todo)]
+
+    // MARK: The panel in the menu bar
+
+    @Test func thePanel() async throws {
+        func panel(_ name: String, people: [ActorSeen] = [Self.ada, Self.theo, Self.mina], chat: Bool = false, steps: Bool = false, add: Bool = false, draft: String = "", mention: Bool = false,
+                   arrow: Bool = true, waits: Double = 0, _ set: (AppState) -> Void = { _ in }) async throws {
+            let state = try state(people)
+            set(state)
+            try await draw(name, .none, waits: waits) {
+                PopoverView(state: state, maximumHeight: 900, initialStepsExpanded: steps, initialRoomChatExpanded: chat, initialAddPeerExpanded: add, initialMentionPickerOpen: mention,
+                            initialInlineChatDraft: draft, showArrow: arrow, isFloating: !arrow, onToggleDock: {})
+                    .padding(28).background(Color(nsColor: .underPageBackgroundColor))
+            }
+        }
+        try await panel("menu-bar-popover")
+        try await panel("menu-bar-popover--nobody", people: []) { $0.peerCatalog = Self.catalog }
+        try await panel("menu-bar-popover--nobody-installed", people: []) { $0.peerCatalog = PeerCatalogPayload() }
+        try await panel("menu-bar-popover--live-deaf") { ($0.listening, $0.voiceCaptureMode) = (true, .liveDuplex) }
+        try await panel("menu-bar-popover--eight", people: Self.eight)
+        try await panel("menu-bar-popover--listening") { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .turnDictate, 0.5) }
+        try await panel("menu-bar-popover--live") { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .liveDuplex, 0.5) }
+        try await panel("floating-command-panel", arrow: false)
+        try await panel("connection-notice--failed", people: []) { ($0.status, $0.brainNote) = (.unreachable("xdive isn't running"), "xdive isn't running") }
+        try await panel("connection-notice--port", people: []) { ($0.status, $0.brainNote) = (.unreachable("x"), BrainLaunch.foreignListenerNote(url: "ws://127.0.0.1:8765/v1/session")) }
+        try await panel("connection-notice--starting", people: [], waits: 1.2) { ($0.status, $0.brainNote) = (.connecting, "Starting xdive") }
+        try await panel("talk-moved-notice") { $0.talkMovedNote = "Talk moved to Control and Option, because another app uses Option and Space." }
+        try await panel("talk-moved-notice--taken") { $0.shortcutNote = "Another app uses Control and Option." }
+        try await panel("update-notice") { $0.updateNote = "xdive 1.4 is ready" }
+        try await panel("problem-or-answer-card") { ($0.answer, $0.answerIsProblem) = ("The page didn't answer. Check that you're online, then try again.", true) }
+        try await panel("problem-or-answer-card--permission") { ($0.answer, $0.answerIsProblem) = ("Screen Recording is off for xdive.", true) }
+        try await panel("peer-decision-card") {
+            $0.pendingDecisions = [CoordinatorDecisionItem(id: "d1", title: "Keep the old API for one more release?", summary: "Two apps still call it. Taking it out breaks them until they update.",
+                                                           madeBy: Self.theo.id, actorName: "Theo", choices: [.init(id: "yes", label: "Keep it", kind: "choose"), .init(id: "no", label: "Take it out", kind: "choose")])]
+        }
+        try await panel("chat-composer--writing", draft: "Check on @Ada and @Theo")
+        try await panel("chat-composer--who", draft: "@", mention: true)
+        try await panel("task-card") { $0.tasks = [Self.task("Search for Jev", Self.steps.prefix(3) + [Self.step("press Search", "Press Search", .todo)])] }
+        try await panel("task-card--asks") { $0.tasks = [Self.task("Search for Jev", Self.steps)] }
+        try await panel("task-card--steps", steps: true) { $0.tasks = [Self.task("Search for Jev", Self.steps)] }
+        try await panel("room-messages", chat: true) {
+            $0.coordinatorMessages = [("You", true, "Can somebody check the release build?"), ("Theo", false, "On it. The tests take about four minutes."), ("Ada", false, "The edit is cut. I'm rendering it now.")]
+                .enumerated().map { .init(id: "\($0.offset)", isUser: $0.element.1, senderName: $0.element.0, text: $0.element.2, partial: false, modality: "text", timestamp: Date(timeIntervalSince1970: 1_766_600_000 + Double($0.offset) * 60)) }
+        }
+        try await panel("add-peer--loading", add: true, waits: 1.2)
+        try await panel("add-peer", add: true) { $0.peerCatalog = Self.catalog }
+    }
+
+    static let catalog = PeerCatalogPayload(groups: [
+        PeerCatalogGroup(kind: "coding", label: "Coding", items: [
+            PeerCatalogItem(id: "claude-code", name: "Claude Code", harnessKind: "coding", provider: "claude", installed: true),
+            PeerCatalogItem(id: "codex", name: "Codex", harnessKind: "coding", provider: "openai", installed: true),
+            PeerCatalogItem(id: "gemini-cli", name: "Gemini CLI", harnessKind: "coding", provider: "gemini", installed: true),
+            PeerCatalogItem(id: "opencode", name: "OpenCode", harnessKind: "coding", provider: "opencode", installed: true),
+            PeerCatalogItem(id: "cursor", name: "Cursor", harnessKind: "coding", provider: "cursor", installed: false)]),
+        PeerCatalogGroup(kind: "voice", label: "Voice", items: [PeerCatalogItem(id: "gemini-live", name: "Gemini Live", harnessKind: "voice", modalities: ["duplex_audio"], provider: "gemini", installed: true)]),
+    ])
+
+    @Test func theSmallCards() async throws {
+        let state = try state()
+        let panel = PopoverView(state: state)
+        state.rooms = [RoomSummary(id: "main", name: "Main", peerCount: 3), RoomSummary(id: "launch", name: "Launch week", peerCount: 5), RoomSummary(id: "studio", name: "Studio", peerCount: 1)]
+        try await draw("room-switcher", .none) { panel.roomSwitcherCard.frame(width: 320).padding(28).background(Color(nsColor: .underPageBackgroundColor)) }
+        try await draw("filter-popover", .bubble) { panel.kindFilterList }
+        try await draw("drops-inbox-popover--empty", .bubble) { panel.dropsInboxPopoverView }
+        state.dropsInbox = [("person:sam-lee", "Notes for the review on Monday, and the two photos from the court"), ("ai:theo", "The build log")].enumerated().map {
+            LocketDropItem(id: "\($0.offset)", fromActorID: $0.element.0, toActorID: "actor:local", payloadKind: "text", text: $0.element.1, hasImage: false, strokeCount: 0, deliveredChannel: "inbox", acked: false, createdAt: nil)
+        }
+        try await draw("drops-inbox-popover", .bubble) { PopoverView(state: state).dropsInboxPopoverView }
+        try await draw("quick-drop-popover") { panel.quickDropPopoverView(for: Self.ada) }
+        for (name, link, offline) in [("", "https://join.goxdive.com/r/room-4821-live#t=default-cap&k=preview-e2ee-key", false), ("--starting", nil, false), ("--offline", nil, true)] as [(String, String?, Bool)] {
+            let share = LiveSurfaceShareController(transport: { _ in ["ok": true] })
+            (share.shareLink, share.isOffline) = (link, offline)
+            try await draw("invite-popover\(name)", .bubble) {
+                InviteHoverPopoverView(surfaceShare: share, roomDisplayName: "Studio", controlSocketPort: 1, inviteCopied: .constant(false), showShareQRPopover: .constant(false))
+            }
+        }
+        try await draw("share-qr-popover") { ShareQRCodePopoverContent(link: "https://join.goxdive.com/r/room-4821-live#t=default-cap&k=preview-e2ee-key") }
+        try await draw("screen-access-popover", .bubble) { PartyPresenceHoverContent(controller: PartyPresenceController(transport: { _ in ["ok": true] })) }
+        try await draw("sound-mixer-popover", .bubble) {
+            ScreenLookAudioMixerPanel(voiceMuted: .constant(false), voiceVolume: .constant(0.7), sfxMuted: .constant(true), sfxVolume: .constant(0.4), speaker: "Ada",
+                                      peers: [Self.ada, Self.theo], mutedActorIDs: [Self.theo.id], onTogglePeerMute: { _ in })
+        }
+        try await draw("actor-open-in-popover", .bubble) { AgentOpenInPopover(actorName: "Ada", harnesses: OpenInHoverTests.harnesses, staticRender: true, onSelect: { _ in }) }
+        try await draw("actor-open-in-popover--none", .bubble) { AgentOpenInPopover(actorName: "Ada", harnesses: [], staticRender: true, onSelect: { _ in }) }
+        try await draw("setting-help", .bubble) { SettingHelpPopoverCard(content: SettingsHelpCatalog.inputMode) }
+        let chimes = ChimesAndSchedulesSettingsSection(store: ChimesAndSchedulesStore())
+        try await draw("chime-sound-popover") { chimes.soundLibraryPopover(for: ChimeRuleItem(event_kind: "task_finished")) }
+        try await draw("notifications-popover--empty", .bubble) { NoticeCenterView(center: NoticeFeed().center, faces: .xdive, onAction: { _, _, _ in }).frame(width: 340, height: 200) }
+        try await draw("notifications-popover", .bubble) { NoticeCenterView(center: Self.notices().center, faces: .xdive, onAction: { _, _, _ in }).frame(width: 340, height: 420).environment(\.livingFaceStill, true) }
+    }
+
+    static func notices() -> NoticeFeed {
+        let feed = NoticeFeed()
+        func ai(_ id: String, _ title: String, _ provider: String, _ state: String, _ say: String) -> AIAtWork { AIAtWork(id: id, title: title, provider: provider, state: state, say: say) }
+        feed.aisAtWork([ai("atlas", "Plan the launch week", "claude", "working", "Running tests"), ai("juno", "Fix the login page", "openai", "working", "Editing code")])
+        feed.aisAtWork([ai("atlas", "Plan the launch week", "claude", "working", "Running tests"), ai("juno", "Fix the login page", "openai", "finished", "Done")])
+        feed.decisionsPending([CoordinatorDecisionItem(id: "decision:kestrel", title: "Kestrel asks", summary: "Keep the old API for one more release?", actorName: "Kestrel",
+                                                       choices: [.init(id: "yes", label: "Yes", kind: "choose"), .init(id: "no", label: "No", kind: "choose")])])
+        feed.personSaid(id: "person:sam", name: "Sam", provider: nil, text: "Can you look at the drop notes?")
+        return feed
+    }
+
+    // MARK: An AI's card, messages, what lies on the screen
+
+    @Test func cardsOfAIs() async throws {
+        let quiet = Self.mina, busy = Self.theo
+        try await draw("actor-hover-card") { ActorHoverGlanceCard(actor: busy, connectedNames: ["Theo"], installedHarnesses: OpenInHoverTests.harnesses) }
+        try await draw("actor-hover-card--quiet") { ActorHoverGlanceCard(actor: quiet, connectedNames: ["Mina"]) }
+        try await draw("actor-hover-card--needs-you") { ActorHoverGlanceCard(actor: busy, connectedNames: ["Theo"], needsAttention: true) }
+        try await draw("actor-hover-card--window") { ActorHoverGlanceCard(actor: busy, connectedNames: ["Theo"], thumbnail: PretendMac.picture("Build"), windowAppName: "Terminal", windowTitle: "Release build") }
+        try await draw("actor-hover-card--writing") { ActorHoverGlanceCard(actor: busy, connectedNames: ["Theo"], messageExpanded: .constant(true), onSendMessage: { _, _ in true }) }
+        try await draw("actor-hover-card--sound") { ActorHoverGlanceCard(actor: busy, connectedNames: ["Theo"], audioMixerExpanded: .constant(true), onToggleMute: { _ in }) }
+        try await draw("actor-hover-card--face") { ActorHoverGlanceCard(actor: busy, connectedNames: ["Theo"], characterExpanded: .constant(true)) }
+
+        let message = RoomMessageToastModel()
+        message.current = RoomToastMessage(Self.ada, text: "The edit is cut. Do you want the long version or the one-minute version first?")
+        message.isPresented = true
+        func toast(_ model: RoomMessageToastModel) -> some View {
+            RoomMessageToastView(model: model, onReply: { _ in }, onWriteTo: { _ in }, onQuiet: {}, onDismiss: {}, onHoverChanged: { _ in }).frame(width: 368, height: 128)
+        }
+        try await draw("room-message-toast", .none) { toast(message).padding(20).background(Color(nsColor: .underPageBackgroundColor)) }
+        for (name, who) in [("one", [Self.mina]), ("many", Self.eight)] {
+            let model = RoomMessageToastModel()
+            for actor in who { model.arrivals.add(actor, isNew: true) }
+            model.isPresented = true
+            try await draw("room-message-toast--joined-\(name)", .none) { toast(model).padding(20).background(Color(nsColor: .underPageBackgroundColor)) }
+        }
+    }
+
+    @Test func onTheScreen() async throws {
+        // What the companion shows at the foot of the screen, on something like a desktop.
+        let desk = LinearGradient(colors: [Color(red: 0.55, green: 0.65, blue: 0.75), Color(red: 0.83, green: 0.78, blue: 0.7)], startPoint: .top, endPoint: .bottom)
+        for (name, buddy, words) in [("listening", BuddyState.listening, "Find the invoice from"), ("paused", .paused, ""), ("thinking", .thinking, ""), ("working", .working, "Opening Mail"),
+                                     ("error", .error, "The page didn't answer"), ("done", .done, "Done")] as [(String, BuddyState, String)] {
+            let model = BuddyModel()
+            model.set(state: buddy, text: words)
+            if buddy == .listening { model.micLevel = 0.5 }
+            try await draw("screen-overlay--\(name)", .none, size: CGSize(width: 560, height: 220)) {
+                VStack(spacing: 8) {
+                    if OverlayRootView.showsBuddyOrb(state: buddy, hasConfirm: model.confirm != nil) { BuddyView(state: buddy, micLevel: 0, micBands: [], time: 1, breath: 0, burst: nil) }
+                    PillContent(model: model, time: BuddyModel.now)
+                }
+                .frame(width: 560, height: 220).background(desk)
+            }
+        }
+        // The two cards that wait for the person's press, above the pill.
+        let asks = BuddyModel(), tells = BuddyModel()
+        asks.confirm = BuddyModel.Confirm(id: "send", summary: "Press \"Send\" in Mail", total: 20, start: BuddyModel.now - 7, who: "Claude Code")
+        tells.tell("AIs can't click or type right now", button: "Keep mouse") {}
+        for (name, model) in [("waiting", asks), ("notice", tells)] {
+            try await draw("screen-overlay--\(name)", .none, size: CGSize(width: 560, height: 220)) {
+                Group {
+                    if let c = model.confirm { ConfirmPill(summary: c.words, remaining: 13, total: c.total, onApprove: { _ in }, onCancel: {}) }
+                    if let notice = model.notice { NoticePill(notice: notice) { _ in } }
+                }
+                .frame(width: 560, height: 220).background(desk)
+            }
+        }
+        let people = [Self.ada, Self.theo, Self.mina]
+        let mac = PretendMac()
+        let viewed = try state(people)
+        let viewer = SurfaceViewerController(appState: viewed, surfaceHub: ActorSurfaceStreamHub(desktops: AIDesktops.pretend(mac), captureBackend: mac))
+        defer { viewer.stop() }
+        try await draw("surface-viewer--nobody", size: CGSize(width: 980, height: 620)) { SurfaceViewerView(state: viewed, controller: viewer) }
+        let first = viewer.newDesktop(name: "Inbox", owner: people[0])
+        viewer.newDesktop(name: "Build runner", owner: people[1])
+        for _ in 0..<400 where viewer.desktops.count < 2 || !viewer.desktops.allSatisfy({ $0.state == .live }) { try await Task.sleep(for: .milliseconds(5)) }
+        viewer.open(actors: people)
+        for _ in 0..<200 where viewer.frames.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        try await draw("surface-viewer", size: CGSize(width: 980, height: 620), turns: 14) { SurfaceViewerView(state: viewed, controller: viewer) }
+        viewer.makingNew = true
+        try await draw("surface-viewer--new-desktop", size: CGSize(width: 980, height: 620), turns: 14) { SurfaceViewerView(state: viewed, controller: viewer) }
+        viewer.makingNew = false
+        viewer.landing = .desktop(first)
+        let layout = ShelfLayout(count: viewer.takers().count, screenWidth: 1728)
+        try await draw("hand-over-shelf", .none) { HandOverShelfView(controller: viewer, layout: layout).padding(24) }
+
+        let day = StepBackRoomTests.Day(["Nova", "Kai"])
+        await day.open(["Nova", "Kai"])
+        day.step.open()
+        await day.until("you are in the room") { day.room }
+        try await draw("step-back", .none, size: CGSize(width: 1728, height: 1117), turns: 10) { RoomView(day.step) }
+        day.step.goHome()
+        let alone = StepBackRoomTests.Day([], picture: nil)
+        alone.step.open()
+        await alone.until("you are in the room") { alone.room }
+        try await draw("step-back--alone", .none, size: CGSize(width: 1728, height: 1117), turns: 10) { RoomView(alone.step) }
+        alone.step.goHome()
+
+        try await draw("gifs-and-stickers--offline") { StickerGifMemePickerView(daemonBaseURL: "http://127.0.0.1:9", onSelectSticker: { _ in }, onSelectRemoteMedia: { _ in }).frame(width: 360).padding(16) }
+        try await draw("membership-card") { MembershipCardSheet(model: .previewSample(), isStatic: true) }
+    }
+
+    // MARK: Windows and questions
+
+    @Test func windows() async throws {
+        let state = try state()
+        try await draw(window: "disclosure") { AppWindows.make("disclosure", state: state) }
+        try await draw(window: "default-window") { AppWindows.make("no such window", state: state) }
+        // As a person sees them: over a desktop, in the light of the stage.
+        let minute: FirstMinuteLook = MacLook.current.rows()
+        for id in minute.cards.keys.sorted() where minute.cards[id]?.title != "" && Self.folder != nil && "first-minute--\(id)".hasPrefix(Self.only) {
+            for dark in [false, true] {
+                let picture = try #require(SampleFirstMinute.picture(showing: id, on: CGSize(width: 1470, height: 956), isDark: dark), "\(id)")
+                try write(NSBitmapImageRep(cgImage: picture), "first-minute--\(id)--\(dark ? "dark" : "light")")
+            }
+        }
+        // The questions macOS draws for xdive, with xdive's words.
+        func ask(_ name: String, _ title: String, _ words: String, _ buttons: [String], field: String? = nil, hint: String = "") async throws {
+            try await draw(window: name, turns: 2) {
+                let alert = NSAlert()
+                (alert.messageText, alert.informativeText) = (title, words)
+                buttons.forEach { alert.addButton(withTitle: $0) }
+                if let field {
+                    let box = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+                    (box.stringValue, box.placeholderString) = (field, hint)
+                    alert.accessoryView = box
+                }
+                alert.layout()
+                return alert.window
+            }
+        }
+        try await ask("rename-seat-alert", "Rename Ada", "Choose the name this teammate goes by in the popover, cursor, and voice (1 to 40 characters).", ["Save", "Cancel"], field: "Ada")
+        try await ask("question--role", "Set role for Ada", "Optional temporary tag for this room. Leave blank to clear.", ["Save", "Cancel"], field: "", hint: "e.g. referee, reviewer, scribe")
+        try await ask("question--new-room", "New room", "Create a separate room for a group of peers.", ["Create", "Cancel"], field: "", hint: "Room name")
+        try await ask("question--update", "A newer xdive is available.",
+                      "Your browser downloads it. Quit xdive, open the file and drag xdive to Applications. Your settings stay. If macOS blocks it, go to System Settings > Privacy & Security and click Open Anyway.",
+                      ["Download", "Later", "What's new"])
+    }
+
+    // MARK: Settings
+
+    @Test func settings() async throws {
+        let answers = Self.service
+        for (state, service) in [("", try MadeUpService { answers($0.line) }), ("--offline", nil)] as [(String, MadeUpService?)] {
+            setenv("XDIVE_SCREEN_LAYER_URL", (service?.url.absoluteString ?? "http://127.0.0.1:9") + "/", 1)
+            for pane in SettingsView.Pane.allCases {
+                let app = try self.state(service == nil ? [] : Self.eight)
+                if service != nil {
+                    app.tasks = [Self.task("Search for Jev", Self.steps.prefix(3) + [], state: "done", began: -600, ended: -591), Self.task("Rename the Q4 deck in Finder", [], state: "done", began: -7200, ended: -7186),
+                                 Self.task("Book Thursday 3 pm with Sam", [], state: "stopped", began: -90000, ended: -89991)]
+                } else {
+                    app.status = .unreachable("xdive isn't running")
+                }
+                let name = String(pane.address.dropFirst("screen:xdive/".count))
+                try await draw("\(name)\(state)", .none, size: CGSize(width: 820, height: 1500), turns: 20, still: false) {
+                    SettingsView(state: app, navigation: SettingsNavigationState(selectedPane: pane))
+                }
+                if ProcessInfo.processInfo.environment["XDIVE_SHOTS_QUESTIONS"] != nil { print("ASKED", name, Set(service?.questions.map(\.line) ?? []).sorted()) }
+            }
+        }
+        setenv("XDIVE_SCREEN_LAYER_URL", "http://127.0.0.1:9/", 1)
+        let closed = try state()
+        closed.consent = Disclosure.Consent()
+        try await draw("pane-privacy--nobody-sees", .none, size: CGSize(width: 820, height: 1500), turns: 20, still: false) {
+            SettingsView(state: closed, navigation: SettingsNavigationState(selectedPane: .privacy))
+        }
+
+        for (name, kind) in [("voice-signature-sheet", ProfileSetupKind.voiceSignature), ("face-recognition-sheet", .faceRecognition), ("silent-speech-sheet", .silentSpeech), ("custom-gestures-sheet", .customGestures)] {
+            try await draw(name) { kind.setupSheet(controller: .previewSample()) }
+        }
+        for (name, phase) in [("recording", VoiceEnrollmentPhase.recording(elapsed: 4, progress: 0.4)), ("done", .enrolled(samplesCount: 1, matchScore: 0.97)), ("failed", .failed("Could not open the microphone. Check Privacy & Security > Microphone."))] {
+            func controller() -> ProfileSetupController {
+                let controller = ProfileSetupController.previewSample()
+                controller.enrollmentPhase = phase
+                return controller
+            }
+            try await draw("voice-signature-sheet--\(name)") { VoiceSignatureEnrollmentSheet(controller: controller()) }
+        }
+        let share = LiveSurfaceShareController.previewSample()
+        try await draw("pane-sharing--live", .none, size: CGSize(width: 620, height: 1500)) { LiveSurfaceShareView(state: try self.state(), controller: share, staticSnapshot: true).padding(24) }
+        share.isAddingActor = true
+        try await draw("add-access-editor", .none, size: CGSize(width: 620, height: 1500)) { LiveSurfaceShareView(state: try self.state(), controller: share, staticSnapshot: true).padding(24) }
+    }
+
+    /// What the service would say, for the pages that ask it.
+    nonisolated static func service(_ line: String) -> (Int, String) {
+        if line.hasSuffix("thinks-with") { return (200, Zz.many) }
+        if line.contains("voice-stack") { return (200, Zz.stack) }
+        return (404, "{}")
+    }
+
+    private enum Zz {
+        static let many = """
+        {"ok": true, "active": {"pick": "anthropic:claude-haiku-5-5", "name": "Claude Haiku 5.5", "company": "Anthropic"},
+         "this_mac": {"name": "Gemma 4 E2B", "missing": null},
+         "makers": [{"id": "ollama", "name": "Ollama", "company": null, "missing": null, "models": [{"id": "qwen3:8b", "name": "qwen3:8b"}]},
+           {"id": "anthropic", "name": "Anthropic", "company": "Anthropic", "missing": null, "models": [{"id": "claude-opus-5-6", "name": "Claude Opus 5.6"}, {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5"}]}],
+         "own": [{"id": "own-studio-mac", "label": "Studio Mac", "base_url": "http://192.168.1.20:8080/v1"}]}
+        """
+        static let stack = """
+        {"ok": true, "voice_engines": [{"id":"local","label":"xdive on this Mac"},{"id":"gemini","label":"Gemini Live","billing_tier":"paid"}],
+         "stt_engines": [{"id":"parakeet","label":"Parakeet v3","installed":true,"ready":true}],
+         "tts_engines": [{"id":"kokoro","label":"Kokoro","reachable":true,"voices":["record:voice:kokoro-af_heart","record:voice:kokoro-am_adam"],"languages":["en"]}],
+         "ai_interruption_modes": [{"id":"urgent","label":"Only when it's urgent","description":"An AI waits until you stop talking, unless it can't.","allow_mid_sentence_interjection":true,"min_pause_ms":400,"max_interjection_words":12,"trigger_kinds":[]}],
+         "active": {"voice_engine_id":"local","stt_engine_id":"parakeet","tts_engine_id":"kokoro","thinks_with": {"pick":"anthropic:claude-haiku-5-5","name":"Claude Haiku 5.5","company":"Anthropic"}}, "goes_to": {}}
+        """
+    }
+}

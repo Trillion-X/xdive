@@ -54,7 +54,7 @@ import Testing
 
     @Test func whatThePersonPicksInSettingsBeginsAtOnce() {
         let (state, starts) = app(.background)
-        state.consent.accept(state.shownRecipients)
+        state.consent.accept(state.recipients)
         (state.privateApp, state.captureMode) = ("Notes", .app)
         for change in [{ state.captureMode = .screen }, { state.captureMode = .app }, { state.privateApp = "Mail" }] {
             state.session = session(.background, .app, "Notes")
@@ -78,7 +78,6 @@ import Testing
         store.removePersistentDomain(forName: suite)
         let state = AppState(store: store)
         state.keyIsSaved = { _ in false }
-        state.chatgptSignIn = .chatgpt  // no `codex` process in tests
         state.mode = mode
         state.brainURL = "ws://127.0.0.1:8765/v1/session"
         state.autoStartBrain = true
@@ -90,7 +89,7 @@ import Testing
 
     @Test func thePersonHearsItOnceAndTheirPressLetsAIsWorkAgain() throws {
         let (state, starts) = app(.dryRun)
-        state.consent.accept(state.shownRecipients)
+        state.consent.accept(state.recipients)
         let session = self.session(.dryRun)
         state.session = session
         state.wire(session)
@@ -147,23 +146,13 @@ import Testing
         for start in ["state.ask(", "sendText(", "steerPeers(", "state.mode", "replay"] { #expect(!history.contains(start), "\(start)") }
     }
 
-    /// With no key, no plan and no local model xDive picks the Demo model itself. Settings showed "Keep mouse", and the session got Preview.
-    @Test func aNewcomerWithTheDemoModelGetsTheModeSettingsShows() {
+    @Test func theSessionGetsTheModeSettingsShows() {
         let (state, _) = app(.background)
-        state.useDemoModel()
         for mode in [InputMode.background, .guide, .dryRun] {
             state.mode = mode
             #expect(state.effectiveMode == mode)
         }
         #expect(state.confirmRisky, "risky steps still ask")
-    }
-
-    @Test func theDemoStillOnlyPlans() {
-        let (state, _) = app(.background)
-        state.useDemoModel()
-        state.consent = Disclosure.Consent()
-        state.runDemo()
-        #expect(state.effectiveMode == .dryRun && state.mode == .background)
     }
 
     /// Who had 2 saved, when it was how long a question flashed up, gets the 20 seconds too.

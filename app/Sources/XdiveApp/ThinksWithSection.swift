@@ -1,0 +1,301 @@
+import ScreenLookMacChrome
+import SwiftUI
+import XdiveClient
+import XdiveCore
+
+/// Who can think for xdive's own voice, as the service lists them (`GET /api/voice-stack/thinks-with`).
+struct ThinksWith: Decodable, Equatable {
+    struct Picked: Codable, Equatable {
+        /// "anthropic:claude-haiku-5-5"; nil for the model on this Mac.
+        var pick: String?
+        var name: String?
+        /// Who gets what the person says; nil when it stays on this Mac.
+        var company: String?
+    }
+    struct ThisMac: Decodable, Equatable {
+        var name: String
+        var missing: String?
+    }
+    struct Model: Decodable, Equatable {
+        var id: String
+        var name: String
+    }
+    struct Maker: Decodable, Equatable {
+        var id: String
+        var name: String
+        var company: String?
+        /// Why it has no models right now.
+        var missing: String?
+        var models: [Model]
+    }
+    /// A server the person added.
+    struct Own: Decodable, Equatable, Identifiable {
+        var id: String
+        var label: String
+        var base_url: String
+    }
+
+    var active: Picked
+    var this_mac: ThisMac
+    var makers: [Maker]
+    var own: [Own]
+
+    func maker(of pick: String) -> Maker? { makers.first { pick.hasPrefix($0.id + ":") } }
+
+    /// Everything there is, under the name of who has it. The value is what the service takes; "" is the model on this Mac.
+    var options: [ScreenLookDropdownOption<String>] {
+        [ScreenLookDropdownOption(value: "", label: this_mac.name, subtitle: this_mac.missing, group: "On this Mac")] + makers.flatMap { maker in
+            maker.models.isEmpty
+                ? [ScreenLookDropdownOption(value: maker.id + ":", label: maker.missing ?? "No models", group: maker.name, isEnabled: false)]
+                : maker.models.map { ScreenLookDropdownOption(value: "\(maker.id):\($0.id)", label: $0.name, group: maker.name) }
+        }
+    }
+
+    /// Who has to be allowed first, before this one gets what the person says.
+    func asksFor(_ pick: String, _ consent: Disclosure.Consent) -> String? {
+        maker(of: pick)?.company.flatMap { consent.covers([$0]) ? nil : $0 }
+    }
+
+    /// Why the picked one can't answer; nil when it can.
+    var trouble: String? {
+        guard let pick = active.pick else { return this_mac.missing }
+        guard let maker = maker(of: pick) else { return "Its server is gone. Pick another one." }
+        if let missing = maker.missing { return "\(maker.name): \(missing)" }
+        guard !maker.models.contains(where: { "\(maker.id):\($0.id)" == pick }) else { return nil }
+        return "\(active.name ?? pick) isn't there any more. \(maker.name) has \(maker.models.count) others."
+    }
+}
+
+/// What the person had set up on the page before this one. It decides nothing any more.
+enum EarlierSetup {
+    private static let keys = ["provider", "model", "providerPickedForMe", "providerBeforeChatGPT", "modelBeforeChatGPT"]
+
+    /// The provider they had picked, by the name it has now. One that xdive had picked for them was never theirs to lose.
+    static func provider(in defaults: UserDefaults) -> String? {
+        guard !defaults.bool(forKey: "providerPickedForMe"), let name = defaults.string(forKey: "provider"), name != "Demo" else { return nil }
+        let rows = XdiveDataRegistry.loadVendorsDocument()["vendors"] as? [String: [String: Any]] ?? [:]
+        return rows.values.first { ($0["app_names"] as? [String])?.contains(name.lowercased()) == true }?["label"] as? String ?? name
+    }
+
+    static func forget(in defaults: UserDefaults) { keys.forEach(defaults.removeObject) }
+
+    /// What became of it, and who answers now.
+    static func whatBecame(of provider: String, now: ThinksWith) -> String {
+        let answers = now.this_mac.missing == nil ? "\(now.this_mac.name) on this Mac answers you now." : "Nobody answers you until you pick a model."
+        return provider == "ChatGPT plan"
+            ? "xdive can't think with it any more. \(answers) Your saved keys are still here."
+            : "\(answers) To go back, pick one of \(provider)'s models above. Your saved keys are still here."
+    }
+}
+
+/// Settings > Models: who answers when the person talks to xdive itself, and the servers they added.
+struct ThinksWithSection: View {
+    @ObservedWhileSeen var state: AppState
+    @StateObject private var store: VoiceStackStore
+    /// Picked, and on its way to the service.
+    @ViewState private var picking: String?
+    /// Somebody who doesn't get the person's words yet.
+    @ViewState private var asking: Asked?
+    @ViewState private var isAdding = false
+    @ViewState private var name = ""
+    @ViewState private var address = ""
+    @ViewState private var key = ""
+    @ViewState private var keyIsLost = false
+    /// What they had picked on the page before this one.
+    @ViewState private var earlier: String?
+
+    private struct Asked { var pick, name, company: String }
+    private static let addsServer = "+"
+
+    init(state: AppState, store: VoiceStackStore? = nil) {
+        _state = ObservedWhileSeen(wrappedValue: state)
+        _store = StateObject(wrappedValue: store ?? VoiceStackStore())
+    }
+
+    private var active: ThinksWith.Picked? { store.thinkers?.active ?? store.snapshot?.active.thinksWith }
+
+    var body: some View {
+        SettingsSection(title: "When you talk to xdive") {
+            SettingsRow(title: "Thinks with", subtitle: (isAdding ? nil : store.errorMessage) ?? store.thinkers?.trouble, subtitleColor: P.cutaway) {
+                if active == nil, store.errorMessage != nil {
+                    ScreenLookTactileButton(title: "Retry", variant: .secondary) { Task { await load() } }
+                } else {
+                    ScreenLookDropdown(
+                        selection: Binding(get: { picking ?? active?.pick ?? "" }, set: choose),
+                        options: options,
+                        placeholder: active?.name ?? "",
+                        minWidth: 184,
+                        maxWidth: 280,
+                        popoverMinWidth: 300,
+                        accessibilityLabel: "Thinks with"
+                    )
+                }
+            }
+            if let earlier, let now = store.thinkers, now.active.pick == nil {
+                SettingsRow(title: "You had picked \(earlier) before", subtitle: EarlierSetup.whatBecame(of: earlier, now: now)) {
+                    ScreenLookTactileButton(title: "OK", variant: .secondary) { forgetEarlier() }
+                }
+            }
+            ForEach(store.thinkers?.own ?? []) { server in
+                SettingsRow(title: server.label, subtitle: server.base_url) {
+                    ScreenLookTactileButton(symbol: "trash", variant: .destructive, tooltip: "Remove \(server.label)") {
+                        change {
+                            guard await $0.removeServer(server.id) else { return }
+                            KeychainStore.delete(account: BrainLaunch.keyAccount(ofServer: server.id))
+                        }
+                    }
+                }
+            }
+            if isAdding {
+                SettingsAddForm(canAdd: canAdd, problem: keyIsLost ? "Could not save the key to Keychain. Try again." : store.errorMessage,
+                                cancel: { isAdding = false }, add: addServer) {
+                    HStack(spacing: 8) {
+                        ScreenLookTextField(placeholder: "Name (e.g. Studio Mac)", text: $name).frame(width: 176)
+                        ScreenLookTextField(placeholder: "Address (e.g. http://192.168.1.20:8080/v1)", text: $address, onSubmit: addServer)
+                    }
+                    ScreenLookTextField(placeholder: "API key (optional)", text: $key, isSecure: true, onSubmit: addServer)
+                }
+            }
+        }
+        .task { await load() }
+        // A key was saved, so the service started again with it.
+        .onChange(of: state.status) { _, now in if now == .connected { Task { await load() } } }
+        .confirmationDialog(
+            "Think with \(asking?.name ?? "")?",
+            isPresented: Binding(get: { asking != nil }, set: { if !$0 { asking = nil } }),
+            titleVisibility: .visible,
+            presenting: asking
+        ) { asked in
+            Button("Use \(asked.name)") {
+                if state.consent.accepted != nil { state.consent.accept([asked.company]) }
+                save(asked.pick)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { asked in
+            Text("What you say to xdive then goes to \(asked.company) as text.")
+        }
+    }
+
+    private var options: [ScreenLookDropdownOption<String>] {
+        // The name is known at once. The list takes as long as the slowest company needs to answer.
+        let all = store.thinkers?.options ?? active.map { [ScreenLookDropdownOption(value: $0.pick ?? "", label: $0.name ?? "")] } ?? []
+        return all + [ScreenLookDropdownOption(value: Self.addsServer, label: "Your own server…", symbol: "plus", isDividerBefore: true)]
+    }
+
+    private func load() async {
+        store.authToken = { [weak state] in state?.brain.ownerToken(for: ScreenLayerHostController.daemonURL()) }
+        async let now: Void = store.refresh()
+        async let everybody: Void = store.refreshThinkers()
+        _ = await (now, everybody)
+        earlier = EarlierSetup.provider(in: state.defaults)
+    }
+
+    private func forgetEarlier() {
+        EarlierSetup.forget(in: state.defaults)
+        earlier = nil
+    }
+
+    private func choose(_ pick: String) {
+        if pick == Self.addsServer {
+            isAdding = true
+        } else if let company = store.thinkers?.asksFor(pick, state.consent) {
+            asking = Asked(pick: pick, name: options.first { $0.value == pick }?.label ?? pick, company: company)
+        } else {
+            save(pick)
+        }
+    }
+
+    private func save(_ pick: String) {
+        forgetEarlier()
+        picking = pick
+        change { await $0.update(["thinks_with": pick.isEmpty ? nil : pick]) }
+    }
+
+    private var canAdd: Bool { ![name, address].contains { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
+
+    private func addServer() {
+        guard canAdd else { return }
+        change {
+            let key = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let id = await $0.addServer(name: name, address: address, hasKey: !key.isEmpty) else { return }
+            keyIsLost = !key.isEmpty && !KeychainStore.save(key, account: BrainLaunch.keyAccount(ofServer: id))
+            guard !keyIsLost else { return }
+            if !key.isEmpty { state.keySaved() }
+            (isAdding, name, address, self.key) = (false, "", "", "")
+        }
+    }
+
+    /// Whatever changes here can change who gets something, so the app hears it at once.
+    private func change(_ work: @escaping (VoiceStackStore) async -> Void) {
+        Task {
+            await work(store)
+            if let goesTo = store.snapshot?.goesTo { state.brainGoesTo = goesTo }
+            picking = nil
+        }
+    }
+}
+
+/// Settings > Models: the keys of the companies whose models can be picked. They stay in the Keychain.
+struct APIKeysSection: View {
+    @ObservedWhileSeen var state: AppState
+    @ViewState private var account = BrainLaunch.keyAccounts.first ?? ""
+    @ViewState private var saved: Set<String> = []
+    @ViewState private var draft = KeychainDraft()
+    @ViewState private var problem: String?
+    @ViewState private var isChecking = false
+
+    var body: some View {
+        SettingsSection(title: "API keys") {
+            SettingsRow(title: "Company", help: SettingsHelpCatalog.apiKeys) {
+                ScreenLookDropdown(
+                    selection: $account,
+                    options: BrainLaunch.makers.map {
+                        ScreenLookDropdownOption(value: $0.account, label: $0.name, subtitle: saved.contains($0.account) ? "Saved" : nil)
+                    },
+                    minWidth: 184,
+                    maxWidth: 236,
+                    accessibilityLabel: "Company"
+                )
+                .onChange(of: account) { (draft, problem) = (KeychainDraft(), nil) }
+            }
+            if saved.contains(account), !draft.replacing {
+                SettingsRow(title: "Key") {
+                    HStack(spacing: 8) {
+                        Text("Saved").font(T.caption).foregroundStyle(P.landed)
+                        ScreenLookTactileButton(title: "Replace", variant: .secondary) { draft.beginReplacement() }
+                    }
+                }
+            } else {
+                SettingsRow(title: "Key", subtitle: problem, subtitleColor: P.cutaway) {
+                    HStack(spacing: 8) {
+                        ScreenLookTextField(placeholder: "Paste API key", text: $draft.value, isSecure: true) { save() }
+                            .frame(minWidth: 96, maxWidth: 190)
+                            .accessibilityLabel("Key")
+                        ScreenLookTactileButton(title: isChecking ? "Checking…" : "Save", variant: .primary) { save() }
+                            .disabled(!draft.canSave || isChecking)
+                    }
+                }
+            }
+        }
+        .onAppear { saved = Set(state.savedKeyAccounts()) }
+    }
+
+    private func save() {
+        guard draft.canSave, !isChecking else { return }
+        isChecking = true
+        Task {
+            let question = KeyCheck.request(account: account, key: draft.value)
+            let verdict = if let question { await KeyCheck.check(question) } else { KeyCheck.Verdict.unreachable }
+            isChecking = false
+            if verdict == .refused {
+                problem = verdict.message
+            } else if draft.save(using: { KeychainStore.save($0, account: account) }) {
+                problem = nil
+                saved.insert(account)
+                state.keySaved()
+            } else {
+                problem = "Could not save to Keychain. Try again."
+            }
+        }
+    }
+}

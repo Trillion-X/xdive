@@ -8,7 +8,7 @@ import XdiveCore
 @MainActor final class SampleFirstMinute: FirstMinuteWorld {
     var facts = FirstMinute.Facts()
     var person = "Sam" { didSet { did.append("called \(person)") } }
-    var sent = Disclosure.toAgree(recipients: [], voiceLocal: true)
+    var sent = Disclosure.text(capture: .screen, targetApp: nil, goesTo: [:])
     var here: [AIApp] = []
     /// Why an app does not let it in, by its id.
     var troubles: [String: String] = [:]

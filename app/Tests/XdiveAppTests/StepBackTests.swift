@@ -9,7 +9,7 @@ import XdiveCore
 
 /// You step back from your screen, see everybody, go to somebody, and are home again. No window opens and nothing real is captured.
 @MainActor @Suite(.serialized) struct StepBackRoomTests {
-    @MainActor private final class Day {
+    @MainActor final class Day {
         let state: AppState
         let desktops: SurfaceViewerController
         let mac = PretendMac()

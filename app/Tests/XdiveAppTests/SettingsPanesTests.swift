@@ -183,6 +183,20 @@ extension OpenedScreensTests {
         }
     }
 
+    /// Whoever said no has nothing to choose about what is seen.
+    @Test func whatTheySeeIsOnlyThereWithAYes() async throws {
+        let state = try sampleState()
+        state.ensureBrain = { _, _ in }  // never the real service
+        let window = hidden(SettingsView(state: state, initialPane: .privacy), size: CGSize(width: 820, height: 600))
+        for yes in [true, false, true] {
+            state.letAIsSee(yes)
+            try await settle(window)
+            let words = labels(in: window.contentView)
+            #expect(words.contains("AIs can see your screen"))
+            #expect(words.contains("What they see") == yes && words.contains("They also see xdive") == yes)
+        }
+    }
+
     @Test func privacyNeverAsksMacOSWhileItDraws() async throws {
         let state = try sampleState()
         let asked = Asked()
@@ -214,7 +228,7 @@ extension OpenedScreensTests {
     @Test(arguments: [ColorScheme.dark, .light]) func cardsHaveNoBorder(scheme: ColorScheme) throws {
         let cards: [(name: String, view: AnyView)] = [
             ("group", AnyView(SettingsGroupCard { Color.clear.frame(height: 76) })),
-            ("create your own", AnyView(CreateCustomAvatarsCard().frame(height: 120))),
+            ("create your own", AnyView(CreateCustomAvatarsCard())),
         ]
         for card in cards {
             let ground: Color = scheme == .dark ? .black : .white

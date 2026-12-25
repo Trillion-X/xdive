@@ -4,21 +4,15 @@ import Testing
 @testable import XdiveClient
 @testable import XdiveCore
 
-/// Public #1250: a brain started by hand with a hosted planner and an OpenAI
-/// key in its shell uses OpenAI for the safety check and speech-to-text. The
-/// app names what the brain reports in `session.created`, and closes the
-/// session before sending anything to a company the user has not accepted.
+/// The service says who gets something with the models picked now. The app closes the session before anything goes to somebody the
+/// person has not accepted, and asks with their name.
 @MainActor
 struct BrainReportedRecipientsTests {
-    /// The app on `provider`/`model`, with consent for exactly what its own
-    /// settings name, and a session that reports `created`.
-    func connected(_ created: SessionCreated, provider: String = "Local", model: String = "qwen2.5vl:7b")
-        -> (AppState, ClientSession, () -> Int) {
+    /// The app with consent for `accepted`, and a session that reports `goesTo`.
+    func connected(_ goesTo: Disclosure.GoesTo?, accepted: Set<String> = []) -> (AppState, ClientSession, () -> Int) {
         let state = onboardingState()
-        state.provider = provider
-        state.model = model
-        state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
-        #expect(state.disclosureAccepted)
+        state.consent = Disclosure.Consent(accepted: accepted)
+        #expect(state.recipients.isEmpty && state.disclosureAccepted)
         var disclosed = 0
         state.showDisclosure = { disclosed += 1 }
         state.pendingText = ["open Notes"]
@@ -26,63 +20,38 @@ struct BrainReportedRecipientsTests {
         state.session = s
         state.status = .connecting
         state.wire(s)
-        s.events.connected(created)
+        s.events.connected(SessionCreated(session: "s", goes_to: goesTo, voice_local: true))
         return (state, s, { disclosed })
     }
 
-    @Test func aBrainUsingOpenAIClosesAndAsks() {
-        let (state, _, disclosed) = connected(SessionCreated(
-            session: "s-hand", provider: "ollama:qwen2.5vl:7b", decider: "openai:gpt-6-luna",
-            stt: "openai:gpt-4o-mini-transcribe", voice_local: false))
-        #expect(state.recipients(includeLive: false) == ["OpenAI"])
-        #expect(state.disclosureText.contains("OpenAI"))
+    @Test func somebodyNewIsNamedBeforeAnythingIsSent() {
+        let (state, _, disclosed) = connected(["words": "Anthropic"])
+        #expect(state.recipients == ["Anthropic"] && state.disclosureText.contains("goes to Anthropic"))
         #expect(!state.disclosureAccepted && state.needsDisclosure && disclosed() == 1)
         #expect(state.session == nil && state.status == .off)
         #expect(state.pendingText == ["open Notes"])  // not sent; waits for the answer
-
-        // Accepting asks the brain again; this time OpenAI is accepted.
-        state.consent.accept(state.shownRecipients)
-        #expect(state.consent.covers(["OpenAI"]))
+        #expect(state.disclosureNewLine == "New since you last agreed: Anthropic.")
     }
 
-    @Test func speechToTextAloneIsNamed() {
-        let (state, _, _) = connected(SessionCreated(
-            session: "s-stt", provider: "ollama:qwen2.5vl:7b", decider: "local",
-            stt: "openai:gpt-4o-mini-transcribe", voice_local: false))
-        #expect(state.recipients(includeLive: false) == ["OpenAI"])
-        #expect(state.session == nil)
-    }
-
-    /// The default setup: OpenRouter with its key saved, no OpenAI key, voice
-    /// not on this Mac. The brain the app starts turns the checker and
-    /// speech-to-text it has no key for off (serve_notes), so it reports
-    /// nothing the consent does not already cover.
-    @Test func theDefaultSetupConnectsWithoutAskingAgain() {
-        let (state, s, disclosed) = connected(SessionCreated(
-            session: "s-app", provider: "openrouter:google/gemini-3.1-flash-lite", decider: "local",
-            stt: "off", voice_local: false), provider: "OpenRouter", model: "google/gemini-3.1-flash-lite")
-        #expect(state.recipients(includeLive: false) == ["OpenRouter (Google model)"])
-        #expect(state.disclosureAccepted && disclosed() == 0)
-        #expect(state.status == .connected && state.session === s)
-    }
-
-    @Test func aBrainThatStaysHereConnects() {
-        let (state, s, disclosed) = connected(SessionCreated(
-            session: "s-loc", provider: "ollama:qwen2.5vl:7b", decider: "local",
-            stt: "openai:gpt-4o-mini-transcribe", voice_local: true))
-        #expect(state.recipients(includeLive: false).isEmpty)
-        #expect(state.disclosureAccepted && disclosed() == 0)
+    @Test func somebodyAcceptedIsNotAskedForAgain() {
+        let (state, s, disclosed) = connected(["words": "Anthropic", "pictures": "Anthropic"], accepted: ["Anthropic"])
+        #expect(state.recipients == ["Anthropic"] && disclosed() == 0)
         #expect(state.status == .connected && state.session === s)
         #expect(state.pendingText.isEmpty)  // sent
     }
 
-    @Test func anOlderBrainWithoutSpeechToTextNamesItAsUnknown() {
-        let (state, _, disclosed) = connected(SessionCreated(session: "s-old", provider: "ollama:qwen2.5vl:7b", decider: "local"))
-        #expect(state.recipients(includeLive: false) == ["an unknown speech-to-text service"])
-        #expect(state.session == nil && disclosed() == 1)
-        // With the voice on this Mac it has nothing to name.
-        let (here, s, _) = connected(SessionCreated(session: "s-old2", provider: "ollama:qwen2.5vl:7b", decider: "local",
-                                                     voice_local: true))
-        #expect(here.status == .connected && here.session === s)
+    /// Everything here, or a service from before it could say.
+    @Test func nobodyGetsAnything() {
+        for goesTo in [[:], nil] as [Disclosure.GoesTo?] {
+            let (state, s, disclosed) = connected(goesTo)
+            #expect(state.recipients.isEmpty && disclosed() == 0)
+            #expect(state.status == .connected && state.session === s)
+        }
+    }
+
+    @Test func theAppsOwnOpenAIVoiceIsNamedToo() {
+        let state = onboardingState()
+        state.voiceEngine = .openai
+        #expect(state.recipients == ["OpenAI"] && state.disclosureText.contains("What xdive says goes to OpenAI"))
     }
 }

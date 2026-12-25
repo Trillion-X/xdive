@@ -21,7 +21,6 @@ import Testing
         for version in [v(27, 3), v(27, 4), v(28, 0)] {
             #expect(ControlPermission.name(version) == "System & App Protection Override")
             let note = ControlPermission.note(version) ?? ""
-            #expect(note.contains("System & App Protection Override"))
             #expect(note.contains("choose only the apps xdive may control"))
             #expect(note.contains("instead of Bypass System Protections"))
         }

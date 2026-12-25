@@ -593,17 +593,17 @@ private struct HoverPopoverBubbleChrome: View {
     private var arrowHeight: CGFloat { PopoverBubbleShape.defaultArrowHeight }
     private var cornerRadius: CGFloat { PopoverBubbleShape.defaultCornerRadius }
 
+    /// What every bubble keeps free, and the room for the triangle, which stands 2 into it.
     private var contentInsets: EdgeInsets {
+        var insets = PopoverBubbleShape.insets
+        let triangle = arrowHeight - 2
         switch model.arrowEdge {
-        case .top:
-            return EdgeInsets(top: arrowHeight + 6, leading: 8, bottom: 8, trailing: 8)
-        case .bottom:
-            return EdgeInsets(top: 8, leading: 8, bottom: arrowHeight + 6, trailing: 8)
-        case .leading:
-            return EdgeInsets(top: 8, leading: arrowHeight + 6, bottom: 8, trailing: 8)
-        case .trailing:
-            return EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: arrowHeight + 6)
+        case .top: insets.top += triangle
+        case .bottom: insets.bottom += triangle
+        case .leading: insets.leading += triangle
+        case .trailing: insets.trailing += triangle
         }
+        return insets
     }
 
     var body: some View {
@@ -615,7 +615,7 @@ private struct HoverPopoverBubbleChrome: View {
             arrowEdge: model.arrowEdge.swiftUIEdge
         )
         let shouldReduceMotion = reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        surface(AnyView(model.bodyContent.padding(contentInsets)), shape)
+        surface(AnyView(model.bodyContent.environment(\.bubbleInsets, PopoverBubbleShape.insets).padding(contentInsets)), shape)
             .scaleEffect(
                 shouldReduceMotion ? 1.0 : (model.isVisible ? 1.0 : 0.96),
                 anchor: model.caretAnchor

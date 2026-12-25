@@ -148,7 +148,7 @@
           "id": "add",
           "title": "Let’s bring in some more.",
           "body": "I’ll open the box where you pick them.",
-          "target_ref": { "from": "words", "in": "screen:xdive/menu-bar-popover", "query": "Add peer" },
+          "target_ref": { "from": "words", "in": "screen:xdive/menu-bar-popover", "query": "Add an AI" },
           "act": { "do": "press" },
           "advance_condition": { "op": "any-of", "args": { "of": [
             { "op": "owner-readback", "args": { "readback_ref": "open", "required_values_present": ["screen:xdive/add-peer"] } },

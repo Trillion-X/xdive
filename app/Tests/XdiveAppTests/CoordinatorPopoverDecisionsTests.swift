@@ -15,9 +15,6 @@ struct CoordinatorPopoverDecisionsTests {
         store.removePersistentDomain(forName: suite)
         let state = AppState(store: store)
         state.keyIsSaved = { _ in true }
-        state.provider = "OpenAI"
-        state.model = "gpt-6-luna"
-        state.chatgptSignIn = .missing
         state.status = .connected
         state.tasks = []
         state.actors = []
@@ -224,6 +221,8 @@ struct CoordinatorPopoverDecisionsTests {
         state.actors = [
             ActorSeen(id: "agy:install-fresh", name: "Install Fresh", voice: nil, working_on: "Reviewing", speaking: false, provider: "antigravity", on_call: true),
         ]
+        let quietHost = PopoverView(state: state, maximumHeight: 937).makeController()
+        quietHost.view.layoutSubtreeIfNeeded()
         state.pendingDecisions = [
             CoordinatorDecisionItem(
                 id: "dec-ui-1",
@@ -241,7 +240,7 @@ struct CoordinatorPopoverDecisionsTests {
         let pendingHost = PopoverView(state: state, maximumHeight: 937).makeController()
         pendingHost.view.layoutSubtreeIfNeeded()
         #expect(pendingHost.preferredContentSize.width == 548)
-        #expect(pendingHost.preferredContentSize.height > emptyHost.preferredContentSize.height + 40,
+        #expect(pendingHost.preferredContentSize.height > quietHost.preferredContentSize.height + 40,
                 "peer decision card should render visibly inside PopoverView")
         #expect(pendingHost.preferredContentSize.height <= PopoverView.maxCompactHeight,
                 "popover with pending decision card must stay <= 420pt, got \(pendingHost.preferredContentSize.height)")

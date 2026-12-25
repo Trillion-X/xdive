@@ -796,6 +796,7 @@ struct SurfaceViewerView: View {
             }
         }
         .background(P.surfaceBase)
+        .blur(radius: controller.makingNew ? 12 : 0)
         .overlay {
             if controller.makingNew {
                 ZStack {

@@ -476,7 +476,7 @@ public final class ClientSession {
 
     /// How long the brain has to answer session.create.
     var createdTimeout: Double = 10
-    public static let noAnswer = "The brain did not answer in time, so nothing was sent to it."
+    public static let noAnswer = "xdive's service did not answer in time, so nothing was sent to it."
 
     /// session.created arrived. The brain the app started must prove it holds
     /// the owner token first; anything else listening on its port gets no
@@ -485,7 +485,7 @@ public final class ClientSession {
         if let expected = expectedBrainProof {
             guard let proof = c.owner_proof, BrainLaunch.proofsMatch(proof, expected) else {
                 events.log("brain did not prove it is the one this app started; closing")
-                overlay?.model.showError("Another program answered as the brain")
+                overlay?.model.showError("Another program answered as xdive")
                 events.disconnected(Self.unverifiedBrain)
                 close()
                 return false
@@ -503,7 +503,7 @@ public final class ClientSession {
         return true
     }
 
-    public static let unverifiedBrain = "Another program is answering on the brain's port and could not prove it is the brain xdive started. Nothing was sent to it."
+    public static let unverifiedBrain = "Another program answers on xdive's port and could not prove that it is xdive. Nothing was sent to it."
 
     private var isOnThisComputer: Bool { ["127.0.0.1", "localhost", "::1", "[::1]"].contains(config.brainURL.host ?? "") }
 

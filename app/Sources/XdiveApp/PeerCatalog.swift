@@ -761,6 +761,29 @@ struct PeerCatalogItem: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+extension PeerCatalogItem {
+    /// Its name without what stands in brackets or after a dash behind it.
+    var shortName: String {
+        let words = name.components(separatedBy: " (")[0].replacingOccurrences(of: " — ", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        return words.isEmpty ? name : words
+    }
+}
+
+extension PeerCatalogPayload {
+    /// Whom one press can bring in: AIs this Mac has, no protocols and no live voices. The ones the person picked in Settings come first.
+    var readyToJoin: [PeerCatalogItem] {
+        let ready = groups.flatMap(\.items).filter { $0.installed && $0.category != "protocol" && !($0.modalities ?? []).contains("duplex_audio") }
+        return ready.filter { $0.selected == true } + ready.filter { $0.selected != true }
+    }
+}
+
+extension PeerSpawnRequest {
+    init(_ item: PeerCatalogItem, endpointURL: String? = nil) {
+        self.init(name: item.shortName, harnessKind: item.harnessKind, modalities: item.modalities, operatedTargets: item.operatedTargets, adapterID: item.id,
+                  model: item.defaultModel, endpointURL: endpointURL ?? item.endpointURL, protocolDialect: item.protocolDialect)
+    }
+}
+
 struct PeerSpawnRequest: Codable, Equatable, Sendable {
     var roomID: String?
     var name: String?
@@ -1067,7 +1090,7 @@ extension AppState {
             let status = (resp as? HTTPURLResponse)?.statusCode ?? 0
             let decoded = try? JSONDecoder().decode(PeerSpawnResponse.self, from: data)
             guard (200..<300).contains(status), decoded?.ok == true, let spawned = decoded?.peer else {
-                peerDispatchError = decoded?.error ?? "Could not add peer."
+                peerDispatchError = decoded?.error ?? "That AI didn't join. Try again."
                 return nil
             }
             peerDispatchError = nil
@@ -1101,7 +1124,7 @@ extension AppState {
             }
             return spawned
         } catch {
-            peerDispatchError = "Could not reach daemon to add peer."
+            peerDispatchError = "xdive isn't answering, so nobody could join."
             return nil
         }
     }
@@ -1911,17 +1934,6 @@ struct InlineHarnessSetupDrawer: View {
 
     // MARK: - Actions
 
-    private static func resolveKeyCheckProvider(from raw: String?) -> String? {
-        guard let candidate = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !candidate.isEmpty else { return nil }
-        for p in BrainLaunch.providers {
-            if p.name.lowercased() == candidate || KeyCheck.vendor(provider: p.name)?.lowercased() == candidate {
-                return p.name
-            }
-        }
-        return nil
-    }
-
     private func triggerCatalogRefresh() async {
         if let onRefreshCatalog {
             await onRefreshCatalog()
@@ -1938,27 +1950,9 @@ struct InlineHarnessSetupDrawer: View {
         apiKeyStatusIsError = false
         apiKeyRefusedOfferSaveAnyway = false
 
-        let checkProvider = skipVerify
-            ? nil
-            : Self.resolveKeyCheckProvider(from: method.verifyProvider ?? method.provider ?? item.provider)
-
         Task { @MainActor in
-            if let checkProvider {
-                let base = KeyCheck.vendor(provider: checkProvider).flatMap { state?.brainBaseURL(vendor: $0) }
-                let env = ProcessInfo.processInfo.environment
-                let cleartext = (env["XDIVE_ALLOW_CLEARTEXT_BASE_URL"] ?? XdiveDataMove.legacyEnv("ALLOW_CLEARTEXT_BASE_URL", in: env)) == "1"
-                let verdict = await KeyCheck.check(
-                    provider: checkProvider,
-                    key: trimmed,
-                    baseURL: base,
-                    allowCleartext: cleartext,
-                    send: { request in
-                        let session = URLSession(configuration: .ephemeral)
-                        defer { session.finishTasksAndInvalidate() }
-                        guard let (_, resp) = try? await session.data(for: request) else { return nil }
-                        return (resp as? HTTPURLResponse)?.statusCode
-                    }
-                )
+            if !skipVerify, let question = KeyCheck.request(account: account, key: trimmed) {
+                let verdict = await KeyCheck.check(question)
                 if !verdict.saves {
                     apiKeyBusy = false
                     apiKeyStatus = verdict.message
@@ -1979,7 +1973,7 @@ struct InlineHarnessSetupDrawer: View {
             AppState.keyPresence.clear()
             apiKeyDraft = ""
             onKeySaved?(account)
-            state?.keySaved(account: account)
+            state?.keySaved()
             await triggerCatalogRefresh()
             apiKeyBusy = false
             apiKeyStatus = "Ready — saved in Keychain."
@@ -2252,17 +2246,11 @@ struct AddPeerLauncherView: View {
                         title: "Custom",
                         symbol: "slider.horizontal.3",
                         variant: .subtle,
-                        tooltip: "Configure harnesses and custom adapters in Settings"
+                        tooltip: "Settings"
                     ) {
                         onOpenCustomSettings(effectiveTabKind.isEmpty ? nil : effectiveTabKind)
                     }
                 }
-                ScreenLookTactileButton(
-                    symbol: "xmark",
-                    variant: .subtle,
-                    accessibilityLabelText: "Close add peer launcher",
-                    action: onClose
-                )
             }
 
             // Dynamic open-DATA borderless tactile tab pills
@@ -2279,10 +2267,7 @@ struct AddPeerLauncherView: View {
             if let group = activeGroup {
                 catalogGroupSection(group)
             } else {
-                Text("Loading peers…")
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(P.ink3)
-                    .padding(.vertical, 4)
+                WaitRing().frame(maxWidth: .infinity, minHeight: 72)
             }
         }
         .padding(10)
@@ -2290,35 +2275,8 @@ struct AddPeerLauncherView: View {
         .glassControlFace(elevated: true, cornerRadius: PopoverRoomMetrics.cardRadius)
     }
 
-    private static func cleanDisplayName(_ raw: String) -> String {
-        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let range = text.range(of: " (") {
-            let tail = String(text[range.lowerBound...])
-            let hasNoise = tail.contains("Apache")
-                || tail.contains("MIT")
-                || tail.contains("CC-BY")
-                || tail.contains("Cloud Paid")
-                || tail.contains("Explicit Pick")
-                || tail.contains("Own Fine-Tune")
-                || tail.contains("arXiv")
-                || tail.contains(":18")
-                || tail.contains("—")
-                || tail.contains("Full-Duplex")
-                || tail.contains("MoE ")
-                || tail.contains("Parakeet +")
-            if hasNoise {
-                text = String(text[..<range.lowerBound])
-            }
-        }
-        return text
-            .replacingOccurrences(of: " — ", with: " ")
-            .replacingOccurrences(of: "—", with: " ")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
     @ViewBuilder
     private func catalogItemRow(_ item: PeerCatalogItem, isSelected: Bool) -> some View {
-        let displayName = Self.cleanDisplayName(item.name)
         let ready = isItemReady(item)
         let isExpanded = expandedSetupItemID == item.id
 
@@ -2334,12 +2292,12 @@ struct AddPeerLauncherView: View {
                 }
             } label: {
                 HStack(spacing: 8) {
-                    Circle()
-                        .fill(ready ? P.landed : P.ink3.opacity(0.32))
-                        .frame(width: 6, height: 6)
+                    ProviderLogoView(provider: item.id, maker: item.provider, size: 16)
+                        .frame(width: 18)
+                        .opacity(ready ? 1 : 0.5)
                         .accessibilityHidden(true)
 
-                    Text(displayName.isEmpty ? item.name : displayName)
+                    Text(item.shortName)
                         .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                         .foregroundStyle(ready ? P.ink : P.ink2)
                         .lineLimit(1)
@@ -2376,7 +2334,7 @@ struct AddPeerLauncherView: View {
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
-            .accessibilityLabel(displayName.isEmpty ? item.name : displayName)
+            .accessibilityLabel(item.shortName)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
 
             if isExpanded {
@@ -2429,7 +2387,7 @@ struct AddPeerLauncherView: View {
             if let item = activeItem {
                 let ready = isItemReady(item)
                 ScreenLookTactileButton(
-                    title: isSubmitting ? "Adding…" : (ready ? "Add to room" : "Set up \(Self.cleanDisplayName(item.name))"),
+                    title: isSubmitting ? "Adding…" : (ready ? "Add to room" : "Set up \(item.shortName)"),
                     symbol: ready ? "plus" : "wrench.and.screwdriver",
                     variant: .primary,
                     fillsWidth: true,
@@ -2467,16 +2425,7 @@ struct AddPeerLauncherView: View {
 
     private func submitCatalogItem(_ item: PeerCatalogItem) {
         guard !isSubmitting else { return }
-        let req = PeerSpawnRequest(
-            name: Self.cleanDisplayName(item.name),
-            harnessKind: item.harnessKind,
-            modalities: item.modalities,
-            operatedTargets: item.operatedTargets,
-            adapterID: item.id,
-            model: item.defaultModel,
-            endpointURL: overriddenEndpoints[item.id] ?? item.endpointURL,
-            protocolDialect: item.protocolDialect
-        )
+        let req = PeerSpawnRequest(item, endpointURL: overriddenEndpoints[item.id])
         isSubmitting = true
         Task { @MainActor in
             let ok = await onSpawn(req)

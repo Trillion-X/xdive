@@ -139,10 +139,7 @@ struct RoomView: View {
     }
 
     private var nobody: some View {
-        VStack(spacing: Theme.Space.s6) {
-            Text(desktops.query.isEmpty ? "Just you here" : "Nobody matches “\(desktops.query)”").font(T.title).foregroundStyle(P.ink)
-            if desktops.query.isEmpty { Text("Open any AI you use. It shows up here by itself.").font(T.body).foregroundStyle(P.ink2) }
-        }
+        EmptyPlace(desktops.query.isEmpty ? "Just you here" : "Nobody matches “\(desktops.query)”", symbol: desktops.query.isEmpty ? "person" : "magnifyingglass", isSmall: true)
     }
 
     private var keys: some View {

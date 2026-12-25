@@ -1,0 +1,25 @@
+{
+  "_what": "A picture that comes alive under the pointer, with its name below (ScreenLookMacChrome/Parts/PictureTile.swift). sizes: how many side by side, the space between them, the picture's shape. here: the keyboard is on it. chosen: it is the one in use. restSeconds: how long the pointer has to rest before it comes alive.",
+  "sizes": {
+    "regular": {
+      "across": 4, "gap": 10, "lineGap": 14, "wideByTall": 1.6, "cornerRadius": 12,
+      "title": { "size": 11.5, "weight": "medium", "colour": "ink_2" }, "titleGap": 6, "titleLines": 2,
+      "actionGap": 4, "actionInset": 6
+    },
+    "small": {
+      "across": 6, "gap": 8, "lineGap": 10, "wideByTall": 1.25, "cornerRadius": 10,
+      "title": { "size": 10.5, "weight": "medium", "colour": "ink_2" }, "titleGap": 4, "titleLines": 1,
+      "actionGap": 4, "actionInset": 4
+    }
+  },
+  "titleHover": "ink",
+  "ground": "glass_well",
+  "edge": "glass_border",
+  "edgeWidth": 0.5,
+  "ringGap": 2,
+  "here": { "colour": "focus_border", "width": 1.5 },
+  "chosen": { "colour": "canopy", "width": 2 },
+  "hoverScale": 1.03,
+  "motion": { "spring": { "response": 0.28, "damping": 0.82 } },
+  "restSeconds": 0.12
+}

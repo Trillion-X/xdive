@@ -109,23 +109,23 @@ public struct CompanionNotice: Equatable, Sendable {
     public static func reconnecting(reason: String, attempt: Int, of total: Int) -> CompanionNotice {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         return CompanionNotice(
-            short: "Lost the brain. Reconnecting",
-            full: "xdive lost its connection to the brain" + (why.isEmpty ? "" : " (\(why))")
+            short: "Lost the connection. Trying again",
+            full: "xdive lost its connection" + (why.isEmpty ? "" : " (\(why))")
                 + ". It is reconnecting by itself (try \(attempt) of \(total)). Nothing runs until it is back.")
     }
 
     /// Back after a lost connection.
     public static let reconnected = CompanionNotice(
         short: "Back online",
-        full: "xdive is connected to the brain again. A task that was running when the connection dropped was stopped; ask again to run it.")
+        full: "xdive is connected again. A task that was running when the connection dropped was stopped; ask again to run it.")
 
     /// Every try failed: the user decides what next.
     public static func gaveUp(reason: String, tries: Int) -> CompanionNotice {
         let why = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         return CompanionNotice(
-            short: "Can't reach the brain",
-            full: "xdive could not reach the brain after \(tries) tries" + (why.isEmpty ? "" : " (\(why))")
-                + ". Check Settings > Brain, or ask again to try once more.")
+            short: "xdive can't connect",
+            full: "xdive could not connect after \(tries) tries" + (why.isEmpty ? "" : " (\(why))")
+                + ". Look at \(BrainLaunch.advanced), or ask again to try once more.")
     }
 
     // MARK: - Live

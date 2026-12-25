@@ -7,9 +7,7 @@
       "symbolSize": 10.5,
       "symbolWeight": "semibold",
       "symbolFrame": 16,
-      "labelSize": 11.5,
-      "checkSize": 10,
-      "checkWeight": "bold"
+      "labelSize": 11.5
     },
     "compact": {
       "height": 25,
@@ -18,9 +16,7 @@
       "symbolSize": 10,
       "symbolWeight": "medium",
       "symbolFrame": 14,
-      "labelSize": 11,
-      "checkSize": 9.5,
-      "checkWeight": "bold"
+      "labelSize": 11
     }
   },
   "cornerRadius": 6,
@@ -28,7 +24,6 @@
   "labelWeight": "regular",
   "selectedLabelWeight": "semibold",
   "labelColour": "ink",
-  "checkColour": "canopy",
   "fill": {
     "rest": "#FFFFFF@0",
     "hover": "glass_well",

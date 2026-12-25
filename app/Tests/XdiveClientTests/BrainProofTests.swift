@@ -157,6 +157,6 @@ import Testing
 
     @Test func aForeignListenerNoteNamesThePortAndTheWayOut() {
         let note = BrainLaunch.foreignListenerNote(url: "ws://127.0.0.1:8765/v1/session")
-        #expect(note.contains("port 8765") && note.contains("Start the brain automatically"))
+        #expect(note.contains("port 8765") && note.contains(BrainLaunch.startsByItself))
     }
 }

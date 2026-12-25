@@ -33,6 +33,17 @@
       "iconSize": 10,
       "iconWeight": "semibold"
     },
+    "big": {
+      "height": 36,
+      "minWidth": 36,
+      "cornerRadius": 11,
+      "horizontalPadding": 18,
+      "gap": 7,
+      "fontSize": 14,
+      "fontWeight": "semibold",
+      "iconSize": 13,
+      "iconWeight": "medium"
+    },
     "compact": {
       "height": 22,
       "minWidth": 22,
@@ -58,14 +69,16 @@
   "ink": {
     "rest": "ink_2",
     "hover": "ink",
-    "active": "canopy",
     "primary": "#FFFFFF",
-    "destructiveHover": "cutaway",
+    "destructive": "cutaway",
     "shortcut": "ink_3"
   },
   "well": {
     "rest": "glass_well",
-    "hover": "glass_hover"
+    "alone": "glass_well@0",
+    "hover": "glass_hover",
+    "destructive": "cutaway@0.12",
+    "destructiveHover": "cutaway@0.20"
   },
   "chevronSize": 8.5,
   "chevronWeight": "semibold"

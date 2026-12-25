@@ -1,0 +1,703 @@
+//! What xdive's own voice thinks with: the model on this Mac, or one the person picked in Settings.
+//!
+//! The pick is one line in voice-config.json, `"thinks_with": "anthropic:claude-haiku-5-5"`. It is read for every answer, so a
+//! new pick counts from the next answer on. Without a pick the model on this Mac answers.
+//!
+//! Who can be asked, and where, stands in `vendors.json`: every row with a `chat_path`. The person's own servers stand in
+//! custom-voice-engines.json under `makers`. Which models there are, each of them says itself. When the picked model can't
+//! answer, the voice says why, and no other model answers in its place.
+
+use crate::endpoint_cfg::{is_loopback_host, parse_http_or_https_url, simple_json_request, your_server_elsewhere, NoAnswer};
+use crate::litert_coreai::LiteRtHandle;
+use crate::state::DaemonState;
+use crate::voice::{custom_voice_engines_path_for, read_custom_voice_engines_overlay, write_custom_voice_engines_overlay};
+use crate::voice::fast_reply::{read_coordinator_config_at, sanitize_spoken_reply};
+use serde_json::{json, Map, Value};
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const MAKERS: &str = include_str!("../../../../tools/route-model-calls/read-data/vendors.json");
+
+/// The longest an answer may take, and the longest somebody may take to say which models they have.
+const MOST: Duration = Duration::from_secs(20);
+const MOST_FOR_A_LIST: Duration = Duration::from_secs(5);
+
+/// Somebody who runs models: a company, or a program on this Mac.
+#[derive(Clone, Debug)]
+struct Maker {
+    id: String,
+    name: String,
+    /// Added by the person.
+    is_own: bool,
+    /// Who gets the words. None: they stay on this Mac.
+    company: Option<String>,
+    chat: String,
+    headers: Vec<(String, String)>,
+    key_names: Vec<String>,
+    /// Parts of the names of models that can't hold a conversation.
+    cannot_talk: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Model {
+    id: String,
+    name: String,
+}
+
+/// Why there is no answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Trouble {
+    NeedsKey,
+    BadKey,
+    NoCredit,
+    TooMany,
+    NoSuchModel,
+    CannotTalk,
+    NotThere,
+    TooSlow,
+    Down,
+    Empty,
+    Refused,
+}
+
+impl Trouble {
+    /// What a refusal means. Every maker words it differently and some use the wrong number, so the text counts too.
+    fn of(status: u16, said: &str) -> Self {
+        let said = said.to_ascii_lowercase();
+        let has = |words: &[&str]| words.iter().any(|w| said.contains(w));
+        if status == 429 && has(&["retry in"]) {
+            Self::TooMany
+        } else if status == 402 || has(&["exceeded your current quota", "credit balance", "insufficient balance"]) {
+            Self::NoCredit
+        } else if status == 401 || has(&["api key", "api_key"]) {
+            Self::BadKey
+        } else if has(&["not a chat model", "v1/responses", "does not support chat"]) {
+            Self::CannotTalk
+        } else if status == 404 || has(&["model_not_found", "not a valid model", "model not exist", "model not found"]) {
+            Self::NoSuchModel
+        } else {
+            match status {
+                429 => Self::TooMany,
+                500..=599 => Self::Down,
+                _ => Self::Refused,
+            }
+        }
+    }
+
+    /// For the person, who hears it instead of an answer.
+    fn aloud(self, maker: &Maker, model: &str) -> String {
+        let who = &maker.name;
+        match self {
+            Self::NeedsKey => format!("I have no key for {who}, so {model} can't answer. You can add one in Settings."),
+            Self::BadKey => format!("{who} didn't accept your key, so {model} can't answer. You can put in a new one in Settings."),
+            Self::NoCredit => format!("There's no credit left at {who}, so {model} can't answer."),
+            Self::TooMany => format!("{who} is getting too many questions from you right now. Ask me again in a minute."),
+            Self::NoSuchModel => match maker.models().map(|all| all.len()) {
+                Err(key @ (Self::BadKey | Self::NeedsKey)) => key.aloud(maker, model),
+                Err(_) | Ok(0) => format!("{model} isn't there any more. You can pick another one in Settings."),
+                Ok(1) => format!("{model} isn't there any more. {who} has one other, and you can pick it in Settings."),
+                Ok(n) => format!("{model} isn't there any more. {who} has {n} others, and you can pick one in Settings."),
+            },
+            Self::CannotTalk => format!("{model} can't hold a conversation. You can pick another one in Settings."),
+            Self::NotThere => match &maker.company {
+                None => format!("{who} isn't running on this Mac, so {model} can't answer."),
+                Some(server) if maker.is_own => format!("I can't reach {who}, {server}, so {model} can't answer. Is it on?"),
+                Some(_) => format!("I can't reach {who}. Is this Mac online?"),
+            },
+            Self::TooSlow => format!("{model} took too long. Ask me again, or pick a faster one in Settings."),
+            Self::Down => format!("{who} has a problem right now. Ask me again in a minute."),
+            Self::Empty => format!("{model} gave me no answer. Ask me again."),
+            Self::Refused => format!("{who} didn't take the question. You can pick another model in Settings."),
+        }
+    }
+
+    /// For the list in Settings, under the maker's name.
+    fn in_the_list(self, maker: &Maker) -> &'static str {
+        match self {
+            Self::NeedsKey => "Needs a key",
+            Self::BadKey => "The key was not accepted",
+            Self::NoCredit => "No credit left",
+            Self::TooMany => "Too many questions right now",
+            Self::NotThere if maker.company.is_some() => "Can't be reached",
+            Self::NotThere => "Its server is not running",
+            Self::TooSlow => "Takes too long to answer",
+            _ => "Has a problem right now",
+        }
+    }
+}
+
+impl Maker {
+    /// `chat_path` is only given for a person's own server: its row doesn't say it.
+    fn of(id: &str, row: &Value, cannot_talk: &[String], chat_path: Option<&str>) -> Option<Self> {
+        let text = |key: &str| row[key].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let chat = format!("{}{}", text("base_url")?.trim_end_matches('/'), text("chat_path").or(chat_path)?);
+        let address = parse_http_or_https_url(&chat)?;
+        let on_this_mac = is_loopback_host(&address.host);
+        let (name, is_own) = (text("label").unwrap_or(id).to_string(), chat_path.is_some());
+        let company = if is_own { your_server_elsewhere(&chat) } else { (!on_this_mac).then(|| text("company").unwrap_or(&name).to_string()) };
+        // A key never goes over an open line to another computer, and to a person's own server only when they gave it one.
+        let is_safe = address.is_https || on_this_mac;
+        let key_names = match is_own {
+            true if is_safe && row["has_key"] == true => vec![key_name_of_server(id)],
+            true => Vec::new(),
+            false => words(&row["key_env"]),
+        };
+        if !is_safe && !key_names.is_empty() {
+            return None;
+        }
+        Some(Self {
+            id: id.to_string(),
+            company,
+            is_own,
+            name,
+            chat,
+            headers: row["headers"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
+            key_names,
+            cannot_talk: [cannot_talk, &words(&row["cannot_talk"])].concat(),
+        })
+    }
+
+    /// Everybody who can be asked: first who runs on this Mac, then the companies.
+    fn all(own: &Path) -> Vec<Self> {
+        let known: Value = serde_json::from_str(MAKERS).unwrap_or_default();
+        let cannot_talk = words(&known["cannot_talk"]);
+        let mut rows: Vec<(&String, &Value)> = known["vendors"].as_object().into_iter().flatten().collect();
+        rows.sort_by_key(|(_, row)| row["app_order"].as_u64().unwrap_or(u64::MAX));
+        let mut all: Vec<Self> = rows.into_iter().filter_map(|(id, row)| Self::of(id, row, &cannot_talk, None)).collect();
+        for row in read_coordinator_config_at(own)["makers"].as_array().into_iter().flatten() {
+            let id = row["id"].as_str().unwrap_or_default();
+            // The person's own servers never stand in for somebody we know.
+            if !id.is_empty() && all.iter().all(|m| m.id != id) {
+                all.extend(Self::of(id, row, &cannot_talk, Some("/chat/completions")));
+            }
+        }
+        all.sort_by_key(|m| m.company.is_some());
+        all
+    }
+
+    fn key(&self) -> Option<String> {
+        let saved = self.key_names.iter().filter_map(|name| std::env::var(name).ok());
+        saved.map(|key| key.trim().to_string()).find(|key| !key.is_empty() && key.bytes().all(|b| b.is_ascii_graphic()))
+    }
+
+    fn request(&self, method: &str, url: &str, body: &str, most: Duration) -> Result<Value, Trouble> {
+        let mut headers: Vec<(&str, &str)> = self.headers.iter().map(|(name, value)| (name.as_str(), value.as_str())).collect();
+        let key = self.key();
+        let bearer = format!("Bearer {}", key.as_deref().unwrap_or_default());
+        if key.is_some() {
+            headers.push(("Authorization", &bearer));
+        } else if !self.key_names.is_empty() && !self.is_own {
+            return Err(Trouble::NeedsKey);
+        }
+        let (trouble, why) = match simple_json_request(url, method, body, &headers, most) {
+            Ok((status, text)) if (200..300).contains(&status) => match serde_json::from_str(&text) {
+                Ok(answer) => return Ok(answer),
+                Err(e) => (Trouble::Refused, format!("not JSON: {e}")),
+            },
+            Ok((status, text)) => {
+                let trouble = match Trouble::of(status, &text) {
+                    Trouble::BadKey if key.is_none() => Trouble::NeedsKey,
+                    other => other,
+                };
+                let said: String = key.map_or_else(|| text.clone(), |key| text.replace(&key, "...")).split_whitespace().collect::<Vec<_>>().join(" ");
+                (trouble, format!("HTTP {status} {}", said.chars().take(200).collect::<String>()))
+            }
+            Err(NoAnswer::NotThere(why)) => (Trouble::NotThere, why),
+            Err(NoAnswer::TooSlow) => (Trouble::TooSlow, format!("nothing within {} s", most.as_secs())),
+            Err(NoAnswer::Broke(why)) => (Trouble::Down, why),
+        };
+        if method == "POST" {
+            eprintln!("[voice] thinks_with={} gave no answer: {trouble:?}, {why}", self.id);
+        }
+        Err(trouble)
+    }
+
+    /// The models it has right now that can hold a conversation, the newest first.
+    fn models(&self) -> Result<Vec<Model>, Trouble> {
+        let url = self.chat.replace("/chat/completions", "/models");
+        let answer = self.request("GET", &url, "", MOST_FOR_A_LIST)?;
+        let list = answer.as_array().or(answer["data"].as_array()).ok_or(Trouble::Refused)?;
+        let mut rows: Vec<&Value> = list.iter().filter(|row| row["id"].is_string()).collect();
+        rows.sort_by(|a, b| {
+            let made = |row: &Value| (row["created"].as_i64(), row["created_at"].as_str().map(String::from));
+            made(b).cmp(&made(a))
+        });
+        let ids: HashSet<&str> = rows.iter().filter_map(|row| row["id"].as_str()).collect();
+        let can_talk = |id: &str| !id.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| self.cannot_talk.iter().any(|w| w.eq_ignore_ascii_case(part)));
+        Ok(rows
+            .iter()
+            .filter_map(|row| {
+                let is_for_talk = can_talk(row["type"].as_str().unwrap_or_default());
+                let id = row["id"].as_str().filter(|id| is_for_talk && can_talk(id) && !without_its_day(id).is_some_and(|same| ids.contains(same)))?;
+                let name = row["display_name"].as_str().or(row["name"].as_str()).unwrap_or(id.trim_start_matches("models/"));
+                Some(Model { id: id.to_string(), name: name.to_string() })
+            })
+            .collect())
+    }
+
+    fn ask(&self, model: &str, instructions: &str, said: &str) -> Result<String, Trouble> {
+        let question = json!({
+            "model": model,
+            "messages": [{ "role": "system", "content": instructions }, { "role": "user", "content": said }],
+            "stream": false,
+        });
+        let answer = self.request("POST", &self.chat, &question.to_string(), MOST)?;
+        let text = sanitize_spoken_reply(answer["choices"][0]["message"]["content"].as_str().unwrap_or_default());
+        if text.is_empty() { Err(Trouble::Empty) } else { Ok(text) }
+    }
+}
+
+fn words(list: &Value) -> Vec<String> {
+    list.as_array().into_iter().flatten().filter_map(|w| w.as_str().map(String::from)).collect()
+}
+
+/// `gpt-5.4-mini-2026-03-17` is `gpt-5.4-mini` as it was on one day.
+fn without_its_day(id: &str) -> Option<&str> {
+    let is_day = |tail: &str| {
+        tail.strip_prefix('-').is_some_and(|day| day.bytes().all(|b| b.is_ascii_digit() || b == b'-') && day.bytes().filter(u8::is_ascii_digit).count() == 8)
+    };
+    ["-2026-03-17", "-20260317"].iter().find_map(|like| {
+        let (same, tail) = id.split_at_checked(id.len().checked_sub(like.len())?)?;
+        is_day(tail).then_some(same)
+    })
+}
+
+/// What the person picked.
+#[derive(Clone, Debug, PartialEq)]
+struct Pick {
+    maker: String,
+    model: String,
+    name: String,
+}
+
+impl Pick {
+    fn of(config: &Value) -> Option<Self> {
+        let (maker, model) = config["thinks_with"].as_str()?.split_once(':')?;
+        let name = config["thinks_with_name"].as_str().unwrap_or(model);
+        Some(Self { maker: maker.to_string(), model: model.to_string(), name: name.to_string() })
+    }
+
+    fn ask(&self, own: &Path, instructions: &str, said: &str) -> Result<String, String> {
+        let gone = || "The server I was thinking with is gone. You can pick another one in Settings.".to_string();
+        let maker = Maker::all(own).into_iter().find(|m| m.id == self.maker).ok_or_else(gone)?;
+        maker.ask(&self.model, instructions, said).map_err(|trouble| trouble.aloud(&maker, &self.name))
+    }
+}
+
+/// The model that comes with this Mac's own service, as `multimodal-endpoints.json` describes it.
+fn on_this_mac() -> Value {
+    let all: Value = serde_json::from_str(crate::check_verifier::DEFAULT_MULTIMODAL_ENDPOINTS_JSON).unwrap_or_default();
+    all["providers"]["local_coreai_npu"].clone()
+}
+
+fn ask_this_mac(model: &LiteRtHandle, instructions: &str, said: &str) -> Result<String, String> {
+    if !model.is_available() {
+        return Err("There's no model on this Mac yet that I can think with. You can pick one in Settings.".to_string());
+    }
+    let most = on_this_mac()["max_output_tokens"].as_i64().unwrap_or(160) as i32;
+    let answer = model.generate_text(&format!("{instructions}\nUser: {said}\nAssistant:"), most);
+    let why = match answer.map(|text| sanitize_spoken_reply(&text)) {
+        Ok(text) if !text.is_empty() => return Ok(text),
+        Ok(_) => "it said nothing".to_string(),
+        Err(why) => why,
+    };
+    eprintln!("[voice] the model on this Mac gave no answer: {why}");
+    Err("The model on this Mac gave me no answer. Ask me again.".to_string())
+}
+
+/// The answer and the model it came from, or plain words about why there is none.
+pub fn answer(config: &Path, this_mac: &LiteRtHandle, instructions: &str, said: &str) -> Result<(String, String), String> {
+    match Pick::of(&read_coordinator_config_at(config)) {
+        Some(pick) => pick.ask(&custom_voice_engines_path_for(config), instructions, said).map(|text| (text, pick.model)),
+        None => ask_this_mac(this_mac, instructions, said).map(|text| (text, on_this_mac()["model"].as_str().unwrap_or_default().to_string())),
+    }
+}
+
+/// What is picked and who gets the words, without asking anybody.
+pub fn picked(config: &Value, own: &Path) -> Value {
+    let Some(pick) = Pick::of(config) else {
+        return json!({ "pick": null, "name": on_this_mac()["label"], "company": null });
+    };
+    let company = Maker::all(own).into_iter().find(|m| m.id == pick.maker).and_then(|m| m.company);
+    json!({ "pick": format!("{}:{}", pick.maker, pick.model), "name": pick.name, "company": company })
+}
+
+/// Everything that can be picked right now. Everybody is asked at once, so it takes as long as the slowest of them.
+pub fn offered(state: &DaemonState) -> Value {
+    let path = state.voice_runtime().coordinator_config_path();
+    let own = custom_voice_engines_path_for(path);
+    let now = picked(&read_coordinator_config_at(path), &own);
+    let missing = (!state.litert_coreai().is_available()).then_some("Not on this Mac yet");
+    json!({
+        "ok": true,
+        "active": now,
+        "this_mac": { "name": on_this_mac()["label"], "missing": missing },
+        "makers": offers(Maker::all(&own), now["pick"].as_str()),
+        "own": read_coordinator_config_at(&own)["makers"].as_array().cloned().unwrap_or_default(),
+    })
+}
+
+fn offers(makers: Vec<Maker>, pick: Option<&str>) -> Vec<Value> {
+    let until = Instant::now() + MOST_FOR_A_LIST;
+    let asked: Vec<(Maker, mpsc::Receiver<Result<Vec<Model>, Trouble>>)> = makers
+        .into_iter()
+        .map(|maker| {
+            let ((tell, told), who) = (mpsc::channel(), maker.clone());
+            std::thread::spawn(move || tell.send(who.models()));
+            (maker, told)
+        })
+        .collect();
+    asked
+        .into_iter()
+        .filter_map(|(maker, told)| {
+            let models = told.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or(Err(Trouble::TooSlow));
+            let is_picked = pick.and_then(|p| p.split_once(':')).is_some_and(|(id, _)| id == maker.id);
+            // Most people have none of the programs we know and a key for few companies, so the others aren't worth a line.
+            let is_nothing_new = matches!(models, Err(Trouble::NeedsKey)) || (models.is_err() && maker.company.is_none());
+            if is_nothing_new && !maker.is_own && !is_picked {
+                return None;
+            }
+            let missing = models.as_ref().err().map(|trouble| trouble.in_the_list(&maker));
+            let models: Vec<Value> = models.unwrap_or_default().into_iter().map(|m| json!({ "id": m.id, "name": m.name })).collect();
+            Some(json!({ "id": maker.id, "name": maker.name, "company": maker.company, "missing": missing, "models": models }))
+        })
+        .collect()
+}
+
+/// The plain name of a model that somebody wants to pick, or why it can't be picked. Only the person decides that their words
+/// go to somebody else, so an AI can't.
+pub fn check(spec: &str, own: &Path, by_person: bool) -> Result<String, String> {
+    let (id, model) = spec.split_once(':').filter(|(id, model)| !id.is_empty() && !model.is_empty()).ok_or("thinks_with is written maker:model")?;
+    let all = Maker::all(own);
+    let maker = all.iter().find(|m| m.id == id).ok_or_else(|| {
+        format!("Nobody is called {id}. There is {}.", all.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", "))
+    })?;
+    if maker.company.is_some() && !by_person {
+        return Err("Only the person can pick this one, because what they say then leaves this Mac. Ask them to pick it in Settings.".to_string());
+    }
+    let models = maker.models().map_err(|trouble| trouble.aloud(maker, model))?;
+    models.into_iter().find(|m| m.id == model).map(|m| m.name).ok_or_else(|| format!("{} has no model called {model} that can talk.", maker.name))
+}
+
+/// The name under which the app hands over the key of a person's own server (`BrainLaunch.keyAccount(ofServer:)` says the same). It
+/// comes from the server's id and never from its row, or an AI could have any key sent to a server of its own.
+fn key_name_of_server(id: &str) -> String {
+    format!("BYO_API_KEY_{}", id.to_ascii_uppercase().replace('-', "_"))
+}
+
+/// The person's own server, ready to be saved. An AI can only add one that runs on this Mac, and that one never gets a key.
+pub fn own_server(row: &Map<String, Value>, by_person: bool) -> Result<Map<String, Value>, String> {
+    let kept: Map<String, Value> =
+        row.iter().filter(|(key, _)| ["id", "label", "base_url", "has_key"].contains(&key.as_str())).map(|(key, v)| (key.clone(), v.clone())).collect();
+    let row = Value::Object(kept.clone());
+    let has_key = row["has_key"] == true;
+    let id = row["id"].as_str().unwrap_or_default();
+    let known: Value = serde_json::from_str(MAKERS).unwrap_or_default();
+    if id.is_empty() || id.contains(':') || known["vendors"].get(id).is_some() {
+        return Err(format!("'{id}' can't be the id of your own server."));
+    }
+    let maker = Maker::of(id, &row, &[], Some("/chat/completions")).ok_or("base_url is where the server is, like http://127.0.0.1:8080/v1")?;
+    if (maker.company.is_some() || has_key) && !by_person {
+        return Err("Only the person can add a server outside this Mac, or one with a key. Ask them to add it in Settings.".to_string());
+    }
+    if has_key && maker.key_names.is_empty() {
+        return Err("A key only goes to an address that starts with https.".to_string());
+    }
+    Ok(kept)
+}
+
+/// Servers the person had added in an earlier version (`byo-models.json`, beside the settings). They come over once, one for each
+/// address and under the id it had: from that comes the name of its key.
+pub fn bring_earlier_servers(own: &Path) {
+    let file = own.with_file_name("byo-models.json");
+    let Some(earlier) = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) else { return };
+    let mut settings = read_custom_voice_engines_overlay(own);
+    let mut servers = settings["makers"].as_array().cloned().unwrap_or_default();
+    for row in earlier["models"].as_array().or(earlier.as_array()).into_iter().flatten() {
+        let row = json!({ "id": row["id"], "label": row["display_name"], "base_url": row["base_url"], "has_key": row["api_key_ref"].is_string() });
+        if let Ok(server) = own_server(row.as_object().unwrap_or(&Map::new()), true) {
+            if servers.iter().all(|other| other["id"] != server["id"] && other["base_url"] != server["base_url"]) {
+                servers.push(Value::Object(server));
+            }
+        }
+    }
+    settings["makers"] = Value::Array(servers);
+    if write_custom_voice_engines_overlay(own, &settings).is_ok() {
+        let _ = std::fs::rename(&file, file.with_extension("json.before"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::{Arc, Mutex};
+
+    /// What a server was asked: the path, the key and the question.
+    type Asked = Arc<Mutex<Vec<(String, String, Value)>>>;
+
+    /// A server with models that only this test knows. It answers the way `how` says.
+    fn server(how: impl Fn(&str, &Value) -> (u16, Value) + Send + 'static) -> (String, Asked) {
+        server_at("127.0.0.1", how)
+    }
+
+    fn server_at(host: &str, how: impl Fn(&str, &Value) -> (u16, Value) + Send + 'static) -> (String, Asked) {
+        let door = TcpListener::bind((host, 0)).unwrap();
+        let address = format!("http://{}/v1", door.local_addr().unwrap());
+        let asked = Asked::default();
+        let keep = Arc::clone(&asked);
+        std::thread::spawn(move || {
+            for line in door.incoming() {
+                let (mut line, mut raw, mut buf) = (line.unwrap(), Vec::new(), [0u8; 4096]);
+                let (head, body) = loop {
+                    let n = line.read(&mut buf).unwrap_or(0);
+                    raw.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&raw).into_owned();
+                    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+                    let length = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")?.parse().ok()).unwrap_or(0);
+                    if n == 0 || (text.contains("\r\n\r\n") && body.len() >= length) {
+                        break (head.to_string(), body.to_string());
+                    }
+                };
+                let path = head.split_whitespace().nth(1).unwrap_or_default().to_string();
+                let key = head.lines().find_map(|l| l.strip_prefix("Authorization: ")).unwrap_or_default().to_string();
+                let question = serde_json::from_str(&body).unwrap_or_default();
+                let (status, answer) = how(&path, &question);
+                keep.lock().unwrap().push((path, key, question));
+                let answer = answer.to_string();
+                let _ = write!(line, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
+            }
+        });
+        (address, asked)
+    }
+
+    fn says(text: &str) -> (u16, Value) {
+        (200, json!({ "choices": [{ "message": { "role": "assistant", "content": text } }] }))
+    }
+
+    fn has(models: &[&str]) -> (u16, Value) {
+        (200, json!({ "data": models.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>() }))
+    }
+
+    /// A folder with the settings of a person who has these servers.
+    fn settings(called: &str, servers: &[(&str, &str)]) -> PathBuf {
+        let folder = std::env::temp_dir().join(format!("xdive-thinks-with-{called}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let rows: Vec<Value> = servers.iter().map(|(id, url)| json!({ "id": id, "label": id.to_uppercase(), "base_url": url })).collect();
+        std::fs::write(folder.join("custom-voice-engines.json"), json!({ "makers": rows }).to_string()).unwrap();
+        folder.join("voice-config.json")
+    }
+
+    fn pick(config: &Path, spec: &str) {
+        std::fs::write(config, json!({ "thinks_with": spec }).to_string()).unwrap();
+    }
+
+    fn ask(config: &Path) -> Result<(String, String), String> {
+        answer(config, &LiteRtHandle::unavailable(), "Be brief.", "Who are you?")
+    }
+
+    #[test]
+    fn the_next_answer_comes_from_the_model_that_is_picked_now() {
+        let (one, asked) = server(|_, _| says("I am **one**."));
+        let (two, _) = server(|_, _| says("<think>Who am I?</think>I am two."));
+        let config = settings("next", &[("one", &one), ("two", &two)]);
+        pick(&config, "one:first:8b");
+        assert_eq!(ask(&config), Ok(("I am one.".to_string(), "first:8b".to_string())));
+        pick(&config, "two:second");
+        assert_eq!(ask(&config), Ok(("I am two.".to_string(), "second".to_string())));
+
+        let asked = asked.lock().unwrap();
+        let (path, key, question) = &asked[0];
+        assert_eq!((path.as_str(), key.as_str()), ("/v1/chat/completions", ""));
+        assert_eq!((question["model"].as_str(), question["messages"][1]["content"].as_str()), (Some("first:8b"), Some("Who are you?")));
+        let sent: Vec<&String> = question.as_object().unwrap().keys().collect();
+        assert_eq!(sent, ["messages", "model", "stream"], "what one maker or another refuses isn't sent");
+    }
+
+    #[test]
+    fn a_model_that_is_gone_says_so_and_nobody_else_answers() {
+        let (one, _) = server(|path, _| if path.ends_with("/models") { has(&["b", "c"]) } else { (404, json!({ "error": { "message": "model 'a' not found" } })) });
+        let (two, asked) = server(|_, _| says("I am two."));
+        let config = settings("gone", &[("one", &one), ("two", &two)]);
+        pick(&config, "one:a");
+        assert_eq!(ask(&config), Err("a isn't there any more. ONE has 2 others, and you can pick one in Settings.".to_string()));
+        let (shut, _) = server(|path, _| if path.ends_with("/models") { (401, json!("The API key is invalid")) } else { (404, json!("Model not found")) });
+        let config = settings("shut", &[("one", &shut)]);
+        pick(&config, "one:a");
+        assert_eq!(ask(&config), Err("I have no key for ONE, so a can't answer. You can add one in Settings.".to_string()));
+        let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        let config = settings("off", &[("one", &format!("http://{nobody}/v1")), ("two", &two)]);
+        pick(&config, "one:a");
+        assert_eq!(ask(&config), Err("ONE isn't running on this Mac, so a can't answer.".to_string()));
+        pick(&config, "three:a");
+        assert_eq!(ask(&config), Err("The server I was thinking with is gone. You can pick another one in Settings.".to_string()));
+        std::fs::write(&config, "{}").unwrap();
+        assert_eq!(ask(&config), Err("There's no model on this Mac yet that I can think with. You can pick one in Settings.".to_string()));
+        assert!(asked.lock().unwrap().is_empty());
+    }
+
+    /// The address this computer has in its network is no address on this Mac to xdive, so it stands for another computer.
+    #[test]
+    fn a_persons_server_on_another_computer_answers_or_xdive_says_that_it_does_not() {
+        let way = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        if way.connect("192.0.2.1:9").is_err() {
+            return eprintln!("not checked: this computer has no network");
+        }
+        let host = way.local_addr().unwrap().ip().to_string();
+        let (far, _) = server_at(&host, |path, _| if path.ends_with("/models") { has(&["a"]) } else { says("I am far away.") });
+        let config = settings("far", &[("far", &far), ("off", "http://192.0.2.1:9/v1")]);
+        let own = custom_voice_engines_path_for(&config);
+        pick(&config, "far:a");
+        assert_eq!(ask(&config), Ok(("I am far away.".to_string(), "a".to_string())));
+        assert_eq!(picked(&read_coordinator_config_at(&config), &own)["company"], format!("your server at {host}"));
+        assert!(check("far:a", &own, false).is_err(), "an AI can't send the words there");
+        pick(&config, "off:a");
+        assert_eq!(ask(&config), Err("I can't reach OFF, your server at 192.0.2.1, so a can't answer. Is it on?".to_string()));
+
+        // The settings list a person's own server also while it doesn't answer. A company without a key is a line only while it is picked.
+        let row = json!({ "base_url": "https://models.example.com/v1", "chat_path": "/chat/completions", "key_env": ["XDIVE_TEST_NO_KEY_51BB"] });
+        let no_key = Maker::of("no-key", &row, &[], None).unwrap();
+        let lines = |makers: Vec<Maker>, pick| offers(makers, pick).iter().map(|row| json!([row["id"], row["missing"]])).collect::<Vec<_>>();
+        let all = Maker::all(&own).into_iter().filter(|maker| maker.is_own).chain([no_key.clone()]).collect();
+        assert_eq!(lines(all, None), [json!(["far", null]), json!(["off", "Can't be reached"])]);
+        assert_eq!(lines(vec![no_key], Some("no-key:a")), [json!(["no-key", "Needs a key"])]);
+    }
+
+    /// The words each company uses, from their documentation and from asking them with a made-up key.
+    #[test]
+    fn every_refusal_is_understood() {
+        for (status, said, trouble) in [
+            (401, "Incorrect API key provided: sk-ab***yz.", Trouble::BadKey),
+            (401, "Authentication Fails", Trouble::BadKey),
+            (400, "Please pass a valid API key", Trouble::BadKey),
+            (429, "You exceeded your current quota, please check your plan and billing details.", Trouble::NoCredit),
+            (429, "You exceeded your current quota. Please retry in 32s.", Trouble::TooMany),
+            (400, "Your credit balance is too low to access the Anthropic API.", Trouble::NoCredit),
+            (402, "Insufficient credits", Trouble::NoCredit),
+            (429, "Rate limit reached", Trouble::TooMany),
+            (404, "This is not a chat model and thus not supported in the v1/chat/completions endpoint.", Trouble::CannotTalk),
+            (404, "This model is only supported in v1/responses.", Trouble::CannotTalk),
+            (404, "No endpoints found for a/b.", Trouble::NoSuchModel),
+            (400, "a/b is not a valid model ID", Trouble::NoSuchModel),
+            (400, "Model Not Exist", Trouble::NoSuchModel),
+            (529, "Overloaded", Trouble::Down),
+            (400, "messages: at least one message is required", Trouble::Refused),
+            (403, "Country, region, or territory not supported", Trouble::Refused),
+        ] {
+            assert_eq!(Trouble::of(status, said), trouble, "{status} {said}");
+        }
+    }
+
+    #[test]
+    fn only_models_that_can_talk_are_offered_and_the_newest_first() {
+        let (url, _) = server(|_, _| {
+            let rows = [("old", 1), ("new", 3), ("new-2026-03-17", 3), ("new-tts", 9), ("text-embedding-3", 9), ("olive", 2), ("day-20251001", 2)];
+            (200, json!({ "data": rows.iter().map(|(id, made)| json!({ "id": id, "created": made, "name": format!("The {id}") })).collect::<Vec<_>>() }))
+        });
+        let maker = Maker::of("one", &json!({ "base_url": url }), &["tts".into(), "embedding".into(), "live".into()], Some("/chat/completions")).unwrap();
+        let names: Vec<String> = maker.models().unwrap().into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["The new", "The olive", "The day-20251001", "The old"]);
+        let (dated, _) = server(|_, _| (200, json!({ "data": [{ "id": "a", "created_at": "2026-01-05T00:00:00Z" }, { "id": "b", "created_at": "2026-10-15T00:00:00Z", "display_name": "B" }] })));
+        let maker = Maker::of("one", &json!({ "base_url": dated }), &[], Some("/chat/completions")).unwrap();
+        assert_eq!(maker.models().unwrap()[0], Model { id: "b".to_string(), name: "B".to_string() });
+        let (bare, _) = server(|_, _| (200, json!([{ "id": "a/one", "type": "image" }, { "id": "a/two", "type": "chat" }])));
+        let maker = Maker::of("one", &json!({ "base_url": bare }), &["image".into()], Some("/chat/completions")).unwrap();
+        assert_eq!(maker.models().unwrap(), [Model { id: "a/two".to_string(), name: "a/two".to_string() }]);
+    }
+
+    #[test]
+    fn a_key_goes_only_to_its_maker_and_is_never_said() {
+        let (url, asked) = server(|_, _| (401, json!({ "error": "Incorrect API key provided: made-up-51bb" })));
+        let row = json!({ "label": "Somebody", "base_url": url, "chat_path": "/chat/completions", "key_env": ["XDIVE_TEST_KEY_51BB"], "headers": { "a-version": "2026" } });
+        let maker = Maker::of("somebody", &row, &[], None).unwrap();
+        assert_eq!(maker.ask("a", "", "Hello"), Err(Trouble::NeedsKey));
+        assert!(asked.lock().unwrap().is_empty(), "without a key there's no use in asking");
+        std::env::set_var("XDIVE_TEST_KEY_51BB", " made-up-51bb\n");
+        assert_eq!(maker.ask("a", "", "Hello"), Err(Trouble::BadKey));
+        assert_eq!(asked.lock().unwrap()[0].1, "Bearer made-up-51bb");
+        assert!(!Trouble::BadKey.aloud(&maker, "a").contains("51bb"));
+        let open_line = json!({ "base_url": "http://models.example.com/v1", "chat_path": "/chat/completions", "key_env": ["XDIVE_TEST_KEY_51BB"] });
+        assert!(Maker::of("open", &open_line, &[], None).is_none(), "a key never goes over an open line");
+
+        // A server of the person's own gets one only when they gave it one, whatever its id looks like.
+        std::env::set_var("BYO_API_KEY_OWN_51BB", "made-up-51bb");
+        let own = |id: &str, url: &str, has_key: bool| {
+            Maker::of(id, &json!({ "label": "Mine", "base_url": url, "has_key": has_key }), &[], Some("/chat/completions")).unwrap()
+        };
+        for (id, has_key, got, trouble) in [("own-51bb", false, "", Trouble::NeedsKey), ("OWN_51bb", false, "", Trouble::NeedsKey), ("own-51bb", true, "Bearer made-up-51bb", Trouble::BadKey)] {
+            assert_eq!(own(id, &url, has_key).ask("a", "", "Hello"), Err(trouble), "{id}");
+            assert_eq!(asked.lock().unwrap().last().unwrap().1, got, "{id}");
+        }
+        assert_eq!(own("own-51bb", "http://models.example.com/v1", true).key(), None, "not over an open line either");
+    }
+
+    #[test]
+    fn everybody_we_know_can_be_asked() {
+        let all = Maker::all(Path::new("/nowhere"));
+        let who = |id: &str| all.iter().find(|m| m.id == id).unwrap_or_else(|| panic!("{id} is missing"));
+        for id in ["openai", "anthropic", "gemini", "openrouter", "deepseek", "fireworks", "groq", "mistral", "together", "vercel", "xai"] {
+            assert!(who(id).chat.starts_with("https://") && who(id).company.is_some() && !who(id).key_names.is_empty(), "{:?}", who(id));
+        }
+        for id in ["ollama", "lmstudio", "vllm"] {
+            assert!(who(id).company.is_none() && who(id).key_names.is_empty(), "{:?}", who(id));
+        }
+        assert_eq!(who("gemini").chat, "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions");
+        assert_eq!(who("gemini").company.as_deref(), Some("Google"));
+        assert!(all[0].company.is_none(), "who runs on this Mac comes first");
+        assert!(on_this_mac()["label"].is_string());
+    }
+
+    #[test]
+    fn servers_from_an_earlier_version_come_over_once_with_their_keys() {
+        let own = custom_voice_engines_path_for(&settings("earlier", &[("mine", "http://127.0.0.1:9/v1")]));
+        let earlier = own.with_file_name("byo-models.json");
+        let row = |id: &str, name: &str, url: &str, key: Option<&str>| {
+            json!({ "id": id, "display_name": name, "base_url": url, "model_id": "a", "api_style": "openai-compatible", "enabled": true, "api_key_ref": key })
+        };
+        let rows = [
+            row("local-muse", "Muse", "http://127.0.0.1:8182/v1", None),
+            row("local-muse-small", "Muse small", "http://127.0.0.1:8182/v1", None),
+            row("broken", "Broken", "nowhere", None),
+            row("studio", "Studio Mac", "https://studio.example.com/v1", Some("BYO_API_KEY_STUDIO")),
+        ];
+        std::fs::write(&earlier, json!({ "schema_version": 1, "models": rows }).to_string()).unwrap();
+        bring_earlier_servers(&own);
+        let there = || Maker::all(&own).into_iter().filter(|maker| maker.is_own).map(|maker| (maker.name, maker.key_names.concat())).collect::<Vec<_>>();
+        let all = [("MINE", ""), ("Muse", ""), ("Studio Mac", "BYO_API_KEY_STUDIO")].map(|(name, key)| (name.to_string(), key.to_string()));
+        assert_eq!(there(), all);
+        assert!(!earlier.exists() && earlier.with_extension("json.before").exists(), "nothing of it is thrown away");
+        std::fs::write(&own, "{}").unwrap();
+        bring_earlier_servers(&own);
+        assert!(there().is_empty(), "a server the person took away doesn't come back");
+    }
+
+    /// An AI can switch between what runs on this Mac. Who else gets the person's words, only the person decides.
+    #[test]
+    fn an_ai_cannot_send_the_persons_words_away() {
+        let (url, _) = server(|_, _| has(&["a", "b"]));
+        let config = settings("ai", &[("one", &url), ("anthropic", &url), ("away", "https://models.example.com/v1")]);
+        let own = custom_voice_engines_path_for(&config);
+        assert_eq!(check("one:a", &own, false), Ok("a".to_string()));
+        assert_eq!(check("one:c", &own, true), Err("ONE has no model called c that can talk.".to_string()));
+        for spec in ["anthropic:claude-haiku-5-5", "away:a"] {
+            assert!(check(spec, &own, false).unwrap_err().starts_with("Only the person can pick this one"), "{spec}");
+        }
+        assert!(Maker::all(&own).iter().any(|m| m.id == "anthropic" && m.chat.contains("api.anthropic.com")), "nobody stands in for a company");
+
+        let server = |id: &str, url: &str| json!({ "id": id, "label": "Mine", "base_url": url, "key_env": ["OPENAI_API_KEY"] }).as_object().unwrap().clone();
+        let mine = own_server(&server("mine", "http://127.0.0.1:9/v1"), false).unwrap();
+        assert!(mine.get("key_env").is_none(), "or an AI could have a key sent to itself");
+        assert!(own_server(&server("mine", "https://models.example.com/v1"), false).is_err());
+        assert!(own_server(&server("mine", "https://models.example.com/v1"), true).is_ok());
+        assert!(own_server(&server("anthropic", "http://127.0.0.1:9/v1"), true).is_err());
+        assert!(own_server(&server("mine", "not an address"), true).is_err());
+        let with_a_key = |url: &str| json!({ "id": "mine", "base_url": url, "has_key": true }).as_object().unwrap().clone();
+        assert!(own_server(&with_a_key("http://models.example.com/v1"), true).unwrap_err().contains("https"));
+        assert_eq!(own_server(&with_a_key("https://models.example.com/v1"), true).unwrap()["has_key"], true);
+        assert!(own_server(&with_a_key("http://127.0.0.1:9/v1"), false).is_err(), "only the person gives a server a key");
+    }
+}

@@ -28,10 +28,6 @@
     "size": 15,
     "weight": "semibold"
   },
-  "empty": {
-    "size": 13,
-    "weight": "medium"
-  },
   "bell": {
     "size": 14,
     "weight": "medium"

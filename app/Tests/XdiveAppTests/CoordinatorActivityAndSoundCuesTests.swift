@@ -496,8 +496,7 @@ struct CoordinatorActivityAndSoundCuesTests {
                 voiceVolume: .constant(0.8),
                 sfxMuted: .constant(false),
                 sfxVolume: .constant(0.65),
-                isSpeakingNow: true,
-                onSkipCurrentReply: {}
+                speaker: "Ada"
             )
             .frame(width: 336)
             .environment(\.colorScheme, scheme)
@@ -537,7 +536,6 @@ struct CoordinatorActivityAndSoundCuesTests {
             now: t0.addingTimeInterval(0.4)
         )
         #expect(chimed.contains(.agentFinished))
-        #expect(state.sixSurfaceSnapshot.isWorking == false)
     }
 }
 

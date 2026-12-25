@@ -11,7 +11,7 @@ import XdiveClient
     /// Draw a screen with sample data for a picture, and never for a person.
     private static let pictureTools: Set = ["Shots.swift", "FirstMinuteSample.swift"]
     /// The row names the button or the view, and the opener is given this instead.
-    private static let drawnBy = ["screen:xdive/filter-popover": "kindFilterRow", "screen:xdive/floating-command-panel": "commandView"]
+    private static let drawnBy = ["screen:xdive/floating-command-panel": "commandView"]
 
     @MainActor @Test func theCodeOpensEveryAddressAndNoOther() throws {
         let sources = try Self.sources()

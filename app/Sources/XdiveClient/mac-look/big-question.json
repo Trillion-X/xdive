@@ -1,0 +1,42 @@
+{
+  "_about": "A question with one or two answers, or a first explanation, that feels like the show and not like an alert (BigQuestion). `sizes.stage` lies over a whole dark screen and is multiplied by the stage's own unit; `sizes.window` stands in a card of its own. A text with more than `long` characters is set in `longText`. Letters of the title are `font`, which the app brings along; without it the system's bold ones. `card` is the card: a piece of the dark stage with a lamp over it. `light` is the lamp, `pool` what it throws on the thing; `lightHalfway` is what is left of the light halfway down, `poolHigh` how far down the reach the pool lies. `web` is what only a page needs: `font` its name for the same letters, whose spacing is in the file, `leading` a line of text, `margin` the room around the card, `phone` the widest window that counts as one, and there `phoneSide` the card's side and `press` the height of an answer.",
+  "font": "CalSans-Regular",
+  "tracking": -0.012,
+  "wordGap": 0.24,
+  "lineGap": 0.04,
+  "long": 110,
+  "sizes": {
+    "stage": { "title": 58, "text": 21, "longText": 18, "note": 15, "wide": 700, "longWide": 760, "thingGap": 0, "textGap": 14, "noteGap": 10, "choiceGap": 20, "buttonsGap": 24, "buttonGap": 10, "lineSpacing": 3, "shadow": 14 },
+    "window": { "title": 34, "text": 15, "longText": 14, "note": 12.5, "wide": 380, "longWide": 430, "thingGap": 22, "textGap": 10, "noteGap": 8, "choiceGap": 18, "buttonsGap": 26, "buttonGap": 8, "lineSpacing": 3, "shadow": 0 }
+  },
+  "ink": "#FFFFFF",
+  "textInk": "#FFFFFF@0.80",
+  "noteInk": "#FFFFFF@0.58",
+  "shade": "#000000@0.50",
+  "card": {
+    "width": 520,
+    "cornerRadius": 28,
+    "side": 40,
+    "top": 40,
+    "bottom": 32,
+    "ground": "#0B0B0E@0.95",
+    "light": "#FFFBF0@0.42",
+    "lampHigh": 24,
+    "reach": 210,
+    "coneTop": 16,
+    "coneWide": 150,
+    "coneSoft": 14,
+    "pool": "#FFFBF0@0.10",
+    "poolWide": 230,
+    "lightHalfway": 0.3,
+    "poolHigh": 0.45,
+    "edgeTop": "#FFFFFF@0.26",
+    "edgeBottom": "#FFFFFF@0.07",
+    "edgeWidth": 1,
+    "fieldWidth": 300,
+    "fieldHeight": 38,
+    "fieldFont": 15,
+    "fieldCorner": 11
+  },
+  "web": { "font": "Cal Sans Set", "leading": 1.2, "margin": 16, "phone": 600, "phoneSide": 24, "press": 44 }
+}

@@ -4,7 +4,6 @@
 //! - the hub (owner-token HMAC proof & nonce guard, anonymous MCP row hygiene,
 //!   `actors_live` / `actor_leave` / `targeted_actors`, drop-send payload & delivery formatting,
 //!   proactive suggestion card & decision prep, profile lifecycle state helpers)
-//! - BYO models (atomic `0600` BYO models store persistence)
 //! - seats (seat-names loading & legacy migration)
 //! - migration (idempotent folder & home directory migration)
 
@@ -14,7 +13,7 @@ use crate::ws::owner_proof as ws_owner_proof;
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 // ------------------------------------------------------------------ Owner Token Auth
 
@@ -876,58 +875,6 @@ pub fn profiles_list_summary(
     })
 }
 
-// ------------------------------------------------------------------ BYO Models Atomic Persistence
-
-pub fn byo_models_load_file(path: &Path) -> Result<Value, String> {
-    if !path.exists() {
-        return Ok(json!({ "schema_version": 1, "models": [] }));
-    }
-    let raw = fs::read_to_string(path).map_err(|e| format!("failed to read byo models: {e}"))?;
-    let parsed: Value = serde_json::from_str(&raw).map_err(|e| format!("invalid byo models JSON: {e}"))?;
-    if let Some(arr) = parsed.as_array() {
-        let models: Vec<Value> = arr.iter().filter(|m| m.is_object()).cloned().collect();
-        return Ok(json!({ "schema_version": 1, "models": models }));
-    }
-    if let Some(obj) = parsed.as_object() {
-        if let Some(arr) = obj.get("models").and_then(|v| v.as_array()) {
-            let ver = obj.get("schema_version").and_then(|v| v.as_i64()).unwrap_or(1);
-            let models: Vec<Value> = arr.iter().filter(|m| m.is_object()).cloned().collect();
-            return Ok(json!({ "schema_version": ver, "models": models }));
-        }
-    }
-    Ok(json!({ "schema_version": 1, "models": [] }))
-}
-
-pub fn byo_models_save_file(path: &Path, store: &Value) -> Result<(), String> {
-    let ver = store
-        .get("schema_version")
-        .and_then(|v| v.as_i64())
-        .unwrap_or(1);
-    let models: Vec<Value> = store
-        .get("models")
-        .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter(|m| m.is_object()).cloned().collect())
-        .unwrap_or_default();
-    let payload = json!({ "schema_version": ver, "models": models });
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| format!("mkdir failed: {e}"))?;
-        }
-    }
-    let mut tmp_name = path.as_os_str().to_os_string();
-    tmp_name.push(".tmp");
-    let tmp_path = PathBuf::from(tmp_name);
-    let text = serde_json::to_string_pretty(&payload).map_err(|e| format!("serialize failed: {e}"))?;
-    fs::write(&tmp_path, text).map_err(|e| format!("write tmp failed: {e}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp_path, fs::Permissions::from_mode(0o600));
-    }
-    fs::rename(&tmp_path, path).map_err(|e| format!("atomic rename failed: {e}"))?;
-    Ok(())
-}
-
 // ------------------------------------------------------------------ Home Directory & Folder Migration
 
 fn copy_dir_recursive(src: &Path, dst: &Path) -> std::io::Result<()> {
@@ -1444,27 +1391,6 @@ pub fn dispatch_hub_op(op: &str, req: &Value) -> Option<Value> {
             let fp = req.get("face_prints").and_then(|v| v.as_object()).cloned().unwrap_or_default();
             Some(profiles_list_summary(&profiles, active, gate, &vp, &fp))
         }
-        "byo_models_load_file" => {
-            let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            if path.is_empty() {
-                return Some(json!({ "ok": false, "error": "path is required" }));
-            }
-            match byo_models_load_file(Path::new(path)) {
-                Ok(store) => Some(json!({ "ok": true, "store": store })),
-                Err(e) => Some(json!({ "ok": false, "error": e })),
-            }
-        }
-        "byo_models_save_file" => {
-            let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            if path.is_empty() {
-                return Some(json!({ "ok": false, "error": "path is required" }));
-            }
-            let store = req.get("store").unwrap_or(&Value::Null);
-            match byo_models_save_file(Path::new(path), store) {
-                Ok(()) => Some(json!({ "ok": true })),
-                Err(e) => Some(json!({ "ok": false, "error": e })),
-            }
-        }
         "migrate_folder" => {
             let old = req.get("old").and_then(|v| v.as_str()).unwrap_or("");
             let new = req.get("new").and_then(|v| v.as_str()).unwrap_or("");
@@ -1598,14 +1524,6 @@ pub fn dispatch_hub_op(op: &str, req: &Value) -> Option<Value> {
             let empty = Map::new();
             let raw = req.get("req").and_then(|v| v.as_object()).unwrap_or(&empty);
             Some(json!({ "ok": true, "spec": normalize_stay_present_req(raw) }))
-        }
-        "hub_extract_byo_entry" => {
-            let empty = Map::new();
-            let raw = req.get("req").and_then(|v| v.as_object()).unwrap_or(&empty);
-            match extract_byo_entry(raw) {
-                Ok(entry) => Some(json!({ "ok": true, "entry": entry })),
-                Err(e) => Some(json!({ "ok": false, "error": e })),
-            }
         }
         "hub_resolve_invite_port" => {
             let raw_port = req.get("port");
@@ -1876,22 +1794,6 @@ pub fn normalize_stay_present_req(req: &Map<String, Value>) -> Value {
     })
 }
 
-pub fn extract_byo_entry(req: &Map<String, Value>) -> Result<Value, String> {
-    if let Some(e) = req.get("entry") {
-        if e.is_object() {
-            return Ok(e.clone());
-        }
-        return Err("byo_models_save requires an entry object".to_string());
-    }
-    let mut entry = Map::new();
-    for (k, v) in req {
-        if !matches!(k.as_str(), "op" | "token" | "client" | "kind") {
-            entry.insert(k.clone(), v.clone());
-        }
-    }
-    Ok(Value::Object(entry))
-}
-
 pub fn resolve_invite_port(raw_port: Option<&Value>, env_port: &str) -> u16 {
     if let Some(p) = raw_port.and_then(|v| if v.is_boolean() { None } else { v.as_u64() }) {
         if (1..=65535).contains(&p) {
@@ -2122,25 +2024,13 @@ mod tests {
     }
 
     #[test]
-    fn byo_models_and_migrate_folder_atomic_roundtrip() {
+    fn migrate_folder_moves_once() {
         let base = std::env::temp_dir().join(format!(
             "xdive-hub-ops-test-{}",
             crate::state::now_epoch_ms()
         ));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
-
-        let byo_path = base.join("byo-models.json");
-        let empty = byo_models_load_file(&byo_path).unwrap();
-        assert_eq!(empty, json!({"schema_version": 1, "models": []}));
-
-        byo_models_save_file(
-            &byo_path,
-            &json!({"schema_version": 1, "models": [{"id": "m1", "provider": "openai"}]}),
-        )
-        .unwrap();
-        let loaded = byo_models_load_file(&byo_path).unwrap();
-        assert_eq!(loaded["models"][0]["id"], "m1");
 
         let old_dir = base.join(".legacy");
         let new_dir = base.join(".xdive");

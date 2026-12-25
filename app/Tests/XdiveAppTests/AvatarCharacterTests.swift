@@ -388,7 +388,12 @@ struct AvatarCharacterTests {
         }
         #expect(kept == ["\(ada.id) bright-badge-animals/alligator"])
         #expect(store.character(for: ada.id)?.text == "bright-badge-animals/alligator" && !glance.state.characterExpanded)
-        let after = try Self.snapshot(glance)
+        // The set folds away and the picture comes in on their own time, which is longer on a busy computer.
+        var after = try Self.snapshot(glance)
+        for _ in 0 ..< 20 where Self.faceDifference(plain, after) <= 0.1 {
+            try await Self.settleCard(glance)
+            after = try Self.snapshot(glance)
+        }
         #expect(Self.faceDifference(plain, after) > 0.1, "the face stays")
         try Self.keep(plain, as: "card-before.png", on: Self.paper)
         try Self.keep(after, as: "card-after.png", on: Self.paper)

@@ -330,20 +330,27 @@ import XdiveCore
             try await settle(window, 8)
             #expect(OwnControls.open.contains(Self.popover) && !OwnControls.open.contains("screen:xdive/add-peer"))
             let whole = try #require(OwnControls.frame(of: Self.popover)), mouse = NSEvent.mouseLocation
-            for name in ["Peers in room", "Message ", "Add peer", "Invite anyone to this room"] {
+            for name in ["Peers in room", "Message ", "Add an AI", "Invite anyone to this room"] {
                 let isField = TourWords.isField(name, on: Self.popover), frame = try #require(controls.find(name, isField: isField, on: Self.popover)?.frame, "\(name) isn't there")
                 #expect(whole.insetBy(dx: -2, dy: -2).contains(frame) && isField == (name == "Message "), "\(name) at \(frame) in \(whole)")
             }
             #expect(controls.find("Nobody", on: Self.popover) == nil)
-            try #require(controls.find("Add peer", on: Self.popover)).press()
+            try #require(controls.find("Add an AI", on: Self.popover)).press()
             try await settle(window, 12)
             #expect(OwnControls.open.contains("screen:xdive/add-peer") && OwnControls.frame(of: "screen:xdive/add-peer") != nil)
             #expect(NSEvent.mouseLocation == mouse, "their pointer stays where it is")
-            let field = try #require(controls.find("Message ", isField: true, on: Self.popover))
-            await controls.write("Hello", into: field, each: .milliseconds(1))
-            #expect((window.firstResponder as? NSTextView)?.string == "Hello")
+            let field = try #require(controls.find("Message ", isField: true, on: Self.popover)), all = try #require(window.contentView)
+            @MainActor func written() -> NSTextField? { views(NSTextField.self, in: all).first { !$0.stringValue.isEmpty } }
+            // Another test's text field can take the focus (`keepsTheFocus`). The rest isn't written then, as with a person who went somewhere else.
+            for _ in 0..<5 where written()?.stringValue != "Hello" {
+                if let box = written(), window.makeFirstResponder(box), let editor = box.currentEditor() as? NSTextView {
+                    editor.insertText("", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
+                }
+                await controls.write("Hello", into: field, each: .milliseconds(1))
+            }
+            #expect(written()?.stringValue == "Hello")
             await controls.write("Other", into: field, each: .milliseconds(1))
-            #expect((window.firstResponder as? NSTextView)?.string == "Hello", "what stands there already is theirs")
+            #expect(written()?.stringValue == "Hello", "what stands there already is theirs")
         }
     }
 

@@ -203,8 +203,7 @@ struct VoiceStackActiveSelection: Codable, Equatable {
     var ttsTone: String?
     var ttsLanguage: String?
     var aiInterruptionMode: String?
-    var baseUrl: String?
-    var model: String?
+    var thinksWith: ThinksWith.Picked?
 
     enum CodingKeys: String, CodingKey {
         case voiceEngineId = "voice_engine_id"
@@ -215,8 +214,7 @@ struct VoiceStackActiveSelection: Codable, Equatable {
         case ttsTone = "tts_tone"
         case ttsLanguage = "tts_language"
         case aiInterruptionMode = "ai_interruption_mode"
-        case baseUrl = "base_url"
-        case model
+        case thinksWith = "thinks_with"
     }
 }
 
@@ -227,9 +225,12 @@ struct VoiceStackSnapshot: Codable, Equatable {
     let ttsEngines: [VoiceStackTtsEngine]
     let aiInterruptionModes: [VoiceStackInterruptionMode]
     let active: VoiceStackActiveSelection
+    /// What goes somewhere with what is picked now, and to whom.
+    let goesTo: Disclosure.GoesTo?
 
     enum CodingKeys: String, CodingKey {
         case ok
+        case goesTo = "goes_to"
         case voiceEngines = "voice_engines"
         case sttEngines = "stt_engines"
         case ttsEngines = "tts_engines"
@@ -245,6 +246,7 @@ struct VoiceStackSnapshot: Codable, Equatable {
         ttsEngines = try c.decodeIfPresent([VoiceStackTtsEngine].self, forKey: .ttsEngines) ?? []
         aiInterruptionModes = try c.decodeIfPresent([VoiceStackInterruptionMode].self, forKey: .aiInterruptionModes) ?? []
         active = try c.decode(VoiceStackActiveSelection.self, forKey: .active)
+        goesTo = try c.decodeIfPresent(Disclosure.GoesTo.self, forKey: .goesTo)
     }
 }
 
@@ -252,110 +254,93 @@ struct VoiceStackSnapshot: Codable, Equatable {
 
 @MainActor
 final class VoiceStackStore: ObservableObject {
-    @Published private(set) var snapshot: VoiceStackSnapshot?
+    @Published private(set) var snapshot: VoiceStackSnapshot? {
+        didSet { if let now = snapshot?.active.thinksWith { thinkers?.active = now } }
+    }
+    @Published private(set) var thinkers: ThinksWith?
     @Published private(set) var isLoading = false
     @Published private(set) var errorMessage: String?
 
+    /// Shows the service that it is the person's own app that asks.
+    var authToken: () -> String? = { nil }
     private let endpointURL: URL
-    private let authTokenProvider: (() -> String?)?
     private let session: URLSession
 
-    init(daemonBaseURL: URL? = nil, authTokenProvider: (() -> String?)? = nil) {
-        let resolved = daemonBaseURL ?? ScreenLayerHostController.daemonURL()
-        self.endpointURL = resolved.appendingPathComponent("api/voice-stack")
-        self.authTokenProvider = authTokenProvider
+    /// `thinkers`: a made-up list, for tests and pictures.
+    init(daemonBaseURL: URL? = nil, thinkers: ThinksWith? = nil) {
+        endpointURL = (daemonBaseURL ?? ScreenLayerHostController.daemonURL()).appendingPathComponent("api/voice-stack")
+        self.thinkers = thinkers
         let cfg = URLSessionConfiguration.ephemeral
         cfg.connectionProxyDictionary = [:]
-        cfg.timeoutIntervalForRequest = 2.0
-        self.session = URLSession(configuration: cfg)
+        // The service itself waits up to 5 seconds for a company.
+        cfg.timeoutIntervalForRequest = 8
+        session = URLSession(configuration: cfg)
     }
 
-    private func applyAuth(to req: inout URLRequest, fallbackToken: String? = nil) {
-        let raw = authTokenProvider?() ?? fallbackToken
-        if let token = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
-            req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+    private struct Refusal: Decodable { var error: String? }
+
+    /// Asks the service. When it can't do something, its own words say why.
+    private func ask<Answer: Decodable>(_ path: String = "", _ body: [String: Any?]? = nil) async -> Answer? {
+        var request = URLRequest(url: path.isEmpty ? endpointURL : endpointURL.appendingPathComponent(path))
+        if let token = authToken()?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
+        if let body {
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: body.mapValues { $0 ?? NSNull() })
+        }
+        guard let (data, response) = try? await session.data(for: request) else {
+            errorMessage = "Voice service is offline."
+            return nil
+        }
+        guard (response as? HTTPURLResponse)?.statusCode == 200, let answer = try? JSONDecoder().decode(Answer.self, from: data) else {
+            errorMessage = (try? JSONDecoder().decode(Refusal.self, from: data))?.error ?? "That didn't work. Try again."
+            return nil
+        }
+        errorMessage = nil
+        return answer
     }
 
-    func refresh(authToken: String? = nil) async {
+    func refresh() async {
         isLoading = true
         defer { isLoading = false }
-        var req = URLRequest(url: endpointURL)
-        req.httpMethod = "GET"
-        applyAuth(to: &req, fallbackToken: authToken)
-        do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                errorMessage = "Could not load voice options."
-                return
-            }
-            snapshot = try JSONDecoder().decode(VoiceStackSnapshot.self, from: data)
-            errorMessage = nil
-        } catch {
-            errorMessage = "Voice service is offline."
-        }
+        if let now: VoiceStackSnapshot = await ask() { snapshot = now }
     }
 
-    func update(_ patch: [String: String], authToken: String? = nil) async {
-        guard !patch.isEmpty,
-              let body = try? JSONSerialization.data(withJSONObject: patch, options: [])
-        else { return }
-        var req = URLRequest(url: endpointURL)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        applyAuth(to: &req, fallbackToken: authToken)
-        req.httpBody = body
-        do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                errorMessage = "Could not save voice change."
-                return
-            }
-            snapshot = try JSONDecoder().decode(VoiceStackSnapshot.self, from: data)
-            errorMessage = nil
-        } catch {
-            errorMessage = "Voice service is offline."
-        }
+    func refreshThinkers() async {
+        if let now: ThinksWith = await ask("thinks-with") { thinkers = now }
     }
 
-    func registerCustomEngine(
-        kind: String,
-        id: String,
-        label: String,
-        baseURL: String,
-        model: String,
-        select: Bool = true,
-        authToken: String? = nil
-    ) async -> Bool {
-        var payload: [String: Any] = [
-            "kind": kind,
-            "id": id.trimmingCharacters(in: .whitespacesAndNewlines),
-            "label": label.trimmingCharacters(in: .whitespacesAndNewlines),
-            "select": select,
-        ]
-        let cleanURL = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanModel = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !cleanURL.isEmpty { payload["base_url"] = cleanURL }
-        if !cleanModel.isEmpty { payload["model"] = cleanModel }
-        guard let body = try? JSONSerialization.data(withJSONObject: payload, options: []) else { return false }
-        var req = URLRequest(url: endpointURL.appendingPathComponent("register"))
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        applyAuth(to: &req, fallbackToken: authToken)
-        req.httpBody = body
-        do {
-            let (data, resp) = try await session.data(for: req)
-            guard let http = resp as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
-                errorMessage = "Could not register custom engine."
-                return false
-            }
-            snapshot = try JSONDecoder().decode(VoiceStackSnapshot.self, from: data)
-            errorMessage = nil
-            return true
-        } catch {
-            errorMessage = "Voice service is offline."
-            return false
-        }
+    /// Nil goes back to what the service does by itself.
+    func update(_ patch: [String: String?]) async {
+        if let now: VoiceStackSnapshot = await ask("", patch) { snapshot = now }
+    }
+
+    func registerCustomEngine(kind: String, id: String, label: String, baseURL: String, model: String) async -> Bool {
+        let said = ["base_url": baseURL, "model": model].mapValues { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.value.isEmpty }
+        return await register(["kind": kind, "id": id, "label": label, "select": true].merging(said) { $1 })
+    }
+
+    /// Its id, or nil when the service doesn't take it. `hasKey`: a key goes with it, so the way there has to be safe.
+    func addServer(name: String, address: String, hasKey: Bool) async -> String? {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines), address = address.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = "own-" + name.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined()
+        guard await register(["kind": "maker", "id": id, "label": name, "base_url": address, "has_key": hasKey]) else { return nil }
+        await refreshThinkers()
+        return id
+    }
+
+    func removeServer(_ id: String) async -> Bool {
+        guard await register(["kind": "maker", "id": id, "remove": true]) else { return false }
+        await refreshThinkers()
+        return true
+    }
+
+    private func register(_ row: [String: Any]) async -> Bool {
+        guard let now: VoiceStackSnapshot = await ask("register", row) else { return false }
+        snapshot = now
+        return true
     }
 
     static func friendlyLanguageLabel(_ code: String) -> String {
@@ -388,16 +373,11 @@ final class VoiceStackStore: ObservableObject {
 struct VoiceStackSettingsSection: View {
     @ObservedWhileSeen var state: AppState
     @StateObject private var store = VoiceStackStore()
-    @ViewState private var showAddCustomEngine = false
-    @ViewState private var customKind = "voice_engine"
-    @ViewState private var customID = ""
-    @ViewState private var customLabel = ""
-    @ViewState private var customBaseURL = ""
-    @ViewState private var customModel = ""
-
-    private var daemonAuthToken: String? {
-        state.brain.ownerToken(for: ScreenLayerHostController.daemonURL())
-    }
+    @ViewState private var isAdding = false
+    @ViewState private var kind = "tts"
+    @ViewState private var name = ""
+    @ViewState private var address = ""
+    @ViewState private var model = ""
 
     private var activeSnapshot: VoiceStackSnapshot? { store.snapshot }
 
@@ -486,7 +466,7 @@ struct VoiceStackSettingsSection: View {
                             selection: Binding(
                                 get: { snap.active.voiceEngineId ?? snap.voiceEngines.first?.id ?? "" },
                                 set: { picked in
-                                    Task { await store.update(["voice_engine_id": picked], authToken: daemonAuthToken) }
+                                    Task { await store.update(["voice_engine_id": picked]) }
                                 }
                             ),
                             options: voiceEngineOptions,
@@ -504,7 +484,7 @@ struct VoiceStackSettingsSection: View {
                         selection: Binding(
                             get: { snap.active.sttEngineId ?? snap.sttEngines.first?.id ?? "" },
                             set: { picked in
-                                Task { await store.update(["stt_engine_id": picked], authToken: daemonAuthToken) }
+                                Task { await store.update(["stt_engine_id": picked]) }
                             }
                         ),
                         options: sttOptions,
@@ -522,7 +502,7 @@ struct VoiceStackSettingsSection: View {
                             get: { snap.active.ttsEngineId ?? snap.ttsEngines.first?.id ?? "" },
                             set: { picked in
                                 Task {
-                                    await store.update(["tts_engine_id": picked], authToken: daemonAuthToken)
+                                    await store.update(["tts_engine_id": picked])
                                     if let nextVoice = store.snapshot?.active.ttsVoice {
                                         state.voiceName = nextVoice
                                     }
@@ -550,7 +530,7 @@ struct VoiceStackSettingsSection: View {
                             },
                             set: { picked in
                                 state.voiceName = picked
-                                Task { await store.update(["tts_voice": picked], authToken: daemonAuthToken) }
+                                Task { await store.update(["tts_voice": picked]) }
                             }
                         ),
                         options: voiceOptions,
@@ -572,7 +552,7 @@ struct VoiceStackSettingsSection: View {
                                 return languageOptions.first?.value ?? "en"
                             },
                             set: { picked in
-                                Task { await store.update(["tts_language": picked], authToken: daemonAuthToken) }
+                                Task { await store.update(["tts_language": picked]) }
                             }
                         ),
                         options: languageOptions,
@@ -591,7 +571,7 @@ struct VoiceStackSettingsSection: View {
                         selection: Binding(
                             get: { snap.active.aiInterruptionMode ?? snap.aiInterruptionModes.first?.id ?? "" },
                             set: { picked in
-                                Task { await store.update(["ai_interruption_mode": picked], authToken: daemonAuthToken) }
+                                Task { await store.update(["ai_interruption_mode": picked]) }
                             }
                         ),
                         options: interruptionOptions,
@@ -603,70 +583,22 @@ struct VoiceStackSettingsSection: View {
                     )
                 }
 
-                SettingsRow(
-                    title: "Custom engine",
-                    subtitle: "Add any local or OpenAI-compatible voice, TTS, or STT engine into JSON"
-                ) {
-                    ScreenLookTactileButton(
-                        title: showAddCustomEngine ? "Cancel" : "Add engine",
-                        variant: .secondary
-                    ) {
-                        showAddCustomEngine.toggle()
-                    }
-                }
-
-                if showAddCustomEngine {
-                    VStack(alignment: .leading, spacing: 8) {
+                if isAdding {
+                    SettingsAddForm(canAdd: canAdd, problem: store.errorMessage, cancel: { isAdding = false }, add: addEngine) {
                         HStack(spacing: 8) {
-                            ScreenLookDropdown(
-                                selection: $customKind,
-                                options: [
-                                    ScreenLookDropdownOption(value: "voice_engine", label: "Live voice engine"),
-                                    ScreenLookDropdownOption(value: "tts", label: "Voice output (TTS)"),
-                                    ScreenLookDropdownOption(value: "stt", label: "Speech recognition (STT)"),
-                                ],
-                                placeholder: "Type",
-                                minWidth: 156,
-                                maxWidth: 190
-                            )
-                            TextField("Engine ID (e.g. my-local-llm)", text: $customID)
-                                .textFieldStyle(.roundedBorder)
+                            ScreenLookSegmentedControl(selection: $kind, options: [("tts", "Speaking"), ("stt", "Hearing")], accessibilityLabel: "It is for")
+                                .frame(width: 176)
+                            ScreenLookTextField(placeholder: "Name (e.g. Studio voice)", text: $name)
                         }
                         HStack(spacing: 8) {
-                            TextField("Label", text: $customLabel)
-                                .textFieldStyle(.roundedBorder)
-                            TextField("Base URL (optional, e.g. http://127.0.0.1:11434/v1)", text: $customBaseURL)
-                                .textFieldStyle(.roundedBorder)
-                        }
-                        HStack(spacing: 8) {
-                            TextField("Model ID (optional)", text: $customModel)
-                                .textFieldStyle(.roundedBorder)
-                            ScreenLookTactileButton(title: "Save & use", variant: .primary) {
-                                let id = customID.trimmingCharacters(in: .whitespacesAndNewlines)
-                                guard !id.isEmpty else { return }
-                                let lbl = customLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-                                Task {
-                                    let ok = await store.registerCustomEngine(
-                                        kind: customKind,
-                                        id: id,
-                                        label: lbl.isEmpty ? id : lbl,
-                                        baseURL: customBaseURL,
-                                        model: customModel,
-                                        select: true,
-                                        authToken: daemonAuthToken
-                                    )
-                                    if ok {
-                                        customID = ""
-                                        customLabel = ""
-                                        customBaseURL = ""
-                                        customModel = ""
-                                        showAddCustomEngine = false
-                                    }
-                                }
-                            }
+                            ScreenLookTextField(placeholder: "Address (e.g. http://127.0.0.1:8183/v1)", text: $address, onSubmit: addEngine)
+                            ScreenLookTextField(placeholder: "Model (optional)", text: $model, onSubmit: addEngine).frame(width: 136)
                         }
                     }
-                    .padding(.vertical, 6)
+                } else {
+                    SettingsRow(title: "Your own engine") {
+                        ScreenLookTactileButton(title: "Add engine", variant: .secondary) { isAdding = true }
+                    }
                 }
             } else {
                 SettingsRow(
@@ -674,15 +606,30 @@ struct VoiceStackSettingsSection: View {
                     subtitle: store.errorMessage == nil ? nil : "Make sure xdive is running to change ears, voice, or interruption mode."
                 ) {
                     if store.isLoading {
-                        ProgressView().controlSize(.small)
+                        WaitRing()
                     } else {
                         ScreenLookTactileButton(title: "Retry", variant: .secondary) {
-                            Task { await store.refresh(authToken: daemonAuthToken) }
+                            Task { await store.refresh() }
                         }
                     }
                 }
             }
         }
-        .task { await store.refresh(authToken: daemonAuthToken) }
+        .task {
+            store.authToken = { [weak state] in state?.brain.ownerToken(for: ScreenLayerHostController.daemonURL()) }
+            await store.refresh()
+        }
+    }
+
+    private var canAdd: Bool { ![name, address].contains { $0.trimmingCharacters(in: .whitespaces).isEmpty } }
+
+    private func addEngine() {
+        guard canAdd else { return }
+        let label = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let id = "own-" + label.lowercased().map { $0.isLetter || $0.isNumber ? String($0) : "-" }.joined()
+        Task {
+            guard await store.registerCustomEngine(kind: kind, id: id, label: label, baseURL: address, model: model) else { return }
+            (isAdding, name, address, model) = (false, "", "", "")
+        }
     }
 }

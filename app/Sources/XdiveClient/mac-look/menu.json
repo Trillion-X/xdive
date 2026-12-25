@@ -13,7 +13,7 @@
     "size": 11.5,
     "weight": "medium",
     "frame": 15,
-    "tones": { "rest": "ink_2", "hover": "ink_2", "selected": "canopy", "destructive": "cutaway" }
+    "tones": { "rest": "ink_2", "hover": "ink_2", "selected": "ink", "destructive": "cutaway" }
   },
   "label": {
     "size": 12.5,
@@ -22,12 +22,12 @@
     "tones": { "rest": "ink", "hover": "ink", "selected": "ink", "destructive": "cutaway" }
   },
   "subtitle": { "size": 10.5, "lines": 2, "colour": "ink_3" },
-  "checkmark": { "symbol": "checkmark", "size": 10.5, "weight": "semibold", "colour": "canopy" },
+  "checkmark": null,
   "trailing": { "font": { "size": 11, "weight": "regular", "monospacedDigits": true }, "colour": "ink_3" },
   "fill": {
     "rest": "#FFFFFF@0",
-    "hover": "glass_hover",
-    "selected": "glass_well",
+    "hover": "glass_well",
+    "selected": "glass_hover",
     "destructiveHover": "glass_hover"
   },
   "hoverMotion": null,

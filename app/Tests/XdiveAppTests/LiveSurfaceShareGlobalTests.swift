@@ -379,6 +379,38 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(share.statusNote == "Sharing stopped because the room closed. Start again for a new link.")
     }
 
+    /// The person takes back their yes to being seen (Settings > Privacy). A share ends with it, and the next one asks before anything goes out.
+    @MainActor
+    @Test func takingTheYesBackEndsAShareAndTheNextOneAsks() async throws {
+        let screen = MockCaptureBackend(), state = onboardingState()
+        var closed = 0, asked = 0
+        state.ensureBrain = { _, _ in }  // never the real service
+        state.showDisclosure = { asked += 1 }
+        let share = LiveSurfaceShareController(
+            appState: state,
+            videoSender: RoomVideoSender(captureBackend: screen, room: QuietRoom()),
+            transport: { payload in
+                if payload["op"] as? String == "surface_stop" { closed += 1 }
+                return ["ok": true, "room_id": "room-1", "signal_url": "https://join.example", "host_token": "h", "stopped": true, "revoked": true,
+                        "public_url": "https://join.example/r/room-1#t=p", "reach_scope": "global", "e2ee_key": roomKey]
+            }
+        )
+        state.surfaceShare = share
+        #expect(await share.startSharing())
+        for _ in 0..<40 where !share.isStreamingMedia { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(share.isStreamingMedia && asked == 0)
+
+        state.letAIsSee(false)
+        for _ in 0..<40 where share.isSharing { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(!share.isSharing && !share.isStreamingMedia && !share.videoSender.isRunning && share.shareLink == nil)
+        #expect(closed == 1 && screen.stoppedCalls == 1 && asked == 0)
+
+        _ = await share.startSharing()
+        for _ in 0..<40 where share.isSharing { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(asked == 1 && !share.isSharing && closed == 2)
+        #expect(screen.startedDisplayCalls == 1, "a picture went out before the yes")
+    }
+
     /// Without Accessibility nobody can say where a password is. The link that was made for it is closed again.
     @MainActor
     @Test func nothingIsSharedWhenPasswordsCannotBeHidden() async throws {

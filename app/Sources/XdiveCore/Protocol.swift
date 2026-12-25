@@ -632,10 +632,8 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     public var routines: Bool? = nil
     public var session: String
     public var brain: String?
-    public var provider: String?
-    public var decider: String?
-    /// The brain's speech-to-text spec. Absent from older brains.
-    public var stt: String? = nil
+    /// What the brain itself sends with the models picked now, and to whom ("words": "Anthropic").
+    public var goes_to: Disclosure.GoesTo? = nil
     /// The brain's speech-to-text runs on this Mac (whisper-local). Absent from older brains.
     public var voice_local: Bool?
     /// The brain speaks every `say` on this Mac (its voice server): the client never speaks them a second time.
@@ -1158,12 +1156,12 @@ public enum ActorCapabilities {
     }
 
     public static let sixInteractionTypes: [InteractionType] = [
-        InteractionType(id: "full_message_afterwards", label: "Receive full message, respond afterwards", continuousListen: false, concurrentRespond: false, concurrentDo: false),
-        InteractionType(id: "listen_live_afterwards", label: "Listen live, respond afterwards", continuousListen: true, concurrentRespond: false, concurrentDo: false),
-        InteractionType(id: "listen_respond_same_time", label: "Listen, respond at same time", continuousListen: true, concurrentRespond: true, concurrentDo: false),
-        InteractionType(id: "listen_do_same_time", label: "Listen, do at same time", continuousListen: true, concurrentRespond: false, concurrentDo: true),
-        InteractionType(id: "respond_do_same_time", label: "Respond, do at same time", continuousListen: false, concurrentRespond: true, concurrentDo: true),
-        InteractionType(id: "listen_respond_do_same_time", label: "Listen, respond, do at same time", continuousListen: true, concurrentRespond: true, concurrentDo: true),
+        InteractionType(id: "full_message_afterwards", label: "Reads, then answers", continuousListen: false, concurrentRespond: false, concurrentDo: false),
+        InteractionType(id: "listen_live_afterwards", label: "Listens, then answers", continuousListen: true, concurrentRespond: false, concurrentDo: false),
+        InteractionType(id: "listen_respond_same_time", label: "Listens while it answers", continuousListen: true, concurrentRespond: true, concurrentDo: false),
+        InteractionType(id: "listen_do_same_time", label: "Listens while it works", continuousListen: true, concurrentRespond: false, concurrentDo: true),
+        InteractionType(id: "respond_do_same_time", label: "Answers while it works", continuousListen: false, concurrentRespond: true, concurrentDo: true),
+        InteractionType(id: "listen_respond_do_same_time", label: "Does all three at once", continuousListen: true, concurrentRespond: true, concurrentDo: true),
     ]
 
     /// Resolves which of the 6 plainspeak interaction types an actor matches from its open-DATA

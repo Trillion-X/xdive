@@ -4,7 +4,7 @@
     { "in": "menu-bar", "query": "xdive", "says": "The icon. A press opens the popover.", "cursor_may": "press" },
     { "in": "screen:xdive/menu-bar-popover", "query": "Peers in room", "says": "The AIs in the room." },
     { "in": "screen:xdive/menu-bar-popover", "query": "Message ", "is": "field", "says": "The field where the person writes to their AIs. With none of them picked, it goes to all.", "cursor_may": "type" },
-    { "in": "screen:xdive/menu-bar-popover", "query": "Add peer", "says": "Opens the box where the person picks an AI.", "cursor_may": "press" },
+    { "in": "screen:xdive/menu-bar-popover", "query": "Add an AI", "says": "Opens the box where the person picks an AI.", "cursor_may": "press" },
     { "in": "screen:xdive/menu-bar-popover", "query": "Invite anyone to this room", "says": "Opens the box with the room's link.", "cursor_may": "press" },
     { "in": "screen:xdive/invite-popover", "query": "Send link and share your screen", "says": "Hands out the link. From then on friends can see the screen." },
     { "in": "screen:xdive/invite-popover", "query": "Copy link and share your screen", "says": "Copies the link. From then on friends can see the screen." },
