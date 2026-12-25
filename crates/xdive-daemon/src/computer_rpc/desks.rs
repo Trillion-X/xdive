@@ -105,7 +105,10 @@ impl ComputerRpcHub {
             desk.asked_at = Instant::now();
             if let Some(hub) = desk.hub.clone().filter(|hub| hub.has_active_session()) {
                 drop(desks);
-                hub.sync_confirmations(self.lock().confirmations); // the person's answer to "ask first?" holds everywhere
+                // The person's answer to "ask first?" holds everywhere, and so do Preview and Guide.
+                let (asks, picked) = { let g = self.lock(); (g.confirmations, g.picked_mode.clone()) };
+                hub.sync_confirmations(asks);
+                hub.sync_session_config(Some(super::held_by_the_person(&picked).map_or("background", |_| &picked)), None, None);
                 return Ok(hub);
             }
             if !has_asked {

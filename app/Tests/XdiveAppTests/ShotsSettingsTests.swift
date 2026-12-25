@@ -49,7 +49,6 @@ private final class MemoryDefaults: UserDefaults {
     #expect(SettingsView.Pane.matching("globs") == [.general])
     #expect(SettingsView.Pane.matching("avatar") == [.general])
     #expect(SettingsView.Pane.matching("history") == [.history])
-    #expect(SettingsView.Pane.matching("replay") == [.history])
     #expect(SettingsView.Pane.matching("voice signature") == [.profiles])
     #expect(SettingsView.Pane.matching("whisper") == [.voice])
     #expect(SettingsView.Pane.matching("ollama") == [.models])

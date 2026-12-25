@@ -459,7 +459,7 @@ fn an_ai_hears_where_its_keys_went() {
     ] {
         assert_eq!(act(line, observed), said, "{line}");
     }
-    app.state.computer_rpc().lock().mode = "dry-run".to_string();
+    app.state.computer_rpc().lock().mode = "guide".to_string();
     assert_eq!(act("press cmd+n", Value::Null), "(ok)", "nothing was sent");
 }
 
@@ -955,6 +955,56 @@ fn an_ai_cannot_allow_itself_to_drive_the_pointer() {
     assert!(hub.sync_session_config(None, None, Some(false)));
     assert!(!hub.sync_session_config(None, None, Some(false)));
     assert_eq!(app.call(json!({ "lines": ["click Next"] })), json!(ONLY_THE_PERSON_ALLOWS_DRIVE));
+}
+
+/// Preview and Guide are the person's word that nothing is clicked. An AI hears who can change that, and nothing changes.
+#[test]
+fn an_ai_cannot_end_the_persons_preview_or_guide() {
+    for (picked, name) in [("dry-run", "Preview"), ("guide", "Guide")] {
+        let (tell, told) = mpsc::channel::<String>();
+        let hub = ComputerRpcHub::default();
+        hub.attach_session_owned("held", true, tell);
+        hub.sync_session_config(Some(picked), None, Some(true));
+        for wanted in ["background", "drive"] {
+            let ask = json!({ "mode": wanted, "drive_consent": true }).as_object().unwrap().clone();
+            let Err(DaemonError::Forbidden(why)) = hub.op_mode(&ask) else { panic!("{picked} became {wanted}") };
+            assert!(why.contains(name) && why.contains("General, Input mode") && why.contains("\"Keep mouse\""), "{why}");
+        }
+        assert_eq!(hub.op_mode(&Map::new()).unwrap()["mode"], picked);
+        assert_eq!(hub.op_mode(&json!({ "mode": picked }).as_object().unwrap().clone()).unwrap()["mode"], picked);
+        let sent: Vec<String> = told.try_iter().collect();
+        assert!(!sent.iter().any(|sent| sent.contains("session.configure") && !sent.contains(picked)), "the app was told to change: {sent:?}");
+        assert_eq!(sent.iter().filter(|sent| sent.contains("mode.held")).count(), 2, "the person's app hears of each: {sent:?}");
+        // The person can, at any time.
+        hub.sync_session_config(Some("background"), None, None);
+        assert_eq!(hub.op_mode(&json!({ "mode": "drive" }).as_object().unwrap().clone()).unwrap()["mode"], "drive");
+    }
+    // What an AI switched to by itself, it can also leave.
+    let hub = ComputerRpcHub::default();
+    for mode in ["dry-run", "background", "guide", "background"] {
+        assert_eq!(hub.op_mode(&json!({ "mode": mode }).as_object().unwrap().clone()).unwrap()["mode"], mode);
+    }
+}
+
+#[test]
+fn in_preview_an_ai_hears_that_nothing_was_done() {
+    let app = App::open(bank());
+    let hub = app.state.computer_rpc();
+    hub.sync_session_config(Some("dry-run"), None, None);
+    for line in ["click Next", "press cmd+n", "type \"hello\" into Notes", "open \"Notes\""] {
+        let said = app.act(line);
+        assert!(said.starts_with("(only planned: ") && said.contains("General, Input mode"), "{said}");
+    }
+    let all = app.call(json!({ "lines": ["click Next"], "detailed": true }));
+    assert_eq!((&all["ok"], &all["landed"]), (&json!(false), &json!(false)), "{all}");
+    // What is only drawn or waited for is really done.
+    assert_eq!(app.act("wait 1"), "(ok)");
+    // One an AI switched to itself: it can go back alone.
+    hub.sync_session_config(Some("background"), None, None);
+    hub.op_mode(json!({ "mode": "dry-run" }).as_object().unwrap()).unwrap();
+    assert_eq!(app.act("click Next"), "(only planned: xDive is in Preview, so nothing was clicked or typed)");
+    hub.sync_session_config(Some("background"), None, None);
+    assert_eq!(app.act("click Next"), "(ok, \"Next\", a button)");
 }
 
 /// What the app's own reader takes is read from its source, so a spelling that is added there and not here fails.

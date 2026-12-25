@@ -124,6 +124,8 @@ public struct SessionEvents {
     public var say: (String) -> Void = { _ in }
     public var error: (ErrorEvent) -> Void = { _ in }
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
+    /// An AI was held back by the mode the person picked.
+    public var modeHeld: () -> Void = {}
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
@@ -173,6 +175,8 @@ public final class ClientSession {
     private var liveLine: LiveLine?
     /// Runs dry-run commands. Internal so tests can read what it recorded.
     let simulation = Executor(mode: .dryRun)
+    /// The mode the session began in: the person's. Another one of theirs begins a new session.
+    let pickedMode: InputMode
     /// Changes on every stop. A command checks it on the executor queue right
     /// before it runs, and `halt` changes it before it waits on that queue,
     /// so a command still queued when the user stops never posts input.
@@ -280,6 +284,7 @@ public final class ClientSession {
 
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         self.config = config
+        pickedMode = config.mode
         confirmCountdown = config.confirmCountdown
         speakLive = config.speakLive
         self.overlay = overlay
@@ -752,8 +757,10 @@ public final class ClientSession {
     }
 
     func applySessionConfigure(_ c: SessionConfigure) {
-        // Drive moves the real pointer: only the person's own setting allows it, never a message.
-        if let modeRaw = c.mode, let newMode = InputMode(rawValue: modeRaw), newMode != .drive || config.driveConsent {
+        // Drive moves the real pointer, and Preview and Guide promise that nothing is clicked: only the person's own
+        // setting changes that, never a message.
+        if let modeRaw = c.mode, let newMode = InputMode(rawValue: modeRaw), newMode != .drive || config.driveConsent,
+           pickedMode.postsInput || newMode == pickedMode {
             config.mode = newMode
             executor.mode = newMode
         }
@@ -818,11 +825,9 @@ public final class ClientSession {
         tap?.resetKillSwitch()
     }
 
-    /// `replay: true` (History's replay) asks the brain to start it as a
-    /// model task: the title may be model text, so it is never remembered.
-    public func sendText(_ text: String, replay: Bool = false) {
+    public func sendText(_ text: String) {
         resumeInput()
-        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
+        send(EventType.inputTextAppend, InputTextAppend(text: text))
     }
 
     /// Receives each room.message.out on the main actor, in the order the daemon sent them.
@@ -1468,6 +1473,8 @@ public final class ClientSession {
             if let id = env.data["id"]?.string { Task { @MainActor in await look(at: id) } }
         case EventType.desktopRest:
             if let id = env.data["id"]?.string { rest(id) }
+        case EventType.modeHeld:
+            events.modeHeld()
         case EventType.axQuery:
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
         case EventType.liveState:

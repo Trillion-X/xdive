@@ -30,6 +30,12 @@ use strikes::{load_escalation_policy, EscalationPolicy, FailedStep};
 
 pub(crate) const ONLY_THE_PERSON_ALLOWS_DRIVE: &str =
     "Only the person can allow Drive mode, in xDive's Settings under Direct control. Ask them, or use background mode.";
+/// Preview and Guide are the person's word that nothing is clicked. Their name, while the person has one of them picked.
+fn held_by_the_person(picked: &str) -> Option<&'static str> {
+    match picked { "dry-run" => Some("Preview"), "guide" => Some("Guide"), _ => None }
+}
+const HOW_THE_PERSON_ENDS_IT: &str =
+    "Only the person can change this, in xDive's Settings, General, Input mode, by choosing \"Keep mouse\". Ask them.";
 pub(crate) const NOT_OPEN: &str = "xDive is not open on this computer. Ask the person to open it, then try again.";
 const NO_PICTURE_YET: &str =
     "There is no picture of the screen yet. Check that xDive is open on this computer and allowed to see the screen, then try again.";
@@ -64,6 +70,8 @@ struct ComputerRpcInner {
     shown: Vec<(String, things::Shown)>,
     next_ref_seq: u64,
     mode: String,
+    /// The mode the person picked in their app. `mode` is the one in use, and an AI may have asked for it.
+    picked_mode: String,
     drive_consent: bool,
     confirmations: bool,
     frontmost_app: Option<String>,
@@ -96,6 +104,7 @@ impl Default for ComputerRpcInner {
             shown: Vec::new(),
             next_ref_seq: 1,
             mode: "background".to_string(),
+            picked_mode: "background".to_string(),
             drive_consent: false,
             confirmations: true,
             frontmost_app: None,
@@ -271,6 +280,7 @@ impl ComputerRpcHub {
         if let Ok(mut g) = self.inner.lock() {
             if let Some(m) = mode {
                 g.mode = m.to_string();
+                g.picked_mode = m.to_string();
             }
             if let Some(app) = target_app {
                 g.target_app = Some(app.to_string());
@@ -536,18 +546,35 @@ impl ComputerRpcHub {
             .map_err(|e| DaemonError::Internal(format!("serialize ladder resolution: {e}")))
     }
 
+    /// Preview and Guide are the person's to end.
+    fn may_change_to(&self, wanted: &str) -> Result<(), DaemonError> {
+        let picked = self.lock().picked_mode.clone();
+        let Some(name) = held_by_the_person(&picked).filter(|_| wanted != picked) else { return Ok(()) };
+        self.tell_the_mode_held(&picked);
+        Err(DaemonError::Forbidden(format!("xDive is in {name}, so nothing is clicked or typed. {HOW_THE_PERSON_ENDS_IT}")))
+    }
+
+    /// An AI was held back by the mode they picked. Their app shows it once.
+    fn tell_the_mode_held(&self, picked: &str) {
+        match self.person.upgrade() {
+            Some(person) => person.tell_the_mode_held(picked),
+            None => self.tell_app("mode.held", json!({ "mode": picked })),
+        }
+    }
+
     /// `mode` / `set_mode`: Get or set session operating mode (`dry-run`, `background`, `drive`, `guide`).
     pub fn op_mode(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        let mut g = self
-            .inner
-            .lock()
-            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-        if let Some(new_mode) = req.get("mode").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        let wanted = text(req, "mode");
+        if let Some(new_mode) = wanted {
             if !SUPPORTED_MODES.contains(&new_mode) {
                 return Err(DaemonError::BadRequest(format!(
                     "unsupported mode: {new_mode} (expected dry-run, background, drive, or guide)"
                 )));
             }
+            self.may_change_to(new_mode)?;
+        }
+        let mut g = self.lock();
+        if let Some(new_mode) = wanted {
             // Drive moves the person's real pointer. Only they allow it, in the app's Settings: an AI can ask for
             // the mode, and nothing it sends counts as their yes.
             if new_mode == "drive" && !g.drive_consent {

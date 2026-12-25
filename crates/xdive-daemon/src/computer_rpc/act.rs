@@ -4,7 +4,10 @@
 
 use super::line::{self, Key, Line, On};
 use super::things::{Asking, NoThing, MAY_TAKE};
-use super::{client, make_rpc_envelope, shown_as, signs, text, who, yes, ComputerRpcHub, FailedStep, NEXT_CMD_SEQ, NOT_OPEN, ONLY_THE_PERSON_ALLOWS_DRIVE};
+use super::{
+    client, held_by_the_person, make_rpc_envelope, shown_as, signs, text, who, yes, ComputerRpcHub, FailedStep, HOW_THE_PERSON_ENDS_IT, NEXT_CMD_SEQ, NOT_OPEN,
+    ONLY_THE_PERSON_ALLOWS_DRIVE,
+};
 use crate::action_ladder::{load_ladder_config, resolve_ladder};
 use crate::element_store::{AxElementRecord, AxSnapshotTable};
 use crate::look_up::{is_nameless, is_written_in, quoted, said, takes_a_press, thing_at, For};
@@ -20,6 +23,7 @@ const WAITS_FOR_THE_SCREEN: Duration = Duration::from_secs(1);
 /// How long one line may take, and how long the person has for a question.
 const MS_FOR_A_LINE: u64 = 5_000;
 const MS_FOR_THE_PERSON: u64 = 60_000;
+const ONLY_PLANNED: &str = "only planned: xDive is in Preview, so nothing was clicked or typed";
 const LOOK_FIRST: &str = "Twice in a row this did not work. Look at the screen with xdive_observe or xdive_elements before you try again.";
 
 /// How one line went. `said`: what the AI reads behind its line.
@@ -194,6 +198,10 @@ impl ComputerRpcHub {
         self.live.look(); // whoever does something looks at what it does
         let frame_seq = self.picture_number();
         let stopped = Arc::new(OnceLock::new());
+        let picked = self.lock().picked_mode.clone();
+        if !is_harmless && held_by_the_person(&picked).is_some() {
+            self.tell_the_mode_held(&picked);
+        }
         let mut g = self.lock();
         g.running.retain(|(_, step)| step.strong_count() > 0);
         g.running.push((client(req).to_string(), Arc::downgrade(&stopped)));
@@ -483,6 +491,11 @@ impl Call<'_> {
             return Did::not(why.to_string());
         }
         let did = match (answer["ok"] == true, expected) {
+            (true, _) if self.mode == "dry-run" && !line.touches_nothing() => {
+                self.landed = false;
+                let is_picked = held_by_the_person(&self.hub.lock().picked_mode).is_some();
+                Did::not(if is_picked { format!("{ONLY_PLANNED}. {HOW_THE_PERSON_ENDS_IT}") } else { ONLY_PLANNED.to_string() })
+            }
             (false, _) => {
                 let why = answer["error"].as_str().unwrap_or("it did not work");
                 Did { said: format!("error: {}", line::error(why)), ok: false, failed: Some(why.to_string()) }

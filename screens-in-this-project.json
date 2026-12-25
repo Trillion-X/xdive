@@ -289,6 +289,10 @@
       "part_of": "screen:xdive/screen-overlay"
     },
     {
+      "symbol": "NoticePill",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
       "symbol": "LiveListeningAvatarStage",
       "part_of": "screen:xdive/pane-profiles"
     },
