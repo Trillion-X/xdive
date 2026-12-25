@@ -205,19 +205,7 @@ public struct ThemeTokens: Codable, Equatable, Sendable {
 
     /// Loads bundled JSON resource data by name from `Tokens/` (or bundle root).
     public static func loadBundledJSON(named name: String, from bundle: Bundle? = nil) -> Data? {
-        let bundles: [Bundle] = bundle.map { [$0] } ?? ProviderLogoAssets.candidateBundles
-        for resolved in bundles {
-            let candidates: [URL?] = [
-                resolved.url(forResource: name, withExtension: "json", subdirectory: "Tokens"),
-                resolved.url(forResource: name, withExtension: "json"),
-            ]
-            for url in candidates.compactMap({ $0 }) {
-                if let data = try? Data(contentsOf: url) {
-                    return data
-                }
-            }
-        }
-        return nil
+        (bundle ?? .xdiveClient).file("\(name).json", in: "Tokens").flatMap { try? Data(contentsOf: $0) }
     }
 
     public static func load(from bundle: Bundle? = nil) -> (tokens: ThemeTokens, loadedFromBundle: Bool) {
@@ -439,7 +427,7 @@ public enum Theme {
     nonisolated(unsafe) private static var _activeLookID: String?
     nonisolated(unsafe) private static var _activeTokens: ThemeTokens?
 
-    /// Decoded `screen-look-palette.json` loaded at startup from `Bundle.module`.
+    /// Decoded `screen-look-palette.json` loaded at startup from the files that ship with the app.
     public static var tokens: ThemeTokens { bootstrap.tokens }
     /// True when `screen-look-palette.json` was loaded from the app bundle at runtime.
     public static var loadedFromBundle: Bool { bootstrap.loadedFromBundle }

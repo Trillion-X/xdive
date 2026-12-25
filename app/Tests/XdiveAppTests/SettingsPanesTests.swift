@@ -52,6 +52,18 @@ extension OpenedScreensTests {
         #expect(model.draws[.voice] == nil && openPages(in: window) == about)
     }
 
+    /// Building the toolbar again would cost about as much as putting a kept pane back.
+    @Test func aClickKeepsTheToolbar() async throws {
+        let navigation = SettingsNavigationState()
+        let window = hidden(SettingsView(state: try sampleState(), navigation: navigation), size: CGSize(width: 820, height: 600))
+        try await settle(window)
+        let items = try #require(window.toolbar?.items)
+        #expect(!items.isEmpty)
+        navigation.open(.about)
+        try await settle(window)
+        #expect(window.toolbar?.items == items)
+    }
+
     @Test func thingsRestWhileNobodyCanSeeThemAndCatchUp() async throws {
         let navigation = SettingsNavigationState(selectedPane: .general)
         let model = Watched()

@@ -8,7 +8,7 @@
 <p align="center">
   <a href="https://goxdive.com"><img src="https://img.shields.io/badge/Website-goxdive.com-191919?style=for-the-badge" alt="goxdive.com"></a>
   <a href="https://github.com/Trillion-X/xdive/releases/latest/download/xdive-latest-arm64.dmg"><img src="https://img.shields.io/badge/Get%20xdive-Desktop%20Host%20(macOS%20DMG)-FF1D1D?style=for-the-badge&logo=apple&logoColor=white" alt="Download xdive desktop host (macOS DMG)"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MITNC--1.0-191919?style=for-the-badge" alt="License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-191919?style=for-the-badge" alt="License"></a>
 </p>
 
 ---
@@ -68,4 +68,4 @@ make open
 
 ## Credits & License
 
-Originally started from an early fork of [Freefall](https://github.com/walidboulanouar/freefall) (upstream MIT notice preserved) and rebuilt into **xdive** by Trillion X Pursuits.
+Originally started from an early fork of [Freefall](https://github.com/walidboulanouar/freefall) (upstream MIT notice preserved) and rebuilt into **xdive** by Trillion X Pursuits. xdive is free and open source under the [MIT License](LICENSE); Freefall's own notice is in [LICENSE-UPSTREAM-FREEFALL-MIT](LICENSE-UPSTREAM-FREEFALL-MIT).

@@ -1,5 +1,5 @@
 App Store Review Notes for xdive (iOS + watchOS)
-License: MITNC-1.0 (standalone open-source build)
+License: MIT (standalone open-source build)
 Bundle IDs: com.goxdive.ios (iPhone/iPad), com.goxdive.ios.watchkitapp (Apple Watch)
 
 1. ZERO-CREDENTIAL REVIEW ACCESS (Guideline 2.1)

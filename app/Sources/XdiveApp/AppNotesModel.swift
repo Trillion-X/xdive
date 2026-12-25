@@ -1,4 +1,4 @@
-import AppKit
+import Foundation
 import XdiveClient
 import XdiveCore
 
@@ -10,19 +10,10 @@ final class AppNotesModel: ObservableObject {
     @Published private(set) var answer = AppNotes.Answer(ok: true, error: nil, app: nil, apps: [:], enabled: true)
     @Published private(set) var error: String?
     @Published private(set) var working = false
-    /// The running apps' names, as macOS reports them (localized).
-    @Published private(set) var choices: [String] = []
     private let send: (URLRequest) async throws -> Data
 
     init(send: @escaping (URLRequest) async throws -> Data = { try await URLSession.shared.data(for: $0).0 }) {
         self.send = send
-    }
-
-    func refreshChoices() {
-        let running = NSWorkspace.shared.runningApplications.map {
-            (name: $0.localizedName, regular: $0.activationPolicy == .regular)
-        }
-        choices = AppNotes.choices(running: running, own: NSRunningApplication.current.localizedName)
     }
 
     func refresh() { Task { await run("GET") } }

@@ -477,6 +477,8 @@ struct DaemonToolsManifest {
     tools: Vec<DaemonToolEntry>,
 }
 
+const DESKTOP: &str = "xdive_virtual_display";
+
 fn manifest() -> DaemonToolsManifest {
     serde_json::from_str(EMBEDDED_DAEMON_TOOLS_JSON).expect("valid embedded daemon-tools.json")
 }
@@ -499,7 +501,8 @@ fn default_tool_schema() -> Value {
 /// Single DATA authority for the MCP tool schemas (`read-data/daemon-tools.json`).
 /// Loaded directly via `include_str!` with zero dependency on any embedded LLM harness.
 pub fn tool_definitions() -> Vec<Value> {
-    let mut entries: Vec<DaemonToolEntry> = manifest().tools.into_iter().filter(|t| t.mcp_exposed).collect();
+    let mut entries: Vec<DaemonToolEntry> = manifest().tools.into_iter()
+        .filter(|t| t.mcp_exposed && (t.id != DESKTOP || crate::computer_rpc::desktops_are_on())).collect();
     entries.sort_by(|a, b| a.id.cmp(&b.id));
     entries
         .into_iter()
@@ -530,10 +533,17 @@ mod tests {
             "xdive_point",
             "xdive_decide",
             "xdive_set_target",
-            "xdive_virtual_display",
         ] {
             assert!(names.contains(required), "missing MCP tool definition: {required}");
         }
+    }
+
+    /// Too many screens that come and go hold up the whole Mac (Dec 24 2026). When they are ready, `ai-desktops.json` says so and
+    /// this test goes.
+    #[test]
+    fn no_release_offers_an_ai_a_desktop_before_they_are_ready() {
+        assert!(!crate::computer_rpc::desktops_are_on());
+        assert!(!tool_definitions().iter().any(|tool| tool["name"] == DESKTOP));
     }
 
     #[test]

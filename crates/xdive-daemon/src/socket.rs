@@ -854,6 +854,8 @@ pub fn dispatch_op(
         "mode" | "set_mode" => state.computer_rpc().op_mode(req),
         "cancel" | "stop" => state.computer_rpc().op_cancel(req),
         "set_target" => state.computer_rpc().op_set_target(req),
+        // Also for an AI whose list of tools is from before.
+        "virtual_display" if !crate::computer_rpc::desktops_are_on() => Err(DaemonError::BadRequest(crate::computer_rpc::NO_DESKTOPS.to_string())),
         "virtual_display" => state.computer_rpc().op_virtual_display(req),
         "decide" => state.computer_rpc().op_decide(state, req),
         "surface_share"

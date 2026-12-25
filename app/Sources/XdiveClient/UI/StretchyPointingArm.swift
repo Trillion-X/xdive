@@ -121,7 +121,7 @@ public struct StretchyArmPhysicsConfig: Equatable, Sendable {
     /// Loaded from the canonical `tool:place-stickers-and-gifs-on-a-layer` open-DATA contract
     /// (`tools/place-stickers-and-gifs-on-a-layer/read-data/stretchy-arm-physics.json`),
     /// with compiled fallback defaults.
-    public static let `default`: StretchyArmPhysicsConfig = loadFromBundle(.module)
+    public static let `default`: StretchyArmPhysicsConfig = loadFromBundle(.xdiveClient)
 
     public init() {}
 

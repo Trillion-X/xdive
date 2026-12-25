@@ -34,17 +34,7 @@ extension ScreenOpener {
         "onboarding-what-is-sent", "onboarding-permissions", "onboarding-voice", "onboarding-personalize", "onboarding-practice",
     ].map { "screen:xdive/\($0)" }
 
-    private final class ThisCode {}
-
-    private static let shippedList: ScreenList = {
-        // The second folder holds the resource bundle when `swift test` runs this code.
-        let folders = [Bundle.main.resourceURL, Bundle(for: ThisCode.self).bundleURL.deletingLastPathComponent()]
-        let files = folders.compactMap { folder in
-            folder.flatMap { Bundle(url: $0.appendingPathComponent("xdive_XdiveApp.bundle")) }?
-                .url(forResource: "screens-in-this-project", withExtension: "json")
-        }
-        return xdiveList(from: files.first)
-    }()
+    private static let shippedList = xdiveList(from: Bundle.xdiveApp.url(forResource: "screens-in-this-project", withExtension: "json"))
 
     /// The list in this file. When it is missing or damaged, a list of just the addresses above: their screens are built
     /// into the app, so they open all the same. One unusable row counts as damage, so taking `mac` out of a row's

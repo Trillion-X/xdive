@@ -81,28 +81,23 @@ public enum HarnessMCPInstaller {
     }
 
     private static let catalogRelPath = "tools/route-model-calls/read-data/agent-harnesses.json"
-    public static let bundledDaemonPath = "/Applications/xdive.app/Contents/MacOS/xdive-daemon"
-    public static let fallbackCommand = "xdive"
     public static let nativeMCPArgs = ["mcp"]
+    /// Shown when xdive runs from a place it will be gone from.
+    public static let moveFirst = "Move xdive to Applications, then connect"
 
-    /// Native pure-Rust 34-tool MCP stdio command (`xdive-daemon mcp`, fallback `xdive mcp`).
+    /// A disk image is ejected, and macOS runs a fresh download from a folder it makes up.
+    static func stays(_ path: String) -> Bool {
+        path.hasPrefix("/") && !path.hasPrefix("/Volumes/") && !path.contains("/AppTranslocation/")
+    }
+
+    /// How an AI app starts xdive's tools: the program in the app, where the app stays. Nil when there is no such place yet.
     public static func defaultMCPCommand(
         bundlePath: String = Bundle.main.bundlePath,
         home: String = NSHomeDirectory()
-    ) -> (command: String, args: [String]) {
-        let fm = FileManager.default
-        if fm.isExecutableFile(atPath: bundledDaemonPath) {
-            return (bundledDaemonPath, nativeMCPArgs)
-        }
-        let inBundle = (bundlePath as NSString).appendingPathComponent("Contents/MacOS/xdive-daemon")
-        if bundlePath.hasPrefix("/"), fm.isExecutableFile(atPath: inBundle) {
-            return (inBundle, nativeMCPArgs)
-        }
-        let userApp = (home as NSString).appendingPathComponent("Applications/xdive.app/Contents/MacOS/xdive-daemon")
-        if fm.isExecutableFile(atPath: userApp) {
-            return (userApp, nativeMCPArgs)
-        }
-        return (fallbackCommand, nativeMCPArgs)
+    ) -> (command: String, args: [String])? {
+        let apps = ["/Applications/xdive.app", bundlePath, (home as NSString).appendingPathComponent("Applications/xdive.app")]
+        return apps.filter(stays).map { $0 + "/Contents/MacOS/xdive-daemon" }
+            .first(where: FileManager.default.isExecutableFile(atPath:)).map { ($0, nativeMCPArgs) }
     }
 
     /// Locate canonical `tools/route-model-calls/read-data/agent-harnesses.json` without hardcoded build paths.
@@ -221,27 +216,27 @@ public enum HarnessMCPInstaller {
         guard FileManager.default.fileExists(atPath: path) else {
             return false
         }
-        switch cfg.format.lowercased() {
-        case "toml":
-            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
-            return text.contains("[\(cfg.serversKey).xdive]") && !text.contains("xdive.cli")
-        case "yaml":
-            guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return false }
-            return text.contains("\(cfg.serversKey):") && text.contains("xdive:") && !text.contains("xdive.cli")
-        default:
-            guard let data = try? Data(contentsOf: URL(fileURLWithPath: path)),
-                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return false
-            }
-            let servers = root[cfg.serversKey] as? [String: Any]
-            guard let entry = servers?["xdive"] else { return false }
-            if let entryData = try? JSONSerialization.data(withJSONObject: entry),
-               let entryStr = String(data: entryData, encoding: .utf8),
-               entryStr.contains("xdive.cli") {
-                return false
-            }
-            return true
+        guard let command = command(in: path, cfg: cfg), !command.contains("xdive.cli") else { return false }
+        // The app may have been moved or thrown away since.
+        return !command.hasPrefix("/") || FileManager.default.isExecutableFile(atPath: command)
+    }
+
+    /// The program this file starts for xdive, or nil when xdive is not in it.
+    private static func command(in path: String, cfg: MCPConfigSpec) -> String? {
+        guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
+        let format = cfg.format.lowercased()
+        guard format == "toml" || format == "yaml" else {
+            let root = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+            guard let entry = (root?[cfg.serversKey] as? [String: Any])?["xdive"] as? [String: Any] else { return nil }
+            let says = (entry["transport"] as? [String: Any]) ?? entry
+            let whole = [says["command"] as? String].compactMap { $0 } + ((says["command"] as? [String]) ?? []) + ((says["args"] as? [String]) ?? [])
+            // An old entry started Python with our module as an argument.
+            return whole.contains { $0.contains("xdive.cli") } ? "xdive.cli" : whole.first ?? ""
         }
+        let lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+        guard let start = lines.firstIndex(of: format == "toml" ? "[\(cfg.serversKey).xdive]" : "xdive:"), !text.contains("xdive.cli") else { return nil }
+        let line = lines[(start + 1)...].first { $0.hasPrefix("command") || $0.hasPrefix("[") }
+        return line.map { $0.split(separator: "\"", omittingEmptySubsequences: false).dropFirst().first.map(String.init) ?? "" } ?? ""
     }
 
     /// Atomically installs the native pure-Rust `xdive-daemon mcp` server into every target config
@@ -257,7 +252,9 @@ public enum HarnessMCPInstaller {
             return InstallOutcome(harnessID: harnessID, connected: false, configPath: nil, note: "Uses live invite link")
         }
         let paths = cfg.allRelativePaths.map { (home as NSString).appendingPathComponent($0) }
-        let cmdSpec = commandOverride ?? defaultMCPCommand(home: home)
+        guard let cmdSpec = commandOverride ?? defaultMCPCommand(home: home) else {
+            return InstallOutcome(harnessID: harnessID, connected: false, configPath: paths.first, configPaths: paths, note: moveFirst)
+        }
         do {
             for path in paths {
                 let url = URL(fileURLWithPath: path)

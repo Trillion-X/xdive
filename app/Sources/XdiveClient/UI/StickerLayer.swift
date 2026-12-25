@@ -203,7 +203,7 @@ public enum StickerCatalog {
         environment: [String: String] = ProcessInfo.processInfo.environment,
         currentDirectory: String = FileManager.default.currentDirectoryPath
     ) -> URL? {
-        let resolvedBundle = bundle ?? .module
+        let resolvedBundle = bundle ?? .xdiveClient
         let fm = FileManager.default
         func isValidReadDataDir(_ dir: URL) -> Bool {
             fm.fileExists(atPath: dir.appendingPathComponent("sticker-catalog.json").path)
@@ -263,7 +263,7 @@ public enum StickerCatalog {
         }
         lock.unlock()
 
-        let loaded = load(from: .module)
+        let loaded = load(from: .xdiveClient)
         lock.lock()
         cachedEntries = loaded
         lock.unlock()
@@ -304,7 +304,7 @@ public enum StickerCatalog {
 
     /// Resolves raw image bytes synchronously from bundle resources, local file path, or data URI.
     public static func rawImageData(for src: String, bundle: Bundle? = nil) -> Data? {
-        let resolvedBundle = bundle ?? .module
+        let resolvedBundle = bundle ?? .xdiveClient
         let key = src.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return nil }
 
@@ -429,7 +429,7 @@ public enum StickerCatalog {
     }
 
     public static func image(for entry: StickerCatalogEntry) -> NSImage? {
-        if let file = entry.file, let data = bundledFileData(relFile: file, bundle: .module), let img = NSImage(data: data) {
+        if let file = entry.file, let data = bundledFileData(relFile: file, bundle: .xdiveClient), let img = NSImage(data: data) {
             return img
         }
         if !entry.dataURI.isEmpty {
@@ -1853,61 +1853,29 @@ public struct StickerGifMemePickerView: View {
         self.onSelectRemoteMedia = onSelectRemoteMedia
     }
 
-    public var body: some View {
+    private var tabs: some View {
         let isDark = colorScheme == .dark
         let trackInset = MediaPickerTabBarMetrics.trackInset
         let trackShape = RoundedRectangle(cornerRadius: MediaPickerTabBarMetrics.trackCornerRadius, style: .continuous)
         let thumbRadius = MediaPickerTabBarMetrics.thumbCornerRadius
-        let tileMediaRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 5)
-
-        VStack(alignment: .leading, spacing: 10) {
-            // Canonical Screen Look 4-tab segmented control: GIFs | Memes | Y2K 3D | Unhinged
-            // Matches `Live share` (`SettingsSegmentedControl`) verbatim: recessed neutral track +
-            // lifted obsidian `TactileButtonFace(primary: false)` selected thumb, zero bright-red fill.
-            HStack(spacing: MediaPickerTabBarMetrics.segmentSpacing) {
+        return HStack(spacing: MediaPickerTabBarMetrics.segmentSpacing) {
                 ForEach(StickerMediaPickerTab.allCases) { tab in
-                    let isSelected = model.selectedTab == tab
-                    let isHovered = hoveredTab == tab
-                    Button {
-                        withAnimation(Theme.Motion.snappy) {
-                            model.selectTab(tab)
-                        }
-                    } label: {
-                        Text(tab.title)
-                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(isSelected ? Theme.Palette.ink : Theme.Palette.ink2)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: MediaPickerTabBarMetrics.thumbHeight)
-                            .background {
-                                if isSelected {
-                                    TactileButtonFace(primary: false, pressed: false, cornerRadius: thumbRadius)
-                                } else if isHovered && isEnabled {
-                                    RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
-                                        .fill(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04))
-                                }
-                            }
-                            .contentShape(RoundedRectangle(cornerRadius: thumbRadius, style: .continuous))
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .onHover { over in
-                        hoveredTab = over ? tab : (hoveredTab == tab ? nil : hoveredTab)
-                    }
-                    .accessibilityLabel("Media picker: \(tab.title)")
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    tabButton(tab)
                 }
             }
             .padding(trackInset)
             .frame(height: MediaPickerTabBarMetrics.trackHeight)
             .background(
-                trackShape.fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
+                trackShape.fill((isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055)) as Color)
             )
             .overlay(
-                trackShape.strokeBorder(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.06), lineWidth: 0.5)
+                trackShape.strokeBorder((isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.06)) as Color, lineWidth: 0.5)
             )
             .opacity(isEnabled ? 1.0 : 0.5)
             .animation(Theme.Motion.snappy, value: model.selectedTab)
 
+    }
+    private var searching: some View {
             // Live search input
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
@@ -1939,8 +1907,10 @@ public struct StickerGifMemePickerView: View {
                     .fill(Theme.Palette.glassWell)
             )
 
-            // Content grid
-            ScrollView(.vertical, showsIndicators: true) {
+    }
+    private var grid: some View {
+        let tileMediaRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 5)
+        return ScrollView(.vertical, showsIndicators: true) {
                 if model.selectedTab.isRemoteTab {
                     if model.isLoading {
                         HStack(spacing: 8) {
@@ -2021,6 +1991,55 @@ public struct StickerGifMemePickerView: View {
             }
             .frame(height: 236)
 
+    }
+
+    private func tabButton(_ tab: StickerMediaPickerTab) -> some View {
+        let isDark: Bool = colorScheme == .dark
+        let thumbRadius: CGFloat = MediaPickerTabBarMetrics.thumbCornerRadius
+        let quiet: Color = isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)
+        let ink: Color = model.selectedTab == tab ? Theme.Palette.ink : Theme.Palette.ink2
+                    let isSelected = model.selectedTab == tab
+                    let isHovered = hoveredTab == tab
+                    return Button {
+                        withAnimation(Theme.Motion.snappy) {
+                            model.selectTab(tab)
+                        }
+                    } label: {
+                        Text(tab.title)
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                            .foregroundStyle(ink)
+                            .lineLimit(1)
+                            .frame(maxWidth: .infinity)
+                            .frame(height: MediaPickerTabBarMetrics.thumbHeight)
+                            .background {
+                                if isSelected {
+                                    TactileButtonFace(primary: false, pressed: false, cornerRadius: thumbRadius)
+                                } else if isHovered && isEnabled {
+                                    RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
+                                        .fill(quiet)
+                                }
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: thumbRadius, style: .continuous))
+                    }
+                    .buttonStyle(TactilePressStyle())
+                    .onHover { over in
+                        hoveredTab = over ? tab : (hoveredTab == tab ? nil : hoveredTab)
+                    }
+                    .accessibilityLabel("Media picker: \(tab.title)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    public var body: some View {
+        let isDark = colorScheme == .dark
+        let trackInset = MediaPickerTabBarMetrics.trackInset
+        let trackShape = RoundedRectangle(cornerRadius: MediaPickerTabBarMetrics.trackCornerRadius, style: .continuous)
+        let thumbRadius = MediaPickerTabBarMetrics.thumbCornerRadius
+        let tileMediaRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 5)
+
+        VStack(alignment: .leading, spacing: 10) {
+            tabs
+            searching
+            grid
             Text("1-click drop onto live layer · Hover any sticker on screen to drag, resize, or click ✕ · Drag .gif/.png/.webp or ⌘V")
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.Palette.ink3)

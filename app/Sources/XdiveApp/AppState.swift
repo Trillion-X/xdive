@@ -1629,15 +1629,6 @@ final class AppState: ObservableObject {
                              active: menuBarActivity.isActive, voiceLocal: voiceStaysLocal)
     }
 
-    /// Apps Private mode can share: running apps with a Dock icon, not xdive.
-    static func shareableApps() -> [String] {
-        let own = ProcessInfo.processInfo.processIdentifier
-        let names = NSWorkspace.shared.runningApplications
-            .filter { $0.activationPolicy == .regular && $0.processIdentifier != own }
-            .compactMap(\.localizedName)
-        return Array(Set(names)).sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-    }
-
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
         guard changed, session != nil else { return }
@@ -2353,7 +2344,7 @@ final class AppState: ObservableObject {
             guard let self else { return }
             let ok = await self.steerPeers(targetIDs: [], text: t)
             if !ok {
-                self.peerDispatchError = "No peers reachable right now."
+                self.peerDispatchError = "No AI could be reached. Click + to add one."
             }
         }
         draft = ""
@@ -2535,9 +2526,9 @@ final class AppState: ObservableObject {
                     setPeerDispatchReceipt("Heard · sent to \(targetCount) \(targetCount == 1 ? "peer" : "peers")")
                 } else {
                     setPeerDispatchReceipt(nil)
-                    // Never show a false "No peers in room" error when peers exist (e.g. turn-only peers during Live).
+                    // Never say that no AI is here when peers exist (e.g. turn-only peers during Live).
                     if visibleRoomActors.isEmpty {
-                        peerDispatchError = "No peers in room · click + to add a peer"
+                        peerDispatchError = "No AI is connected yet. Click + to add one."
                     } else {
                         peerDispatchError = nil
                     }
@@ -2556,7 +2547,7 @@ final class AppState: ObservableObject {
             } else if !delivered {
                 setPeerDispatchReceipt(nil)
                 if visibleRoomActors.isEmpty {
-                    peerDispatchError = "No peers in room · click + to add a peer"
+                    peerDispatchError = "No AI is connected yet. Click + to add one."
                 } else {
                     peerDispatchError = nil
                 }
