@@ -12,7 +12,7 @@ public enum BrainLaunch {
         public let keyAccount: String?  // Keychain account = env var name
         public let defaultModel: String
         public let keyHint: String  // where to get a key, plain words
-        /// Replays a fixed script without looking at the screen: dry run only.
+        /// Replays a fixed script without looking at the screen.
         public var scripted: Bool { vendor == "fake" }
     }
 
@@ -20,7 +20,7 @@ public enum BrainLaunch {
     public enum SettingsChange: Equatable, Sendable {
         /// Nothing is connected (first run): the next connect uses the new settings.
         case nothing
-        /// A brain someone else started: reopen the session (re-applies the mode; Demo = dry run).
+        /// A brain someone else started: reopen the session (re-applies the mode).
         case reconnect
         /// The brain the app started: stop it and start it again with the new model and keys.
         case restart
@@ -31,13 +31,10 @@ public enum BrainLaunch {
         return sessionOpen ? .reconnect : .nothing
     }
 
-    /// The mode a session really gets. The Demo model is always a dry run (its
-    /// script would click and type blindly) or Guide (which never acts), and
-    /// Drive needs consent.
-    public static func effectiveMode(requested: InputMode, provider name: String, driveConsent: Bool) -> InputMode {
-        if provider(named: name).scripted { return requested == .guide ? .guide : .dryRun }
-        if requested == .drive && !driveConsent { return .background }
-        return requested
+    /// The mode a session really gets: what Settings shows. Drive needs consent. The model picked in xDive doesn't count:
+    /// the AIs that act are the connected ones, and the demo and the first look ask for Preview themselves.
+    public static func effectiveMode(requested: InputMode, driveConsent: Bool) -> InputMode {
+        requested == .drive && !driveConsent ? .background : requested
     }
 
     /// Loaded dynamically from canonical `tools/route-model-calls/read-data/vendors.json`

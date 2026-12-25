@@ -1665,9 +1665,9 @@ final class AppState: ObservableObject {
                                 active: menuBarActivity.isActive)
     }
 
-    /// What the session gets: Demo forces dry run whatever the mode switch says.
+    /// What the session gets: the picked mode, or Preview for the demo and the first look.
     var effectiveMode: InputMode {
-        BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
+        BrainLaunch.effectiveMode(requested: forcedMode ?? mode, driveConsent: driveConsent)
     }
 
     /// Keychain accounts handed to the brain we start, as environment variables
@@ -1886,7 +1886,7 @@ final class AppState: ObservableObject {
         case .nothing:
             return
         case .reconnect:
-            connect()  // re-apply the effective mode (Demo = dry run)
+            connect()  // re-apply the effective mode
         case .restart:
             DispatchQueue.global().async { [self] in
                 brain.stop()

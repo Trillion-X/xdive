@@ -70,9 +70,7 @@ import Testing
         }
     }
 
-    @Test func scriptedProviderMayGuide() {
-        #expect(BrainLaunch.effectiveMode(requested: .guide, provider: "Demo", driveConsent: false) == .guide)
-        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "Demo", driveConsent: true) == .dryRun)
+    @Test func guideOffersOnlyWhatPostsNothing() {
         #expect(SessionCreate(displays: [], mode: .guide, inputBackend: "none").modes == ["dry-run", "guide"])
     }
 

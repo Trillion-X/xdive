@@ -110,4 +110,25 @@ import Testing
         let history = try String(contentsOf: app.appendingPathComponent("Sources/XdiveApp/HistoryView.swift"), encoding: .utf8)
         for start in ["state.ask(", "sendText(", "steerPeers(", "state.mode", "replay"] { #expect(!history.contains(start), "\(start)") }
     }
+
+    /// With no key, no plan and no local model xDive picks the Demo model itself. Settings showed "Keep mouse", and the session got Preview.
+    @Test func aNewcomerWithTheDemoModelGetsTheModeSettingsShows() {
+        let (state, _) = app(.background)
+        state.useDemoModel()
+        for mode in [InputMode.background, .guide, .dryRun] {
+            state.mode = mode
+            #expect(state.effectiveMode == mode)
+        }
+        #expect(state.confirmRisky, "risky steps still ask")
+    }
+
+    @Test func theDemoAndTheFirstLookStillOnlyPlan() {
+        for start in [{ (s: AppState) in s.runDemo() }, { $0.runInstantDemo() }, { $0.runFirstLook() }] {
+            let (state, _) = app(.background)
+            state.useDemoModel()
+            state.consent = Disclosure.Consent()
+            start(state)
+            #expect(state.effectiveMode == .dryRun && state.mode == .background)
+        }
+    }
 }
