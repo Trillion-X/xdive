@@ -137,7 +137,7 @@ import Testing
     }
 
     @Test func `the wallpaper is read only where macOS does not ask`() {
-        let home = "/Users/example"
+        let home = "/home-of-somebody"
         for free in ["/System/Library/Desktop Pictures/Sonoma.heic", home + "/Pictures/sea.jpg"] { #expect(ShowDesktop.mayRead(URL(fileURLWithPath: free), home: home), "\(free)") }
         for asked in ["/Desktop/sea.jpg", "/Documents/a/sea.png", "/Downloads/sea.png", "/Library/Mobile Documents/x/sea.png", "/Library/Containers/app/Data/sea.png", "/Pictures/Photos Library.photoslibrary/originals/1.heic"] {
             #expect(!ShowDesktop.mayRead(URL(fileURLWithPath: home + asked), home: home), "\(asked)")
