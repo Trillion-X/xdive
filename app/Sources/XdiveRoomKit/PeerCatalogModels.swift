@@ -10,7 +10,7 @@ public enum PeerKind: RawRepresentable, Codable, Sendable, Equatable, Hashable {
 
     public init(rawValue: String) {
         switch rawValue.lowercased() {
-        case "human": self = .human
+        case "human", "person": self = .human
         case "ai", "agent", "stream", "turn": self = .ai
         case "device", "hardware": self = .device
         default: self = .custom(rawValue)
@@ -64,6 +64,11 @@ public enum RoomPermission: String, Codable, Sendable, Equatable, Comparable {
     public static func < (lhs: RoomPermission, rhs: RoomPermission) -> Bool {
         lhs.rank < rhs.rank
     }
+
+    /// The room server's own word. A word nobody here knows gives the least, never more than the server meant.
+    public init(word: String?) {
+        self = word.flatMap { RoomPermission(rawValue: $0.lowercased()) } ?? .view
+    }
 }
 
 /// Dynamic room participant loaded straight from room state or `/api/peer-catalog`.
@@ -90,6 +95,7 @@ public struct RoomPeer: Codable, Sendable, Equatable, Identifiable {
         case displayName = "display_name"
         case name
         case kind
+        case actorKind = "actor_kind"
         case harnessKind = "harness_kind"
         case harnessLabel = "harness_label"
         case category
@@ -101,6 +107,8 @@ public struct RoomPeer: Codable, Sendable, Equatable, Identifiable {
         case presence = "voice_state"
         case presenceAlt = "presence"
         case permission
+        case access = "acl_mode"
+        case isHost = "is_host"
         case deviceLabel = "device_label"
         case capabilities
         case modalities
@@ -148,7 +156,7 @@ public struct RoomPeer: Codable, Sendable, Equatable, Identifiable {
         self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
             ?? c.decodeIfPresent(String.self, forKey: .name)
             ?? resolvedID
-        if let explicitKind = try c.decodeIfPresent(PeerKind.self, forKey: .kind) {
+        if let explicitKind = try c.decodeIfPresent(PeerKind.self, forKey: .kind) ?? c.decodeIfPresent(PeerKind.self, forKey: .actorKind) {
             self.kind = explicitKind
         } else if let harnessKind = try c.decodeIfPresent(String.self, forKey: .harnessKind) {
             self.kind = PeerKind(rawValue: harnessKind)
@@ -165,7 +173,13 @@ public struct RoomPeer: Codable, Sendable, Equatable, Identifiable {
         let rawPresence = try c.decodeIfPresent(PeerPresenceState.self, forKey: .presence)
             ?? c.decodeIfPresent(PeerPresenceState.self, forKey: .presenceAlt)
         self.presence = rawPresence ?? .silent
-        self.permission = try c.decodeIfPresent(RoomPermission.self, forKey: .permission) ?? .draw
+        if try c.decodeIfPresent(Bool.self, forKey: .isHost) == true {
+            self.permission = .host
+        } else if let word = try c.decodeIfPresent(String.self, forKey: .access) ?? c.decodeIfPresent(String.self, forKey: .permission) {
+            self.permission = RoomPermission(word: word)
+        } else {
+            self.permission = .draw
+        }
         self.deviceLabel = try c.decodeIfPresent(String.self, forKey: .deviceLabel)
         self.capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
         self.modalities = try c.decodeIfPresent([String].self, forKey: .modalities) ?? []
@@ -412,10 +426,27 @@ public struct RoomSurfaceDescriptor: Codable, Sendable, Equatable, Identifiable 
         case aspectRatio = "aspect_ratio"
     }
 
+    /// The room server's own names for the same things.
+    private enum ServerKeys: String, CodingKey {
+        case id = "surface_id"
+        case title, width, height
+    }
+
     public init(id: String, label: String, aspectRatio: Double = 16.0 / 10.0) {
         self.id = id
         self.label = label
         self.aspectRatio = aspectRatio
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self), server = try decoder.container(keyedBy: ServerKeys.self)
+        let id = try c.decodeIfPresent(String.self, forKey: .id) ?? server.decode(String.self, forKey: .id)
+        let width = try server.decodeIfPresent(Double.self, forKey: .width) ?? 0, height = try server.decodeIfPresent(Double.self, forKey: .height) ?? 0
+        self.init(
+            id: id,
+            label: try c.decodeIfPresent(String.self, forKey: .label) ?? server.decodeIfPresent(String.self, forKey: .title) ?? id,
+            aspectRatio: try c.decodeIfPresent(Double.self, forKey: .aspectRatio) ?? (width > 0 && height > 0 ? width / height : 16.0 / 10.0)
+        )
     }
 }
 
@@ -518,92 +549,26 @@ public struct RoomSnapshot: Codable, Sendable, Equatable {
         self.revoked = revoked
         self.updatedAtMs = updatedAtMs
     }
-}
 
-/// Normalized `[0..1, 0..1]` coordinate matching `surface_coords.mjs`.
-public struct SpatialPoint: Codable, Sendable, Equatable {
-    public var x: Double
-    public var y: Double
-
-    public init(x: Double, y: Double) {
-        self.x = min(max(x, 0.0), 1.0)
-        self.y = min(max(y, 0.0), 1.0)
-    }
-}
-
-public struct SpatialStroke: Codable, Sendable, Equatable, Identifiable {
-    public var id: String
-    public var actorID: String
-    public var surfaceID: String?
-    public var colorCSS: String?
-    public var lineWidthNorm: Double
-    public var points: [SpatialPoint]
-    public var pinned: Bool
-    public var createdAtMs: Int64
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case actorID = "actor_id"
-        case surfaceID = "surface_id"
-        case colorCSS = "color_css"
-        case lineWidthNorm = "line_width_norm"
-        case points
-        case pinned
-        case createdAtMs = "created_at_ms"
-    }
-
-    public init(
-        id: String = UUID().uuidString,
-        actorID: String,
-        surfaceID: String? = nil,
-        colorCSS: String? = nil,
-        lineWidthNorm: Double = 0.008,
-        points: [SpatialPoint],
-        pinned: Bool = false,
-        createdAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
-    ) {
-        self.id = id
-        self.actorID = actorID
-        self.surfaceID = surfaceID
-        self.colorCSS = colorCSS
-        self.lineWidthNorm = min(max(lineWidthNorm, 0.002), 0.04)
-        self.points = points
-        self.pinned = pinned
-        self.createdAtMs = createdAtMs
-    }
-}
-
-public struct PointPing: Codable, Sendable, Equatable, Identifiable {
-    public var id: String
-    public var actorID: String
-    public var surfaceID: String?
-    public var point: SpatialPoint
-    public var colorCSS: String?
-    public var createdAtMs: Int64
-
-    enum CodingKeys: String, CodingKey {
-        case id
-        case actorID = "actor_id"
-        case surfaceID = "surface_id"
-        case point
-        case colorCSS = "color_css"
-        case createdAtMs = "created_at_ms"
-    }
-
-    public init(
-        id: String = UUID().uuidString,
-        actorID: String,
-        surfaceID: String? = nil,
-        point: SpatialPoint,
-        colorCSS: String? = nil,
-        createdAtMs: Int64 = Int64(Date().timeIntervalSince1970 * 1000)
-    ) {
-        self.id = id
-        self.actorID = actorID
-        self.surfaceID = surfaceID
-        self.point = point
-        self.colorCSS = colorCSS
-        self.createdAtMs = createdAtMs
+    /// Reads a room as the computer beside the phone writes it, and as the room server does (it names no title, wake state
+    /// or permission: RoomFacts fills those in from the people).
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            roomID: try c.decode(String.self, forKey: .roomID),
+            title: try c.decodeIfPresent(String.self, forKey: .title) ?? "Live room",
+            wakeState: try c.decodeIfPresent(DeviceWakeState.self, forKey: .wakeState) ?? .offline,
+            myPermission: RoomPermission(word: try c.decodeIfPresent(String.self, forKey: .myPermission)),
+            peers: try c.decodeIfPresent([RoomPeer].self, forKey: .peers) ?? [],
+            surfaces: try c.decodeIfPresent([RoomSurfaceDescriptor].self, forKey: .surfaces) ?? [],
+            activeSurfaceID: try c.decodeIfPresent(String.self, forKey: .activeSurfaceID),
+            activeCaption: try c.decodeIfPresent(String.self, forKey: .activeCaption),
+            attentionHolder: try c.decodeIfPresent(String.self, forKey: .attentionHolder),
+            attentionSeq: try c.decodeIfPresent(UInt64.self, forKey: .attentionSeq) ?? 0,
+            pendingConfirm: try c.decodeIfPresent(ConfirmActionItem.self, forKey: .pendingConfirm),
+            revoked: try c.decodeIfPresent(Bool.self, forKey: .revoked) ?? false,
+            updatedAtMs: try c.decodeIfPresent(Int64.self, forKey: .updatedAtMs) ?? 0
+        )
     }
 }
 

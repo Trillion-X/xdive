@@ -10,10 +10,11 @@ struct XdiveMobileApp: App {
     )
 
     @StateObject private var transport = RoomTransportClient(hostConfig: hostConfig)
+    @StateObject private var phoneControl = PhoneControlSession()
 
     var body: some Scene {
         WindowGroup {
-            LiveRoomStageView(transport: transport)
+            LiveRoomStageView(transport: transport, more: RoomDoorMore("Control this phone") { PhoneControlScreen(session: phoneControl, leave: $0) })
                 .xdiveHostConfig(Self.hostConfig)
                 .onAppear(perform: configureSession)
                 .onOpenURL(perform: handleIncomingURL)
@@ -27,9 +28,6 @@ struct XdiveMobileApp: App {
             return
         }
         transport.startPathMonitoring()
-        if transport.snapshot == nil && transport.phase == .idle {
-            transport.loadInteractivePreview()
-        }
     }
 
     private func handleIncomingURL(_ url: URL) {
