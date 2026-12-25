@@ -20,7 +20,7 @@ const EMBEDDED_HARNESS_CATALOG_JSON: &str =
     include_str!("../../../tools/route-model-calls/read-data/agent-harnesses.json");
 const DEFAULT_BRIEF_TEXT_LIMIT: usize = 300;
 const SEEDS_READ_INSTRUCTION: &str =
-    "Before you state what was decided or what state something is in, read these rows. End your reply with one line exactly: SEEDS-READ: {\"subject\": \"<the terms>\", \"read_seed_ids\": [<the ids you read, newest first>], \"statement\": \"<your answer in one sentence>\"}. A newer seed undoes an older decision only when it names the decision row in its came_from.replaces.";
+    "Before you state what was decided or what state something is in, read these rows. End your reply with one line exactly: SEEDS-READ: {\"subject\": \"<the terms>\", \"read_seed_ids\": [<the ids you read, newest first>], \"statement\": \"<your answer in one sentence>\"}.";
 
 struct CatalogCache {
     key: String,
