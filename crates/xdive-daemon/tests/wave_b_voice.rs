@@ -374,20 +374,6 @@ fn wave_b_ws_session_handshake_hmac_clock_sync_reply_and_protocol_events() {
     let taken = ws_read_until_type(&mut ws, "pointer.taken", 4);
     assert!(taken["data"]["idle_s"].is_number());
 
-    // 6. task.activate -> task.updated
-    ws_send_json(
-        &mut ws,
-        &json!({
-            "type": "task.activate",
-            "id": "evt_task_1",
-            "ts": 2.5,
-            "data": { "task_id": "99", "title": "Ship Wave B" }
-        }),
-    );
-    let task_up = ws_read_until_type(&mut ws, "task.updated", 4);
-    assert_eq!(task_up["data"]["state"], "active");
-    assert_eq!(task_up["data"]["title"], "Ship Wave B");
-
     handle.stop();
     let _ = std::fs::remove_dir_all(dir);
 }

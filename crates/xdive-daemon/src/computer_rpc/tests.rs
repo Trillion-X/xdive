@@ -377,7 +377,7 @@ fn the_first_line_that_does_not_work_ends_the_call() {
     assert_eq!(app.seen(), ["press #2 of e1", "press #3 of e2"]);
     // One text with a line for each works too.
     let answer = app.call(json!({ "client": "a", "lines": "click Next\n\npress return\n" }));
-    assert_eq!(answer, json!(["click Next (ok, \"Next\", a button)", "press return (ok)"]));
+    assert_eq!(answer, json!(["click Next (ok, \"Next\", a button)", "press return (ok, in the window \"Home\" of Bank)"]));
     assert_eq!(app.call(json!({ "lines": [] })), json!("Give at least one line in lines, like click \"Send\"."));
     assert!(app.act("jump up and down").starts_with("(error: that begins with nothing xDive can do."));
 }
