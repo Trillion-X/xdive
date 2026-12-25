@@ -809,7 +809,12 @@ final class LiveSurfaceShareController: ObservableObject {
             keepOut: keepsOutOfWholeScreen ? keepOutInputs : ScreenKeepOutInputs()
         )
         let started = await videoSender.start(target: target) { [weak self] why in
-            let because = why == RoomVideoSender.roomClosed ? "the room closed. Start again for a new link" : "\(name) closed"
+            let because = switch why {
+            case RoomVideoSender.roomClosed: "the room closed. Start again for a new link"
+            case RoomVideoSender.noPicture: "macOS gives no picture of your screen. Check that it's on, then start again"
+            case ScreenCaptureKitSurfaceBackend.stoppedInMacOS: "you stopped it in macOS"
+            default: "\(name) closed"
+            }
             Task { @MainActor [weak self] in await self?.endSharing("Sharing stopped because \(because).") }
         }
         isStreamingMedia = started
@@ -822,11 +827,12 @@ final class LiveSurfaceShareController: ObservableObject {
         }
     }
 
-    /// macOS doesn't let xDive see the screen, or find the passwords on it. If it does, what was chosen is gone.
     private func whyNothing(_ name: String) -> String {
-        let missing = appState.flatMap { InputReadiness.blocking($0.currentPermissions(), for: .typed) }
-        return "Nothing was shared. " + (missing?.full ?? "\(name) isn't open.")
+        "Nothing was shared. " + (missing ?? (selectedScopeID == "window" ? "\(name) isn't open." : "macOS gives no picture of your screen. Check that it's on, then try again."))
     }
+
+    /// macOS doesn't let xDive see the screen, or find the passwords on it: what to switch on. Nil: it does.
+    private var missing: String? { appState.flatMap { InputReadiness.blocking($0.currentPermissions(), for: .typed) }?.full }
 
     /// Sharing started: this computer's cursors go to the room through `itemReporter`, and friends' cursors show here.
     private func connectCursors(roomID: String) {
@@ -872,15 +878,21 @@ final class LiveSurfaceShareController: ObservableObject {
         let id = await engine(side).share(
             scopeID: what.scopeID, scopeTarget: what.target, title: what.title,
             keepOut: what.scopeID == "display" ? keepOutInputs : ScreenKeepOutInputs()
-        ) { [weak self] _ in
+        ) { [weak self] why in
             guard let self, isOpen(side) else { return }
             rooms[side]?.shared.removeAll { $0.what == what }
-            rooms[side]?.note = "\(what.name) closed, so it isn't shared any more."
+            rooms[side]?.note = switch why {
+            case RoomVideoSender.noPicture: "macOS gives no picture of \(what.name), so it isn't shared any more. Check that it's on, then add it again."
+            case ScreenCaptureKitSurfaceBackend.stoppedInMacOS: "\(what.name) isn't shared any more, because you stopped it in macOS."
+            default: "\(what.name) closed, so it isn't shared any more."
+            }
         }
         // Stopped while it was starting: the engine has let go of it already.
         guard isOpen(side) else { return }
         if let id { rooms[side, default: InRoom()].shared.append(AlsoShared(surfaceID: id, what: what)) }
-        rooms[side, default: InRoom()].note = id != nil ? nil : whyNotIn(side) ?? "\(what.name) couldn't be shared. Is it still open?"
+        // What macOS doesn't allow is why no screen or window came. A camera asks for its own permission above.
+        let notAllowed = what.scopeID == "camera" ? nil : missing
+        rooms[side, default: InRoom()].note = id != nil ? nil : whyNotIn(side) ?? notAllowed ?? "\(what.name) couldn't be shared. Is it still open?"
         await refreshMoreToShare(side)
     }
 

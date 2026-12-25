@@ -9,6 +9,22 @@ import XdiveCore
 @testable import XdiveApp
 
 @Suite(.serialized) struct SettingsHelpAndStylesTests {
+    /// As a window draws it, not as `ImageRenderer` does: macOS 15 squeezed the strip of colour into the track there, so on and off
+    /// looked alike.
+    @MainActor @Test func aSwitchIsRedAllOverWhenItIsOnAndNowhereWhenItIsOff() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            for isOn in [false, true] {
+                let picture = try #require(draw(CanopySwitchTrack(isOn: isOn), scheme, CGSize(width: 44, height: 22)))
+                // Just inside its two ends, where the thumb never is.
+                for x in [1.0, 43.0] {
+                    let at = Int(x / 44 * Double(picture.pixelsWide)), colour = try #require(picture.colorAt(x: at, y: picture.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                    let red = colour.redComponent - max(colour.greenComponent, colour.blueComponent)
+                    #expect(isOn ? red > 0.4 : red < 0.05, "\(scheme) \(isOn ? "on" : "off") at \(x): \(colour)")
+                }
+            }
+        }
+    }
+
     // MARK: - 1. DATA-Driven AvatarStyleRegistry (Zero Hardcoded 2-Case Enum)
 
     @Test func registryLoadsAllCanonicalStylesFromStylesJsonAndSupportsCustomPacks() throws {
@@ -62,8 +78,7 @@ import XdiveCore
         defer { isolated.removePersistentDomain(forName: suite) }
 
         let store = AvatarStyleStore(defaults: isolated)
-        #expect(store.style == .illustratedCharacter)
-        #expect(store.style == .notion) // legacy alias compatibility
+        #expect(store.style == nil, "everybody's character comes from any family")
 
         let stylesToVerify: [AvatarStylePreference] = [
             .illustratedCharacter,

@@ -227,6 +227,8 @@ pub struct ResolvedTarget {
     /// The app's own list it is in, with its number there. None when the app keeps no such list, or only the picture shows it.
     pub table_id: Option<String>,
     pub thing: Option<AxElementRecord>,
+    /// Nothing else in that list looks like it.
+    pub is_alone: bool,
     /// Only the words that were asked for are meant, not the whole text they stand in.
     pub is_part: bool,
     pub score: f64,
@@ -249,6 +251,7 @@ impl ResolvedTarget {
             via: via.to_string(),
             table_id: list.is_kept.then(|| list.table_id.clone()),
             thing: Some(el.clone()),
+            is_alone: crate::look_up::is_alone(el, list),
             is_part: false,
             score,
             frame_seq: list.frame_seq,
@@ -476,6 +479,7 @@ impl ResolverPipeline {
                             via: format!("grounder:{}", hit.provider_id),
                             table_id: None,
                             thing: None,
+                            is_alone: false,
                             is_part: false,
                             score: hit.confidence,
                             frame_seq: hit.frame_seq,

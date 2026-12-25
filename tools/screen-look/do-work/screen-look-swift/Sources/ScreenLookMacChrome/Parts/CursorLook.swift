@@ -163,6 +163,8 @@ public struct CursorCardRows: Codable, Sendable, Equatable {
     public var line: CursorTextRows
     /// What it did before.
     public var past: CursorTextRows
+    /// The number of the others. It has no card, so its colour is the same on a light and a dark screen.
+    public var more: CursorTextRows
 
     func sized(_ by: Double) -> Self {
         var big = self
@@ -172,7 +174,7 @@ public struct CursorCardRows: Codable, Sendable, Equatable {
         big.maxWidth = min(maxWidth * by, max(maxWidth, widest))
         big.shadows = shadows.map { $0.sized(by) }
         big.faceShadow = faceShadow.sized(by)
-        (big.name, big.word, big.says, big.line, big.past) = (name.sized(by), word.sized(by), says.sized(by), line.sized(by), past.sized(by))
+        (big.name, big.word, big.says, big.line, big.past, big.more) = (name.sized(by), word.sized(by), says.sized(by), line.sized(by), past.sized(by), more.sized(by))
         return big
     }
 }

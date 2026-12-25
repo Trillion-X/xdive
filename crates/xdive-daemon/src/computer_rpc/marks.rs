@@ -4,7 +4,7 @@
 
 use super::line::{error, on, On};
 use super::things::Asking;
-use super::{client, shown_as, signs, text, who, yes, ComputerRpcHub, NEXT_CMD_SEQ, NOT_OPEN};
+use super::{client, shown_as, signs, text, who, yes, ComputerRpcHub, NEXT_CMD_SEQ};
 use crate::element_store::AxSnapshotTable;
 use crate::look_up::{said, thing_at, For};
 use crate::state::{DaemonError, DaemonState};
@@ -239,9 +239,7 @@ impl ComputerRpcHub {
     /// why nothing was.
     pub fn op_mark(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let no = DaemonError::BadRequest;
-        if !self.has_active_session() {
-            return Err(no(NOT_OPEN.to_string()));
-        }
+        self.is_open()?;
         let who = who(req);
         if let Some(ids) = cleared(req.get("clear")) {
             let gone = self.clear_marks(client(req), &shown_as(state, &who), &ids).map_err(no)?;
@@ -261,6 +259,9 @@ impl ComputerRpcHub {
                 })
             })
         };
+        if asked.iter().any(on) {
+            self.may_look(None)?;
+        }
         let list = if asked.iter().any(on) { self.things_with(Some("*"), &policy, is_there) } else { None };
         let mut drawing = Drawing { hub: self, by: Asking { state, who: &who, policy: &policy }, signs: signs(state, req), list, step: 0 };
         let each: Vec<(&Asked, _)> = asked.iter().flat_map(|mark| mark.each().into_iter().map(move |on| (mark, on))).collect();

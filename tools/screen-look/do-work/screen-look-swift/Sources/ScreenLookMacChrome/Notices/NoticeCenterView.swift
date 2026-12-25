@@ -132,6 +132,7 @@ public struct NoticeCenterView: View {
                 .padding(.horizontal, 10)
                 .padding(.bottom, 12)
             }
+            .modifier(ChatStreamScrollFadeModifier())
         }
     }
 

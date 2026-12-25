@@ -4,7 +4,7 @@
 use super::line::{error, On};
 use super::marks::{things, Where};
 use super::things::Asking;
-use super::{client, shown_as, signs, who, ComputerRpcHub, NEXT_CMD_SEQ, NOT_OPEN};
+use super::{client, shown_as, signs, who, ComputerRpcHub, NEXT_CMD_SEQ};
 use crate::look_up::For;
 use crate::state::{DaemonError, DaemonState};
 use crate::target_resolver::load_target_resolver_policy;
@@ -47,9 +47,7 @@ impl ComputerRpcHub {
     /// `cursor`: `{who?, but?, show?, size?, parts?, things?, at?, when?, play?}`. The app does it, and its own words come back.
     pub fn op_cursor(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let no = DaemonError::BadRequest;
-        if !self.has_active_session() {
-            return Err(no(NOT_OPEN.to_string()));
-        }
+        self.is_open()?;
         let who = who(req);
         if let Some((_, rule)) = crate::owner_rules::check(state, &signs(state, req), &[], "cursor", "").filter(|(decision, _)| decision == "off") {
             return Err(no(format!("Nothing was changed, because the person has a rule: {rule}.")));
@@ -58,6 +56,7 @@ impl ComputerRpcHub {
         match things(req.get("at")).map_err(no)?.first() {
             Some(Where::Thing(On::Name(back))) if back == "back" => ask["back"] = json!(true),
             Some(Where::Thing(on)) => {
+                self.may_look(None)?;
                 let policy = load_target_resolver_policy();
                 ask["at"] = json!(self.corner(Asking { state, who: &who, policy: &policy }, on).map_err(no)?);
             }

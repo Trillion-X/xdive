@@ -1,0 +1,13 @@
+{
+  "_about": "How every tour looks, how long it waits, and the words on its card that aren't in a tour's own row (XdiveApp/TourGuide.swift, TourStage.swift). dark: how dark it gets round what is shown. beam: the lamp over it, as in the film (show.json); pool and wide: its light on words that mean no thing. around: how much room the light leaves round a thing, corner: how round that is, from: how much bigger the light is when it comes. music: how loud that is while it is dark. seconds: looks: how often it looks at what is true now; reads: the least time for words to be read, and letter: how much each letter adds; finds: how long it looks for a thing before it says that it isn't there; waits: how long it stays dark once it is the person's turn. words: show presses it at once, by says who wrote a tour that didn't come with xdive.",
+  "dark": 0.8,
+  "beam": 0.5,
+  "pool": 0.6,
+  "wide": 330,
+  "around": 8,
+  "corner": 14,
+  "from": 220,
+  "music": 0.3,
+  "seconds": { "looks": 0.1, "reads": 2.8, "letter": 0.055, "finds": 4, "waits": 8 },
+  "words": { "show": "Show me", "go_on": "Go on", "done": "Done", "stop": "Stop", "missing": "I can’t find that here.", "by": "{who} made this tour." }
+}

@@ -25,6 +25,16 @@ public struct XdiveLookTokens: Sendable, Equatable {
             self.a = alpha
         }
 
+        /// A colour a room hands over as CSS (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`); nil for anything else.
+        public init?(css: String?) {
+            var hex = (css ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if hex.hasPrefix("#") { hex.removeFirst() }
+            if hex.count == 3 || hex.count == 4 { hex = hex.map { "\($0)\($0)" }.joined() }
+            if hex.count == 6 { hex += "FF" }
+            guard hex.count == 8, let value = UInt64(hex, radix: 16) else { return nil }
+            self.init(hex: UInt32(value >> 8), alpha: Double(value & 0xFF) / 255)
+        }
+
         public var color: Color {
             Color(.sRGB, red: r, green: g, blue: b, opacity: a)
         }
@@ -74,6 +84,9 @@ public struct XdiveLookTokens: Sendable, Equatable {
 
     // Island / fixed dark surface
     public var islandSurface: RGBA
+
+    /// The look's own faces by role and weight ("text-medium", "display-semibold"), as font names. Empty: the system's.
+    public var faces: [String: String] = [:]
 
     // Geometry
     public var radiusOuter: CGFloat
@@ -225,37 +238,38 @@ public struct XdiveLookTokens: Sendable, Equatable {
     public var infoColor: Color { info.color }
     public var islandSurfaceColor: Color { islandSurface.color }
     public var clearColor: Color { Color.clear }
+    /// The shade under something that floats.
+    public var shadeColor: Color { RGBA(hex: 0x000000).color }
 
-    /// Parses a CSS hex string (`#RGB`, `#RRGGBB`, or `#RRGGBBAA`) handed over as open room data.
-    /// Falls back cleanly to `brandAccent` when malformed so views never fail or inject literals.
-    public func color(fromCSS css: String?) -> Color {
-        guard let raw = css?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
-            return brandAccentColor
-        }
-        let cleaned = raw.hasPrefix("#") ? String(raw.dropFirst()) : raw
-        let chars = Array(cleaned)
-        let expanded: String
-        switch chars.count {
-        case 3:
-            expanded = chars.map { "\($0)\($0)" }.joined() + "FF"
-        case 4:
-            expanded = chars.map { "\($0)\($0)" }.joined()
-        case 6:
-            expanded = cleaned + "FF"
-        case 8:
-            expanded = cleaned
-        default:
-            return brandAccentColor
-        }
-        guard let value = UInt64(expanded, radix: 16) else {
-            return brandAccentColor
-        }
-        let r = Double((value >> 24) & 0xFF) / 255.0
-        let g = Double((value >> 16) & 0xFF) / 255.0
-        let b = Double((value >> 8) & 0xFF) / 255.0
-        let a = Double(value & 0xFF) / 255.0
-        return Color(.sRGB, red: r, green: g, blue: b, opacity: a)
+    /// A colour a room hands over as CSS, and the brand's own when it is none.
+    public func color(fromCSS css: String?) -> Color { (RGBA(css: css) ?? brandAccent).color }
+
+    /// One person's own colour: the room's when it gives them one, else the colour of their face.
+    public func own(_ peer: RoomPeer) -> RGBA { RGBA(css: peer.accentCSS) ?? own(peer.id) }
+    public func own(_ id: String) -> RGBA {
+        let ground = FaceInk.grounds[FaceTraits.of(id).ground]
+        return isDark ? ground.ringOnDark : ground.ringOnLight
     }
+}
+
+/// What the hand-drawn faces are drawn with: the same colours in every app (tools/show-an-ai-as-a-living-face), and a ring
+/// bright enough to see beside a picture.
+enum FaceInk {
+    typealias RGBA = XdiveLookTokens.RGBA
+    struct Ground { let light, dark, accent, ringOnDark, ringOnLight: RGBA }
+    static let grounds = [
+        Ground(light: RGBA(hex: 0xFAE6CF), dark: RGBA(hex: 0x4A3728), accent: RGBA(hex: 0xD97757), ringOnDark: RGBA(hex: 0xFF9D6E), ringOnLight: RGBA(hex: 0xE0713F)),
+        Ground(light: RGBA(hex: 0xDCECDF), dark: RGBA(hex: 0x2B4233), accent: RGBA(hex: 0x4F8A5B), ringOnDark: RGBA(hex: 0x63D68A), ringOnLight: RGBA(hex: 0x2F9E57)),
+        Ground(light: RGBA(hex: 0xE7E1F7), dark: RGBA(hex: 0x393152), accent: RGBA(hex: 0x6B4F8A), ringOnDark: RGBA(hex: 0xB197FF), ringOnLight: RGBA(hex: 0x7B5BD6)),
+        Ground(light: RGBA(hex: 0xDCEBFA), dark: RGBA(hex: 0x283B50), accent: RGBA(hex: 0x3F7F8C), ringOnDark: RGBA(hex: 0x5CC8E6), ringOnLight: RGBA(hex: 0x1F8FB0)),
+        Ground(light: RGBA(hex: 0xF8EFC9), dark: RGBA(hex: 0x483F24), accent: RGBA(hex: 0xC9A227), ringOnDark: RGBA(hex: 0xFFD35C), ringOnLight: RGBA(hex: 0xC79600)),
+        Ground(light: RGBA(hex: 0xF9DFE5), dark: RGBA(hex: 0x4B2D37), accent: RGBA(hex: 0xB8475A), ringOnDark: RGBA(hex: 0xFF86A3), ringOnLight: RGBA(hex: 0xD94C72)),
+    ]
+    static let paperOnLight = RGBA(hex: 0xFFFDF8).color, paperOnDark = RGBA(hex: 0xF7F2E8).color
+    static let ink = RGBA(hex: 0x1C1917).color
+    static let blush = RGBA(hex: 0xE58A8A, alpha: 0.52).color
+    static let tongue = RGBA(hex: 0xD96B6B).color
+    static let eye = RGBA(hex: 0xFFFFFF).color
 }
 
 public enum XdiveTypographyRole: Sendable {
@@ -271,27 +285,43 @@ public enum XdiveTypographyRole: Sendable {
 }
 
 public extension XdiveLookTokens {
+    /// On the phone every size grows with the person's own text size, and is drawn in the look's faces when the app hands
+    /// them over. On the watch they are the watch's own small sizes.
     func font(_ role: XdiveTypographyRole, weight: Font.Weight? = nil) -> Font {
-        switch role {
-        case .display:
-            return Font.system(size: 26, weight: weight ?? .bold, design: .rounded)
-        case .title:
-            return Font.system(size: 19, weight: weight ?? .semibold, design: .rounded)
-        case .headline:
-            return Font.system(size: 15, weight: weight ?? .semibold, design: .default)
-        case .body:
-            return Font.system(size: 14, weight: weight ?? .regular, design: .default)
-        case .callout:
-            return Font.system(size: 13, weight: weight ?? .medium, design: .default)
-        case .caption:
-            return Font.system(size: 11, weight: weight ?? .medium, design: .default)
-        case .micro:
-            return Font.system(size: 10, weight: weight ?? .semibold, design: .rounded)
-        case .mono:
-            return Font.system(size: 12, weight: weight ?? .medium, design: .monospaced)
-        case let .symbol(size):
-            return Font.system(size: size, weight: weight ?? .semibold, design: .default)
+        if case let .symbol(size) = role { return Font.system(size: size, weight: weight ?? .semibold) }
+        #if os(iOS)
+        let (size, style, usual): (CGFloat, Font.TextStyle, Font.Weight) = switch role {
+        case .display: (24, .title2, .semibold)
+        case .title: (20, .title3, .semibold)
+        case .headline: (17, .headline, .semibold)
+        case .body, .symbol: (17, .body, .regular)
+        case .callout: (15, .subheadline, .medium)
+        case .caption: (13, .footnote, .medium)
+        case .micro: (11, .caption2, .semibold)
+        case .mono: (15, .subheadline, .medium)
         }
+        let isTitle = switch role { case .display, .title: true; default: false }
+        if case .mono = role { return Font.system(style, design: .monospaced, weight: weight ?? usual) }
+        guard let face = faces["\(isTitle ? "display" : "text")-\(Self.name(of: weight ?? usual))"] else { return Font.system(style, weight: weight ?? usual) }
+        return Font.custom(face, size: size, relativeTo: style)
+        #else
+        let (size, usual, design): (CGFloat, Font.Weight, Font.Design) = switch role {
+        case .display: (26, .bold, .rounded)
+        case .title: (19, .semibold, .rounded)
+        case .headline: (15, .semibold, .default)
+        case .body, .symbol: (14, .regular, .default)
+        case .callout: (13, .medium, .default)
+        case .caption: (11, .medium, .default)
+        case .micro: (10, .semibold, .rounded)
+        case .mono: (12, .medium, .monospaced)
+        }
+        return Font.system(size: size, weight: weight ?? usual, design: design)
+        #endif
+    }
+
+    /// The weights an app can hand a face over for.
+    static func name(of weight: Font.Weight) -> String {
+        switch weight { case .regular: "regular"; case .medium: "medium"; case .bold: "bold"; default: "semibold" }
     }
 }
 

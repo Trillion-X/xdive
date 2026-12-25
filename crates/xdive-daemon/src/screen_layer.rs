@@ -961,13 +961,7 @@ pub fn dispatch_screen_layer_op(req: &Value) -> Value {
             if let Some(res) = crate::flow_dispatch::dispatch_flow_op(other, req) {
                 return res;
             }
-            if let Some(res) = crate::tours_engine::dispatch_tours_op(other, req) {
-                return res;
-            }
             if let Some(res) = crate::cli_ops::dispatch_cli_op(other, req) {
-                return res;
-            }
-            if let Some(res) = crate::moment_tours::dispatch_moment_tours_op(other, req) {
                 return res;
             }
             if let Some(res) = crate::hub_lifecycle::dispatch_lifecycle_op(other, req) {

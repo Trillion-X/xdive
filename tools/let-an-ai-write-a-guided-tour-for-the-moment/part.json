@@ -1,6 +1,0 @@
-{
-  "public": [
-    "do-work/compose-moment-tour.mjs",
-    "read-data/tour-authoring-prompt.json"
-  ]
-}

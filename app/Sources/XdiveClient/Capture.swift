@@ -5,6 +5,7 @@ import Foundation
 import XdiveCore
 import ImageIO
 @preconcurrency import ScreenCaptureKit
+import os
 import ShareLiveData
 import UniformTypeIdentifiers
 
@@ -61,7 +62,18 @@ public struct CaptureOptions: Sendable {
     public var displayID: CGDirectDisplayID = CGMainDisplayID()
     /// Never another display when that one is gone.
     public var isOnlyThatDisplay = false
+    /// `targetApp` was picked by the person, so it may be one that keeps their passwords. An AI may not ask for such a one.
+    public var isPickedByThem = false
+    func isClosed(_ app: pid_t, isManager: (pid_t) -> Bool = { !PasswordManagers.among([$0]).isEmpty }) -> Bool { !isPickedByThem && isManager(app) }
     public init() {}
+}
+
+/// The person's yes to what is seen on their screen. Until they gave it, no part of xDive takes a picture of anything here or
+/// reads out what is on it, for whomever that would be. Whom it may go to is `Disclosure.Consent`.
+public enum ScreenConsent {
+    private static let yes = OSAllocatedUnfairLock(initialState: false)
+    public static var isGiven: Bool { yes.withLock { $0 } }
+    public static func set(_ isGiven: Bool) { yes.withLock { $0 = isGiven } }
 }
 
 /// ScreenCaptureKit capture of one display. When the service is on this computer, every picture goes, as sharp as the screen is,
@@ -106,9 +118,17 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
     public static var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
 
-    /// What macOS says is on the screen now: everything xDive takes a picture of starts here. The tests' own program is told no,
-    /// as macOS says it. Otherwise macOS asks the person whether the app that started the tests may record their screen.
-    static func screenContent(desktop: Bool = true, onScreenOnly: Bool = false) async throws -> SCShareableContent {
+    /// What macOS says is on the screen now: everything xDive takes a picture of starts here, and nothing does before the person's
+    /// yes (`ScreenConsent`).
+    static func screenContent(desktop: Bool = true, onScreenOnly: Bool = false, mayLook: Bool = ScreenConsent.isGiven,
+                              ask: (_ desktop: Bool, _ onScreenOnly: Bool) async throws -> SCShareableContent = askMacOS) async throws -> SCShareableContent {
+        guard mayLook else { throw SCStreamError(.userDeclined) }
+        return try await ask(desktop, onScreenOnly)
+    }
+
+    /// The tests' own program is told no, as macOS says it. Otherwise macOS asks the person whether the app that started the tests
+    /// may record their screen.
+    private static func askMacOS(desktop: Bool, onScreenOnly: Bool) async throws -> SCShareableContent {
         if ProcessInfo.processInfo.isTheTests { throw SCStreamError(.userDeclined) }
         return try await .excludingDesktopWindows(!desktop, onScreenWindowsOnly: onScreenOnly)
     }
@@ -163,6 +183,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             }
         }
         if stopped { throw Self.stoppedError }  // stop() during the startup wait
+        if let app = running?.processIdentifier, options.isClosed(app) {
+            throw NSError(domain: "xdive", code: 4, userInfo: [NSLocalizedDescriptionKey: "this app keeps your passwords, so no AI sees it"])
+        }
         let plan = CaptureSource.choose(mode: options.mode, targetApp: options.targetApp, appCapturable: targetApp != nil)
         if plan == .refuse {
             let why = options.targetApp.map { "target app '\($0)' has no capturable window; not capturing anything else" }
@@ -182,7 +205,6 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         }
         fullDisplay = Displays.geometry(for: scDisplay.displayID)
         display = fullDisplay
-        let me = ProcessInfo.processInfo.processIdentifier
         let filter: SCContentFilter
         switch plan {
         case .targetApp:
@@ -200,8 +222,11 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         case .display:
             // Whole display: only in screen mode, never in Private mode.
             guard options.mode == .screen else { throw Self.stoppedError }
-            filter = Self.displayFilter(scDisplay, content: content, includeOwn: options.includeOwnWindows, me: me)
-            followScreenLayer(scDisplay)
+            let whole = Self.displayFilter(scDisplay, content: content, includeOwn: options.includeOwnWindows, me: getpid())
+            filter = whole.filter
+            let now = ShareFilterState(whole, keptOut: .init())
+            follow(scDisplay, now)
+            queue.sync { leftOut = now }
         case .refuse:
             throw Self.stoppedError  // handled above; never capture on refuse
         }
@@ -573,40 +598,43 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         return shows
     }
 
-    /// The whole display, with xdive's own windows left out except the
-    /// Screen Layer while the model may see it (OwnWindowFilter).
-    static func displayFilter(_ d: SCDisplay, content: SCShareableContent, includeOwn: Bool, me: pid_t) -> SCContentFilter {
-        let layer = OwnWindows.drawLayer()
-        let choice = OwnWindowFilter.choose(includeOwn: includeOwn, drawVisible: layer.visible, drawWindows: layer.ids)
-        switch choice {
-        case .excludeApp(let except):
-            let own = content.applications.filter { $0.processID == me }
-            let keep = content.windows.filter { except.contains($0.windowID) }
-            return SCContentFilter(display: d, excludingApplications: own, exceptingWindows: keep)
-        case .excludeWindows(let ids):
-            return SCContentFilter(display: d, excludingWindows: content.windows.filter { ids.contains($0.windowID) })
+    /// The whole display. Left out are the apps that keep the person's passwords, and xdive's own windows except the Screen Layer
+    /// while the model may see it (OwnWindowFilter).
+    static func displayFilter(_ d: SCDisplay, content: SCShareableContent, includeOwn: Bool, me: pid_t) -> ShareFilter {
+        let layer = OwnWindows.drawLayer(), managers = PasswordManagers.among(content.applications.map(\.processID))
+        let own = OwnWindowFilter.choose(includeOwn: includeOwn, drawVisible: layer.visible, drawWindows: layer.ids)
+        // An exception is shown when its app is left out, and not shown otherwise (SCStream.h).
+        let (out, except) = switch own {
+        case .excludeApp(let except): (managers.union([me]), except)
+        case .excludeWindows(let ids): (managers, ids)
         }
+        let filter = SCContentFilter(display: d, excludingApplications: content.applications.filter { out.contains($0.processID) },
+                                     exceptingWindows: content.windows.filter { except.contains($0.windowID) })
+        return ShareFilter(filter: filter, key: "all but \(managers.sorted()), \(own)") { out.contains($0.pid) }
     }
 
+    /// What the whole display is captured without now. Nil: only one app is captured.
+    var leftOut: ShareFilterState?
     var drawObserver: NSObjectProtocol?
 
-    /// The Screen-Layer panels were rebuilt or the user hid or showed them to the
-    /// model: rebuild the filter of a running full-display capture.
-    func followScreenLayer(_ d: SCDisplay) {
-        if let o = drawObserver { NotificationCenter.default.removeObserver(o) }
-        let includeOwn = options.includeOwnWindows
-        drawObserver = NotificationCenter.default.addObserver(forName: ScreenLayerHostController.windowsChanged, object: nil,
-                                                              queue: .main) { [weak self] _ in
-            guard let self, let s = self.queue.sync(execute: { self.stream }) else { return }
-            Task {
-                guard let content = try? await ScreenCapturer.screenContent()
-                else { return }
-                let me = ProcessInfo.processInfo.processIdentifier
-                let filter = Self.displayFilter(d, content: content, includeOwn: includeOwn, me: me)
-                try? await s.updateContentFilter(filter)
-                self.queue.async { self.snapshotFilter = filter }  // quiet-stream snapshots see the same windows
+    /// Keeps the filter of a running full-display capture right: when an app that keeps passwords opens its first window, and when the
+    /// Screen-Layer panels were rebuilt or the user hid or showed them to the model.
+    private func follow(_ d: SCDisplay, _ now: ShareFilterState) {
+        now.follow = { [weak self, weak now] in
+            guard let now else { return }
+            _ = await now.inTurn {
+                guard let self, let s = self.queue.sync(execute: { self.stream }), let content = try? await ScreenCapturer.screenContent() else { return nil }
+                let built = Self.displayFilter(d, content: content, includeOwn: self.options.includeOwnWindows, me: getpid())
+                guard built.key != now.current().key, (try? await s.updateContentFilter(built.filter)) != nil else { return nil }
+                self.queue.async { self.snapshotFilter = built.filter }  // quiet-stream snapshots see the same windows
+                await now.set(built)
+                self.queue.async { self.takeSnapshot { _ in true } }
+                return nil
             }
         }
+        if let o = drawObserver { NotificationCenter.default.removeObserver(o) }
+        drawObserver = NotificationCenter.default.addObserver(forName: ScreenLayerHostController.windowsChanged, object: nil,
+                                                              queue: .main) { _ in Task { await now.follow() } }
     }
 
     public func stop() {
@@ -794,10 +822,15 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
             live?.lose()
             return
         }
+        let shownAt = displayTime.map(Self.nanoseconds) ?? UInt64(shown(captured) * 1e9)
+        // An app that keeps passwords may be in it.
+        guard leftOut?.isFromBefore(shownAt) != true else {
+            live?.lose()
+            return
+        }
         if let live {
             guard status == nil || status == .complete else { return }
             framesSeen += 1
-            let shownAt = displayTime.map(Self.nanoseconds) ?? UInt64(shown(captured) * 1e9)
             live.take(.init(pixels: pb, area: area, shownAt: shownAt, changed: changed))
             return
         }

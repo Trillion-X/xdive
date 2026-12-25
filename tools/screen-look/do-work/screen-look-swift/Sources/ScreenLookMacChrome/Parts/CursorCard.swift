@@ -15,8 +15,6 @@ public struct CursorCard<Face: View>: View {
     /// Zero: there is no face.
     public var faceWidth: Double
     public var onLeft: Bool
-    /// Their colour around the card while you talk to them.
-    public var chosen: Color?
     /// What the face does now.
     public var plays: MotionCall?
     public var light: Color
@@ -28,7 +26,7 @@ public struct CursorCard<Face: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(name: String, word: String? = nil, says: String? = nil, lines: [String] = [], past: [String] = [], open: Bool = false,
-                showsName: Bool = false, faceWidth: Double, onLeft: Bool = false, chosen: Color? = nil, plays: MotionCall? = nil, light: Color = .white,
+                showsName: Bool = false, faceWidth: Double, onLeft: Bool = false, plays: MotionCall? = nil, light: Color = .white,
                 @ViewBuilder face: () -> Face) {
         self.name = name
         self.word = says == nil ? word : nil
@@ -39,7 +37,6 @@ public struct CursorCard<Face: View>: View {
         self.showsName = showsName
         self.faceWidth = faceWidth
         self.onLeft = onLeft
-        self.chosen = chosen
         self.plays = plays
         self.light = light
         self.face = face()
@@ -55,7 +52,7 @@ public struct CursorCard<Face: View>: View {
             if isThere, !onLeft { words(rows) }
         }
         .padding(card.padding)
-        .modifier(CursorCardSurface(rows: card, isThere: isThere, chosen: chosen))
+        .modifier(CursorCardSurface(rows: card, isThere: isThere))
         // Over the card, not in it: a face that hops is never cut off.
         .overlay(alignment: onLeft ? .topTrailing : .topLeading) {
             if faceWidth > 0 {
@@ -109,7 +106,7 @@ public struct CursorCard<Face: View>: View {
     }
 }
 
-/// How many more there are, on the same card.
+/// How many more there are. The number stands alone, without a card: it has the arrow's edge, so it reads on any window.
 public struct CursorMore: View {
     public var count: Int
 
@@ -122,14 +119,48 @@ public struct CursorMore: View {
     }
 
     public var body: some View {
-        let card = look.rows(CursorLook.self).sized(size).card
-        Text("+\(count)")
-            .font(.system(size: card.name.size, weight: .named(card.name.weight)).monospacedDigit())
-            .foregroundStyle(look.colour(card.name.colour, scheme: scheme))
-            .padding(.horizontal, card.padding + card.wordsLeading)
-            .frame(height: card.height)
-            .modifier(CursorCardSurface(rows: card))
-            .accessibilityLabel("\(count) more")
+        let rows = look.rows(CursorLook.self).sized(size), (edge, words) = (rows.pointer, rows.card.more)
+        let shape = WordShape("+\(count)", size: words.size, weight: words.weight)
+        ZStack {
+            shape.stroke(look.colour(edge.outline, scheme: scheme), style: StrokeStyle(lineWidth: edge.outlineWidth * edge.scale * 2, lineCap: .round, lineJoin: .round))
+            shape.fill(look.colour(words.colour, scheme: scheme))
+        }
+        .frame(width: shape.width, height: rows.card.height)
+        .shadow(color: look.colour(edge.shadow.colour, scheme: scheme), radius: edge.shadow.radius, y: edge.shadow.y)
+        .padding(.horizontal, rows.card.padding)
+        .accessibilityElement()
+        .accessibilityLabel("\(count) more")
+    }
+}
+
+/// The outlines of one word, in the middle of its frame, so that it can have an edge around it.
+struct WordShape: Shape {
+    private let line: CTLine
+    private let height: Double
+    let width: Double
+
+    init(_ word: String, size: Double, weight: String) {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .named(weight))
+        line = CTLineCreateWithAttributedString(NSAttributedString(string: word, attributes: [.font: font]))
+        width = CTLineGetTypographicBounds(line, nil, nil, nil)
+        height = font.capHeight
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let out = CGMutablePath()
+        // Letters count up from their line, a screen counts down.
+        let place = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: rect.midX - width / 2, ty: rect.midY + height / 2)
+        for run in CTLineGetGlyphRuns(line) as? [CTRun] ?? [] {
+            let count = CTRunGetGlyphCount(run), all = CFRange(location: 0, length: 0)
+            guard let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] else { continue }
+            var letters = [CGGlyph](repeating: 0, count: count), spots = [CGPoint](repeating: .zero, count: count)
+            CTRunGetGlyphs(run, all, &letters)
+            CTRunGetPositions(run, all, &spots)
+            for (letter, spot) in zip(letters, spots) {
+                if let path = CTFontCreatePathForGlyph(font as! CTFont, letter, nil) { out.addPath(path, transform: place.translatedBy(x: spot.x, y: spot.y)) }
+            }
+        }
+        return Path(out)
     }
 }
 
@@ -170,6 +201,7 @@ public struct CursorNote: View {
 struct CursorCardSurface: ViewModifier {
     var rows: CursorCardRows
     var isThere = true
+    /// Its edge in a colour, for the words at a mark.
     var chosen: Color?
 
     @Environment(\.macLook) private var look

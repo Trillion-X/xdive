@@ -113,15 +113,6 @@
       "custom": false,
       "params": {}
     },
-    "two-finger-tap-next": {
-      "gesture_id": "two-finger-tap-next",
-      "label": "Two-finger tap to advance tour or step",
-      "action": "tour_advance",
-      "trigger_modality": "hand_gesture",
-      "enabled": true,
-      "custom": false,
-      "params": {}
-    },
     "point-and-hold-select": {
       "gesture_id": "point-and-hold-select",
       "label": "Point and hold to pin target on screen",

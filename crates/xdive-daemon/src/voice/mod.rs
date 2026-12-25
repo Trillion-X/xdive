@@ -1322,6 +1322,12 @@ impl VoiceRuntime {
         })
     }
 
+    /// The person's switch "Speak replies". The app shows it as off until somebody turns it on, so until then it is off here too.
+    pub fn speaks_replies(&self) -> bool {
+        let cfg = read_coordinator_config_at(&self.config_path);
+        cfg.get("speak_replies").or_else(|| cfg.get("tts_enabled")).and_then(Value::as_bool).unwrap_or(false)
+    }
+
     pub fn voice_settings_set(&self, patch: &Map<String, Value>) -> Result<Value, String> {
         let mut clean = Map::new();
         if let Some(v) = patch.get("tts_voice").and_then(|x| x.as_str()).map(str::trim) {

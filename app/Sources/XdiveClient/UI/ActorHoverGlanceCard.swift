@@ -1302,6 +1302,8 @@ public struct ActorHoverGlanceCard: View {
     @MainActor static var drafts: [String: String] = [:]
     /// What you circled on the screen, when the card is open to ask about it.
     @MainActor static var about: String?
+    /// Who has a cursor because of what they do now. Their card never says the opposite.
+    @MainActor static var isAtWork: (ActorSeen) -> Bool = { _ in false }
     /// The AI you are saying a message to, and what ends that. What you said is kept.
     @MainActor static var hearing: (id: String, stop: () -> String)?
 
@@ -1409,10 +1411,10 @@ public struct ActorHoverGlanceCard: View {
     }
 
     /// What it does now, when neither its chat's name nor its picture says so.
-    nonisolated static func doing(_ work: String?, title: String?, hasPicture: Bool) -> String? {
+    nonisolated static func doing(_ work: String?, title: String?, hasPicture: Bool, isAtWork: Bool = false) -> String? {
         let work = work?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !work.isEmpty, !["connected live", "standing by", "on the call", "ready on their own workspace"].contains(work.lowercased()) else {
-            return hasPicture ? nil : "Not working"
+            return hasPicture || isAtWork ? nil : "Not working"
         }
         return work.lowercased() == title?.lowercased() ? nil : work
     }
@@ -1520,7 +1522,7 @@ public struct ActorHoverGlanceCard: View {
                             .truncationMode(.tail)
                     }
 
-                    if let doing = Self.doing(actor.working_on, title: sessionTitle, hasPicture: hasPicture) {
+                    if let doing = Self.doing(actor.working_on, title: sessionTitle, hasPicture: hasPicture, isAtWork: Self.isAtWork(actor)) {
                         Text(doing)
                             .font(Theme.Typography.caption)
                             .foregroundStyle(Theme.Palette.ink3)
@@ -1712,8 +1714,8 @@ public struct ActorHoverGlanceCard: View {
                 }
 
                 // Per-agent on-screen cursor visibility toggle (`eye` / `eye.slash`, persisted per actor ID).
-                let cursorVisible = cursorVisibilityStore.isShown(actor.id)
-                let actorHidden = !cursorVisibilityStore.isShown(actor.id)
+                let cursorVisible = cursorVisibilityStore.isShown(actor.lastingKey)
+                let actorHidden = !cursorVisible
                 let eyeTooltip = ActorCursorVisibilityCopy.eyeTooltip(
                     shortName: shortName,
                     isActorHidden: actorHidden,
@@ -1727,7 +1729,7 @@ public struct ActorHoverGlanceCard: View {
                     tooltip: eyeTooltip,
                     accessibilityLabelText: cursorVisible ? "Hide \(shortName) cursor" : "Show \(shortName) cursor",
                     action: {
-                        cursorVisibilityStore.toggle(actor.id)
+                        cursorVisibilityStore.toggle(actor.lastingKey)
                         onToggleCursorVisibility?(actor)
                     }
                 )
@@ -2197,9 +2199,10 @@ public struct ActorHoverGlanceCard: View {
 /// Prefers placing cleanly below the hovered chip (directly under the menu-bar popover footer),
 /// flipping cleanly above near the bottom screen edge, and clamping strictly inside `visibleFrameQuartz`.
 public struct ActorHoverGlancePlacement: Equatable, Sendable {
-    public static let shadowHorizontal: CGFloat = 20
-    public static let shadowTop: CGFloat = 10
-    public static let shadowBottom: CGFloat = 26
+    /// Room for the whole shadow (18 wide, 8 down). With less the window cuts it off, and you see a box around the card.
+    public static let shadowHorizontal: CGFloat = 44
+    public static let shadowTop: CGFloat = 36
+    public static let shadowBottom: CGFloat = 52
     public static let anchorGap: CGFloat = 4
     public static let screenEdgeMargin: CGFloat = 10
 
@@ -2465,6 +2468,8 @@ public final class ActorHoverGlanceController: ObservableObject {
     public let registry: ActorSurfaceProviderRegistry
     public let cursorVisibilityStore: CursorSettings
     public var panelLevel: NSWindow.Level
+    /// Light or dark. Nil: as this Mac is.
+    public var appearance: NSAppearance?
     public var hoverDelayMs: Int
     public var dismissGraceMs: Int
     /// Injectable thumbnail capturer (defaults to `ActorSurfaceGlanceCapturer.captureThumbnail`).
@@ -2577,6 +2582,13 @@ public final class ActorHoverGlanceController: ObservableObject {
         // It was a click, not a hover: nobody will call `endHover`.
         pendingHoverActorID = nil
         watchForClose()
+    }
+
+    /// Unfolds every character there is, as a click on the face does.
+    func chooseCharacter() {
+        state.messageExpanded = false
+        state.characterExpanded = true
+        interactionChanged(true)
     }
 
     // MARK: Closing a card you opened with a click
@@ -3031,6 +3043,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         let placement = place()
         state.flippedAbove = placement.flippedAbove
         let p = ActorHoverGlancePanel(contentRect: placement.panelFrameAppKit, panelLevel: panelLevel)
+        p.appearance = appearance
         hosting.frame = CGRect(origin: .zero, size: placement.panelFrameAppKit.size)
         hosting.autoresizingMask = [.width, .height]
         p.contentView = hosting

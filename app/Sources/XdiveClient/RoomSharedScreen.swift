@@ -14,6 +14,9 @@ final class RoomSharedScreen {
     private let camera: () -> any CameraCaptureBackend
     private let sink: RoomPictureSink
     private var token: ActorSurfaceStreamToken?
+    /// Asks macOS again for a recording that ended, so many seconds after that.
+    private var again: Task<Void, Never>?
+    private let retryGap: Double
     private var windowID: CGWindowID?
     private var displayID: CGDirectDisplayID?
     private var isCamera = false
@@ -23,12 +26,13 @@ final class RoomSharedScreen {
     private var keepOutWatch: [NSObjectProtocol] = []
     private var keepOutTimer: Task<Void, Never>?
     private(set) var bounds: RoomSurfaceBounds?
-    /// The window closed, the display is gone, or a keep-out choice could not be applied. Said once, after it stopped.
+    /// The window closed, macOS gives no picture of the display, or a keep-out choice could not be applied. Said once, after it stopped.
     private let onEnded: @MainActor (String) -> Void
 
     init(surfaceID: String, keepOut: ScreenKeepOutInputs, factory: RTCPeerConnectionFactory,
-         backend: any ActorSurfaceBufferCaptureBackend, camera: @escaping () -> any CameraCaptureBackend, onEnded: @escaping @MainActor (String) -> Void) {
-        (self.surfaceID, self.backend, self.camera, self.onEnded, keepOutNow) = (surfaceID, backend, camera, onEnded, keepOut)
+         backend: any ActorSurfaceBufferCaptureBackend, camera: @escaping () -> any CameraCaptureBackend, retryGap: Double,
+         onEnded: @escaping @MainActor (String) -> Void) {
+        (self.surfaceID, self.backend, self.camera, self.retryGap, self.onEnded, keepOutNow) = (surfaceID, backend, camera, retryGap, onEnded, keepOut)
         // The shared encoder knows itself how a screen is sent best. WebRTC's own ones have to be told that it is one.
         let sources = RoomPictureWay.allCases.map { way in (way, factory.videoSource(forScreenCast: way == .own)) }
         tracks = Dictionary(uniqueKeysWithValues: sources.map { way, source in (way, factory.videoTrack(with: source, trackId: "xdive-screen-\(surfaceID)-\(way)")) })
@@ -42,12 +46,22 @@ final class RoomSharedScreen {
 
     func track(_ way: RoomPictureWay) -> RTCVideoTrack? { tracks[way] }
 
-    /// False, and nothing is captured, when the chosen window or display is not there, or this was stopped meanwhile.
+    /// False, and nothing is captured, when its passwords can't be hidden, the chosen window or display is not there, or this was
+    /// stopped meanwhile.
     func start(actorID: String, scopeID: String, scopeTarget: String?) async -> Bool {
+        guard await record(actorID, scopeID, scopeTarget) else {
+            stop()
+            return false
+        }
+        if !isCamera { startKeepOutWatch() }
+        return true
+    }
+
+    private func record(_ actorID: String, _ scopeID: String, _ scopeTarget: String?) async -> Bool {
+        guard scopeID == "camera" || backend.hidesPasswords else { return false }
         let chosen = scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         // Runs on the capture queue: no main-actor hop, so a busy interface cannot stall the picture.
         let onBuffer: @Sendable (CVPixelBuffer) -> Void = { [sink] buffer in sink.push(buffer) }
-        let onEnded: @Sendable (String) -> Void = { [weak self] why in Task { @MainActor in self?.end(why) } }
         let startedWith = keepOutNow
         var token: ActorSurfaceStreamToken?
         if scopeID == "window" {
@@ -57,23 +71,27 @@ final class RoomSharedScreen {
                 windowID = window.windowID
                 token = await backend.startWindowBufferStream(
                     actorID: actorID, candidate: window, maxEdgePx: RoomVideoSender.maxEdgePx, maxFPS: RoomVideoSender.maxFPS,
-                    onBuffer: onBuffer, onEnded: onEnded
+                    onBuffer: onBuffer, onEnded: { [weak self] why in Task { @MainActor in self?.end(why) } }
                 )
             }
         } else if scopeID == "camera" {
             isCamera = true
-            token = await RoomCamera.start(chosen, backend: camera(), onBuffer: onBuffer, onEnded: onEnded)
+            token = await RoomCamera.start(chosen, backend: camera(), onBuffer: onBuffer, onEnded: { [weak self] why in Task { @MainActor in self?.end(why) } })
         } else if let display = RoomVideoSender.displayID(scopeID: scopeID, scopeTarget: scopeTarget) {
             displayID = display
             token = await backend.startDisplayBufferStream(
                 actorID: actorID, displayID: display, label: chosen.isEmpty ? "Shared Screen" : chosen,
-                maxEdgePx: RoomVideoSender.maxEdgePx, maxFPS: RoomVideoSender.maxFPS, keepOut: startedWith, onBuffer: onBuffer, onEnded: onEnded
+                maxEdgePx: RoomVideoSender.maxEdgePx, maxFPS: RoomVideoSender.maxFPS, keepOut: startedWith, onBuffer: onBuffer,
+                onEnded: { [weak self] why in
+                    Task { @MainActor in
+                        if why == ScreenCaptureKitSurfaceBackend.stoppedInMacOS { self?.end(why) } else { self?.recordAgain(actorID, scopeID, scopeTarget) }
+                    }
+                }
             )
         }
         // Stopped while capture was starting: a stream that just began is stopped too.
         guard !isStopped, let token else {
             token?.stop()
-            stop()
             return false
         }
         self.token = token
@@ -82,8 +100,22 @@ final class RoomSharedScreen {
             sink.hold()
             Task { @MainActor [weak self] in await self?.applyKeepOut() }
         }
-        if !isCamera { startKeepOutWatch() }
         return true
+    }
+
+    /// macOS ended the recording of a display, for example while it slept. It is asked for again for half a minute, the same way as
+    /// before: friends keep the last picture until then, and never get one that wasn't checked for passwords.
+    private func recordAgain(_ actorID: String, _ scopeID: String, _ scopeTarget: String?) {
+        guard !isStopped else { return }
+        token = nil
+        again = Task { [weak self, retryGap] in
+            for _ in 0..<30 {
+                try? await Task.sleep(for: .seconds(retryGap))
+                guard let self, !Task.isCancelled else { return }
+                if await record(actorID, scopeID, scopeTarget) { return await applyKeepOut() }
+            }
+            self?.end(RoomVideoSender.noPicture)
+        }
     }
 
     func stop() {
@@ -92,6 +124,7 @@ final class RoomSharedScreen {
         keepOutWatch = []
         keepOutTimer?.cancel()
         keepOutTimer = nil
+        again?.cancel()
         token?.stop()
         token = nil
         sink.close()

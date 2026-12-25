@@ -219,6 +219,11 @@ public final class TooltipAnchor {
     public func sharingType() -> NSWindow.SharingType? {
         view?.window?.sharingType
     }
+
+    /// The layer its window floats on.
+    public func layer() -> Int? {
+        view?.window?.level.rawValue
+    }
 }
 
 /// An invisible view that tells the tooltip where its control is.
@@ -284,7 +289,7 @@ public struct TooltipClock {
 @MainActor
 public protocol TooltipSurface: AnyObject {
     /// Shows the card's panel at `panelFrame` (AppKit), with the window sharing the control has, when the rows say so.
-    func show(panelFrame: CGRect, sharing: NSWindow.SharingType?)
+    func show(panelFrame: CGRect, sharing: NSWindow.SharingType?, over layer: Int?)
     func hide()
     /// Calls `dismiss` for a press, a scroll, a key, a closed window or a lost app focus, until `stopWatching`.
     func startWatching(_ dismiss: @escaping (TooltipDismissal) -> Void)
@@ -333,6 +338,7 @@ public final class TooltipController {
 
     private var anchorRect: CGRect?
     private var sharing: NSWindow.SharingType?
+    private var layer: Int?
     private var cardSize = CGSize.zero
     private var pendingOwnerID: String?
     private var cancelShow: (() -> Void)?
@@ -371,7 +377,7 @@ public final class TooltipController {
     }
 
     /// Starts hovering a control. `visibleLabel` is the words the control already shows; a tooltip that only repeats them is dropped.
-    public func beginHover(ownerID: String, content: TooltipContent, visibleLabel: String?, anchor: CGRect?, sharing: NSWindow.SharingType? = nil) {
+    public func beginHover(ownerID: String, content: TooltipContent, visibleLabel: String?, anchor: CGRect?, sharing: NSWindow.SharingType? = nil, over layer: Int? = nil) {
         let text = content.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !Self.repeatsVisibleLabel(visibleLabel, text: text, shortcut: content.shortcut, title: content.title) else {
             if pendingOwnerID == ownerID || state.ownerID == ownerID { dismiss() }
@@ -390,13 +396,13 @@ public final class TooltipController {
         let warm = isWarm
         let delay = warm ? 0 : max(0, rows.initialDelayMs)
         if delay == 0 {
-            present(ownerID: ownerID, content: shown, anchor: anchor, sharing: sharing, isWarmSwitch: warm)
+            present(ownerID: ownerID, content: shown, anchor: anchor, sharing: sharing, over: layer, isWarmSwitch: warm)
             return
         }
         cancelShow = clock.after(delay) { [weak self] in
             guard let self, self.pendingOwnerID == ownerID else { return }
             self.cancelShow = nil
-            self.present(ownerID: ownerID, content: shown, anchor: anchor, sharing: sharing, isWarmSwitch: false)
+            self.present(ownerID: ownerID, content: shown, anchor: anchor, sharing: sharing, over: layer, isWarmSwitch: false)
         }
     }
 
@@ -450,13 +456,14 @@ public final class TooltipController {
         text.components(separatedBy: .whitespacesAndNewlines).filter { !$0.isEmpty }.joined(separator: " ").lowercased()
     }
 
-    private func present(ownerID: String, content: TooltipContent, anchor: CGRect?, sharing: NSWindow.SharingType?, isWarmSwitch: Bool) {
+    private func present(ownerID: String, content: TooltipContent, anchor: CGRect?, sharing: NSWindow.SharingType?, over layer: Int?, isWarmSwitch: Bool) {
         var sized = content
         sized.width = Self.width(for: content, rows: rows)
         cardSize = Self.estimatedSize(for: sized, rows: rows)
         sized.height = cardSize.height
         anchorRect = anchor
         self.sharing = rows.followsWindowSharing ? sharing : nil
+        self.layer = layer
         state.ownerID = ownerID
         state.content = sized
         state.isWarmSwitch = isWarmSwitch
@@ -536,7 +543,7 @@ public final class TooltipController {
         state.placedAbove = placement.placedAbove
         state.content?.arrowEdge = placement.arrowEdge
         state.content?.arrowOffset = placement.arrowOffset
-        surfaceForCard().show(panelFrame: placement.panelFrame, sharing: sharing)
+        surfaceForCard().show(panelFrame: placement.panelFrame, sharing: sharing, over: layer)
     }
 
     /// The card's width when its words wrap to `maxWidth`, or nil when it sizes to its words.
@@ -599,9 +606,8 @@ private extension TooltipShortcutRows {
 
 /// The click-through panel the card floats in. It never takes key focus.
 final class TooltipPanel: NSPanel {
-    init(contentRect: CGRect, levelOffset: Int) {
+    init(contentRect: CGRect) {
         super.init(contentRect: contentRect, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-        level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + levelOffset)
         isOpaque = false
         backgroundColor = .clear
         hasShadow = false
@@ -632,8 +638,11 @@ public final class TooltipPanelSurface: TooltipSurface {
         self.onMeasured = onMeasured
     }
 
-    public func show(panelFrame: CGRect, sharing: NSWindow.SharingType?) {
+    /// Always above the window its control is in: a card opened at a cursor floats far above every menu.
+    public func show(panelFrame: CGRect, sharing: NSWindow.SharingType?, over layer: Int?) {
+        let level = NSWindow.Level(rawValue: max(NSWindow.Level.popUpMenu.rawValue + rows.windowLevelOffset, (layer ?? 0) + 1))
         if let panel {
+            panel.level = level
             panel.setFrame(panelFrame, display: true)
             panel.sharingType = sharing ?? .readOnly
             panel.orderFront(nil)
@@ -642,7 +651,8 @@ public final class TooltipPanelSurface: TooltipSurface {
         let host = NSHostingView(rootView: TooltipHostView(state: state, rows: rows, onSize: onMeasured))
         host.frame = CGRect(origin: .zero, size: panelFrame.size)
         host.autoresizingMask = [.width, .height]
-        let window = TooltipPanel(contentRect: panelFrame, levelOffset: rows.windowLevelOffset)
+        let window = TooltipPanel(contentRect: panelFrame)
+        window.level = level
         window.sharingType = sharing ?? .readOnly
         window.contentView = host
         window.orderFront(nil)
@@ -775,7 +785,7 @@ public struct TooltipModifier: ViewModifier {
                     content: TooltipContent(text: text, title: title, shortcut: shortcut, picture: picture),
                     visibleLabel: visibleLabel,
                     anchor: anchor.quartzRect(),
-                    sharing: anchor.sharingType()
+                    sharing: anchor.sharingType(), over: anchor.layer()
                 )
             }
             .onDisappear { TooltipController.shared.endHover(ownerID: ownerID) }

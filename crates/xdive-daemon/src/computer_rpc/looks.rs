@@ -5,7 +5,7 @@
 
 use super::marks::{part, part_of};
 use super::things::Asking;
-use super::{line::on, text, who, yes, base64_encode, ComputerRpcHub, NO_PICTURE_YET};
+use super::{line::on, text, who, yes, base64_encode, ComputerRpcHub, COMES_BACK_WITHIN, NO_PICTURE_YET};
 use crate::check_verifier::{diff_frame_bytes, FrameDiff};
 use crate::live_pictures::{Image, Known, Part, Since, Wait, Whole, WAKES_WITHIN};
 use crate::look_up::{said, For};
@@ -62,14 +62,24 @@ enum Seen {
 }
 
 impl ComputerRpcHub {
-    /// Whether there is a picture of the screen, waiting at most `most` for the first one.
+    /// How long an AI waits for the first picture when it doesn't say. With "One app", none coming mostly means that this app is
+    /// closed. The AI can open it, so it hears that soon.
+    fn first(&self) -> Duration {
+        if self.lock().only_app.is_some() { COMES_BACK_WITHIN } else { FIRST }
+    }
+
+    /// Whether there is a picture of the screen an AI may see, waiting at most `most` for the first one.
     fn has_picture(&self, most: Duration) -> bool {
+        if self.lock().may_see().is_err() {
+            return false;
+        }
         // The app takes no pictures while nobody looks. It begins again when somebody does.
-        let wakes = self.live.can_show() && !self.live.is_here();
-        if wakes {
+        let is_away = !self.live.is_here();
+        let wakes = is_away && self.live.can_show();
+        if is_away {
             self.live.look();
         }
-        let end = Instant::now() + if wakes { most.max(WAKES_WITHIN) } else { most };
+        let end = Instant::now() + if wakes { most.max(WAKES_WITHIN.min(self.first())) } else { most };
         loop {
             if self.live.is_here() {
                 return true;
@@ -77,7 +87,7 @@ impl ComputerRpcHub {
             let g = self.lock();
             let left = end.saturating_duration_since(Instant::now());
             // When the app says why it holds the picture back, whoever asks hears that at once.
-            if g.latest_frame.is_some() || g.active_session.is_none() || g.held_back.is_some() || left.is_zero() {
+            if g.latest_frame.is_some() || g.may_see().is_err() || g.held_back.is_some() || left.is_zero() {
                 return g.latest_frame.is_some();
             }
             // Either road wakes this. A live picture may begin a moment after the app says it will come.
@@ -89,6 +99,16 @@ impl ComputerRpcHub {
                 drop(self.frame_cv.wait_timeout(g, nap));
             }
         }
+    }
+
+    /// Why there is none.
+    pub(super) fn no_picture(&self) -> DaemonError {
+        let g = self.lock();
+        let held = |why: &String| format!("The picture of the screen is held back now: {why}. Try again in a moment, or ask the person to click somewhere else.");
+        let closed = |only: &String| format!("There is no picture: the person lets AIs see only {only}, and {only} shows no window now. Open it with open \"{only}\", then try again.");
+        let only = g.only_app.as_ref().filter(|_| g.active_session.is_some());
+        let why = g.held_back.as_ref().map(held).or_else(|| only.map(closed));
+        g.may_see().err().unwrap_or_else(|| DaemonError::BadRequest(why.unwrap_or_else(|| NO_PICTURE_YET.to_string())))
     }
 
     /// The newest picture of all of the screen, waiting at most `most` for the first one.
@@ -172,16 +192,14 @@ impl ComputerRpcHub {
 
     /// `observe`: `{changed?, settled?, at?, box?, timeout_s?}`. With `in_words`, also said as an AI reads it.
     pub fn op_observe(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        let none = || {
-            let held = self.lock().held_back.as_ref().map(|why| format!("The picture of the screen is held back now: {why}. Try again in a moment, or ask the person to click somewhere else."));
-            DaemonError::BadRequest(held.unwrap_or_else(|| NO_PICTURE_YET.to_string()))
-        };
+        let none = || self.no_picture();
         let seconds = req.get("timeout_ms").and_then(Value::as_f64).map(|ms| ms / 1000.0).or_else(|| req.get("timeout_s").and_then(Value::as_f64));
         let waits = |or: Duration| seconds.filter(|s| s.is_finite()).map_or(or, |s| Duration::from_secs_f64(s.clamp(0.0, LONGEST.as_secs_f64())));
         let settled = yes(req, "settled");
         let changed = yes(req, "changed") || settled;
         // The first picture may still be on its way. Everything else here is about one that is there.
-        if !self.has_picture(if changed { FIRST } else { waits(FIRST) }) {
+        let first = self.first();
+        if !self.has_picture(if changed { first } else { waits(first) }) {
             return Err(none());
         }
         let (who, place) = (who(req), self.place(state, req)?);

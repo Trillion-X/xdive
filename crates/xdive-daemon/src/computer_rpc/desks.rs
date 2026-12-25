@@ -4,7 +4,7 @@
 //!
 //! The app looks at a desktop only once its AI asks, and stops a while after it last asked. One nobody uses costs nothing.
 
-use super::{client, text, who, ComputerRpcHub, NEXT_CONFIRM_SEQ, NOT_OPEN};
+use super::{caller_is_gone, client, text, who, ComputerRpcHub, NEXT_CONFIRM_SEQ};
 use crate::hub_ops::normalize_kick_key;
 use crate::state::{DaemonError, DaemonState};
 use serde_json::{json, Map, Value};
@@ -15,6 +15,8 @@ use std::time::{Duration, Instant};
 /// How long the app has to open a desktop, and how long it keeps looking after its AI last asked.
 const MS_TO_OPEN: u64 = 6_000;
 const REST_AFTER: Duration = Duration::from_secs(90);
+/// How long a question stands at most: some AI programs give up on a tool after 60 seconds.
+pub(super) const LONGEST_QUESTION: Duration = Duration::from_secs(45);
 const DID_NOT_OPEN: &str = "Your own desktop didn't answer. Try again in a moment. Nothing was done, and nothing reached the person's screen.";
 
 /// Whether AIs get desktops in this version. The app reads the same file.
@@ -95,6 +97,7 @@ impl ComputerRpcHub {
     /// The screen of whoever asks: their own desktop when they have one, else the one everybody shares.
     pub fn screen_of(self: &Arc<Self>, state: &DaemonState, req: &Map<String, Value>) -> Result<Arc<ComputerRpcHub>, DaemonError> {
         let Some(id) = self.desk_of(state, req) else { return Ok(Arc::clone(self)) };
+        self.lock().may_look_at(None)?;
         let mut desks = self.desks();
         let deadline = Instant::now() + Duration::from_millis(MS_TO_OPEN);
         let mut has_asked = false;
@@ -105,14 +108,15 @@ impl ComputerRpcHub {
             desk.asked_at = Instant::now();
             if let Some(hub) = desk.hub.clone().filter(|hub| hub.has_active_session()) {
                 drop(desks);
-                hub.sync_confirmations(self.lock().confirmations); // the person's answer to "ask first?" holds everywhere
+                // The person's answer to "ask first?" holds everywhere, and so do Preview and Guide.
+                let (asks, picked) = { let g = self.lock(); (g.confirmations, g.picked_mode.clone()) };
+                hub.sync_confirmations(asks);
+                hub.sync_session_config(Some(super::held_by_the_person(&picked).map_or("background", |_| &picked)), None, None);
                 return Ok(hub);
             }
             if !has_asked {
                 has_asked = true;
-                if !self.has_active_session() {
-                    return Err(DaemonError::BadRequest(NOT_OPEN.to_string()));
-                }
+                self.is_open()?;
                 self.tell_app("desktop.look", json!({ "id": id }));
             }
             let left = deadline.saturating_duration_since(Instant::now());
@@ -142,19 +146,29 @@ impl ComputerRpcHub {
         std::iter::once(Arc::clone(self)).chain(self.desk_hubs()).find(shows)
     }
 
-    /// Asks the person and waits for the answer. `None`: nobody answered. A desktop has nobody in front of it: its questions are
+    /// Asks the person and waits for the answer. `None`: nobody answered, or the AI is gone. `name`: whose question it is. A desktop has nobody in front of it: its questions are
     /// asked on the person's screen.
-    pub(super) fn ask_the_person(&self, whose: &str, id: &str, question: &str, tier: &str, may_take: Duration) -> Option<bool> {
+    pub(super) fn ask_the_person(&self, whose: &str, name: Option<&str>, id: &str, question: &str, tier: &str, may_take: Duration) -> Option<bool> {
         if let Some(person) = self.person.upgrade() {
-            return person.ask_the_person(whose, id, question, tier, may_take);
+            return person.ask_the_person(whose, name, id, question, tier, may_take);
         }
         let asked = format!("cfm_{:012}", NEXT_CONFIRM_SEQ.fetch_add(1, Ordering::Relaxed));
         let (tell, told) = mpsc::channel();
         self.lock().pending_confirm_waiters.insert(asked.clone(), (whose.to_string(), tell));
         self.tell_app("computer.label.updated", json!({ "label": "Waiting for you" }));
-        self.tell_app("confirm.request", json!({ "confirm_id": asked, "cmd_id": id, "summary": question, "countdown_s": may_take.as_secs_f64(), "confirmation_tier": tier }));
-        let answer = told.recv_timeout(may_take).ok().flatten();
+        self.tell_app("confirm.request", json!({ "confirm_id": asked, "cmd_id": id, "summary": question, "who": name, "countdown_s": may_take.as_secs_f64(), "confirmation_tier": tier }));
+        let until = Instant::now() + may_take;
+        let answer = loop {
+            let left = until.saturating_duration_since(Instant::now());
+            match told.recv_timeout(left.min(Duration::from_millis(250))) {
+                Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() && !caller_is_gone() => {}
+                answer => break answer.unwrap_or(None).filter(|_| !caller_is_gone()),
+            }
+        };
         self.lock().pending_confirm_waiters.remove(&asked);
+        if answer != Some(true) {
+            self.tell_app("confirm.withdrawn", json!({ "confirm_id": asked }));
+        }
         self.tell_app("computer.label.updated", json!({ "label": "Working" }));
         answer
     }
@@ -169,7 +183,7 @@ impl ComputerRpcHub {
         }
         let me = text(req, "client").map(|client| state.whoami(client)).unwrap_or_default();
         let name = me["name"].as_str().map_or_else(|| "An AI".to_string(), String::from);
-        if self.ask_the_person(client(req), "", &format!("{name} wants to move your {app} window to its own desktop"), "standard", Duration::from_secs(60)) == Some(true) {
+        if self.ask_the_person(client(req), None, "", &format!("{name} wants to move your {app} window to its own desktop"), "standard", LONGEST_QUESTION) == Some(true) {
             return Ok(());
         }
         Err(DaemonError::Forbidden(format!("The person didn't allow moving their {app} window. Work without it, or ask for a new window with create_new_window.")))

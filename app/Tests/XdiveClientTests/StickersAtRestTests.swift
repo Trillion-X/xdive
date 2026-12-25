@@ -185,7 +185,7 @@ struct StickersAtRestTests {
         let mac = Mac(), hand = newHand(mac)
         defer { hand.clearAll() }
         for link in ["https://friend.invalid/a.gif", "//friend.invalid/a.gif", "HTTP://friend.invalid/meme-let-him-cook.png",
-                     "http://127.0.0.1:1@friend.invalid/a.gif"] {
+                     "http://127.0.0.1:1@example.com/a.gif"] {
             hand.show(row(link, own: false))
             let sticker = try #require(hand.stickers.first)
             #expect(sticker.src.isEmpty && sticker.showsWords && sticker.title == "Ship it", "\(link)")

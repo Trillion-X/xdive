@@ -44,6 +44,7 @@ private final class MemoryRoom: RoomVideoRoomTransport, @unchecked Sendable {
 /// A screen in memory that shows something new thirty times a second, or stands still.
 private final class MadeUpScreen: ActorSurfaceBufferCaptureBackend, @unchecked Sendable {
     static let width = 1600, height = 1000
+    let hidesPasswords = true
     private let lock = NSLock()
     private var isMoving = true, number = 0
     private var pool: CVPixelBufferPool?

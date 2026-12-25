@@ -145,6 +145,11 @@ impl Line {
         self.verb == "say" || words().draws.contains(&self.verb)
     }
 
+    /// It is really done in Preview too: shown, said, noted or waited for.
+    pub(super) fn touches_nothing(&self) -> bool {
+        self.is_harmless() || self.is(&["wait", "inspect", "point", "done", "note", "task"])
+    }
+
     /// It only shows something on the screen.
     pub(super) fn is_a_mark(&self) -> bool {
         self.verb == "point" || words().draws.contains(&self.verb)

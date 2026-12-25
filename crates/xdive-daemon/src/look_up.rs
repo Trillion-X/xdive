@@ -74,15 +74,24 @@ pub fn look_up<'a>(words: &str, near: Option<&str>, want: For, table: &'a AxSnap
     }
 }
 
+/// They look the same: kind, name, place in the app.
+fn is_twin(one: &AxElementRecord, other: &AxElementRecord) -> bool {
+    one.stable_key == other.stable_key && one.inside == other.inside && one.app == other.app
+}
+
+/// Nothing else in the list looks like it.
+pub fn is_alone(el: &AxElementRecord, table: &AxSnapshotTable) -> bool {
+    table.elements.iter().filter(|other| is_twin(other, el)).nth(1).is_none()
+}
+
 /// The thing `then` was, on the screen as it is now: the same kind and name in the same place of the app. None when it is gone,
 /// or when it moved and cannot be told from its twins, those there are now and those `known` from before.
 pub fn same_thing<'a>(then: &AxElementRecord, known: &[AxElementRecord], table: &'a AxSnapshotTable) -> Option<&'a AxElementRecord> {
-    let is_twin = |el: &AxElementRecord| el.stable_key == then.stable_key && el.inside == then.inside && el.app == then.app;
-    let mut twins: Vec<_> = table.elements.iter().filter(|now| is_twin(now)).collect();
+    let mut twins: Vec<_> = table.elements.iter().filter(|now| is_twin(now, then)).collect();
     if twins.len() > 1 && twins.iter().any(|now| now.value == then.value) {
         twins.retain(|now| now.value == then.value);
     }
-    if twins.len() > 1 || known.iter().filter(|el| is_twin(el)).nth(1).is_some() {
+    if twins.len() > 1 || known.iter().filter(|el| is_twin(el, then)).nth(1).is_some() {
         twins.retain(|now| gap(now, then) == 0.0 && (now.x - then.x).abs() <= then.w / 2 && (now.y - then.y).abs() <= then.h / 2);
     }
     if twins.len() == 1 { twins.pop() } else { None }
@@ -90,11 +99,17 @@ pub fn same_thing<'a>(then: &AxElementRecord, known: &[AxElementRecord], table: 
 
 /// What a click at a place lands on: the smallest thing there, and a button before the text or picture on it. That it is
 /// somewhere in a window says nothing.
-pub fn thing_at<'a>((x, y): (f64, f64), table: &'a AxSnapshotTable, policy: &TargetResolverPolicy) -> Option<&'a AxElementRecord> {
+pub fn thing_at<'a>(place: (f64, f64), table: &'a AxSnapshotTable, policy: &TargetResolverPolicy) -> Option<&'a AxElementRecord> {
+    things_at(place, table, policy).first().copied()
+}
+
+/// Everything that lies at a place, in that order.
+pub fn things_at<'a>((x, y): (f64, f64), table: &'a AxSnapshotTable, policy: &TargetResolverPolicy) -> Vec<&'a AxElementRecord> {
     let within = |at: f64, from: i32, size: i32| at >= f64::from(from) && at < f64::from(from + size);
     let is = |el: &AxElementRecord, test: fn(&Kind) -> bool| kind_of(el, policy).is_some_and(test);
-    let here = table.elements.iter().filter(|el| within(x, el.x, el.w) && within(y, el.y, el.h) && !is(el, |kind| kind.area));
-    here.min_by_key(|el| (is(el, |kind| kind.plain), i64::from(el.w) * i64::from(el.h)))
+    let mut here: Vec<_> = table.elements.iter().filter(|el| within(x, el.x, el.w) && within(y, el.y, el.h) && !is(el, |kind| kind.area)).collect();
+    here.sort_by_key(|el| (is(el, |kind| kind.plain), i64::from(el.w) * i64::from(el.h)));
+    here
 }
 
 /// It does something, and nobody can tell what: a button, a link or a switch without a name of its own.
@@ -344,6 +359,9 @@ impl<'a> Screen<'a> {
             return Found::Nothing(Vec::new());
         }
 
+        if let Some(found) = self.counted(&asked, near) {
+            return found;
+        }
         let readings = self.readings(&asked.words);
         let named = |reading: &Reading<'a>| {
             let hits = self.that(|thing| thing.every_name().any(|name| name.same_letters(&reading.core)));
@@ -437,6 +455,21 @@ impl<'a> Screen<'a> {
                 ways.map(|(core, roles, only_a_kind)| Reading { core: Said::of(core), roles, nth, only_a_kind }).collect::<Vec<_>>()
             })
             .collect()
+    }
+
+    /// "Field 3" when no name says that and no field is called just "3": the third field from the top.
+    fn counted(&self, asked: &Said, near: Option<&Near<'a>>) -> Option<Found<'a>> {
+        let (number, kind) = asked.words.split_last()?;
+        let nth = number.parse().ok().filter(|nth| (1..100).contains(nth))?;
+        let kind = kind.strip_suffix(&["number".to_string()]).or_else(|| kind.strip_suffix(&["#".to_string()])).unwrap_or(kind);
+        let reading = Some(kind).filter(|kind| !kind.is_empty()).and_then(|kind| self.readings(kind).into_iter().find(|it| it.only_a_kind && it.nth.is_none()))?;
+        let number = Said::new(number);
+        let is_one = |thing: &Thing| reading.roles.iter().any(|role| role.eq_ignore_ascii_case(&thing.el.role));
+        let says_it = |thing: &Thing| thing.names.iter().any(|name| !name.text && (name.said.holds(asked) || is_one(thing) && name.said.same_letters(&number)));
+        if self.things.iter().any(says_it) {
+            return None;
+        }
+        self.choose(self.that(is_one), &Reading { nth: Some(nth), ..reading }, near, true)
     }
 
     /// "Reply next to Anna", "Save in the toolbar": the first part names the thing, the last says where.
@@ -871,6 +904,24 @@ mod tests {
             ("Ben: the new plan", "", MARK, "5"),
             ("Ben: the new plan", "", WORDS, "6"),
         ]);
+    }
+
+    /// "Field 3": what is called so, else the third one from the top. Never a field with a 3 typed in it, or the only one there is.
+    #[test]
+    fn a_kind_and_a_number_is_a_name_first_and_then_a_place() {
+        let field = |name: &'static str, y: i32, value: &str| ("AXTextField", name, json!({ "x": 50, "y": y, "value": value }));
+        let form = screen(&[field("Name", 100, "3"), field("City", 300, ""), field("Street", 200, ""), ("AXButton", "3", json!({ "y": 400 })), ("AXButton", "4", json!({ "y": 500 }))]);
+        check(&form, &[
+            ("Field 3", "", For::Action, "2"),
+            ("the field number 2", "", For::Action, "3"),
+            ("field #1", "", MARK, "1"),
+            ("Field 4", "", For::Action, "1 3 2"),
+            // A key of a calculator.
+            ("button 3", "", For::Action, "4"),
+        ]);
+        let odd = screen(&[field("Field 3", 100, ""), field("Field 1", 200, ""), field("City", 300, ""), field("Field 2 (optional)", 400, "")]);
+        check(&odd, &[("field 3", "", For::Action, "1"), ("Field 1", "", For::Action, "2"), ("Field 2", "", For::Action, "4")]);
+        check(&screen(&[field("Name", 100, "")]), &[("Field 3", "", For::Action, "none")]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Core thread-safe state machines for `xdive-daemon`:
 //! - Native dynamic loader (`dlopen`/`dlsym`) for:
 //!   - `libwake_hearing_engine.dylib` (`wake_mailbox_op_json`, `hearing_roster_op_json`)
-//!   - `libturn_router.dylib` (`turn_router_route_json`, `placed_items_op_json`, fallback `policy_op_json`)
+//!   - `libturn_router.dylib` (`turn_router_route_json`, `placed_items_op_json`)
 //!   - `libaction_gate.dylib` (canonical Decide-Once `auto_approve_op_json` / `policy_op_json`)
 //!   with minimal fail-safe fallback only when a dylib path is absent.
 //! - Hearing listener presence & actor roster (`present`, `whoami`, `actors` / `actors_live`).
@@ -27,6 +27,10 @@ pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_LISTENER_TTL_S: f64 = 600.0;
 pub const DEFAULT_ACTIVE_LAYER: &str = "/workspace/default";
 pub const DESK_EVENTS_MAX: usize = 256;
+
+/// For the person, when the library that checks the steps of AIs did not load.
+const NOBODY_CHECKS: &str = "xDive can't check what your AIs do right now, because a part of it did not load. So it asks you before every step, \
+    even if you turned that off. To fix it, download xDive again and replace the app.";
 
 const FORBIDDEN_SECRET_KEYS: &[&str] = &[
     "api_key",
@@ -305,7 +309,6 @@ struct TurnRouterDylib {
     path: PathBuf,
     route_json: JsonFfiFn,
     placed_items_op_json: Option<JsonFfiFn>,
-    policy_op_json: Option<JsonFfiFn>,
     free_string: FreeStringFn,
 }
 
@@ -349,7 +352,6 @@ impl TurnRouterDylib {
                     continue;
                 }
                 let s_placed = dlsym(handle, c"placed_items_op_json".as_ptr());
-                let s_policy = dlsym(handle, c"policy_op_json".as_ptr());
                 return Some(Self {
                     handle,
                     path: path.clone(),
@@ -358,11 +360,6 @@ impl TurnRouterDylib {
                         None
                     } else {
                         Some(std::mem::transmute::<*mut c_void, JsonFfiFn>(s_placed))
-                    },
-                    policy_op_json: if s_policy.is_null() {
-                        None
-                    } else {
-                        Some(std::mem::transmute::<*mut c_void, JsonFfiFn>(s_policy))
                     },
                     free_string: std::mem::transmute::<*mut c_void, FreeStringFn>(s_free),
                 });
@@ -395,10 +392,6 @@ impl TurnRouterDylib {
 
     fn placed_items_op(&self, req: &Value) -> Option<Result<Value, String>> {
         self.placed_items_op_json.map(|f| self.call_json(f, req))
-    }
-
-    fn policy_op(&self, req: &Value) -> Option<Result<Value, String>> {
-        self.policy_op_json.map(|f| self.call_json(f, req))
     }
 }
 
@@ -2115,8 +2108,6 @@ struct InnerState {
     profiles: Map<String, Value>,
     active_profile_id: Option<String>,
     voice_gate_enabled: bool,
-    dynamic_tours: Map<String, Value>,
-    tour_state: Option<Value>,
 }
 
 pub struct DaemonState {
@@ -2140,6 +2131,7 @@ pub struct DaemonState {
     peer_streams: crate::voice::session_ws::PeerStreamsMap,
     rules_io_lock: Mutex<()>,
     pub(crate) lists: Mutex<Option<crate::lists::Open>>,
+    pub(crate) tours: Mutex<Option<crate::tours::Running>>,
     web_ais: crate::mcp_web::WebAis,
     ws_subscribers: Mutex<Vec<(u64, mpsc::Sender<String>)>>,
     screen_items: RwLock<crate::screen_items_ops::ItemsMarksStore>,
@@ -2149,6 +2141,7 @@ pub struct DaemonState {
     /// Who was found on this computer, and until when that is good enough.
     discovered_actors_cache: Mutex<(Option<Instant>, Vec<Value>)>,
     voice_line_actor: Mutex<Option<String>>,
+    is_told_that_nobody_checks: AtomicBool,
 }
 
 impl Drop for DaemonState {
@@ -2182,6 +2175,9 @@ impl DaemonState {
             config.actor_discovery_dylib.as_deref(),
             config.enable_native_engines,
         );
+        if config.enable_native_engines && engines.action_gate.is_none() {
+            eprintln!("xdive-daemon: {NOBODY_CHECKS}");
+        }
         let initial_port = config.http_port;
         let roots = discovery_roots();
         let clutter_budget = crate::screen_layer::load_clutter_budget_from_roots(&roots);
@@ -2209,11 +2205,6 @@ impl DaemonState {
                 (p, a, vg)
             })
             .unwrap_or_else(|| (Map::new(), None, true));
-        let init_dynamic_tours = data_dir
-            .as_deref()
-            .and_then(|d| crate::profiles::load_dynamic_tours_file(&d.join("moment-tours.json")).ok())
-            .and_then(|v| v.get("tours").and_then(|t| t.as_object()).cloned())
-            .unwrap_or_default();
         let resolved_data_dir = data_dir.clone().unwrap_or_else(|| {
             std::env::var_os("HOME")
                 .map(PathBuf::from)
@@ -2294,8 +2285,6 @@ impl DaemonState {
                 profiles: init_profiles,
                 active_profile_id: init_active_profile,
                 voice_gate_enabled: init_voice_gate,
-                dynamic_tours: init_dynamic_tours,
-                tour_state: None,
             }),
             litert_coreai: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             tts_echo: Arc::clone(&tts_echo),
@@ -2315,6 +2304,7 @@ impl DaemonState {
             peer_streams: Arc::new(Mutex::new(BTreeMap::new())),
             rules_io_lock: Mutex::new(()),
             lists: Mutex::default(),
+            tours: Mutex::default(),
             web_ais: Default::default(),
             ws_subscribers: Mutex::new(Vec::new()),
             screen_items: RwLock::new(crate::screen_items_ops::ItemsMarksStore::default()),
@@ -2323,6 +2313,7 @@ impl DaemonState {
             screen_audio: RwLock::new(crate::screen_audio_share::AudioShareStore::default()),
             discovered_actors_cache: Mutex::new((None, Vec::new())),
             voice_line_actor: Mutex::new(None),
+            is_told_that_nobody_checks: AtomicBool::new(false),
         };
         let initial_rules = state.list_auto_approve_rules();
         if !initial_rules.is_empty() {
@@ -3175,7 +3166,7 @@ impl DaemonState {
             })
             .collect();
 
-        let can_hear: HashSet<String> = if snapshots.is_empty() {
+        let mut can_hear: HashSet<String> = if snapshots.is_empty() {
             HashSet::new()
         } else if let Some(wake) = &self.engines.wake_hearing {
             match wake.hearing_op(&json!({
@@ -3198,6 +3189,7 @@ impl DaemonState {
         } else {
             self.pure_active_listener_ids(&guard.listeners, now_s)
         };
+        can_hear.extend(guard.listeners.keys().filter(|client| self.chats.is_here_between_turns(client)).cloned());
 
         let provider_filter = req
             .and_then(|r| r.get("provider"))
@@ -5107,50 +5099,6 @@ impl DaemonState {
         self.kick_actor(&req)
     }
 
-    pub fn resolve_voice_for_client(&self, client: Option<&str>) -> Option<String> {
-        let data_dir = self.data_dir_resolved();
-        let target = client.map(str::trim).filter(|s| !s.is_empty())?;
-        // 1. Check ~/.xdive/voices.json (agents map or top-level)
-        if let Ok(raw) = fs::read_to_string(data_dir.join("voices.json")) {
-            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                if let Some(voice) = v
-                    .get("agents")
-                    .and_then(|a| a.get(target))
-                    .or_else(|| v.get(target))
-                    .and_then(|x| x.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    return Some(voice.to_string());
-                }
-            }
-        }
-        // 2. Check ~/.xdive/seats.json by key or name
-        if let Ok(raw) = fs::read_to_string(data_dir.join("seats.json")) {
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
-                for (k, row) in &map {
-                    let name_match = row
-                        .get("name")
-                        .and_then(|n| n.as_str())
-                        .map(|n| n.eq_ignore_ascii_case(target))
-                        .unwrap_or(false);
-                    if k.eq_ignore_ascii_case(target)
-                        || k.ends_with(target)
-                        || name_match
-                    {
-                        if let Some(v) = row
-                            .get("voice")
-                            .and_then(|x| x.as_str())
-                            .filter(|s| !s.trim().is_empty())
-                        {
-                            return Some(v.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        None
-    }
-
     pub fn save_capabilities_preferences(&self, req: &Map<String, Value>) -> Value {
         let path = self.data_dir_resolved().join("capabilities-settings.json");
         let mut doc: Map<String, Value> = fs::read_to_string(&path)
@@ -5799,9 +5747,9 @@ impl DaemonState {
         }
     }
 
-    /// Resolve a target actor ID (or name) to `(actor_id, display_name, where_map)` across
+    /// Resolve a target actor ID (or name) to `(actor_id, display_name, where_map, the folder it works in)` across
     /// connected MCP listeners AND discovered local CLI/IDE actors.
-    pub fn resolve_actor_where(&self, target: &str) -> (String, String, Map<String, Value>) {
+    pub fn resolve_actor_where(&self, target: &str) -> (String, String, Map<String, Value>, Option<PathBuf>) {
         let wanted = target.trim();
         let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
         let actors_val = self.list_actors(None);
@@ -5821,10 +5769,10 @@ impl DaemonState {
                     &catalog,
                 );
                 self.enrich_where_with_t3_thread(&mut where_map, id, sid);
-                return (id.to_string(), name.to_string(), where_map);
+                return (id.to_string(), name.to_string(), where_map, row["cwd"].as_str().map(PathBuf::from));
             }
         }
-        (wanted.to_string(), wanted.to_string(), Map::new())
+        (wanted.to_string(), wanted.to_string(), Map::new(), None)
     }
 
     /// B-39: Wake or steer one or more target actors by spawning their DATA-resolved CLI command
@@ -5873,6 +5821,28 @@ impl DaemonState {
         key.or_else(known).unwrap_or_else(|| crate::chats::only_a_name(who))
     }
 
+    /// Who an AI is, with the name and the voice of its chat: one that is connected, was only seen at work, or has left.
+    pub(crate) fn who(&self, client: &str) -> Option<crate::identities::PeerIdentity> {
+        self.identities.get_identity(&self.line_key(client, &mut None))
+    }
+
+    /// What a woken chat answered in writing stands beside its cursor, and with "Speak replies" on its first sentences are spoken
+    /// (`answers` in `wake.json`). One that said something out loud itself since it was woken has answered already.
+    fn say_its_answer(self: &Arc<Self>, actor_id: &str, answer: &str, woken_ms: i64, rules: &Value) {
+        if self.chats.spoke_since(&self.line_key(actor_id, &mut None), woken_ms) {
+            return;
+        }
+        let most = rules["answers"]["spoken_letters"].as_u64().unwrap_or(240) as usize;
+        let spoken = if self.voice_runtime().speaks_replies() { crate::wake::first_sentences(answer, most) } else { "" };
+        let aloud = crate::voice::fast_reply::sanitize_spoken_reply(spoken);
+        let ask = Map::from_iter([("text".to_string(), json!(answer)), ("aloud".to_string(), json!(aloud))]);
+        let (state, actor_id) = (Arc::clone(self), actor_id.to_string());
+        // Speaking takes a while, and what the person writes meanwhile doesn't wait for it.
+        let _ = std::thread::Builder::new()
+            .name("xdive-say-answer".to_string())
+            .spawn(move || crate::socket::dispatch_op(&state, "say", &ask, Some(&actor_id), None));
+    }
+
     pub fn dispatch_wake_or_steer(
         &self,
         targets: &[String],
@@ -5881,11 +5851,7 @@ impl DaemonState {
     ) -> Vec<Value> {
         let text = &format!("{text}{}", self.app_notes_block());
         let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
-        let run_limit_s = rules
-            .get("run_limit_s")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(600)
-            .clamp(5, 1800);
+        let run_limit = crate::wake::run_limit(&rules, false);
         let sp = crate::wake::search_path(None, &rules);
         let mut receipts: Vec<Value> = Vec::new();
 
@@ -5899,7 +5865,7 @@ impl DaemonState {
                 }));
                 continue;
             }
-            let (actor_id, display_name, where_map) = self.resolve_actor_where(raw_target);
+            let (actor_id, display_name, where_map, folder) = self.resolve_actor_where(raw_target);
             let mut post_keys = vec![actor_id.clone(), display_name.clone()];
             for field in ["thread_id", "session_id", "client", "id"] {
                 if let Some(s) = where_map.get(field).and_then(|v| v.as_str()) {
@@ -6010,6 +5976,7 @@ impl DaemonState {
                         let resolved_bin = Self::resolve_binary_path(first_bin, Some(&sp))?;
                         let mut uses_stdin = false;
                         let mut argv = Vec::with_capacity(template.len() + 2);
+                        let said = HashMap::from([("project".to_string(), workdir_str.to_string()), ("title".to_string(), peer.name.clone())]);
                         for (idx, tok) in template.iter().enumerate() {
                             let s = tok.as_str()?;
                             if idx == 0 {
@@ -6017,18 +5984,14 @@ impl DaemonState {
                             } else if s == "-" {
                                 uses_stdin = true;
                                 argv.push("-".to_string());
-                            } else if s.contains("{project}") {
-                                argv.push(s.replace("{project}", workdir_str));
-                            } else if s.contains("{title}") {
-                                argv.push(s.replace("{title}", &peer.name));
-                            } else if s.starts_with('{') && s.ends_with('}') {
+                            } else if s.starts_with('{') && s.ends_with('}') && !["{project}", "{title}", "{xdive}"].contains(&s) {
                                 if let Some(ref sid) = peer.session_id {
                                     argv.push(sid.clone());
                                 } else {
                                     return None;
                                 }
                             } else {
-                                argv.push(s.to_string());
+                                argv.push(crate::wake::interpolate_template(s, &said, true));
                             }
                         }
                         if !uses_stdin {
@@ -6040,6 +6003,7 @@ impl DaemonState {
                     if let Some((argv, uses_stdin)) = cli_plan {
                         let peer_id_bg = peer.id.clone();
                         let volume_bg = self.voice_volume(Some(&peer.id));
+                        let voice_bg = self.who(&peer.id).map(|who| who.voice_id);
                         let peer_name_bg = peer.name.clone();
                         let provider_bg = peer.provider.clone();
                         let workdir_bg = peer.workdir.clone();
@@ -6158,7 +6122,9 @@ impl DaemonState {
                                         let _ = stream.write_all(req.as_bytes());
                                     }
                                 }
-                                let _ = voice_rt.fast_reply().speak_kokoro(&spoken_clip, None, volume_bg, false);
+                                if voice_rt.voice_settings_get()["speak_replies"] != false {
+                                    let _ = voice_rt.fast_reply().speak_kokoro(&spoken_clip, voice_bg.as_deref(), volume_bg, false);
+                                }
                             });
                         receipts.push(json!({
                             "actor_id": peer.id,
@@ -6273,6 +6239,9 @@ impl DaemonState {
             let wake_bg = self.engines.wake_hearing.clone();
             let voice_bg = Arc::clone(&self.voice_runtime);
             let key_bg = self.line_key(&actor_id, &mut None);
+            let service_bg = Arc::clone(&self.surfaces_party);
+            let actor_bg = actor_id.clone();
+            let rules_bg = rules.clone();
             let scoped_bg = scoped.clone();
             let sp_bg = sp.clone();
             let is_steer = action == "steer";
@@ -6284,29 +6253,17 @@ impl DaemonState {
                     let mut todo_words = Some(launch_words);
                     while let Some(w) = todo_words.take() {
                         let sent_ms = now_epoch_ms();
-                        let res = crate::wake::run_subprocess_once(
-                            &todo_argv,
-                            Some(&w),
-                            std::time::Duration::from_secs(run_limit_s),
-                            Some(&sp_bg),
-                        );
-                        let failed: Option<String> = if let Some(se) = res.spawn_error {
-                            Some(se)
-                        } else if res.timed_out {
-                            Some(format!("wake timed out after {run_limit_s}s"))
-                        } else if !res.exit_code.map(|c| ok_codes.contains(&c)).unwrap_or(false) {
-                            Some(crate::wake::format_short_error(
-                                &format!("exit {}", res.exit_code.unwrap_or(-1)),
-                                Some(&res.stderr),
-                                Some(&res.stdout),
-                            ))
-                        } else {
+                        let res = crate::wake::run_subprocess_once(&todo_argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref());
+                        let failed = res.why_not(&ok_codes, &rules_bg);
+                        if failed.is_none() {
                             voice_bg.has_read(&key_bg, sent_ms);
-                            None
-                        };
+                        }
                         if is_steer {
                             break;
                         }
+                        // A program that ends before its chat has answered has no answer.
+                        let ended_well = failed.is_none() && blocks_until_complete;
+                        let answer = route.as_ref().filter(|_| ended_well).and_then(|route| res.answer(route));
                         let step = wake_mailbox_call(
                             &wake_bg,
                             &json!({
@@ -6318,6 +6275,9 @@ impl DaemonState {
                                 "include_monotonic_offsets": true,
                             }),
                         );
+                        if let (Some(answer), Some(state)) = (answer, service_bg.owner()) {
+                            state.say_its_answer(&actor_bg, &answer, sent_ms, &rules_bg);
+                        }
                         if step.get("action").and_then(|v| v.as_str()) == Some("dispatch_next") {
                             if let Some(next_w) = step.get("words").and_then(|v| v.as_str()) {
                                 todo_words = Some(next_w.to_string());
@@ -6359,9 +6319,9 @@ impl DaemonState {
             &rules, &catalog, project, title, harness, None, None, None, None, None,
         )
         .ok_or_else(|| {
-            DaemonError::BadRequest(
-                "no spawn command configured in wake.json or agent-harnesses.json".to_string(),
-            )
+            let known = |id| Some(crate::wake::resolve_harness(id, &rules, &catalog, None, None, None, false)?["name"].as_str()?.to_string());
+            let name = harness.and_then(known).or(harness.map(String::from));
+            DaemonError::BadRequest(format!("{} isn't on this computer.", name.as_deref().unwrap_or("An AI that xDive can start")))
         })?;
         let sp = crate::wake::search_path(None, &rules);
         let spawn_id = crate::wake::next_spawn_id();
@@ -6372,30 +6332,19 @@ impl DaemonState {
             harness.map(String::from),
             started_ms,
         );
-        let run_limit_s = rules
-            .get("run_limit_s")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(600)
-            .clamp(5, 1800);
+        let run_limit = crate::wake::run_limit(&rules, wait);
+        let folder = project.map(PathBuf::from);
 
         if wait {
-            let res = crate::wake::run_subprocess_once(
-                &argv,
-                Some(words),
-                std::time::Duration::from_secs(run_limit_s.min(60)),
-                Some(&sp),
-            );
+            let res = crate::wake::run_subprocess_once(&argv, Some(words), run_limit, Some(&sp), folder.as_deref());
             let fin_ms = now_epoch_ms();
-            if res.spawn_error.is_none() && !res.timed_out && res.exit_code == Some(0) {
-                let tid = crate::wake::parse_spawn_output(&res.stdout).unwrap_or_else(|| spawn_id.clone());
-                let snap = crate::wake::spawn_update(&spawn_id, None, Some("completed"), Some(&tid), None, Some(fin_ms));
-                return Ok(snap.unwrap_or_else(|| json!({ "spawn_id": spawn_id, "thread_id": tid, "status": "completed" })));
+            if let Some(why) = res.why_not(&[0], &rules) {
+                let _ = crate::wake::spawn_update(&spawn_id, None, Some("failed"), None, Some(&why), Some(fin_ms));
+                return Err(DaemonError::Internal(why));
             }
-            let err = res
-                .spawn_error
-                .unwrap_or_else(|| crate::wake::format_short_error("spawn_failed", Some(&res.stderr), Some(&res.stdout)));
-            let _ = crate::wake::spawn_update(&spawn_id, None, Some("failed"), None, Some(&err), Some(fin_ms));
-            return Err(DaemonError::Internal(format!("spawn failed: {err}")));
+            let tid = crate::wake::parse_spawn_output(&res.stdout).unwrap_or_else(|| spawn_id.clone());
+            let snap = crate::wake::spawn_update(&spawn_id, None, Some("completed"), Some(&tid), None, Some(fin_ms));
+            return Ok(snap.unwrap_or_else(|| json!({ "spawn_id": spawn_id, "thread_id": tid, "status": "completed" })));
         }
 
         let sid_bg = spawn_id.clone();
@@ -6405,29 +6354,14 @@ impl DaemonState {
             .name(format!("xdive-spawn-{}", actor.chars().take(16).collect::<String>()))
             .spawn(move || {
                 let _ = crate::wake::spawn_update(&sid_bg, None, Some("running"), None, None, None);
-                let res = crate::wake::run_subprocess_once(
-                    &argv_bg,
-                    Some(&words_bg),
-                    std::time::Duration::from_secs(run_limit_s),
-                    Some(&sp),
-                );
+                let res = crate::wake::run_subprocess_once(&argv_bg, Some(&words_bg), run_limit, Some(&sp), folder.as_deref());
                 let fin_ms = now_epoch_ms();
-                if res.spawn_error.is_none() && !res.timed_out && res.exit_code == Some(0) {
-                    let tid = crate::wake::parse_spawn_output(&res.stdout);
-                    let _ = crate::wake::spawn_update(
-                        &sid_bg,
-                        None,
-                        Some("completed"),
-                        tid.as_deref(),
-                        None,
-                        Some(fin_ms),
-                    );
-                } else {
+                if let Some(why) = res.why_not(&[0], &rules) {
                     let st = if res.timed_out { "timed_out" } else { "failed" };
-                    let err = res.spawn_error.unwrap_or_else(|| {
-                        crate::wake::format_short_error(st, Some(&res.stderr), Some(&res.stdout))
-                    });
-                    let _ = crate::wake::spawn_update(&sid_bg, None, Some(st), None, Some(&err), Some(fin_ms));
+                    let _ = crate::wake::spawn_update(&sid_bg, None, Some(st), None, Some(&why), Some(fin_ms));
+                } else {
+                    let tid = crate::wake::parse_spawn_output(&res.stdout);
+                    let _ = crate::wake::spawn_update(&sid_bg, None, Some("completed"), tid.as_deref(), None, Some(fin_ms));
                 }
             });
 
@@ -7242,16 +7176,9 @@ impl DaemonState {
         Ok(row)
     }
 
+    /// `None`: the library is not there. Nobody else is asked then, so whoever wants to know treats it as "ask the person".
     fn dispatch_policy_dylib(&self, req: &Value) -> Option<Result<Value, String>> {
-        if let Some(gate) = &self.engines.action_gate {
-            return Some(gate.auto_approve_op(req));
-        }
-        if let Some(router) = &self.engines.turn_router {
-            if let Some(res) = router.policy_op(req) {
-                return Some(res);
-            }
-        }
-        None
+        self.engines.action_gate.as_ref().map(|gate| gate.auto_approve_op(req))
     }
 
     fn recompile_auto_approve_policy(&self, rules: &[AutoApproveRule]) -> Option<String> {
@@ -7346,7 +7273,8 @@ impl DaemonState {
     }
 
     /// Deterministic computer-use safety gate via `libaction_gate.dylib` (`action_gate_eval_json`).
-    /// Fail-closed: if the dylib is absent, returns `confirm` so mutating actions never bypass review.
+    /// Fail-closed: if the dylib is absent, returns `confirm` with `nobody_checked`. Nobody knows what is risky then, so
+    /// everything asks, also where the person turned asking off.
     pub fn evaluate_action_gate(&self, gate_req: &Value) -> Result<Value, DaemonError> {
         if let Some(gate) = &self.engines.action_gate {
             return gate
@@ -7363,7 +7291,23 @@ impl DaemonState {
             },
             "confirmation_tier": "standard",
             "closes_reason": Value::Null,
+            "nobody_checked": true,
         }))
+    }
+
+    /// The words for the person when nobody can check what AIs do. Only the first who asks gets them, so it is said once.
+    pub fn nobody_checks(&self) -> Option<&'static str> {
+        let is_missing = self.config.enable_native_engines && self.engines.action_gate.is_none();
+        (is_missing && !self.is_told_that_nobody_checks.swap(true, Ordering::Relaxed)).then_some(NOBODY_CHECKS)
+    }
+
+    /// As on a Mac that refuses the library that checks steps, and loads all the others.
+    #[cfg(test)]
+    pub(crate) fn without_the_gate(config: DaemonConfig) -> Self {
+        let mut state = Self::new(config);
+        state.engines.action_gate = None;
+        state.inner.get_mut().unwrap().compiled_policy_id = None;
+        state
     }
 
     /// Direct Decide-Once policy op pass-through (`compile` | `evaluate` | `drop` | `list`)
@@ -9433,7 +9377,7 @@ impl DaemonState {
         )
     }
 
-    // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate, Dynamic Tours, Tour Session)
+    // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate)
 
     fn data_dir_path(&self) -> Option<PathBuf> {
         self.config
@@ -9526,64 +9470,6 @@ impl DaemonState {
             "voice_gate_enabled": enabled,
             "updated_sessions": 0,
         }))
-    }
-
-    pub fn moment_tour_publish_stateful(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        let mut guard = self.inner.write().unwrap();
-        let out = crate::hub_lifecycle::moment_tour_publish_op(
-            req,
-            guard.dynamic_tours.clone(),
-            None,
-        )
-        .map_err(DaemonError::BadRequest)?;
-        if let Some(m) = out.get("dynamic_tours").and_then(|v| v.as_object()) {
-            guard.dynamic_tours = m.clone();
-            if let Some(dir) = self.data_dir_path() {
-                let _ = crate::profiles::save_dynamic_tours_file(
-                    &dir.join("moment-tours.json"),
-                    &Value::Object(guard.dynamic_tours.clone()),
-                );
-            }
-        }
-        Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
-    }
-
-    pub fn tour_stateful_op(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        let mut guard = self.inner.write().unwrap();
-        let static_tours: Vec<Value> = req
-            .get("static_tours")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let out = crate::hub_lifecycle::tour_state_op(
-            req,
-            guard.tour_state.as_ref(),
-            &static_tours,
-            &guard.dynamic_tours,
-        )
-        .map_err(DaemonError::BadRequest)?;
-        let kind = out.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        match kind {
-            "stop" | "finished" => {
-                guard.tour_state = None;
-                Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
-            }
-            "active" => {
-                guard.tour_state = out.get("tour_state").cloned().filter(|v| v.is_object());
-                Ok(json!({
-                    "ok": true,
-                    "tour_id": out.get("tour_id").cloned().unwrap_or(Value::Null),
-                    "cursor": out.get("cursor").cloned().unwrap_or(Value::Null),
-                    "step": out.get("step").cloned().unwrap_or(Value::Null),
-                    "finished": false,
-                }))
-            }
-            "demonstrate" => Ok(json!({
-                "ok": true,
-                "step": out.get("step").cloned().unwrap_or(Value::Null),
-            })),
-            _ => Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true }))),
-        }
     }
 }
 

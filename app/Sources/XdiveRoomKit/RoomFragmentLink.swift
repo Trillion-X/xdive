@@ -55,6 +55,11 @@ public struct RoomFragmentLink: Sendable, Equatable {
     public let hostFingerprint: String?
     public let origin: URL
     public let scheme: String
+    /// The web address this link was read from, exactly as it was given. nil for a link of the app's own scheme.
+    public private(set) var given: URL?
+
+    /// What the room page is loaded with: the link as it was given, and the same link as a web address when an app opened it.
+    public var pageURL: URL { given ?? buildURL() }
 
     public init(
         roomID: String,
@@ -158,7 +163,7 @@ public struct RoomFragmentLink: Sendable, Equatable {
             resolvedOrigin = defaultOrigin
         }
 
-        return try RoomFragmentLink(
+        var link = try RoomFragmentLink(
             roomID: roomID,
             token: token,
             keyData: keyData,
@@ -166,6 +171,8 @@ public struct RoomFragmentLink: Sendable, Equatable {
             origin: resolvedOrigin,
             scheme: components.scheme?.lowercased() ?? "https"
         )
+        if link.scheme == "https" || link.scheme == "http" { link.given = components.url }
+        return link
     }
 
     /// Builds a canonical fragment-only HTTPS room link (`https://.../r/<id>#t=...&k=...&e=...`).

@@ -350,9 +350,9 @@ import XdiveCore
         try await draw(window: "disclosure") { AppWindows.make("disclosure", state: state) }
         try await draw(window: "guide") { AppWindows.make("guide", state: state) }
         try await draw(window: "default-window") { AppWindows.make("no such window", state: state) }
-        for id in ["hello", "hands-on", "eyes", "ears", "circle", "bye"] {
-            guard SampleFirstMinute.guide(showing: id).card?.id == id else { continue }
-            try await draw("first-minute--\(id)", .none) { FirstMinuteView(guide: SampleFirstMinute.guide(showing: id)).background(Color(nsColor: .underPageBackgroundColor)) }
+        let minute: FirstMinuteLook = MacLook.current.rows()
+        for id in minute.cards.keys.sorted() where minute.cards[id]?.title != "" {
+            try await draw("first-minute--\(id)", .none) { SampleFirstMinute.picture(showing: id, on: CGSize(width: 1470, height: 956)).map { Image(decorative: $0, scale: 1) } }
         }
         // The questions macOS draws for xdive, with xdive's words.
         func ask(_ name: String, _ title: String, _ words: String, _ buttons: [String], field: String? = nil, hint: String = "") async throws {

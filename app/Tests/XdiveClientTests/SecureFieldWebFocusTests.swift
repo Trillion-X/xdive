@@ -25,6 +25,17 @@ import XdiveCore
         var children: [Int: Read<Int>] = [:]  // unset: one child
         var kids: [Int: Read<[Int]>] = [:]  // the page walk; unset: none
         var search: [Int: Read<[Int]>] = [:]  // unset: not supported
+        var parts: [Int: [String: [Int]]] = [:]  // what is in an element, by name; unset: nothing
+        var silent = Set<Int>()  // these don't answer, and whoever asks waits a second for it
+        var sleepy: [Int: Int] = [:]  // nor do these, so many times
+        var gone = Set<Int>()  // here nobody is there to answer, and macOS says so at once
+        func isSilent(_ id: Int) -> Bool {
+            sleepy[id] = sleepy[id].map { $0 - 1 }
+            let isHanging = silent.contains(id) || sleepy[id] ?? -1 >= 0
+            clock += isHanging ? 1 : 0
+            return isHanging || gone.contains(id)
+        }
+        var asked = 0  // so many times: for a role, or for what is in something
         var focusedApp: Read<Int> = .value(1)
         var topOwner: pid_t?  // the process whose window is on top (frontIsOnTop's answer)
         var secureInput = false
@@ -40,7 +51,7 @@ import XdiveCore
                 app: { pid in self.log.append("app \(pid)"); return Int(pid) },
                 setTimeout: { self.log.append("timeout \($0)") },
                 focused: { self.log.append("focused \($0)"); return self.focused[$0] ?? .absent },
-                role: { self.role[$0] ?? .absent },
+                role: { self.asked += 1; return self.isSilent($0) ? .failed(.cannotComplete) : self.role[$0] ?? .absent },
                 subrole: { self.subrole[$0] ?? .absent },
                 frame: { self.frame[$0] ?? .absent },
                 caret: { self.log.append("caret \($0)"); return self.caret[$0] ?? .absent },
@@ -52,7 +63,12 @@ import XdiveCore
                 emptyPage: { self.log.append("emptyPage \($0)") },
                 children: { self.log.append("children \($0)"); return self.kids[$0] ?? .value([]) },
                 search: { self.log.append("search \($0)"); return self.search[$0] ?? .absent },
-                now: { self.clock += self.tick; return self.clock })
+                now: { self.clock += self.tick; return self.clock },
+                parts: { id, name in
+                    self.asked += 1
+                    guard !self.isSilent(id) else { return (.cannotComplete, []) }
+                    return self.parts[id]?[name].map { (.success, $0) } ?? (name == kAXChildrenAttribute ? .success : .attributeUnsupported, [])
+                })
         }
 
         func field(_ id: Int, secure: Bool, at f: CGRect = CGRect(x: 5, y: 6, width: 70, height: 20)) {
@@ -469,7 +485,7 @@ import XdiveCore
         let c = Clock()
         m.now = { c.t }
         m.trusted = { true }
-        m.background = { c.queued.append($0) }
+        m.background = { $0 ? $1() : c.queued.append($1) }
         m.focused = { _ in .webArea(page: page) }
         (m.inFocus, m.windows, m.isRunning) = ({ nil }, { [] }, { _ in true })
         m.scan = { _ in .init(rects: [CGRect(x: 1, y: 2, width: 30, height: 10)]) }  // another field of the app
@@ -605,6 +621,98 @@ import XdiveCore
         #expect(SecureFieldMask.checkPage(2, t.ops, deadline: 0.3) == .capped)
         t.tick = 0
         #expect(SecureFieldMask.checkPage(2, t.ops) == .clean)
+    }
+
+    // MARK: The scan of an app
+
+    /// App 1 with one window (2) and in it a list (3) of a thousand rows. Two are in sight, one of them with a password field (10).
+    func list(_ role: String = "AXTable") -> Tree {
+        let t = Tree(), rows = Array(1000..<2000)
+        t.parts = [1: [kAXWindowsAttribute: [2]], 2: [kAXChildrenAttribute: [3]], 3: [kAXChildrenAttribute: rows, kAXVisibleRowsAttribute: [1500, 1501]], 1501: [kAXChildrenAttribute: [10]]]
+        t.role = [2: .value("AXWindow"), 3: .value(role), 10: .value("AXTextField")]
+        for row in rows { t.role[row] = .value("AXRow") }
+        return t
+    }
+
+    func scan(_ t: Tree, isAll: Bool = false, isMain: Bool = false, most: Int = SecureFieldMask.mostQuestions) -> SecureFieldMask.Scan {
+        SecureFieldMask.scan(1, t.ops, isAll: isAll, isMain: isMain, most: most, field: { id in
+            t.log.append("field \(id)")
+            return t.isSilent(id) ? .failed(.cannotComplete) : .value(.init(pid: 1, id: id, isSecure: true, rect: Self.box))
+        })
+    }
+
+    @Test func ofAListOnlyWhatIsInSightIsOpened() {
+        let t = list(), found = scan(t)
+        #expect(found.fields.map(\.id) == [10] && found.isShort && !found.capped && !found.isPart && !found.isCut)
+        #expect(t.asked < 12, "it asked \(t.asked) times")
+        // What it leaves out is what the other scan is for. That one ends early.
+        t.parts[1002] = [kAXChildrenAttribute: [11]]
+        t.role[11] = .value("AXTextField")
+        #expect(Set(scan(t, isAll: true).fields.map(\.id)) == [10, 11])
+        t.tick = 0.01
+        #expect(scan(t, isAll: true).capped)
+        // One that doesn't say what is in sight is opened whole.
+        let old = list()
+        old.parts[3]?[kAXVisibleRowsAttribute] = nil
+        #expect(scan(old).fields.map(\.id) == [10] && old.asked > 2000)
+        let grid = list("AXList")
+        grid.parts[3] = [kAXChildrenAttribute: Array(1000..<2000), kAXVisibleChildrenAttribute: [1501]]
+        #expect(scan(grid).fields.map(\.id) == [10] && grid.asked < 12)
+    }
+
+    /// On a busy Mac every answer takes long. The password is in the last of 2,500 things.
+    @Test func aScanGoesOnUntilTheAppSaidEverything() {
+        let t = Tree()
+        t.parts = [1: [kAXWindowsAttribute: [2]], 2: [kAXChildrenAttribute: Array(100..<2600)], 100: [kAXChildrenAttribute: [10]]]
+        t.role = [2: .value("AXWindow"), 10: .value("AXTextField")]
+        for id in 100..<2600 { t.role[id] = .value("AXGroup") }
+        t.tick = 0.02
+        let found = scan(t)
+        #expect(t.clock > 10 && found.fields.map(\.id) == [10] && !found.capped && !found.isPart)
+        #expect(scan(t, isMain: true).capped, "main is never held up that long")
+        #expect(scan(t, most: 50).capped, "and an endless one ends")
+    }
+
+    @Test func anAppThatStopsAnsweringIsAskedThreeTimes() {
+        let t = list()
+        t.silent = [1]
+        #expect(scan(t).isCut && t.asked == 1, "it doesn't even name its windows")
+        t.parts[2] = [kAXChildrenAttribute: [4, 5, 6, 7, 3]]
+        t.silent = [4, 5, 6, 7]
+        t.asked = 0
+        #expect(scan(t).isCut && t.asked == 6)
+        // One thing in it that says nothing is no reason to stop. It is asked again when the rest is through.
+        let one = list()
+        one.silent = [1500]
+        let found = scan(one)
+        #expect(found.fields.map(\.id) == [10] && found.isPart && !found.isCut)
+        for late in [2, 3, 1501] {
+            let t = list()
+            t.sleepy = [late: 2]
+            let found = scan(t)
+            #expect(found.fields.map(\.id) == [10] && !found.isPart && !found.isCut, "\(late) answered the third time")
+        }
+        // Nor is a page with fields that have no place.
+        let page = Tree()
+        page.parts = [1: [kAXWindowsAttribute: [2]]]
+        page.role = [2: .value("AXWebArea")]
+        page.search = [2: .value(Array(10..<20))]
+        let none = SecureFieldMask.scan(1, page.ops, field: { _ in .absent })
+        #expect(none.isPart && !none.isCut && none.fields.isEmpty)
+        page.silent = Set(10..<20)
+        #expect(scan(page).isCut && page.log.filter { $0.hasPrefix("field") }.count == 3)
+    }
+
+    /// JankyBorders draws its windows without accessibility, for example. That is no reason to keep them black for ever.
+    @Test func whereNobodyIsThereToAnswerNothingHangs() {
+        let program = list()
+        program.gone = [1]
+        #expect(scan(program).isPart && !scan(program).isCut)
+        let parts = list()
+        parts.parts[2] = [kAXChildrenAttribute: [4, 5, 6, 7, 3]]
+        parts.gone = [4, 5, 6, 7]
+        let found = scan(parts)
+        #expect(found.fields.map(\.id) == [10] && found.isPart && !found.isCut)
     }
 
     // MARK: AXManualAccessibility for Chromium browsers (b)

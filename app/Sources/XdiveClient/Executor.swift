@@ -24,6 +24,8 @@ public struct ExecOutcome: Sendable {
     /// `point #N`: the element's frame now (global points), for the overlay.
     /// Local only, never sent.
     public var area: CGRect?
+    /// The button a held-back key would press. Local only: `observed` says it.
+    var heldBack: KeyOnButton?
 
     public init(ok: Bool, error: String? = nil, via: String, postedAt: Double? = nil, observed: [String: String] = [:],
                 planned: [OSEvent] = [], cursor: CGPoint? = nil)
@@ -54,10 +56,14 @@ public struct ExecOutcome: Sendable {
 /// Tracks held keys and buttons and releases them on stop, NACK or crash.
 /// Every posted event carries `Xdive.eventTag`.
 public final class Executor {
-    public var mode: InputMode
+    public var mode: InputMode {
+        willSet { if newValue != mode { releaseAll() } }  // what is held went out the old way
+        didSet { if mode != oldValue, !isPosterGiven { poster = Self.poster(for: mode) } }
+    }
     /// App name or bundle id to aim background input at; nil = the app under the point.
     public var targetApp: String?
-    public let poster: EventPoster
+    public private(set) var poster: EventPoster
+    private let isPosterGiven: Bool
     public let clock: SessionClock
     public private(set) var held = HeldState()
     /// Where the last posted pointer event went, and where the held mouse
@@ -73,6 +79,8 @@ public final class Executor {
     var personPause: () -> Double = {
         [CGEventType.keyDown, .leftMouseDown].map { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: $0) }.min() ?? .infinity
     }
+    /// How long ago they last clicked, wherever. Replaceable in tests.
+    var personClick: () -> Double = { CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: .leftMouseDown) }
     static let personIsThere = "the person is using this app right now. Try again in a moment, or work in another app"
     static let windowLeft = "your window just moved or closed. Look at the screen before you try again"
     static let noWindow = "nothing was typed: this app has no window open. Open one first, for example with press cmd+n, then type again"
@@ -86,6 +94,13 @@ public final class Executor {
     var stepsBackFor: Double = 6
     /// Our own pid, never targeted.
     let ownPID = ProcessInfo.processInfo.processIdentifier
+    /// Whether an app is closed to AIs: nothing in it is read, clicked or typed into. The session sets it.
+    public var isClosed: (pid_t) -> Bool = { _ in false }
+    /// Whose window a real click at a point lands in, floating panels too. Replaceable in tests.
+    var whoseWindow: (CGPoint) -> pid_t? = { HandSight.program(under: CGRect(origin: $0, size: .zero)) }
+    /// The app that has the keyboard. Its panel can, while another app stays in front. Replaceable in tests.
+    var whoHasTheKeys: () -> pid_t? = { AXNode.systemWide.node(kAXFocusedApplicationAttribute)?.pid }
+    static let keepsPasswords = "password_manager"
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
@@ -232,6 +247,51 @@ public final class Executor {
               let frame = AXWindowMover.frame(window) else { return nil }
         return (window.title, frame, CFHash(window.element))
     }
+    /// All windows of an app. Replaceable in tests.
+    var windowsOf: (pid_t) -> [(title: String, frame: CGRect, id: CFHashCode)] = { pid in
+        AXNode.application(pid: pid).allWindows.map { ($0.title, AXWindowMover.frame($0) ?? .zero, CFHash($0.element)) }
+    }
+    /// Without a desktop of its own: the window this AI works in, the ones that stood beside it, and until when its last step may
+    /// still open one.
+    private var worksIn: (pid: pid_t, id: CFHashCode, title: String, besides: Set<CFHashCode>, opensUntil: Date)?
+    static func cursorElsewhere(_ now: String, _ its: String) -> String {
+        "the cursor is in the window \"\(now)\" now, not in \"\(its)\", where you worked, so nothing was typed. Click where you want to type, then go on"
+    }
+    static func windowClosed(_ now: String, _ its: String) -> String {
+        "your window \"\(its)\" is closed and the cursor is in \"\(now)\" now, so nothing was typed. Press cmd+n for a new one, or click where you want to type"
+    }
+
+    /// Why keys would not go to the window this AI works in: the person clicked into another one, opened one, or closed the AI's.
+    /// Only a window that comes right after a step that can open one is the AI's. A new window harms nothing, so it can always ask
+    /// for one.
+    private func isElsewhere(_ pid: pid_t, for cmd: Command) -> String? {
+        if case .press(let keys) = cmd, Self.chordKeys(held.keys + keys) == ["cmd", "n"] { return nil }
+        guard desktop == nil, let its = worksIn, its.pid == pid, let now = cursorsWindow(pid), now.id != its.id, its.besides.contains(now.id) || Date() > its.opensUntil
+        else { return nil }
+        return windowsOf(pid).contains { $0.id == its.id } ? Self.cursorElsewhere(now.title, its.title) : Self.windowClosed(now.title, its.title)
+    }
+
+    private func works(in window: (title: String, frame: CGRect, id: CFHashCode), of pid: pid_t, _ opensUntil: Date = .distantPast) {
+        worksIn = (pid, window.id, window.title, Set(windowsOf(pid).map(\.id)), opensUntil)
+    }
+
+    /// After a step the AI works where the cursor is, unless the person took it there before the step or meanwhile.
+    private func remembersWhereItWorks(_ pid: pid_t, after cmd: Command, clicked spot: CGPoint?, was: CFHashCode?, since start: Date) {
+        // Its words say where it works, not what has the cursor by now.
+        if cmd.verb == "type" {
+            if let typedIn { works(in: typedIn, of: pid) }
+            return
+        }
+        guard let now = cursorsWindow(pid) else { return }
+        let opensUntil = Date().addingTimeInterval(10), took = Date().timeIntervalSince(start)
+        if let its = worksIn, its.pid == pid, its.id != now.id, its.besides.contains(now.id) || Date() > its.opensUntil, spot.map(now.frame.contains) != true,
+           now.id == was || mode == .background && (personClick() < took || frontmostPID() == pid && personPause() < took) {
+            worksIn?.opensUntil = opensUntil
+            return
+        }
+        works(in: now, of: pid, opensUntil)
+    }
+
     /// Whether the app has anything to type in. One without a window takes the keys and drops them, and that looks like success.
     /// Replaceable in tests.
     var hasWindow: (pid_t) -> Bool = { pid in
@@ -244,10 +304,13 @@ public final class Executor {
     public init(mode: InputMode, targetApp: String? = nil, poster: EventPoster? = nil, clock: SessionClock = SessionClock()) {
         self.mode = mode
         self.targetApp = targetApp
-        // Dry-run and Guide never get a poster that can reach the OS.
-        self.poster = poster ?? (mode == .dryRun || mode == .guide ? RecordingPoster() : CGEventPoster())
+        self.poster = poster ?? Self.poster(for: mode)
+        isPosterGiven = poster != nil
         self.clock = clock
     }
+
+    /// Dry-run and Guide never get a poster that can reach the OS.
+    private static func poster(for mode: InputMode) -> EventPoster { mode == .dryRun || mode == .guide ? RecordingPoster() : CGEventPoster() }
 
     public var inputBackend: String {
         switch mode {
@@ -429,6 +492,66 @@ public final class Executor {
 
     // MARK: - Execute
 
+    /// Does it, and remembers the window the AI works in.
+    func inItsWindow(_ cmd: Command, at node: AXNode? = nil, mapping: Mapping?, judged: KeyOnButton? = nil, _ act: () -> ExecOutcome) -> ExecOutcome {
+        self.judged = judged
+        defer { self.judged = nil }
+        let spot = (cmd.end ?? cmd.point).flatMap { p in mapping?.toGlobal(Double(p.x), Double(p.y)) }.map { CGPoint(x: $0.x, y: $0.y) }
+        guard desktop == nil, mode == .drive || mode == .background, ["click", "double", "drag", "type", "press", "focus"].contains(cmd.verb),
+              let pid = node?.pid ?? (mode == .background ? targetPID(at: spot) : spot.flatMap { Apps.pidAt($0, excluding: [ownPID]) } ?? frontmostPID())
+        else { return act() }
+        let start = Date(), was = cursorsWindow(pid)
+        if let was, worksIn?.pid != pid { works(in: was, of: pid) }  // also when its first words are broken off
+        let out = act()
+        if out.ok { remembersWhereItWorks(pid, after: cmd, clicked: spot, was: was?.id, since: start) }
+        return out
+    }
+
+    /// Whether this has the cursor. Replaceable in tests.
+    var hasTheCursor: (AXNode, pid_t) -> Bool = { node, pid in
+        AXNode.application(pid: pid).focused.map { CFEqual(node.element, $0.element) } ?? false
+    }
+
+    /// What a key would press right now, and whether a larger text has the keys, where a tab is a tab. Replaceable in tests.
+    var buttonUnderKey: (pid_t, String, Bool) -> KeyOnButton? = { KeyOnButton.now(in: $0, key: $1, typed: $2) }
+    var writesInALargerText: (pid_t) -> Bool = { AXNode.application(pid: $0).focused?.role == "AXTextArea" }
+    var writesInOneLine: (pid_t) -> Bool = { AXNode.application(pid: $0).focused.map { $0.isText && $0.role != "AXTextArea" } ?? false }
+    /// The one that was judged, for the command that runs now.
+    var judged: KeyOnButton?
+    static let oneAtATime = "nothing was pressed: a tab can take the cursor to a button, so xdive looks again before the next key. Send the tab as a step of its own, then the rest"
+
+    /// A field of one line has no next line, so what an AI means by a line break at the end is the key.
+    private func withReturn(_ planned: [OSEvent], _ cmd: Command, _ pid: pid_t?) -> [OSEvent] {
+        guard case .type(let text) = cmd, text.last?.isNewline == true, let last = planned.last, let words = last.text, pid.map(writesInOneLine) == true else { return planned }
+        var events = Array(planned.dropLast()), rest = last
+        rest.text = String(words.dropLast())
+        if rest.text?.isEmpty == false { events.append(rest) }
+        return events + [OSEvent(.keyDown, key: "return", flags: last.flags), OSEvent(.keyUp, key: "return", flags: last.flags)]
+    }
+
+    /// Return and Space press the button that has the keys, and Return in a field one of its form. Such a key is held back
+    /// until that button is judged, like a click on it.
+    private func needsALook(_ cmd: Command, _ pid: pid_t?) -> ExecOutcome? {
+        let keys: Set<String>
+        var typed = false, movesOn = false
+        switch cmd {
+        case .press(let pressed): keys = Self.chordKeys(held.keys + pressed)
+        case .hold(let key): keys = Self.chordKeys(held.keys + [key])
+        case .type(let text) where text.contains(where: \.isWhitespace):
+            (keys, typed) = ([text.contains(where: \.isNewline) ? "return" : "space"], true)
+            movesOn = text.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false).dropFirst().contains { $0.contains(where: \.isWhitespace) }
+                && pid.map(writesInALargerText) != true
+        default: return nil
+        }
+        guard !keys.contains("cmd"), let key = ["return", "space"].first(where: keys.contains), key == "return" || !keys.contains("control") else { return nil }
+        // Each key is judged with what has the keys when it goes out, so none may move them on the way.
+        if movesOn || keys.subtracting(["control", "option", "shift"]).count > 1 { return ExecOutcome(ok: false, error: Self.oneAtATime, via: "none") }
+        guard let now = pid.map({ buttonUnderKey($0, key, typed) }) ?? KeyOnButton(), judged.map(now.isStill) != true else { return nil }
+        var out = ExecOutcome(ok: false, error: "needs_a_look", via: "none", observed: now.says.merging(now.window.map { ["window": $0] } ?? [:]) { $1 })
+        out.heldBack = now
+        return out
+    }
+
     /// Marks the time this executor acts, so nothing it posts can approve
     /// the confirmation pill.
     var injected = InjectedInput.shared
@@ -485,6 +608,7 @@ public final class Executor {
                                planned: planned, cursor: cursor)
         case .drive:
             guard waitForPerson(planned) else { return ExecOutcome(ok: false, error: Self.personSteppedBack, via: "none", planned: planned, cursor: cursor) }
+            if landsInAClosedApp(planned) { return ExecOutcome(ok: false, error: Self.keepsPasswords, via: "none", planned: planned, cursor: cursor) }
             // A release without a point (`release_mouse`) always goes through.
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
                 // HID events land on the frontmost window under the point:
@@ -533,12 +657,18 @@ public final class Executor {
                 // On the whole screen any app may get them, but never the rest of what another one began to get.
                 let front = frontmostPID()
                 let stays = front.map { staysInItsWindow(cmd, cursorsWindow($0)?.id, $0) }
-                keyGuard = { [unowned self] in self.frontmostPID() == front && stays?() != false }
+                keyGuard = { [unowned self] in self.frontmostPID() == front && stays?() != false && !self.keysLandInAClosedApp() }
             }
-            let gets = sendsKeys ? whoGetsKeys(keysTo == nil ? frontmostPID() : keyPID) : [:]
+            let gets = !sendsKeys ? nil : keysTo == nil ? frontmostPID() : keyPID
+            if let gets, let why = isElsewhere(gets, for: cmd) {
+                return ExecOutcome(ok: false, error: why, via: "none", planned: planned, cursor: cursor)
+            }
+            typedIn = gets.flatMap(cursorsWindow)
+            if sendsKeys, let look = needsALook(cmd, gets) { return look }
+            let observed = whoGetsKeys(gets)
             let t = clock.now()
             do {
-                try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
+                try postAll(sendsKeys ? withReturn(planned, cmd, gets) : planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
             } catch is TargetLeftFront {
                 // Keys stop only on the pid path, so what went out went to the pid.
                 return ExecOutcome(ok: false, error: Self.targetChanged, via: keysTo != nil ? "pid-events" : "hid-events",
@@ -551,7 +681,7 @@ public final class Executor {
             // Keys posted to the shared app's process are not HID events.
             let via = planned.isEmpty ? "noop"
                 : keysTo != nil && planned.allSatisfy({ Self.isKey($0) || $0.kind == .sleep }) ? "pid-events" : "hid-events"
-            return ExecOutcome(ok: true, via: via, postedAt: t, observed: gets, planned: planned, cursor: cursor)
+            return ExecOutcome(ok: true, via: via, postedAt: t, observed: observed, planned: planned, cursor: cursor)
         case .background:
             var out = background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection)
             if out.ok, planned.contains(where: Self.isKey) { (out.observed["app"], out.observed["window"]) = (lastPID.flatMap(appName), typedIn?.title) }
@@ -638,6 +768,21 @@ public final class Executor {
         return true
     }
 
+    /// Whether real keys, clicks or scrolls would reach an app that is closed to AIs. Letting go is always possible.
+    private func landsInAClosedApp(_ planned: [OSEvent]) -> Bool {
+        if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), keysLandInAClosedApp() { return true }
+        let here = pointerLocation()
+        return planned.contains { event in
+            guard event.kind == .mouseDown || event.kind == .scroll || (event.kind == .mouseUp && event.x != nil) else { return false }
+            return whoseWindow(CGPoint(x: event.x ?? here.x, y: event.y ?? here.y)).map(isClosed) == true
+        }
+    }
+
+    private func keysLandInAClosedApp() -> Bool {
+        let gets = keysStayInApp ? [keyTarget()?.pid] : [frontmostPID(), whoHasTheKeys()]
+        return gets.contains { $0.map(isClosed) == true }
+    }
+
     private enum KeysOfAnApp { case ours(giveBack: () -> Void), theirs(String) }
 
     /// Nobody else acts in this app until it's given back. On an AI's own desktop, the app listens to its window there meanwhile, and
@@ -701,6 +846,7 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "noop", postedAt: clock.now(), planned: planned)
         case .inspect:
             guard let p = cursor, let pid = targetPID(at: p) else { return fail("no_target_app") }
+            if isClosed(pid) { return fail(Self.keepsPasswords) }
             let node = AXNode.application(pid: pid).element(at: p)
             return ExecOutcome(ok: true, via: "ax-read", postedAt: clock.now(), observed: node?.summary ?? [:], planned: planned, cursor: cursor)
         default:
@@ -708,6 +854,7 @@ public final class Executor {
         }
 
         guard let pid = targetPID(at: cursor) else { return fail("no_target_app") }
+        if isClosed(pid) { return fail(Self.keepsPasswords) }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
             return fail("target_changed")
@@ -719,7 +866,10 @@ public final class Executor {
         case .ours(let back): giveBack = back
         }
         defer { giveBack() }
+        // Only now: while it waited, the cursor may have gone elsewhere.
+        if cmd.point == nil, let why = isElsewhere(pid, for: cmd) { return fail(why) }
         if desktop == nil, cmd.point == nil { typedIn = cursorsWindow(pid) }
+        if let look = needsALook(cmd, pid) { return look }
         let stays = staysInItsWindow(cmd, typedIn?.id, pid)
         (poster as? CGEventPoster)?.aimKeys(pid: pid, at: cursor)
         if let selection, case .type(let text) = cmd {
@@ -734,7 +884,7 @@ public final class Executor {
                 if let out = axClick(hit, planned: planned, cursor: p) { return out }
             }
         case .type(let text):
-            if stays(), let out = axType(text, app: app, planned: planned) { return out }
+            if stays(), let out = axType(text, app: app, window: typedIn?.id, planned: planned) { return out }
         case .press(let keys) where Self.isSelectAll(keys, held: planHeld):
             if let node = app.focused, node.pid == pid, node.isText, !node.isSecure {
                 guard let process = ProcessIdentity.of(pid) else { return fail("stale_target") }
@@ -756,7 +906,7 @@ public final class Executor {
         // Fallback: events to the process; the real pointer stays put.
         let t = clock.now()
         do {
-            try postAll(planned, to: .process(pid), beforeKey: stays)
+            try postAll(withReturn(planned, cmd, pid), to: .process(pid), beforeKey: stays)
         } catch is TargetLeftFront {
             return ExecOutcome(ok: false, error: Self.targetChanged, via: "pid-events", postedAt: t, planned: planned, cursor: cursor)
         } catch let refused as RefusedKeys {
@@ -932,10 +1082,15 @@ public final class Executor {
     }
 
     /// Insert text into the focused text element of the app.
-    func axType(_ text: String, app: AXNode, planned: [OSEvent]) -> ExecOutcome? {
+    func axType(_ text: String, app: AXNode, window: CFHashCode? = nil, planned: [OSEvent]) -> ExecOutcome? {
         // What had the cursor before may stand on the person's screen.
-        let candidates = [app.focused, desktop == nil ? lastFocused : nil].compactMap { $0 }.filter { $0.isText && $0.pid == app.pid }
-        guard let node = candidates.first else { return nil }
+        let candidates = [app.focused, desktop == nil ? lastFocused : nil].compactMap { $0 }.filter { node in
+            // The person may click elsewhere in this very moment, so the field itself says which window it is in.
+            guard node.isText, node.pid == app.pid else { return false }
+            return window == nil || node.node(kAXWindowAttribute).map { CFHash($0.element) == window } ?? true
+        }
+        // Into a field of one line it would write the words and drop the Return.
+        guard let node = candidates.first, node.role == "AXTextArea" || text.last?.isNewline != true else { return nil }
         return axType(text, field: AXTextField(node), planned: planned)
     }
 
@@ -1116,6 +1271,7 @@ public final class Executor {
             }
         }
         var observed = ["open": kind]
+        if case .app(let path) = target, let pid = runningPID(path), isClosed(pid) { observed["but"] = Self.keepsPasswords }
         if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
@@ -1193,6 +1349,7 @@ public final class Executor {
             pid = expected.pid
         }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
+        if isClosed(pid) { return fail(Self.keepsPasswords) }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }
@@ -1226,11 +1383,21 @@ public final class Executor {
         defer { giveBack() }
         let app = AXNode.application(pid: pid)
         let t = clock.now()
+        // It names the thing, so it works in the window that is in.
+        typedIn = desktop == nil ? node.node(kAXWindowAttribute).map { ($0.title, .zero, CFHash($0.element)) } : nil
+        if let typedIn { works(in: typedIn, of: pid) }
 
+        // A yes is not enough: what is typed goes to the cursor, and that may still stand in another window.
         func focus() -> Bool {
             guard node.set(kAXFocusedAttribute, kCFBooleanTrue) else { return false }
-            lastFocused = node
-            return true
+            for _ in 0..<5 {
+                if hasTheCursor(node, pid) {
+                    lastFocused = node
+                    return true
+                }
+                usleep(10_000)
+            }
+            return false
         }
         // The pixel path at the element's centre, for elements without the AX action.
         func atCenter(_ c: Command) -> ExecOutcome {
@@ -1252,6 +1419,7 @@ public final class Executor {
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .focusElement:
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
+            guard node.isText else { return fail("takes_no_keys") }  // a click would press it, and nobody was asked about that
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
             if let selection {
@@ -1259,8 +1427,8 @@ public final class Executor {
                 if out.ok { out.cursor = center }
                 return out
             }
-            var out = typeIntoElement(text, pid: pid, mapping: mapping, focus: focus, axOnly: axOnly,
-                                      axInsert: { self.axType(text, app: app, planned: []) },
+            var out = typeIntoElement(text, isField: node.isText, pid: pid, mapping: mapping, focus: focus, axOnly: axOnly,
+                                      axInsert: { self.axType(text, app: app, window: self.typedIn?.id, planned: []) },
                                       clickCenter: { atCenter(.click(x: 0, y: 0, button: .left, count: 1)) })
             if out.ok { out.cursor = center }
             return out
@@ -1279,15 +1447,17 @@ public final class Executor {
     /// posts keys to the target's pid, so it needs no such check.
     /// `axOnly`: no click at the centre; a field that refuses AX focus, or a
     /// drive-mode target that is not frontmost, refuses with `ax_focus_failed`.
+    /// Only a field is clicked: a click would press anything else, and nobody was asked about that.
     static let axFocusFailed = ExecOutcome(ok: false, error: "ax_focus_failed", via: "none",
                                            observed: ["detail": "the field refused AX focus; nothing was clicked or typed"])
 
-    func typeIntoElement(_ text: String, pid: pid_t, mapping: Mapping?, focus: () -> Bool, axOnly: Bool = false,
+    func typeIntoElement(_ text: String, isField: Bool, pid: pid_t, mapping: Mapping?, focus: () -> Bool, axOnly: Bool = false,
                          axInsert: () -> ExecOutcome?, clickCenter: () -> ExecOutcome) -> ExecOutcome {
         var clicked = false
+        func click() -> ExecOutcome { isField ? clickCenter() : ExecOutcome(ok: false, error: "takes_no_keys", via: "none") }
         if !focus() {
             if axOnly { return Self.axFocusFailed }
-            let c = clickCenter()
+            let c = click()
             guard c.ok else { return c }
             clicked = true
         }
@@ -1295,7 +1465,7 @@ public final class Executor {
         if mode == .drive && frontmostPID() != pid {
             if !clicked {
                 if axOnly { return Self.axFocusFailed }
-                let c = clickCenter()
+                let c = click()
                 guard c.ok else { return c }
             }
             guard waitFrontmost(pid) else {

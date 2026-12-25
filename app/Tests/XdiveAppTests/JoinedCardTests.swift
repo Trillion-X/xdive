@@ -40,6 +40,18 @@ import XdiveCore
         #expect(all.actors.map(\.id) == ["mcp_9"])
     }
 
+    /// The Mac's own notifications stand in the upper right corner, above everything.
+    @Test func theCardHangsUnderTheIconAndNeverInTheCorner() {
+        let screen = CGRect(x: 0, y: 80, width: 1728, height: 1000), size = CGSize(width: 368, height: 128)
+        func left(_ icon: CGFloat?) -> CGFloat {
+            RoomMessageToastController.place(size, icon: icon.map { CGRect(x: $0 - 12, y: 1090, width: 24, height: 24) }, on: screen).minX
+        }
+        #expect(left(900) == 716, "its middle is under the icon")
+        #expect(left(1600) == 984 && left(nil) == 984, "beside the corner")
+        #expect(left(20) == 0 && left(-500) == 984, "all of it is on this display")
+        #expect(RoomMessageToastController.place(size, icon: nil, on: screen).maxY == 1080, "right under the menu bar")
+    }
+
     @Test(arguments: [false, true])
     func pictures(_ dark: Bool) async throws {
         guard let folder = ProcessInfo.processInfo.environment["XDIVE_WORLD_PICTURES"] else { return }

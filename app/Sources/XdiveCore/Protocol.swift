@@ -69,6 +69,8 @@ public enum EventType {
     public static let safetyStarted = "computer.safety.started"
     public static let safetyFinished = "computer.safety.finished"
     public static let confirmRequest = "confirm.request"
+    /// The AI that asked is gone or no longer waits.
+    public static let confirmWithdrawn = "confirm.withdrawn"
     public static let inkDraw = "ink.draw"
     public static let say = "say"
     public static let taskUpdated = "task.updated"
@@ -92,6 +94,8 @@ public enum EventType {
     public static let roomMessageOut = "room.message.out"
     public static let roomCursorShow = "room.cursor.show"
     public static let roomCursorForget = "room.cursor.forget"
+    /// An AI was held back: the person has Preview or Guide picked.
+    public static let modeHeld = "mode.held"
     public static let error = "error"
 }
 
@@ -420,7 +424,9 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
 public struct AXKeyboard: Codable, Equatable, Sendable {
     public var on: AXElementInfo?
     public var `return`: AXElementInfo?
-    public init(on: AXElementInfo?, return: AXElementInfo?) { (self.on, self.return) = (on, `return`) }
+    /// The title of its window.
+    public var window: String?
+    public init(on: AXElementInfo?, return: AXElementInfo?, window: String? = nil) { (self.on, self.return, self.window) = (on, `return`, window) }
 }
 
 public struct AXResult: Codable, Equatable, Sendable {
@@ -513,19 +519,15 @@ public struct InputNack: Codable, Equatable, Sendable {
     }
 }
 
-/// A typed request. `replay: true` (History's "Replay in Dry-run") starts it
-/// as a model task (origin "model"): a replayed title may be model text, so
-/// it never becomes a remembered task or preference. Absent = typed by the user.
+/// A typed request.
 public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
-    public var replay: Bool?
     public var routine_only: Bool? = nil
     /// The app's on-device transcript of a push to talk the brain could not
     /// transcribe: handled as speech (docs/PROTOCOL.md).
     public var spoken: Bool? = nil
-    public init(text: String, replay: Bool? = nil, spoken: Bool? = nil) {
+    public init(text: String, spoken: Bool? = nil) {
         self.text = text
-        self.replay = replay
         self.spoken = spoken
     }
 }
@@ -569,6 +571,8 @@ public struct ClientState: Codable, Equatable, Sendable {
     /// or no Accessibility access): the reason, and since when (session clock).
     public var frames_held: String? = nil
     public var frames_held_since: Double? = nil
+    /// The open apps no AI sees or works in, because they keep the person's passwords: their names and bundle ids.
+    public var closed_apps: [String]? = nil
     public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
                 focusContext: String? = nil, focusAfterCmd: String? = nil) {
         self.held = held
@@ -1354,6 +1358,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var ax_only: Bool?
     /// The id of the AI that wrote the command.
     public var by: String?
+    /// The command whose key was held back (`needs_a_look`): the button it would press is judged now.
+    public var judged: String?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
                 axOnly: Bool? = nil) {
         self.cmd_id = cmdID
@@ -1394,6 +1400,8 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var cmd_id: String?
     public var summary: String
+    /// The AI that asks, by the name the person knows.
+    public var who: String?
     public var countdown_s: Double
     public var confirmation_tier: String?
     public init(

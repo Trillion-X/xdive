@@ -223,7 +223,8 @@ public final class VoiceCaptureEngine: ObservableObject {
 
         let inputNode = audioEngine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
-        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+        // installTap ends the app when the hardware has no format, whatever the node says.
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0, inputNode.inputFormat(forBus: 0).sampleRate > 0 else {
             permissionError = "No active microphone input was found on this device."
             try? session.setActive(false, options: .notifyOthersOnDeactivation)
             isContinuousMode = false

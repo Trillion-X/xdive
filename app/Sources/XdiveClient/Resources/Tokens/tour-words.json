@@ -1,0 +1,32 @@
+{
+  "about": "What a tour may point at, press and wait for. The service checks a tour against this when it is saved, and the app again before it presses. cursor_may: what xdive's own cursor does for the person there; without it only the person does. since: the app counts it from 0 whenever a step begins.",
+  "things": [
+    { "in": "menu-bar", "query": "xdive", "says": "The icon. A press opens the popover.", "cursor_may": "press" },
+    { "in": "screen:xdive/menu-bar-popover", "query": "Peers in room", "says": "The AIs in the room." },
+    { "in": "screen:xdive/menu-bar-popover", "query": "Message ", "is": "field", "says": "The field where the person writes to their AIs. With none of them picked, it goes to all.", "cursor_may": "type" },
+    { "in": "screen:xdive/menu-bar-popover", "query": "Add peer", "says": "Opens the box where the person picks an AI.", "cursor_may": "press" },
+    { "in": "screen:xdive/menu-bar-popover", "query": "Invite anyone to this room", "says": "Opens the box with the room's link.", "cursor_may": "press" },
+    { "in": "screen:xdive/invite-popover", "query": "Send link and share your screen", "says": "Hands out the link. From then on friends can see the screen." },
+    { "in": "screen:xdive/invite-popover", "query": "Copy link and share your screen", "says": "Copies the link. From then on friends can see the screen." },
+    { "in": "screen:xdive/add-peer", "says": "The whole box where the person picks an AI." },
+    { "in": "screen:xdive/pane-general", "query": "Copy the line", "says": "Copies the line that calls an AI here." },
+    { "in": "drawing-bar", "query": "Drawing", "says": "The bar with the pens, while they are out." },
+    { "in": "drawing-bar", "query": "Done", "says": "Puts the pens away." }
+  ],
+  "facts": [
+    { "id": "open", "is": "screens", "says": "The screens that are open now." },
+    { "id": "ais_here", "is": "number", "says": "How many AIs are at work here now." },
+    { "id": "friends_here", "is": "number", "says": "How many friends are in the room now." },
+    { "id": "link_handed_out", "is": "yes or no", "says": "The room's link was copied or sent: true or false." },
+    { "id": "drawing", "is": "yes or no", "says": "The pens are out: true or false." },
+    { "id": "hands", "is": "yes or no", "says": "macOS lets xdive click, and hear its keys in every app: true or false." },
+    { "id": "eyes", "is": "yes or no", "says": "macOS lets xdive see the screen: true or false." },
+    { "id": "ears", "is": "yes or no", "says": "macOS lets xdive hear the person: true or false." },
+    { "id": "wrote_to", "is": "number", "since": "step", "says": "How many AIs the person's last message went to." },
+    { "id": "answers", "is": "number", "since": "step", "says": "How many answers came back." },
+    { "id": "drew", "is": "number", "since": "step", "says": "How many things the person drew." },
+    { "id": "circled", "is": "number", "since": "step", "says": "How often the person circled something on their screen and asked about it." },
+    { "id": "was_in_the_room", "is": "number", "since": "step", "says": "How often the person went to the room and came back." }
+  ],
+  "keys": ["talk", "room", "draw"]
+}

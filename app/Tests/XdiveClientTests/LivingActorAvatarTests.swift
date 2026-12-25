@@ -273,7 +273,7 @@ import Testing
 
         // Isolated store instance: no cross-test global state contention
         let store = AvatarStyleStore(defaults: isolated)
-        #expect(store.style == .notion)
+        #expect(store.style == nil)
 
         store.style = .globs
         #expect(AvatarStylePreference.load(from: isolated) == .globs)
@@ -284,6 +284,8 @@ import Testing
 
         reloaded.style = .notion
         #expect(AvatarStylePreference.load(from: isolated) == .notion)
+        reloaded.style = nil
+        #expect(AvatarStylePreference.load(from: isolated) == nil && AvatarStyleStore(defaults: isolated).style == nil)
 
         // Explicit overrides take precedence on LivingActorAvatar
         let avatarExplicitGlobs = LivingActorAvatar(actorId: "Neon", size: 22, styleOverride: .globs)

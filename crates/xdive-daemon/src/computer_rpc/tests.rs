@@ -28,6 +28,10 @@ struct Pretended {
     pointer: Option<(i32, i32)>,
     /// `{on, return}`: what has the keyboard, and the button Return presses.
     keyboard: Value,
+    /// Who asked last, as the person's card says it.
+    asked_by: Value,
+    /// How many questions were taken back.
+    taken_back: usize,
     /// What the person says when they are asked. `None`: nobody is there.
     allows: Option<bool>,
     /// What it answers to the next commands, instead of that they worked.
@@ -44,6 +48,8 @@ struct Pretended {
     /// Why it does not change the cursors.
     changes_not: Option<&'static str>,
     seen: Vec<String>,
+    /// Which look the last command says it was judged after.
+    judged: Value,
     has_heard_all: bool,
 }
 
@@ -101,6 +107,10 @@ impl App {
 
     /// `rules`: the person's own, as Settings saves them.
     fn with_rules(things: Vec<Value>, rules: &str) -> Self {
+        Self::on(DaemonState::new, things, rules)
+    }
+
+    fn on(service: fn(DaemonConfig) -> DaemonState, things: Vec<Value>, rules: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         // What no list names is looked for in the picture, by the model on this computer. Here it is only words that count.
         static NO_MODEL: std::sync::Once = std::sync::Once::new();
@@ -109,7 +119,7 @@ impl App {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(RULES_FILE), if rules.is_empty() { r#"{"rules":[]}"# } else { rules }).unwrap();
         let config = DaemonConfig { auto_approve_rules_path: dir.join("auto-approve-rules.json"), enable_native_engines: true, ..DaemonConfig::default() };
-        let state = Arc::new(DaemonState::new(config));
+        let state = Arc::new(service(config));
         let is = Arc::new(Mutex::new(Pretended { things, allows: Some(false), ..Pretended::default() }));
         let (tell, told) = mpsc::channel::<String>();
         state.computer_rpc().attach_session_owned("pretended", true, tell.clone());
@@ -191,6 +201,7 @@ impl Pretended {
             }
             "confirm.request" => {
                 self.seen.push(format!("{}?", data["summary"].as_str().unwrap()));
+                self.asked_by = data["who"].clone();
                 if !self.is_busy {
                     hub.resolve_confirm_reply(data["confirm_id"].as_str().unwrap(), self.allows);
                 }
@@ -198,6 +209,7 @@ impl Pretended {
             "computer.commands" => {
                 let command = &data["cmds"][0];
                 self.by = command["by"].as_str().unwrap().to_string();
+                self.judged = command["judged"].clone();
                 let list = command["element"]["table"].as_str().map(|list| format!(" of {list}")).unwrap_or_default();
                 self.seen.push(format!("{}{list}", command["line"].as_str().unwrap()));
                 let is_keys = list.is_empty() && command["line"].as_str().is_some_and(|line| line.starts_with("type ") || line.starts_with("press "));
@@ -211,6 +223,7 @@ impl Pretended {
                     hub.resolve_command_results(&json!({ "results": [answer] }));
                 }
             }
+            "confirm.withdrawn" => self.taken_back += 1,
             "mark.show" => {
                 let marks: Vec<Value> = data["marks"].as_array().unwrap().iter().map(|mark| {
                     self.seen.push(drawn(mark));
@@ -399,9 +412,31 @@ fn without_the_app_nothing_is_done_and_it_says_so() {
     let app = App::open(bank());
     app.state.computer_rpc().detach_session("pretended");
     for line in ["click Next", "circle 400 300 40", "say \"hi\""] {
-        assert_eq!(app.call(json!({ "lines": [line] })), json!(NOT_OPEN), "{line}");
+        assert_eq!(app.call(json!({ "lines": [line] })), json!(MAY_NOT_LOOK), "{line}");
     }
-    assert_eq!(app.look(json!({})), things::NOTHING_TO_READ);
+}
+
+/// The app opens no session before the person agreed. Even a picture that somehow got here isn't told then, and nothing is done.
+#[test]
+fn without_the_persons_yes_nothing_on_the_screen_is_told() {
+    let (app, hub) = (App::open(bank()), ComputerRpcHub::new());
+    hub.record_jpeg_frame(1, vec![0x11; 64]);
+    let ai = json!({ "client": "claude-code", "question": "Is Next there?", "target": "Next", "at": "Next", "size": 2, "lines": ["click Next"] });
+    let decides = json!({ "questions": [{ "name": "next", "kind": "predicate", "instructions": "Is Next there?" }] });
+    let ai = ai.as_object().unwrap();
+    let told = [
+        hub.op_observe(&app.state, ai),
+        hub.op_elements(ai),
+        hub.op_find(&app.state, ai),
+        hub.op_check(&app.state, ai),
+        hub.op_decide(&app.state, decides.as_object().unwrap()),
+        hub.op_act(&app.state, ai),
+        hub.op_mark(&app.state, ai),
+        hub.op_cursor(&app.state, ai),
+    ];
+    for (at, told) in told.into_iter().enumerate() {
+        assert_eq!(told.unwrap_err().message(), MAY_NOT_LOOK, "{at}");
+    }
 }
 
 /// By its name, by its number or by its place: xDive's own check knows what is about to be pressed.
@@ -430,6 +465,57 @@ fn a_risky_button_asks_however_it_is_pressed_and_so_does_what_has_no_name() {
     assert_eq!(app.act("click \"Delete account\""), "(ok, \"Delete account\", a button)");
 }
 
+#[test]
+fn a_question_says_which_ai_asks() {
+    let app = App::open(bank());
+    app.state.register_present("claude-code", &Map::new()).unwrap();
+    app.state.rename_peer_identity("claude-code", json!({ "name": "Rosa" }).as_object().unwrap()).unwrap();
+    app.act("click \"Delete account\"");
+    assert_eq!(app.is().asked_by, "Rosa");
+}
+
+/// Allow comes after the AI hung up: nothing is pressed, and the question goes away.
+#[test]
+fn a_yes_presses_nothing_once_its_ai_is_gone() {
+    for stays in [true, false] {
+        let app = App::open(bank());
+        app.is().allows = Some(true);
+        let (ai, here) = UnixStream::pair().unwrap();
+        let ai = Some(ai).filter(|_| stays);
+        let ask = json!({ "client": "claude-code", "lines": ["click \"Delete account\""] });
+        let said = answering(&here, || app.call(ask));
+        assert_eq!(said[0].as_str().unwrap().contains("(ok"), stays, "{said}");
+        assert_eq!(app.seen().len(), if stays { 2 } else { 1 });
+        assert_eq!(app.is().taken_back, usize::from(!stays));
+        drop(ai);
+    }
+}
+
+/// The list of one app has the things of all its windows, and doesn't say which window is in front.
+#[test]
+fn a_click_by_its_place_asks_when_anything_that_lies_there_is_risky() {
+    let window = |name: &str, x: i32| thing("AXWindow", name, x, 0, 600, 500);
+    let (delete, link) = (thing("AXButton", "Delete account", 90, 100, 200, 30), thing("AXLink", "More", 100, 100, 40, 30));
+    let click = |things: Vec<Value>, name: Option<&'static str>, line: &str| {
+        let app = App::open(things);
+        app.is().name = name;
+        (app.act(line), app.seen())
+    };
+    let asked = |question: &str| (declined(question), vec![format!("{question}?")]);
+    // The harmless link behind it is smaller, so it was the one that was judged.
+    let both = vec![window("Terms", 0), delete, window("News", 50), link.clone()];
+    assert_eq!(click(both.clone(), Some("Bank"), "click 110 115"), asked("Press \"Delete account\" in Bank"));
+    // What lies in front isn't in the list at all, and two windows are there.
+    let two = vec![window("Terms", 0), window("News", 50), link.clone()];
+    assert_eq!(click(two.clone(), Some("Bank"), "click 110 115"), asked("Press something without a name in Bank"));
+    // One window, a place only one of them has, or the whole screen, where what is covered isn't listed: as before.
+    for (things, name) in [(vec![window("Delete account", 0), link.clone()], Some("Bank")), (vec![window("Terms", 0), window("News", 700), link.clone()], Some("Bank")), (two, None)] {
+        assert_eq!(click(things, name, "click 110 115").1, ["click 110 115"]);
+    }
+    // By its name, only that thing counts.
+    assert!(click(both, Some("Bank"), "click \"More\"").0.starts_with("(ok"));
+}
+
 /// Words can go to another app than the AI thinks. It hears where they went.
 #[test]
 fn an_ai_hears_where_its_keys_went() {
@@ -455,7 +541,7 @@ fn an_ai_hears_where_its_keys_went() {
     ] {
         assert_eq!(act(line, observed), said, "{line}");
     }
-    app.state.computer_rpc().lock().mode = "dry-run".to_string();
+    app.state.computer_rpc().lock().mode = "guide".to_string();
     assert_eq!(act("press cmd+n", Value::Null), "(ok)", "nothing was sent");
 }
 
@@ -515,6 +601,140 @@ fn a_key_is_judged_by_what_it_presses() {
     asks(json!({ "return": delete }), "type \"Anna\\n\" into Notes", "Type \"Anna\" into \"Notes\", then press \"Delete account\"");
 }
 
+/// Tab to a button, then Return: the app says at that very moment what the key would press.
+#[test]
+fn a_key_the_app_held_back_is_judged_like_a_click_on_its_button() {
+    let app = App::open(bank());
+    app.is().allows = Some(true);
+    let press = |held: Vec<Value>, line: &str| {
+        app.is().answers = held.into_iter().map(|said| json!({ "ok": false, "error": "needs_a_look", "observed": said })).collect();
+        let said = app.act(line);
+        (said, app.seen().into_iter().filter(|seen| seen.ends_with('?')).collect::<Vec<_>>())
+    };
+    let on = |name: &str| json!({ "presses": name, "role": "AXButton" });
+    let field = |names: &str| json!({ "presses": names, "in_a_field": "true" });
+    assert_eq!(press(vec![], "press return"), (SENT.to_string(), vec![]), "it presses no button");
+    assert!(app.is().judged.is_null());
+    assert_eq!(press(vec![on("Next")], "press space"), (SENT.to_string(), vec![]));
+    assert!(app.is().judged.as_str().is_some_and(|id| id.starts_with("c_")), "it says which look it was");
+    for line in ["press return", "press space", "hold return", "type \" \""] {
+        let (said, asked) = press(vec![on("Delete account")], line);
+        assert!(said.starts_with("(ok"), "{line}: {said}");
+        assert_eq!(asked, ["Press \"Delete account\"?"], "{line}");
+    }
+    let mut dialog = on("OK");
+    dialog["dialog"] = json!("Delete “Report 12”? This cannot be undone.");
+    assert_eq!(press(vec![dialog], "press return").1, ["Press \"OK\"?"]);
+    assert_eq!(press(vec![json!({})], "press return").1, ["Press something without a name?"], "nobody can tell what has the keys");
+    assert_eq!(press(vec![field("Back\u{1f}Delete account")], "press return").1, ["Press \"Delete account\"?"]);
+    assert_eq!(press(vec![field("Attach\u{1f}Send")], "press return").1, Vec::<String>::new(), "a chat message goes out as before");
+    // What was judged before the app was asked isn't asked again.
+    app.is().keyboard = json!({ "on": thing("AXButton", "Delete account", 100, 100, 120, 30) });
+    assert_eq!(press(vec![on("Delete account")], "press return").1.len(), 1);
+    app.is().keyboard = json!({ "return": thing("AXButton", "Delete account", 100, 100, 120, 30) });
+    assert_eq!(press(vec![field("Delete account")], "type \"Anna\\n\" into Notes").1, ["Type \"Anna\" into \"Notes\", then press \"Delete account\"?"]);
+    app.is().keyboard = Value::Null;
+    // While the person thought about it, another button got the keys: that is another question. Then it's enough.
+    assert_eq!(press(vec![on("Delete account"), on("Empty trash")], "press return").1.len(), 2);
+    assert!(press(vec![on("Next"), on("Next"), on("Next")], "press return").0.starts_with("(error: each time xDive looked"));
+    app.is().allows = Some(false);
+    assert_eq!(press(vec![on("Delete account")], "press return").0, declined("Press \"Delete account\""));
+    assert_eq!(app.is().judged, Value::Null);
+
+    // The person's own rules hold for it too.
+    let app = App::with_rules(bank(), r#"{"rules":[{"tool_id":"payments","label":"Purchases","decision":"ask"},{"tool_id":"message_send","label":"Messages","decision":"ask"}]}"#);
+    for (names, question) in [("Back\u{1f}Pay now", "Press \"Pay now\" (your rule: Purchases)"), ("Pay now", "Press \"Pay now\" (your rule: Purchases)"), ("Send", "Send what stands in \"Notes\" (your rule: Messages)")] {
+        app.is().keyboard = json!({ "on": thing("AXTextField", "Notes", 100, 300, 200, 30) });
+        app.is().answers = [json!({ "ok": false, "error": "needs_a_look", "observed": field(names) })].into();
+        app.act("press return");
+        assert_eq!(app.seen(), ["press return", &format!("{question}?")], "{names}");
+    }
+}
+
+/// A yes is for one thing in one line. Two things that are called the same are two questions.
+#[test]
+fn a_yes_counts_for_nothing_else() {
+    let mut second = thing("AXButton", "", 500, 400, 30, 30);
+    second["inside"] = json!("Tom");
+    let mut things = bank();
+    things.push(second);
+    let app = App::open(things);
+    app.is().allows = Some(true);
+    let questions = |lines: &[&str]| {
+        let said = app.call(json!({ "client": "a", "lines": lines, "confirm_timeout_ms": 1000 }));
+        assert!(said.as_array().unwrap().iter().all(|said| said.as_str().unwrap().contains("(ok")), "{said}");
+        app.seen().into_iter().filter(|seen| seen.ends_with('?')).count()
+    };
+    assert_eq!(questions(&["click 315 415", "click 515 415"]), 2, "two buttons without a name");
+    assert_eq!(questions(&["click \"Delete account\"", "click \"Delete account\""]), 2, "the second one can be the next account");
+    app.look(json!({ "client": "a" }));
+    assert_eq!(questions(&["press #1", "press #2", "press #1"]), 2);
+
+    // One line: Return was allowed for one "OK". By then another one has the keys.
+    let ok = |dialog: &str, window: &str| json!({ "role": "AXButton", "presses": "OK", "dialog": dialog, "window": window });
+    let (report, photos) = ("Delete the report? This cannot be undone.", "Delete all photos? This cannot be undone.");
+    let press = |listed: Option<Value>, held: Vec<Value>| {
+        app.is().keyboard = listed.map_or(Value::Null, |on| json!({ "window": on["window"], "on": { "role": "AXButton", "title": "OK", "dialog": on["dialog"], "x": 1, "y": 1, "w": 9, "h": 9 } }));
+        app.is().answers = held.into_iter().map(|said| json!({ "ok": false, "error": "needs_a_look", "observed": said })).collect();
+        questions(&["press return"])
+    };
+    assert_eq!(press(None, vec![ok(report, "A"), ok(photos, "A")]), 2);
+    assert_eq!(press(None, vec![ok(report, "A"), ok(report, "A")]), 2, "the app says it isn't the same one any more");
+    assert_eq!(press(Some(ok(report, "A")), vec![ok(report, "A")]), 1, "nothing changed since the question");
+    assert_eq!(press(Some(ok(report, "A")), vec![ok(photos, "A")]), 2);
+    assert_eq!(press(Some(ok(report, "A")), vec![ok(report, "B")]), 2, "the same words in another window");
+}
+
+/// The row the person said yes to is gone, and the next one slid into its place. It looks the same, so it is a question of its own.
+#[test]
+fn a_yes_never_presses_the_next_one_in_its_place() {
+    let delete = |y: i32| { let mut el = thing("AXButton", "Delete account", 100, y, 120, 30); el["inside"] = json!("Accounts"); el };
+    let app = App::open(vec![delete(100), delete(140)]);
+    app.is().allows = Some(true);
+    app.look(json!({ "client": "a" }));
+    let asks = |line: &str, detail: Option<&str>, then: Vec<Value>| {
+        app.is().answers = [json!({ "ok": false, "error": "stale_target", "observed": { "detail": detail } })].into();
+        app.is().then = Some(then);
+        let said = app.call(json!({ "client": "a", "lines": [line], "confirm_timeout_ms": 1000 }));
+        assert!(said[0].as_str().unwrap().contains("(ok"), "{said}");
+        app.seen().into_iter().filter(|seen| seen.ends_with('?')).count()
+    };
+    assert_eq!(asks("click #1", Some("element gone"), vec![delete(100)]), 2);
+    app.is().things = vec![delete(100), delete(140)];
+    assert_eq!(asks("click #1", None, vec![delete(100)]), 2, "the app doesn't say why, but there were two");
+
+    // With one there is no mix-up, and one yes is enough when only the app's list is a new one.
+    app.is().things = vec![delete(100)];
+    let named = "click \"Delete account\"";
+    assert_eq!(asks(named, None, vec![thing("AXButton", "New", 0, 0, 10, 10), delete(100)]), 1);
+    app.is().things = vec![delete(100)];
+    assert_eq!(asks(named, Some("element gone"), vec![delete(100)]), 2, "it is gone, and another one is there");
+    assert_eq!(asks(named, None, vec![delete(300)]), 2, "it is somewhere else");
+    assert_eq!(asks(named, None, vec![delete(300)]), 1);
+}
+
+/// Where the app can't give a thing the keyboard, it clicks. That is a click, and asks like one.
+#[test]
+fn to_focus_a_place_is_a_click_on_it() {
+    let app = App::open(bank());
+    assert_eq!(app.act("focus 130 115"), declined("Press \"Delete account\""));
+    assert_eq!(app.act("focus 315 415"), declined("Press something without a name"));
+    assert_eq!(app.seen(), ["Press \"Delete account\"?", "Press something without a name?"]);
+    assert_eq!((app.act("focus 130 215"), app.seen()), ("(ok, \"Next\", a button)".to_string(), vec!["click 130 215".to_string()]));
+}
+
+/// A chat has more buttons than Send, and Return sends the message all the same.
+#[test]
+fn the_persons_rule_for_messages_holds_whatever_else_the_form_has() {
+    let app = App::with_rules(bank(), r#"{"rules":[{"tool_id":"message_send","label":"Messages","decision":"ask"}]}"#);
+    app.is().keyboard = json!({ "on": thing("AXTextField", "Notes", 100, 300, 200, 30) });
+    for names in ["Attach\u{1f}Send", "Send\u{1f}Attach", "Send"] {
+        app.is().answers = [json!({ "ok": false, "error": "needs_a_look", "observed": { "presses": names, "in_a_field": "true" } })].into();
+        app.act("press return");
+        assert_eq!(app.seen(), ["press return", "Send what stands in \"Notes\" (your rule: Messages)?"], "{names}");
+    }
+}
+
 /// Two harmless lines that press something together are judged when the button goes down, by what lies under the pointer then.
 #[test]
 fn a_mouse_button_that_goes_down_is_judged_by_where_the_pointer_is() {
@@ -542,7 +762,7 @@ fn a_rule_holds_for_the_app_that_is_worked_in() {
     let app = App::with_rules(bank(), r#"{"rules":[{"tool_id":"Bank","label":"No Bank","decision":"off"},{"tool_id":"Games","label":"Games","decision":"auto"}]}"#);
     let works_in = |mode: &str, target: &str, front: &str, things_of: Option<&'static str>| {
         app.state.computer_rpc().sync_session_config(Some(mode), Some(target), Some(true));
-        app.state.computer_rpc().sync_client_state(Some(front), None);
+        app.state.computer_rpc().sync_client_state(Some(front), None, Vec::new());
         app.is().name = things_of;
     };
     works_in("background", "Bank", "Safari", None);
@@ -864,7 +1084,7 @@ fn when_nothing_is_drawn_it_says_why() {
     let (told, drawn) = app.mark(json!({ "at": "Next", "kind": "star" }));
     assert!(told.contains("There is no \"star\", so it is another kind. kind takes circle, box, ") && drawn == ["circle 100 200 80 30 #2"], "{told}");
     app.state.computer_rpc().detach_session("pretended");
-    assert_eq!(app.state.computer_rpc().op_mark(&app.state, json!({ "at": "Next" }).as_object().unwrap()).unwrap_err().message(), NOT_OPEN);
+    assert_eq!(app.state.computer_rpc().op_mark(&app.state, json!({ "at": "Next" }).as_object().unwrap()).unwrap_err().message(), MAY_NOT_LOOK);
 }
 
 #[test]
@@ -907,7 +1127,7 @@ fn an_ai_changes_cursors_when_the_person_asks() {
     app.is().changes_not = Some("Nobody here is called \"Zoe\".");
     assert_eq!(app.cursor(json!({ "who": "Zoe", "size": 2 })).0, "no: Nobody here is called \"Zoe\".");
     app.state.computer_rpc().detach_session("pretended");
-    assert_eq!(app.cursor(json!({ "size": 2 })), (format!("no: {NOT_OPEN}"), vec![]));
+    assert_eq!(app.cursor(json!({ "size": 2 })), (format!("no: {MAY_NOT_LOOK}"), vec![]));
 
     let app = App::with_rules(bank(), r#"{"rules":[{"tool_id":"all","label":"Hands off","decision":"off"}]}"#);
     assert_eq!(app.cursor(json!({ "show": "none" })), ("no: Nothing was changed, because the person has a rule: Hands off.".to_string(), vec![]));
@@ -951,6 +1171,300 @@ fn an_ai_cannot_allow_itself_to_drive_the_pointer() {
     assert!(hub.sync_session_config(None, None, Some(false)));
     assert!(!hub.sync_session_config(None, None, Some(false)));
     assert_eq!(app.call(json!({ "lines": ["click Next"] })), json!(ONLY_THE_PERSON_ALLOWS_DRIVE));
+}
+
+/// What an AI gets when it looks, waiting at most so long: the number of the picture, or why there is none.
+fn sees(state: &DaemonState, ms: u64) -> Result<u64, String> {
+    let seen = state.computer_rpc().op_observe(state, json!({ "timeout_ms": ms }).as_object().unwrap());
+    seen.map(|seen| seen["seq"].as_u64().unwrap()).map_err(|e| e.message().to_string())
+}
+
+/// What was seen in one session is not shown in the next, or when there is none: the person may let AIs see less by then.
+#[test]
+fn what_was_seen_before_is_gone_when_a_session_ends_or_another_begins() {
+    let state = Arc::new(DaemonState::new(DaemonConfig::default()));
+    let hub = state.computer_rpc();
+    let (tell, _told) = mpsc::channel::<String>();
+    let list = || hub.op_elements(json!({ "timeout_ms": 50 }).as_object().unwrap()).unwrap().to_string();
+    let shows = |session: &str| {
+        hub.attach_session_owned(session, true, tell.clone());
+        hub.record_jpeg_frame(1, vec![0x11; 64]);
+        hub.resolve_ax_result(&json!({ "table": session, "frame_seq": 1, "elements": [{ "n": 1, "role": "AXButton", "title": "A letter to Rosa", "enabled": true, "x": 1, "y": 1, "w": 9, "h": 9 }] }));
+        hub.sync_client_state(Some("Mail"), None, Vec::new());
+        assert_eq!(sees(&state, 50), Ok(1));
+        assert!(list().contains("A letter to Rosa"));
+        let step = FailedStep::new("click Send", None, None, &json!({ "matched_text": "A letter to Rosa" }), "nothing".to_string());
+        assert!(hub.strike("worker", step, None, true, &[]).is_none_or(|stuck| stuck.to_string().contains("A letter to Rosa")));
+    };
+    let shows_nothing = |when: &str| {
+        assert_eq!(sees(&state, 50), Err(NO_PICTURE_YET.to_string()), "{when}");
+        let said = format!("{} {:?} {:?}", list(), hub.apps_in_use(), hub.lock().strikes);
+        assert!(!said.contains("A letter to Rosa") && !said.contains("Mail"), "{when}: {said}");
+    };
+    // They pick "One app", and it has no window, so no new picture comes.
+    shows("the whole screen");
+    hub.attach_session_owned("one app", true, tell.clone());
+    shows_nothing("from the session before");
+    hub.sync_share(Some("app"), Some("Notes"));
+    let asked = Instant::now();
+    let why = hub.op_observe(&state, &Map::new()).unwrap_err().message().to_string();
+    assert!(why.contains("only Notes") && why.contains("open \"Notes\""), "{why}");
+    assert!(asked.elapsed() < Duration::from_secs(4), "it waited {:?} to hear that Notes is closed", asked.elapsed());
+    shows("again");
+    hub.detach_session("again");
+    shows_nothing("after the end");
+}
+
+/// The picture both programs look at belongs to its session too. The app of before can't put another one there, and when it
+/// goes, late, the next one stays.
+#[test]
+fn the_live_picture_ends_with_its_session() {
+    let app = App::open(bank());
+    let hub = app.state.computer_rpc();
+    let shows = |session: &str, gray: u8| {
+        let (line, _) = line_to(&app.state, None, json!({ "session": session }));
+        let mut screen = Screen::new(640, 480, 0);
+        screen.paint(0, 0, 640, 480, gray);
+        screen.hand_over(line.get_ref());
+        (line, screen)
+    };
+    let (before, mut old) = shows("pretended", 100);
+    assert_eq!(sees(&app.state, 20_000), Ok(1));
+    let waits = json!({ "changed": true, "timeout_s": 20, "client": "waits" });
+    assert_eq!(hub.op_observe(&app.state, waits.as_object().unwrap()).unwrap()["seq"], 1, "it knows this one now");
+    thread::scope(|all| {
+        let waits = all.spawn(|| hub.op_observe(&app.state, waits.as_object().unwrap()));
+        thread::sleep(Duration::from_millis(50));
+        // The next session begins, and the app still shows what it showed.
+        hub.attach_session_owned("one app", true, app.tell.clone());
+        hub.sync_share(Some("app"), Some("Notes"));
+        assert!(sees(&app.state, 0).unwrap_err().contains("only Notes"));
+        old.paint(0, 0, 64, 64, 16);
+        let mut another = Screen::new(640, 480, 5);
+        another.paint(0, 0, 640, 480, 16);
+        let _ = another.offer(before.get_ref());
+        thread::sleep(Duration::from_millis(50));
+        assert!(!waits.is_finished(), "it heard of a change on the screen of before");
+        assert!(sees(&app.state, 0).is_err() && hub.live.for_a_voice(None).is_none() && hub.live.size().is_none());
+        let (_line, _now) = shows("one app", 200);
+        let got = waits.join().unwrap().unwrap();
+        assert!(got["seq"] == 1 && got["jpeg"].is_string(), "it gets all of the new screen");
+        drop((before, old)); // the app of before goes now
+        thread::sleep(Duration::from_millis(50));
+        assert!(hub.live.can_show() && sees(&app.state, 0) == Ok(1));
+    });
+    // Whoever is through with a session shows nothing in the next.
+    hub.detach_session("one app");
+    assert_eq!(line_to(&app.state, None, json!({ "session": "one app" })).1["error"], json!("There is no such session."));
+    assert!(sees(&app.state, 0).is_err() && !hub.live.can_show());
+}
+
+/// A picture that is being taken while the person changes what AIs see is gone with its session, and one that comes later isn't taken.
+#[test]
+fn a_picture_on_its_way_while_the_choice_changes_is_not_kept() {
+    let state = Arc::new(DaemonState::new(DaemonConfig::default()));
+    let hub = state.computer_rpc();
+    let (tell, _told) = mpsc::channel::<String>();
+    hub.attach_session_owned("whole screen", true, tell.clone());
+    thread::scope(|all| {
+        hub.take_from("whole screen", |taking| {
+            all.spawn(|| hub.attach_session_owned("one app", true, tell.clone()));
+            thread::sleep(Duration::from_millis(60));
+            taking.record_jpeg_frame(1, vec![0x11; 64]);
+        });
+    });
+    assert!(sees(&state, 0).is_err(), "the picture on its way");
+    hub.take_from("whole screen", |taking| taking.record_jpeg_frame(2, vec![0x11; 64]));
+    assert!(sees(&state, 0).is_err(), "the picture after it");
+    hub.take_from("one app", |taking| taking.record_jpeg_frame(3, vec![0x11; 64]));
+    assert_eq!(sees(&state, 0), Ok(3));
+}
+
+/// The app ends its session and begins the next one when the person changes a setting. An AI that looks right then gets the
+/// first new picture, and doesn't hear that there is none. The app takes one only when it hears that somebody looks.
+#[test]
+fn an_ai_that_looks_while_the_session_comes_back_gets_its_first_picture() {
+    let app = App::open(bank());
+    let hub = app.state.computer_rpc();
+    for (at, is_live) in [(2, false), (3, true)] {
+        hub.detach_session(if is_live { "2" } else { "pretended" });
+        let looks = thread::scope(|all| {
+            let looks = all.spawn(|| (sees(&app.state, 8_000), app.look(json!({}))));
+            thread::sleep(Duration::from_millis(80));
+            let session = at.to_string();
+            hub.attach_session_owned(&session, true, app.tell.clone());
+            if !is_live {
+                hub.take_from(&session, |hub| hub.record_jpeg_frame(at, vec![0x22; 64]));
+                return looks.join().unwrap();
+            }
+            let (mut line, _) = line_to(&app.state, None, json!({ "session": session }));
+            let mut heard = String::new();
+            while !heard.contains("120") {
+                assert!(line.read_line(&mut heard).unwrap() > 0);
+            }
+            let mut screen = Screen::new(640, 480, u64::from(at) - 1);
+            screen.paint(0, 0, 640, 480, 200);
+            screen.hand_over(line.get_ref());
+            looks.join().unwrap()
+        });
+        assert_eq!(looks.0, Ok(at.into()));
+        assert!(looks.1.contains("Next"), "{}", looks.1);
+    }
+    // It stays away: an AI hears that, and doesn't wait each time.
+    hub.detach_session("3");
+    hub.lock().forgotten_at = Instant::now().checked_sub(COMES_BACK_WITHIN);
+    let asked = Instant::now();
+    assert!(sees(&app.state, 8_000).is_err() && asked.elapsed() < Duration::from_millis(500));
+}
+
+/// "One app" with none chosen yet: every way to look or to work says why, and the app isn't asked for anything.
+#[test]
+fn with_one_app_and_none_chosen_an_ai_neither_looks_nor_works() {
+    let app = App::open(bank());
+    let (state, hub) = (&app.state, app.state.computer_rpc());
+    let ask = |ask: Value| ask.as_object().unwrap().clone();
+    hub.sync_share(Some("app"), None);
+    hub.take_from("pretended", |hub| hub.record_jpeg_frame(1, vec![0x11; 64]));
+    let open = json!({ "questions": [{ "name": "open", "kind": "predicate", "instructions": "Is a letter open?" }] });
+    for (what, answer) in [
+        ("observe", hub.op_observe(state, &Map::new())),
+        ("elements", hub.op_elements(&ask(json!({ "app": "Mail" })))),
+        ("find", hub.op_find(state, &ask(json!({ "target": "Next" })))),
+        ("check", hub.op_check(state, &ask(json!({ "question": "Is a letter open?" })))),
+        ("decide", hub.op_decide(state, &ask(open))),
+        ("act", hub.op_act(state, &ask(json!({ "lines": ["press return"] })))),
+        ("mark", hub.op_mark(state, &ask(json!({ "at": "Next" })))),
+        ("cursor", hub.op_cursor(state, &ask(json!({ "at": "Next" })))),
+        ("set_target", hub.op_set_target(&ask(json!({ "app": "Mail" })))),
+        ("virtual_display", hub.op_virtual_display(state, &Map::new())),
+    ] {
+        let Err(DaemonError::Forbidden(why)) = answer else { panic!("{what}: {answer:?}") };
+        assert!(why.contains("has not chosen it yet") && why.contains("Settings, Privacy, Share"), "{what}: {why}");
+    }
+    assert_eq!((app.seen(), app.is().lists), (vec![], 0), "the app was asked");
+    assert_eq!(app.act("say \"Hello\""), "(ok)", "talking shows nothing of the screen");
+}
+
+/// "One app" is the person's word that AIs see nothing else. An AI hears who can change that, and nothing changes.
+#[test]
+fn an_ai_cannot_see_more_than_the_one_app_the_person_picked() {
+    let ask = |ask: Value| ask.as_object().unwrap().clone();
+    let (tell, told) = mpsc::channel::<String>();
+    let state = Arc::new(DaemonState::new(DaemonConfig::default()));
+    let hub = state.computer_rpc();
+    let begins = |id: &str, capture: Option<&str>, app: Option<&str>| {
+        hub.attach_session_owned(id, true, tell.clone());
+        hub.sync_session_config(Some("background"), app, None);
+        hub.sync_share(capture, app);
+    };
+    begins("one", Some("app"), Some("Notes"));
+    let more = [json!({}), json!({ "app": null }), json!({ "app": "Mail" }), json!({ "app": "Notes", "capture_mode": "screen" }), json!({ "capture_mode": "screen" })];
+    let screens = [json!({}), json!({ "action": "place_window", "app": "Mail" })];
+    // One that had a desktop before keeps it closed until the person shows more.
+    hub.know_desks(&json!({ "desktops": [{ "id": "d1", "of": ["nova"] }] }));
+    let desk = hub.screen_of(&state, &ask(json!({ "actor": "nova" }))).map(|_| Value::Null);
+    for refused in more.iter().map(|more| hub.op_set_target(&ask(more.clone()))).chain(screens.iter().map(|screen| hub.op_virtual_display(&state, &ask(screen.clone())))).chain([desk]) {
+        let Err(DaemonError::Forbidden(why)) = refused else { panic!("{refused:?}") };
+        assert!(why.contains("only Notes") && why.contains("Settings, Privacy, Share"), "{why}");
+    }
+    assert!(told.try_iter().next().is_none(), "the app was told to change");
+    let same = hub.op_set_target(&ask(json!({ "app": "notes" }))).unwrap();
+    assert_eq!((&same["target_app"], &same["capture_mode"]), (&json!("notes"), &json!("app")));
+    // They have not chosen the app yet, and an older xDive that names only the app.
+    begins("none yet", Some("app"), None);
+    let Err(DaemonError::Forbidden(why)) = hub.op_set_target(&ask(json!({ "app": "Mail" }))) else { panic!() };
+    assert!(why.contains("has not chosen it yet"), "{why}");
+    begins("older", None, Some("Notes"));
+    assert!(hub.op_set_target(&Map::new()).is_err());
+    // The person can, at any time. From the whole screen an AI may go to one app and back.
+    begins("whole", Some("screen"), None);
+    for (app, sees) in [(json!("Mail"), "app"), (json!("Notes"), "app"), (json!(null), "screen")] {
+        assert_eq!(hub.op_set_target(&ask(json!({ "app": app }))).unwrap()["capture_mode"], sees);
+    }
+}
+
+/// An app that keeps the person's passwords is closed to every AI. Whoever asks for it by name hears that, and nothing reaches
+/// the app. The rest of the screen stays open, and what is closed is said anew in each session.
+#[test]
+fn an_app_that_keeps_passwords_is_closed_to_every_ai_and_it_hears_why() {
+    let app = App::open(bank());
+    let (state, hub) = (&app.state, app.state.computer_rpc());
+    let ask = |ask: Value| ask.as_object().unwrap().clone();
+    let is_told = |what: &str, why: &str| assert!(why.contains("keeps the person's passwords, and only they can open it to an AI"), "{what}: {why}");
+    assert!(hub.op_set_target(&ask(json!({ "app": "Vault" }))).is_ok(), "it isn't open yet, so nobody knows what it is");
+    hub.take_from("pretended", |hub| hub.sync_client_state(None, None, vec!["Vault".to_string(), "com.example.vault".to_string()]));
+    let asked = Instant::now();
+    for (what, answer) in [
+        ("observe", hub.op_observe(state, &Map::new())),
+        ("elements", hub.op_elements(&ask(json!({ "app": "vault" })))),
+        ("find", hub.op_find(state, &ask(json!({ "target": "Next", "app": "com.example.vault" })))),
+        ("set_target", hub.op_set_target(&ask(json!({ "app": "Vault" })))),
+        ("set_target, the whole screen", hub.op_set_target(&ask(json!({ "app": "Vault", "capture_mode": "screen" })))),
+    ] {
+        let Err(DaemonError::Forbidden(why)) = answer else { panic!("{what}: {answer:?}") };
+        is_told(what, &why);
+    }
+    assert!(asked.elapsed() < Duration::from_secs(4), "it waited {:?}", asked.elapsed());
+    assert_eq!((app.seen(), app.is().lists), (vec![], 0), "the app was asked");
+    // The app holds the hands back itself, and says when it opened one.
+    app.is().answers = [json!({ "ok": false, "error": "password_manager" }), json!({ "ok": true, "observed": { "open": "app", "but": "password_manager" } })].into();
+    let (held_back, opened) = (app.act("press cmd+c"), app.act("open \"Vault\""));
+    is_told(&held_back, &held_back);
+    is_told(&opened, &opened);
+    assert!(held_back.starts_with("(error: ") && opened.starts_with("(ok, but "), "{held_back} {opened}");
+    assert!(hub.op_set_target(&Map::new()).is_ok() && hub.op_elements(&ask(json!({ "app": "Mail" }))).is_ok(), "the rest is open");
+    hub.attach_session_owned("the next one", true, app.tell.clone());
+    assert!(hub.op_set_target(&ask(json!({ "app": "Vault" }))).is_ok(), "it was closed in another session");
+}
+
+/// Preview and Guide are the person's word that nothing is clicked. An AI hears who can change that, and nothing changes.
+#[test]
+fn an_ai_cannot_end_the_persons_preview_or_guide() {
+    for (picked, name) in [("dry-run", "Preview"), ("guide", "Guide")] {
+        let (tell, told) = mpsc::channel::<String>();
+        let hub = ComputerRpcHub::default();
+        hub.attach_session_owned("held", true, tell);
+        hub.sync_session_config(Some(picked), None, Some(true));
+        for wanted in ["background", "drive"] {
+            let ask = json!({ "mode": wanted, "drive_consent": true }).as_object().unwrap().clone();
+            let Err(DaemonError::Forbidden(why)) = hub.op_mode(&ask) else { panic!("{picked} became {wanted}") };
+            assert!(why.contains(name) && why.contains("General, Input mode") && why.contains("\"Keep mouse\""), "{why}");
+        }
+        assert_eq!(hub.op_mode(&Map::new()).unwrap()["mode"], picked);
+        assert_eq!(hub.op_mode(&json!({ "mode": picked }).as_object().unwrap().clone()).unwrap()["mode"], picked);
+        let sent: Vec<String> = told.try_iter().collect();
+        assert!(!sent.iter().any(|sent| sent.contains("session.configure") && !sent.contains(picked)), "the app was told to change: {sent:?}");
+        assert_eq!(sent.iter().filter(|sent| sent.contains("mode.held")).count(), 2, "the person's app hears of each: {sent:?}");
+        // The person can, at any time.
+        hub.sync_session_config(Some("background"), None, None);
+        assert_eq!(hub.op_mode(&json!({ "mode": "drive" }).as_object().unwrap().clone()).unwrap()["mode"], "drive");
+    }
+    // What an AI switched to by itself, it can also leave.
+    let hub = ComputerRpcHub::default();
+    for mode in ["dry-run", "background", "guide", "background"] {
+        assert_eq!(hub.op_mode(&json!({ "mode": mode }).as_object().unwrap().clone()).unwrap()["mode"], mode);
+    }
+}
+
+#[test]
+fn in_preview_an_ai_hears_that_nothing_was_done() {
+    let app = App::open(bank());
+    let hub = app.state.computer_rpc();
+    hub.sync_session_config(Some("dry-run"), None, None);
+    for line in ["click Next", "press cmd+n", "type \"hello\" into Notes", "open \"Notes\""] {
+        let said = app.act(line);
+        assert!(said.starts_with("(only planned: ") && said.contains("General, Input mode"), "{said}");
+    }
+    let all = app.call(json!({ "lines": ["click Next"], "detailed": true }));
+    assert_eq!((&all["ok"], &all["landed"]), (&json!(false), &json!(false)), "{all}");
+    // What is only drawn or waited for is really done.
+    assert_eq!(app.act("wait 1"), "(ok)");
+    // One an AI switched to itself: it can go back alone.
+    hub.sync_session_config(Some("background"), None, None);
+    hub.op_mode(json!({ "mode": "dry-run" }).as_object().unwrap()).unwrap();
+    assert_eq!(app.act("click Next"), "(only planned: xDive is in Preview, so nothing was clicked or typed)");
+    hub.sync_session_config(Some("background"), None, None);
+    assert_eq!(app.act("click Next"), "(ok, \"Next\", a button)");
 }
 
 /// What the app's own reader takes is read from its source, so a spelling that is added there and not here fails.
@@ -1041,6 +1555,7 @@ fn op_check_diffs_previous_frame_against_current_frame() {
     cfg.enable_native_engines = false;
     let state = Arc::new(DaemonState::new(cfg));
     let hub = state.computer_rpc();
+    hub.attach_session_owned("pretended", true, mpsc::channel().0);
     // Record two genuinely different frames; op_check must NOT compare latest frame to itself.
     hub.record_jpeg_frame(1, vec![0x11u8; 64]);
     hub.record_jpeg_frame(2, vec![0xEEu8; 64]);
@@ -1128,6 +1643,30 @@ fn untrusted_words_always_ask() {
     step("press return");
     state.computer_rpc().inner.lock().unwrap().active_session.as_ref().unwrap().outbound_tx.send(json!({ "data": "done" }).to_string()).unwrap();
     assert_eq!(asked.join().unwrap(), 3);
+}
+
+/// On Dec 24 2026 macOS refused the library that checks steps and loaded all the others. Nobody can say what is risky then, so
+/// everything asks: what comes from somewhere untrusted, though the person once allowed it for good, and every other step,
+/// though they turned asking off.
+#[test]
+fn while_nobody_can_check_a_step_it_asks() {
+    let app = App::on(DaemonState::without_the_gate, bank(), "");
+    let always = json!({ "version": 1, "rules": [{ "rule_id": "r1", "pattern": "press return", "tool": "xdive_act", "action_kind": "press", "title": "",
+        "source_decision_id": "", "approved_by": "user", "modality": "click", "enabled": true, "created_at": "" }] });
+    std::fs::write(&app.state.config().auto_approve_rules_path, always.to_string()).unwrap();
+    let untrusted = || app.call(json!({ "client": "a", "lines": ["press return"], "taint_sources": ["untrusted_web"], "confirm_timeout_ms": 1000 }))[0].to_string();
+    let judged = || app.state.evaluate_auto_approve(&json!({ "tool": "xdive_act", "action_kind": "press", "pattern": "press return", "taint_sources": ["untrusted_web"] })).unwrap();
+
+    let with_asking_on = untrusted();
+    app.state.computer_rpc().sync_confirmations(false);
+    let went = [with_asking_on, untrusted(), app.act("click \"Delete account\""), app.act("click Next")];
+    let seen = app.seen();
+    assert!(seen.iter().all(|seen| seen.ends_with('?')) && seen.len() == 4, "it was done without asking: {seen:?}, {went:?}");
+    assert!(went.iter().all(|said| said.contains("(declined: the person was asked '")), "{went:?}");
+    assert_eq!(judged()["auto_execute"], false, "somebody else judged it");
+
+    app.is().allows = Some(true);
+    assert_eq!(app.act("click Next"), "(ok, \"Next\", a button)", "their yes counts");
 }
 
 #[test]

@@ -44,6 +44,13 @@ public extension View {
     }
 }
 
+public extension ActorSeen {
+    /// The same for this AI when it connects anew, and tomorrow. What you choose for one AI is kept under it.
+    var lastingKey: String {
+        [canonicalKey ?? "", id, ActiveActors.shortName(for: name)].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? "xdive"
+    }
+}
+
 // MARK: - Active Actors Filtering & Ranking (Single Source of Truth)
 
 /// Filters and ranks the actor list so both the menu-bar popover and floating on-screen

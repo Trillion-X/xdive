@@ -127,6 +127,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var popoverMoveObserver: NSObjectProtocol?
     private var screenParamsObserver: NSObjectProtocol?
     private var popoverScreen: NSScreen?
+    /// The screen on which somebody is shown the icon, by a tour or in the first minute: the one they look at.
+    private var shownOn: CGDirectDisplayID?
     private var popoverLastBubbleSize = CGSize(width: PopoverView.fixedWidth, height: 200)
     private var headerDragStartMouse: CGPoint?
     private var headerDragStartTopLeft: CGPoint?
@@ -136,8 +138,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var surfaceViewerController: SurfaceViewerWindowController?
     private var handOver: HandOver?
     private var stepBack: StepBack?
-    private var firstMinute: FirstMinuteWindow?
+    private var firstMinute: (guide: FirstMinuteGuide, window: GuideWindow, looks: Looks)?
+    private var theatre: ShowTheatre?
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
+    private var shownPopover: NSWindow? { popoverPanel.flatMap { $0.isVisible ? $0 : nil } }
     var windows: [String: NSWindow] = [:]
     lazy var settingsNavigation: SettingsNavigationState = MainActor.assumeIsolated {
         SettingsNavigationState()
@@ -164,9 +168,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func openCommandBoxAction() {
-        if let firstMinute {
-            firstMinute.orderFrontRegardless()
-            MainActor.assumeIsolated { firstMinute.guide?.wave() }
+        if let firstMinute, MainActor.assumeIsolated({ state.tours.running == nil }) {
+            MainActor.assumeIsolated { firstMinute.window.wave() }
         } else if isPopoverShown {
             NSApp.activate(ignoringOtherApps: true)
             popoverPanel?.makeKeyAndOrderFront(nil)
@@ -282,12 +285,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
             }
-        state.showDisclosure = { [weak self] in self?.show("disclosure") }
+        // The first minute asks for this itself, in a step of its own.
+        state.showDisclosure = { [weak self] in if self?.firstMinute == nil { self?.show("disclosure") } }
         state.showMeRound = { [weak self] in
             self?.windows["settings"]?.close()
             MainActor.assumeIsolated { self?.beginFirstMinute() }
         }
-        state.openInteractiveGuide = { [weak self] in self?.openInteractiveGuide() }
+        MainActor.assumeIsolated {
+            state.startTour = { [weak self] in self?.startTour($0) }
+            state.tours.world = { [weak self, state] in
+                TourInApp(state: state, icon: { self?.statusItemButtonScreenFrame() }, click: { self?.statusItem?.button?.performClick(nil) }, popover: { self?.shownPopover }, room: { self?.stepBack }) { screen in
+                    switch screen {
+                    case "screen:xdive/pane-general": self?.showSettings(pane: .general)
+                    default: self?.openCommandBox()
+                    }
+                }
+            }
+        }
         state.openDrawingAndLayersToolbar = { [weak self] in
             self?.toggleScreenLayerInteractive()
         }
@@ -303,6 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.onOpenSurfaceViewer = { [weak self] actors in
             self?.openSurfaceViewer(actors: actors)
         }
+        RoomMessageToastController.shared.icon = { [weak self] in self?.statusItemButtonScreenFrame() }
         state.onPeerMessageToast = { [weak self] speakerID, speakerName, provider, harness, model, sessionTitle, text in
             Task { @MainActor in
                 RoomMessageToastController.shared.onReply = { [weak self] message in
@@ -342,6 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             self?.clampFloatingPopoverToVisibleDisplays()
+            MainActor.assumeIsolated { self?.firstMinuteMoves() }
         }
         Task { @MainActor [weak self] in
             await self?.state.partyPresence.refresh()
@@ -355,30 +371,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         DefaultMicrophoneWatch.start { [weak self] in self?.state.microphoneMayWorkAgain() }
         state.recordStatus()  // what `xdive-client doctor` reports for this app, not for a terminal
-        if state.onboarded {
-            state.connect()
-        } else {
-            MainActor.assumeIsolated { beginFirstMinute(from: state.firstMinuteBeat) }
+        switch state.start {
+        case .firstMinute(let beat): MainActor.assumeIsolated { beginFirstMinute(from: beat) }
+        case .work: state.connect()
         }
     }
 
-    /// xdive's own cursor comes out of its icon and shows you round. `from`: where it stopped the last time.
+    /// The lights go out, the film plays, and the steps follow on the same stage. `from`: where it stopped the last time; the film was
+    /// seen then.
     @MainActor func beginFirstMinute(from beat: String? = nil) {
-        firstMinute?.end()
-        let world = FirstMinuteInApp(state: state, statusItem: { [weak self] in self?.statusItem },
-                                     popover: { [weak self] in self?.popoverPanel.flatMap { $0.isVisible ? $0 : nil } }, room: { [weak self] in self?.stepBack })
-        let guide = FirstMinuteGuide(world: world, saved: beat), window = FirstMinuteWindow(guide)
+        state.tours.stop()
+        theatre?.end()
+        firstMinute?.looks.end()
+        firstMinute?.window.end()
+        let world = FirstMinuteInApp(state: state, icon: { [weak self] in self?.statusItemButtonScreenFrame() }, popover: { [weak self] in self?.shownPopover })
+        let guide = FirstMinuteGuide(world: world, saved: beat), window = GuideWindow(guide.pointer), looks = Looks()
         world.tell(guide)
-        guide.onEnd = { [weak self, weak window] in
-            window?.end()
+        world.window = { [weak window] in window }
+        guide.onEnd = { [weak self] in
+            looks.end()
+            window.end()
             world.end()
             self?.firstMinute = nil
+            self?.isShown()
         }
-        firstMinute = window
-        Task { @MainActor [weak window] in
+        // Without a screen there is nothing to see, and nobody to ask.
+        guard let theatre = ShowTheatre(name: world.person, guide: guide) else { return }
+        (firstMinute, self.theatre, shownOn) = ((guide, window, looks), theatre, theatre.display)
+        theatre.onSteps = { [weak state] in
+            guide.begin()
+            window.begin()
+            looks.begin {
+                guide.look()
+                if state?.tours.running == nil { window.lie(guide.stage == nil ? .byDay : .overTheDark) }
+                guard case .keys? = guide.card?.shows else { return guide.minute.beat == .hi ? guide.look.seconds.looks / 4 : guide.look.seconds.looks }
+                guide.keysAre(NSEvent.modifierFlags)
+                return 0.05
+            }
+        }
+        theatre.onEnd = { [weak self, weak theatre] in if self?.theatre === theatre { self?.theatre = nil } }
+        Task { @MainActor [weak theatre] in
             try? await Task.sleep(for: .seconds(guide.look.seconds.starts))
-            window?.begin()
+            if beat == nil { theatre?.play() } else { theatre?.goOn() }
         }
+    }
+
+    /// Its screen was unplugged or has another size now: it goes on at the same step, where the pointer is.
+    @MainActor private func firstMinuteMoves() {
+        guard let theatre, !theatre.hasItsScreen, let guide = firstMinute?.guide else { return }
+        beginFirstMinute(from: theatre.isFilm ? nil : guide.minute.beat?.rawValue)
     }
 
     /// Opening xdive again (Dock, Finder, Spotlight) opens or focuses the command box,
@@ -410,7 +451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let startFloating = savedPlacement.isFloating
         let buttonFrame = statusItemButtonScreenFrame()
         let activeScreen: NSScreen? = {
-            if !startFloating, let s = statusItem?.button?.window?.screen { return s }
+            if !startFloating, let s = menuBarScreen { return s }
             return NSScreen.main ?? NSScreen.screens.first
         }()
         guard let screen = activeScreen else {
@@ -537,7 +578,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.onUserDragEnded = { [weak self] in self?.handleFloatingPanelDragEnded() }
         panel.topPinnedFrameAdjuster = { [weak self, weak panel] proposed in
             guard let self else { return proposed }
-            let activeScreen = (!self.popoverAnchor.isFloating ? self.statusItem?.button?.window?.screen : nil)
+            let activeScreen = (!self.popoverAnchor.isFloating ? self.menuBarScreen : nil)
                 ?? self.popoverScreen ?? panel?.screen ?? NSScreen.main
             guard let visible = activeScreen?.visibleFrame else { return proposed }
             let btnFrame = self.popoverAnchor.isFloating ? nil : self.statusItemButtonScreenFrame()
@@ -583,7 +624,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     openHarnessesSettings: { [weak self] kind in
                         self?.showSettings(pane: .harnesses, harnessKindFilter: kind)
                     },
-                    openGuide: { [weak self] in self?.openInteractiveGuide() },
                     maximumHeight: CommandBox.maxHeight(visibleFrame: screen.visibleFrame),
                     preferredWidth: preferredWidth,
                     preferredHeight: preferredHeight,
@@ -711,7 +751,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
               let startSize = resizeStartBubbleSize,
               let startFrame = resizeStartFrame else { return }
 
-        let screen = statusItem?.button?.window?.screen ?? popoverScreen ?? panel.screen ?? NSScreen.main
+        let screen = menuBarScreen ?? popoverScreen ?? panel.screen ?? NSScreen.main
         let screenMaxHeight = screen.map { CommandBox.maxHeight(visibleFrame: $0.visibleFrame) }
 
         let dx = mouseLocation.x - startMouse.x
@@ -908,10 +948,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The screen in whose menu bar the icon is meant now.
+    private var menuBarScreen: NSScreen? { shownOn.flatMap(Displays.screen) ?? statusItem?.button?.window?.screen }
+
     private func statusItemButtonScreenFrame() -> CGRect? {
         guard let b = statusItem?.button, let w = b.window else { return nil }
-        return w.convertToScreen(b.convert(b.bounds, to: nil))
+        let frame = w.convertToScreen(b.convert(b.bounds, to: nil))
+        guard let own = w.screen, let other = menuBarScreen, other != own else { return frame }
+        return CommandBox.button(frame, on: own.frame, also: other.frame, visible: other.visibleFrame)
     }
+
+    /// Nobody is shown the icon any more, so it's meant where macOS says it is. An open popover stays where it hangs.
+    private func isShown() { if firstMinute == nil, MainActor.assumeIsolated({ state.tours.running == nil }), !isPopoverShown { shownOn = nil } }
 
     private func installPopoverDismissMonitors(panel: PopoverPanel) {
         removePopoverDismissMonitors()
@@ -923,7 +971,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if let btn = self.statusItemButtonScreenFrame(), btn.contains(clickLoc) {
                 return
             }
-            if NSApp.windows.contains(where: { $0 is ScreenLookHoverPopoverPanel && $0.isVisible && $0.frame.contains(clickLoc) }) {
+            if NSApp.windows.contains(where: { ($0 is ScreenLookHoverPopoverPanel || $0 is GuideWindow) && $0.isVisible && $0.frame.contains(clickLoc) }) {
                 return
             }
             self.closePopover()
@@ -945,7 +993,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             if let w = event.window,
                panel.childWindows?.contains(w) == true
-                   || w is ScreenLookHoverPopoverPanel
+                   || w is ScreenLookHoverPopoverPanel || w is GuideWindow
                    || w.className.contains("ActorHoverGlancePanel")
                    || w.className.contains("Menu") {
                 return event
@@ -1016,6 +1064,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popoverHostController = nil
         popoverScreen = nil
         state.setPopoverOpen(false)
+        isShown()
     }
 
     /// Re-anchors the open `PopoverPanel` whenever SwiftUI content grows or shrinks
@@ -1024,7 +1073,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func repositionPopover(bubbleSize: CGSize) {
         guard let panel = popoverPanel else { return }
         if panel.isUserResizing || panel.isUserDragging { return }
-        let screen = (!popoverAnchor.isFloating ? statusItem?.button?.window?.screen : nil)
+        let screen = (!popoverAnchor.isFloating ? menuBarScreen : nil)
             ?? popoverScreen ?? panel.screen ?? NSScreen.main
         let screenMaxHeight = screen.map { CommandBox.maxHeight(visibleFrame: $0.visibleFrame) } ?? PopoverView.maxHeight
         let expandedSectionOpen = state.coordinatorChatExpanded || state.addPeerLauncherOpen
@@ -1075,7 +1124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// so `frame.maxY` stays glued below the menu-bar icon with exact clamped `arrowOffsetX`.
     func keepPopoverOnScreen() {
         guard let panel = popoverPanel,
-              let screen = statusItem?.button?.window?.screen ?? popoverScreen ?? panel.screen,
+              let screen = menuBarScreen ?? popoverScreen ?? panel.screen,
               let buttonFrame = statusItemButtonScreenFrame() else { return }
         let pinned = ScreenLookDockMath.topPinnedFrame(
             currentFrame: panel.frame,
@@ -1111,11 +1160,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     var commandBoxPresentation: CommandBox.Presentation {
-        guard let b = statusItem?.button, let w = b.window else { return .floating }
-        let frame = w.convertToScreen(b.convert(b.bounds, to: nil))
-        let screen = w.screen
+        guard let w = statusItem?.button?.window else { return .floating }
+        let screen = menuBarScreen
         let notch = screen.flatMap { CommandBox.notch(leftArea: $0.auxiliaryTopLeftArea, rightArea: $0.auxiliaryTopRightArea) }
-        return CommandBox.presentation(button: frame, visible: w.occlusionState.contains(.visible),
+        return CommandBox.presentation(button: statusItemButtonScreenFrame(), visible: w.occlusionState.contains(.visible),
                                        screen: screen?.frame, notch: notch)
     }
 
@@ -1356,12 +1404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         screenLayerItem.keyEquivalentModifierMask = [.command, .shift]
         screenLayerItem.target = self
         m.addItem(screenLayerItem)
-        let momentTour = NSMenuItem(title: "Walk me through this…", action: #selector(startMomentTourAction), keyEquivalent: "")
-        momentTour.target = self
-        m.addItem(momentTour)
-        let guide = NSMenuItem(title: "Interactive Guide…", action: #selector(openInteractiveGuide), keyEquivalent: "")
-        guide.target = self
-        m.addItem(guide)
+        MainActor.assumeIsolated { if !state.tours.all.isEmpty { m.addItem(toursMenu()) } }
         let settings = NSMenuItem(title: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
         settings.target = self
         m.addItem(settings)
@@ -1381,12 +1424,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         state.overlay.screenLayer.toggleInteractive()
     }
 
-    @objc func startMomentTourAction() {
+    @MainActor @objc func startTourOfMenu(_ item: NSMenuItem) { (item.representedObject as? Tour).map(startTour) }
+
+    /// The boxes that are open go, and the tour opens what it needs.
+    @MainActor func startTour(_ tour: Tour) {
         closePopover()
         commandPanel?.orderOut(nil)
-        Task { @MainActor [weak self] in
-            await self?.state.startMomentTour()
+        shownOn = Displays.containing(Displays.pointer)?.id
+        Task { await state.tours.start(tour) { [weak self] in self?.isShown() } }
+    }
+
+    @MainActor private func toursMenu() -> NSMenuItem {
+        let item = NSMenuItem(title: "Tours", action: nil, keyEquivalent: ""), menu = NSMenu()
+        for tour in state.tours.all {
+            let one = NSMenuItem(title: tour.title, action: #selector(startTourOfMenu(_:)), keyEquivalent: "")
+            (one.target, one.representedObject) = (self, tour)
+            menu.addItem(one)
         }
+        item.submenu = menu
+        return item
     }
 
     func showSettings(pane: SettingsView.Pane, harnessKindFilter: String? = nil) {
@@ -1403,41 +1459,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                   home: URL = FileManager.default.homeDirectoryForCurrentUser) -> String {
         let port = listeningPort ?? BrainLaunch.sessionURL(brainURL)?.port ?? 8765
         return home.appendingPathComponent(".xdive/control-\(port).sock").path
-    }
-
-    /// Returnable, self-demonstrating interactive guide powered by canonical tools/guided-tours,
-    /// with an immediate in-app Screen Look walkthrough window whenever the daemon tour is unavailable.
-    @objc func openInteractiveGuide() {
-        closePopover()
-        commandPanel?.orderOut(nil)
-        state.momentTourNote = "Opening guided tour…"
-        let sockPath = Self.controlSocketPath(listeningPort: state.brain.listeningPort, brainURL: state.brainURL)
-        let send = state.controlSocketSend
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            if let reply = try? await send(
-                sockPath,
-                [
-                    "op": "tour",
-                    "action": "start",
-                    "tour_id": "xdive-quickstart",
-                    "demonstrate": true,
-                ],
-                3.0
-            ), (reply["ok"] as? Bool) == true {
-                self.state.momentTourNote = "Started guided walkthrough."
-                return
-            }
-            self.showGuidedWalkthroughWindow()
-            self.state.momentTourNote = "Opened guided tour."
-        }
-    }
-
-    func showGuidedWalkthroughWindow() {
-        openWindow("guide") { [weak self] in
-            self?.windows["guide"]?.close()
-            self?.windows["guide"] = nil
-        }
     }
 
     /// "Watch live": the live-watch page of the newest running job, in the default browser (this Mac only).
@@ -1565,6 +1586,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             w.center()
             windows[name] = w
         }
+        // What a tour opens comes to the screen the tour is on.
+        if let screen = shownOn.flatMap(Displays.screen), !screen.frame.contains(NSPoint(x: w.frame.midX, y: w.frame.midY)) {
+            w.setFrameOrigin(NSPoint(x: (screen.visibleFrame.midX - w.frame.width / 2).rounded(), y: (screen.visibleFrame.midY - w.frame.height / 2).rounded()))
+        }
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -1587,7 +1612,6 @@ enum AppWindows {
         "screen:xdive/settings": .settings,
         "screen:xdive/history": .settings,
         "screen:xdive/disclosure": Frame(title: "What xdive sends"),
-        "screen:xdive/guide": Frame(title: "xdive Guided Tour", style: [.titled, .closable]),
         "screen:xdive/default-window": Frame(),
     ]
 
@@ -1599,7 +1623,7 @@ enum AppWindows {
         MainActor.assumeIsolated {
             let screens = ScreenOpener()
             screens.finished(address, screen)
-            return NSHostingController(rootView: screens.view(address))
+            return NSHostingController(rootView: screens.marked(address))
         }
     }
 
@@ -1621,7 +1645,6 @@ enum AppWindows {
             }
             screens.finished("screen:xdive/history") { SettingsView(state: state, initialPane: .history) }
             screens.finished("screen:xdive/disclosure") { DisclosureView(state: state, done: done) }
-            screens.finished("screen:xdive/guide") { GuidedWalkthroughView(onClose: done) }
             screens.finished("screen:xdive/default-window") { PopoverView(state: state, showArrow: false).background(P.surface) }
             return NSHostingController(rootView: screens.view(address))
         }

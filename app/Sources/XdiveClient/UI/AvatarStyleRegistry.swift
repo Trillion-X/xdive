@@ -268,7 +268,7 @@ public struct AvatarStyleDefinition: Hashable, Identifiable, Sendable, Equatable
     }
 }
 
-/// DATA-driven user avatar style preference backed by `AvatarStyleRegistry` (never a hardcoded 2-case enum).
+/// One of the styles in `AvatarStyleRegistry` (never a hardcoded 2-case enum).
 /// Preserves legacy `"notion"` persistence compatibility by mapping it cleanly to `"illustrated-character"`.
 public struct AvatarStylePreference: RawRepresentable, Hashable, Identifiable, Sendable, Equatable, Codable {
     public let rawValue: String
@@ -276,8 +276,8 @@ public struct AvatarStylePreference: RawRepresentable, Hashable, Identifiable, S
     public var id: String { rawValue }
     public var canonicalId: String { Self.normalize(rawValue) }
 
-    /// Storage key persisted in `UserDefaults`.
-    public static let storageKey = "xdive.avatarStyle"
+    /// Where the one family for everybody is kept. Nothing there: everybody's character comes from any family.
+    public static let storageKey = "xdive.avatarFamily"
 
     // Canonical built-in & bundled DATA style IDs
     public static let illustratedCharacter = AvatarStylePreference(rawValue: "illustrated-character")
@@ -328,10 +328,8 @@ public struct AvatarStylePreference: RawRepresentable, Hashable, Identifiable, S
     public static func load(
         from defaults: UserDefaults = AvatarStyleStore.defaults,
         registry: AvatarStyleRegistry = .shared
-    ) -> AvatarStylePreference {
-        guard let raw = defaults.string(forKey: storageKey) else {
-            return .illustratedCharacter
-        }
+    ) -> AvatarStylePreference? {
+        guard let raw = defaults.string(forKey: storageKey) else { return nil }
         let parsed = AvatarStylePreference(rawValue: raw)
         if let matched = registry.matchingDefinition(for: parsed) {
             return matched.preference
@@ -341,9 +339,6 @@ public struct AvatarStylePreference: RawRepresentable, Hashable, Identifiable, S
         return trimmed.isEmpty ? .illustratedCharacter : parsed
     }
 
-    public func save(to defaults: UserDefaults = AvatarStyleStore.defaults) {
-        defaults.set(rawValue, forKey: Self.storageKey)
-    }
 }
 
 /// Canonical DATA-driven registry loaded from bundled `Resources/AvatarStyles/styles.json`
@@ -864,6 +859,42 @@ public struct AvatarCharacter: Hashable, Sendable {
     public var style: AvatarStylePreference { AvatarStylePreference(rawValue: set) }
 }
 
+/// A family of characters is a list of names, and an AI can have any of any list.
+struct Family {
+    let id: String
+    let names: [String]
+
+    /// Everybody's characters come from these. The emoji are mostly things, bare shapes have no eyes and the 3D figures need a
+    /// stage of their own, so those are only there to choose.
+    static func all(of styles: [AvatarStyleDefinition]) -> [Family] {
+        styles.compactMap { style in
+            switch style.kind {
+            case .imagePack where !style.everyEmoji: Family(id: style.id, names: style.packAvatarURLs.map { $0.deletingPathExtension().lastPathComponent })
+            // Drawn by a number, as many as look different.
+            case .illustratedCharacter, .globs: Family(id: style.id, names: numbers(in: style))
+            default: nil
+            }
+        }
+        .filter { !$0.names.isEmpty }
+    }
+
+    static func numbers(in style: AvatarStyleDefinition) -> [String] {
+        var looks = Set<String>()
+        return (1 ... 48).map(String.init).filter { looks.insert(AvatarStyleStore.look(of: $0, in: style)).inserted }
+    }
+
+    /// A character for somebody: from a family that few of the others have, and one that none of them has. Without the others it is
+    /// always the same.
+    static func pick(for key: String, of families: [Family], besides others: [AvatarCharacter]) -> AvatarCharacter? {
+        func order(_ words: String) -> UInt32 { LivingCharacterTraits.fnv1a32("\(words) \(key)") }
+        let count = Dictionary(grouping: others, by: \.set).mapValues(\.count), taken = Set(others.map(\.name))
+        let ranked = families.map { (family: $0, count: count[$0.id] ?? 0, order: order($0.id)) }
+        guard let family = ranked.min(by: { ($0.count, $0.order) < ($1.count, $1.order) })?.family else { return nil }
+        let start = Int(order("one") % UInt32(family.names.count)), names = family.names[start...] + family.names[..<start]
+        return (names.first { !taken.contains($0) } ?? names.first).map { AvatarCharacter(set: family.id, name: $0) }
+    }
+}
+
 /// Reactive preference store so switching avatar styles in Settings updates every live
 /// `LivingActorAvatar` and `ActorIdentityStack` instantaneously across the entire app,
 /// and dropping new custom packs into `~/.xdive/avatar-styles/<slug>/` surfaces them live.
@@ -877,16 +908,21 @@ public final class AvatarStyleStore: ObservableObject {
     private var directoryWatcherSource: DispatchSourceFileSystemObject?
     private var watchedDirectoryFD: CInt = -1
 
-    @Published public var style: AvatarStylePreference {
+    /// One family for everybody without a character of their own. Nil, as everybody starts: each has one from any family.
+    @Published public var style: AvatarStylePreference? {
         didSet {
             guard style != oldValue else { return }
-            style.save(to: instanceDefaults)
-            readFaces()
-            know(here)
+            instanceDefaults.set(style?.rawValue, forKey: AvatarStylePreference.storageKey)
+            giveAnew()
         }
     }
 
-    @Published public private(set) var availableStyles: [AvatarStyleDefinition]
+    @Published public private(set) var availableStyles: [AvatarStyleDefinition] {
+        didSet {
+            families = Family.all(of: availableStyles)
+            if style == nil { giveAnew() }
+        }
+    }
 
     /// The pictures AIs have, under every name a view may draw one by. Every face watches this store.
     @Published public private(set) var characters: [String: AvatarCharacter] = [:]
@@ -903,6 +939,7 @@ public final class AvatarStyleStore: ObservableObject {
         self.instanceDefaults = defaults
         self.registry = registry
         self.availableStyles = registry.styles
+        families = Family.all(of: registry.styles)
         self.style = AvatarStylePreference.load(from: defaults, registry: registry)
         readFaces()
         startWatchingUserPacksDirectoryIfPresent()
@@ -961,10 +998,10 @@ public final class AvatarStyleStore: ObservableObject {
         here = actors
         let known = Self.under(characters, actors) { AvatarCharacter($0.character) }
         if known != characters { characters = known }
-        let keys = actors.map(Self.lastingKey), all = giving(keys)
+        let keys = actors.map(\.lastingKey), all = giving(keys)
         if all.count > own.count { keep(all, of: keys) }
-        let drawn = Self.under(faces, actors) { all[Self.lastingKey($0)] }
-        if drawn != faces { faces = drawn }
+        let drawn = Self.under(faces, actors) { all[$0.lastingKey] }
+        if drawn != faces { (faces, given) = (drawn, [:]) }
     }
 
     /// One more, or one of them anew.
@@ -984,53 +1021,68 @@ public final class AvatarStyleStore: ObservableObject {
 
     // MARK: One face for each AI
 
-    /// The face of each AI, under every name a view may draw one by: its lasting key, with "#v3" behind it when somebody here
-    /// already looked like that. It is the same in the menu, at its cursor and in the bell, after it connects anew and tomorrow.
+    /// The face of each AI, under every name a view may draw one by: its lasting key, with its character behind it
+    /// ("#flat-cool-animals/fox"), or in one family "#v3" when somebody here already looked like that. It is the same in the menu,
+    /// at its cursor and in the bell, after it connects anew and tomorrow.
     @Published private var faces: [String: String] = [:]
     /// The faces of everybody who was ever here, oldest first, and the same by lasting key. Each style has its own: two that
     /// differ in one can be alike in another.
     private var met: [String] = []
     private var own: [String: String] = [:]
     private var here: [ActorSeen] = []
-    private static let facesKey = "xdive.faces", mostFaces = 500
+    private static let facesKey = "xdive.faces", mostFaces = 500, anyFamily = "any-family"
 
     /// The face to draw for whatever name a view has.
     public func face(for actorId: String) -> String { faces[actorId.lowercased()] ?? own[actorId] ?? actorId }
 
     /// The face each of these has, or would get, by row.
     public func faces(of actors: [ActorSeen]) -> [String: String] {
-        let keys = actors.map(Self.lastingKey), all = giving(keys)
+        let keys = actors.map(\.lastingKey), all = giving(keys)
         return Dictionary(zip(actors, keys).map { ($0.id, all[$1] ?? $1) }, uniquingKeysWith: { first, _ in first })
     }
 
-    private static func lastingKey(_ actor: ActorSeen) -> String {
-        [actor.canonicalKey ?? "", actor.id, ActiveActors.shortName(for: actor.name)].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .first { !$0.isEmpty } ?? "xdive"
+    /// Where the key ends and what it was given begins. "Codex #2" is a name and nothing was given to it.
+    private static func mark(in face: String) -> String.Index? {
+        face.indices.last { at in
+            guard face[at] == "#" else { return false }
+            let given = face[face.index(after: at)...]
+            return given.first == "v" && Int(given.dropFirst()) != nil || AvatarCharacter(String(given)) != nil
+        }
     }
 
-    private static func key(ofFace face: String) -> String {
-        face.range(of: "#v", options: .backwards).map { String(face[..<$0.lowerBound]) } ?? face
+    private static func key(ofFace face: String) -> String { mark(in: face).map { String(face[..<$0]) } ?? face }
+
+    private static func character(ofFace face: String) -> AvatarCharacter? {
+        mark(in: face).flatMap { AvatarCharacter(String(face[face.index(after: $0)...])) }
     }
 
     /// Everybody's faces, with one for each of these who has none: unlike those of the others here, while there are enough.
     private func giving(_ keys: [String]) -> [String: String] {
         var all = own
         guard keys.contains(where: { all[$0] == nil }) else { return all }
-        let style = registry.definition(for: style)
-        var looks = Set(keys.compactMap { all[$0] }.map { look(of: $0, in: style) })
+        guard let style = style.map(registry.definition(for:)) else {
+            var worn = keys.compactMap { characters[$0.lowercased()] ?? all[$0].flatMap(Self.character(ofFace:)) }
+            for key in keys where all[key] == nil {
+                guard let one = Family.pick(for: key, of: families, besides: worn) else { break }
+                all[key] = "\(key)#\(one.text)"
+                worn.append(one)
+            }
+            return all
+        }
+        var looks = Set(keys.compactMap { all[$0] }.map { Self.look(of: $0, in: style) })
         for key in keys where all[key] == nil {
-            let face = (0 ... 48).lazy.map { $0 == 0 ? key : "\(key)#v\($0)" }.first { !looks.contains(self.look(of: $0, in: style)) } ?? key
+            let face = (0 ... 48).lazy.map { $0 == 0 ? key : "\(key)#v\($0)" }.first { !looks.contains(Self.look(of: $0, in: style)) } ?? key
             all[key] = face
-            looks.insert(look(of: face, in: style))
+            looks.insert(Self.look(of: face, in: style))
         }
         return all
     }
 
     /// What tells two faces of a style apart at a glance.
-    private func look(of face: String, in style: AvatarStyleDefinition) -> String {
+    fileprivate static func look(of face: String, in style: AvatarStyleDefinition) -> String {
         switch style.kind {
         case .imagePack: return ImagePackAvatarRenderer.resolve(actorId: face, definition: style)?.characterId ?? face
-        case .vrm: return "\(VrmActorTraits.forActor(face, registry: registry).paletteIndex)"
+        case .vrm: return "\(VrmActorTraits.forActor(face).paletteIndex)"
         case .globs: return "\(GlobCharacterTraits.forActor(face).kind)"
         case .generated:
             let one = GeometricActorTraits.forActor(face)
@@ -1056,23 +1108,43 @@ public final class AvatarStyleStore: ObservableObject {
         }
         own = Dictionary(met.map { (Self.key(ofFace: $0), $0) }, uniquingKeysWith: { first, _ in first })
         var kept = instanceDefaults.dictionary(forKey: Self.facesKey) ?? [:]
-        kept[style.canonicalId] = met
+        kept[style?.canonicalId ?? Self.anyFamily] = met
         instanceDefaults.set(kept, forKey: Self.facesKey)
     }
 
     private func readFaces() {
-        met = instanceDefaults.dictionary(forKey: Self.facesKey)?[style.canonicalId] as? [String] ?? []
+        met = instanceDefaults.dictionary(forKey: Self.facesKey)?[style?.canonicalId ?? Self.anyFamily] as? [String] ?? []
+        // Whose family is gone gets another.
+        if style == nil { met.removeAll { face in !families.contains { $0.id == Self.character(ofFace: face)?.set } } }
         own = Dictionary(met.map { (Self.key(ofFace: $0), $0) }, uniquingKeysWith: { first, _ in first })
-        faces = [:]
+        (faces, given) = ([:], [:])
     }
 
-    /// The one place where the name a view draws an AI by becomes that AI's set and picture. `nil`: everybody's style.
-    public func character(for actorId: String) -> AvatarCharacter? {
-        guard !characters.isEmpty || !tryingOn.isEmpty else { return nil }
-        let key = Self.key(ofFace: actorId).lowercased()
-        guard let found = tryingOn[key] ?? characters[key], registry.matchingDefinition(for: found.style) != nil else { return nil }
-        return found
+    private func giveAnew() {
+        readFaces()
+        know(here)
     }
+
+    /// The one place where the name a view draws an AI by becomes that AI's set and picture. `nil`: the one family for everybody.
+    public func character(for actorId: String) -> AvatarCharacter? {
+        if !tryingOn.isEmpty, let tried = tryingOn[Self.key(ofFace: actorId).lowercased()] { return tried }
+        return worn(by: actorId)
+    }
+
+    /// The same without what is only tried on now: the one somebody chose, or else the one it was given.
+    public func worn(by actorId: String) -> AvatarCharacter? {
+        if !characters.isEmpty, let chosen = characters[Self.key(ofFace: actorId).lowercased()], registry.matchingDefinition(for: chosen.style) != nil { return chosen }
+        guard style == nil else { return nil }
+        if let known = given[actorId] { return known }
+        // Somebody nobody here knows has one too, always the same.
+        let one = Self.character(ofFace: face(for: actorId)) ?? Family.pick(for: Self.key(ofFace: actorId), of: families, besides: [])
+        given[actorId] = one
+        return one
+    }
+
+    /// The families characters are given from, and what each name was given, so that a moving face only looks it up.
+    private var families: [Family]
+    private var given: [String: AvatarCharacter] = [:]
 
     /// Shows a picture on an AI without keeping it. `nil` puts its own back.
     public func tryOn(_ character: AvatarCharacter?, for actor: ActorSeen) {

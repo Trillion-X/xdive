@@ -1,13 +1,13 @@
 import Foundation
 
-/// The first minute with xdive: its own cursor comes out of its icon and says one thing at a time. What it asks depends only on
-/// what is true here right now, so nothing is asked twice. A beat is over when it really happened, or when the person says
-/// "later", and never comes back. The words are rows of `first-minute.json`.
+/// The first minute with xdive, after its film: one thing at a time. What it asks depends only on what is true here right now, so
+/// nothing is asked twice. A beat is over when it really happened, or when the person says "later", and never comes back. The words
+/// are rows of `first-minute.json`.
 public struct FirstMinute: Equatable, Sendable {
     public enum Beat: String, CaseIterable, Sendable {
-        /// Who it is, and the AI apps it found here: shall they come?
+        /// The AI apps it found here: shall they come?
         case hello
-        /// Nobody is at work here, so one is called: words to paste into a chat with an AI.
+        /// Nobody is at work here, so one of them is started and comes by itself. One that cannot be started is called with a line to paste.
         case call
         /// Somebody is at work: click their cursor and write.
         case hi
@@ -17,10 +17,14 @@ public struct FirstMinute: Equatable, Sendable {
         case eyes
         /// The microphone.
         case ears
-        /// Circle something and ask about it.
-        case circle
-        /// Step back to where everybody is.
-        case room
+        /// How your AI sounds.
+        case voice
+        /// What your AIs call you.
+        case you
+        /// Everything is there: the lights go up, and it is your desktop again.
+        case ready
+        /// A tour shows them round: what is said then are the rows of the tour.
+        case round
         case bye
     }
 
@@ -30,22 +34,29 @@ public struct FirstMinute: Equatable, Sendable {
         /// The person agreed to everybody who would get something of theirs.
         public var agreed: Bool
         public var hands: Bool, eyes: Bool, ears: Bool
+        /// Voices can be heard on this computer.
+        public var hasVoices: Bool
+        /// They have just let it hear them, and try that.
+        public var isTrying = false
+        /// They want to be shown round.
+        public var wantsRound = false
+        /// They said yes to their AIs. With "later" none of them is started.
+        public var wantsThem = true
 
-        public init(somebodyIsHere: Bool = false, agreed: Bool = false, hands: Bool = false, eyes: Bool = false, ears: Bool = false) {
-            (self.somebodyIsHere, self.agreed, self.hands, self.eyes, self.ears) = (somebodyIsHere, agreed, hands, eyes, ears)
+        public init(somebodyIsHere: Bool = false, agreed: Bool = false, hands: Bool = false, eyes: Bool = false, ears: Bool = false, hasVoices: Bool = false) {
+            (self.somebodyIsHere, self.agreed, self.hands, self.eyes, self.ears, self.hasVoices) = (somebodyIsHere, agreed, hands, eyes, ears, hasVoices)
         }
 
         func ask(for beat: Beat) -> Bool {
             switch beat {
-            case .hello, .bye: true
-            case .call: !somebodyIsHere
+            case .hello, .you, .ready, .bye: true
+            case .call: !somebodyIsHere && wantsThem
             case .hi: somebodyIsHere
             case .hands: !hands
             case .eyes: !agreed || !eyes
-            case .ears: !ears
-            // Its keys work in every app only with hands, and without eyes there is nothing to ask about and nobody to see.
-            case .circle: hands && eyes && agreed
-            case .room: hands && eyes
+            case .ears: !ears || isTrying
+            case .voice: hasVoices
+            case .round: wantsRound
             }
         }
     }

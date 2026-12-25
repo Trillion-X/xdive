@@ -94,7 +94,7 @@ let package = Package(
                 .product(name: "ShareLiveData", package: "ShareLiveData", condition: .when(platforms: [.macOS])),
                 .product(name: "WebRTC", package: "WebRTC", condition: .when(platforms: [.macOS])),
             ],
-            resources: [.process("Resources"), .copy("AvatarPacks"), .copy("mac-look"), .copy("mac-look-app")],
+            resources: [.process("Resources"), .copy("AvatarPacks"), .copy("mac-look"), .copy("mac-look-app"), .copy("mac-look-stage")],
             swiftSettings: v5,
             linkerSettings: [
                 .linkedFramework("ScreenCaptureKit"),
@@ -128,7 +128,9 @@ let package = Package(
                 .product(name: "TrillionScreens", package: "ScreenLookMacChrome"),
             ],
             // The screen list stays at the project root, and the app ships that same file.
-            resources: [.copy("Resources/HoloFoil.metal"), .copy("Resources/notification-kinds.json"), .copy("Resources/notice-symbols.json"), .copy("../../../screens-in-this-project.json")],
+            resources: [.copy("Resources/HoloFoil.metal"), .copy("Resources/ShowLight.metal"), .copy("Resources/show-score.m4a"), .copy("Resources/show-waits.m4a"), .copy("Resources/show-comes.m4a"),
+                        .copy("Resources/show-under.m4a"), .copy("Resources/show-bells.m4a"), .copy("Resources/show-ready.m4a"),
+                        .copy("Resources/CalSans.ttf"), .copy("Resources/CalSans-OFL.txt"), .copy("Resources/notification-kinds.json"), .copy("Resources/notice-symbols.json"), .copy("../../../screens-in-this-project.json")],
             swiftSettings: v5,
             linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security"), .linkedFramework("Metal"), .linkedFramework("WebKit")]
         ),

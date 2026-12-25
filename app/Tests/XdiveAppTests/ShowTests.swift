@@ -1,0 +1,147 @@
+import AppKit
+import ScreenLookMacChrome
+import SwiftUI
+import Testing
+@testable import XdiveApp
+@testable import XdiveClient
+@testable import XdiveCore
+
+/// The film of the first minute: its rows hold together on every screen, and every way through it ends where the person goes on.
+@Suite struct ShowTests {
+    private static let show: Show = {
+        let file = Bundle.xdiveClient.file("show.json", in: "mac-look-app")!
+        return try! JSONDecoder().decode(Show.self, from: Data(contentsOf: file))
+    }()
+    private var show: Show { Self.show }
+    /// A laptop, a wide screen, a very wide one, one that stands on its side, and a small one.
+    private static let screens = [CGSize(width: 1728, height: 1117), CGSize(width: 2560, height: 1440), CGSize(width: 3440, height: 1440), CGSize(width: 1080, height: 1920), CGSize(width: 1024, height: 768)]
+
+    private func stage(_ size: CGSize, x: Double = 0.4, y: Double = 0.42) -> ShowStage {
+        ShowStage(size: size, pointer: CGPoint(x: size.width * x, y: size.height * y))
+    }
+
+    @Test @MainActor func `every row speaks of somebody who is in it, and of a motion there is`() throws {
+        let people = Set(show.cast.keys), motions: MotionsLook = MacLook.current.rows(), known = Set(motions.rows.keys)
+        for who in show.moves.map(\.who) + show.acts.map(\.who) + show.cards.map(\.who) { #expect(people.contains(who) || who == "you", "\(who)") }
+        for does in show.acts.compactMap(\.does) { #expect(known.contains(does), "\(does)") }
+        for player in show.cast.values {
+            #expect(ShowFaces.shipped.image(player.logo ?? player.picture ?? "") != nil, "\(player.name) has no face in the app")
+        }
+    }
+
+    @Test(arguments: screens) func `everybody stays on the screen once they have come`(size: CGSize) {
+        let stage = stage(size), all = CGRect(origin: .zero, size: size)
+        for time in stride(from: 16.0, to: 60.9, by: 0.1) {
+            for one in show.seen(at: time, alive: time, on: stage) where one.here == 1 && show.moves.contains(where: { $0.who == one.who && $0.at + $0.takes < time }) {
+                #expect(all.contains(one.tip), "\(one.who) at \(time) is at \(one.tip)")
+            }
+        }
+    }
+
+    /// Every word on every card is on the screen: a card without room on the right turns to the left.
+    @Test(arguments: screens) func `no card runs off the screen`(size: CGSize) throws {
+        let look: CursorLook = MacLook.current.rows(), stage = stage(size), all = CGRect(origin: .zero, size: size), big = show.size * stage.unit
+        for card in show.cards where card.who != "you" && show.back(at: card.at) == nil {
+            let name = try #require(show.cast[card.who]?.name), wide = ShowPicture.wide(name, says: card.says, look, size: big)
+            for time in stride(from: card.at + 0.3, to: card.until, by: 0.1) {
+                guard let one = show.seen(at: time, alive: time, on: stage).first(where: { $0.who == card.who }), one.speed.dx.magnitude < 400 * stage.unit else { continue }
+                let side = show.side(of: card.who, at: time, on: stage) { ShowPicture.wide(name, says: $0.says, look, size: big) }
+                let near = look.sized(big).arrow.width, from = side > 0.5 ? one.tip.x + near - wide : one.tip.x, to = side > 0.5 ? one.tip.x + near : one.tip.x + wide
+                #expect(from >= 0 && to <= all.maxX, "\(name)'s \"\(card.says ?? name)\" at \(time) runs from \(from) to \(to) of \(size.width)")
+            }
+        }
+    }
+
+    /// Its words run away from the arrow, and the face stays there. In the first film it lay on the first letters of the name.
+    @Test @MainActor func `a card that turns to the left keeps the face at its arrow`() throws {
+        let size = Self.screens[0], stage = stage(size), look: CursorLook = MacLook.current.rows(), big = show.size * stage.unit
+        let card = try #require(show.cards.first { $0.who == "codex" && $0.says != nil }), time = card.at + 1, now = ShowNow(show, at: time, on: stage, name: "Sam")
+        #expect(show.side(of: card.who, at: time, on: stage) { ShowPicture.wide("Codex", says: $0.says, look, size: big) } == 1, "it turns here")
+        let tip = try #require(now.seen.first { $0.who == card.who }).tip, at = ShowPicture.face(look, big, onLeft: true), wide = look.card.face * big
+        let picture = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: ShowPicture(show: show, now: now, faces: .shipped, isStill: true)).cgImage))
+        // Between the logo and the rim everything is white.
+        let white = (0..<8).filter { part in
+            let out = (Double(part) + 0.5) * .pi / 4, x = tip.x + at.x + cos(out) * wide * 0.375, y = tip.y + at.y + sin(out) * wide * 0.375
+            return picture.colorAt(x: Int(x), y: Int(y)).map { $0.brightnessComponent > 0.9 && $0.alphaComponent > 0.9 } ?? false
+        }
+        #expect(white.count >= 7, "the face isn't there: \(white)")
+    }
+
+    /// Wherever their pointer is, even in a corner.
+    @Test(arguments: [(0.0, 0.0), (1.0, 1.0), (0.5, 0.99), (0.01, 0.5)]) func `at the end everybody finds room around the pointer`(at: (Double, Double)) {
+        let stage = stage(Self.screens[0], x: at.0, y: at.1), all = CGRect(origin: .zero, size: stage.size)
+        for one in show.seen(at: show.holds, alive: 60, on: stage) { #expect(all.insetBy(dx: 20, dy: 20).contains(one.tip), "\(one.who)") }
+    }
+
+    @Test func `the ring around them has one gap, and their click closes it`() throws {
+        let stage = stage(Self.screens[0]), waits = show.ink(at: show.holds - 0.01, on: stage), closed = show.ink(at: show.holds + 0.31, on: stage)
+        #expect(waits.count == 5 && closed.count == 6 && closed.allSatisfy { $0.drawn == 1 })
+        func near(_ a: CGPoint, _ b: CGPoint) -> Bool { hypot(a.x - b.x, a.y - b.y) < 8 }
+        // Each line begins where the one before it ended.
+        for (one, next) in zip(waits, waits.dropFirst()) { #expect(near(one.points.last!, next.points[0])) }
+        #expect(!near(waits.last!.points.last!, waits[0].points[0]))
+        let yours = try #require(closed.first { $0.who == "you" })
+        #expect(near(yours.points[0], waits.last!.points.last!) && near(yours.points.last!, waits[0].points[0]))
+    }
+
+    @Test func `whoever draws holds the pen`() {
+        let stage = stage(Self.screens[0])
+        for leg in show.moves where leg.ink != nil && leg.who != "you" {
+            let middle = leg.at + leg.takes / 2, tip = show.place(of: leg.who, at: middle, on: stage)!
+            let line = show.ink(at: middle, on: stage).last { $0.who == leg.who }!
+            let end = line.points[Int((line.drawn * Double(line.points.count - 1)).rounded())]
+            #expect(hypot(tip.x - end.x, tip.y - end.y) < 14 * stage.unit, "\(leg.who) at \(leg.at)")
+        }
+    }
+
+    // MARK: Ways through it
+
+    @Test func `it plays, waits for them, and goes on after their click`() {
+        var clock = ShowClock(show, began: 100)
+        #expect(clock.time(at: 90) == 0 && clock.time(at: 110) == 10 && clock.part(at: 110) == .plays)
+        #expect(clock.time(at: 500) == show.holds && clock.part(at: 500) == .waits && clock.alive(at: 500) == 400)
+        let went = clock.press(at: 500)
+        #expect(went)
+        #expect(clock.part(at: 501) == .goesOn && clock.time(at: 501) == show.holds + 1)
+        #expect(clock.part(at: 510) == .isOver)
+    }
+
+    @Test func `who has seen enough comes to where it waits, and two quick presses are one`() {
+        var clock = ShowClock(show, began: 0)
+        let skips = clock.press(at: 12)
+        #expect(skips)
+        #expect(clock.time(at: 12.1) < 13 && clock.veil(at: 12.12) > 0.4)
+        #expect(clock.time(at: 12 + ShowClock.dark) == show.holds && clock.veil(at: 12 + ShowClock.dark) > 0.99)
+        let twice = [clock.press(at: 12.2), clock.press(at: 12.5)]
+        #expect(twice == [false, false], "the second press of a double click must not click the button")
+        let goes = clock.press(at: 13.2)
+        #expect(clock.veil(at: 13) == 0 && goes && clock.part(at: 13.3) == .goesOn)
+    }
+
+    @Test func `before its pictures come steadily it stands at the first one, and a skip counts already`() {
+        var clock = ShowClock(show, began: .infinity)
+        #expect(clock.time(at: 900) == 0 && clock.part(at: 900) == .plays && clock.alive(at: 900) == 0)
+        var early = clock
+        let skips = early.press(at: 900)
+        early.begin(at: 901)
+        #expect(skips && early.time(at: 902) == show.holds && early.alive(at: 902) == 1)
+        clock.begin(at: 901)
+        #expect(clock.time(at: 900.5) == 0 && clock.time(at: 903) == 2)
+    }
+
+    @Test func `with less motion every line of it still has its picture`() {
+        for line in show.words where line.at < show.holds {
+            let shown = show.still(at: (line.at + min(line.until, show.holds)) / 2).0
+            #expect(line.at <= shown && shown < line.until, "\(line.say) would stand over another picture")
+        }
+    }
+
+    @Test func `the wallpaper is read only where macOS does not ask`() {
+        let home = "/Users/example"
+        for free in ["/System/Library/Desktop Pictures/Sonoma.heic", home + "/Pictures/sea.jpg"] { #expect(ShowDesktop.mayRead(URL(fileURLWithPath: free), home: home), "\(free)") }
+        for asked in ["/Desktop/sea.jpg", "/Documents/a/sea.png", "/Downloads/sea.png", "/Library/Mobile Documents/x/sea.png", "/Library/Containers/app/Data/sea.png", "/Pictures/Photos Library.photoslibrary/originals/1.heic"] {
+            #expect(!ShowDesktop.mayRead(URL(fileURLWithPath: home + asked), home: home), "\(asked)")
+        }
+        #expect(!ShowDesktop.mayRead(URL(fileURLWithPath: "/Volumes/Disk/sea.jpg"), home: home))
+    }
+}

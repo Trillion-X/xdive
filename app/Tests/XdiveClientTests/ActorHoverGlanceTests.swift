@@ -605,6 +605,7 @@ import XdiveCore
         #expect(doing("launch film ", "Launch film") == nil, "its chat is called that")
         #expect(doing(nil, "Launch film") == "Not working" && doing("Standing by") == "Not working")
         #expect(doing(" ", picture: true) == nil, "you see it")
+        #expect(ActorHoverGlanceCard.doing("Standing by", title: nil, hasPicture: false, isAtWork: true) == nil, "its cursor says what it does")
     }
 
     @Test("ActorHoverGlanceCard expanded message composer renders borderless multi-line + voice tray in light & dark modes")

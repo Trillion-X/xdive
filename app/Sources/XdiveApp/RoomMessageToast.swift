@@ -64,8 +64,20 @@ final class RoomMessageToastController {
     /// To the one that joined, or with nobody: to see them all.
     var onWriteTo: ((ActorSeen?) -> Void)?
     var onQuiet: (() -> Void)?
+    /// Where xDive's icon is in the menu bar. The card hangs under it.
+    var icon: () -> CGRect? = { nil }
 
     private init() {}
+
+    /// The Mac's own notifications take this much of the upper right corner, and stand above everything.
+    private static let corner: CGFloat = 376
+
+    /// Under the icon, so it is clear who speaks, and never where a notification of the Mac would hide it.
+    static func place(_ size: CGSize, icon: CGRect?, on visible: CGRect) -> CGRect {
+        let free = visible.maxX - corner - size.width
+        let under = icon.flatMap { visible.minX...visible.maxX ~= $0.midX ? $0.midX - size.width / 2 : nil } ?? free
+        return CGRect(x: max(visible.minX, min(under, free)), y: visible.maxY - size.height, width: size.width, height: size.height)
+    }
 
     /// Somebody came. Those that come while the card is up are in the same card. A message goes first: the bell lists them all.
     func joined(_ actor: ActorSeen, isNew: Bool) {
@@ -154,14 +166,7 @@ final class RoomMessageToastController {
     private func presentPanel() {
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let width: CGFloat = 368
-        let height: CGFloat = 128
-        let margin: CGFloat = 14
-        let origin = CGPoint(
-            x: visible.maxX - width - margin,
-            y: visible.maxY - height - margin
-        )
-        let frame = NSRect(origin: origin, size: NSSize(width: width, height: height))
+        let frame = Self.place(CGSize(width: 368, height: 128), icon: icon(), on: visible)
 
         if panel == nil {
             let p = RoomMessageToastPanel(
@@ -288,7 +293,7 @@ struct RoomMessageToastView: View {
         func body(content: Content) -> some View {
             content
                 .onHover(perform: onHoverChanged)
-                .offset(x: isHere ? 0 : 28)
+                .offset(y: isHere || Theme.Motion.reduce ? 0 : -14)
                 .opacity(isHere ? 1 : 0)
                 .padding(10)
         }

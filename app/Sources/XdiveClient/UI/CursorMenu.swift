@@ -29,9 +29,10 @@ final class CursorMenu: NSMenu, NSMenuDelegate {
         menu.add("Write to \(name)", "square.and.pencil") { cursors.onTouch?(cursor, .write) }
         menu.addItem(.separator())
         menu.add("Hide \(name)", "eye.slash") {
-            cursors.change("\(name) is hidden", at: cursor) { $0.change(cursor.actor.id) { $0.show = CursorSettings.Show.none } }
+            cursors.change("\(name) is hidden", at: cursor) { $0.change(cursor.key) { $0.show = CursorSettings.Show.none } }
         }
-        menu.add("Hide more", nil, menu.hideMore(cursor))
+        menu.add("Hide more", "person.2.slash", menu.hideMore(cursor))
+        menu.add("Character…", "face.smiling") { cursors.onTouch?(cursor, .character) }
         menu.add("Size", "arrow.up.left.and.arrow.down.right", menu.sizes(cursor))
         menu.add("Show", "eye", menu.parts(cursor))
         menu.add("Motions", "figure.wave", menu.motions(cursor))
@@ -47,8 +48,8 @@ final class CursorMenu: NSMenu, NSMenuDelegate {
                 $0.choose(like, forget: .init(moves: cursors.usual.moves), for: [CursorSettings.everybody])
             }
         }
-        if menu.settings.choices[CursorSettings.key(cursor.actor.id)]?.place != nil {
-            menu.add("Let \(name) move again", "arrow.uturn.backward") { cursors.settings.change(cursor.actor.id) { $0.place = nil } }
+        if menu.settings.choices[cursor.key]?.place != nil {
+            menu.add("Let \(name) move again", "arrow.uturn.backward") { cursors.settings.change(cursor.key) { $0.place = nil } }
         }
         menu.addShowAgain(at: cursor)
         menu.addItem(.separator())
@@ -58,7 +59,7 @@ final class CursorMenu: NSMenu, NSMenuDelegate {
     }
 
     private func hideMore(_ cursor: LiveCursor) -> NSMenu {
-        let more = CursorMenu(cursors), me = cursor.actor.id, all = CursorSettings.everybody, name = cursor.name
+        let more = CursorMenu(cursors), me = cursor.key, all = CursorSettings.everybody, name = cursor.name
         func hide(_ title: String, _ words: String, _ change: @escaping (CursorSettings) -> Void) {
             more.add(title) { [cursors] in cursors.change(words, at: cursor, change) }
         }
@@ -72,7 +73,7 @@ final class CursorMenu: NSMenu, NSMenuDelegate {
     }
 
     private func sizes(_ cursor: LiveCursor) -> NSMenu {
-        let sizes = CursorMenu(cursors), me = cursor.actor.id
+        let sizes = CursorMenu(cursors), me = cursor.key
         for choice in cursors.look.sizes.choices {
             sizes.add(choice.name, isOn: abs(cursor.size - choice.size) < 0.05, try: [me: .init(size: choice.size)]) { [settings] in
                 settings.change(me) { $0.size = choice.size }
@@ -87,7 +88,7 @@ final class CursorMenu: NSMenu, NSMenuDelegate {
     ]
 
     private func parts(_ cursor: LiveCursor) -> NSMenu {
-        let parts = CursorMenu(cursors), me = cursor.actor.id, now = cursor.parts
+        let parts = CursorMenu(cursors), me = cursor.key, now = cursor.parts
         for (part, name) in Self.partNames {
             let next = now.symmetricDifference([part])
             // Something of it is always there. To have nothing, hide it.
@@ -99,7 +100,7 @@ final class CursorMenu: NSMenu, NSMenuDelegate {
     }
 
     private func motions(_ cursor: LiveCursor) -> NSMenu {
-        let whens = CursorMenu(cursors), me = cursor.actor.id, names = cursors.names(of: cursor), rows = MacLook.current.rows(MotionsLook.self).rows
+        let whens = CursorMenu(cursors), me = cursor.key, names = cursors.names(of: cursor), rows = MacLook.current.rows(MotionsLook.self).rows
         let every = rows.filter { $0.value.for == "do" }.sorted { $0.value.words < $1.value.words }
         for (what, move) in cursors.look.moves.filter({ $0.value.when != nil }).sorted(by: { $0.value.when! < $1.value.when! }) {
             let choices = CursorMenu(cursors), chosen = settings.motion(for: what, who: names)
@@ -136,8 +137,13 @@ final class CursorMenu: NSMenu, NSMenuDelegate {
                 }
             }
         }
+        let names = menu.items.count
+        if cursors.settings.choices[CursorSettings.everybody]?.place != nil {
+            menu.add("Everyone back to where they work", "arrow.uturn.backward") { cursors.settings.change(CursorSettings.everybody) { $0.place = nil } }
+        }
         menu.addShowAgain(at: nil)
         menu.addEverybody()
+        if names > 0, menu.items.count > names { menu.insertItem(.separator(), at: names) }
         return menu
     }
 

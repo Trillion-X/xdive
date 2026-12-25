@@ -44,6 +44,14 @@ import XdiveCore
         }
     }
 
+    /// The pen works, but nobody hears what lies inside a loop.
+    @Test func beforeYourYesALoopIsOnlyAPlace() async {
+        let loop = CGRect(x: 0, y: 0, width: 4000, height: 3000)
+        var told: [(thing: HandThing, picture: HandSight.Picture?)] = []
+        await HandMarks.see(loop) { told.append(($0, $1)) }
+        #expect(told.count == 1 && told[0].thing == HandThing(rect: loop) && told[0].picture == nil && told[0].thing.told == "a part of the screen")
+    }
+
     @Test func inkFollowsYourHandAndClosesRoundWhatYouMean() async throws {
         let desk = Desk()
         desk.circle(Self.mail)
@@ -145,6 +153,19 @@ import XdiveCore
         #expect(HandSight.program(at: point, of: [clear, gone, card, page], on: screen) == 3)
         #expect(HandSight.program(at: CGPoint(x: 1700, y: 100), of: [clear, gone, card, page], on: screen) == 4)
         #expect(HandSight.program(at: point, of: [clear, gone], on: screen) == nil)
+    }
+
+    /// Round a thing in an app that keeps passwords: nothing in there is read, and no picture is taken.
+    @Test func whatLiesInAPasswordManagerIsNotRead() async throws {
+        let finder = try #require(Apps.find("com.apple.finder")?.processIdentifier), loop = CGRect(x: 0, y: 0, width: 40, height: 20)  // it always runs
+        for (isManager, names) in [(true, [String]()), (false, ["hunter2"])] {
+            var told = [HandThing](), pictures = 0
+            await HandMarks.see(loop, mayLook: true, under: { _ in finder }, isManager: { _ in isManager }, read: { rect, _ in HandThing(rect: rect, names: ["hunter2"], app: "Finder") }) {
+                told.append($0)
+                pictures += $1 == nil ? 0 : 1
+            }
+            #expect(told.first == HandThing(rect: loop, names: names, app: "Finder") && (!isManager || (told.count == 1 && pictures == 0)))
+        }
     }
 
     @Test func aPictureForAnAIHasYourLoopOnIt() throws {

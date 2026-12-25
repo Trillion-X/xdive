@@ -545,6 +545,10 @@ public final class RoomVideoSender {
 
     /// What onStopped says when the room is closed or this person was removed from it.
     public static let roomClosed = "room closed"
+    /// What it says when macOS gives no picture of the shared display any more.
+    public static let noPicture = "no picture"
+    /// How long after macOS ended a recording it is asked for again.
+    var retryGap = 1.0
     /// The longer side of the picture, in pixels, at most. Shown at the real size up to this.
     public static let maxEdgePx = 3840
     /// Pictures a second. The screen is captured no faster than this.
@@ -643,8 +647,8 @@ public final class RoomVideoSender {
         )
     }
 
-    /// Starts capture and the room. Returns false, and sends nothing, when there is no key or the chosen
-    /// screen or app is not there.
+    /// Starts capture and the room. Returns false, and sends nothing, when there is no key, passwords can't be hidden, or the
+    /// chosen screen or app is not there.
     public func start(target: Target, onStopped: @escaping @Sendable (String) -> Void) async -> Bool {
         guard !target.e2eeKey.isEmpty else { return false }
         stop()
@@ -705,7 +709,7 @@ public final class RoomVideoSender {
     /// Kept in `shares` from the start, so a stop or a keep-out choice made while the capture starts reaches it.
     private func capture(_ id: String, scopeID: String, scopeTarget: String?, keepOut: ScreenKeepOutInputs,
                          onEnded: @escaping @MainActor (String) -> Void) async -> Bool {
-        let share = RoomSharedScreen(surfaceID: id, keepOut: keepOut, factory: factory, backend: captureBackend, camera: camera, onEnded: onEnded)
+        let share = RoomSharedScreen(surfaceID: id, keepOut: keepOut, factory: factory, backend: captureBackend, camera: camera, retryGap: retryGap, onEnded: onEnded)
         shares[id] = share
         let started = await share.start(actorID: isGuest ? selfID : target?.actorID ?? "", scopeID: scopeID, scopeTarget: scopeTarget)
         if !started, shares[id] === share { shares[id] = nil }

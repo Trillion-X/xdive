@@ -22,6 +22,21 @@ import Testing
     #expect(AppState(store: store).voiceOn)
 }
 
+/// The first minute brings a voice for their AIs, so whoever never said whether replies are spoken hears them from then on.
+@MainActor
+@Test func theFirstMinuteTurnsSpokenRepliesOnForWhoeverNeverSaid() {
+    let suite = "ai.xdive.app.voice-first-minute-tests"
+    guard let store = UserDefaults(suiteName: suite) else { return }
+    store.removePersistentDomain(forName: suite)
+    defer { store.removePersistentDomain(forName: suite) }
+    let new = AppState(store: store)
+    #expect(!new.voiceOn && new.hearsRepliesFromNowOn() && new.voiceOn)
+    #expect(AppState(store: store).voiceOn, "Settings shows the same")
+    store.set(false, forKey: "voiceOn")
+    let quiet = AppState(store: store)
+    #expect(!quiet.hearsRepliesFromNowOn() && !quiet.voiceOn, "a switch they set themselves stays")
+}
+
 /// The Live model's voice follows Speak replies: off by default, on only for
 /// someone who turned spoken replies on, and never in a quiet session.
 @MainActor

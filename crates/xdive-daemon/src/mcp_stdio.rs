@@ -2,7 +2,6 @@
 //!
 //! Offers the tools of `read-data/daemon-tools.json` over the live Unix control socket (`~/.xdive/control-8765.sock`).
 
-use crate::computer_rpc::NOT_OPEN;
 use crate::mcp_ops::{
     build_control_request, format_listen_result, sanitize_client_kind, unwrap_control_response,
 };
@@ -10,9 +9,9 @@ use crate::state::{now_epoch_ms, DAEMON_NAME, DAEMON_VERSION};
 use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -70,6 +69,7 @@ pub struct McpSessionContext {
     pub(crate) called: Arc<AtomicBool>,
     /// xdive is just getting to know it. Its calls wait for that, so whoever makes them has a name.
     comes: Arc<AtomicBool>,
+    calls: Arc<Mutex<Calls>>,
 }
 
 impl McpSessionContext {
@@ -83,6 +83,7 @@ impl McpSessionContext {
             chat: Arc::default(),
             called: Arc::default(),
             comes: Arc::default(),
+            calls: Arc::default(),
         }
     }
 
@@ -116,19 +117,52 @@ impl McpSessionContext {
         while self.comes.load(Ordering::Acquire) && Instant::now() < until {
             thread::sleep(Duration::from_millis(5));
         }
-        call_unix_control_socket(
-            &self.config.socket_path,
-            op,
-            &self.config.client_id,
-            self.client_kind.as_deref(),
-            &self.config.where_map,
-            extra,
-            self.config.token.as_deref(),
-        )
+        let stream = UnixStream::connect(&self.config.socket_path).map_err(|why| out_of_reach(&why))?;
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).open = stream.try_clone().ok();
+        let kind = self.client_kind.as_deref();
+        let answer = ask_over(stream, op, &self.config.client_id, kind, &self.config.where_map, extra, self.config.token.as_deref());
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).open = None;
+        answer
     }
 }
 
+/// The call that is answered now, and the ones their AI took back before their turn.
+#[derive(Default)]
+struct Calls {
+    id: Value,
+    open: Option<UnixStream>,
+    cancelled: Vec<Value>,
+}
+
+impl Calls {
+    /// False: it was cancelled while it waited.
+    fn start(&mut self, id: &Value) -> bool {
+        self.id = id.clone();
+        let waiting = self.cancelled.len();
+        self.cancelled.retain(|gone| gone != id);
+        self.cancelled.len() == waiting
+    }
+
+    fn cancel(&mut self, id: Value) {
+        if self.id == id { self.hang_up() } else { self.cancelled.push(id) }
+    }
+
+    /// The service sees it, and presses nothing for a question that is still open.
+    fn hang_up(&mut self) {
+        if let Some(stream) = self.open.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+/// The number of the call its AI no longer waits for.
+fn cancelled_call(line: &str) -> Option<Value> {
+    let said: Value = serde_json::from_str(line).ok().filter(|_| line.contains("notifications/cancelled"))?;
+    (said["method"] == "notifications/cancelled").then(|| said["params"]["requestId"].clone())
+}
+
 const ONLY_THE_PERSON_ANSWERS: &str = "Only the person can answer a question. Their answer comes to you as a message; xdive_decisions with status \"resolved\" lists the answered ones.";
+const NOT_OPEN: &str = "xDive is not open on this computer. Ask the person to open it, then try again.";
 const IN_A_SANDBOX: &str = "Your program keeps its commands in a sandbox, and xDive is outside of it. Run this again outside the sandbox. If the person is asked, they can say yes.";
 const NO_ANSWER: &str = "xDive did not answer. Try once more. If it happens again, ask the person to close xDive and open it again.";
 
@@ -137,8 +171,8 @@ fn out_of_reach(why: &io::Error) -> String {
     if why.kind() == io::ErrorKind::PermissionDenied { IN_A_SANDBOX } else { NOT_OPEN }.to_string()
 }
 
-pub fn call_unix_control_socket(
-    socket_path: &Path,
+fn ask_over(
+    mut stream: UnixStream,
     op: &str,
     client: &str,
     kind: Option<&str>,
@@ -146,7 +180,6 @@ pub fn call_unix_control_socket(
     extra: &Map<String, Value>,
     token: Option<&str>,
 ) -> Result<Value, String> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|why| out_of_reach(&why))?;
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
     let timeout = match op {
         "listen" => {
@@ -159,7 +192,7 @@ pub fn call_unix_control_socket(
         }
         // It may wait a minute for something to change.
         "observe" => Duration::from_secs(75),
-        // The person has a minute for each question. One who hears "no answer" before that would do it all twice.
+        // The person has up to 45 seconds for each question. One who hears "no answer" before that would do it all twice.
         "act" | "mark" | "virtual_display" => Duration::from_secs(600),
         // It answers when the last word was said.
         "say" => Duration::from_secs(120),
@@ -221,15 +254,29 @@ pub fn run_stdio_server(config: McpStdioConfig) -> io::Result<()> {
     let stop_flag = Arc::new(AtomicBool::new(false));
     let mut present_handle = None;
     let mut ctx = McpSessionContext::new(config);
-    let stdin = io::stdin();
+    let (tell, told) = mpsc::channel::<String>();
+    let calls = Arc::clone(&ctx.calls);
+    // Reads on while a call is answered, so that its AI can take it back.
+    thread::spawn(move || {
+        let parent = std::os::unix::process::parent_id();
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            match cancelled_call(&line) {
+                Some(id) => calls.lock().unwrap_or_else(|e| e.into_inner()).cancel(id),
+                None if tell.send(line).is_err() => return,
+                None => {}
+            }
+        }
+        drop(tell);
+        // Nothing more comes. What was asked is still answered, unless the program that asked is gone.
+        while std::os::unix::process::parent_id() == parent {
+            thread::sleep(Duration::from_millis(500));
+        }
+        calls.lock().unwrap_or_else(|e| e.into_inner()).hang_up();
+    });
     let stdout = io::stdout();
     let mut out_lock = stdout.lock();
 
-    for line_res in stdin.lock().lines() {
-        let line = match line_res {
-            Ok(l) => l,
-            Err(_) => break,
-        };
+    for line in told {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -242,6 +289,9 @@ pub fn run_stdio_server(config: McpStdioConfig) -> io::Result<()> {
                 continue;
             }
         };
+        if !ctx.calls.lock().unwrap_or_else(|e| e.into_inner()).start(&parsed["id"]) {
+            continue;
+        }
         if let Some(resp) = handle_jsonrpc_message(&parsed, &mut ctx) {
             write_jsonrpc_line(&mut out_lock, &resp)?;
         }
@@ -490,6 +540,9 @@ pub(crate) struct DaemonToolEntry {
     daemon_op: String,
     #[serde(default)]
     mcp_exposed: bool,
+    /// An AI that xDive wakes or starts may use it without its own program asking: nobody is there to ask.
+    #[serde(default)]
+    pub unasked: bool,
     /// Goes with every call, whatever the AI says.
     #[serde(default)]
     always: Map<String, Value>,
@@ -524,6 +577,24 @@ pub fn tool_definitions() -> Vec<Value> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    #[test]
+    fn a_call_its_ai_cancelled_hangs_up_or_never_starts() {
+        let cancel = |id: i64| json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } }).to_string();
+        assert_eq!(cancelled_call(&cancel(7)), Some(json!(7)));
+        assert_eq!(cancelled_call(r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#), None);
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        theirs.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let mut calls = Calls::default();
+        assert!(calls.start(&json!(7)));
+        calls.open = Some(ours);
+        calls.cancel(json!(8));
+        assert!(io::Read::read(&mut theirs, &mut [0u8; 1]).is_err(), "another one's cancel ended it");
+        calls.cancel(json!(7));
+        assert_eq!(io::Read::read(&mut theirs, &mut [0u8; 1]).unwrap(), 0);
+        assert!(!calls.start(&json!(8)), "it was cancelled while it waited its turn");
+        assert!(calls.start(&json!(9)));
+    }
 
     #[test]
     fn no_release_offers_an_ai_a_desktop_before_they_are_ready() {

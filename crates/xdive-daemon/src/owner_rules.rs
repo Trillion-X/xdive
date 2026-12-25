@@ -44,6 +44,12 @@ pub fn return_sends(field: &str, with_cmd: bool) -> bool {
     !is("never") && if with_cmd { is("alone") || is("with_cmd") } else { is("alone") && !is("with_cmd") }
 }
 
+/// A button that sends a message and pays nothing. Return in a chat presses it all the time.
+pub fn only_sends(label: &str) -> bool {
+    let is = |kind: &str| data()["kinds"][kind].as_array().into_iter().flatten().filter_map(Value::as_str).any(|word| says(label, word));
+    is("message_send") && !is("payments")
+}
+
 fn is_all(typed: &str) -> bool {
     let typed = typed.trim();
     typed.is_empty() || typed == "*" || typed.eq_ignore_ascii_case("all")

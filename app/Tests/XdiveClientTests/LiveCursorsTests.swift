@@ -77,13 +77,37 @@ extension Trait where Self == HeldMotion {
         }
         /// Your mouse button goes down where your pointer is.
         @MainActor func press() {
-            _ = cursors.press()
+            cursors.press()
             pressed = true
             pass(1.0 / 60)
         }
         @MainActor func letGo() {
             pressed = false
             pass(1.0 / 60)
+        }
+        /// You fly to the middle of its face and press at once, without waiting for anything.
+        @MainActor func grab(_ cursor: LiveCursor) {
+            let card = cursor.cardFrame(LiveCursorsTests.look), end = CGPoint(x: card.minX + 15, y: card.minY + 15), start = pointer
+            for step in 1 ... 12 {
+                let far = CGFloat(step) / 12
+                pointer = CGPoint(x: start.x + (end.x - start.x) * far, y: start.y + (end.y - start.y) * far)
+                pass(1.0 / 60)
+            }
+            pass(3.0 / 60)
+            if cursors.takesClicks?.contains(pointer) == true { cursors.press() }
+            pressed = true
+            pass(1.0 / 60)
+        }
+        /// You carry what you hold there in a third of a second, and let go.
+        @MainActor func carry(to end: CGPoint) {
+            let start = pointer
+            for step in 1 ... 20 {
+                let far = CGFloat(step) / 20
+                pointer = CGPoint(x: start.x + (end.x - start.x) * far, y: start.y + (end.y - start.y) * far)
+                pass(1.0 / 60)
+            }
+            pass(0.3)
+            letGo()
         }
     }
 
@@ -255,6 +279,136 @@ extension Trait where Self == HeldMotion {
         #expect(ada.place.tip.x == 1208)
     }
 
+    /// "I want to move them around and somewhere else": no waiting, no key, no menu. And it is still there after its next step,
+    /// after xdive starts again and after the AI connects anew.
+    @Test func theFirstGrabTakesItAndItStaysForGood() throws {
+        func ai(_ name: String, connection: Int) -> ActorSeen {
+            var one = Day.somebody(name)
+            one.id = "mcp_rust_\(connection)_\(name.count)_\(getpid())"
+            one.canonicalKey = "session:\(name)"
+            return one
+        }
+        let day = try Day()
+        day.cursors.know(["Ada", "Neon"].map { ai($0, connection: 1) }, connected: [])
+        day.hear(Day.row("Ada"), Day.row("Neon"))
+        day.pass(5)
+        let ada = try #require(day["Ada"])
+        #expect(!ada.open)
+        day.grab(ada)
+        day.carry(to: CGPoint(x: 300, y: 600))
+        let there = ada.place.tip
+        #expect(abs(there.x - 265) <= 1 && abs(there.y - 569) <= 1, "\(there)")
+        #expect(day.cursors.settings.choices == ["session:ada": .init(place: there)])
+        day.pointer = CGPoint(x: 20, y: 980)
+        day.hear(Day.row("Ada", "Running tests", step: 1), Day.row("Neon"))
+        day.pass(3)
+        #expect(ada.place.tip == there)
+
+        let tomorrow = LiveCursors(settings: CursorSettings(defaults: day.store), look: Self.look, see: nil)
+        tomorrow.know(["Ada", "Neon"].map { ai($0, connection: 2) }, connected: [])
+        tomorrow.saw(Day.desk(Day.frame, []), now: 1)
+        tomorrow.hear([Day.row("Ada", "Reading"), Day.row("Neon", "Reading")], now: 1)
+        for frame in 1 ... 60 { tomorrow.step(pointer: day.pointer, now: 1 + Double(frame) / 60) }
+        #expect(tomorrow.shown.first { $0.name == "Ada" }?.place.tip == there && tomorrow.shown.count == 2)
+    }
+
+    /// Before, a choice was kept under the id of the connection.
+    @Test func whatWasKeptUnderAConnectionGoesToItsAI() throws {
+        let day = try Day(), settings = day.cursors.settings, place = CGPoint(x: 300, y: 400)
+        // Nobody has that process number.
+        let gone = "mcp_rust_1a_99999999", waits = "mcp_rust_1b_\(getpid())", hers = "mcp_rust_1c_\(getpid())"
+        settings.keep([gone: .init(size: 2), waits: .init(size: 3), hers: .init(show: .all, place: place), "session:ada": .init(show: .needsMe), "present:kai": .init(size: 4)])
+        var ada = Day.somebody("Ada")
+        (ada.id, ada.canonicalKey) = (hers, "session:ada")
+        day.cursors.know([ada], connected: [])
+        #expect(settings.choices == [waits: .init(size: 3), "session:ada": .init(show: .needsMe, place: place), "present:kai": .init(size: 4)])
+        #expect(CursorSettings(defaults: day.store).choices == settings.choices)
+    }
+
+    /// A press while your pointer still flies is for the app under it. The next one, on her face, is hers: no need to go away first.
+    @Test func aPressThatCameTooSoonDoesNotLoseHer() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada"))
+        day.pass(5)
+        let ada = try #require(day["Ada"]), card = ada.cardFrame(Self.look)
+        day.pointer = CGPoint(x: card.minX + 15, y: card.minY + 15)
+        day.pass(1.0 / 60)
+        #expect(day.cursors.takesClicks == nil, "you only pass")
+        day.pressed = true
+        day.pass(0.1)
+        day.pressed = false
+        day.pass(0.2)
+        #expect(day.cursors.takesClicks == nil, "it can be the second click of two")
+        day.pass(0.4)
+        #expect(day.cursors.takesClicks?.contains(day.pointer) == true)
+    }
+
+    /// With 33 at work, the one in your hand stays in it, and where you put it.
+    @Test func whatYouHoldIsNotTakenOutOfYourHand() throws {
+        let names = (0 ..< 33).map { "AI\($0)" }, day = try Day(names)
+        func hear(_ step: Double) { day.cursors.hear(names.enumerated().map { Day.row($1, "Step \(step)", step: $0 == 0 ? 0 : step * 1000 + Double($0)) }, now: day.now) }
+        day.cursors.hear([Day.row("AI0")], now: day.now)
+        day.pass(5)
+        let mine = try #require(day["AI0"])
+        day.grab(mine)
+        for step in 1 ... 8 {
+            hear(Double(step))
+            day.pointer.y += 40
+            day.pass(5)
+            #expect(day["AI0"] === mine, "after \(step * 5) s")
+        }
+        day.letGo()
+        let there = mine.place.tip
+        day.pointer = CGPoint(x: 20, y: 980)
+        for step in 9 ... 12 {
+            hear(Double(step))
+            for busy in 1 ... 6 { day.act("AI\(busy)", 200, 200 + 90 * CGFloat(busy)) }
+            day.pass(3)
+            #expect(day["AI0"]?.place.tip == there)
+        }
+    }
+
+    /// Their number is where you take hold of all of them.
+    @Test func theNumberTakesEverybodyAlong() throws {
+        let names = (0 ..< 9).map { "AI\($0)" }, day = try Day(names), step = Self.look.place.step
+        day.cursors.hear(names.enumerated().map { Day.row($1, step: Double($0)) }, now: day.now)
+        day.pass(5)
+        let own = try #require(day.cursors.shown.first)
+        day.cursors.settings.change(own.key) { $0.place = CGPoint(x: 200, y: 800) }
+        day.pass(1)
+        let more = try #require(day.cursors.more)
+        day.cursors.moreSize = CGSize(width: 40, height: 30)
+        day.pointer = CGPoint(x: more.spot.tip.x + 10, y: more.spot.tip.y + 10)
+        day.pass(3.0 / 60)
+        day.cursors.press()
+        day.pressed = true
+        day.pointer.x += 100
+        day.pass(0.1)
+        #expect(day.cursors.more?.spot.tip == CGPoint(x: more.spot.tip.x + 100, y: more.spot.tip.y), "it is in your hand")
+        #expect(day.cursors.takesClicks?.contains(day.pointer) == true)
+        let others = day.cursors.shown.filter { $0 !== own }
+        #expect(others.count == 4 && Set(others.map(\.place.tip.x)).count > 1, "they come one after another")
+        day.carry(to: CGPoint(x: 1410, y: 310))
+        day.pass(1.5)
+        let there = CGPoint(x: 1400, y: 300)
+        #expect(day.cursors.more?.spot.tip == there && day.cursors.more?.count == 4)
+        let line: [CGPoint] = (1 ... 4).map { n in CGPoint(x: 1400, y: 300 + step * Double(n)) }
+        #expect(others.map(\.place.tip).sorted { $0.y < $1.y } == line)
+        #expect(own.place.tip == CGPoint(x: 200, y: 800), "whoever has a place of their own stays there")
+        #expect(CursorSettings(defaults: day.store).choices[CursorSettings.everybody]?.place == there && day.cursors.note?.words == "Everyone stays here")
+        #expect(day.cursors.letGo() == nil, "you carried it, so its list stays closed")
+        // Back again: with the line that says it, or from the list.
+        day.pointer = CGPoint(x: there.x + 10, y: there.y + 10)
+        day.pass(0.1)
+        day.press()
+        day.letGo()
+        let list = try #require(day.cursors.letGo())
+        let back = try #require(list.items.first { $0.title == "Everyone back to where they work" })
+        _ = back.target?.perform(back.action)
+        day.pass(2)
+        #expect(others.allSatisfy { $0.place.tip.x == 1008 } && day.cursors.more?.spot.tip.x == 1008)
+    }
+
     @Test func aGroupYouPutSomewhereStandsInARow() throws {
         let names = ["Ada", "Neon", "Kai"]
         let day = try Day(names)
@@ -284,7 +438,7 @@ extension Trait where Self == HeldMotion {
         day.pointer = CGPoint(x: note.tip.x + 5, y: note.tip.y + 5)
         day.pass(1.0 / 60)
         #expect(day.cursors.takesClicks?.contains(day.pointer) == true)
-        _ = day.cursors.press()
+        day.cursors.press()
         #expect(day.cursors.note == nil && settings.choices.isEmpty && shown() == names.sorted())
 
         settings.change(CursorSettings.app("Chat")) { $0.show = CursorSettings.Show.none }
@@ -393,6 +547,20 @@ extension Trait where Self == HeldMotion {
         #expect(settings.isShown("present:Neon") && !settings.isShown("present:Ada") && CursorSettings(defaults: store).choices == settings.choices)
     }
 
+    /// "It can be any one": "Character…" in its menu unfolds every family in its card.
+    @Test func itsMenuShowsEveryCharacterThereIs() throws {
+        let day = try Day(), overlay = OverlayController(), card = overlay.actorHoverGlance
+        overlay.opensWindows = false
+        day.hear(Day.row("Ada"))
+        day.pass(5)
+        let ada = try #require(day["Ada"])
+        overlay.cursors.onTouch?(ada, .character)
+        #expect(card.isPresented && card.state.actor?.id == ada.actor.id && card.state.characterExpanded && !card.state.messageExpanded)
+        overlay.cursors.onTouch?(ada, .write)
+        #expect(card.state.messageExpanded && !card.state.characterExpanded)
+        card.dismissImmediately()
+    }
+
     @Test func theMenuShowsWhatYouPointAtAndKeepsWhatYouChoose() throws {
         let day = try Day()
         day.hear(Day.row("Ada"), Day.row("Neon"))
@@ -418,7 +586,7 @@ extension Trait where Self == HeldMotion {
             _ = item.target?.perform(item.action)
             day.pass(0.2)
         }
-        #expect(menu.items.map(\.title) == ["Write to Ada", "", "Hide Ada", "Hide more", "Size", "Show", "Motions", "Everyone like Ada", "", "Everything about Ada…"])
+        #expect(menu.items.map(\.title) == ["Write to Ada", "", "Hide Ada", "Hide more", "Character…", "Size", "Show", "Motions", "Everyone like Ada", "", "Everything about Ada…"])
         #expect(try item("Hide more").submenu?.items.map(\.title) == ["Everyone but Ada", "Everyone in Chat", "Everyone, until they need you", "Everyone"])
         day.pointer = CGPoint(x: 1200, y: 600)  // on the menu, away from her
         point(at: try item("Size", "Huge"))
@@ -551,11 +719,14 @@ extension Trait where Self == HeldMotion {
         #expect(more.count == 3)
         day.cursors.moreSize = CGSize(width: 40, height: 30)
         day.pointer = CGPoint(x: more.spot.tip.x + 10, y: more.spot.tip.y + 10)
-        day.pass(0.1)
-        #expect(day.cursors.takesClicks == nil)
-        day.pass(0.3)
+        day.pass(1.0 / 60)
+        #expect(day.cursors.takesClicks == nil, "you only pass")
+        day.pass(2.0 / 60)
         #expect(day.cursors.takesClicks?.contains(day.pointer) == true)
-        let list = try #require(day.cursors.press())
+        day.press()
+        day.letGo()
+        #expect(day.cursors.takesClicks?.contains(day.pointer) == true)
+        let list = try #require(day.cursors.letGo())
         #expect(list.items.map(\.title) == ["AI2 · Editing code", "AI1 · Editing code", "AI0 · Editing code"])
         list.items[2].target.map { _ = $0.perform(list.items[2].action) }
         day.pass(1.5)
@@ -982,6 +1153,39 @@ extension Trait where Self == HeldMotion {
         day.cursors.settings.toggle("present:Neon")
         #expect(day.cursors.lead("present:Neon", to: start, now: day.now) == nil && day.cursors.lead("nobody", to: start, now: day.now) == nil)
         #expect(day.cursors.look(of: "chat-Ada").colour == ada.colour && day.cursors.look(of: "present:Neon").name == "Neon")
+    }
+
+    /// You are asked to click it, so it waits for you: done, silent, or without a trace of its work. After that it goes as always.
+    @Test func whomYouAreAskedToClickWaitsForYou() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada", "Done", state: "finished"))
+        day.cursors.say("Hi Sam!", by: "present:Ada", now: day.now)
+        day.cursors.keep("present:Ada")
+        day.pass(60)
+        let ada = try #require(day["Ada"])
+        #expect(ada.here && ada.says == nil && ada.word.isEmpty && ada.status != .needsYou)
+        day.cursors.settings.lay(["all": .init(show: CursorSettings.Show.none), "present:Ada": .init(show: .all, parts: [.arrow, .face, .name, .news], size: 2.4, place: CGPoint(x: 400, y: 300))], by: "a stage")
+        day.pass(3)
+        #expect(ada.place.tip == CGPoint(x: 400, y: 300) && ada.size == 2.4)
+        // Its arrow takes your click as well: it shows you nothing but itself.
+        day.pointer = CGPoint(x: 400 + 20, y: 300 + 24)
+        day.pass(0.4)
+        #expect(day.cursors.takesClicks != nil)
+        day.pointer = CGPoint(x: 20, y: 980)
+        // What it does now that you wrote to it is told as always.
+        day.hear(Day.row("Ada", "Thinking", kind: "think", step: 5000))
+        day.pass(3)
+        #expect(ada.word == "Thinking")
+        day.hear(Day.row("Ada", "Done", state: "finished", step: 9000))
+        day.cursors.keep(nil)
+        day.cursors.settings.lift("a stage")
+        day.pass(10)
+        #expect(day["Ada"] == nil)
+        // One without a row comes when you are asked to click it.
+        day.cursors.keep("present:Neon")
+        day.cursors.settings.lay(["present:Neon": .init(place: CGPoint(x: 500, y: 300))], by: "a stage")
+        day.pass(20)
+        #expect(day["Neon"]?.here == true && day["Neon"]?.place.tip == CGPoint(x: 500, y: 300))
     }
 
     @Test func aFriendCannotMoveYourAI() throws {

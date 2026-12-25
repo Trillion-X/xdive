@@ -15,12 +15,15 @@ extension ScreenOpener {
         let built = screen()
         let screens = ScreenOpener()
         screens.finished(address) { built }
-        return screens.view(address)
+        return screens.marked(address)
     }
+
+    /// The screen at this address, which can be found while it is open (`OwnControls`).
+    public func marked(_ address: String) -> AnyView { AnyView(view(address).modifier(ScreenMark(address))) }
 
     /// Every address xdive opens.
     public static let xdiveAddresses = [
-        "menu-bar-popover", "floating-command-panel", "settings", "first-minute", "disclosure", "guide", "history", "default-window",
+        "menu-bar-popover", "floating-command-panel", "settings", "first-minute", "disclosure", "history", "default-window",
         "invite-popover", "share-qr-popover", "screen-access-popover", "drops-inbox-popover", "notifications-popover", "quick-drop-popover",
         "sound-mixer-popover", "room-switcher", "room-messages", "filter-popover", "add-peer", "peer-decision-card",
         "connection-notice", "talk-moved-notice", "update-notice", "problem-or-answer-card", "chat-composer", "task-card",

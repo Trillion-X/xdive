@@ -225,10 +225,14 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
     } else if let Some(ref c) = client {
         if !c.trim().is_empty() {
             state.touch_client(c, kind.as_deref(), where_map.as_ref());
+            if op == "say" && req.get("synthesize_only") != Some(&Value::Bool(true)) {
+                state.chats().spoke(c);
+            }
         }
     }
 
-    let response = match dispatch_op(&state, &op, &req, client.as_deref(), kind.as_deref()) {
+    let answer = crate::computer_rpc::answering(&stream, || dispatch_op(&state, &op, &req, client.as_deref(), kind.as_deref()));
+    let response = match answer {
         Ok(val) => json!({ "value": val }),
         Err(err) => json!({ "error": err.message() }),
     };
@@ -664,21 +668,6 @@ pub fn dispatch_op(
             Ok(crate::doctor::dispatch_doctor_op(op, &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") })))
         }
-        "tours_load" => {
-            let val = Value::Object(req.clone());
-            let resp = crate::hub_ops::dispatch_hub_op("tours_load_file", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "tours_load failed" }));
-            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                Ok(resp)
-            } else {
-                Err(DaemonError::BadRequest(
-                    resp.get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("tours_load failed")
-                        .to_string(),
-                ))
-            }
-        }
         "set_actor_filter" => Ok(state.set_actor_filter(req)),
         "get_actor_filter" => Ok(state.get_actor_filter()),
         "decide_dispatch" => {
@@ -691,14 +680,9 @@ pub fn dispatch_op(
             Ok(crate::flow_dispatch::dispatch_flow_op("flow_filter_actor_surfaces", &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": "filter_actor_surfaces failed" })))
         }
-        "tours_step"
-        | "tours_may_advance"
-        | "tours_find"
-        | "tours_tutor_event"
-        | "tours_tutor_guard"
-        | "proactive_decide_suggestion" => {
+        "proactive_decide_suggestion" => {
             let val = Value::Object(req.clone());
-            let resp = crate::tours_engine::dispatch_tours_op(op, &val)
+            let resp = crate::hub_ops::dispatch_hub_op(op, &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
             if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
                 Ok(resp)
@@ -706,7 +690,7 @@ pub fn dispatch_op(
                 Err(DaemonError::BadRequest(
                     resp.get("error")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("tours op failed")
+                        .unwrap_or("proactive op failed")
                         .to_string(),
                 ))
             }
@@ -723,32 +707,6 @@ pub fn dispatch_op(
         }
         "harnesses_list" => {
             Ok(state.harnesses_catalog_payload())
-        }
-        "capabilities_discover"
-        | "moment_tour_brief"
-        | "moment_tour_compile"
-        | "moment_tours_tutor_preset"
-        | "moment_tours_tutor_brief"
-        | "moment_tours_tutor_compile" => {
-            let mapped = match op {
-                "capabilities_discover" => "moment_tours_discover",
-                "moment_tour_brief" => "moment_tours_brief",
-                "moment_tour_compile" => "moment_tours_compile",
-                other => other,
-            };
-            let val = Value::Object(req.clone());
-            let resp = crate::moment_tours::dispatch_moment_tours_op(mapped, &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
-            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                Ok(resp)
-            } else {
-                Err(DaemonError::BadRequest(
-                    resp.get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("moment_tours op failed")
-                        .to_string(),
-                ))
-            }
         }
         "sound_gesture_list"
         | "sound_gesture_record_start"
@@ -962,8 +920,7 @@ pub fn dispatch_op(
                 .surfaces_party()
                 .dispatch_party_or_drop_op(state, op, &prepared, client)
         }
-        "moment_tour_publish" => state.moment_tour_publish_stateful(req),
-        "tour" => state.tour_stateful_op(req),
+        "tour" => crate::tours::op(state, req, client),
         "mcp_validate_token" | "mcp_parse_http_bind" => {
             let val = Value::Object(req.clone());
             let resp = crate::mcp_ops::dispatch_mcp_op(op, &val)
@@ -1096,15 +1053,21 @@ pub fn dispatch_op(
                     "engine": "rust:kokoro",
                 }));
             }
+            // Who speaks is who is connected: nobody puts words beside somebody else's cursor.
+            let who = client.and_then(|client| state.who(client));
+            // The voice the person chose for it, else the one it asks for, else its own.
             let explicit_voice = req.get("voice").and_then(|v| v.as_str()).map(String::from);
-            let resolved_voice = explicit_voice.or_else(|| state.resolve_voice_for_client(client));
+            let its_voice = who.as_ref().map(|who| who.voice_id.clone()).filter(|voice| !voice.is_empty());
+            let person_chose = who.as_ref().is_some_and(|who| who.voice_locked);
+            let resolved_voice = explicit_voice.filter(|_| !person_chose).or(its_voice);
             let synthesize_only = req
                 .get("synthesize_only")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let said = |keys: &[&str]| keys.iter().find_map(|key| req.get(*key)?.as_str()).map(str::trim).filter(|said| !said.is_empty());
-            // Who speaks is who is connected: nobody puts words beside somebody else's cursor.
-            let name = client.and_then(|client| state.chats().name_of(client)).or_else(|| said(&["speaker", "speaker_name", "name"]).map(String::from));
+            let name = who.map(|who| who.call_name).or_else(|| said(&["speaker", "speaker_name", "name"]).map(String::from));
+            // What is spoken, when that is less than what is shown.
+            let aloud = req.get("aloud").and_then(|v| v.as_str()).unwrap_or(text);
             // The words are there when the voice begins, and also when there is no voice.
             if !synthesize_only {
                 let speaker_id = client.or_else(|| said(&["actor_id", "speaker_id"])).unwrap_or("");
@@ -1125,7 +1088,7 @@ pub fn dispatch_op(
                 state
                     .voice_runtime()
                     .fast_reply()
-                    .speak_kokoro(text, resolved_voice.as_deref(), state.voice_volume(client), synthesize_only);
+                    .speak_kokoro(aloud, resolved_voice.as_deref(), state.voice_volume(client), synthesize_only);
             let you = name.map(|name| format!(" You are {name} here.")).unwrap_or_default();
             let words = match (synthesize_only, ok) {
                 (true, _) => json!({ "ok": ok, "bytes": bytes }).to_string(),
@@ -1226,15 +1189,21 @@ pub fn dispatch_op(
                 .get("invoke_bridge")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
+            // What an AI sends stands under its name, and reaches the others as its words, not as the person's.
+            let from = client.filter(|_| crate::surfaces_party::is_an_ai(client)).map(|ai| state.who(ai).map_or_else(|| "Another AI".to_string(), |who| who.call_name));
+            let (words, modality) = match &from {
+                Some(name) => (crate::wake::words_of_an_ai(name, text), crate::wake::FROM_AN_AI),
+                None => (text.to_string(), modality),
+            };
             let mut ev = Map::new();
             ev.insert("actor_id".to_string(), Value::String(client.unwrap_or("actor:person").to_string()));
-            ev.insert("actor_name".to_string(), Value::String("You".to_string()));
-            ev.insert("mine".to_string(), Value::Bool(true));
+            ev.insert("actor_name".to_string(), Value::String(from.clone().unwrap_or_else(|| "You".to_string())));
+            ev.insert("mine".to_string(), Value::Bool(from.is_none()));
             ev.insert("modality".to_string(), Value::String(modality.to_string()));
             ev.insert("text".to_string(), Value::String(text.to_string()));
             ev.insert("partial".to_string(), Value::Bool(false));
             let _ = state.append_or_update_desk_event(&ev);
-            let dispatched = if allowed_targets.is_empty() { Vec::new() } else { state.tell(text, &allowed_targets, invoke_bridge.then_some(modality)) };
+            let dispatched = if allowed_targets.is_empty() { Vec::new() } else { state.tell(&words, &allowed_targets, invoke_bridge.then_some(modality)) };
             let unreachable: Vec<&Value> = dispatched.iter().filter(|r| r["mode"] == "setup_required").collect();
             let delivered = unreachable.len() < allowed_targets.len();
             let problem = unreachable.first().map(|r| {
@@ -1838,7 +1807,7 @@ mod tests {
         let (state, dir) = temp_state("only-seen");
         state.register_present("bot-here", json!({ "name": "Here" }).as_object().unwrap()).unwrap();
         state.see_actors(vec![json!({ "id": "session:chat-9", "client": "session:chat-9", "name": "Nova", "provider": "codex",
-            "session_id": "chat-9", "status": "working", "lifecycle": "active", "on_call": true, "where": { "CODEX_SESSION_ID": "chat-9" } })]);
+            "session_id": "chat-9", "cwd": "/workspace/site", "status": "working", "lifecycle": "active", "on_call": true, "where": { "CODEX_SESSION_ID": "chat-9" } })]);
         assert!(state.list_actors(None)["actors"].as_array().unwrap().iter().any(|a| a["id"] == "session:chat-9"), "it is there to be seen");
 
         let steer = |ask: Value| dispatch_op(&state, "actor_steer", ask.as_object().unwrap(), Some("person"), None).unwrap()["targets"].clone();
@@ -1848,7 +1817,8 @@ mod tests {
         assert!(heard(&state, "session:chat-9").is_none());
 
         // Picked by the person, by its name or its cursor, it does get the words.
-        assert_eq!(state.resolve_actor_where("Nova").0, "session:chat-9");
+        let (id, _, _, folder) = state.resolve_actor_where("Nova");
+        assert_eq!((id.as_str(), folder), ("session:chat-9", Some("/workspace/site".into())));
         assert_eq!(steer(json!({ "actor_id": "session:chat-9", "text": "hi", "invoke_bridge": false })), json!(["session:chat-9"]));
         assert!(heard(&state, "session:chat-9").is_some());
         let _ = fs::remove_dir_all(&dir);

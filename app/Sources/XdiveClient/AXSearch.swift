@@ -229,7 +229,7 @@ public enum AXSearch {
             let place = ScreenRoot(node: node, own: 0, dialog: ElementContext.inheritedDialogText(node))
             return ScreenWalk.read([place], app: app.localizedName, view: view, limit: 1, maxNodes: 1, deadline: Date().addingTimeInterval(0.2)).elements.first?.info
         }
-        let keyboard = AXKeyboard(on: info(on), return: info(window?.node(kAXDefaultButtonAttribute)))
+        let keyboard = AXKeyboard(on: info(on), return: info(window?.node(kAXDefaultButtonAttribute)), window: on.node(kAXWindowAttribute)?.title)
         return keyboard.on == nil && keyboard.return == nil ? nil : keyboard
     }
 
@@ -397,20 +397,16 @@ extension AXSearch {
     /// The whole screen as a person sees it: each program with a window on this display (the one in front first, 600 things, the
     /// others 200 each), the menu bar of the program in front, the Dock, and the small symbols at the right of the menu bar of every
     /// running program. What is covered or scrolled away is left out. All of it takes at most 1 s. `windows` are the windows'
-    /// rectangles in picture pixels, front first, without xDive's own and without see-through overlays.
-    static func screen(mapping: Mapping) -> (elements: [ScreenWalk.Listed<AXNode>], truncated: Bool, windows: [[Int]]) {
+    /// rectangles in picture pixels, front first, without xDive's own and without see-through overlays. Nothing is read in an app
+    /// that `isClosed` to AIs.
+    static func screen(mapping: Mapping, isClosed: (pid_t) -> Bool = { _ in false }) -> (elements: [ScreenWalk.Listed<AXNode>], truncated: Bool, windows: [[Int]]) {
         let end = Date().addingTimeInterval(1.0)
         let display = ScreenView(mapping: mapping).display
         let windows = screenWindows(display: display)
         let view = ScreenView(mapping: mapping, windows: windows, covering: true)
         let me = ProcessInfo.processInfo.processIdentifier
         let front = Apps.frontmost?.processIdentifier
-        var pids: [pid_t] = []
-        if let front, front != me { pids.append(front) }
-        for w in windows where w.pid != me && w.alpha > 0 && !ScreenParts.isOverlay(w, display: display) && !pids.contains(w.pid)
-            && NSRunningApplication(processIdentifier: w.pid) != nil {
-            pids.append(w.pid)
-        }
+        let pids = programs(front: front, windows: windows, display: display, isClosed: isClosed)
         let menuBar = windows.firstIndex { $0.layer == Int(CGWindowLevelForKey(.mainMenuWindow)) } ?? 0
         let dockWindow = windows.firstIndex { $0.layer == Int(CGWindowLevelForKey(.dockWindow)) } ?? 0
         var reads: [(Date) -> ScreenPart] = pids.map { pid in
@@ -421,7 +417,7 @@ extension AXSearch {
             reads.append { end in readDock(dock, own: dockWindow, view: view, until: end) }
         }
         for app in NSWorkspace.shared.runningApplications where app.activationPolicy != .prohibited && app.processIdentifier != me
-            && !withoutExtras.has(app.processIdentifier) {
+            && !withoutExtras.has(app.processIdentifier) && !isClosed(app.processIdentifier) {
             let pid = app.processIdentifier
             reads.append { end in readExtras(pid, own: menuBar, view: view, until: end) }
         }
@@ -431,6 +427,17 @@ extension AXSearch {
         }, mapping: mapping)
         let (elements, truncated) = gather(reads, until: end)
         return (elements, truncated, rects)
+    }
+
+    /// The programs with something to read in sight, the one in front first.
+    static func programs(front: pid_t?, windows: [ScreenWindow], display: CGRect, isClosed: (pid_t) -> Bool,
+                         me: pid_t = ProcessInfo.processInfo.processIdentifier, isOne: (pid_t) -> Bool = { NSRunningApplication(processIdentifier: $0) != nil }) -> [pid_t] {
+        var pids: [pid_t] = []
+        if let front, front != me { pids.append(front) }
+        for w in windows where w.pid != me && w.alpha > 0 && !ScreenParts.isOverlay(w, display: display) && !pids.contains(w.pid) && isOne(w.pid) {
+            pids.append(w.pid)
+        }
+        return pids.filter { !isClosed($0) }
     }
 
     private static func readProgram(_ pid: pid_t, front: Bool, bar: Int, view: ScreenView, until end: Date) -> ScreenPart {

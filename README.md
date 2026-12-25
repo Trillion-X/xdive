@@ -62,7 +62,7 @@ make open
 
 - **`app/`**: Native desktop menu-bar host (currently SwiftUI on macOS), equal-peer multiplayer room, Surface Viewer (`1 | All | Spatial`), Screen Look controls, and streaming audio playback.
 - **`crates/xdive-daemon/`**: Native compiled Rust control socket + HTTP + RFC 6455 WebSocket daemon (`8.3 ms` boot, `82 µs` p50) with open MCP stdio bridge (`xdive-daemon mcp`).
-- **`tools/`**: Composable tools (`screens`, `screen-look`, `addressed-marks`, `share-live-screens-and-surfaces`, `guided-tours`, `check-an-action-before-an-ai-takes-it`, `talk-to-my-ais-by-voice`).
+- **`tools/`**: Composable tools (`screens`, `screen-look`, `addressed-marks`, `share-live-screens-and-surfaces`, `check-an-action-before-an-ai-takes-it`, `talk-to-my-ais-by-voice`).
 
 ---
 

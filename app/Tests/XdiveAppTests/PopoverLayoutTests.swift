@@ -251,9 +251,9 @@ private final class StubLoginItemService: LoginItemService {
 }
 
 @MainActor
-@Test func mouseModeAndGuidedTourStayAccessibleInSettings() throws {
+@Test func mouseModeStaysAccessibleInSettings() throws {
     _ = NSApplication.shared
-    let suite = "ai.xdive.settings-mode-tour-tests"
+    let suite = "ai.xdive.settings-mode-tests"
     let store = try #require(UserDefaults(suiteName: suite))
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
@@ -266,12 +266,8 @@ private final class StubLoginItemService: LoginItemService {
     state.mode = .drive
     #expect(state.mode == .drive)
 
-    var tourOpened = false
-    state.openInteractiveGuide = { tourOpened = true }
     let settingsHost = NSHostingController(rootView: SettingsView(state: state))
     settingsHost.view.layoutSubtreeIfNeeded()
-    state.openInteractiveGuide()
-    #expect(tourOpened == true)
 }
 
 @MainActor

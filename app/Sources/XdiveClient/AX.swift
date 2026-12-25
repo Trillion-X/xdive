@@ -401,6 +401,7 @@ public enum AXPermission {
 public enum Apps {
     public static func find(_ nameOrBundle: String) -> NSRunningApplication? {
         let q = nameOrBundle.lowercased()
+        guard !q.isEmpty else { return nil }
         let apps = NSWorkspace.shared.runningApplications
         return apps.first { $0.bundleIdentifier?.lowercased() == q }
             ?? apps.first { sameName($0.localizedName, q) }

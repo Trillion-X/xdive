@@ -37,7 +37,8 @@
     "says": { "size": 13, "weight": "regular", "colour": "ink" },
     "saysLines": 4,
     "line": { "size": 11, "weight": "medium", "colour": "ink_2" },
-    "past": { "size": 11, "weight": "regular", "colour": "ink_3" }
+    "past": { "size": 11, "weight": "regular", "colour": "ink_3" },
+    "more": { "size": 14, "weight": "bold", "colour": "#171719" }
   },
   "ask": {
     "width": 300,

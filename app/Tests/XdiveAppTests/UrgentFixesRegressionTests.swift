@@ -90,16 +90,6 @@ import XdiveCore
         #expect(panel.frame.maxY == expectedTopY, "setFrame must re-pin top edge while docked")
     }
 
-    // MARK: - Item 3: Guided tour view
-
-    @MainActor
-    @Test func guidedWalkthroughViewHasStepsAndMountsCleanly() {
-        #expect(GuidedWalkthroughView.defaultSteps.count >= 4)
-        let host = NSHostingController(rootView: GuidedWalkthroughView())
-        let size = host.sizeThatFits(in: CGSize(width: 440, height: 600))
-        #expect(size.width > 0 && size.height > 0)
-    }
-
     // MARK: - Item 4: Privacy > Notes for one app are kept by the daemon
 
     @MainActor

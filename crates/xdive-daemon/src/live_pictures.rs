@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -141,6 +141,8 @@ pub struct LivePicture {
     came: Condvar,
     /// An app is there that shows it to whoever looks.
     can_show: AtomicBool,
+    /// Counts who showed it. Only the last one that began still does.
+    turn: AtomicU64,
     /// How large the whole picture was last.
     size: Mutex<Option<(u32, u32)>>,
     looks: Mutex<Looks>,
@@ -175,6 +177,8 @@ impl Looks {
 struct Board {
     view: Reader,
     made: Mutex<Made>,
+    /// Whose turn it was when it came.
+    turn: u64,
 }
 
 /// What was made for the newest look somebody asked about.
@@ -238,6 +242,33 @@ fn now() -> u64 {
 }
 
 impl LivePicture {
+    /// From now on this is another screen, for whoever gets this turn to show. Nobody gets any of what was shown until now,
+    /// and whoever showed it stops.
+    pub fn anew(&self) -> u64 {
+        let mut now = locked(&self.now);
+        let turn = self.turn.fetch_add(1, Ordering::AcqRel) + 1;
+        (*now, *locked(&self.size), *locked(&self.given)) = (None, None, Vec::new());
+        self.can_show.store(false, Ordering::Release);
+        self.wake();
+        turn
+    }
+
+    /// Changes what is shown here, unless it is somebody else's turn by now.
+    fn during<T>(&self, turn: u64, change: impl FnOnce(&mut Option<Arc<Board>>) -> T) -> Option<T> {
+        let mut now = locked(&self.now);
+        self.is_turn(turn).then(|| change(&mut now))
+    }
+
+    fn is_turn(&self, turn: u64) -> bool {
+        self.turn.load(Ordering::Acquire) == turn
+    }
+
+    fn wake(&self) {
+        if let Some(waker) = &*locked(&self.waker) {
+            let _ = (&*waker).write(&[1]);
+        }
+    }
+
     /// The board there is a picture on, waiting at most `most` for one.
     fn board(&self, most: Duration) -> Option<Arc<Board>> {
         let end = Instant::now() + most;
@@ -286,8 +317,12 @@ impl LivePicture {
         locked(&self.given).iter().find(|(name, _)| name == whom).map(|(_, known)| known.clone()).unwrap_or_default()
     }
 
-    /// From now on `whom` knows this much of the screen.
+    /// From now on `whom` knows this much of the screen, unless that is gone already.
     pub fn gave(&self, whom: &str, known: Known) {
+        let now = locked(&self.now);
+        if now.is_none() {
+            return;
+        }
         let mut given = locked(&self.given);
         given.retain(|(name, _)| name != whom);
         if given.len() >= REMEMBERED {
@@ -310,9 +345,7 @@ impl LivePicture {
             looks.pace() > before
         };
         if more {
-            if let Some(waker) = &*locked(&self.waker) {
-                let _ = (&*waker).write(&[1]);
-            }
+            self.wake();
         }
         more
     }
@@ -324,7 +357,7 @@ impl LivePicture {
         if rested {
             board.know_what_was_after(asked);
         }
-        board.whole()
+        board.whole().filter(|_| self.is_turn(board.turn))
     }
 
     /// What a live voice sees now, when that is something else than the `last` it was given. It asks a few times a second.
@@ -339,7 +372,7 @@ impl LivePicture {
         if let Some(at) = pointer {
             draw_the_pointer(&mut picture, at);
         }
-        Some(Seen { number, pointer, image: jpeg(&picture, 70, true) })
+        self.is_turn(board.turn).then(|| Seen { number, pointer, image: jpeg(&picture, 70, true) })
     }
 
     /// Where the person's pointer is, in the whole picture's pixels. `None`: not on this screen. No picture shows it: there it
@@ -351,10 +384,13 @@ impl LivePicture {
     /// What is different from what somebody knows. When nothing is, it waits for that, at most as long as was asked.
     pub fn changed_since(&self, mut ask: Wait) -> Since {
         let (asked, end) = (now(), Instant::now() + ask.most);
-        let rested = self.looks(|looks| looks.waiting += 1);
+        let (rested, mut turn) = (self.looks(|looks| looks.waiting += 1), self.turn.load(Ordering::Acquire));
         let found = loop {
             let left = end.saturating_duration_since(Instant::now());
             let Some(board) = self.board(left) else { break Since::Gone };
+            if board.turn != std::mem::replace(&mut turn, board.turn) {
+                ask.known = Known::default(); // that was another screen
+            }
             // "Nothing changed" is only said of a picture from after somebody asked.
             if rested {
                 board.know_what_was_after(asked);
@@ -363,7 +399,7 @@ impl LivePicture {
             if ask.known.number > board.view.newest() {
                 ask.known = Known::default();
             }
-            if let Some(found) = board.changed_since(&ask, end) {
+            if let Some(found) = board.changed_since(&ask, end).filter(|_| self.is_turn(turn)) {
                 break found;
             }
             // The app took the picture away, perhaps for the next one.
@@ -404,25 +440,25 @@ impl LivePicture {
         };
         let (number, made) = board.view.read(TRIES, read).whole()?;
         let (place, picture) = made?;
-        Some((number, board.age_ms(), Part { place, image: exact(&picture) }))
+        self.is_turn(board.turn).then(|| (number, board.age_ms(), Part { place, image: exact(&picture) }))
     }
 
-    /// Talks with the app that shows this screen, until either of them goes: takes each board it hands over, and tells it
-    /// how many pictures a second are wanted. `came` is called for each board before anybody sees it, and `tick` every now
-    /// and then.
-    pub fn keep(&self, app: UnixStream, over: &AtomicBool, came: impl Fn(), tick: impl Fn()) -> io::Result<()> {
+    /// Talks with the app that shows this screen, until either of them goes or its `turn` is over: takes each board it hands
+    /// over, and tells it how many pictures a second are wanted. `came` is called for each board before anybody sees it, and
+    /// `tick` every now and then.
+    pub fn keep(&self, app: UnixStream, turn: u64, over: &AtomicBool, came: impl Fn(), tick: impl Fn()) -> io::Result<()> {
         let (waker, woken) = UnixStream::pair()?;
         waker.set_nonblocking(true)?;
         woken.set_nonblocking(true)?;
         app.set_read_timeout(None)?;
-        *locked(&self.waker) = Some(waker);
-        locked(&self.given).clear(); // another app counts anew
-        self.can_show.store(true, Ordering::Release);
-        let mine = |board: &Option<Arc<Board>>, kept: &Option<Arc<Board>>| matches!((board, kept), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
-        let (mut told, mut kept): (Option<u32>, Option<Arc<Board>>) = (None, None);
+        self.during(turn, |_| {
+            *locked(&self.waker) = Some(waker);
+            self.can_show.store(true, Ordering::Release);
+        });
+        let mut told: Option<u32> = None;
         let mut line = [0u8; 512];
         let mut talk = || -> io::Result<()> {
-            while !over.load(Ordering::Acquire) {
+            while !over.load(Ordering::Acquire) && self.is_turn(turn) {
                 let pace = locked(&self.looks).pace();
                 if told != Some(pace) {
                     writeln!(&app, "{}", json!({ "value": { "pictures_a_second": pace } }))?;
@@ -437,39 +473,32 @@ impl LivePicture {
                     if n == 0 {
                         return Ok(());
                     }
-                    if let Some(view) = view {
+                    if let Some(view) = view.filter(|_| self.is_turn(turn)) {
                         let view = Reader::open(view.as_fd())?;
                         // One board has one size, and it comes with the first picture on it.
-                        if let Some((_, Some(cut))) = view.read(TRIES, cut_of).whole() {
-                            let whole = Shrink::to_edge(cut, WHOLE_EDGE);
-                            *locked(&self.size) = Some((whole.width, whole.height));
-                        }
-                        let board = Arc::new(Board { view, made: Mutex::default() });
-                        kept = Some(Arc::clone(&board));
+                        let cut = view.read(TRIES, cut_of).whole().and_then(|(_, cut)| cut);
                         // Whoever sees it may remember it at once, so what was known before goes first.
                         came();
-                        *locked(&self.now) = Some(board);
+                        self.during(turn, |now| {
+                            if let Some(whole) = cut.map(|cut| Shrink::to_edge(cut, WHOLE_EDGE)) {
+                                *locked(&self.size) = Some((whole.width, whole.height));
+                            }
+                            *now = Some(Arc::new(Board { view, made: Mutex::default(), turn }));
+                        });
                         self.came.notify_all();
                     }
                 }
                 // The app took the picture away. Whoever still reads it does so for a moment, then its memory is free.
-                if kept.as_ref().is_some_and(|b| b.view.ended()) {
-                    let mut now = locked(&self.now);
-                    if mine(&now, &kept) {
-                        *now = None;
-                    }
-                    kept = None;
-                }
+                self.during(turn, |now| drop(now.take_if(|board| board.view.ended())));
                 tick();
             }
             Ok(())
         };
         let went = talk();
-        let mut now = locked(&self.now);
-        if mine(&now, &kept) {
+        self.during(turn, |now| {
             *now = None;
-        }
-        self.can_show.store(false, Ordering::Release);
+            self.can_show.store(false, Ordering::Release);
+        });
         went
     }
 }
@@ -491,11 +520,14 @@ pub fn take(mut app: UnixStream, state: &Arc<DaemonState>, over: &AtomicBool, cl
         let _ = writeln!(app, "{}", json!({ "error": why }));
         return;
     }
-    let Some(hub) = hub else { return };
+    let (Some(hub), Some(session)) = (hub, said("session")) else { return };
+    let mut turn = None;
+    hub.take_from(session, |hub| turn = Some(hub.live.anew()));
+    let Some(turn) = turn else { return }; // the session ended this very moment
     if writeln!(app, "{}", json!({ "value": { "owner_proof": proof } })).is_err() {
         return;
     }
-    if let Err(e) = hub.live.keep(app, over, || hub.picture_came(), || state.computer_rpc().rest_desks()) {
+    if let Err(e) = hub.live.keep(app, turn, over, || hub.picture_came(), || state.computer_rpc().rest_desks()) {
         eprintln!("xdive-daemon: the live picture ended: {e}");
     }
 }
@@ -801,7 +833,11 @@ pub(crate) mod tests {
             self.cutter.show(&mut self.board, &Picture { pixels, changed: &changed, cover: &[], note: &about.bytes(), true_at: about.shown_at, note_is_news: false }).number
         }
         pub(crate) fn hand_over(&self, app: &UnixStream) {
-            pass::send(app.as_fd(), b"{}\n", self.board.read_only()).unwrap();
+            self.offer(app).unwrap();
+        }
+        /// The same, where the service may have closed the connection by now.
+        pub(crate) fn offer(&self, app: &UnixStream) -> io::Result<()> {
+            pass::send(app.as_fd(), b"{}\n", self.board.read_only()).map(drop)
         }
     }
 
@@ -810,7 +846,7 @@ pub(crate) mod tests {
         let (live, over) = (Arc::new(LivePicture::default()), Arc::new(AtomicBool::new(false)));
         let (app, service) = UnixStream::pair().unwrap();
         let (its, o) = (Arc::clone(&live), Arc::clone(&over));
-        thread::spawn(move || its.keep(service, &o, || (), || ()));
+        thread::spawn(move || its.keep(service, its.anew(), &o, || (), || ()));
         (live, app, over)
     }
 
@@ -895,7 +931,7 @@ pub(crate) mod tests {
         let (live, (told, heard)) = (Arc::new(LivePicture::default()), std::sync::mpsc::channel());
         let (app, service) = UnixStream::pair().unwrap();
         let its = Arc::clone(&live);
-        thread::spawn(move || its.keep(service, &AtomicBool::new(false), || told.send(its.is_here()).unwrap(), || ()));
+        thread::spawn(move || its.keep(service, its.anew(), &AtomicBool::new(false), || told.send(its.is_here()).unwrap(), || ()));
         let mut screen = App::new(640, 480, 0);
         screen.paint(0, 0, 640, 480, 235);
         screen.hand_over(&app);

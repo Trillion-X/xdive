@@ -607,6 +607,8 @@ public protocol ActorSurfaceCaptureBackend: Sendable {
 
 /// Buffer capture for the room sender: the same ScreenCaptureKit streams, handing over the pixel buffer itself.
 public protocol ActorSurfaceBufferCaptureBackend: Sendable {
+    /// Whether the passwords on the screen can be found. If not, nothing is recorded for others.
+    var hidesPasswords: Bool { get }
     func listWindowCandidates() async -> [ActorSurfaceWindowCandidate]
     func startWindowBufferStream(
         actorID: String,
@@ -629,7 +631,7 @@ public protocol ActorSurfaceBufferCaptureBackend: Sendable {
 }
 
 /// Where the adapter sends each complete frame.
-private enum ActorSurfaceOutput {
+enum ActorSurfaceOutput {
     /// For this person's own eyes: a CGImage for the hub, or the pixel buffer itself.
     case images(@Sendable (ActorSurfaceFrame) -> Void)
     case own(@Sendable (CVPixelBuffer) -> Void)
@@ -642,7 +644,7 @@ private enum ActorSurfaceOutput {
 
 /// Dedicated `SCStream` output + delegate that converts only `.complete` dirty frames
 /// off-main-thread and never activates, raises, or focuses any target window.
-private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let actorID: String
     private let providerID: String
     private let appName: String
@@ -724,7 +726,11 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen else { return }
+        if type == .screen { take(sampleBuffer) }
+    }
+
+    /// One for others goes out only through the check for passwords (`safe`).
+    func take(_ sampleBuffer: CMSampleBuffer) {
         lock.lock()
         let isStopped = stopped
         lock.unlock()
@@ -775,7 +781,7 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
         let reason = providerID == "virtual_display"
             ? "Virtual display disconnected"
             : "Attached window closed or unavailable"
-        onEnded(reason)
+        onEnded(ScreenCaptureKitSurfaceBackend.isEndedByItself(error) ? reason : ScreenCaptureKitSurfaceBackend.stoppedInMacOS)
     }
 }
 
@@ -783,12 +789,25 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
 /// Strictly zero focus stealing: never activates apps, never raises windows, never prompts OS permission dialogs.
 public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, ActorSurfaceBufferCaptureBackend, @unchecked Sendable {
     public static let shared = ScreenCaptureKitSurfaceBackend()
+    /// Why a recording ended: the person stopped it with macOS's own button. It never begins again by itself then.
+    public static let stoppedInMacOS = "You stopped it in macOS"
 
     public init() {}
+
+    /// Whether macOS says for sure that nobody stopped a recording: its own service fell over, there is nothing left to record, or the
+    /// system ended it, as when the screen sleeps. Everything else counts as the person's own stop.
+    static func isEndedByItself(_ error: Error) -> Bool {
+        let error = error as NSError
+        // -3804 and -3805: no line to macOS's recorder any more. -3811: it failed inside. -3813 to -3815: no window, no display, nothing to
+        // record. -3821: "stopped by the system". The person's own stop is -3817, and -3801 says that they don't allow it.
+        return error.domain == SCStreamErrorDomain && [-3804, -3805, -3811, -3813, -3814, -3815, -3821].contains(error.code)
+    }
 
     public var hasScreenRecordingAccess: Bool {
         CGPreflightScreenCaptureAccess()
     }
+
+    public var hidesPasswords: Bool { AXPermission.trusted }
 
     public func listWindowCandidates() async -> [ActorSurfaceWindowCandidate] {
         guard hasScreenRecordingAccess else { return [] }
@@ -845,8 +864,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         output: ActorSurfaceOutput,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
-        guard hasScreenRecordingAccess, !output.isBuffers || AXPermission.trusted else { return nil }
-        guard !Task.isCancelled else { return nil }
+        guard hasScreenRecordingAccess, !Task.isCancelled else { return nil }
 
         do {
             let content = try await ScreenCapturer.screenContent(desktop: false)
@@ -1046,8 +1064,7 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
         showsPointer: Bool = true,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
-        guard hasScreenRecordingAccess, !output.isBuffers || AXPermission.trusted else { return nil }
-        guard !Task.isCancelled else { return nil }
+        guard hasScreenRecordingAccess, !Task.isCancelled else { return nil }
 
         // A freshly created CGVirtualDisplay can take ~50-150ms to surface in SCShareableContent.
         var matchedDisplay: SCDisplay?

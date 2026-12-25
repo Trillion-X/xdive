@@ -18,7 +18,7 @@ enum SettingsHelpCatalog {
     static let agentAvatars = SettingHelpContent(
         id: "settings.agent-avatars",
         title: "Agent avatars",
-        summary: "Picks the visual style for every AI teammate across your menu bar, floating cursors, and shared layers — all loaded from your unified avatar style library."
+        summary: "Where your AIs get their characters from. To change one of them, right-click its cursor and choose Character."
     )
 
     static let inputMode = SettingHelpContent(
@@ -395,7 +395,7 @@ struct SettingsView: View {
             case .sharing:
                 return ["sharing", "share screen", "screen share", "viewer link", "join", "collaborate"]
             case .history:
-                return ["history", "tasks", "runs", "log", "logs", "recent", "replay", "timing", "conversations"]
+                return ["history", "tasks", "runs", "log", "logs", "recent", "timing", "conversations"]
             case .profiles:
                 return ["profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
             case .voice:
@@ -603,7 +603,7 @@ struct SettingsView: View {
             SettingsPrivacyPane(state: state, capabilities: capabilities, onCompactTitleChange: onCompactTitleChange)
         }
         screens.finished("screen:xdive/pane-about") { SettingsAboutPane(state: state, onCompactTitleChange: onCompactTitleChange) }
-        return screens.view(selectedPane.address)
+        return screens.marked(selectedPane.address)
     }
 }
 
@@ -612,6 +612,11 @@ struct SettingsView: View {
 struct SettingsGeneralPane: View {
     /// The words that call another AI are on the pasteboard.
     @ViewState private var hasCopied = false
+    /// None of the three to pick from is Preview, so without this line nothing would say why AIs only plan.
+    static func whyNothingIsClicked(in mode: InputMode) -> String? {
+        mode == .dryRun ? "AIs can't click or type right now. Choose Keep mouse to let them." : nil
+    }
+
     @ObservedWhileSeen var state: AppState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
@@ -670,6 +675,8 @@ struct SettingsGeneralPane: View {
             SettingsSection(title: "Behavior") {
                 SettingsRow(
                     title: "Input mode",
+                    subtitle: Self.whyNothingIsClicked(in: state.mode),
+                    subtitleColor: P.ink2,
                     help: SettingsHelpCatalog.inputMode
                 ) {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
@@ -748,19 +755,9 @@ struct SettingsGeneralPane: View {
                         hasCopied = XdiveDataRegistry.callPrompt().map(state.pasteboard.write) ?? false
                     }
                 }
-                SettingsRow(title: "Guided tour", subtitle: state.momentTourNote) {
-                    HStack(spacing: ScreenLookControlMetrics.gap) {
-                        ScreenLookTactileButton(title: "Walk me through this", variant: .secondary) {
-                            Task { await state.startMomentTour() }
-                        }
-                        .disabled(state.isStartingMomentTour)
-                        .accessibilityHint("Builds a live walkthrough tailored to what is on your screen right now.")
-
-                        ScreenLookTactileButton(title: "Start tour", variant: .secondary) { state.openInteractiveGuide() }
-                            .accessibilityHint("Starts the interactive guided walkthrough.")
-                    }
-                }
             }
+
+            ToursSection(tours: state.tours, start: { state.startTour($0) })
         }
     }
 
@@ -805,7 +802,7 @@ struct SettingsSafetyPane: View {
                 ) {
                     SettingsStepperControl(
                         value: $state.countdown,
-                        range: 1...10,
+                        range: AppState.countdownRange,
                         valueText: "\(state.countdown) s",
                         accessibilityLabel: "Confirmation countdown"
                     )
@@ -2394,7 +2391,7 @@ struct AvatarStylePickerRow: View {
     var overrideSelection: AvatarStylePreference? = nil
     var registry: AvatarStyleRegistry = .shared
 
-    private var activeStyle: AvatarStylePreference {
+    private var activeStyle: AvatarStylePreference? {
         overrideSelection ?? styleStore.style
     }
 
@@ -2421,16 +2418,10 @@ struct AvatarStylePickerRow: View {
             .padding(.horizontal, Theme.Space.s4)
 
             LazyVGrid(columns: gridColumns, spacing: 10) {
+                AvatarStyleOptionCard(definition: nil, families: displayedStyles, selected: activeStyle == nil) { choose(nil) }
                 ForEach(displayedStyles) { definition in
-                    let isSelected = definition.matches(activeStyle)
-                    AvatarStyleOptionCard(
-                        definition: definition,
-                        selected: isSelected
-                    ) {
-                        withAnimation(Theme.Motion.snappy) {
-                            styleStore.style = definition.preference
-                        }
-                    }
+                    let isSelected = activeStyle.map(definition.matches) ?? false
+                    AvatarStyleOptionCard(definition: definition, selected: isSelected) { choose(definition.preference) }
                 }
 
                 CreateCustomAvatarsCard()
@@ -2441,6 +2432,10 @@ struct AvatarStylePickerRow: View {
                 await Task.detached { [styleStore] in styleStore.refreshAvailableStyles() }.value
             }
         }
+    }
+
+    private func choose(_ style: AvatarStylePreference?) {
+        withAnimation(Theme.Motion.snappy) { styleStore.style = style }
     }
 }
 
@@ -2539,25 +2534,30 @@ struct CreateCustomAvatarsCard: View {
 }
 
 private struct AvatarStyleOptionCard: View {
-    let definition: AvatarStyleDefinition
+    /// Nil: a character from any of the families.
+    let definition: AvatarStyleDefinition?
+    var families: [AvatarStyleDefinition] = []
     let selected: Bool
     let action: () -> Void
 
     @ViewState private var hovered = false
 
+    private var title: String { definition?.title ?? "Every family" }
+    private var subtitle: String { definition?.subtitle ?? "Each AI has its own, from any of them" }
+
     var body: some View {
         Button(action: action) {
             VStack(spacing: Theme.Space.s8) {
-                previewTrio
+                Group { if let definition { previewTrio(definition) } else { oneOfEach } }
                     .frame(height: 48)
                     .frame(maxWidth: .infinity)
 
                 VStack(spacing: 2) {
-                    Text(definition.title)
+                    Text(title)
                         .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                         .foregroundStyle(selected ? P.ink : P.ink2)
                         .lineLimit(1)
-                    Text(definition.subtitle)
+                    Text(subtitle)
                         .font(.system(size: 10.5))
                         .foregroundStyle(P.ink3)
                         .lineLimit(1)
@@ -2571,12 +2571,29 @@ private struct AvatarStyleOptionCard: View {
         }
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }
-        .accessibilityLabel("\(definition.title): \(definition.subtitle)")
+        .accessibilityLabel("\(title): \(subtitle)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    /// Three of them, each from another family.
+    private var oneOfEach: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            ForEach(Array(families.filter { $0.kind == .imagePack && !$0.everyEmoji }.prefix(3).enumerated()), id: \.element.id) { place, family in
+                LivingActorAvatar(
+                    actorId: ImagePackAvatarRenderer.previewAvatars(for: family, preferredStems: [], count: place + 1).last ?? family.id,
+                    size: place == 1 ? 40 : 30,
+                    speaking: false,
+                    showCornerBadge: false,
+                    lookOverride: CGPoint(x: 0.25 * Double(1 - place), y: -0.04),
+                    styleOverride: family.preference,
+                    definitionOverride: family
+                )
+            }
+        }
+    }
+
     @ViewBuilder
-    private var previewTrio: some View {
+    private func previewTrio(_ definition: AvatarStyleDefinition) -> some View {
         switch definition.kind {
         case .illustratedCharacter:
             HStack(alignment: .bottom, spacing: 8) {

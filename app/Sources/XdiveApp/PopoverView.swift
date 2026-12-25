@@ -369,7 +369,6 @@ struct PopoverView: View {
     @StateObject private var hoverPopoverGroup = ScreenLookHoverPopoverGroup.xdive()
     var openSettings: () -> Void = {}
     var openHarnessesSettings: ((String?) -> Void)? = nil
-    var openGuide: () -> Void = {}
     /// The tallest the box may be on the screen it opens on (`CommandBox.maxHeight`);
     /// nil for previews and `--shot` renders.
     var maximumHeight: CGFloat?
@@ -456,7 +455,6 @@ struct PopoverView: View {
         state: AppState,
         openSettings: @escaping () -> Void = {},
         openHarnessesSettings: ((String?) -> Void)? = nil,
-        openGuide: @escaping () -> Void = {},
         maximumHeight: CGFloat? = nil,
         initialStepsExpanded: Bool = false,
         initialRoomChatExpanded: Bool = false,
@@ -484,7 +482,6 @@ struct PopoverView: View {
         self.state = state
         self.openSettings = openSettings
         self.openHarnessesSettings = openHarnessesSettings
-        self.openGuide = openGuide
         self.maximumHeight = maximumHeight
         self.initialStepsExpanded = initialStepsExpanded
         self.initialRoomChatExpanded = initialRoomChatExpanded
@@ -805,7 +802,9 @@ struct PopoverView: View {
             let bottomChrome: CGFloat = state.current != nil ? 0 : (liveAgents.visible.isEmpty ? 50 : 108)
             let chromeHeight: CGFloat = arrowH + 32 + 28 + 10 + 26 + 10 + 10 + bottomChrome
             let maxMiddle = max(100, (maxH - chromeHeight).rounded(.down))
-            if middleContentHeight > maxMiddle {
+            if state.aiListIsTall, !coordinatorChatExpanded, !showAddPeerLauncher, !showRoomSwitcherCard {
+                GivesWay(most: maxMiddle) { measured }
+            } else if middleContentHeight > maxMiddle {
                 ScrollView(.vertical, showsIndicators: true) {
                     measured
                 }

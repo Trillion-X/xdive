@@ -22,17 +22,55 @@ use crate::target_resolver::{
 pub use looks::FrameSnapshot;
 use crate::voice::session_ws::realtime::base64_encode;
 use serde_json::{json, Map, Value};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::AtomicU64;
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use strikes::{load_escalation_policy, EscalationPolicy, FailedStep};
 
 pub(crate) const ONLY_THE_PERSON_ALLOWS_DRIVE: &str =
     "Only the person can allow Drive mode, in xDive's Settings under Direct control. Ask them, or use background mode.";
-pub(crate) const NOT_OPEN: &str = "xDive is not open on this computer. Ask the person to open it, then try again.";
+/// Preview and Guide are the person's word that nothing is clicked. Their name, while the person has one of them picked.
+fn held_by_the_person(picked: &str) -> Option<&'static str> {
+    match picked { "dry-run" => Some("Preview"), "guide" => Some("Guide"), _ => None }
+}
+const HOW_THE_PERSON_ENDS_IT: &str =
+    "Only the person can change this, in xDive's Settings, General, Input mode, by choosing \"Keep mouse\". Ask them.";
+const HOW_THE_PERSON_SHOWS_MORE: &str =
+    "Only the person can change this, in xDive's Settings, Privacy, Share. Ask them.";
+/// The app opens no session while it is closed, and none before the person agreed that their AIs see this screen.
+const MAY_NOT_LOOK: &str = "xDive may not look at this screen or do anything on it now: it isn't open here, or the person hasn't allowed it yet. Only they can change that, in xDive. xdive_say still reaches them.";
+thread_local! {
+    /// The connection whose request this thread answers. When it ends, nobody waits for the answer any more.
+    static CALLER: RefCell<Option<UnixStream>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn answering<T>(caller: &UnixStream, answer: impl FnOnce() -> T) -> T {
+    CALLER.with(|kept| *kept.borrow_mut() = caller.try_clone().ok());
+    let answered = answer();
+    CALLER.with(|kept| kept.borrow_mut().take());
+    answered
+}
+
+/// A caller sends one request and then only reads: an end where more could come means it hung up.
+fn caller_is_gone() -> bool {
+    CALLER.with(|kept| {
+        kept.borrow_mut().as_mut().is_some_and(|stream| {
+            let _ = stream.set_nonblocking(true);
+            let gone = matches!(stream.read(&mut [0u8; 1]), Ok(0));
+            let _ = stream.set_nonblocking(false);
+            gone
+        })
+    })
+}
+
 const NO_PICTURE_YET: &str =
     "There is no picture of the screen yet. Check that xDive is open on this computer and allowed to see the screen, then try again.";
+/// A session that ended comes back at once when the person changes a setting, and its first picture follows.
+const COMES_BACK_WITHIN: Duration = Duration::from_millis(2_500);
 const SUPPORTED_MODES: &[&str] = &["dry-run", "background", "drive", "guide"];
 
 static NEXT_CMD_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -64,6 +102,8 @@ struct ComputerRpcInner {
     shown: Vec<(String, things::Shown)>,
     next_ref_seq: u64,
     mode: String,
+    /// The mode the person picked in their app. `mode` is the one in use, and an AI may have asked for it.
+    picked_mode: String,
     drive_consent: bool,
     confirmations: bool,
     frontmost_app: Option<String>,
@@ -71,6 +111,11 @@ struct ComputerRpcInner {
     label: String,
     target_app: Option<String>,
     capture_mode: String,
+    /// The one app the person lets AIs see, while they have "One app" picked. Empty: they have not chosen it yet.
+    only_app: Option<String>,
+    /// The open apps that keep the person's passwords, by name and bundle id. No AI sees one or works in it.
+    closed_apps: Vec<String>,
+    forgotten_at: Option<Instant>,
     /// The steps of every AI that are not done yet. Whoever stops one leaves the words its AI is told.
     running: Vec<(String, Weak<OnceLock<&'static str>>)>,
     pending_cmd_waiters: Waits<Value>,
@@ -96,6 +141,7 @@ impl Default for ComputerRpcInner {
             shown: Vec::new(),
             next_ref_seq: 1,
             mode: "background".to_string(),
+            picked_mode: "background".to_string(),
             drive_consent: false,
             confirmations: true,
             frontmost_app: None,
@@ -103,6 +149,9 @@ impl Default for ComputerRpcInner {
             label: "Listening".to_string(),
             target_app: None,
             capture_mode: "screen".to_string(),
+            only_app: None,
+            closed_apps: Vec::new(),
+            forgotten_at: None,
             running: Vec::new(),
             pending_cmd_waiters: HashMap::new(),
             pending_confirm_waiters: HashMap::new(),
@@ -114,8 +163,50 @@ impl Default for ComputerRpcInner {
     }
 }
 
+impl ComputerRpcInner {
+    /// "One app" is the person's word that AIs see nothing else. An AI may name that app, and nothing beside it.
+    fn may_look_at(&self, app: Option<&str>) -> Result<(), DaemonError> {
+        let Some(only) = self.only_app.as_deref().filter(|only| !app.is_some_and(|app| app.eq_ignore_ascii_case(only))) else { return Ok(()) };
+        let what = if only.is_empty() { "one app, and has not chosen it yet" } else { only };
+        Err(DaemonError::Forbidden(format!("The person lets AIs see only {what}. {HOW_THE_PERSON_SHOWS_MORE}")))
+    }
+
+    /// There is nothing an AI may see or do without the app's session, or while "One app" is picked and no app yet. Nor may it in
+    /// `app`, when that keeps the person's passwords.
+    fn may_look(&self, app: Option<&str>) -> Result<(), DaemonError> {
+        if !self.a_picture_comes() {
+            return Err(DaemonError::BadRequest(MAY_NOT_LOOK.to_string()));
+        }
+        if self.only_app.as_deref() == Some("") {
+            return self.may_look_at(None);
+        }
+        let closed = app.filter(|app| self.closed_apps.iter().any(|its| its.eq_ignore_ascii_case(app)));
+        closed.map_or(Ok(()), |app| Err(DaemonError::Forbidden(format!("{app} is closed to you: {}.", line::error("password_manager")))))
+    }
+
+    /// The same for the picture there is. An AI may have chosen an app of theirs that wasn't open yet.
+    fn may_see(&self) -> Result<(), DaemonError> {
+        self.may_look(self.target_app.as_deref().filter(|_| self.capture_mode == "app"))
+    }
+
+    /// What was seen belongs to the session it was seen in: the person may let AIs see less in the next one, or nothing.
+    fn forget_what_was_seen(&mut self) {
+        (self.latest_frame, self.prev_frame, self.before_act, self.held_back, self.frontmost_app) = (None, None, None, None, None);
+        (self.element_store, self.resolved_refs, self.shown, self.closed_apps) = (ElementTableStore::new(8), BTreeMap::new(), Vec::new(), Vec::new());
+        self.strikes.values_mut().for_each(strikes::Strikes::forget_the_screen);
+        self.forgotten_at = Some(Instant::now());
+    }
+
+    /// A session is open, or the next one is on its way.
+    fn a_picture_comes(&self) -> bool {
+        self.active_session.is_some() || self.forgotten_at.is_some_and(|at| at.elapsed() < COMES_BACK_WITHIN)
+    }
+}
+
 pub struct ComputerRpcHub {
     inner: Mutex<ComputerRpcInner>,
+    /// Held while a session begins or ends, and while something a session sent is taken: one after the other.
+    changing: Mutex<()>,
     /// This screen as it is now, shown by the app in memory both look at.
     pub(crate) live: LivePicture,
     /// Rings when a picture was sent, or a live one begins.
@@ -137,6 +228,7 @@ impl ComputerRpcHub {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(ComputerRpcInner::default()),
+            changing: Mutex::new(()),
             live: LivePicture::default(),
             frame_cv: Condvar::new(),
             desks: Mutex::new(Vec::new()),
@@ -162,46 +254,63 @@ impl ComputerRpcHub {
         is_owner: bool,
         outbound_tx: mpsc::Sender<String>,
     ) {
-        if let Ok(mut g) = self.inner.lock() {
-            let incoming_is_probe =
-                session_id.starts_with("verify-") || session_id.starts_with("rust-sess-");
-            if (!is_owner || incoming_is_probe) && g.active_session.is_some() {
-                return;
-            }
-            if g.active_session.as_ref().is_none_or(|before| before.session_id != session_id) {
-                g.target_app = None; // the last session's
-            }
-            g.active_session = Some(ActiveSessionSlot {
-                session_id: session_id.to_string(),
-                outbound_tx,
-            });
+        let _changing = self.changing.lock();
+        let incoming_is_probe =
+            session_id.starts_with("verify-") || session_id.starts_with("rust-sess-");
+        if (!is_owner || incoming_is_probe) && self.has_active_session() {
+            return;
         }
+        if !self.is_seen_through(session_id) {
+            self.live.anew();
+            let mut g = self.lock();
+            g.forget_what_was_seen();
+            (g.target_app, g.only_app, g.capture_mode) = (None, None, "screen".to_string()); // the last session's
+        }
+        self.lock().active_session = Some(ActiveSessionSlot { session_id: session_id.to_string(), outbound_tx });
+        self.frame_cv.notify_all();
     }
 
     /// Detach a `/v1/session` WebSocket when it closes, waking any blocked RPC waiters cleanly.
     pub fn detach_session(&self, session_id: &str) {
-        if let Ok(mut g) = self.inner.lock() {
-            if g.active_session
-                .as_ref()
-                .map(|s| s.session_id == session_id)
-                .unwrap_or(false)
-            {
-                g.active_session = None;
-                for (_, (_, tx)) in g.pending_cmd_waiters.drain() {
-                    let _ = tx.send(json!({ "ok": false, "error": "closed" }));
-                }
-                for (_, (_, tx)) in g.pending_confirm_waiters.drain() {
-                    let _ = tx.send(None);
-                }
-                for (_, tx) in g.pending_ax_waiters.drain() {
-                    let _ = tx.send(None);
-                }
-                for (_, tx) in g.pending_surface_waiters.drain(..) {
-                    let _ = tx.send(json!({ "error": NOT_OPEN }));
-                }
+        let _changing = self.changing.lock();
+        if self.is_seen_through(session_id) {
+            self.live.anew();
+            let mut g = self.lock();
+            g.active_session = None;
+            g.forget_what_was_seen();
+            for (_, (_, tx)) in g.pending_cmd_waiters.drain() {
+                let _ = tx.send(json!({ "ok": false, "error": "closed" }));
+            }
+            for (_, (_, tx)) in g.pending_confirm_waiters.drain() {
+                let _ = tx.send(None);
+            }
+            for (_, tx) in g.pending_ax_waiters.drain() {
+                let _ = tx.send(None);
+            }
+            for (_, tx) in g.pending_surface_waiters.drain(..) {
+                let _ = tx.send(json!({ "error": MAY_NOT_LOOK }));
             }
         }
         self.frame_cv.notify_all();
+    }
+
+    /// Whether this is the session AIs see the screen through.
+    fn is_seen_through(&self, session_id: &str) -> bool {
+        self.lock().active_session.as_ref().is_some_and(|its| its.session_id == session_id)
+    }
+
+    /// What a session sends is taken only while AIs see the screen through it. What another one still sends is from
+    /// before the person's last choice.
+    pub fn take_from(&self, session_id: &str, take: impl FnOnce(&Self)) {
+        let _changing = self.changing.lock();
+        if self.is_seen_through(session_id) {
+            take(self);
+        }
+    }
+
+    /// Asked first by all that reads the screen or works in it.
+    fn may_look(&self, app: Option<&str>) -> Result<(), DaemonError> {
+        self.lock().may_look(app)
     }
 
     /// Tells the app something it did not ask for. Lost when no app is connected: a new session is told everything.
@@ -210,6 +319,11 @@ impl ComputerRpcHub {
         if let Some(slot) = &g.active_session {
             let _ = slot.outbound_tx.send(make_rpc_envelope(kind, Some(&slot.session_id), data));
         }
+    }
+
+    /// What only the app does, and does now, needs its session at once.
+    fn is_open(&self) -> Result<(), DaemonError> {
+        if self.has_active_session() { Ok(()) } else { Err(DaemonError::BadRequest(MAY_NOT_LOOK.to_string())) }
     }
 
     pub fn has_active_session(&self) -> bool {
@@ -271,6 +385,7 @@ impl ComputerRpcHub {
         if let Ok(mut g) = self.inner.lock() {
             if let Some(m) = mode {
                 g.mode = m.to_string();
+                g.picked_mode = m.to_string();
             }
             if let Some(app) = target_app {
                 g.target_app = Some(app.to_string());
@@ -285,6 +400,14 @@ impl ComputerRpcHub {
         drive_consent_revoked
     }
 
+    /// What the person lets AIs see, as their app says it when a session begins. An older app names only the app.
+    pub fn sync_share(&self, capture: Option<&str>, app: Option<&str>) {
+        let mut g = self.lock();
+        let is_one = capture.map_or(app.is_some(), |capture| capture == "app");
+        g.only_app = is_one.then(|| app.unwrap_or_default().trim().to_string());
+        g.capture_mode = if is_one { "app" } else { "screen" }.to_string();
+    }
+
     pub fn sync_confirmations(&self, confirmations: bool) {
         if let Ok(mut g) = self.inner.lock() {
             g.confirmations = confirmations;
@@ -297,8 +420,9 @@ impl ComputerRpcHub {
         g.target_app.iter().chain(g.frontmost_app.iter()).cloned().collect()
     }
 
-    pub fn sync_client_state(&self, frontmost_app: Option<&str>, held: Option<Vec<String>>) {
+    pub fn sync_client_state(&self, frontmost_app: Option<&str>, held: Option<Vec<String>>, closed_apps: Vec<String>) {
         if let Ok(mut g) = self.inner.lock() {
+            g.closed_apps = closed_apps;
             if let Some(app) = frontmost_app {
                 g.frontmost_app = Some(app.to_string());
             }
@@ -434,6 +558,7 @@ impl ComputerRpcHub {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| DaemonError::BadRequest("Say what to check in question, as something to answer with yes or no.".to_string()))?;
+        self.may_look(None)?;
         let policy = load_check_policy();
         let endpoints = load_multimodal_endpoints();
 
@@ -536,18 +661,35 @@ impl ComputerRpcHub {
             .map_err(|e| DaemonError::Internal(format!("serialize ladder resolution: {e}")))
     }
 
+    /// Preview and Guide are the person's to end.
+    fn may_change_to(&self, wanted: &str) -> Result<(), DaemonError> {
+        let picked = self.lock().picked_mode.clone();
+        let Some(name) = held_by_the_person(&picked).filter(|_| wanted != picked) else { return Ok(()) };
+        self.tell_the_mode_held(&picked);
+        Err(DaemonError::Forbidden(format!("xDive is in {name}, so nothing is clicked or typed. {HOW_THE_PERSON_ENDS_IT}")))
+    }
+
+    /// An AI was held back by the mode they picked. Their app shows it once.
+    fn tell_the_mode_held(&self, picked: &str) {
+        match self.person.upgrade() {
+            Some(person) => person.tell_the_mode_held(picked),
+            None => self.tell_app("mode.held", json!({ "mode": picked })),
+        }
+    }
+
     /// `mode` / `set_mode`: Get or set session operating mode (`dry-run`, `background`, `drive`, `guide`).
     pub fn op_mode(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        let mut g = self
-            .inner
-            .lock()
-            .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
-        if let Some(new_mode) = req.get("mode").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
+        let wanted = text(req, "mode");
+        if let Some(new_mode) = wanted {
             if !SUPPORTED_MODES.contains(&new_mode) {
                 return Err(DaemonError::BadRequest(format!(
                     "unsupported mode: {new_mode} (expected dry-run, background, drive, or guide)"
                 )));
             }
+            self.may_change_to(new_mode)?;
+        }
+        let mut g = self.lock();
+        if let Some(new_mode) = wanted {
             // Drive moves the person's real pointer. Only they allow it, in the app's Settings: an AI can ask for
             // the mode, and nothing it sends counts as their yes.
             if new_mode == "drive" && !g.drive_consent {
@@ -629,6 +771,8 @@ impl ComputerRpcHub {
             .filter(|s| !s.is_empty())
             .map(String::from)
             .unwrap_or_else(|| if app_name.is_some() { "app".to_string() } else { "screen".to_string() });
+        g.may_look_at(app_name.as_deref().filter(|_| capture_mode == "app"))?;
+        g.may_look(app_name.as_deref())?;
         g.target_app = app_name.clone();
         g.capture_mode = capture_mode.clone();
         if let Some(ref slot) = g.active_session {
@@ -671,6 +815,9 @@ impl ComputerRpcHub {
             return Err(DaemonError::BadRequest(format!(
                 "unknown virtual_display action: {action} (use attach, detach, place_window, status)"
             )));
+        }
+        if action != "detach" {
+            self.lock().may_look_at(None)?;
         }
 
         let app = text(req, "app").filter(|_| action != "detach");
@@ -721,7 +868,7 @@ impl ComputerRpcHub {
             self.lock().pending_surface_waiters.retain(|(who, _)| *who != actor_id);
             told.map_err(|_| DaemonError::BadRequest(NOT_SAID.to_string()))?
         } else {
-            return Err(DaemonError::BadRequest(NOT_OPEN.to_string()));
+            return Err(DaemonError::BadRequest(MAY_NOT_LOOK.to_string()));
         };
         match report["error"].as_str().filter(|_| report["width"].as_f64().unwrap_or(0.0) == 0.0) {
             Some(why) => Err(DaemonError::BadRequest(why.to_string())),
@@ -767,7 +914,7 @@ impl ComputerRpcHub {
             }
         }
 
-        let frame = self.picture(Duration::ZERO).ok_or_else(|| DaemonError::BadRequest(NO_PICTURE_YET.to_string()))?;
+        let frame = self.picture(Duration::ZERO).ok_or_else(|| self.no_picture())?;
         let session_slot = self.lock().active_session.as_ref().map(|s| (s.session_id.clone(), s.outbound_tx.clone()));
 
         if let Some((ref sid, ref tx)) = session_slot {
