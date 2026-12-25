@@ -97,6 +97,7 @@ impl ComputerRpcHub {
     /// The screen of whoever asks: their own desktop when they have one, else the one everybody shares.
     pub fn screen_of(self: &Arc<Self>, state: &DaemonState, req: &Map<String, Value>) -> Result<Arc<ComputerRpcHub>, DaemonError> {
         let Some(id) = self.desk_of(state, req) else { return Ok(Arc::clone(self)) };
+        self.lock().may_look_at(None)?;
         let mut desks = self.desks();
         let deadline = Instant::now() + Duration::from_millis(MS_TO_OPEN);
         let mut has_asked = false;

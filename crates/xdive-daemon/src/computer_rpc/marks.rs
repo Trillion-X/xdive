@@ -261,6 +261,9 @@ impl ComputerRpcHub {
                 })
             })
         };
+        if asked.iter().any(on) {
+            self.may_look()?;
+        }
         let list = if asked.iter().any(on) { self.things_with(Some("*"), &policy, is_there) } else { None };
         let mut drawing = Drawing { hub: self, by: Asking { state, who: &who, policy: &policy }, signs: signs(state, req), list, step: 0 };
         let each: Vec<(&Asked, _)> = asked.iter().flat_map(|mark| mark.each().into_iter().map(move |on| (mark, on))).collect();

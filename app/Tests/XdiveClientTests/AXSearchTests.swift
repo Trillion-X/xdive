@@ -48,6 +48,28 @@ import Testing
         #expect(a?.bundleIdentifier != "com.apple.finder")
     }
 
+    /// "One app" in Settings: while that app is closed, and while none is picked yet, nothing of any other app gets out.
+    @Test(arguments: ["xdive-no-such-app", nil]) @MainActor func theOneAppThatIsNotThereTellsNothingOfAnother(picked: String?) async throws {
+        var config = SessionConfig()
+        (config.captureMode, config.targetApp, config.captureEnabled) = (.app, picked, false)
+        let session = ClientSession(config: config)
+        var sent = [Envelope]()
+        session.connection.sentTap = { sent.append($0) }
+        session.latest = Mapping(shotW: 1280, shotH: 831, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1512, heightPt: 982, scale: 2))
+        session.publishState(force: true)
+        let state = try #require(try sent.last { $0.type == EventType.clientState }?.payload(ClientState.self))
+        #expect(state.frontmost_app == nil && state.frontmost_bundle == nil && state.ax_focus == nil)
+        session.answerAX(AXQuery(query_id: "q", app: "Finder"))
+        while !sent.contains(where: { $0.type == EventType.axResult }) { try await Task.sleep(for: .milliseconds(5)) }
+        let list = try #require(try sent.last { $0.type == EventType.axResult }?.payload(AXResult.self))
+        #expect(list.app == session.config.onlyApp && list.elements.isEmpty && list.windows?.isEmpty != false)
+        // Nor does a click or a key reach one, or a check of what a step did.
+        let hands = session.executor
+        #expect(hands.targetPID(at: nil) == nil && hands.targetPID(at: CGPoint(x: 400, y: 300)) == nil && hands.restrictClicksToTarget)
+        #expect(hands.windowStack() == nil && hands.keyTarget() == nil && session.simulation.targetPID(at: nil) == nil)
+        #expect(ClientSession.checkedApp(session.config.onlyApp, nil) == nil)
+    }
+
     @Test func stateReportsNoOtherFrontmostAppWhileATargetIsSet() {
         #expect(ClientSession.reportedFrontmost(name: "Mail", pid: 10, hasTarget: true, targetPID: 20) == nil)
         #expect(ClientSession.reportedFrontmost(name: "Mail", pid: 10, hasTarget: true, targetPID: nil) == nil)

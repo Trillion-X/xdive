@@ -26,9 +26,11 @@ public struct SessionConfig {
     /// picks this shorter one. 10 matches the old hard cap.
     public var confirmCountdown: Double = 10
     public var capture = CaptureOptions()
-    /// Private mode with a target app: frames, element tables, AX answers and
-    /// the reported frontmost app stay limited to that app.
-    public var isPrivate: Bool { captureMode.guardsFrames(targetApp: targetApp) }
+    /// Private mode: frames, element tables, AX answers and the reported
+    /// frontmost app stay limited to the one app the person picked.
+    public var isPrivate: Bool { captureMode == .app }
+    /// The app AIs may read and act in, nil for whichever it is. In Private mode with none picked yet, a name no app has.
+    public var onlyApp: String? { isPrivate ? targetApp ?? "" : targetApp }
     public var captureEnabled = true
     /// Without an overlay (xdive-client), confirmations are answered by this policy.
     public var autoConfirm: Bool? = nil
@@ -175,8 +177,8 @@ public final class ClientSession {
     private var liveLine: LiveLine?
     /// Runs dry-run commands. Internal so tests can read what it recorded.
     let simulation = Executor(mode: .dryRun)
-    /// The mode the session began in: the person's. Another one of theirs begins a new session.
-    let pickedMode: InputMode
+    /// What the person picked in Settings. Another choice of theirs begins a new session, and no message goes beyond this one.
+    let picked: SessionConfig
     /// Changes on every stop. A command checks it on the executor queue right
     /// before it runs, and `halt` changes it before it waits on that queue,
     /// so a command still queued when the user stops never posts input.
@@ -284,19 +286,18 @@ public final class ClientSession {
 
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         self.config = config
-        pickedMode = config.mode
+        picked = config
         confirmCountdown = config.confirmCountdown
         speakLive = config.speakLive
         self.overlay = overlay
-        executor = Executor(mode: config.mode, targetApp: config.targetApp, clock: clock)
-        executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
-        simulation.targetApp = config.targetApp  // element commands check the target even in dry-run
+        executor = Executor(mode: config.mode, clock: clock)
         if config.desktopID != nil {
             let displayID = config.capture.displayID
             executor.desktop = { ScreenPlaces().windows(on: displayID) }
         }
         connection = BrainConnection(url: config.brainURL)
         history = FrameHistory(staleMs: config.staleMs)
+        keepHandsInTheApp()
         let browser: () -> URL? = { [weak self] in
             guard let self, let target = self.config.targetApp else { return nil }
             let bound = self.capturer?.bound
@@ -353,7 +354,7 @@ public final class ClientSession {
         var c = Xdive.capabilities
         if overlay != nil {
             c.append("draw")
-            if config.drawingsVisible && config.captureMode == .screen && !config.isPrivate { c.append("draw.visible") }
+            if config.drawingsVisible && config.captureMode == .screen { c.append("draw.visible") }
         }
         return c
     }
@@ -614,7 +615,7 @@ public final class ClientSession {
     /// session started, or the user switches Space, try capture again. Each
     /// start() binds to the new process instance (pid + start time) from scratch.
     func watchTargetApp() {
-        guard config.isPrivate, appObservers.isEmpty else { return }
+        guard config.isPrivate, config.targetApp != nil, appObservers.isEmpty else { return }
         let ws = NSWorkspace.shared.notificationCenter
         let retry: (Notification) -> Void = { [weak self] _ in
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -756,16 +757,31 @@ public final class ClientSession {
         }
     }
 
-    func applySessionConfigure(_ c: SessionConfigure) {
-        // Drive moves the real pointer, and Preview and Guide promise that nothing is clicked: only the person's own
-        // setting changes that, never a message.
+    /// Where clicks and keys may go, in a dry run too.
+    private func keepHandsInTheApp() {
+        (executor.targetApp, simulation.targetApp) = (config.onlyApp, config.onlyApp)
+        executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.onlyApp)
+    }
+
+    func applySessionConfigure(_ asked: SessionConfigure) {
+        // Drive moves the real pointer, Preview and Guide promise that nothing is clicked, and "One app" that nothing else is
+        // seen: only the person's own setting changes that, never a message.
+        var c = asked
         if let modeRaw = c.mode, let newMode = InputMode(rawValue: modeRaw), newMode != .drive || config.driveConsent,
-           pickedMode.postsInput || newMode == pickedMode {
+           picked.mode.postsInput || newMode == picked.mode {
             config.mode = newMode
             executor.mode = newMode
         }
         var captureNeedsRestart = false
         let actorID = (c.actor_id?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "default"
+        if picked.captureMode == .app {
+            (c.target_app, c.clear_target_app, c.capture_mode) = (nil, nil, nil)
+            if c.surface == "virtual_display" {
+                c.surface = nil
+                send(EventType.sessionSurface, SessionSurfaceReport(actor_id: actorID, surface: "virtual_display", display_id: 0, x: 0, y: 0, width: 0, height: 0,
+                                                                    available: false, error: "only_one_app"))
+            }
+        }
 
         if c.detach_virtual == true {
             MainActor.assumeIsolated {
@@ -783,7 +799,7 @@ public final class ClientSession {
                 captureNeedsRestart = true
             }
             config.capture.displayID = CGMainDisplayID()
-            config.targetApp = nil
+            config.targetApp = picked.targetApp
             config.captureMode = .screen
         } else if let appName = c.target_app?.trimmingCharacters(in: .whitespacesAndNewlines), !appName.isEmpty {
             let nextMode: CaptureMode = (c.capture_mode == "screen") ? .screen : .app
@@ -796,9 +812,7 @@ public final class ClientSession {
             config.captureMode = parsed
             captureNeedsRestart = true
         }
-        executor.targetApp = config.targetApp
-        executor.restrictClicksToTarget = config.captureMode.restrictsClicks(targetApp: config.targetApp)
-        simulation.targetApp = config.targetApp
+        keepHandsInTheApp()
         if captureNeedsRestart, config.captureEnabled {
             lastCaptureFailure = nil
             appObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
@@ -1029,7 +1043,7 @@ public final class ClientSession {
     /// name a number later. Without permission to read names, it says so and lists nothing.
     func answerAX(_ q: AXQuery) {
         if waitsForTheScreens({ [weak self] in self?.answerAX(q) }) { return }
-        let target = config.isPrivate ? config.targetApp : q.app == "*" ? nil : q.app ?? config.targetApp
+        let target = config.isPrivate ? config.onlyApp : q.app == "*" ? nil : q.app ?? config.targetApp
         let bound = config.isPrivate ? capturer?.bound : nil
         let mapping = latest ?? Displays.mapping(for: ownDisplay)
         let pointer = axPointer(on: mapping)
@@ -1307,7 +1321,7 @@ public final class ClientSession {
         // command may have made stale, however late the read arrives.
         if AXPermission.trusted, !readingFocus {
             readingFocus = true
-            let app = appThere(target: config.targetApp, bound: capturer?.bound)
+            let app = appThere(target: config.onlyApp, bound: capturer?.bound)
             let after = lastRanCmd
             DispatchQueue.global(qos: .utility).async { [weak self] in
                 let f = AXSearch.focus(of: app)
@@ -1844,7 +1858,7 @@ public final class ClientSession {
         // The action runs now; the cursor goes to the target alongside it.
         goes(cmd.by, to: (command.end ?? command.point).flatMap { pt in mapping?.toGlobal(Double(pt.x), Double(pt.y)) }.map { CGPoint(x: $0.x, y: $0.y) }, for: command)
         let verifyReq = pendingVerifications.removeValue(forKey: cmd.cmd_id)
-        let targetApp = config.targetApp
+        let targetApp = config.onlyApp
         let boundTarget = config.isPrivate ? capturer?.bound : nil
         let verifierHook = axVerifier
         work.async { [weak self] in
@@ -1888,7 +1902,7 @@ public final class ClientSession {
         let mapping = latest ?? Displays.mapping(for: ownDisplay), judged = judgedKey(for: cmd)
         if let c = entry.snapshot.center, !command.isShow { goes(cmd.by, to: CGPoint(x: c.x, y: c.y), for: command) }
         let verifyReq = pendingVerifications.removeValue(forKey: cmd.cmd_id)
-        let targetApp = config.targetApp
+        let targetApp = config.onlyApp
         let boundTarget = config.isPrivate ? capturer?.bound : nil
         let verifierHook = axVerifier
         work.async { [weak self] in
@@ -1937,6 +1951,11 @@ public final class ClientSession {
         return out
     }
 
+    /// Where a check looks for the text it expects. Never in another app than the target, also when that one isn't running.
+    static func checkedApp(_ target: String?, _ bound: ProcessIdentity?) -> NSRunningApplication? {
+        AXSearch.app(target: target, bound: bound) ?? (target == nil ? Apps.frontmost : nil)
+    }
+
     static func runPostActionVerification(
         out: ExecOutcome,
         request: AXVerifyRequest?,
@@ -1952,16 +1971,8 @@ public final class ClientSession {
         if let customVerifier {
             return customVerifier(req)
         }
-        let appNode: AXNode?
-        if let running = there ?? AXSearch.app(target: targetApp, bound: bound) {
-            appNode = AXNode.application(pid: running.processIdentifier)
-        } else if let front = Apps.frontmost {
-            appNode = AXNode.application(pid: front.processIdentifier)
-        } else {
-            appNode = nil
-        }
         return AXTextVerifier.verify(
-            app: appNode,
+            app: (there ?? checkedApp(targetApp, bound)).map { AXNode.application(pid: $0.processIdentifier) },
             expectedText: req.expectedText,
             expectedRole: req.expectedRole,
             timeoutMs: req.timeoutMs

@@ -1067,6 +1067,214 @@ fn an_ai_cannot_allow_itself_to_drive_the_pointer() {
     assert_eq!(app.call(json!({ "lines": ["click Next"] })), json!(ONLY_THE_PERSON_ALLOWS_DRIVE));
 }
 
+/// What an AI gets when it looks, waiting at most so long: the number of the picture, or why there is none.
+fn sees(state: &DaemonState, ms: u64) -> Result<u64, String> {
+    let seen = state.computer_rpc().op_observe(state, json!({ "timeout_ms": ms }).as_object().unwrap());
+    seen.map(|seen| seen["seq"].as_u64().unwrap()).map_err(|e| e.message().to_string())
+}
+
+/// What was seen in one session is not shown in the next, or when there is none: the person may let AIs see less by then.
+#[test]
+fn what_was_seen_before_is_gone_when_a_session_ends_or_another_begins() {
+    let state = Arc::new(DaemonState::new(DaemonConfig::default()));
+    let hub = state.computer_rpc();
+    let (tell, _told) = mpsc::channel::<String>();
+    let list = || hub.op_elements(json!({ "timeout_ms": 50 }).as_object().unwrap()).unwrap().to_string();
+    let shows = |session: &str| {
+        hub.attach_session_owned(session, true, tell.clone());
+        hub.record_jpeg_frame(1, vec![0x11; 64]);
+        hub.resolve_ax_result(&json!({ "table": session, "frame_seq": 1, "elements": [{ "n": 1, "role": "AXButton", "title": "A letter to Rosa", "enabled": true, "x": 1, "y": 1, "w": 9, "h": 9 }] }));
+        hub.sync_client_state(Some("Mail"), None);
+        assert_eq!(sees(&state, 50), Ok(1));
+        assert!(list().contains("A letter to Rosa"));
+        let step = FailedStep::new("click Send", None, None, &json!({ "matched_text": "A letter to Rosa" }), "nothing".to_string());
+        assert!(hub.strike("worker", step, None, true, &[]).is_none_or(|stuck| stuck.to_string().contains("A letter to Rosa")));
+    };
+    let shows_nothing = |when: &str| {
+        assert_eq!(sees(&state, 50), Err(NO_PICTURE_YET.to_string()), "{when}");
+        let said = format!("{} {:?} {:?}", list(), hub.apps_in_use(), hub.lock().strikes);
+        assert!(!said.contains("A letter to Rosa") && !said.contains("Mail"), "{when}: {said}");
+    };
+    // They pick "One app", and it has no window, so no new picture comes.
+    shows("the whole screen");
+    hub.attach_session_owned("one app", true, tell.clone());
+    shows_nothing("from the session before");
+    hub.sync_share(Some("app"), Some("Notes"));
+    let why = sees(&state, 50).unwrap_err();
+    assert!(why.contains("only Notes") && why.contains("open \"Notes\""), "{why}");
+    shows("again");
+    hub.detach_session("again");
+    shows_nothing("after the end");
+}
+
+/// The picture both programs look at belongs to its session too. The app of before can't put another one there, and when it
+/// goes, late, the next one stays.
+#[test]
+fn the_live_picture_ends_with_its_session() {
+    let app = App::open(bank());
+    let hub = app.state.computer_rpc();
+    let shows = |session: &str, gray: u8| {
+        let (line, _) = line_to(&app.state, None, json!({ "session": session }));
+        let mut screen = Screen::new(640, 480, 0);
+        screen.paint(0, 0, 640, 480, gray);
+        screen.hand_over(line.get_ref());
+        (line, screen)
+    };
+    let (before, mut old) = shows("pretended", 100);
+    assert_eq!(sees(&app.state, 20_000), Ok(1));
+    let waits = json!({ "changed": true, "timeout_s": 20, "client": "waits" });
+    assert_eq!(hub.op_observe(&app.state, waits.as_object().unwrap()).unwrap()["seq"], 1, "it knows this one now");
+    thread::scope(|all| {
+        let waits = all.spawn(|| hub.op_observe(&app.state, waits.as_object().unwrap()));
+        thread::sleep(Duration::from_millis(50));
+        // The next session begins, and the app still shows what it showed.
+        hub.attach_session_owned("one app", true, app.tell.clone());
+        hub.sync_share(Some("app"), Some("Notes"));
+        assert!(sees(&app.state, 0).unwrap_err().contains("only Notes"));
+        old.paint(0, 0, 64, 64, 16);
+        let mut another = Screen::new(640, 480, 5);
+        another.paint(0, 0, 640, 480, 16);
+        let _ = another.offer(before.get_ref());
+        thread::sleep(Duration::from_millis(50));
+        assert!(!waits.is_finished(), "it heard of a change on the screen of before");
+        assert!(sees(&app.state, 0).is_err() && hub.live.for_a_voice(None).is_none() && hub.live.size().is_none());
+        let (_line, _now) = shows("one app", 200);
+        let got = waits.join().unwrap().unwrap();
+        assert!(got["seq"] == 1 && got["jpeg"].is_string(), "it gets all of the new screen");
+        drop((before, old)); // the app of before goes now
+        thread::sleep(Duration::from_millis(50));
+        assert!(hub.live.can_show() && sees(&app.state, 0) == Ok(1));
+    });
+    // Whoever is through with a session shows nothing in the next.
+    hub.detach_session("one app");
+    assert_eq!(line_to(&app.state, None, json!({ "session": "one app" })).1["error"], json!("There is no such session."));
+    assert!(sees(&app.state, 0).is_err() && !hub.live.can_show());
+}
+
+/// A picture that is being taken while the person changes what AIs see is gone with its session, and one that comes later isn't taken.
+#[test]
+fn a_picture_on_its_way_while_the_choice_changes_is_not_kept() {
+    let state = Arc::new(DaemonState::new(DaemonConfig::default()));
+    let hub = state.computer_rpc();
+    let (tell, _told) = mpsc::channel::<String>();
+    hub.attach_session_owned("whole screen", true, tell.clone());
+    thread::scope(|all| {
+        hub.take_from("whole screen", |taking| {
+            all.spawn(|| hub.attach_session_owned("one app", true, tell.clone()));
+            thread::sleep(Duration::from_millis(60));
+            taking.record_jpeg_frame(1, vec![0x11; 64]);
+        });
+    });
+    assert!(sees(&state, 0).is_err(), "the picture on its way");
+    hub.take_from("whole screen", |taking| taking.record_jpeg_frame(2, vec![0x11; 64]));
+    assert!(sees(&state, 0).is_err(), "the picture after it");
+    hub.take_from("one app", |taking| taking.record_jpeg_frame(3, vec![0x11; 64]));
+    assert_eq!(sees(&state, 0), Ok(3));
+}
+
+/// The app ends its session and begins the next one when the person changes a setting. An AI that looks right then gets the
+/// first new picture, and doesn't hear that there is none. The app takes one only when it hears that somebody looks.
+#[test]
+fn an_ai_that_looks_while_the_session_comes_back_gets_its_first_picture() {
+    let app = App::open(bank());
+    let hub = app.state.computer_rpc();
+    for (at, is_live) in [(2, false), (3, true)] {
+        hub.detach_session(if is_live { "2" } else { "pretended" });
+        let looks = thread::scope(|all| {
+            let looks = all.spawn(|| (sees(&app.state, 8_000), app.look(json!({}))));
+            thread::sleep(Duration::from_millis(80));
+            let session = at.to_string();
+            hub.attach_session_owned(&session, true, app.tell.clone());
+            if !is_live {
+                hub.take_from(&session, |hub| hub.record_jpeg_frame(at, vec![0x22; 64]));
+                return looks.join().unwrap();
+            }
+            let (mut line, _) = line_to(&app.state, None, json!({ "session": session }));
+            let mut heard = String::new();
+            while !heard.contains("120") {
+                assert!(line.read_line(&mut heard).unwrap() > 0);
+            }
+            let mut screen = Screen::new(640, 480, u64::from(at) - 1);
+            screen.paint(0, 0, 640, 480, 200);
+            screen.hand_over(line.get_ref());
+            looks.join().unwrap()
+        });
+        assert_eq!(looks.0, Ok(at.into()));
+        assert!(looks.1.contains("Next"), "{}", looks.1);
+    }
+    // It stays away: an AI hears that, and doesn't wait each time.
+    hub.detach_session("3");
+    hub.lock().forgotten_at = Instant::now().checked_sub(COMES_BACK_WITHIN);
+    let asked = Instant::now();
+    assert!(sees(&app.state, 8_000).is_err() && asked.elapsed() < Duration::from_millis(500));
+}
+
+/// "One app" with none chosen yet: every way to look or to work says why, and the app isn't asked for anything.
+#[test]
+fn with_one_app_and_none_chosen_an_ai_neither_looks_nor_works() {
+    let app = App::open(bank());
+    let (state, hub) = (&app.state, app.state.computer_rpc());
+    let ask = |ask: Value| ask.as_object().unwrap().clone();
+    hub.sync_share(Some("app"), None);
+    hub.take_from("pretended", |hub| hub.record_jpeg_frame(1, vec![0x11; 64]));
+    let open = json!({ "questions": [{ "name": "open", "kind": "predicate", "instructions": "Is a letter open?" }] });
+    for (what, answer) in [
+        ("observe", hub.op_observe(state, &Map::new())),
+        ("elements", hub.op_elements(&ask(json!({ "app": "Mail" })))),
+        ("find", hub.op_find(state, &ask(json!({ "target": "Next" })))),
+        ("check", hub.op_check(state, &ask(json!({ "question": "Is a letter open?" })))),
+        ("decide", hub.op_decide(state, &ask(open))),
+        ("act", hub.op_act(state, &ask(json!({ "lines": ["press return"] })))),
+        ("mark", hub.op_mark(state, &ask(json!({ "at": "Next" })))),
+        ("cursor", hub.op_cursor(state, &ask(json!({ "at": "Next" })))),
+        ("set_target", hub.op_set_target(&ask(json!({ "app": "Mail" })))),
+        ("virtual_display", hub.op_virtual_display(state, &Map::new())),
+    ] {
+        let Err(DaemonError::Forbidden(why)) = answer else { panic!("{what}: {answer:?}") };
+        assert!(why.contains("has not chosen it yet") && why.contains("Settings, Privacy, Share"), "{what}: {why}");
+    }
+    assert_eq!((app.seen(), app.is().lists), (vec![], 0), "the app was asked");
+    assert_eq!(app.act("say \"Hello\""), "(ok)", "talking shows nothing of the screen");
+}
+
+/// "One app" is the person's word that AIs see nothing else. An AI hears who can change that, and nothing changes.
+#[test]
+fn an_ai_cannot_see_more_than_the_one_app_the_person_picked() {
+    let ask = |ask: Value| ask.as_object().unwrap().clone();
+    let (tell, told) = mpsc::channel::<String>();
+    let state = Arc::new(DaemonState::new(DaemonConfig::default()));
+    let hub = state.computer_rpc();
+    let begins = |id: &str, capture: Option<&str>, app: Option<&str>| {
+        hub.attach_session_owned(id, true, tell.clone());
+        hub.sync_session_config(Some("background"), app, None);
+        hub.sync_share(capture, app);
+    };
+    begins("one", Some("app"), Some("Notes"));
+    let more = [json!({}), json!({ "app": null }), json!({ "app": "Mail" }), json!({ "app": "Notes", "capture_mode": "screen" }), json!({ "capture_mode": "screen" })];
+    let screens = [json!({}), json!({ "action": "place_window", "app": "Mail" })];
+    // One that had a desktop before keeps it closed until the person shows more.
+    hub.know_desks(&json!({ "desktops": [{ "id": "d1", "of": ["nova"] }] }));
+    let desk = hub.screen_of(&state, &ask(json!({ "actor": "nova" }))).map(|_| Value::Null);
+    for refused in more.iter().map(|more| hub.op_set_target(&ask(more.clone()))).chain(screens.iter().map(|screen| hub.op_virtual_display(&state, &ask(screen.clone())))).chain([desk]) {
+        let Err(DaemonError::Forbidden(why)) = refused else { panic!("{refused:?}") };
+        assert!(why.contains("only Notes") && why.contains("Settings, Privacy, Share"), "{why}");
+    }
+    assert!(told.try_iter().next().is_none(), "the app was told to change");
+    let same = hub.op_set_target(&ask(json!({ "app": "notes" }))).unwrap();
+    assert_eq!((&same["target_app"], &same["capture_mode"]), (&json!("notes"), &json!("app")));
+    // They have not chosen the app yet, and an older xDive that names only the app.
+    begins("none yet", Some("app"), None);
+    let Err(DaemonError::Forbidden(why)) = hub.op_set_target(&ask(json!({ "app": "Mail" }))) else { panic!() };
+    assert!(why.contains("has not chosen it yet"), "{why}");
+    begins("older", None, Some("Notes"));
+    assert!(hub.op_set_target(&Map::new()).is_err());
+    // The person can, at any time. From the whole screen an AI may go to one app and back.
+    begins("whole", Some("screen"), None);
+    for (app, sees) in [(json!("Mail"), "app"), (json!("Notes"), "app"), (json!(null), "screen")] {
+        assert_eq!(hub.op_set_target(&ask(json!({ "app": app }))).unwrap()["capture_mode"], sees);
+    }
+}
+
 /// Preview and Guide are the person's word that nothing is clicked. An AI hears who can change that, and nothing changes.
 #[test]
 fn an_ai_cannot_end_the_persons_preview_or_guide() {

@@ -146,6 +146,9 @@ impl ComputerRpcHub {
             }
         }
         let is_harmless = read.iter().all(|line| line.as_ref().is_ok_and(Line::is_harmless));
+        if !is_harmless {
+            self.may_look()?;
+        }
         let who = who(req);
         if yes(req, "reset_escalation") {
             self.reset_actor_escalation(&who);

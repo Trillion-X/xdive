@@ -21,6 +21,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use xdive_daemon::state::DaemonConfig;
 use xdive_daemon::voice::audio_capture::{MediaFrame, MediaKind};
+use xdive_daemon::ws::owner_proof;
 use xdive_daemon::DaemonHandle;
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -35,12 +36,16 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
+/// How the person's own app proves itself to the service in these tests.
+const OWNER_TOKEN: &str = "wave-b2-owner-token-0123456789abcdef";
+
 fn start_daemon(dir: &Path) -> DaemonHandle {
     start_daemon_at(dir, dir.join("control.sock"))
 }
 
 fn start_daemon_at(dir: &Path, socket_path: PathBuf) -> DaemonHandle {
     let mut cfg = DaemonConfig::default();
+    cfg.owner_token = Some(OWNER_TOKEN.to_string());
     cfg.socket_path = socket_path;
     cfg.http_host = "127.0.0.1".to_string();
     cfg.http_port = 0;
@@ -549,6 +554,70 @@ fn wave_b2_computer_use_session_rpcs_over_live_ws_and_socket() {
 
     stop_ws.store(true, Ordering::Release);
     let _ = ws_thread.join();
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The person goes from the whole screen to "One app", and that app is closed. Nothing from before is shown any more, and
+/// nothing the session before still sends is taken. An AI that is already looking gets the first new picture.
+#[test]
+fn after_a_change_of_what_ais_see_nothing_from_before_is_shown() {
+    let dir = temp_dir("one-app");
+    let mut handle = start_daemon(&dir);
+    let sock = handle.socket_path().to_path_buf();
+    let http_addr = handle.http_addr();
+    let begins = |id: &str, capture: &str, app: Option<&str>| {
+        let mut ws = ws_connect(http_addr, "/v1/session");
+        let create = json!({ "type": "session.create", "data": {
+            "session_id": id, "mode": "background", "capture": capture, "target_app": app,
+            "owner_nonce": id, "owner_proof": owner_proof(OWNER_TOKEN, "xdive owner app\n", id),
+        } });
+        ws_send_masked(&mut ws, 0x1, create.to_string().as_bytes());
+        while ws_read_text(&mut ws).expect("the session's first messages")["type"] != "session.created" {}
+        ws
+    };
+    // All an app says about the screen: a picture, a list, the name of the app in front.
+    let says = |ws: &mut TcpStream, seq: u32, letter: &str, front: &str| {
+        let picture = MediaFrame { kind: MediaKind::Jpeg, seq, ts: 1.0, payload: minimal_jpeg_320x240() };
+        ws_send_masked(ws, 0x2, &picture.encode());
+        let list = json!({ "table": letter, "frame_seq": seq, "elements": [
+            { "n": 1, "role": "AXButton", "title": letter, "x": 10, "y": 10, "w": 60, "h": 24 }] });
+        ws_send_masked(ws, 0x1, json!({ "type": "ax.elements", "data": list }).to_string().as_bytes());
+        ws_send_masked(ws, 0x1, json!({ "type": "client.state", "data": { "frontmost_app": front } }).to_string().as_bytes());
+        // The answer to this one says that all before it was read.
+        ws_send_masked(ws, 0x1, json!({ "type": "clock.sync", "data": { "app": 1.0 } }).to_string().as_bytes());
+        while ws_read_text(ws).expect("an answer")["type"] != "clock.sync.reply" {}
+    };
+    let sees = |ask: Value| send_socket(&sock, &ask);
+    let look = || sees(json!({ "op": "observe", "timeout_ms": 0 }));
+    let numbers = || sees(json!({ "op": "elements", "mode": "delta" })).to_string();
+
+    let mut before = begins("whole-screen", "screen", None);
+    says(&mut before, 1, "A letter to Rosa", "Mail");
+    assert_eq!(look()["value"]["seq"], 1);
+    assert!(numbers().contains("A letter to Rosa"), "{}", numbers());
+
+    let mut now = begins("one-app", "app", Some("Notes"));
+    let nothing_from_before = |when: &str| {
+        let (seen, front) = (look().to_string(), handle.state().computer_rpc().apps_in_use());
+        assert!(seen.contains("only Notes") && !seen.contains("jpeg"), "{when}: {seen}");
+        assert!(!numbers().contains("Rosa") && front == ["Notes"], "{when}: {front:?} {}", numbers());
+    };
+    nothing_from_before("the app they picked is closed");
+    says(&mut before, 2, "Another letter to Rosa", "Mail");
+    nothing_from_before("the session before still sends");
+    drop(before);
+
+    // An AI is looking already when the app opens.
+    let first = { let sock = sock.clone(); thread::spawn(move || send_socket(&sock, &json!({ "op": "observe" }))) };
+    thread::sleep(Duration::from_millis(200));
+    says(&mut now, 3, "A shopping list", "Notes");
+    assert_eq!(first.join().unwrap()["value"]["seq"], 3);
+
+    // They switch it off.
+    drop(now);
+    let gone = (0..200).any(|_| { thread::sleep(Duration::from_millis(10)); look()["value"]["jpeg"].is_null() });
+    assert!(gone && !numbers().contains("A shopping list"), "{} {}", look(), numbers());
     handle.stop();
     let _ = fs::remove_dir_all(&dir);
 }

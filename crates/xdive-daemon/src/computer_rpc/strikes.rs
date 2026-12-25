@@ -161,6 +161,13 @@ pub(super) struct Strikes {
     paused: Option<String>,
 }
 
+impl Strikes {
+    /// The steps quote what stood on the screen. That it is paused stays.
+    pub fn forget_the_screen(&mut self) {
+        self.steps.clear();
+    }
+}
+
 impl ComputerRpcInner {
     /// Everything somebody needs to look at it: the last steps, and what is on the screen.
     fn stuck(&self, who: &str, took_ms: i64, results: &[String]) -> Value {

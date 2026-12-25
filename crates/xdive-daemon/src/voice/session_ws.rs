@@ -1426,7 +1426,7 @@ fn handle_binary_frame(
                 for transport in all_live_peer_transports(&sess.peer_streams) {
                     let _ = transport.offer_frame(frame.clone());
                 }
-                sess.screen.record_jpeg_frame(mf.seq, mf.payload);
+                sess.screen.take_from(&sess.session_id, |hub| hub.record_jpeg_frame(mf.seq, mf.payload));
                 (Vec::new(), false)
             }
             MediaKind::Pcm16 => (mf.payload, true),
@@ -1870,6 +1870,7 @@ fn handle_text_frame(
                     sess.target_app.as_deref(),
                     data.get("drive_consent").and_then(|v| v.as_bool()),
                 );
+                state.computer_rpc().sync_share(data.get("capture").and_then(|v| v.as_str()), sess.target_app.as_deref());
                 if let Some(asked) = data.get("confirmations").and_then(|v| v.as_bool()) {
                     if asked || sess.is_owner {
                         state.computer_rpc().sync_confirmations(asked);
@@ -2491,7 +2492,7 @@ fn handle_text_frame(
         }
 
         "ax.result" | "ax.elements" => {
-            sess.screen.resolve_ax_result(data);
+            sess.screen.take_from(&sess.session_id, |hub| hub.resolve_ax_result(data));
         }
 
         "session.surface" => {
@@ -2508,7 +2509,7 @@ fn handle_text_frame(
             if let Some(seq) = data.get("seq").and_then(|v| v.as_u64()) {
                 let w = data.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
                 let h = data.get("height").and_then(|v| v.as_u64()).map(|n| n as u32);
-                sess.screen.update_frame_meta(seq as u32, w, h);
+                sess.screen.take_from(&sess.session_id, |hub| hub.update_frame_meta(seq as u32, w, h));
             }
         }
 
@@ -2522,8 +2523,10 @@ fn handle_text_frame(
                     .filter_map(|x| x.as_str().map(String::from))
                     .collect::<Vec<_>>()
             });
-            sess.screen.sync_client_state(app, held);
-            sess.screen.sync_held_back(data.get("frames_held").and_then(|v| v.as_str()));
+            sess.screen.take_from(&sess.session_id, |hub| {
+                hub.sync_client_state(app, held);
+                hub.sync_held_back(data.get("frames_held").and_then(|v| v.as_str()));
+            });
             if let Some(vqe) = data
                 .get("vqe_backend")
                 .and_then(|v| v.as_str())

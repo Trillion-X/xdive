@@ -28,7 +28,7 @@ use std::io::Read;
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::AtomicU64;
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use strikes::{load_escalation_policy, EscalationPolicy, FailedStep};
 
 pub(crate) const ONLY_THE_PERSON_ALLOWS_DRIVE: &str =
@@ -39,6 +39,8 @@ fn held_by_the_person(picked: &str) -> Option<&'static str> {
 }
 const HOW_THE_PERSON_ENDS_IT: &str =
     "Only the person can change this, in xDive's Settings, General, Input mode, by choosing \"Keep mouse\". Ask them.";
+const HOW_THE_PERSON_SHOWS_MORE: &str =
+    "Only the person can change this, in xDive's Settings, Privacy, Share. Ask them.";
 pub(crate) const NOT_OPEN: &str = "xDive is not open on this computer. Ask the person to open it, then try again.";
 thread_local! {
     /// The connection whose request this thread answers. When it ends, nobody waits for the answer any more.
@@ -66,6 +68,8 @@ fn caller_is_gone() -> bool {
 
 const NO_PICTURE_YET: &str =
     "There is no picture of the screen yet. Check that xDive is open on this computer and allowed to see the screen, then try again.";
+/// A session that ended comes back at once when the person changes a setting, and its first picture follows.
+const COMES_BACK_WITHIN: Duration = Duration::from_millis(2_500);
 const SUPPORTED_MODES: &[&str] = &["dry-run", "background", "drive", "guide"];
 
 static NEXT_CMD_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -106,6 +110,9 @@ struct ComputerRpcInner {
     label: String,
     target_app: Option<String>,
     capture_mode: String,
+    /// The one app the person lets AIs see, while they have "One app" picked. Empty: they have not chosen it yet.
+    only_app: Option<String>,
+    forgotten_at: Option<Instant>,
     /// The steps of every AI that are not done yet. Whoever stops one leaves the words its AI is told.
     running: Vec<(String, Weak<OnceLock<&'static str>>)>,
     pending_cmd_waiters: Waits<Value>,
@@ -139,6 +146,8 @@ impl Default for ComputerRpcInner {
             label: "Listening".to_string(),
             target_app: None,
             capture_mode: "screen".to_string(),
+            only_app: None,
+            forgotten_at: None,
             running: Vec::new(),
             pending_cmd_waiters: HashMap::new(),
             pending_confirm_waiters: HashMap::new(),
@@ -150,8 +159,37 @@ impl Default for ComputerRpcInner {
     }
 }
 
+impl ComputerRpcInner {
+    /// "One app" is the person's word that AIs see nothing else. An AI may name that app, and nothing beside it.
+    fn may_look_at(&self, app: Option<&str>) -> Result<(), DaemonError> {
+        let Some(only) = self.only_app.as_deref().filter(|only| !app.is_some_and(|app| app.eq_ignore_ascii_case(only))) else { return Ok(()) };
+        let what = if only.is_empty() { "one app, and has not chosen it yet" } else { only };
+        Err(DaemonError::Forbidden(format!("The person lets AIs see only {what}. {HOW_THE_PERSON_SHOWS_MORE}")))
+    }
+
+    /// They picked "One app" and no app yet, so there is nothing an AI may see or do.
+    fn may_look(&self) -> Result<(), DaemonError> {
+        if self.only_app.as_deref() == Some("") { self.may_look_at(None) } else { Ok(()) }
+    }
+
+    /// What was seen belongs to the session it was seen in: the person may let AIs see less in the next one, or nothing.
+    fn forget_what_was_seen(&mut self) {
+        (self.latest_frame, self.prev_frame, self.before_act, self.held_back, self.frontmost_app) = (None, None, None, None, None);
+        (self.element_store, self.resolved_refs, self.shown) = (ElementTableStore::new(8), BTreeMap::new(), Vec::new());
+        self.strikes.values_mut().for_each(strikes::Strikes::forget_the_screen);
+        self.forgotten_at = Some(Instant::now());
+    }
+
+    /// A session is open, or the next one is on its way.
+    fn a_picture_comes(&self) -> bool {
+        self.active_session.is_some() || self.forgotten_at.is_some_and(|at| at.elapsed() < COMES_BACK_WITHIN)
+    }
+}
+
 pub struct ComputerRpcHub {
     inner: Mutex<ComputerRpcInner>,
+    /// Held while a session begins or ends, and while something a session sent is taken: one after the other.
+    changing: Mutex<()>,
     /// This screen as it is now, shown by the app in memory both look at.
     pub(crate) live: LivePicture,
     /// Rings when a picture was sent, or a live one begins.
@@ -173,6 +211,7 @@ impl ComputerRpcHub {
     pub fn new() -> Self {
         Self {
             inner: Mutex::new(ComputerRpcInner::default()),
+            changing: Mutex::new(()),
             live: LivePicture::default(),
             frame_cv: Condvar::new(),
             desks: Mutex::new(Vec::new()),
@@ -198,46 +237,63 @@ impl ComputerRpcHub {
         is_owner: bool,
         outbound_tx: mpsc::Sender<String>,
     ) {
-        if let Ok(mut g) = self.inner.lock() {
-            let incoming_is_probe =
-                session_id.starts_with("verify-") || session_id.starts_with("rust-sess-");
-            if (!is_owner || incoming_is_probe) && g.active_session.is_some() {
-                return;
-            }
-            if g.active_session.as_ref().is_none_or(|before| before.session_id != session_id) {
-                g.target_app = None; // the last session's
-            }
-            g.active_session = Some(ActiveSessionSlot {
-                session_id: session_id.to_string(),
-                outbound_tx,
-            });
+        let _changing = self.changing.lock();
+        let incoming_is_probe =
+            session_id.starts_with("verify-") || session_id.starts_with("rust-sess-");
+        if (!is_owner || incoming_is_probe) && self.has_active_session() {
+            return;
         }
+        if !self.is_seen_through(session_id) {
+            self.live.anew();
+            let mut g = self.lock();
+            g.forget_what_was_seen();
+            (g.target_app, g.only_app, g.capture_mode) = (None, None, "screen".to_string()); // the last session's
+        }
+        self.lock().active_session = Some(ActiveSessionSlot { session_id: session_id.to_string(), outbound_tx });
+        self.frame_cv.notify_all();
     }
 
     /// Detach a `/v1/session` WebSocket when it closes, waking any blocked RPC waiters cleanly.
     pub fn detach_session(&self, session_id: &str) {
-        if let Ok(mut g) = self.inner.lock() {
-            if g.active_session
-                .as_ref()
-                .map(|s| s.session_id == session_id)
-                .unwrap_or(false)
-            {
-                g.active_session = None;
-                for (_, (_, tx)) in g.pending_cmd_waiters.drain() {
-                    let _ = tx.send(json!({ "ok": false, "error": "closed" }));
-                }
-                for (_, (_, tx)) in g.pending_confirm_waiters.drain() {
-                    let _ = tx.send(None);
-                }
-                for (_, tx) in g.pending_ax_waiters.drain() {
-                    let _ = tx.send(None);
-                }
-                for (_, tx) in g.pending_surface_waiters.drain(..) {
-                    let _ = tx.send(json!({ "error": NOT_OPEN }));
-                }
+        let _changing = self.changing.lock();
+        if self.is_seen_through(session_id) {
+            self.live.anew();
+            let mut g = self.lock();
+            g.active_session = None;
+            g.forget_what_was_seen();
+            for (_, (_, tx)) in g.pending_cmd_waiters.drain() {
+                let _ = tx.send(json!({ "ok": false, "error": "closed" }));
+            }
+            for (_, (_, tx)) in g.pending_confirm_waiters.drain() {
+                let _ = tx.send(None);
+            }
+            for (_, tx) in g.pending_ax_waiters.drain() {
+                let _ = tx.send(None);
+            }
+            for (_, tx) in g.pending_surface_waiters.drain(..) {
+                let _ = tx.send(json!({ "error": NOT_OPEN }));
             }
         }
         self.frame_cv.notify_all();
+    }
+
+    /// Whether this is the session AIs see the screen through.
+    fn is_seen_through(&self, session_id: &str) -> bool {
+        self.lock().active_session.as_ref().is_some_and(|its| its.session_id == session_id)
+    }
+
+    /// What a session sends is taken only while AIs see the screen through it. What another one still sends is from
+    /// before the person's last choice.
+    pub fn take_from(&self, session_id: &str, take: impl FnOnce(&Self)) {
+        let _changing = self.changing.lock();
+        if self.is_seen_through(session_id) {
+            take(self);
+        }
+    }
+
+    /// Asked first by all that reads the screen or works in it.
+    fn may_look(&self) -> Result<(), DaemonError> {
+        self.lock().may_look()
     }
 
     /// Tells the app something it did not ask for. Lost when no app is connected: a new session is told everything.
@@ -320,6 +376,14 @@ impl ComputerRpcHub {
             }
         }
         drive_consent_revoked
+    }
+
+    /// What the person lets AIs see, as their app says it when a session begins. An older app names only the app.
+    pub fn sync_share(&self, capture: Option<&str>, app: Option<&str>) {
+        let mut g = self.lock();
+        let is_one = capture.map_or(app.is_some(), |capture| capture == "app");
+        g.only_app = is_one.then(|| app.unwrap_or_default().trim().to_string());
+        g.capture_mode = if is_one { "app" } else { "screen" }.to_string();
     }
 
     pub fn sync_confirmations(&self, confirmations: bool) {
@@ -471,6 +535,7 @@ impl ComputerRpcHub {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| DaemonError::BadRequest("Say what to check in question, as something to answer with yes or no.".to_string()))?;
+        self.may_look()?;
         let policy = load_check_policy();
         let endpoints = load_multimodal_endpoints();
 
@@ -683,6 +748,7 @@ impl ComputerRpcHub {
             .filter(|s| !s.is_empty())
             .map(String::from)
             .unwrap_or_else(|| if app_name.is_some() { "app".to_string() } else { "screen".to_string() });
+        g.may_look_at(app_name.as_deref().filter(|_| capture_mode == "app"))?;
         g.target_app = app_name.clone();
         g.capture_mode = capture_mode.clone();
         if let Some(ref slot) = g.active_session {
@@ -725,6 +791,9 @@ impl ComputerRpcHub {
             return Err(DaemonError::BadRequest(format!(
                 "unknown virtual_display action: {action} (use attach, detach, place_window, status)"
             )));
+        }
+        if action != "detach" {
+            self.lock().may_look_at(None)?;
         }
 
         let app = text(req, "app").filter(|_| action != "detach");
@@ -821,7 +890,7 @@ impl ComputerRpcHub {
             }
         }
 
-        let frame = self.picture(Duration::ZERO).ok_or_else(|| DaemonError::BadRequest(NO_PICTURE_YET.to_string()))?;
+        let frame = self.picture(Duration::ZERO).ok_or_else(|| self.no_picture())?;
         let session_slot = self.lock().active_session.as_ref().map(|s| (s.session_id.clone(), s.outbound_tx.clone()));
 
         if let Some((ref sid, ref tx)) = session_slot {
