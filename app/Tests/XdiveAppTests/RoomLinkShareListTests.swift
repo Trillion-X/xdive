@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import SwiftUI
 import Testing
 @testable import XdiveApp
@@ -72,6 +73,39 @@ struct RoomLinkShareListTests {
             #expect(held == [false], "\(goes)")
             #expect(!share.isLive)
         }
+    }
+
+    /// Before, one Escape closed the main window, and the list and Invite went with it.
+    @Test func escapeClosesTheListThenInviteAndOnlyThenTheWindow() async throws {
+        let share = await linkOnlyRoom(), small = ScreenLookHoverPopoverGroup(), anchor = PopoverAnchorState()
+        var held: [Bool] = [], inviteCloses = 0, mentionCloses = 0
+        small.register(id: "invite", onPresent: {}, onDismiss: { inviteCloses += 1 })
+        small.toggleClickPin(id: "invite")
+        anchor.isMentionPickerOpen = true
+        anchor.onDismissMentionPicker = { [unowned anchor] in
+            mentionCloses += 1
+            anchor.isMentionPickerOpen = false
+        }
+        anchor.onCloseInFront = { PopoverView.closeInFront(of: small) }
+        RoomLinkShareList(link: try #require(share.shareLink), sharing: share) { held.append($0) }.isInFront()
+
+        #expect(anchor.stepBack())
+        #expect(held == [false] && inviteCloses == 0 && small.activeID == "invite", "first the list, and Invite stays")
+        #expect(anchor.stepBack())
+        #expect(inviteCloses == 1 && mentionCloses == 0 && small.activeID == nil)
+        #expect(anchor.stepBack())
+        #expect(mentionCloses == 1)
+        #expect(!anchor.stepBack(), "now it's the window's turn")
+        #expect(!share.isLive, "Escape sent the screen")
+    }
+
+    /// One that only hovers goes with the window: nobody has to press twice because the pointer rests on something.
+    @Test func escapeDoesNotStopAtWhatOnlyHovers() {
+        let small = ScreenLookHoverPopoverGroup(coldDwellMs: 0)
+        small.register(id: "invite", onPresent: {}, onDismiss: {})
+        small.beginHover(id: "invite")
+        #expect(small.activeID == "invite")
+        #expect(!PopoverView.closeInFront(of: small))
     }
 
     @Test func aLinkThatIsGoneOrChangedStartsNothing() async throws {

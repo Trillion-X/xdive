@@ -672,6 +672,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     registerDismissMentionPicker: { [weak self] dismiss in
                         self?.popoverAnchor.onDismissMentionPicker = dismiss
                     },
+                    registerCloseInFront: { [weak self] close in
+                        self?.popoverAnchor.onCloseInFront = close
+                    },
                     onOpenSurfaceViewer: { [weak self] actors in
                         self?.openSurfaceViewer(actors: actors)
                     })
@@ -1025,12 +1028,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let localKey = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self, weak panel] event in
             guard let self, let panel, panel.isVisible, event.window === panel else { return event }
             if event.keyCode == 53 {
-                if MainActor.assumeIsolated({ self.state.aiList.stepBack() }) { return nil }
-                if self.popoverAnchor.isMentionPickerOpen {
-                    self.popoverAnchor.onDismissMentionPicker?()
-                    return nil
-                }
-                self.closePopover()
+                if !MainActor.assumeIsolated({ self.popoverAnchor.stepBack() || self.state.aiList.stepBack() }) { self.closePopover() }
                 return nil
             }
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
