@@ -223,10 +223,10 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     }
 
     /// Resolves the live screen-layer daemon URL from `XDIVE_SCREEN_LAYER_URL`, `~/.xdive/screen-layer-url`,
-    /// or default `http://127.0.0.1:8766/`.
+    /// or default `http://127.0.0.1:8765/`.
     public static func daemonURL(
         home: URL = FileManager.default.homeDirectoryForCurrentUser,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ownEnvironment
     ) -> URL {
         if let raw = environment["XDIVE_SCREEN_LAYER_URL"]?.trimmingCharacters(in: .whitespacesAndNewlines),
            let parsed = validatedHTTPURL(raw) {
@@ -238,6 +238,13 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             return parsed
         }
         return defaultDaemonURL
+    }
+
+    /// The tests never ask the xDive that runs on this Mac: its AIs would stand in their lists, and a test could change its voice
+    /// settings. Nothing answers at the address they get.
+    public static var ownEnvironment: [String: String] {
+        let given = ProcessInfo.processInfo.environment
+        return ProcessInfo.processInfo.isTheTests ? given.merging(["XDIVE_SCREEN_LAYER_URL": "http://127.0.0.1:9/"]) { given, _ in given } : given
     }
 
     private static func validatedHTTPURL(_ raw: String) -> URL? {

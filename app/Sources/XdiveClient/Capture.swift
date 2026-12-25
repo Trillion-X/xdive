@@ -109,7 +109,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
     /// What macOS says is on the screen now: everything xDive takes a picture of starts here. The tests' own program is told no,
     /// as macOS says it. Otherwise macOS asks the person whether the app that started the tests may record their screen.
     static func screenContent(desktop: Bool = true, onScreenOnly: Bool = false) async throws -> SCShareableContent {
-        if ["swiftpm-testing-helper", "xctest"].contains(ProcessInfo.processInfo.processName) { throw SCStreamError(.userDeclined) }
+        if ProcessInfo.processInfo.isTheTests { throw SCStreamError(.userDeclined) }
         return try await .excludingDesktopWindows(!desktop, onScreenWindowsOnly: onScreenOnly)
     }
 
@@ -943,4 +943,9 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
         return CGImageDestinationFinalize(dest) ? data as Data : nil
     }
+}
+
+extension ProcessInfo {
+    /// Whether this is the program that runs the tests, however they were started.
+    var isTheTests: Bool { ["swiftpm-testing-helper", "xctest"].contains(processName) }
 }

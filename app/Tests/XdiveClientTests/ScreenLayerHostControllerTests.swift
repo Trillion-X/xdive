@@ -248,7 +248,7 @@ import WebKit
     }
 
     @Test func noTestAsksTheXDiveOfThisMac() {
-        #expect(ScreenLayerHostController.daemonURL() != ScreenLayerHostController.defaultDaemonURL, "run the tests with scripts/test.sh")
+        #expect(ScreenLayerHostController.daemonURL().port == 9)
     }
 
     @Test func daemonURLResolutionOrder() throws {
