@@ -3312,6 +3312,13 @@ final class AppState: ObservableObject {
         peerDispatchError = message
     }
 
+    /// "Speak replies" goes on for somebody who never said whether they want it. True when it did.
+    func hearsRepliesFromNowOn() -> Bool {
+        guard defaults.object(forKey: "voiceOn") == nil else { return false }
+        voiceOn = true
+        return true
+    }
+
     /// Syncs pure voice I/O settings to `POST /api/voice/settings` (`tts_voice`, `speech_rate`, `speak_replies`, `muted`).
     /// Zero `base_url`, zero `model`, zero `/api/coordinator`.
     func syncVoiceSettings(

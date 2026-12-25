@@ -40,6 +40,8 @@ public struct FirstMinute: Equatable, Sendable {
         public var isTrying = false
         /// They want to be shown round.
         public var wantsRound = false
+        /// They said yes to their AIs. With "later" none of them is started.
+        public var wantsThem = true
 
         public init(somebodyIsHere: Bool = false, agreed: Bool = false, hands: Bool = false, eyes: Bool = false, ears: Bool = false, hasVoices: Bool = false) {
             (self.somebodyIsHere, self.agreed, self.hands, self.eyes, self.ears, self.hasVoices) = (somebodyIsHere, agreed, hands, eyes, ears, hasVoices)
@@ -48,7 +50,7 @@ public struct FirstMinute: Equatable, Sendable {
         func ask(for beat: Beat) -> Bool {
             switch beat {
             case .hello, .you, .ready, .bye: true
-            case .call: !somebodyIsHere
+            case .call: !somebodyIsHere && wantsThem
             case .hi: somebodyIsHere
             case .hands: !hands
             case .eyes: !agreed || !eyes

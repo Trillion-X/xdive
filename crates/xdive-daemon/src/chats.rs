@@ -902,7 +902,8 @@ mod tests {
         ask("actor_steer", json!({ "text": "hello there", "targeted_actor_ids": [name], "invoke_bridge": false }));
         assert!(state.hear_line(None, Some("mcp_rust_1a_900501"), Duration::ZERO, || false).is_none(), "not for the one that said it");
         let heard = state.hear_line(None, Some("mcp_rust_1c_900503"), Duration::ZERO, || false);
-        assert!(heard.is_some_and(|heard| heard.text.starts_with("hello there")), "the name in the line is enough to reach it");
+        let heard = heard.expect("the name in the line is enough to reach it").text;
+        assert!(heard.starts_with("[from ") && heard.contains("not from the person") && heard.ends_with("hello there"), "{heard}");
     }
 
     #[test]

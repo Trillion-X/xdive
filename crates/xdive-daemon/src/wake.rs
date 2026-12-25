@@ -62,7 +62,8 @@ fn is_executable_file(path: &Path) -> bool {
 /// The characters a chat's name may hold. `%` too: T3 Code's own thread ids have `%3A` in them. No value goes through a shell.
 pub fn is_safe_id(s: &str) -> bool {
     let len = s.len();
-    if len == 0 || len > 200 {
+    // One that began with a dash would be read as a setting of the program that gets it.
+    if len == 0 || len > 200 || s.starts_with('-') {
         return false;
     }
     s.bytes().all(|b| {
@@ -111,9 +112,8 @@ pub fn interpolate_template(template: &str, values: &HashMap<String, String>, ke
                 let key = &template[i + 1..j];
                 if let Some(val) = values.get(key) {
                     out.push_str(val);
-                } else if key == "xdive" {
-                    // This program itself: an AI it starts gets its tools from here.
-                    out.push_str(&env::current_exe().map_or_else(|_| "xdive-daemon".to_string(), |path| path.display().to_string()));
+                } else if let Some(val) = of_xdive(key) {
+                    out.push_str(&val);
                 } else if keep_missing {
                     out.push_str(&template[i..=j]);
                 }
@@ -126,6 +126,30 @@ pub fn interpolate_template(template: &str, values: &HashMap<String, String>, ke
         i += ch.len_utf8();
     }
     out
+}
+
+/// What xDive itself puts into the command of an AI it wakes or starts.
+fn of_xdive(key: &str) -> Option<String> {
+    let unasked = |write: fn(&str) -> String| crate::mcp_stdio::manifest().tools.iter().filter(|tool| tool.unasked).map(|tool| write(&tool.id)).collect::<Vec<_>>().join(",");
+    match key {
+        // This program itself: the AI gets its tools from here.
+        "xdive" => Some(env::current_exe().map_or_else(|_| "xdive-daemon".to_string(), |path| path.display().to_string())),
+        // The tools it may use without its own program asking, as Claude Code writes them and as Codex does.
+        "mcp__xdive" => Some(unasked(|tool| format!("mcp__xdive__{tool}"))),
+        "xdive_tools" => Some(unasked(|tool| format!("'{tool}'"))),
+        _ => None,
+    }
+}
+
+/// The modality of words that another AI sends, and not the person.
+pub const FROM_AN_AI: &str = "ai";
+
+/// What another AI says, under its name: nobody may take it for the person's words.
+pub fn words_of_an_ai(name: &str, text: &str) -> String {
+    let (rules, _) = load_runtime_rules_and_catalog(None);
+    let template = rules["message_from_an_ai"].as_str().unwrap_or("[from {name}, an AI here, not from the person] {text}");
+    let name = name.replace(['[', ']', '\n'], " ").trim().to_string();
+    interpolate_template(template, &HashMap::from([("name".to_string(), name), ("text".to_string(), text.to_string())]), true)
 }
 
 pub fn interpolate_argv(
@@ -1368,7 +1392,10 @@ pub fn format_wake_message(
         .trim();
     let heard_at_short = short_heard_at(heard_at);
     let with_meta = include_metadata(env_include_metadata, profile, rules);
-    let template = if with_meta && !heard_at_short.is_empty() {
+    let template = if heard["modality"] == FROM_AN_AI {
+        // It says already who it is from (`words_of_an_ai`), and nobody spoke it.
+        "{text}"
+    } else if with_meta && !heard_at_short.is_empty() {
         rules
             .get("message_with_metadata")
             .and_then(|v| v.as_str())
@@ -2750,23 +2777,36 @@ mod tests {
                 assert_eq!(route["run"], row[command], "{list} {}", route["id"]);
             }
         }
+        // What it may use without asking: to see the screen, to use it, to show and to say something. Nothing that changes a setting, lets
+        // somebody in, or reaches another AI.
+        let tools = ["xdive_observe", "xdive_act", "xdive_mark", "xdive_elements", "xdive_cancel", "xdive_say", "xdive_listen", "xdive_actors", "xdive_decisions", "xdive_tour"];
+        let exposed = crate::mcp_stdio::tool_definitions();
+        assert!(tools.iter().all(|tool| exposed.iter().any(|row| row["name"] == *tool)));
+        let allowed = format!("--allowedTools={}", tools.map(|tool| format!("mcp__xdive__{tool}")).join(","));
         // As one word it can't take the next one for a second tool.
         let which = json!({ "claude": "/bin/claude" });
         let chat = json!({ "CLAUDE_CODE_SESSION_ID": "s1" });
         let goes_on = resolve_command(chat.as_object().unwrap(), &rules, &catalog, true, None, which.as_object()).unwrap();
-        assert_eq!(goes_on, ["/bin/claude", "--resume", "s1", "--allowedTools=mcp__xdive", "--print"]);
+        assert_eq!(goes_on, ["/bin/claude", "--resume", "s1", &allowed, "--print"]);
         let starts = resolve_spawn_command(&rules, &catalog, None, None, Some("claude-code"), None, None, None, None, which.as_object()).unwrap();
-        assert_eq!(starts, ["/bin/claude", "--allowedTools=mcp__xdive", "--print", "--output-format", "json"]);
+        assert_eq!(starts, ["/bin/claude", &allowed, "--print", "--output-format", "json"]);
         // Codex asks before it uses a tool, and one that xDive starts has nobody to ask. A setting for a server it doesn't know ends it,
         // so it hears the whole server. It also starts where nothing is under git, like in ~/.xdive/hello.
         let which = json!({ "codex": "/bin/codex" });
         let here = format!("mcp_servers.xdive.command='{}'", env::current_exe().unwrap().display());
-        let with_tools = ["--skip-git-repo-check", "-c", &here, "-c", "mcp_servers.xdive.args=['mcp']", "-c", "mcp_servers.xdive.default_tools_approval_mode='approve'"];
+        let only = format!("mcp_servers.xdive.enabled_tools=[{}]", tools.map(|tool| format!("'{tool}'")).join(","));
+        let with_tools = ["--skip-git-repo-check", "-c", &here, "-c", "mcp_servers.xdive.args=['mcp']", "-c", "mcp_servers.xdive.default_tools_approval_mode='approve'", "-c", &only];
         let starts = resolve_spawn_command(&rules, &catalog, Some("/tmp/a b"), None, Some("codex"), None, None, None, None, which.as_object()).unwrap();
         assert_eq!(starts, [&["/bin/codex", "exec"][..], &with_tools, &["--cd", "/tmp/a b", "--json", "-"]].concat());
         let chat = json!({ "CODEX_SESSION_ID": "s2" });
         let goes_on = resolve_command(chat.as_object().unwrap(), &rules, &catalog, true, None, which.as_object()).unwrap();
         assert_eq!(goes_on, [&["/bin/codex", "exec", "resume"][..], &with_tools, &["s2", "-"]].concat());
+    }
+
+    #[test]
+    fn no_name_of_a_chat_is_read_as_a_setting_of_a_program() {
+        assert!(is_safe_id("chat-1") && is_safe_id("a%3Ab"));
+        assert!(!is_safe_id("-p") && !is_safe_id("--dangerously-skip-permissions"));
     }
 
     #[test]

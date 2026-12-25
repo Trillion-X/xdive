@@ -171,7 +171,13 @@ import XdiveCore
     }
     func copyTheCall() { _ = XdiveDataRegistry.callPrompt().map(state.pasteboard.write) }
     var voiceToCome: Int { voice.toCome[SpeechModels.voice] ?? 0 }
-    func bringTheVoice() { voice.bring(SpeechModels.voice) }
+    func bringTheVoice() {
+        voice.bring(SpeechModels.voice)
+        hearsThem()
+    }
+
+    /// Their voices are part of what they said yes to. A switch they set themselves stays as it is.
+    private func hearsThem() { if state.hearsRepliesFromNowOn() { state.syncVoiceSettings(speakReplies: true) } }
 
     func say(_ words: String, in voice: String) async {
         var ask: [String: Any] = ["op": "say", "text": words, "voice": voice]
@@ -181,6 +187,7 @@ import XdiveCore
 
     /// The one who is here has it from now on, and who comes later without a voice of their own, too.
     func keep(voice: String) {
+        hearsThem()
         guard let one = whoIsHere else { return }
         if let seat = state.seatsByAgent[one.name] ?? state.seatsByAgent[ActiveActors.shortName(for: one.name)] { state.session?.setSeat(seat.key, voice: voice) }
         state.setVoice(voice, of: one)

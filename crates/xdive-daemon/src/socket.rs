@@ -1207,15 +1207,21 @@ pub fn dispatch_op(
                 .get("invoke_bridge")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
+            // What an AI sends stands under its name, and reaches the others as its words, not as the person's.
+            let from = client.filter(|_| crate::surfaces_party::is_an_ai(client)).map(|ai| state.who(ai).map_or_else(|| "Another AI".to_string(), |who| who.call_name));
+            let (words, modality) = match &from {
+                Some(name) => (crate::wake::words_of_an_ai(name, text), crate::wake::FROM_AN_AI),
+                None => (text.to_string(), modality),
+            };
             let mut ev = Map::new();
             ev.insert("actor_id".to_string(), Value::String(client.unwrap_or("actor:person").to_string()));
-            ev.insert("actor_name".to_string(), Value::String("You".to_string()));
-            ev.insert("mine".to_string(), Value::Bool(true));
+            ev.insert("actor_name".to_string(), Value::String(from.clone().unwrap_or_else(|| "You".to_string())));
+            ev.insert("mine".to_string(), Value::Bool(from.is_none()));
             ev.insert("modality".to_string(), Value::String(modality.to_string()));
             ev.insert("text".to_string(), Value::String(text.to_string()));
             ev.insert("partial".to_string(), Value::Bool(false));
             let _ = state.append_or_update_desk_event(&ev);
-            let dispatched = if allowed_targets.is_empty() { Vec::new() } else { state.tell(text, &allowed_targets, invoke_bridge.then_some(modality)) };
+            let dispatched = if allowed_targets.is_empty() { Vec::new() } else { state.tell(&words, &allowed_targets, invoke_bridge.then_some(modality)) };
             let unreachable: Vec<&Value> = dispatched.iter().filter(|r| r["mode"] == "setup_required").collect();
             let delivered = unreachable.len() < allowed_targets.len();
             let problem = unreachable.first().map(|r| {

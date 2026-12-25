@@ -540,6 +540,9 @@ pub(crate) struct DaemonToolEntry {
     daemon_op: String,
     #[serde(default)]
     mcp_exposed: bool,
+    /// An AI that xDive wakes or starts may use it without its own program asking: nobody is there to ask.
+    #[serde(default)]
+    pub unasked: bool,
     /// Goes with every call, whatever the AI says.
     #[serde(default)]
     always: Map<String, Value>,

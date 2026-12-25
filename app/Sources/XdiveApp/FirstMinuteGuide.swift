@@ -191,13 +191,15 @@ enum OnStage: Equatable {
     private var heard: Double?, lastHeard = 0.0
     /// They want to be shown round when the lights are up, and that has begun.
     private var wantsRound = false, isShown = false
+    /// They pressed the button on the first card. One of their AIs is only started then: it uses some of what they pay for.
+    private var wantsThem = false
     private var now = 0.0
 
     init(world: any FirstMinuteWorld, saved: String? = nil, look: FirstMinuteLook = MacLook.current.rows()) {
         (self.world, self.look, pointer) = (world, look, GuideCursor(on: world))
-        wantsRound = saved == FirstMinute.Beat.round.rawValue
+        (wantsRound, wantsThem) = (saved == FirstMinute.Beat.round.rawValue, saved == FirstMinute.Beat.call.rawValue)
         var facts = world.facts
-        facts.wantsRound = wantsRound
+        (facts.wantsRound, facts.wantsThem) = (wantsRound, wantsThem)
         minute = FirstMinute(saved: saved, facts)
         speak()
     }
@@ -253,7 +255,7 @@ enum OnStage: Equatable {
         var facts = world.facts
         // Somebody whose work just ended was here a moment ago, and what you do with them still counts.
         if said != nil || world.isWriting || lastSeen.map({ now - $0.when < look.seconds.stays }) ?? false { facts.somebodyIsHere = true }
-        (facts.isTrying, facts.wantsRound) = (heard != nil, wantsRound)
+        (facts.isTrying, facts.wantsRound, facts.wantsThem) = (heard != nil, wantsRound, wantsThem)
         return facts
     }
 
@@ -327,6 +329,7 @@ enum OnStage: Equatable {
         guard let beat = minute.beat, !isBusy else { return }
         switch beat {
         case .hello:
+            wantsThem = true
             world.bringTheVoice()
             if coming.isEmpty { done() } else { Task { await joinThem() } }
         case .call:

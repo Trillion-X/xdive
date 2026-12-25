@@ -78,11 +78,12 @@ import XdiveCore
     }
 
     @Test func itStaysWhereYouPutIt() {
+        world.here = world.here.map { var app = $0; app.isIn = true; return app }
         let guide = guide(at: .hello)
         guide.pointer.moved(to: CGPoint(x: 300, y: 400))
         guide.look(now: 1)
-        #expect(guide.pointer.glide.target == CGPoint(x: 300, y: 400) && guide.card?.id == "hello")
-        guide.goOn()  // the next card is there too
+        #expect(guide.pointer.glide.target == CGPoint(x: 300, y: 400) && guide.card?.id == "hello-ready")
+        guide.press()  // the next card is there too
         SampleFirstMinute.arrive(guide, from: 1)
         #expect(guide.pointer.glide.current == CGPoint(x: 300, y: 400) && guide.card?.id == "call")
     }
@@ -110,6 +111,21 @@ import XdiveCore
         try await until { guide.minute.beat != .hello }
         #expect(world.did == ["voice", "join \(apps[0].id)", "join \(apps[2].id)", "remember call"])
         #expect(guide.joined == [apps[0].id, apps[2].id])
+    }
+
+    /// It uses some of what they pay for, so it takes their yes: "later" and Esc start nobody, also when an app has xdive already.
+    @Test func laterStartsNobody() async throws {
+        world.here = world.here.map { var app = $0; app.isIn = true; return app }
+        world.starts = world.here.map(\.id)
+        let later = guide(at: .hello)
+        later.pointer.onLater?()
+        try await Task.sleep(for: .milliseconds(30))
+        #expect(world.did == ["remember hands"] && later.minute.beat == .hands)
+        world.forget()
+        let yes = guide(at: .hello)
+        yes.press()
+        try await until { world.did.contains { $0.hasPrefix("call ") } }
+        #expect(world.did == ["voice", "remember call", "call \(world.here[0].id)"])
     }
 
     @Test func whatWentWrongIsSaidAndOnlyThatIsTriedAgain() async throws {

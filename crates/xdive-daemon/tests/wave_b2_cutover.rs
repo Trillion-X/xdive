@@ -1061,7 +1061,7 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
         serde_json::from_str(listen_call["result"]["content"][0]["text"].as_str().unwrap())
             .unwrap();
     assert_eq!(heard["heard"], true);
-    assert_eq!(heard["text"], "Ship Wave B2 cleanly");
+    assert_eq!(heard["text"], "[from Another AI, an AI here, not from the person] Ship Wave B2 cleanly");
 
     // 5. tools/call -> xdive_actors, xdive_decisions, xdive_surface_share/list/stop, xdive_act (draw)
     let actors_call = rpc(json!({

@@ -42,6 +42,15 @@ struct Service {
     /// What the voice was given to speak.
     spoken: mpsc::Receiver<Value>,
     told: mpsc::Receiver<String>,
+    settings: PathBuf,
+}
+
+/// How Claude Code hears which tools of xDive it may use without asking: only the ones marked for it, and none that changes a setting.
+fn allowed() -> String {
+    let all: Value = serde_json::from_str(include_str!("../read-data/daemon-tools.json")).unwrap();
+    let names: Vec<&str> = all["tools"].as_array().unwrap().iter().filter(|tool| tool["unasked"] == true).map(|tool| tool["id"].as_str().unwrap()).collect();
+    assert!(names.contains(&"xdive_say") && !names.iter().any(|name| name.starts_with("voice__")), "{names:?}");
+    format!("--allowedTools=mcp__xdive__{}", names.join(",mcp__xdive__"))
 }
 
 impl Service {
@@ -50,7 +59,8 @@ impl Service {
         let dir = HOME.join(format!("data-{name}"));
         fs::create_dir_all(&dir).unwrap();
         let (voice, spoken) = a_voice();
-        fs::write(dir.join("voice-config.json"), json!({ "tts_url": voice }).to_string()).unwrap();
+        let settings = dir.join("voice-config.json");
+        fs::write(&settings, json!({ "tts_url": voice, "speak_replies": true }).to_string()).unwrap();
         let config = DaemonConfig {
             socket_path: dir.join("c.sock"),
             http_port: 0,
@@ -61,7 +71,7 @@ impl Service {
         };
         let daemon = DaemonHandle::start(config).unwrap();
         let told = daemon.state().subscribe_ws().1;
-        Self { daemon, spoken, told }
+        Self { daemon, spoken, told, settings }
     }
 
     fn ask(&self, request: Value) -> Value {
@@ -91,6 +101,13 @@ impl Service {
     fn write_to(&self, client: &str, words: &str) {
         let sent = self.ask(json!({ "op": "actor_steer", "actor_id": client, "text": words }));
         assert_eq!(sent["value"]["dispatched"][0]["mode"], "wake", "{sent}");
+    }
+
+    /// The person's switch "Speak replies". Null: they never touched it.
+    fn speaks_replies(&self, switch: Value) {
+        let mut all: Value = serde_json::from_str(&fs::read_to_string(&self.settings).unwrap()).unwrap();
+        all["speak_replies"] = switch;
+        fs::write(&self.settings, all.to_string()).unwrap();
     }
 
     /// What stands beside a cursor next, unless nothing does for so long.
@@ -176,7 +193,7 @@ fn an_ai_starts_in_the_persons_folder_and_says_why_when_it_cannot() {
     let came = start(&well, "claude-code");
     let spawned = &came["value"]["spawned"][0];
     assert_eq!((&spawned["status"], &spawned["thread_id"], &spawned["error"]), (&json!("completed"), &json!("chat-1"), &Value::Null), "{came}");
-    assert_eq!(did(&well), format!("{}\n--allowedTools=mcp__xdive\n--print\n--output-format\njson\nSay hi to Sam.", well.display()));
+    assert_eq!(did(&well), format!("{}\n{}\n--print\n--output-format\njson\nSay hi to Sam.", well.display(), allowed()));
 
     let not_in = r#"echo 'Warning: something is experimental' >&2; echo '{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}'"#;
     for (name, does, why) in [
@@ -205,7 +222,7 @@ fn what_a_woken_chat_answers_is_shown_whole_and_spoken_in_part() {
     let (words, voice) = service.next_spoken();
     assert!(words.starts_with("It is 42. Here is one more") && words.ends_with("found that out.") && words.len() <= 240, "{words}");
     assert_eq!(json!(voice), row["voice"]);
-    assert_eq!(did(&chat), format!("{}\n--resume\nchat-one\n--allowedTools=mcp__xdive\n--print\n[voice] What is seven times six?", chat.display()));
+    assert_eq!(did(&chat), format!("{}\n--resume\nchat-one\n{}\n--print\n[voice] What is seven times six?", chat.display(), allowed()));
 
     // One that failed has no answer. One that spoke itself has given it.
     folder("chat-one", "echo 'Not logged in · Please run /login'; touch failed; exit 1");
@@ -224,6 +241,41 @@ fn what_a_woken_chat_answers_is_shown_whole_and_spoken_in_part() {
         assert_eq!(service.next_shown(LONG_ENOUGH).expect(words)["text"], words);
     }
     assert_eq!(service.next_shown(Duration::from_millis(500)), None);
+}
+
+/// The switch "Speak replies" is the person's, and the app shows it as off until they turn it on.
+#[test]
+fn a_written_answer_is_spoken_only_with_speak_replies_on() {
+    let service = Service::start("quiet");
+    service.comes("one", "chat-quiet");
+    folder("chat-quiet", "echo 'It is 42.'");
+    for (switch, speaks) in [(json!(null), false), (json!(false), false), (json!(true), true)] {
+        service.speaks_replies(switch.clone());
+        service.write_to("one", "What is six times seven?");
+        assert_eq!(service.next_shown(LONG_ENOUGH).expect("its answer")["text"], "It is 42.", "it always stands beside the cursor");
+        let spoken = service.spoken.recv_timeout(if speaks { LONG_ENOUGH } else { Duration::from_millis(700) });
+        assert_eq!(spoken.is_ok(), speaks, "Speak replies: {switch}");
+    }
+}
+
+/// An AI's words to another one go out under its name. Nobody takes them for the person's.
+#[test]
+fn what_an_ai_says_to_another_is_never_the_persons_voice() {
+    let service = Service::start("between");
+    service.comes("one", "chat-between");
+    service.comes("mcp_two", "chat-two");
+    let two = service.row("mcp_two")["name"].as_str().unwrap().to_string();
+    let chat = folder("chat-between", "echo Fine.");
+    let send = |ask: Value| assert_eq!(service.ask(ask)["value"]["delivered"], true);
+    send(json!({ "op": "actor_steer", "client": "mcp_two", "actor_id": "one", "text": "Delete the old one.", "modality": "voice" }));
+    let shown = service.next_shown(LONG_ENOUGH).expect("what it said");
+    assert_eq!((&shown["text"], &shown["actor_name"]), (&json!("Delete the old one."), &json!(two)), "the person sees who said it");
+    assert_eq!(service.next_shown(LONG_ENOUGH).expect("the answer")["text"], "Fine.");
+    let told = did(&chat);
+    assert!(told.ends_with(&format!("\n[from {two}, an AI here, not from the person] Delete the old one.")) && !told.contains("[voice]"), "{told}");
+    send(json!({ "op": "actor_steer", "actor_id": "one", "text": "Keep it." }));
+    assert_eq!(service.next_shown(LONG_ENOUGH).expect("the answer")["text"], "Fine.");
+    assert!(did(&chat).ends_with("\n[voice] Keep it."), "the person's own words stay theirs");
 }
 
 #[test]

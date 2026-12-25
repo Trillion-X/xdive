@@ -5835,14 +5835,15 @@ impl DaemonState {
         self.identities.get_identity(&self.line_key(client, &mut None))
     }
 
-    /// What a woken chat answered in writing stands beside its cursor, and its first sentences are spoken (`answers` in
-    /// `wake.json`). One that said something out loud itself since it was woken has answered already.
+    /// What a woken chat answered in writing stands beside its cursor, and with "Speak replies" on its first sentences are spoken
+    /// (`answers` in `wake.json`). One that said something out loud itself since it was woken has answered already.
     fn say_its_answer(self: &Arc<Self>, actor_id: &str, answer: &str, woken_ms: i64, rules: &Value) {
         if self.chats.spoke_since(&self.line_key(actor_id, &mut None), woken_ms) {
             return;
         }
         let most = rules["answers"]["spoken_letters"].as_u64().unwrap_or(240) as usize;
-        let aloud = crate::voice::fast_reply::sanitize_spoken_reply(crate::wake::first_sentences(answer, most));
+        let spoken = if self.voice_runtime().speaks_replies() { crate::wake::first_sentences(answer, most) } else { "" };
+        let aloud = crate::voice::fast_reply::sanitize_spoken_reply(spoken);
         let ask = Map::from_iter([("text".to_string(), json!(answer)), ("aloud".to_string(), json!(aloud))]);
         let (state, actor_id) = (Arc::clone(self), actor_id.to_string());
         // Speaking takes a while, and what the person writes meanwhile doesn't wait for it.
@@ -6130,7 +6131,9 @@ impl DaemonState {
                                         let _ = stream.write_all(req.as_bytes());
                                     }
                                 }
-                                let _ = voice_rt.fast_reply().speak_kokoro(&spoken_clip, voice_bg.as_deref(), volume_bg, false);
+                                if voice_rt.voice_settings_get()["speak_replies"] != false {
+                                    let _ = voice_rt.fast_reply().speak_kokoro(&spoken_clip, voice_bg.as_deref(), volume_bg, false);
+                                }
                             });
                         receipts.push(json!({
                             "actor_id": peer.id,
