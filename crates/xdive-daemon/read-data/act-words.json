@@ -27,6 +27,7 @@
     "stale_target": "it changed or went away in that moment. Look again, and name what you see now",
     "element_disabled": "it is dimmed, so it can't be used now",
     "off_target_app": "it is not in the app xDive works in. Choose the app with xdive_set_target first",
+    "takes_no_keys": "it doesn't take the keyboard, and a click could press it, so nothing was done. Press it if that is what you mean",
     "covered": "another window lies over it. Open its app first, like open \"Mail\"",
     "off_target_element": "it is not in the app xDive works in. Choose the app with xdive_set_target first",
     "no_target_app": "the app xDive works in is not open. Open it, or choose another one with xdive_set_target",

@@ -424,7 +424,9 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
 public struct AXKeyboard: Codable, Equatable, Sendable {
     public var on: AXElementInfo?
     public var `return`: AXElementInfo?
-    public init(on: AXElementInfo?, return: AXElementInfo?) { (self.on, self.return) = (on, `return`) }
+    /// The title of its window.
+    public var window: String?
+    public init(on: AXElementInfo?, return: AXElementInfo?, window: String? = nil) { (self.on, self.return, self.window) = (on, `return`, window) }
 }
 
 public struct AXResult: Codable, Equatable, Sendable {

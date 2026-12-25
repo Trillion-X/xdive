@@ -229,7 +229,7 @@ public enum AXSearch {
             let place = ScreenRoot(node: node, own: 0, dialog: ElementContext.inheritedDialogText(node))
             return ScreenWalk.read([place], app: app.localizedName, view: view, limit: 1, maxNodes: 1, deadline: Date().addingTimeInterval(0.2)).elements.first?.info
         }
-        let keyboard = AXKeyboard(on: info(on), return: info(window?.node(kAXDefaultButtonAttribute)))
+        let keyboard = AXKeyboard(on: info(on), return: info(window?.node(kAXDefaultButtonAttribute)), window: on.node(kAXWindowAttribute)?.title)
         return keyboard.on == nil && keyboard.return == nil ? nil : keyboard
     }
 

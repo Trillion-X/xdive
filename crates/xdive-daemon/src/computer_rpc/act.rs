@@ -54,6 +54,8 @@ struct Aim {
     on: Vec<AxElementRecord>,
     /// What its Return or Space does.
     key: Option<ByKey>,
+    /// The title of the window that has the keyboard.
+    window: Option<String>,
     /// It presses something, and nobody can tell what.
     is_unknown: bool,
     place: Option<(i32, i32)>,
@@ -88,6 +90,18 @@ struct HeldKey {
     /// The button that has the keys, or for a Return in a field those of its form. One without a name when nobody can tell.
     presses: Vec<AxElementRecord>,
     in_a_field: bool,
+    window: Option<String>,
+}
+
+/// What the person said yes to. It counts for nothing else that is asked in the same words.
+#[derive(Clone, PartialEq)]
+struct Yes {
+    question: String,
+    /// Role, name, dialog, what it is in and its app, for each thing.
+    to: Vec<[String; 5]>,
+    window: Option<String>,
+    /// Of something nobody can name.
+    place: Option<(i32, i32)>,
 }
 
 impl HeldKey {
@@ -101,7 +115,7 @@ impl HeldKey {
             enabled: true,
             ..AxElementRecord::default()
         };
-        Self { id: id.to_string(), presses: names.map(one).collect(), in_a_field: said["in_a_field"] == "true" }
+        Self { id: id.to_string(), presses: names.map(one).collect(), in_a_field: said["in_a_field"] == "true", window: text("window") }
     }
 }
 
@@ -121,8 +135,8 @@ struct Call<'a> {
     stopped: Arc<OnceLock<&'static str>>,
     policy: TargetResolverPolicy,
     held_back: Option<HeldKey>,
-    /// What the last question was that the person said yes to.
-    allowed: Option<String>,
+    /// Only for the line it was given for.
+    allowed: Option<Yes>,
     // For an answer with all its details.
     attempts: Vec<AttemptReceipt>,
     fallbacks: Vec<Value>,
@@ -274,7 +288,7 @@ impl Call<'_> {
             return Ok(Did::ok("ok".to_string()));
         }
         let (mut tries, mut looks) = (self.policy.stale_target_retry_limit + 1, 0);
-        self.held_back = None;
+        (self.held_back, self.allowed) = (None, None);
         loop {
             let aim = match self.aim(line) {
                 Ok(aim) => aim,
@@ -288,6 +302,9 @@ impl Call<'_> {
                 let click = Line { verb: "click".to_string(), on: vec![On::Place(x.into(), y.into())], ..Line::default() };
                 let clicked = self.line(&click, false)?;
                 return if clicked.ok { self.line(&Line { on: Vec::new(), ..line.clone() }, is_last) } else { Ok(clicked) };
+            }
+            if line.verb == "focus" && aim.handle.is_none() {
+                return self.line(&Line { verb: "click".to_string(), ..line.clone() }, is_last); // the app can only click there
             }
             if let Some(why) = self.stopped.get() {
                 return Ok(Did::not(why.to_string()));
@@ -306,7 +323,12 @@ impl Call<'_> {
                 }
                 // Judged now, and sent again. Something else may have got the keys while the person thought about it: that is
                 // judged too, and then it is enough.
-                Did { failed: Some(why), .. } if why == NEEDS_A_LOOK && looks < 2 => looks += 1,
+                Did { failed: Some(why), .. } if why == NEEDS_A_LOOK && looks < 2 => {
+                    if looks > 0 {
+                        self.allowed = None; // it is another one than the app was told
+                    }
+                    looks += 1;
+                }
                 did => return Ok(did),
             }
         }
@@ -357,14 +379,22 @@ impl Call<'_> {
             places.push(list.and_then(|list| list.middle()).unwrap_or((w as i32 / 2, h as i32 / 2)));
         }
         let list_now = || { let (list, is_now) = self.hub.things(None, MAY_TAKE); list.filter(|_| is_now) };
-        let key = match &self.held_back {
+        let (key, window) = match &self.held_back {
             // The app knows at the very moment what the key would press.
             Some(held) => {
                 let presses: Vec<_> = held.presses.iter().filter(|el| !(held.in_a_field && crate::owner_rules::only_sends(el.display_name()))).collect();
                 let field = || on.first().cloned().or_else(|| list_now()?.has_keyboard).unwrap_or_default();
-                Some(self.riskiest(&presses, |el| pressing(line, "", el)).map_or_else(|| ByKey::Sends(field()), |(el, _)| ByKey::Presses(el.clone())))
+                let sends = presses.len() < held.presses.len();
+                let key = match self.riskiest(&presses, |el| pressing(line, "", el)) {
+                    Some((el, is_risky)) if is_risky || !sends => ByKey::Presses(el.clone()),
+                    _ => ByKey::Sends(field()),
+                };
+                (Some(key), held.window.clone())
             }
-            None => line.return_or_space().and_then(|_| ByKey::of(line, on.first(), &list_now()?, &self.policy)),
+            None => match line.return_or_space().and_then(|_| list_now()) {
+                Some(list) => (ByKey::of(line, on.first(), &list, &self.policy), list.keys_window),
+                None => (None, None),
+            },
         };
         let is_unknown = match &key {
             Some(ByKey::Presses(el)) => is_nameless(el, &self.policy),
@@ -376,7 +406,7 @@ impl Call<'_> {
             Some((_, n)) => line.for_thing(*n),
             None => (line.for_places(&places), ""),
         };
-        Ok(Aim { wire, handle, action, on, key, is_unknown, place })
+        Ok(Aim { wire, handle, action, on, key, window, is_unknown, place })
     }
 
     /// What xDive's own check says about something that is done to these things.
@@ -495,13 +525,21 @@ impl Call<'_> {
             };
             let question = question(line, aim, on, apps.first(), &reason);
             let tier = judged["confirmation_tier"].as_str().unwrap_or("standard");
-            let answer = if self.allowed.as_ref() == Some(&question) { Some(true) } else { self.ask(id, &question, tier) };
+            let one = |el: &AxElementRecord, of: [Option<&String>; 2]| [el.role.clone(), el.display_name().to_string(), el.dialog.clone().unwrap_or_default(), of[0].cloned().unwrap_or_default(), of[1].cloned().unwrap_or_default()];
+            let yes = Yes {
+                question: question.clone(),
+                // What a held key presses is named by the app alone, so it has no more than that.
+                to: aim.on.iter().map(|el| one(el, [el.inside.as_ref(), el.app.as_ref()])).chain(pressed.map(|el| one(el, [None, None]))).collect(),
+                window: aim.window.clone(),
+                place: aim.place.filter(|_| aim.is_unknown),
+            };
+            let answer = if self.allowed.as_ref() == Some(&yes) { Some(true) } else { self.ask(id, &question, tier) };
             if answer != Some(true) {
                 self.tell("computer.safety.finished", finished("block", if answer.is_some() { DECLINED } else { NOBODY_ANSWERED }));
                 let why = self.stopped.get().map_or_else(|| not_allowed(&question, answer), |why| why.to_string());
                 return Ok(Some(Did::not(why)));
             }
-            self.allowed = Some(question);
+            self.allowed = Some(yes);
         }
         self.tell("computer.safety.finished", finished("allow", &reason));
         Ok(None)

@@ -530,7 +530,7 @@ public final class Executor {
         // Each key is judged with what has the keys when it goes out, so none may move them on the way.
         if movesOn || keys.subtracting(["control", "option", "shift"]).count > 1 { return ExecOutcome(ok: false, error: Self.oneAtATime, via: "none") }
         guard let now = pid.map({ buttonUnderKey($0, key, typed) }) ?? KeyOnButton(), judged.map(now.isStill) != true else { return nil }
-        var out = ExecOutcome(ok: false, error: "needs_a_look", via: "none", observed: now.says)
+        var out = ExecOutcome(ok: false, error: "needs_a_look", via: "none", observed: now.says.merging(now.window.map { ["window": $0] } ?? [:]) { $1 })
         out.heldBack = now
         return out
     }
@@ -825,13 +825,14 @@ public final class Executor {
             return fail("target_changed")
         }
         (lastPID, typedIn) = (pid, nil)
-        if cmd.point == nil, let why = isElsewhere(pid, for: cmd) { return fail(why) }
         let giveBack: () -> Void
         switch takeKeys(pid, at: cursor, toType: cmd.point == nil) {
         case .theirs(let why): return fail(why)
         case .ours(let back): giveBack = back
         }
         defer { giveBack() }
+        // Only now: while it waited, the cursor may have gone elsewhere.
+        if cmd.point == nil, let why = isElsewhere(pid, for: cmd) { return fail(why) }
         if desktop == nil, cmd.point == nil { typedIn = cursorsWindow(pid) }
         if let look = needsALook(cmd, pid) { return look }
         let stays = staysInItsWindow(cmd, typedIn?.id, pid)
@@ -1380,6 +1381,7 @@ public final class Executor {
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .focusElement:
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
+            guard node.isText else { return fail("takes_no_keys") }  // a click would press it, and nobody was asked about that
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
             if let selection {

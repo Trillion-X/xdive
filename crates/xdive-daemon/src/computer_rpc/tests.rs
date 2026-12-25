@@ -629,6 +629,62 @@ fn a_key_the_app_held_back_is_judged_like_a_click_on_its_button() {
     }
 }
 
+/// A yes is for one thing in one line. Two things that are called the same are two questions.
+#[test]
+fn a_yes_counts_for_nothing_else() {
+    let mut second = thing("AXButton", "", 500, 400, 30, 30);
+    second["inside"] = json!("Tom");
+    let mut things = bank();
+    things.push(second);
+    let app = App::open(things);
+    app.is().allows = Some(true);
+    let questions = |lines: &[&str]| {
+        let said = app.call(json!({ "client": "a", "lines": lines, "confirm_timeout_ms": 1000 }));
+        assert!(said.as_array().unwrap().iter().all(|said| said.as_str().unwrap().contains("(ok")), "{said}");
+        app.seen().into_iter().filter(|seen| seen.ends_with('?')).count()
+    };
+    assert_eq!(questions(&["click 315 415", "click 515 415"]), 2, "two buttons without a name");
+    assert_eq!(questions(&["click \"Delete account\"", "click \"Delete account\""]), 2, "the second one can be the next account");
+    app.look(json!({ "client": "a" }));
+    assert_eq!(questions(&["press #1", "press #2", "press #1"]), 2);
+
+    // One line: Return was allowed for one "OK". By then another one has the keys.
+    let ok = |dialog: &str, window: &str| json!({ "role": "AXButton", "presses": "OK", "dialog": dialog, "window": window });
+    let (report, photos) = ("Delete the report? This cannot be undone.", "Delete all photos? This cannot be undone.");
+    let press = |listed: Option<Value>, held: Vec<Value>| {
+        app.is().keyboard = listed.map_or(Value::Null, |on| json!({ "window": on["window"], "on": { "role": "AXButton", "title": "OK", "dialog": on["dialog"], "x": 1, "y": 1, "w": 9, "h": 9 } }));
+        app.is().answers = held.into_iter().map(|said| json!({ "ok": false, "error": "needs_a_look", "observed": said })).collect();
+        questions(&["press return"])
+    };
+    assert_eq!(press(None, vec![ok(report, "A"), ok(photos, "A")]), 2);
+    assert_eq!(press(None, vec![ok(report, "A"), ok(report, "A")]), 2, "the app says it isn't the same one any more");
+    assert_eq!(press(Some(ok(report, "A")), vec![ok(report, "A")]), 1, "nothing changed since the question");
+    assert_eq!(press(Some(ok(report, "A")), vec![ok(photos, "A")]), 2);
+    assert_eq!(press(Some(ok(report, "A")), vec![ok(report, "B")]), 2, "the same words in another window");
+}
+
+/// Where the app can't give a thing the keyboard, it clicks. That is a click, and asks like one.
+#[test]
+fn to_focus_a_place_is_a_click_on_it() {
+    let app = App::open(bank());
+    assert_eq!(app.act("focus 130 115"), declined("Press \"Delete account\""));
+    assert_eq!(app.act("focus 315 415"), declined("Press something without a name"));
+    assert_eq!(app.seen(), ["Press \"Delete account\"?", "Press something without a name?"]);
+    assert_eq!((app.act("focus 130 215"), app.seen()), ("(ok, \"Next\", a button)".to_string(), vec!["click 130 215".to_string()]));
+}
+
+/// A chat has more buttons than Send, and Return sends the message all the same.
+#[test]
+fn the_persons_rule_for_messages_holds_whatever_else_the_form_has() {
+    let app = App::with_rules(bank(), r#"{"rules":[{"tool_id":"message_send","label":"Messages","decision":"ask"}]}"#);
+    app.is().keyboard = json!({ "on": thing("AXTextField", "Notes", 100, 300, 200, 30) });
+    for names in ["Attach\u{1f}Send", "Send\u{1f}Attach", "Send"] {
+        app.is().answers = [json!({ "ok": false, "error": "needs_a_look", "observed": { "presses": names, "in_a_field": "true" } })].into();
+        app.act("press return");
+        assert_eq!(app.seen(), ["press return", "Send what stands in \"Notes\" (your rule: Messages)?"], "{names}");
+    }
+}
+
 /// Two harmless lines that press something together are judged when the button goes down, by what lies under the pointer then.
 #[test]
 fn a_mouse_button_that_goes_down_is_judged_by_where_the_pointer_is() {

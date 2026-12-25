@@ -189,6 +189,9 @@ pub struct AxSnapshotTable {
     pub has_keyboard: Option<AxElementRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub return_presses: Option<AxElementRecord>,
+    /// The title of the window that has the keyboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys_window: Option<String>,
 }
 
 impl AxSnapshotTable {
@@ -506,6 +509,7 @@ impl ElementTableStore {
             pointer: numbers(&data["pointer"]).and_then(|at| Some((*at.first()?, *at.get(1)?))),
             has_keyboard: keyboard("on"),
             return_presses: keyboard("return"),
+            keys_window: data["keyboard"]["window"].as_str().filter(|title| !title.is_empty()).map(String::from),
         };
 
         let delta = compute_delta(prev_table.as_ref(), &new_table, redact_roles);

@@ -249,6 +249,26 @@ import XdiveCore
         #expect(act(.type(text: "seven")) == why)
     }
 
+    /// It waits for its turn in the app. Meanwhile the person goes to another window of it.
+    @Test func whereTheCursorIsCountsOnceItsTurnHasCome() {
+        let poster = RecordingPoster(), executor = Executor(mode: .background, targetApp: "com.apple.finder", poster: poster), keys = AppKeys(), other = Executor(mode: .background, poster: RecordingPoster())
+        let windows: [(title: String, frame: CGRect, id: CFHashCode)] = [("Its page", mail.frame, 1), ("The person's letter", mail.frame, 2)]
+        nonisolated(unsafe) var cursor = 0
+        (executor.preferAX, executor.appKeys, executor.frontmostPID, executor.waitsForOthers) = (false, keys, { 1 }, 60)
+        (executor.hasWindow, executor.windowsOf, executor.cursorsWindow) = ({ _ in true }, { _ in windows }, { _ in windows[cursor] })
+        (executor.personPause, executor.personClick) = ({ 9 }, { 9 })
+        func types(_ text: String) -> String? { executor.inItsWindow(.type(text: text), mapping: mapping) { executor.execute(.type(text: text), mapping: mapping) }.error }
+        #expect(types("one") == nil)
+        let pid = executor.targetPID(at: nil)!, sent = poster.log.count
+        #expect(keys.take(pid, for: other, within: 0))
+        Thread.detachNewThread {  // the shared queues can be busy for seconds while all tests run
+            usleep(300_000)
+            cursor = 1
+            keys.leave(pid, for: other)
+        }
+        #expect(types("two") == Executor.cursorElsewhere("The person's letter", "Its page") && poster.log.count == sent)
+    }
+
     /// Seen in the real app: xDive started in dry-run, an AI switched it to drive, heard "ok" for every press, and nothing was pressed.
     @Test func whatPostsTheKeysChangesWithTheMode() {
         let executor = Executor(mode: .dryRun)

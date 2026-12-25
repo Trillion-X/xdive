@@ -2344,6 +2344,10 @@
           "type": "object",
           "additionalProperties": false,
           "properties": {
+            "window": {
+              "type": "string",
+              "description": "The title of the window that has the keyboard."
+            },
             "on": {
               "$ref": "#/$defs/AXElement"
             },
