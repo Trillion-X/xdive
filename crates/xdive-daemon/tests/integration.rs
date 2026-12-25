@@ -148,6 +148,38 @@ fn nobody_speaks_for_another_ai() {
     assert_eq!(ask("mcp_rust_1_1".to_string())["error"], "That is the connection of another AI.");
 }
 
+/// Another program on this Mac, without a name or with one it made up. Only the program that started the service is the person's.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_program_without_a_name_does_not_speak_for_the_person() {
+    let h = TempHarness::start(false);
+    let asked = send_socket(h.sock(), &json!({ "op": "decision_put", "decision_id": "send-it", "title": "Send it?", "choices": [{ "id": "yes", "label": "Yes" }] }));
+    assert!(asked["value"].is_object(), "{asked}");
+    let answer = |more: Value| {
+        let mut ask = json!({ "op": "decision_respond", "decision_id": "send-it", "choice_id": "yes" });
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        ask
+    };
+    let by_another = |ask: &Value| -> Value {
+        let mut other = std::process::Command::new("/usr/bin/nc").arg("-U").arg(h.sock())
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        let mut says = other.stdin.take().unwrap();
+        writeln!(says, "{ask}").unwrap();
+        let mut heard = String::new();
+        BufReader::new(other.stdout.take().unwrap()).read_line(&mut heard).unwrap();
+        drop(says);
+        let _ = other.kill();
+        let _ = other.wait();
+        serde_json::from_str(&heard).unwrap()
+    };
+    for name in [json!({}), json!({ "client": "person" }), json!({ "client": "xdive" })] {
+        assert_eq!(by_another(&answer(name.clone()))["error"], "Only the person can answer a question. An AI can ask it.", "{name}");
+    }
+    assert!(by_another(&json!({ "op": "status" }))["value"].is_object(), "whoever only looks still can");
+    assert!(!send_socket(h.sock(), &json!({ "op": "actors_live" })).to_string().contains("mcp_other"), "it isn't somebody who is here");
+    assert!(send_socket(h.sock(), &answer(json!({})))["value"].is_object(), "the person's own app answers");
+}
+
 #[test]
 fn present_whoami_and_actors_lifecycle() {
     let h = TempHarness::start(true);

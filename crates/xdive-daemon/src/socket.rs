@@ -144,12 +144,19 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
     // The number of its program is in an AI's own name for its connection, and this computer knows who calls: that program, or a
     // command that this AI runs in its shell.
     let named = client.as_deref().and_then(crate::at_work::pid_of_client);
-    if let (Some(named), Some(caller)) = (named, crate::programs::at_the_other_end(&stream)) {
+    let caller = crate::programs::at_the_other_end(&stream);
+    if let (Some(named), Some(caller)) = (named, caller) {
         if named != caller && !crate::chats::ai_around(caller).is_some_and(|ai| ai.pid == named) {
             write_json_line(&mut stream, &json!({ "error": "That is the connection of another AI." }));
             return;
         }
     }
+    // Only the person's app speaks for the person. Any other program counts as an AI, also without a name or with a made-up one.
+    let who = if crate::surfaces_party::is_an_ai(client.as_deref()) || crate::programs::is_the_persons(caller) {
+        client.clone()
+    } else {
+        Some(format!("mcp_other_{}", caller.unwrap_or(0)))
+    };
     let kind = req.remove("kind").and_then(|v| v.as_str().map(String::from));
     if let Some(asked) = req.remove("asked_kind") {
         req.insert("kind".to_string(), asked);
@@ -170,7 +177,7 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         .to_string();
 
     if op == "live_picture" {
-        crate::live_pictures::take(stream, &state, &shutdown, client.as_deref(), &req);
+        crate::live_pictures::take(stream, &state, &shutdown, who.as_deref(), &req);
         return;
     }
     if op == "observe" {
@@ -231,7 +238,7 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         }
     }
 
-    let answer = crate::computer_rpc::answering(&stream, || dispatch_op(&state, &op, &req, client.as_deref(), kind.as_deref()));
+    let answer = crate::computer_rpc::answering(&stream, || dispatch_op(&state, &op, &req, who.as_deref(), kind.as_deref()));
     let response = match answer {
         Ok(val) => json!({ "value": val }),
         Err(err) => json!({ "error": err.message() }),

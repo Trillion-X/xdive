@@ -30,6 +30,18 @@ pub fn family(pid: u32, words: &[&str]) -> Vec<Program> {
 
 pub use system::{at_the_other_end, folder, started_at};
 
+/// Is this the person's own app? It started this service, or lies beside it in the same app. Nobody else speaks for the person,
+/// whatever they call themselves. Where a computer doesn't say who calls, this can't be asked.
+pub fn is_the_persons(caller: Option<u32>) -> bool {
+    if !cfg!(target_os = "macos") {
+        return true;
+    }
+    let beside = || Some(std::env::current_exe().ok()?.canonicalize().ok()?.parent()?.join("xdive"));
+    caller.is_some_and(|pid| {
+        pid == std::process::id() || pid == std::os::unix::process::parent_id() || system::file(pid).is_some_and(|file| Some(file) == beside())
+    })
+}
+
 /// Does this program only run others? This computer keeps the list.
 pub fn is_shell(program: &Program) -> bool {
     std::fs::read_to_string("/etc/shells").is_ok_and(|shells| shells.lines().any(|shell| shell.starts_with('/') && shell.rsplit('/').next() == Some(program.names[1].as_str())))
@@ -96,6 +108,15 @@ mod system {
         String::from_utf8(path.to_vec()).ok().filter(|path| !path.is_empty())
     }
 
+    /// The file it runs from. The Mac says it, not the program.
+    pub fn file(pid: u32) -> Option<std::path::PathBuf> {
+        let mut into = [0u8; 4096];
+        // Safe: it writes at most as many bytes as there are, and says how many.
+        let got = unsafe { libc::proc_pidpath(pid as i32, into.as_mut_ptr().cast(), into.len() as u32) };
+        let path = into.get(..usize::try_from(got).ok()?).filter(|path| !path.is_empty())?;
+        Some(std::path::PathBuf::from(String::from_utf8(path.to_vec()).ok()?))
+    }
+
     pub fn started_with(pid: u32) -> Option<Vec<u8>> {
         let mut which = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as i32];
         let mut size = 0usize;
@@ -128,6 +149,10 @@ mod system {
     }
 
     pub fn folder(_: u32) -> Option<String> {
+        None
+    }
+
+    pub fn file(_: u32) -> Option<std::path::PathBuf> {
         None
     }
 
