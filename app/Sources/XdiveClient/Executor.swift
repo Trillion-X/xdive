@@ -216,6 +216,16 @@ public final class Executor {
     /// falling back to key events (which would otherwise insert a duplicate copy).
     public var axTypeSettleTimeout: Double = 0.2
     var axTypeSleep: (useconds_t) -> Void = { usleep($0) }
+    static let noWindow = "nothing was typed: this app has no window open. Open one first, for example with press cmd+n, then type again"
+    /// Whether the app has anything to type in. One without a window takes the keys and drops them, and that looks like success.
+    /// Replaceable in tests.
+    var hasWindow: (pid_t) -> Bool = { pid in
+        let app = AXNode.application(pid: pid)
+        if app.focused != nil || !app.allWindows.isEmpty { return true }
+        let onScreen = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] ?? []
+        return onScreen.contains { $0[kCGWindowOwnerPID as String] as? pid_t == pid }
+    }
+
 
     public init(mode: InputMode, targetApp: String? = nil, poster: EventPoster? = nil, clock: SessionClock = SessionClock()) {
         self.mode = mode
@@ -748,6 +758,8 @@ public final class Executor {
         default:
             break
         }
+
+        if case .type = cmd, !hasWindow(pid) { return fail(Self.noWindow) }
 
         // Fallback: events to the process; the real pointer stays put.
         let t = clock.now()
