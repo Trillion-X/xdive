@@ -5984,6 +5984,7 @@ impl DaemonState {
                         let resolved_bin = Self::resolve_binary_path(first_bin, Some(&sp))?;
                         let mut uses_stdin = false;
                         let mut argv = Vec::with_capacity(template.len() + 2);
+                        let said = HashMap::from([("project".to_string(), workdir_str.to_string()), ("title".to_string(), peer.name.clone())]);
                         for (idx, tok) in template.iter().enumerate() {
                             let s = tok.as_str()?;
                             if idx == 0 {
@@ -5991,18 +5992,14 @@ impl DaemonState {
                             } else if s == "-" {
                                 uses_stdin = true;
                                 argv.push("-".to_string());
-                            } else if s.contains("{project}") {
-                                argv.push(s.replace("{project}", workdir_str));
-                            } else if s.contains("{title}") {
-                                argv.push(s.replace("{title}", &peer.name));
-                            } else if s.starts_with('{') && s.ends_with('}') {
+                            } else if s.starts_with('{') && s.ends_with('}') && !["{project}", "{title}", "{xdive}"].contains(&s) {
                                 if let Some(ref sid) = peer.session_id {
                                     argv.push(sid.clone());
                                 } else {
                                     return None;
                                 }
                             } else {
-                                argv.push(s.to_string());
+                                argv.push(crate::wake::interpolate_template(s, &said, true));
                             }
                         }
                         if !uses_stdin {

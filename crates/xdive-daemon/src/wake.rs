@@ -111,6 +111,9 @@ pub fn interpolate_template(template: &str, values: &HashMap<String, String>, ke
                 let key = &template[i + 1..j];
                 if let Some(val) = values.get(key) {
                     out.push_str(val);
+                } else if key == "xdive" {
+                    // This program itself: an AI it starts gets its tools from here.
+                    out.push_str(&env::current_exe().map_or_else(|_| "xdive-daemon".to_string(), |path| path.display().to_string()));
                 } else if keep_missing {
                     out.push_str(&template[i..=j]);
                 }
@@ -2739,7 +2742,7 @@ mod tests {
     }
 
     #[test]
-    fn claude_code_may_use_our_tools_and_both_catalogs_say_the_same() {
+    fn who_xdive_starts_may_use_its_tools_and_both_catalogs_say_the_same() {
         let (rules, catalog) = load_runtime_rules_and_catalog(None);
         for (list, command) in [("routes", "send_cmd"), ("spawn_routes", "spawn_cmd")] {
             for route in rules[list].as_array().unwrap() {
@@ -2754,6 +2757,16 @@ mod tests {
         assert_eq!(goes_on, ["/bin/claude", "--resume", "s1", "--allowedTools=mcp__xdive", "--print"]);
         let starts = resolve_spawn_command(&rules, &catalog, None, None, Some("claude-code"), None, None, None, None, which.as_object()).unwrap();
         assert_eq!(starts, ["/bin/claude", "--allowedTools=mcp__xdive", "--print", "--output-format", "json"]);
+        // Codex asks before it uses a tool, and one that xDive starts has nobody to ask. A setting for a server it doesn't know ends it,
+        // so it hears the whole server. It also starts where nothing is under git, like in ~/.xdive/hello.
+        let which = json!({ "codex": "/bin/codex" });
+        let here = format!("mcp_servers.xdive.command='{}'", env::current_exe().unwrap().display());
+        let with_tools = ["--skip-git-repo-check", "-c", &here, "-c", "mcp_servers.xdive.args=['mcp']", "-c", "mcp_servers.xdive.default_tools_approval_mode='approve'"];
+        let starts = resolve_spawn_command(&rules, &catalog, Some("/tmp/a b"), None, Some("codex"), None, None, None, None, which.as_object()).unwrap();
+        assert_eq!(starts, [&["/bin/codex", "exec"][..], &with_tools, &["--cd", "/tmp/a b", "--json", "-"]].concat());
+        let chat = json!({ "CODEX_SESSION_ID": "s2" });
+        let goes_on = resolve_command(chat.as_object().unwrap(), &rules, &catalog, true, None, which.as_object()).unwrap();
+        assert_eq!(goes_on, [&["/bin/codex", "exec", "resume"][..], &with_tools, &["s2", "-"]].concat());
     }
 
     #[test]
