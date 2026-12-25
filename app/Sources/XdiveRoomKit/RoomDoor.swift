@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 struct RoomDoor: View {
     @ObservedObject var room: LiveRoom
     let isSideways: Bool
-    let controlPhone: (() -> Void)?
+    let more: (title: String, open: () -> Void)?
     let leave: (() -> Void)?
     @StateObject private var camera = RoomCamera()
     @StateObject private var copied = CopiedLink()
@@ -96,8 +96,8 @@ struct RoomDoor: View {
                 .modifier(RoomGlass(corner: look.radiusOuter))
                 .transition(isStill ? .opacity : .move(edge: .bottom).combined(with: .opacity))
             }
-            if let controlPhone {
-                Button(action: controlPhone) { Text("Control this phone").font(look.font(.callout)).foregroundStyle(look.inkSecondaryColor).padding(.horizontal, 12).frame(minHeight: 44) }.buttonStyle(RoomPress())
+            if let more {
+                Button(action: more.open) { Text(more.title).font(look.font(.callout)).foregroundStyle(look.inkSecondaryColor).padding(.horizontal, 12).frame(minHeight: 44) }.buttonStyle(RoomPress())
             }
         }
         .frame(maxWidth: 400)

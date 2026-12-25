@@ -284,6 +284,14 @@ public final class RoomTransportClient: ObservableObject {
         markRevoked()
     }
 
+    /// Takes somebody out of the room for good (`POST /rooms/:id/acl`): their line is closed and their link opens nothing any
+    /// more. Only the host may.
+    public func takeOut(_ id: String) async throws {
+        guard let route = activeRoute ?? routes.first, let room = snapshot?.roomID else { throw RoomTransportError.invalidEndpoint }
+        struct Out: Encodable { let actor_id: String; let revoke = true }
+        _ = try await call(route, "rooms", room, "acl", body: JSONEncoder().encode(Out(actor_id: id)))
+    }
+
     public func markRevoked() { ended(.closed) }
 
     private func ended(_ why: RoomEnd) {

@@ -5,28 +5,39 @@ import SwiftUI
 /// it one line that says it is over.
 public struct LiveRoomStageView: View {
     @StateObject private var room: LiveRoom
-    private let phoneControl: PhoneControlSession?
+    private let more: RoomDoorMore?
     private let showsKeys: Bool
     private let bringsLight: Bool
     private let leave: (() -> Void)?
 
-    /// `phoneControl` puts a small way to that screen on the door, for an app that has no list of its own places.
-    public init(transport: RoomTransportClient, phoneControl: PhoneControlSession? = nil) {
-        self.init(room: LiveRoom(transport: transport), phoneControl: phoneControl)
+    /// `more` puts a small way to another screen on the door, for an app that has no list of its own places.
+    public init(transport: RoomTransportClient, more: RoomDoorMore? = nil) {
+        self.init(room: LiveRoom(transport: transport), more: more)
     }
 
     /// `showsKeys` off: the app stands `RoomKeys` in its own bar. `bringsLight` off: the app has its own light behind it.
     /// `leave`: a way out, for a place that has none.
-    public init(room: @autoclosure @escaping () -> LiveRoom, phoneControl: PhoneControlSession? = nil, showsKeys: Bool = true, bringsLight: Bool = true, leave: (() -> Void)? = nil) {
+    public init(room: @autoclosure @escaping () -> LiveRoom, more: RoomDoorMore? = nil, showsKeys: Bool = true, bringsLight: Bool = true, leave: (() -> Void)? = nil) {
         _room = StateObject(wrappedValue: room())
-        self.phoneControl = phoneControl
+        self.more = more
         self.showsKeys = showsKeys
         self.bringsLight = bringsLight
         self.leave = leave
     }
 
     public var body: some View {
-        RoomScene(room: room, transport: room.transport, page: room.page, phoneControl: phoneControl, showsKeys: showsKeys, bringsLight: bringsLight, leave: leave)
+        RoomScene(room: room, transport: room.transport, page: room.page, more: more, showsKeys: showsKeys, bringsLight: bringsLight, leave: leave)
+    }
+}
+
+/// Another screen of the app's, behind words on the room's door. It is given a way to close itself.
+public struct RoomDoorMore {
+    let title: String
+    let screen: (_ close: @escaping () -> Void) -> AnyView
+
+    public init(_ title: String, @ViewBuilder screen: @escaping (_ close: @escaping () -> Void) -> some View) {
+        self.title = title
+        self.screen = { AnyView(screen($0)) }
     }
 }
 
@@ -34,7 +45,7 @@ private struct RoomScene: View {
     @ObservedObject var room: LiveRoom
     let transport: RoomTransportClient
     @ObservedObject var page: RoomPage
-    let phoneControl: PhoneControlSession?
+    let more: RoomDoorMore?
     let showsKeys: Bool
     let bringsLight: Bool
     let leave: (() -> Void)?
@@ -42,7 +53,7 @@ private struct RoomScene: View {
     @ViewState private var isLarge = false
     @StateObject private var hand = RestingHand()
     @ViewState private var isLost = false
-    @ViewState private var controlsPhone = false
+    @ViewState private var showsMore = false
     @Environment(\.colorScheme) private var scheme
     @Environment(\.xdiveHostConfig) private var config
     @Environment(\.scenePhase) private var scenePhase
@@ -65,7 +76,7 @@ private struct RoomScene: View {
                 if bringsLight { RoomLight().ignoresSafeArea() }
                 switch scene {
                 case .door:
-                    RoomDoor(room: room, isSideways: isSideways, controlPhone: phoneControl == nil ? nil : { controlsPhone = true }, leave: leave)
+                    RoomDoor(room: room, isSideways: isSideways, more: more.map { more in (more.title, { showsMore = true }) }, leave: leave)
                         .transition(isStill ? .opacity : .scale(scale: 1.3).combined(with: .opacity))
                 case .room:
                     stage(isSideways, proxy.safeAreaInsets).transition(isStill ? .opacity : .scale(scale: 0.88).combined(with: .opacity))
@@ -86,8 +97,8 @@ private struct RoomScene: View {
             if !Task.isCancelled { isLost = !isWell && transport.phase != .connecting }
         }
         .onChange(of: isLost) { if isLost { room.feel(.lost) } }
-        .fullScreenCover(isPresented: $controlsPhone) {
-            if let phoneControl { PhoneControlScreen(session: phoneControl, leave: { controlsPhone = false }).xdiveLook(look).background { RoomLight().ignoresSafeArea() } }
+        .fullScreenCover(isPresented: $showsMore) {
+            if let more { more.screen { showsMore = false }.xdiveLook(look).background { RoomLight().ignoresSafeArea() } }
         }
     }
 

@@ -14,7 +14,7 @@ struct XdiveMobileApp: App {
 
     var body: some Scene {
         WindowGroup {
-            LiveRoomStageView(transport: transport, phoneControl: phoneControl)
+            LiveRoomStageView(transport: transport, more: RoomDoorMore("Control this phone") { PhoneControlScreen(session: phoneControl, leave: $0) })
                 .xdiveHostConfig(Self.hostConfig)
                 .onAppear(perform: configureSession)
                 .onOpenURL(perform: handleIncomingURL)

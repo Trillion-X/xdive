@@ -32,6 +32,9 @@ public final class LiveRoom: ObservableObject {
     public var feel: (RoomMoment) -> Void = RoomMoment.plain
     /// The microphone is about to be the room's, or is free again.
     public var usesMicrophone: (Bool) -> Void = { _ in }
+    /// Somebody misbehaves, and the app knows whom to tell. Answers a short thing to say, if there is one. Without it nobody is
+    /// offered to report anyone.
+    public var report: (@MainActor (RoomPeer) async -> String?)?
 
     @Published public private(set) var isDrawing = false
     /// What this person draws stays until it is taken back, instead of fading.
@@ -124,6 +127,19 @@ public final class LiveRoom: ObservableObject {
     var people: [RoomPeer] {
         let all = transport.snapshot?.peers ?? []
         return all.filter { $0.id != me } + all.filter { $0.id == me }
+    }
+
+    // MARK: Somebody who shouldn't be here
+
+    func takeOut(_ peer: RoomPeer) {
+        opened = nil
+        Task { do { try await transport.takeOut(peer.id) } catch { feel(.wrong); show("\(peer.displayName) is still here. Try again.") } }
+    }
+
+    func tell(on peer: RoomPeer) {
+        guard let report else { return }
+        opened = nil
+        Task { if let said = await report(peer) { show(said) } }
     }
 
     // MARK: The three keys
