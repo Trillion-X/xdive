@@ -95,7 +95,7 @@ import Testing
     @Test func theNoticeTakesItsClicksWithTheOrbOff() {
         let there = CGRect(x: 500, y: 700, width: 300, height: 36)
         for (at, takes) in [(CGPoint(x: 600, y: 715), true), (CGPoint(x: 600, y: 600), false)] {
-            #expect(OverlayController.shouldCaptureMouseEvents(pointer: at, visible: false, pillRect: nil, notice: there, isDraggingPill: false) == takes)
+            #expect(OverlayController.shouldCaptureMouseEvents(pointer: at, visible: false, pillRect: nil, card: there, isDraggingPill: false) == takes)
         }
     }
 
@@ -130,5 +130,18 @@ import Testing
             start(state)
             #expect(state.effectiveMode == .dryRun && state.mode == .background)
         }
+    }
+
+    /// Who had 2 saved, when it was how long a question flashed up, gets the 20 seconds too.
+    @Test func aQuestionStandsTwentySecondsWhateverWasSavedBefore() {
+        let suite = "ai.xdive.app.the-seconds-tests", store = UserDefaults(suiteName: suite)!
+        store.removePersistentDomain(forName: suite)
+        defer { store.removePersistentDomain(forName: suite) }
+        store.set(2, forKey: "countdown")
+        let state = AppState(store: store)
+        #expect(state.countdown == 20 && store.object(forKey: "countdown") == nil)
+        #expect(ClientSession.confirmWait(requested: 45, limit: Double(state.countdown)) == 20)
+        state.countdown = 30
+        #expect(AppState(store: store).countdown == 30)
     }
 }

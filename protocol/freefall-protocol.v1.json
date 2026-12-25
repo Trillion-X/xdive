@@ -163,6 +163,7 @@
             "computer.safety.started",
             "computer.safety.finished",
             "confirm.request",
+            "confirm.withdrawn",
             "mode.held",
             "ink.draw",
             "say",
@@ -702,6 +703,23 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/ConfirmRequest"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "confirm.withdrawn"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ConfirmWithdrawn"
               }
             }
           }
@@ -1808,6 +1826,13 @@
         },
         "approved": {
           "type": "boolean"
+        },
+        "unanswered": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Nobody answered in time. That counts as no, but it is no answer of the person's."
         }
       },
       "examples": [
@@ -3083,6 +3108,13 @@
         "summary": {
           "type": "string"
         },
+        "who": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The AI that asks: the name the person knows, else its program."
+        },
         "countdown_s": {
           "type": "number"
         },
@@ -3100,6 +3132,28 @@
           "cmd_id": "0004",
           "summary": "press return (send)",
           "countdown_s": 60
+        }
+      ]
+    },
+    "ConfirmWithdrawn": {
+      "x-events": [
+        "confirm.withdrawn"
+      ],
+      "x-direction": "brain-to-client",
+      "description": "The AI that asked is gone, took it back or no longer waits: the question goes away, and an Allow presses nothing.",
+      "type": "object",
+      "required": [
+        "confirm_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "confirm_id": {
+          "type": "string"
+        }
+      },
+      "examples": [
+        {
+          "confirm_id": "0004"
         }
       ]
     },

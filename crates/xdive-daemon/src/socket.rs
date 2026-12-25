@@ -202,7 +202,8 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         }
     }
 
-    let response = match dispatch_op(&state, &op, &req, client.as_deref(), kind.as_deref()) {
+    let answer = crate::computer_rpc::answering(&stream, || dispatch_op(&state, &op, &req, client.as_deref(), kind.as_deref()));
+    let response = match answer {
         Ok(val) => json!({ "value": val }),
         Err(err) => json!({ "error": err.message() }),
     };

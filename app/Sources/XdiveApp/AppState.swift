@@ -564,14 +564,16 @@ final class AppState: ObservableObject {
     /// on). Off: xdive asks only before quitting an app or closing a window
     /// or tab. Sent to the brain in session.create.
     @Published var confirmRisky: Bool { didSet { defaults.set(confirmRisky, forKey: "confirmRisky"); captureChanged(oldValue != confirmRisky) } }
+    /// Seconds a question stays. Long enough to see it, read it and get to the mouse.
+    static let countdownRange = 5...45
     @Published var countdown: Int {
         didSet {
-            let clamped = min(10, max(1, countdown))
+            let clamped = min(Self.countdownRange.upperBound, max(Self.countdownRange.lowerBound, countdown))
             if clamped != countdown {
                 countdown = clamped
                 return
             }
-            defaults.set(countdown, forKey: "countdown")
+            defaults.set(countdown, forKey: "questionSeconds")
             session?.confirmCountdown = Double(countdown)
         }
     }
@@ -1300,8 +1302,9 @@ final class AppState: ObservableObject {
         }
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
-        let storedCountdown = d.object(forKey: "countdown") as? Int ?? 3
-        countdown = min(10, max(1, storedCountdown))
+        d.removeObject(forKey: "countdown")  // 1 to 10, from when it meant something else
+        let storedCountdown = d.object(forKey: "questionSeconds") as? Int ?? 20
+        countdown = min(Self.countdownRange.upperBound, max(Self.countdownRange.lowerBound, storedCountdown))
         appearanceMode = AppAppearanceMode(rawValue: d.string(forKey: "appearanceMode") ?? "") ?? .system
         let storedLook = d.string(forKey: "screenLookID") ?? ScreenLookCatalog.defaultLookID
         screenLookID = Theme.preset(id: storedLook)?.id ?? ScreenLookCatalog.defaultLookID

@@ -22,8 +22,11 @@ use crate::target_resolver::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
+use std::io::Read;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -189,6 +192,30 @@ fn held_by_the_person(picked: &str) -> Option<&'static str> {
 }
 const HOW_THE_PERSON_ENDS_IT: &str =
     "Only the person can change this, in xDive's Settings, General, Input mode, by choosing \"Keep mouse\". Ask them.";
+thread_local! {
+    /// The connection whose request this thread answers. When it ends, nobody waits for the answer any more.
+    static CALLER: RefCell<Option<UnixStream>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn answering<T>(caller: &UnixStream, answer: impl FnOnce() -> T) -> T {
+    CALLER.with(|kept| *kept.borrow_mut() = caller.try_clone().ok());
+    let answered = answer();
+    CALLER.with(|kept| kept.borrow_mut().take());
+    answered
+}
+
+/// A caller sends one request and then only reads: an end where more could come means it hung up.
+fn caller_is_gone() -> bool {
+    CALLER.with(|kept| {
+        kept.borrow_mut().as_mut().is_some_and(|stream| {
+            let _ = stream.set_nonblocking(true);
+            let gone = matches!(stream.read(&mut [0u8; 1]), Ok(0));
+            let _ = stream.set_nonblocking(false);
+            gone
+        })
+    })
+}
+
 const NO_PICTURE_YET: &str =
     "There is no picture of the screen yet. Check that xDive is open on this computer and allowed to see the screen, then try again.";
 const SUPPORTED_MODES: &[&str] = &["dry-run", "background", "drive", "guide"];
@@ -268,7 +295,7 @@ struct ComputerRpcInner {
     virtual_surfaces: BTreeMap<String, Value>,
     tasks: BTreeMap<u64, SessionTaskRecord>,
     pending_cmd_waiters: HashMap<String, mpsc::Sender<Value>>,
-    pending_confirm_waiters: HashMap<String, mpsc::Sender<bool>>,
+    pending_confirm_waiters: HashMap<String, mpsc::Sender<Option<bool>>>,
     pending_ax_waiters: HashMap<String, mpsc::Sender<Value>>,
     pending_surface_waiters: Vec<mpsc::Sender<Value>>,
     cancelled_epoch: u64,
@@ -388,7 +415,7 @@ impl ComputerRpcHub {
                     let _ = tx.send(json!({ "ok": false, "error": "session disconnected" }));
                 }
                 for (_, tx) in g.pending_confirm_waiters.drain() {
-                    let _ = tx.send(false);
+                    let _ = tx.send(None);
                 }
                 for (_, tx) in g.pending_ax_waiters.drain() {
                     let _ = tx.send(json!({ "elements": [], "error": "session disconnected" }));
@@ -686,13 +713,13 @@ impl ComputerRpcHub {
         }
     }
 
-    /// Deliver `confirm.reply` from `/v1/session` to unblock a gated `op_act` confirmation wait.
-    pub fn resolve_confirm_reply(&self, confirm_id: &str, approved: bool) -> bool {
+    /// Deliver `confirm.reply` from `/v1/session` to unblock a gated `op_act` confirmation wait. `None`: nobody answered.
+    pub fn resolve_confirm_reply(&self, confirm_id: &str, approved: impl Into<Option<bool>>) -> bool {
         let Ok(mut g) = self.inner.lock() else {
             return false;
         };
         if let Some(tx) = g.pending_confirm_waiters.remove(confirm_id) {
-            let _ = tx.send(approved);
+            let _ = tx.send(approved.into());
             return true;
         }
         false
@@ -1210,7 +1237,7 @@ impl ComputerRpcHub {
         let confirm_timeout_ms = req
             .get("confirm_timeout_ms")
             .and_then(|v| v.as_u64())
-            .unwrap_or(60_000)
+            .unwrap_or(45_000) // some AI programs give up on a tool after 60 s
             .clamp(250, 120_000);
 
         let plain: Vec<Option<String>> = lines.iter().map(|line| line::plain(line)).collect();
@@ -1762,7 +1789,7 @@ impl ComputerRpcHub {
                             "cfm_{:012}",
                             NEXT_CONFIRM_SEQ.fetch_add(1, Ordering::Relaxed)
                         );
-                        let (cfm_tx, cfm_rx) = mpsc::channel::<bool>();
+                        let (cfm_tx, cfm_rx) = mpsc::channel::<Option<bool>>();
                         {
                             let mut g = self.inner.lock().map_err(|_| {
                                 DaemonError::Internal("computer_rpc lock poisoned".to_string())
@@ -1783,14 +1810,20 @@ impl ComputerRpcHub {
                                 "confirm_id": confirm_id,
                                 "cmd_id": cmd_id,
                                 "summary": summary,
+                                "who": me["name"].as_str().or(me["kind"].as_str()),
                                 "countdown_s": (confirm_timeout_ms as f64) / 1000.0,
                                 "confirmation_tier": confirmation_tier,
                             }),
                         ));
 
-                        let approved = cfm_rx
-                            .recv_timeout(Duration::from_millis(confirm_timeout_ms))
-                            .unwrap_or(false);
+                        let until = Instant::now() + Duration::from_millis(confirm_timeout_ms);
+                        let answer = loop {
+                            let left = until.saturating_duration_since(Instant::now());
+                            match cfm_rx.recv_timeout(left.min(Duration::from_millis(250))) {
+                                Err(mpsc::RecvTimeoutError::Timeout) if !left.is_zero() && !caller_is_gone() => {}
+                                answer => break answer.unwrap_or(None).filter(|_| !caller_is_gone()),
+                            }
+                        };
                         if let Ok(mut g) = self.inner.lock() {
                             g.pending_confirm_waiters.remove(&confirm_id);
                         }
@@ -1799,7 +1832,12 @@ impl ComputerRpcHub {
                             session_id.as_deref(),
                             json!({ "label": "Working" }),
                         ));
-                        if !approved {
+                        if answer != Some(true) {
+                            let (reason, told) = match answer {
+                                Some(_) => ("declined by user", "declined"),
+                                None => ("nobody answered", "not done: the person was asked and did not answer. Tell them what you need, and try again when they are there"),
+                            };
+                            let _ = tx.send(make_rpc_envelope("confirm.withdrawn", session_id.as_deref(), json!({ "confirm_id": confirm_id })));
                             let _ = tx.send(make_rpc_envelope(
                                 "computer.safety.finished",
                                 session_id.as_deref(),
@@ -1807,11 +1845,11 @@ impl ComputerRpcHub {
                                     "cmd_id": cmd_id,
                                     "outcome": "block",
                                     "risk": risk,
-                                    "reason": "declined by user",
+                                    "reason": reason,
                                     "withdrawn": true,
                                 }),
                             ));
-                            results.push(format!("{line} (declined)"));
+                            results.push(format!("{line} ({told})"));
                             last_landed = false;
                             break 'stale_loop;
                         }
@@ -2478,7 +2516,7 @@ impl ComputerRpcHub {
             let _ = tx.send(json!({ "ok": false, "error": "cancelled" }));
         }
         for (_, tx) in g.pending_confirm_waiters.drain() {
-            let _ = tx.send(false);
+            let _ = tx.send(Some(false));
         }
         for (_, tx) in g.pending_ax_waiters.drain() {
             let _ = tx.send(json!({ "elements": [], "error": "cancelled" }));
@@ -4226,6 +4264,88 @@ mod tests {
         state.computer_rpc().sync_session_config(Some("background"), None, None);
         assert!(act(&state, "click @\"Next\"").ends_with(" (ok)"));
         app.join().unwrap();
+    }
+
+    #[test]
+    fn a_question_says_which_ai_asks() {
+        let state = Arc::new(DaemonState::new(DaemonConfig { enable_native_engines: true, ..DaemonConfig::default() }));
+        let (tell, told) = mpsc::channel::<String>();
+        state.computer_rpc().attach_session_owned("who", true, tell);
+        state.computer_rpc().resolve_ax_result(&json!({ "table": "e1", "elements": [
+            { "n": 1, "role": "AXButton", "title": "Delete account", "x": 100, "y": 100, "w": 120, "h": 30 }] }));
+        state.register_present("claude-code", &Map::new()).unwrap();
+        state.rename_peer_identity("claude-code", json!({ "name": "Rosa" }).as_object().unwrap()).unwrap();
+        let ask = json!({ "client": "claude-code", "lines": ["press #1"], "confirm_timeout_ms": 250, "timeout_ms": 500 });
+        state.computer_rpc().op_act(&state, ask.as_object().unwrap()).unwrap();
+        let asked = told.try_iter().map(|raw| serde_json::from_str::<Value>(&raw).unwrap()).find(|sent| sent["type"] == "confirm.request").unwrap();
+        assert_eq!(asked["data"]["who"], "Rosa", "{asked}");
+    }
+
+    /// Nobody there is not a no, and an answer that comes afterwards presses nothing.
+    #[test]
+    fn an_ai_hears_that_nobody_answered() {
+        for (answer, told) in [(Some(false), "press #1 (declined)"), (None, "press #1 (not done: the person was asked and did not answer.")] {
+            let state = Arc::new(DaemonState::new(DaemonConfig { enable_native_engines: true, ..DaemonConfig::default() }));
+            let (tell, sent) = mpsc::channel::<String>();
+            state.computer_rpc().attach_session_owned("silent", true, tell);
+            state.computer_rpc().resolve_ax_result(&json!({ "table": "e1", "elements": [
+                { "n": 1, "role": "AXButton", "title": "Delete account", "x": 100, "y": 100, "w": 120, "h": 30 }] }));
+            let app = Arc::clone(&state);
+            let person = thread::spawn(move || {
+                let mut pressed = 0;
+                while let Ok(raw) = sent.recv_timeout(Duration::from_secs(1)) {
+                    let env: Value = serde_json::from_str(&raw).unwrap();
+                    pressed += usize::from(env["type"] == "computer.commands");
+                    if env["type"] == "confirm.request" {
+                        let id = env["data"]["confirm_id"].as_str().unwrap();
+                        assert!(app.computer_rpc().resolve_confirm_reply(id, answer));
+                        assert!(!app.computer_rpc().resolve_confirm_reply(id, true), "too late");
+                    }
+                }
+                pressed
+            });
+            let ask = json!({ "client": "claude-code", "lines": ["press #1"], "confirm_timeout_ms": 5000, "timeout_ms": 500 });
+            let said = state.computer_rpc().op_act(&state, ask.as_object().unwrap()).unwrap();
+            assert!(said[0].as_str().unwrap().starts_with(told), "{said}");
+            assert_eq!(person.join().unwrap(), 0);
+        }
+    }
+
+    /// Allow comes after the AI hung up: nothing is pressed, and the question goes away.
+    #[test]
+    fn a_yes_presses_nothing_once_its_ai_is_gone() {
+        for stays in [true, false] {
+            let state = Arc::new(DaemonState::new(DaemonConfig { enable_native_engines: true, ..DaemonConfig::default() }));
+            let (tell, told) = mpsc::channel::<String>();
+            state.computer_rpc().attach_session_owned("gone", true, tell);
+            state.computer_rpc().resolve_ax_result(&json!({ "table": "e1", "elements": [
+                { "n": 1, "role": "AXButton", "title": "Delete account", "x": 100, "y": 100, "w": 120, "h": 30 }] }));
+            let (ai, here) = std::os::unix::net::UnixStream::pair().unwrap();
+            let app = Arc::clone(&state);
+            let person = thread::spawn(move || {
+                let mut ai = Some(ai);
+                let mut seen = Vec::new();
+                while let Ok(raw) = told.recv_timeout(Duration::from_millis(1500)) {
+                    let sent: Value = serde_json::from_str(&raw).unwrap();
+                    let kind = sent["type"].as_str().unwrap().to_string();
+                    if kind == "confirm.request" {
+                        if !stays {
+                            ai.take();
+                        }
+                        app.computer_rpc().resolve_confirm_reply(sent["data"]["confirm_id"].as_str().unwrap(), true);
+                    } else if kind == "computer.commands" {
+                        app.computer_rpc().resolve_command_results(&json!({ "results": [{ "cmd_id": sent["data"]["cmds"][0]["cmd_id"], "ok": true }] }));
+                    }
+                    seen.push(kind);
+                }
+                seen
+            });
+            let ask = json!({ "client": "claude-code", "lines": ["press #1"], "confirm_timeout_ms": 5000, "timeout_ms": 1000 });
+            let said = answering(&here, || state.computer_rpc().op_act(&state, ask.as_object().unwrap())).unwrap()[0].as_str().unwrap().to_string();
+            let seen = person.join().unwrap();
+            assert_eq!(seen.iter().any(|kind| kind == "computer.commands"), stays, "{said} {seen:?}");
+            assert_eq!(seen.iter().any(|kind| kind == "confirm.withdrawn"), !stays, "{seen:?}");
+        }
     }
 
     /// Words from somewhere untrusted ask, whatever is off or missing: a harmless step, a risky one, and while the compiled

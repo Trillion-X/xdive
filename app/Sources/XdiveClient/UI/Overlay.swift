@@ -659,9 +659,9 @@ struct OverlayRootView: View {
                 GazeCursorOverlayLeaf(gaze: model.gazeCursor, origin: origin, size: size)
             }
 
-            if let notice = model.notice, displayID == CGMainDisplayID() {
-                NoticePill(notice: notice) { model.answerNotice($0) }
-                    .background(GeometryReader { Color.clear.preference(key: NoticeFrameKey.self, value: $0.frame(in: .named("overlay"))) })
+            if displayID == model.cardDisplay, model.confirm != nil || model.notice != nil {
+                card(time: pose.time)
+                    .background(GeometryReader { Color.clear.preference(key: CardFrameKey.self, value: $0.frame(in: .named("overlay"))) })
                     .position(x: visibleFrame.midX, y: visibleFrame.maxY - BuddyModel.floatingPillDefaultBottomInset * 2)  // above the pill
             }
 
@@ -693,9 +693,9 @@ struct OverlayRootView: View {
                 model.setPillRect(nil, for: displayID)
             }
         }
-        .onPreferenceChange(NoticeFrameKey.self) { frame in
-            guard displayID == CGMainDisplayID() else { return }
-            model.noticeRect = frame.isNull ? nil : frame.offsetBy(dx: origin.x, dy: origin.y)
+        .onPreferenceChange(CardFrameKey.self) { frame in
+            guard displayID == model.cardDisplay else { return }
+            model.cardRect = frame.isNull ? nil : frame.offsetBy(dx: origin.x, dy: origin.y)
         }
         .onChange(of: model.visible) { _, visible in
             if !visible {
@@ -713,6 +713,17 @@ struct OverlayRootView: View {
             releasePillInteraction()
         }
         .accessibilityHidden(model.confirm == nil && model.notice == nil && cursors.shown.isEmpty)
+    }
+
+    /// A question comes before a notice.
+    @ViewBuilder
+    private func card(time: Double) -> some View {
+        if let c = model.confirm {
+            ConfirmPill(summary: c.words, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
+                        onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
+        } else if let notice = model.notice {
+            NoticePill(notice: notice) { model.answerNotice($0) }
+        }
     }
 
     @ViewBuilder
@@ -877,18 +888,14 @@ struct InkLayer: View {
     }
 }
 
-/// Sleek floating status/listening/confirmation pill (never dumps a horizontal train of idle/background agents beside it).
+/// Sleek floating status/listening pill (never dumps a horizontal train of idle/background agents beside it).
 struct PillContent: View {
     @ObservedObject var model: BuddyModel
     let time: Double
 
     var body: some View {
         Group {
-            if let c = model.confirm {
-                ConfirmPill(summary: c.summary, remaining: c.remaining(at: time), total: c.total, hovering: c.hoverStart != nil,
-                            onApprove: { model.answerConfirm(true, source: $0) }, onCancel: { model.answerConfirm(false) })
-                    .onHover { model.hoverConfirm($0) }
-            } else if model.state == .listening || model.state == .paused || (model.state != .idle && !model.labelText.isEmpty) {
+            if model.state == .listening || model.state == .paused || (model.state != .idle && !model.labelText.isEmpty) {
                 LabelPill(
                     state: model.state,
                     text: model.labelText.isEmpty && model.state == .paused ? "Paused" : model.labelText,
@@ -1110,14 +1117,14 @@ public final class OverlayController {
         return rect.insetBy(dx: -padding, dy: -padding)
     }
 
-    /// The parts of the overlay that take a click now: the companion's pill, the cursor your pointer rests on, and a notice.
-    public static func interactiveHitRects(visible: Bool, pillRect: CGRect?, cursor: CGRect? = nil, notice: CGRect? = nil, padding: CGFloat = 4) -> [CGRect] {
-        [interactivePillHitRect(visible: visible, pillRect: pillRect, padding: padding), cursor?.insetBy(dx: -padding, dy: -padding), notice].compactMap { $0 }
+    /// The parts of the overlay that take a click now: the companion's pill, the cursor your pointer rests on, and a question or notice.
+    public static func interactiveHitRects(visible: Bool, pillRect: CGRect?, cursor: CGRect? = nil, card: CGRect? = nil, padding: CGFloat = 4) -> [CGRect] {
+        [interactivePillHitRect(visible: visible, pillRect: pillRect, padding: padding), cursor?.insetBy(dx: -padding, dy: -padding), card].compactMap { $0 }
     }
 
     /// Everywhere else a click goes to the window underneath.
-    public static func shouldCaptureMouseEvents(pointer: CGPoint, visible: Bool, pillRect: CGRect?, cursor: CGRect? = nil, notice: CGRect? = nil, isDraggingPill: Bool) -> Bool {
-        isDraggingPill || interactiveHitRects(visible: visible, pillRect: pillRect, cursor: cursor, notice: notice).contains { $0.contains(pointer) }
+    public static func shouldCaptureMouseEvents(pointer: CGPoint, visible: Bool, pillRect: CGRect?, cursor: CGRect? = nil, card: CGRect? = nil, isDraggingPill: Bool) -> Bool {
+        isDraggingPill || interactiveHitRects(visible: visible, pillRect: pillRect, cursor: cursor, card: card).contains { $0.contains(pointer) }
     }
 
     func rebuild() {
@@ -1126,6 +1133,7 @@ public final class OverlayController {
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
         }
         let mainH = CGDisplayBounds(CGMainDisplayID()).height
+        model.keepCard(on: Displays.all().map { $0.id })
         panels = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
@@ -1167,9 +1175,9 @@ public final class OverlayController {
         }
         // These take clicks once the pointer reaches them, so drive mode treats them as
         // windows on top even while the panel lets clicks through everywhere else.
-        OwnWindows.setTakingClicks(Self.interactiveHitRects(visible: model.visible, pillRect: model.pillRect, cursor: cursor, notice: model.noticeRect))
+        OwnWindows.setTakingClicks(Self.interactiveHitRects(visible: model.visible, pillRect: model.pillRect, cursor: cursor, card: model.cardRect))
         let captureMouse = Self.shouldCaptureMouseEvents(
-            pointer: pointer, visible: model.visible, pillRect: model.pillRect, cursor: cursor, notice: model.noticeRect, isDraggingPill: model.isDraggingPill
+            pointer: pointer, visible: model.visible, pillRect: model.pillRect, cursor: cursor, card: model.cardRect, isDraggingPill: model.isDraggingPill
         )
         for p in panels where p.ignoresMouseEvents == captureMouse {
             p.ignoresMouseEvents = !captureMouse

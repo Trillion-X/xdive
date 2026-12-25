@@ -59,6 +59,8 @@ public enum EventType {
     public static let safetyStarted = "computer.safety.started"
     public static let safetyFinished = "computer.safety.finished"
     public static let confirmRequest = "confirm.request"
+    /// The AI that asked is gone or no longer waits.
+    public static let confirmWithdrawn = "confirm.withdrawn"
     public static let inkDraw = "ink.draw"
     public static let say = "say"
     public static let taskUpdated = "task.updated"
@@ -496,9 +498,13 @@ public struct DrawEvent: Codable, Equatable, Sendable {
 public struct ConfirmReply: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var approved: Bool
-    public init(confirmID: String, approved: Bool) {
-        self.confirm_id = confirmID
-        self.approved = approved
+    /// Nobody answered in time.
+    public var unanswered: Bool?
+    /// `nil`: nobody answered, which counts as no.
+    public init(confirmID: String, approved: Bool?) {
+        confirm_id = confirmID
+        self.approved = approved ?? false
+        unanswered = approved == nil ? true : nil
     }
 }
 
@@ -1339,6 +1345,8 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var cmd_id: String?
     public var summary: String
+    /// The AI that asks, by the name the person knows.
+    public var who: String?
     public var countdown_s: Double
     public var confirmation_tier: String?
     public init(

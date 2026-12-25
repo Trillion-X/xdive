@@ -1512,6 +1512,8 @@ public final class ClientSession {
         case EventType.confirmRequest:
             guard !takeoverPending else { return }
             if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
+        case EventType.confirmWithdrawn:
+            if let id = env.data["confirm_id"]?.string { overlay?.model.withdrawQuestion(id) }
         case EventType.inkDraw:
             if let i = try? env.payload(InkDraw.self) { ink(i) }
         case EventType.say:
@@ -1605,7 +1607,9 @@ public final class ClientSession {
                 id: r.confirm_id,
                 summary: r.summary,
                 countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
-                confirmationTier: ConfirmationTier(rawTier: r.confirmation_tier)
+                confirmationTier: ConfirmationTier(rawTier: r.confirmation_tier),
+                who: r.who,
+                patience: r.countdown_s
             )
         } else {
             let ok = config.autoConfirm ?? false
@@ -2064,6 +2068,7 @@ public final class ClientSession {
     func halt(nack scope: NackScope?) {
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
+        if scope != nil || stopped { overlay?.model.dropQuestions() }
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()

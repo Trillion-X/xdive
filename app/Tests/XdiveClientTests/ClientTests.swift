@@ -909,8 +909,8 @@ import Testing
 
     @Test func confirmationCountsDownPausesOnHoverAndTimesOutToNo() {
         let m = BuddyModel()
-        var answer: Bool?
-        m.onConfirm = { _, ok in answer = ok }
+        var answers: [Bool?] = []
+        m.onConfirm = { _, ok in answers.append(ok) }
         m.requestConfirm(id: "c1", summary: "Press Search", countdown: 3)
         let start = m.confirm!.start
         #expect(abs(m.confirm!.remaining(at: start + 1) - 2) < 0.01)
@@ -918,7 +918,7 @@ import Testing
         c.hoverStart = start + 1
         #expect(abs(c.remaining(at: start + 2.5) - 2) < 0.01)  // paused while hovered
         m.advance(pointer: .zero, now: start + 3.5)
-        #expect(answer == false)  // time-out means no
+        #expect(answers == [nil])  // nobody answered, which counts as no
         #expect(m.confirm == nil)
     }
 
@@ -933,15 +933,15 @@ import Testing
         #expect(ClientSession(config: cfg).confirmCountdown == 3)
     }
 
-    @Test func leavingTheWaitingStateAnswersNoOnce() {
+    @Test func aStopAnswersNoOnce() {
         let m = BuddyModel()
         var t = 100.0
         m.clock = { t }
         m.injectedReason = { nil }  // no input from Freefall in this test
-        var answers: [(String, Bool)] = []
+        var answers: [(String, Bool?)] = []
         m.onConfirm = { id, ok in answers.append((id, ok)) }
         m.requestConfirm(id: "c1", summary: "Press Send", countdown: 10)
-        m.showError("Brain disconnected")
+        m.dropQuestions()
         #expect(m.confirm == nil)
         #expect(answers.count == 1 && answers[0].0 == "c1" && answers[0].1 == false)
         // A user answer is sent once, not followed by a second "no".

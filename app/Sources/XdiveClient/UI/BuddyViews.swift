@@ -392,7 +392,7 @@ public struct LabelPill: View {
     }
 }
 
-/// Countdown ring + summary + Cancel / Allow in sleek tonal Liquid Glass (zero divider clutter).
+/// What an AI wants to do, how long is left, and Cancel / Allow. Only the person answers it.
 public struct ConfirmPill: View {
     public let summary: String
     public let remaining: Double
@@ -423,7 +423,9 @@ public struct ConfirmPill: View {
                 Text("\(secs)").font(Theme.Typography.monoStrong).foregroundStyle(Theme.Palette.ink)
             }
             .frame(width: 22, height: 22)
-            Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
+            CappedWidthLayout(maxWidth: 420) {
+                Text(summary).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(2)
+            }
             Text("\(secs) s left").font(Theme.Typography.callout.monospacedDigit()).foregroundStyle(Theme.Palette.ink2)
             Button("Cancel", action: onCancel)
                 .buttonStyle(PillTextButton(color: Theme.Palette.ink2, filled: false))
@@ -435,8 +437,8 @@ public struct ConfirmPill: View {
         }
         .padding(.leading, 7)
         .padding(.trailing, 6)
-        .frame(height: 36)
-        .modifier(LiquidOverlaySurface(shape: Capsule(), material: .ultraThinMaterial, radius: 18))
+        .padding(.vertical, 6)
+        .modifier(LiquidOverlaySurface(shape: RoundedRectangle(cornerRadius: 18, style: .continuous), material: .ultraThinMaterial, radius: 18))
         .fixedSize()
         .accessibilityElement(children: .contain)
         .accessibilityLabel(BuddyModel.confirmWords(summary, seconds: secs))
