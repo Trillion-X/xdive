@@ -697,6 +697,10 @@ final class AppState: ObservableObject {
         }
     }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
+    /// What happens by itself when xdive opens. Whoever set it up before, in any version, goes straight to work after an update: no film, no sound, no dark.
+    /// They see it when they ask for it (`showMeRound`).
+    enum Start: Equatable { case firstMinute(from: String?), work }
+    var start: Start { onboarded ? .work : .firstMinute(from: firstMinuteBeat) }
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
     @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }

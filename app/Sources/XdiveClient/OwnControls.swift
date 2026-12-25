@@ -3,11 +3,11 @@ import SwiftUI
 
 /// Says that a screen is drawn here, so that it can be found while it is open. There is nothing to see and nothing to click. A still
 /// picture has none: it is no screen.
-public struct ScreenMark: View {
+public struct ScreenMark: ViewModifier {
     private let address: String
     @Environment(\.livingAvatarStatic) private var isStill
     public init(_ address: String) { self.address = address }
-    public var body: some View { if !isStill { Here(address: address) } }
+    public func body(content: Content) -> some View { if isStill { content } else { content.background(Here(address: address)) } }
 
     private struct Here: NSViewRepresentable {
         let address: String

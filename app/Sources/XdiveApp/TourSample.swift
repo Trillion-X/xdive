@@ -88,7 +88,7 @@ import XdiveCore
         // The popover hangs under the icon, and its controls are where they really are.
         var hangs: (view: AnyView, frame: CGRect)?
         let target = row.target, name = target?.query ?? target?.screen ?? "", middle = CGRect(x: size.width * 0.42, y: size.height * 0.4, width: 210, height: 58)
-        if let inside = target?.screen, inside.hasPrefix("screen:xdive/") {
+        if let inside = target?.screen, inside.hasPrefix("screen:") {
             let popover = PopoverView(state: state, initialAddPeerExpanded: inside == "screen:xdive/add-peer").fixedSize(), screen = "screen:xdive/menu-bar-popover", controls = OwnControls()
             let host = AppWindows.host(screen) { popover }, window = NSWindow(contentViewController: host)
             window.isReleasedWhenClosed = false

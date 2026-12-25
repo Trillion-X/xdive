@@ -375,10 +375,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // or without a key is offered the ChatGPT plan without opening Settings.
         // A provider the user never chose is the first model that works here
         // (ModelChoice.firstWorking); the slow checks finish before connecting.
-        if !state.onboarded {
+        switch state.start {
+        case .firstMinute(let beat):
             state.pickFirstModel {}
-            MainActor.assumeIsolated { beginFirstMinute(from: state.firstMinuteBeat) }
-        } else {
+            MainActor.assumeIsolated { beginFirstMinute(from: beat) }
+        case .work:
             state.pickFirstModel { [weak self] in
                 guard let self else { return }
                 if self.state.modelOffer != nil, self.state.chatgptSignIn == .unchecked { self.state.checkChatGPTPlan() }

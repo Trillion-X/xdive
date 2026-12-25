@@ -220,12 +220,6 @@ struct GuideView: View {
         }
     }
 
-    /// Where it stands on a picture of the whole screen.
-    static func placed(_ guide: GuideCursor) -> some View {
-        let tip = tip(onLeft: guide.onLeft)
-        return GuideView(guide: guide).offset(x: guide.glide.current.x - tip.x, y: guide.glide.current.y - tip.y)
-    }
-
     private func ask(_ card: GuideCard) -> some View {
         CursorAsk(title: card.title, text: card.text, note: card.note, press: card.press, later: card.later, isBusy: card.isBusy,
                   onPress: { guide.onPress?() }, onLater: { guide.onLater?() }) {

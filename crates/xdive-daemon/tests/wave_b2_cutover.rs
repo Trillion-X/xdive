@@ -996,19 +996,26 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
         );
     }
 
-    // 3. tools/call -> xdive_observe: refused until the app has a session, then text + image blocks
+    // 3. Until the app has a session, an AI is told so whatever it wants to see or do on the screen.
+    for (tool, arguments) in [
+        ("xdive_observe", json!({})),
+        ("xdive_elements", json!({})),
+        ("xdive_act", json!({ "lines": ["click \"Send\""] })),
+        ("xdive_mark", json!({ "at": "Send" })),
+    ] {
+        let refused = rpc(json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": tool, "arguments": arguments } }));
+        assert_eq!(refused["result"]["isError"], true, "{tool}: {refused}");
+        assert!(refused["result"]["content"][0]["text"].as_str().unwrap().starts_with("xDive may not look at this screen"), "{tool}: {refused}");
+        assert!(!refused.to_string().contains("image/jpeg"), "{tool}: {refused}");
+    }
+
+    // tools/call -> xdive_observe with a session: text + image blocks
     let observe = json!({
         "jsonrpc": "2.0",
         "id": 3,
         "method": "tools/call",
         "params": { "name": "xdive_observe", "arguments": {} }
     });
-    let refused = rpc(observe.clone());
-    assert_eq!(refused["result"]["isError"], true, "{refused}");
-    assert!(
-        !refused.to_string().contains("image/jpeg") && refused.to_string().contains("may not look at this screen"),
-        "{refused}"
-    );
     let (tell, _app) = std::sync::mpsc::channel();
     handle.state().computer_rpc().attach_session("app", tell);
     handle
@@ -1082,13 +1089,6 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
         }
     }));
     assert_eq!(surf_call["result"]["isError"], false);
-
-    // No app is open here, and that is what an AI is told whatever it wants to do on the screen.
-    for (tool, arguments) in [("xdive_act", json!({ "lines": ["click \"Send\""] })), ("xdive_mark", json!({ "at": "Send" }))] {
-        let refused = rpc(json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": tool, "arguments": arguments } }));
-        assert_eq!(refused["result"]["isError"], true, "{tool}: {refused}");
-        assert!(refused["result"]["content"][0]["text"].as_str().unwrap().starts_with("xDive is not open on this computer."), "{tool}: {refused}");
-    }
 
     drop(stdin);
     let status = child.wait().expect("wait mcp child");

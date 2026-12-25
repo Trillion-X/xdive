@@ -45,6 +45,35 @@ import Testing
         #expect(started() == ["fake:demo"])
     }
 
+    /// Somebody who has used xdive before updates it: their Mac stays silent and bright, and xdive goes straight to work.
+    @Test func afterAnUpdateNothingPlaysByItself() {
+        let new = newPerson().state
+        #expect(new.start == .firstMinute(from: nil))
+        new.firstMinuteBeat = "eyes"
+        #expect(new.start == .firstMinute(from: "eyes"), "it goes on where macOS closed xdive")
+        // What every version so far left behind when somebody was through with its setup.
+        let suite = "ai.xdive.app.after-an-update", store = UserDefaults(suiteName: suite)!
+        store.removePersistentDomain(forName: suite)
+        store.set(true, forKey: "onboarded")
+        store.set("OpenAI", forKey: "provider")
+        store.set("gpt-6-luna", forKey: "model")
+        let state = AppState(store: store)
+        state.keyIsSaved = { _ in false }
+        #expect(state.start == .work)
+        state.firstMinuteBeat = "eyes"  // also when they ended it in the middle after asking for it
+        #expect(state.start == .work)
+        // What they agreed to still counts, and only another company brings a question.
+        state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+        state.ensureBrain = { _, _ in }
+        var asked = 0
+        state.showDisclosure = { asked += 1 }
+        state.connect()
+        #expect(asked == 0 && !state.needsDisclosure)
+        state.consent = Disclosure.Consent(accepted: ["somebody else"])
+        state.connect()
+        #expect(asked == 1 && state.needsDisclosure && state.session == nil)
+    }
+
     /// An AI's pictures, lists, clicks and marks all go through a session (`without_the_persons_yes…` in computer_rpc/tests.rs), and every picture xdive takes
     /// itself through `ScreenCapturer.screenContent`. Until the yes there is no session, and that is shut.
     @Test func nothingOnTheScreenIsSeenOrGivenAwayBeforeTheYes() {

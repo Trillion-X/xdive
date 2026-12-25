@@ -615,6 +615,90 @@
     {
       "symbol": "VrmAvatarView",
       "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "ShowOwnDesk",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ShowWindow",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ShowFriendsDesk",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "StepsView",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "StepsTitle",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "StepsApps",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "StepsHands",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "StepsEyes",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "StepsKeys",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "StepsWave",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "StepsVoices",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "StepsName",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ShowFront",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ShowPicture",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ShowFace",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ShowWork",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ShowInk",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ShowWords",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ShowPage",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ShowTable",
+      "part_of": "screen:xdive/first-minute"
+    },
+    {
+      "symbol": "ToursSection",
+      "part_of": "screen:xdive/pane-general"
     }
   ],
   "screens": [

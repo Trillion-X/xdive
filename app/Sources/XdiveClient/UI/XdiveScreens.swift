@@ -19,7 +19,7 @@ extension ScreenOpener {
     }
 
     /// The screen at this address, which can be found while it is open (`OwnControls`).
-    public func marked(_ address: String) -> AnyView { AnyView(view(address).background(ScreenMark(address))) }
+    public func marked(_ address: String) -> AnyView { AnyView(view(address).modifier(ScreenMark(address))) }
 
     /// Every address xdive opens.
     public static let xdiveAddresses = [
