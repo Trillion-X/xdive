@@ -34,12 +34,11 @@ public struct CursorDesk: Equatable, Sendable {
     }
 
     /// Where a cursor may stand: every screen, except one filled by a window of a program none of these AIs live in (a film, a talk).
-    public func free(for homes: [CursorPlaces.Home]) -> [CGRect] {
+    public func open(for homes: [CursorPlaces.Home]) -> [Screen] {
         screens.filter { screen in
             guard filled.contains(screen.bounds), let front = windows.first(where: { $0.frame.intersects(screen.bounds) }) else { return true }
             return homes.contains { $0.has(front) }
         }
-        .map(\.free)
     }
 
     @MainActor

@@ -22,7 +22,7 @@ import XdiveCore
         init() {
             hand.screens = [CGRect(x: 0, y: 25, width: 1600, height: 975)]
             let things = things
-            hand.look = { loop, tell in await tell(things.first { $0.rect.intersects(loop) } ?? HandThing(rect: loop, app: "Mail"), nil) }
+            hand.look = { loop, _, tell in await tell(things.first { $0.rect.intersects(loop) } ?? HandThing(rect: loop, app: "Mail"), nil) }
         }
         func pass(_ seconds: Double, at point: CGPoint = CGPoint(x: 20, y: 900), pressed: Bool = false) {
             for _ in 0 ..< max(1, Int(seconds * 60)) {
@@ -230,7 +230,7 @@ import XdiveCore
             for step in 0 ..< 4 {
                 let desk = Desk()
                 desk.hand.screens = [screen]
-                desk.hand.look = { loop, tell in
+                desk.hand.look = { loop, _, tell in
                     await tell(loop.midX < 600 ? HandThing(rect: HandMarksTests.mail, names: ["Send"], beside: [archive])
                         : HandThing(rect: archive, names: ["Archive"], beside: [HandMarksTests.mail]), nil)
                 }
@@ -286,7 +286,7 @@ import XdiveCore
         drawing.clear = Data([3])
         drawing.under = Data([2])
         drawing.page = "/sites/[slug]/my page.html"
-        hand.look = { _, _ in Issue.record("The page already gave its picture") }
+        hand.look = { _, _, _ in Issue.record("The page already gave its picture") }
         hand.keep = { $0 == Data([1]) ? "my drawing.png" : $0 == Data([3]) ? "clear.png" : "page.png" }
         hand.give(drawing)
         #expect(hand.called == "your drawing" && hand.place == drawing.place)
@@ -302,7 +302,7 @@ import XdiveCore
         let desk = Desk()
         var drawing = Self.drawing
         drawing.isOnPaper = true
-        desk.hand.look = { _, _ in Issue.record("Nothing under paper is read") }
+        desk.hand.look = { _, _, _ in Issue.record("Nothing under paper is read") }
         desk.hand.keep = { _ in "picture.png" }
         desk.hand.give(drawing)
         #expect(await desk.hand.saying("", about: drawing)?.contains("They drew this") == true)
@@ -385,7 +385,7 @@ import XdiveCore
         let bitmap = try #require(CGContext(data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0,
                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         let picture = HandSight.Picture(image: try #require(bitmap.makeImage()), area: Self.drawing.place)
-        hand.look = { place, tell in
+        hand.look = { place, _, tell in
             try? await Task.sleep(for: .milliseconds(60))
             await tell(HandThing(rect: place), picture)
         }
@@ -417,7 +417,7 @@ import XdiveCore
         let bitmap = try #require(CGContext(data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0,
                                             space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         let picture = HandSight.Picture(image: try #require(bitmap.makeImage()), area: Self.drawing.place)
-        hand.look = { place, tell in
+        hand.look = { place, _, tell in
             #expect(place == picture.area)
             await Task.yield()
             await tell(HandThing(rect: place), picture)

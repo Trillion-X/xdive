@@ -1,0 +1,146 @@
+import CoreGraphics
+import ScreenLookMacChrome
+import XdiveCore
+
+/// "Yo, look over here." You wave with your pointer: what you waved at gets a ring, everybody turns their head to you, and one of them
+/// comes and looks at it with you. Or you take somebody's cursor and hold it over something until it asks "This one?". They hear of it,
+/// say what they see, and go back to their work.
+@MainActor
+public final class LookHere {
+    /// Rows of the look (`wave.json`). What each means stands there.
+    public struct Numbers: LookRows, Equatable {
+        public static var key: String { "wave" }
+        public struct Part: Codable, Equatable, Sendable { public var wide: Double, high: Double }
+        public var wave: HandWave.Numbers
+        public var around: Part
+        public var near: Double, still: Double, leaves: Double
+        public var heads: Double, late: Double, comes: Double, holds: Double, tells: Double, away: Double, waits: Double, lingers: Double
+    }
+
+    /// Who looks at something with you.
+    public private(set) var who: ActorSeen?
+    /// Whom you mean when nobody has a cursor on your screen.
+    public var whom: (() -> ActorSeen?)?
+    /// Tells them to look. False: they can't be reached.
+    public var tell: ((ActorSeen) async -> Bool)?
+
+    private enum Step {
+        /// You hold them over something that has yet to say what it is.
+        case isHeldOver
+        /// It has. Let go, and you meant this.
+        case asks
+        case looksUp
+        /// Stay for a moment, and they hear of it.
+        case isThere
+        case isTold, hasSaidIt
+    }
+    private var step = Step.looksUp
+    /// When that began, and when you were last beside it.
+    private var since = 0.0, there = 0.0
+    private var place = CGPoint.zero
+    /// Where your hand holds still, since when, and what time it is.
+    private var stillAt = CGPoint.zero, stillSince = 0.0, now = 0.0
+    private var wave: HandWave
+    private let cursors: LiveCursors
+    private let hand: HandMarks
+    private let numbers: Numbers
+
+    init(cursors: LiveCursors, hand: HandMarks, numbers: Numbers = MacLook.current.rows()) {
+        (self.cursors, self.hand, self.numbers) = (cursors, hand, numbers)
+        wave = HandWave(numbers.wave)
+    }
+
+    /// Once a frame. `isAsking`: you are writing something to them. `isPenOut`: your hand draws, whatever way it goes.
+    func step(pointer: CGPoint, pressed: Bool, isAsking: Bool, isPenOut: Bool = false, now: Double) {
+        self.now = now
+        let carried = cursors.inYourHand
+        if far(pointer, stillAt) > numbers.still { (stillAt, stillSince) = (pointer, now) }
+        if isPenOut || hand.holdsSomething(isOpen: isAsking) || pressed && carried == nil {
+            wave.stop()  // you draw, ask about something, or drag something else
+        } else if let line = wave.move(to: pointer, now: now) {
+            waved(line, at: pointer, with: carried)
+        } else if let carried, now - stillSince >= numbers.holds, !isHeldOver {
+            begin(.isHeldOver, carried.actor, at: pointer, on: carried.place.tip, Self.dot(carried.place.tip))
+        }
+        guard let who else { return }
+        if far(pointer, place) <= numbers.near || hand.isHeld || isAsking { there = now }
+        switch step {
+        case .isHeldOver where carried == nil, .isHeldOver where far(pointer, place) > numbers.leaves, .asks where carried != nil && far(pointer, place) > numbers.leaves: over()
+        case .isHeldOver where hand.rings.last?.thing.names.isEmpty == false: ask(who)
+        case .asks where carried == nil && come(who): look(who)
+        case .looksUp where now - since >= numbers.comes && come(who): step = .isThere
+        case .isThere where now - there > numbers.away: over()
+        case .isThere where now - since >= numbers.tells && !hand.isHeld && !isAsking: look(who)
+        case .isTold where cursors.saidAt(who).map { $0 > since } ?? false: (step, since) = (.hasSaidIt, now)
+        case .isTold where now - since > numbers.waits: over()
+        case .hasSaidIt where cursors.saidAt(who) != nil || hand.isHeld || isAsking: since = now
+        case .hasSaidIt where now - since > numbers.lingers: over()
+        default: break
+        }
+    }
+
+    /// They got what you wrote or said to them. If they look at something with you, that was about it.
+    func heard(_ actor: ActorSeen) {
+        guard actor.id == who?.id else { return }
+        (step, since) = (.isTold, now)
+        cursors.act("hears", at: nil, by: actor.id, now: now)
+    }
+
+    private func waved(_ line: [CGPoint], at pointer: CGPoint, with carried: LiveCursor?) {
+        guard !cursors.isWatched(pointer), let next = carried?.actor ?? cursors.nearest(to: pointer) ?? whom?() else { return }
+        if next.id == who?.id, !isHeldOver, far(pointer, place) <= numbers.near {
+            cursors.act("is-here", at: nil, by: next.id, now: now)
+            return
+        }
+        begin(carried == nil ? .looksUp : .asks, next, at: pointer, on: carried?.place.tip ?? pointer, line)
+        cursors.turnHeads(to: pointer, each: numbers.heads, late: numbers.late, now: now)
+        cursors.expect(next)
+        guard carried != nil else { return }
+        cursors.act("shaken", at: nil, by: next.id, now: now)
+        ask(next)
+    }
+
+    private func begin(_ step: Step, _ next: ActorSeen, at pointer: CGPoint, on point: CGPoint, _ line: [CGPoint]) {
+        if let who, who.id != next.id { cursors.go(who) }
+        (who, self.step, since, there, place) = (next, step, now, now, pointer)
+        hand.waved(line, at: point, around: CGSize(width: numbers.around.wide, height: numbers.around.high))
+    }
+
+    private var isHeldOver: Bool { who != nil && (step == .isHeldOver || step == .asks) }
+
+    private func ask(_ who: ActorSeen) {
+        step = .asks
+        cursors.expect(who)
+        cursors.act("asks", at: nil, by: who.id, now: now)
+    }
+
+    /// To the near corner of what you mean, or beside your pointer when that is far. False: they can't come here, so it is over.
+    private func come(_ who: ActorSeen) -> Bool {
+        let thing = hand.rings.last?.thing.rect, corner = thing.map { CGPoint(x: $0.maxX, y: $0.maxY) }
+        if cursors.come(who, to: corner.flatMap { far($0, place) <= numbers.near ? $0 : nil }, now: now) { return true }
+        over()
+        return false
+    }
+
+    private func look(_ who: ActorSeen) {
+        (step, since) = (.isTold, now)
+        guard let tell else { return }
+        Task {
+            guard await !tell(who), self.who?.id == who.id else { return }
+            (step, since) = (.hasSaidIt, now)
+            cursors.act("cannot-come", at: nil, by: who.id, now: now)
+        }
+    }
+
+    private func over() {
+        if let who { cursors.go(who) }
+        who = nil
+        hand.done()
+    }
+
+    private func far(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
+    /// A small ring round the tip of a cursor, before it knows what lies there.
+    private static func dot(_ tip: CGPoint) -> [CGPoint] {
+        stride(from: 0.0, to: 2 * .pi, by: .pi / 12).map { CGPoint(x: tip.x + 12 * cos($0), y: tip.y + 12 * sin($0)) }
+    }
+}

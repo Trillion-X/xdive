@@ -86,6 +86,22 @@ enum HandSight {
         return thing
     }
 
+    /// What lies under a point: the smallest thing there that says what it is, or a picture. Without one, what is in the part round it.
+    static func thing(at point: CGPoint, or part: CGRect, of pid: pid_t) -> HandThing {
+        let program = AXNode.application(pid: pid)
+        AXUIElementSetMessagingTimeout(program.element, 0.1)
+        var node = program.element(at: point)
+        for _ in 0 ..< 12 {
+            guard let one = node, let facts = one.facts(), !ElementContext.isSecure(role: facts.role, subrole: facts.subrole), let frame = facts.frame,
+                  frame.width <= part.width * mostParts, frame.height <= part.height * mostParts else { break }
+            if case let names = [name(one, facts)].compactMap({ $0 }), !names.isEmpty || facts.role == kAXImageRole {
+                return HandThing(rect: frame, names: names, kind: kind(facts), app: NSRunningApplication(processIdentifier: pid)?.localizedName ?? "")
+            }
+            node = one.parent
+        }
+        return thing(in: part, of: pid)
+    }
+
     /// Of all that is on a screen, the thing to show circling on: it says in a few words what it is, a hand can go round it, and it is the
     /// biggest near the middle.
     static func best(of all: [HandThing], on screen: CGRect) -> HandThing? {
@@ -235,6 +251,8 @@ enum HandSight {
         return page.makeImage().flatMap { ScreenCapturer.jpeg($0, quality: 0.85) }
     }
 
+    /// Something this many times as wide or as high as the part you mean is a page, not a thing on it.
+    private static let mostParts: CGFloat = 5
     /// How long a program is asked, in seconds.
     private static let longest = 0.25
     private static let mostlyInside = 0.6

@@ -766,9 +766,9 @@ extension Trait where Self == HeldMotion {
         let film = CursorPlaces.Window(id: 2, pid: 20, owner: "Films", frame: Self.screen.bounds)
         let chat = CursorPlaces.Window(id: 1, pid: 10, owner: "Chat", frame: Self.screen.bounds)
         let home = [CursorPlaces.Home(pid: 10)]
-        #expect(CursorDesk(screens: [Self.screen], windows: [film, chat], filled: [Self.screen.bounds]).free(for: home).isEmpty)
-        #expect(CursorDesk(screens: [Self.screen], windows: [chat], filled: [Self.screen.bounds]).free(for: home) == [Self.screen.free])
-        #expect(CursorDesk(screens: [Self.screen], windows: [film, chat]).free(for: home) == [Self.screen.free])
+        #expect(CursorDesk(screens: [Self.screen], windows: [film, chat], filled: [Self.screen.bounds]).open(for: home).map(\.free).isEmpty)
+        #expect(CursorDesk(screens: [Self.screen], windows: [chat], filled: [Self.screen.bounds]).open(for: home).map(\.free) == [Self.screen.free])
+        #expect(CursorDesk(screens: [Self.screen], windows: [film, chat]).open(for: home).map(\.free) == [Self.screen.free])
     }
 
     @Test func nobodyIsThereToSeeAFaceBlink() throws {

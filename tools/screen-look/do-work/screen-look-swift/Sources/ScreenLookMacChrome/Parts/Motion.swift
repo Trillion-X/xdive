@@ -75,6 +75,12 @@ extension MotionPose {
 
     /// The same way, but so much of it.
     func times(_ much: Double) -> MotionPose { MotionPose.rest.toward(self, much) }
+    /// The same to the other side.
+    var mirrored: MotionPose {
+        var pose = self
+        (pose.x, pose.turn) = (-x, -turn)
+        return pose
+    }
 }
 
 enum MotionEase {
@@ -104,11 +110,14 @@ public struct MotionCall: Equatable, Sendable {
     public var motion: String
     /// How far it goes. 1 is what its row says.
     public var much: Double
+    /// To the left, when its row goes to the right.
+    public var isMirrored: Bool
     public var run: Int
 
-    public init(_ motion: String, much: Double = 1, run: Int = 1) {
+    public init(_ motion: String, much: Double = 1, isMirrored: Bool = false, run: Int = 1) {
         self.motion = motion
         self.much = much
+        self.isMirrored = isMirrored
         self.run = run
     }
 }
@@ -147,7 +156,8 @@ private struct PlaysMotion: ViewModifier {
         let motion = reduceMotion ? row?.calmed : row
         let ms = motion?.ms ?? 0
         content.keyframeAnimator(initialValue: 1.0, trigger: call?.run) { [moment] view, passed in
-            let pose = (motion?.pose(at: moment ?? passed * ms) ?? .rest).times(call?.much ?? 1)
+            let there = (motion?.pose(at: moment ?? passed * ms) ?? .rest).times(call?.much ?? 1)
+            let pose = call?.isMirrored == true ? there.mirrored : there
             view
                 .brightness(pose.light * 0.12)
                 .background {

@@ -911,6 +911,8 @@ public final class OverlayController {
     /// What you circle yourself, to ask about it, and who gets that: chosen from your words, or only proposed.
     public let hand: HandMarks
     public var whoIsAsked: ((String) -> (actor: ActorSeen, isSure: Bool)?)?
+    /// Somebody who comes and looks at something with you, because you waved.
+    public let lookHere: LookHere
     /// False in tests: nothing opens on the screen.
     var opensWindows = true
     /// Light or dark for all that lies over your screen. Nil: as this Mac is.
@@ -964,6 +966,7 @@ public final class OverlayController {
         cursors = LiveCursors(settings: model.cursorSettings)
         marks = LiveMarks()
         hand = HandMarks()
+        lookHere = LookHere(cursors: cursors, hand: hand)
         things = WhoseThings(cursors: cursors, marks: marks, panel: screenLayer, stickers: .shared)
         screenLayer.onGive = { [weak self] drawing in
             self?.hand.give(drawing)
@@ -987,6 +990,11 @@ public final class OverlayController {
             guard let self else { return }
             presentActorHoverGlance(for: cursor.actor, anchorRect: cursor.cardFrame(MacLook.current.rows()), expandMessage: touch == .write, openPanelWindow: opensWindows)
             if touch == .character { actorHoverGlance.chooseCharacter() }
+        }
+        lookHere.whom = { [weak self] in self?.whoIsAsked?("").flatMap { one in one.isSure && self?.cursors.actors.contains { $0.id == one.actor.id } == true ? one.actor : nil } }
+        lookHere.tell = { [weak self] actor in
+            guard let self, let send = actorActions.onSendMessage else { return false }
+            return await self.send("Look over here! One short line about what you see is enough, then go on with what you were doing.", to: actor, by: send)
         }
     }
 
@@ -1113,7 +1121,8 @@ public final class OverlayController {
         let thing = hand.rings.last?.thing.rect ?? drawing?.place
         guard let said = await hand.saying(words, about: drawing), await send(actor, said) else { return false }
         if let drawing { hand.gave?(drawing.id, actor.id) }
-        if let thing { cursors.act(nil, at: CGPoint(x: thing.maxX, y: thing.maxY), by: actor.id) }
+        if let thing, lookHere.who?.id != actor.id { cursors.act(nil, at: CGPoint(x: thing.maxX, y: thing.maxY), by: actor.id) }
+        lookHere.heard(actor)
         return true
     }
 
@@ -1273,7 +1282,9 @@ public final class OverlayController {
             cursors.step(pointer: pointer, pressed: pressed)
             marks.pointer = pointer
             marks.step(now: BuddyModel.now)
-            hand.step(pointer: pointer, pressed: pressed, isOpen: _actorHoverGlance?.isPresented == true, now: BuddyModel.now)
+            let isAsking = _actorHoverGlance?.isPresented == true
+            hand.step(pointer: pointer, pressed: pressed, isOpen: isAsking, now: BuddyModel.now)
+            lookHere.step(pointer: pointer, pressed: pressed, isAsking: isAsking, isPenOut: isPenOut, now: BuddyModel.now)
             if let glance = _actorHoverGlance, glance.isPresented {
                 glance.keepUp(level: model.micLevel, connected: cursors.connectedNames)
             }

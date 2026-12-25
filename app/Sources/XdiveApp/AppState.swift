@@ -1131,10 +1131,11 @@ final class AppState: ObservableObject {
         if question.wasListening { startIfAlwaysListening() }
     }
 
-    /// Who gets what you ask about something you circled: whom you name first, else whom you last wrote to, else xdive itself when
-    /// nobody is here. Somebody you never wrote to is only proposed (`isSure` is false).
+    /// Who gets what you ask about something you circled: whom you name first, else who looks at it with you, else whom you last wrote
+    /// to, else xdive itself when nobody is here. Somebody you never wrote to is only proposed (`isSure` is false).
     private func whoIsAsked(_ words: String) -> (actor: ActorSeen, isSure: Bool) {
-        let here = ActiveActors.strip(from: actors, connectedNames: connectedActorNames).visible, last = defaults.string(forKey: Self.lastWrittenTo)
+        let here = ActiveActors.strip(from: actors, connectedNames: connectedActorNames).visible
+        let last = MainActor.assumeIsolated { overlay.lookHere.who?.id } ?? defaults.string(forKey: Self.lastWrittenTo)
         let named = here.first { actor in
             let rest = words.range(of: ActiveActors.shortName(for: actor.name), options: [.anchored, .caseInsensitive]).map { words[$0.upperBound...] }
             return rest.map { $0.first?.isLetter != true } ?? false

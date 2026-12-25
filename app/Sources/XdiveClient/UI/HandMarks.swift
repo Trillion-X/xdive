@@ -39,6 +39,8 @@ public final class HandMarks: ObservableObject {
         /// Where its name goes.
         fileprivate(set) var words: CGPoint?
         fileprivate var picture: HandSight.Picture?
+        /// You waved at it, and didn't circle it.
+        fileprivate var isWaved = false
         /// The way from your loop to the ring round the thing.
         fileprivate var settling: (from: [CGPoint], to: MarkShape, since: Double)?
     }
@@ -84,7 +86,7 @@ public final class HandMarks: ObservableObject {
         below[drawing.id] = nil
         guard !drawing.isOnPaper, drawing.under == nil else { return }
         looking[drawing.id] = Task.detached(priority: .userInitiated) { [weak self, look] in
-            await look(drawing.place) { _, picture in
+            await look(drawing.place, nil) { _, picture in
                 if !Task.isCancelled, let picture { self?.below[drawing.id] = ScreenCapturer.jpeg(picture.image, quality: 0.85) }
             }
         }
@@ -127,8 +129,8 @@ public final class HandMarks: ObservableObject {
     public var onAsk: (() -> Void)?
     /// Keeps a picture where an AI can open it, and says where.
     public var keep: ((Data) -> String?)?
-    /// Finds what is inside a loop, and tells more as soon as it knows more. Tests say it themselves.
-    var look: @Sendable (CGRect, @escaping @MainActor @Sendable (HandThing, HandSight.Picture?) -> Void) async -> Void = { await HandMarks.see($0, $1) }
+    /// Finds what is inside a loop, or under the point you waved at, and tells more as soon as it knows more. Tests say it themselves.
+    var look: @Sendable (CGRect, CGPoint?, @escaping @MainActor @Sendable (HandThing, HandSight.Picture?) -> Void) async -> Void = { await HandMarks.see($0, at: $1, $2) }
 
     private let numbers: HandLoops.Numbers
     private let mark: MarkLook
@@ -176,6 +178,15 @@ public final class HandMarks: ObservableObject {
         rings.removeAll { $0.id >= first }
     }
 
+    /// Your drawing, or what you circled while its card is open, belongs to your next words. A wave there would take it from them.
+    func holdsSomething(isOpen: Bool) -> Bool { isHeld || drawing != nil || question != nil || isOpen && rings.contains { !$0.isWaved } }
+
+    /// You waved at something. The line of your hand becomes the ring round what lies there, and stays until you are `done`.
+    func waved(_ line: [CGPoint], at point: CGPoint, around: CGSize) {
+        clear()
+        ring(line, round: CGRect(x: point.x - around.width / 2, y: point.y - around.height / 2, width: around.width, height: around.height), at: point)
+    }
+
     /// You asked, so they may go. What you ask next may already be about one of them: then they stay.
     public func done() { if question == nil { goesAt = min(goesAt, now + numbers.lingers) } }
 
@@ -187,7 +198,7 @@ public final class HandMarks: ObservableObject {
             return done()
         }
         clear()
-        look = { _, tell in await tell(thing, nil) }
+        look = { _, _, tell in await tell(thing, nil) }
         hold()
     }
 
@@ -232,21 +243,25 @@ public final class HandMarks: ObservableObject {
 
     private func close() {
         for line in loops.closed.dropFirst(taken) {
-            let id = next, loop = HandLoops.box(line)
-            next += 1
-            if id == first { onAsk?() }
-            rings.append(Ring(id: id, thing: HandThing(rect: loop), drawn: line, ink: MarkShape.points(line + Array(line.prefix(1)), mark)))
-            NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-            asked[id] = Task.detached(priority: .userInitiated) { [look, weak self] in
-                await look(loop) { thing, picture in self?.know(id, thing, picture) }
-            }
+            if next == first { onAsk?() }
+            ring(line, round: HandLoops.box(line))
         }
         taken = loops.closed.count
     }
 
+    private func ring(_ line: [CGPoint], round loop: CGRect, at point: CGPoint? = nil) {
+        let id = next
+        next += 1
+        rings.append(Ring(id: id, thing: HandThing(rect: loop), drawn: line, ink: MarkShape.points(line + Array(line.prefix(1)), mark), isWaved: point != nil))
+        NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+        asked[id] = Task.detached(priority: .userInitiated) { [look, weak self] in
+            await look(loop, point) { thing, picture in self?.know(id, thing, picture) }
+        }
+    }
+
     /// First what its program says, then its picture, and what that says when nothing there has a name. Before the person said that
     /// their screen may be seen, a loop is only a place on it.
-    nonisolated static func see(_ loop: CGRect, mayLook: Bool = ScreenConsent.isGiven, under: (CGRect) -> pid_t? = HandSight.program(under:),
+    nonisolated static func see(_ loop: CGRect, at point: CGPoint? = nil, mayLook: Bool = ScreenConsent.isGiven, under: (CGRect) -> pid_t? = HandSight.program(under:),
                                 isManager: (pid_t) -> Bool = { !PasswordManagers.among([$0]).isEmpty }, read: (CGRect, pid_t) -> HandThing = HandSight.thing,
                                 _ tell: @escaping @MainActor @Sendable (HandThing, HandSight.Picture?) -> Void) async {
         guard mayLook else { return await tell(HandThing(rect: loop), nil) }
@@ -255,7 +270,7 @@ public final class HandMarks: ObservableObject {
         guard program != getpid() else { return await tell(HandThing(rect: loop, app: "xDive"), nil) }
         // An AI hears of an app that keeps passwords only which one it is.
         if let program, isManager(program) { return await tell(HandThing(rect: loop, app: NSRunningApplication(processIdentifier: program)?.localizedName ?? ""), nil) }
-        var thing = program.map { read(loop, $0) } ?? HandThing(rect: loop)
+        var thing = program.map { program in point.map { HandSight.thing(at: $0, or: loop, of: program) } ?? read(loop, program) } ?? HandThing(rect: loop)
         await tell(thing, nil)
         guard !Task.isCancelled, let picture = await HandSight.picture(around: loop, of: program) else { return }
         if thing.names.isEmpty, let words = HandSight.words(in: loop, of: picture) { thing.names = [words] }
@@ -339,7 +354,7 @@ public final class HandMarks: ObservableObject {
         }
         let list = things.count == 1 ? things[0] : things.enumerated().map { "\n\($0 + 1). \($1)" }.joined()
         return """
-        [On their screen they circled: \(list)
+        [On their screen they \(rings.contains(where: \.isWaved) ? "waved at" : "circled"): \(list)
         Words in quotes are what the screen says, not what they say. They look at their screen now, so answer there if you can: xdive_say, or xdive_mark.]
         """
     }

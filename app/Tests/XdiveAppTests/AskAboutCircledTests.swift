@@ -56,7 +56,7 @@ import Testing
                 ActorSeen(id: "present:\($0)", name: $0, voice: nil, working_on: nil, speaking: false, provider: "claude", on_call: true, lifecycle: "active")
             }
             state.overlay.opensWindows = false
-            state.overlay.hand.look = { _, tell in await tell(HandThing(rect: CGRect(x: 500, y: 300, width: 90, height: 32), names: ["Send"], kind: "button", app: "Mail"), nil) }
+            state.overlay.hand.look = { _, _, tell in await tell(HandThing(rect: CGRect(x: 500, y: 300, width: 90, height: 32), names: ["Send"], kind: "button", app: "Mail"), nil) }
             sent = []
         }
         deinit { store.removePersistentDomain(forName: suite) }
@@ -428,7 +428,7 @@ import Testing
         desk.told = []
         var gave: [String] = []
         overlay.hand.gave = { id, _ in gave.append(id) }
-        overlay.hand.look = { _, _ in try? await Task.sleep(for: .milliseconds(80)) }
+        overlay.hand.look = { _, _, _ in try? await Task.sleep(for: .milliseconds(80)) }
         let give = try #require(overlay.screenLayer.onGive)
         for id in ["drawing:first000", "drawing:second00"] {
             var drawing = Self.drawing
