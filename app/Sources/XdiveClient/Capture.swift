@@ -470,8 +470,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
 
     /// Password fields to black out of every frame (SecureFieldMask): the
     /// shared app's in Private mode, the whole screen's otherwise. A held
-    /// verdict sends nothing. Replaceable in tests.
-    var secureFields: (SecureFieldMask.Scope) -> SecureFieldMask.Verdict = { SecureFieldMask.shared.verdict($0) }
+    /// verdict sends nothing. Replaceable in tests. `shown`: when the screen showed the frame, on the computer's own clock.
+    var secureFields: (SecureFieldMask.Scope, _ shown: Double) -> SecureFieldMask.Verdict = { SecureFieldMask.shared.verdict($0, shown: $1) }
     /// The last reason frames were held, so the log says it once per change.
     var lastHold: SecureFieldMask.Hold?
     /// When the current hold began (session clock), and whether it was
@@ -488,8 +488,8 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
     public static let needsAccessibility = "xdive needs Accessibility access to hide password fields, so no screen is sent until it is allowed in System Settings > Privacy & Security > Accessibility."
 
     /// The fields to mask, or nil when this frame is held.
-    func maskFields(_ scope: SecureFieldMask.Scope) -> [CGRect]? {
-        switch secureFields(scope) {
+    func maskFields(_ scope: SecureFieldMask.Scope, _ captured: Double?) -> [CGRect]? {
+        switch secureFields(scope, ProcessInfo.processInfo.systemUptime - (captured.map { max(0, clock.now() - $0) } ?? 0)) {
         case .mask(let fields):
             if lastHold != nil { onLog?("frames resumed: password fields can be hidden again") }
             lastHold = nil
@@ -621,7 +621,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // Private mode: only while the bound process instance is
             // alive, and only the pixels inside its own window rectangles,
             // whatever the capture filter returned. No window here: send nothing.
-            guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid)) else { return }
+            guard let id = bound, boundAlive(id), let fields = maskFields(.app(id.pid), captured) else { return }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             guard let out = Self.maskedJPEG(image, windows: appWindows(id.pid),
                                             width: width, height: height, area: area, quality: options.jpegQuality, context: ci)
@@ -631,7 +631,7 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate {
             // The process may have exited while encoding: drop the frame.
             guard boundAlive(id) else { return }
         } else {
-            guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier)) else { return }
+            guard let fields = maskFields(.screen(front: Apps.frontmost?.processIdentifier), captured) else { return }
             let image = Self.redacted(CIImage(cvPixelBuffer: pb), fields: fields, width: width, height: height, area: area)
             jpeg = Self.jpeg(image, quality: options.jpegQuality, context: ci)
         }
