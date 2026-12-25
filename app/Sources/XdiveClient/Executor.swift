@@ -54,10 +54,14 @@ public struct ExecOutcome: Sendable {
 /// Tracks held keys and buttons and releases them on stop, NACK or crash.
 /// Every posted event carries `Xdive.eventTag`.
 public final class Executor {
-    public var mode: InputMode
+    public var mode: InputMode {
+        willSet { if newValue != mode { releaseAll() } }  // what is held went out the old way
+        didSet { if mode != oldValue, !isPosterGiven { poster = Self.poster(for: mode) } }
+    }
     /// App name or bundle id to aim background input at; nil = the app under the point.
     public var targetApp: String?
-    public let poster: EventPoster
+    public private(set) var poster: EventPoster
+    private let isPosterGiven: Bool
     public let clock: SessionClock
     public private(set) var held = HeldState()
     /// Where the last posted pointer event went, and where the held mouse
@@ -286,10 +290,13 @@ public final class Executor {
     public init(mode: InputMode, targetApp: String? = nil, poster: EventPoster? = nil, clock: SessionClock = SessionClock()) {
         self.mode = mode
         self.targetApp = targetApp
-        // Dry-run and Guide never get a poster that can reach the OS.
-        self.poster = poster ?? (mode == .dryRun || mode == .guide ? RecordingPoster() : CGEventPoster())
+        self.poster = poster ?? Self.poster(for: mode)
+        isPosterGiven = poster != nil
         self.clock = clock
     }
+
+    /// Dry-run and Guide never get a poster that can reach the OS.
+    private static func poster(for mode: InputMode) -> EventPoster { mode == .dryRun || mode == .guide ? RecordingPoster() : CGEventPoster() }
 
     public var inputBackend: String {
         switch mode {
