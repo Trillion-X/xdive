@@ -1316,7 +1316,7 @@ pub fn dispatch_op(
                     let actor = act.get("actor").and_then(|v| v.as_str()).unwrap_or("worker");
                     match dec {
                         "wake" | "steer" if !sid.is_empty() => {
-                            let recs = state.dispatch_wake_or_steer(&[sid.to_string()], text, modality);
+                            let recs = state.tell(text, &[sid.to_string()], Some(modality));
                             if dec == "steer" {
                                 steered.extend(recs);
                             } else {
