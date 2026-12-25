@@ -30,6 +30,9 @@ import enum XdiveCore.RoomDataSeal
         ["type": "overlay.event", "event": more.merging(["kind": kind, "actor_id": actor, "surface_id": "s1"]) { mine, _ in mine }]
     }
 
+    /// The main thread has something else to do, as it has on a busy Mac: what comes next comes late.
+    private func beBusy(_ seconds: Double) { Thread.sleep(forTimeInterval: seconds) }
+
     private let points: [[String: Any]] = [["u": 0.1, "v": 0.1], ["u": 0.5, "v": 0.5]]
 
     @Test func aFriendsLineIsShownAndTheirErasingTakesItAway() throws {
@@ -74,12 +77,11 @@ import enum XdiveCore.RoomDataSeal
         try say(event("cursor", ["u": 0.5, "v": 0.5]), from: "ben", to: others)
         // The host speaks for their own AI.
         try say(event("cursor", ["u": 0.2, "v": 0.2, "display_name": "Claude", "actor_kind": "ai"], by: "ai-claude"), from: "ana", to: others)
-        for _ in 0..<40 where others.cursors.shown.count < 2 { try await Task.sleep(for: .milliseconds(50)) }
-        #expect(Set(others.cursors.shown.map(\.name)) == ["Ben", "Claude"])
+        #expect(await roomSettles { Set(others.cursors.shown.map(\.name)) == ["Ben", "Claude"] })
         #expect(others.cursors.shown.allSatisfy { $0.screen == others.place(of: "s1") })
         others.gone("ana", removed: false)
-        for _ in 0..<40 where others.cursors.shown.count > 1 { try await Task.sleep(for: .milliseconds(50)) }
-        #expect(others.cursors.shown.map(\.name) == ["Ben"])
+        beBusy(2.1)
+        #expect(await roomSettles { others.cursors.shown.map(\.name) == ["Ben"] })
     }
 
     @Test func somebodyRemovedTakesTheirLinesWithThem() throws {

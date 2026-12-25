@@ -163,11 +163,12 @@ public final class RoomOthers: ObservableObject {
     // MARK: Moving
 
     private var ticker: Timer?
-    private var lastChange = 0.0
+    private var stepsLeft = 0
 
-    /// The cursors glide for a moment after each change. When nothing changes, nothing runs.
+    /// The cursors glide for two seconds after each change. When nothing changes, nothing runs. It counts steps: on a busy Mac
+    /// they come late, and after two seconds by the clock somebody who left could still stand there, for good.
     private func keepMoving() {
-        lastChange = BuddyModel.now
+        stepsLeft = 120
         guard ticker == nil else { return }
         let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { _ in MainActor.assumeIsolated { self.move() } }
         RunLoop.main.add(timer, forMode: .common)
@@ -177,7 +178,8 @@ public final class RoomOthers: ObservableObject {
     private func move() {
         // No pointer of this Mac is on their desk.
         cursors.step(pointer: CGPoint(x: -100_000, y: -100_000))
-        guard BuddyModel.now - lastChange > 2 else { return }
+        stepsLeft -= 1
+        guard stepsLeft <= 0 else { return }
         ticker?.invalidate()
         ticker = nil
     }

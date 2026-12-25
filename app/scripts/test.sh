@@ -27,6 +27,10 @@ clean_settings() {
 }
 trap clean_settings EXIT
 
+# Left alone, Swift Testing starts all 1,500 tests at once. They stand in line for the one main thread, and on a Mac with few
+# cores each of them waits so long that it gives up on what it waits for. Swift 6.3 and newer know this limit.
+export SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH="${SWT_EXPERIMENTAL_MAXIMUM_PARALLELIZATION_WIDTH:-$((2 * $(sysctl -n hw.ncpu)))}"
+
 # A run that stands still never writes its last lines, so its log can't say where. With STUCK_AFTER=300 (CI sets it), tests
 # that take longer than that many seconds are ended, and the log shows what each of their threads was doing.
 end_a_stuck_run() {

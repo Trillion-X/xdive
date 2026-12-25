@@ -341,7 +341,7 @@ import XdiveCore
 
         try pointer(.leftMouseDown, there)
         try pointer(.leftMouseUp, there)
-        #expect(day.step.place != .room, "a press takes you to Nova")
+        await day.until("a press takes you to Nova") { day.step.place != .room }
         day.step.goHome()
         pass(1)
         await day.until("you are home") { day.isHome }
