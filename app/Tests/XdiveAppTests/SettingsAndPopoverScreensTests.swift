@@ -29,7 +29,8 @@ extension OpenedScreensTests {
         let navigation = SettingsNavigationState(selectedPane: .privacy)
         let window = hidden(SettingsView(state: state, navigation: navigation), size: CGSize(width: 820, height: 600))
         try await settle(window, 12)
-        func note() -> NSTextField? { views(NSTextField.self, in: window.contentView).first { $0.placeholderString?.hasPrefix("One line") == true } }
+        // The page's only field; the other one is the search in the sidebar.
+        func note() -> NSTextField? { views(NSTextField.self, in: window.contentView).first { $0.convert($0.bounds, to: nil).minX > 300 } }
         let field = try #require(note())
         window.makeFirstResponder(field)
         let editor = try #require(window.firstResponder as? NSTextView)

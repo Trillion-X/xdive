@@ -62,10 +62,11 @@ struct FieldSearchFace: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .lineLimit(1)
             } else {
-                TextField(prompt, text: $text)
+                TextField(prompt, text: $text, prompt: Text(verbatim: ""))
                     .textFieldStyle(.plain)
                     .font(rows.font.font)
                     .foregroundStyle(look.colour(rows.textColour, scheme: scheme))
+                    .fieldHint(prompt, isEmpty: text.isEmpty, font: rows.font.font, colour: look.colour(rows.placeholderColour, scheme: scheme))
                     .onSubmit { onSubmit?() }
             }
 
