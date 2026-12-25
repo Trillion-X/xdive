@@ -314,7 +314,10 @@ PYEOF
   "$HOST_PY" -m dmgbuild -s "$DMGBUILD_SETTINGS" "xdive" "$DMG"
 else
   echo "    dmgbuild not installed; building clean 2-step APFS/ULMO DMG via hdiutil"
-  hdiutil create -quiet -volname xdive -srcfolder "$ROOTDIR" -fs APFS -format ULMO -ov "$DMG"
+  # Packed by one task: several leave gaps between their parts, up to 17 MB of them on a busy Mac.
+  hdiutil create -quiet -volname xdive -srcfolder "$ROOTDIR" -fs APFS -format UDRO -ov "$DMG.plain.dmg"
+  hdiutil convert "$DMG.plain.dmg" -quiet -format ULMO -tasks 1 -ov -o "$DMG"
+  rm "$DMG.plain.dmg"
 fi
 rm -rf "$ROOTDIR"
 
