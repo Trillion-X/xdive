@@ -25,9 +25,6 @@ private func makeIsolatedAppState() -> (AppState, UserDefaults, String) {
     store.removePersistentDomain(forName: suite)
     let state = AppState(store: store)
     state.keyIsSaved = { _ in true }
-    state.provider = "OpenAI"
-    state.model = "gpt-6-luna"
-    state.chatgptSignIn = .missing
     state.status = .connected
     return (state, store, suite)
 }

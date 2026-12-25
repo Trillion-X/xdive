@@ -2615,27 +2615,6 @@ struct PopoverView: View {
         .accessibilityElement(children: .combine)
     }
 
-    func modelOffer(_ offer: ModelChoice.Offer) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill").font(.system(size: 11)).foregroundStyle(P.hold)
-                Text(offer.note).font(T.callout).foregroundStyle(P.ink).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-            }
-            .accessibilityElement(children: .combine)
-            HStack(spacing: 8) {
-                ScreenLookTactileButton(title: offer.title, variant: .primary) { if !state.acceptModelOffer() { openSettings() } }
-                if offer.provider != nil {
-                    Button("Other models") { openSettings() }.buttonStyle(LinkButton())
-                }
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .glassControlFace(cornerRadius: Theme.Radius.card)
-        .onAppear { if state.chatgptSignIn == .unchecked { state.checkChatGPTPlan() } }
-    }
-
     func shortcutNotice(_ note: String, dismissable: Bool) -> some View {
         HStack(alignment: .center, spacing: 6) {
             Image(systemName: "keyboard").font(.system(size: 10.5)).foregroundStyle(P.hold)
@@ -2802,7 +2781,7 @@ struct PopoverView: View {
                         size: 26,
                         status: needsApproval ? .needsYou : ((activeTaskActor?.speaking ?? false) ? .speaking : .working),
                         speechLevel: 0,
-                        provider: activeTaskActor.flatMap { ActiveActors.provider(for: $0, fallback: state.provider) } ?? state.provider
+                        provider: activeTaskActor.flatMap { ActiveActors.provider(for: $0, fallback: nil) }
                     )
                     Text(activeTaskActorName)
                         .font(.system(size: 12.5, weight: .semibold))

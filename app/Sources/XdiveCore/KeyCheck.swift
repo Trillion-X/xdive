@@ -50,8 +50,14 @@ public enum KeyCheck {
         }
     }
 
-    /// Runs the check. `send` is the network (URLSession in the app, a stub in tests).
-    public static func check(_ request: URLRequest, send: (URLRequest) async -> Int?) async -> Verdict {
+    /// Runs the check. `send` is the network, a stub in tests.
+    public static func check(_ request: URLRequest, send: (URLRequest) async -> Int? = KeyCheck.ask) async -> Verdict {
         verdict(status: await send(request))
+    }
+
+    public static func ask(_ request: URLRequest) async -> Int? {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.finishTasksAndInvalidate() }
+        return (try? await session.data(for: request).1 as? HTTPURLResponse)?.statusCode
     }
 }

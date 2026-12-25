@@ -21,9 +21,6 @@ import XdiveCore
     defer { store.removePersistentDomain(forName: suite) }
     let state = AppState(store: store)
     state.keyIsSaved = { _ in true }
-    state.provider = "OpenAI"
-    state.model = "gpt-6-luna"
-    state.chatgptSignIn = .missing
     state.status = .connected
     state.tasks = []
     state.actors = []
@@ -117,9 +114,6 @@ import XdiveCore
     defer { store.removePersistentDomain(forName: suite) }
     let state = AppState(store: store)
     state.keyIsSaved = { _ in true }
-    state.provider = "OpenAI"
-    state.model = "gpt-6-luna"
-    state.chatgptSignIn = .missing
     state.status = .connected
     state.label = .waiting
     var task = TaskRecord(id: "9", title: "Search for Jev", state: "active", started: Date(), mode: "background")
@@ -289,8 +283,6 @@ private final class StubLoginItemService: LoginItemService {
     defer { store.removePersistentDomain(forName: suite) }
     let state = AppState(store: store)
     state.keyIsSaved = { _ in true }
-    state.provider = "OpenAI"
-    state.model = "gpt-6-luna"
     state.status = .connected
     state.label = .waiting
 
@@ -343,9 +335,6 @@ private final class StubLoginItemService: LoginItemService {
 
     let state = AppState(store: store)
     state.keyIsSaved = { _ in true }
-    state.provider = "OpenAI"
-    state.model = "gpt-6-luna"
-    state.chatgptSignIn = .missing
     state.status = .connected
     state.tasks = []
     state.answerIsProblem = false
@@ -400,8 +389,6 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     let mic = StubHandsFreeMic()
     let state = AppState(store: store, mic: mic)
     state.keyIsSaved = { _ in true }
-    state.provider = "OpenAI"
-    state.model = "gpt-6-luna"
     state.status = .connected
     state.consent = Disclosure.Consent(accepted: Set(state.recipients))
     state.startAudioWatch = { _ in {} }
@@ -537,9 +524,6 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
 
     let state = AppState(store: store)
     state.keyIsSaved = { _ in true }
-    state.provider = "OpenAI"
-    state.model = "gpt-6-luna"
-    state.chatgptSignIn = .missing
     state.status = .connected
     state.label = .idle
     state.tasks = []

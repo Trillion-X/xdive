@@ -16,8 +16,6 @@ extension AppState {
     }
 
     func reportFacts(now: Date = Date()) -> DiagnosticReport.Facts {
-        let account = BrainLaunch.provider(named: provider).keyAccount
-        let key = account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
         let brainState: String = switch status {
         case .off: "off"
         case .connecting: "connecting"
@@ -30,14 +28,14 @@ extension AppState {
         return DiagnosticReport.Facts(
             appVersion: Xdive.version, macOS: ProcessInfo.processInfo.operatingSystemVersionString,
             macModel: Self.macModel(), mode: mode.rawValue, captureMode: captureMode.rawValue,
-            provider: provider, model: model, modelKey: key, brain: "\(brainState) at \(brainURL)",
+            thinksWith: brainGoesTo["words"] ?? "this Mac", brain: "\(brainState) at \(brainURL)",
             permissions: currentPermissions(now: now), lastTask: last,
             lastProblem: answerIsProblem ? answer : nil)
     }
 
     /// The report text. Saved keys are read only to remove them from it:
     /// every saved key, not only the current brain's, since brain.1-3.log may
-    /// come from a brain that used another provider.
+    /// come from a brain that had others.
     func diagnosticReport() -> String {
         let secrets = Array(brainKeys(BrainLaunch.everyKeyAccount(stored: savedKeyAccounts())).values)
         return DiagnosticReport.text(reportFacts(), logs: brainLogsForReport(), secrets: secrets)

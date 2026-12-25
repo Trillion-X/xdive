@@ -10,7 +10,7 @@
 use crate::endpoint_cfg::{is_loopback_host, parse_http_or_https_url, simple_json_request, your_server_elsewhere, NoAnswer};
 use crate::litert_coreai::LiteRtHandle;
 use crate::state::DaemonState;
-use crate::voice::custom_voice_engines_path_for;
+use crate::voice::{custom_voice_engines_path_for, read_custom_voice_engines_overlay, write_custom_voice_engines_overlay};
 use crate::voice::fast_reply::{read_coordinator_config_at, sanitize_spoken_reply};
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
@@ -95,7 +95,7 @@ impl Trouble {
             Self::NoCredit => format!("There's no credit left at {who}, so {model} can't answer."),
             Self::TooMany => format!("{who} is getting too many questions from you right now. Ask me again in a minute."),
             Self::NoSuchModel => match maker.models().map(|all| all.len()) {
-                Err(Self::BadKey) => Self::BadKey.aloud(maker, model),
+                Err(key @ (Self::BadKey | Self::NeedsKey)) => key.aloud(maker, model),
                 Err(_) | Ok(0) => format!("{model} isn't there any more. You can pick another one in Settings."),
                 Ok(1) => format!("{model} isn't there any more. {who} has one other, and you can pick it in Settings."),
                 Ok(n) => format!("{model} isn't there any more. {who} has {n} others, and you can pick one in Settings."),
@@ -137,9 +137,14 @@ impl Maker {
         let on_this_mac = is_loopback_host(&address.host);
         let (name, is_own) = (text("label").unwrap_or(id).to_string(), chat_path.is_some());
         let company = if is_own { your_server_elsewhere(&chat) } else { (!on_this_mac).then(|| text("company").unwrap_or(&name).to_string()) };
-        let key_names = words(&row["key_env"]);
-        // A key never goes over an open line to another computer.
-        if !key_names.is_empty() && !address.is_https && !on_this_mac {
+        // A key never goes over an open line to another computer, and to a person's own server only when they gave it one.
+        let is_safe = address.is_https || on_this_mac;
+        let key_names = match is_own {
+            true if is_safe && row["has_key"] == true => vec![key_name_of_server(id)],
+            true => Vec::new(),
+            false => words(&row["key_env"]),
+        };
+        if !is_safe && !key_names.is_empty() {
             return None;
         }
         Some(Self {
@@ -183,7 +188,7 @@ impl Maker {
         let bearer = format!("Bearer {}", key.as_deref().unwrap_or_default());
         if key.is_some() {
             headers.push(("Authorization", &bearer));
-        } else if !self.key_names.is_empty() {
+        } else if !self.key_names.is_empty() && !self.is_own {
             return Err(Trouble::NeedsKey);
         }
         let (trouble, why) = match simple_json_request(url, method, body, &headers, most) {
@@ -192,8 +197,12 @@ impl Maker {
                 Err(e) => (Trouble::Refused, format!("not JSON: {e}")),
             },
             Ok((status, text)) => {
+                let trouble = match Trouble::of(status, &text) {
+                    Trouble::BadKey if key.is_none() => Trouble::NeedsKey,
+                    other => other,
+                };
                 let said: String = key.map_or_else(|| text.clone(), |key| text.replace(&key, "...")).split_whitespace().collect::<Vec<_>>().join(" ");
-                (Trouble::of(status, &text), format!("HTTP {status} {}", said.chars().take(200).collect::<String>()))
+                (trouble, format!("HTTP {status} {}", said.chars().take(200).collect::<String>()))
             }
             Err(NoAnswer::NotThere(why)) => (Trouble::NotThere, why),
             Err(NoAnswer::TooSlow) => (Trouble::TooSlow, format!("nothing within {} s", most.as_secs())),
@@ -372,20 +381,52 @@ pub fn check(spec: &str, own: &Path, by_person: bool) -> Result<String, String> 
     models.into_iter().find(|m| m.id == model).map(|m| m.name).ok_or_else(|| format!("{} has no model called {model} that can talk.", maker.name))
 }
 
-/// The person's own server, ready to be saved. An AI can only add one that runs on this Mac.
+/// The name under which the app hands over the key of a person's own server (`BrainLaunch.keyAccount(ofServer:)` says the same). It
+/// comes from the server's id and never from its row, or an AI could have any key sent to a server of its own.
+fn key_name_of_server(id: &str) -> String {
+    format!("BYO_API_KEY_{}", id.to_ascii_uppercase().replace('-', "_"))
+}
+
+/// The person's own server, ready to be saved. An AI can only add one that runs on this Mac, and that one never gets a key.
 pub fn own_server(row: &Map<String, Value>, by_person: bool) -> Result<Map<String, Value>, String> {
-    let kept: Map<String, Value> = row.iter().filter(|(key, _)| ["id", "label", "base_url"].contains(&key.as_str())).map(|(key, v)| (key.clone(), v.clone())).collect();
+    let kept: Map<String, Value> =
+        row.iter().filter(|(key, _)| ["id", "label", "base_url", "has_key"].contains(&key.as_str())).map(|(key, v)| (key.clone(), v.clone())).collect();
     let row = Value::Object(kept.clone());
+    let has_key = row["has_key"] == true;
     let id = row["id"].as_str().unwrap_or_default();
     let known: Value = serde_json::from_str(MAKERS).unwrap_or_default();
     if id.is_empty() || id.contains(':') || known["vendors"].get(id).is_some() {
         return Err(format!("'{id}' can't be the id of your own server."));
     }
     let maker = Maker::of(id, &row, &[], Some("/chat/completions")).ok_or("base_url is where the server is, like http://127.0.0.1:8080/v1")?;
-    if maker.company.is_some() && !by_person {
-        return Err("Only the person can add a server outside this Mac, because it gets what they say. Ask them to add it in Settings.".to_string());
+    if (maker.company.is_some() || has_key) && !by_person {
+        return Err("Only the person can add a server outside this Mac, or one with a key. Ask them to add it in Settings.".to_string());
+    }
+    if has_key && maker.key_names.is_empty() {
+        return Err("A key only goes to an address that starts with https.".to_string());
     }
     Ok(kept)
+}
+
+/// Servers the person had added in an earlier version (`byo-models.json`, beside the settings). They come over once, one for each
+/// address and under the id it had: from that comes the name of its key.
+pub fn bring_earlier_servers(own: &Path) {
+    let file = own.with_file_name("byo-models.json");
+    let Some(earlier) = std::fs::read_to_string(&file).ok().and_then(|text| serde_json::from_str::<Value>(&text).ok()) else { return };
+    let mut settings = read_custom_voice_engines_overlay(own);
+    let mut servers = settings["makers"].as_array().cloned().unwrap_or_default();
+    for row in earlier["models"].as_array().or(earlier.as_array()).into_iter().flatten() {
+        let row = json!({ "id": row["id"], "label": row["display_name"], "base_url": row["base_url"], "has_key": row["api_key_ref"].is_string() });
+        if let Ok(server) = own_server(row.as_object().unwrap_or(&Map::new()), true) {
+            if servers.iter().all(|other| other["id"] != server["id"] && other["base_url"] != server["base_url"]) {
+                servers.push(Value::Object(server));
+            }
+        }
+    }
+    settings["makers"] = Value::Array(servers);
+    if write_custom_voice_engines_overlay(own, &settings).is_ok() {
+        let _ = std::fs::rename(&file, file.with_extension("json.before"));
+    }
 }
 
 #[cfg(test)]
@@ -487,7 +528,7 @@ mod tests {
         let (shut, _) = server(|path, _| if path.ends_with("/models") { (401, json!("The API key is invalid")) } else { (404, json!("Model not found")) });
         let config = settings("shut", &[("one", &shut)]);
         pick(&config, "one:a");
-        assert_eq!(ask(&config), Err("ONE didn't accept your key, so a can't answer. You can put in a new one in Settings.".to_string()));
+        assert_eq!(ask(&config), Err("I have no key for ONE, so a can't answer. You can add one in Settings.".to_string()));
         let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let config = settings("off", &[("one", &format!("http://{nobody}/v1")), ("two", &two)]);
         pick(&config, "one:a");
@@ -579,8 +620,19 @@ mod tests {
         assert_eq!(maker.ask("a", "", "Hello"), Err(Trouble::BadKey));
         assert_eq!(asked.lock().unwrap()[0].1, "Bearer made-up-51bb");
         assert!(!Trouble::BadKey.aloud(&maker, "a").contains("51bb"));
-        let open_line = json!({ "base_url": "http://models.example.com/v1", "key_env": ["XDIVE_TEST_KEY_51BB"] });
-        assert!(Maker::of("open", &open_line, &[], Some("/chat/completions")).is_none(), "a key never goes over an open line");
+        let open_line = json!({ "base_url": "http://models.example.com/v1", "chat_path": "/chat/completions", "key_env": ["XDIVE_TEST_KEY_51BB"] });
+        assert!(Maker::of("open", &open_line, &[], None).is_none(), "a key never goes over an open line");
+
+        // A server of the person's own gets one only when they gave it one, whatever its id looks like.
+        std::env::set_var("BYO_API_KEY_OWN_51BB", "made-up-51bb");
+        let own = |id: &str, url: &str, has_key: bool| {
+            Maker::of(id, &json!({ "label": "Mine", "base_url": url, "has_key": has_key }), &[], Some("/chat/completions")).unwrap()
+        };
+        for (id, has_key, got, trouble) in [("own-51bb", false, "", Trouble::NeedsKey), ("OWN_51bb", false, "", Trouble::NeedsKey), ("own-51bb", true, "Bearer made-up-51bb", Trouble::BadKey)] {
+            assert_eq!(own(id, &url, has_key).ask("a", "", "Hello"), Err(trouble), "{id}");
+            assert_eq!(asked.lock().unwrap().last().unwrap().1, got, "{id}");
+        }
+        assert_eq!(own("own-51bb", "http://models.example.com/v1", true).key(), None, "not over an open line either");
     }
 
     #[test]
@@ -597,6 +649,30 @@ mod tests {
         assert_eq!(who("gemini").company.as_deref(), Some("Google"));
         assert!(all[0].company.is_none(), "who runs on this Mac comes first");
         assert!(on_this_mac()["label"].is_string());
+    }
+
+    #[test]
+    fn servers_from_an_earlier_version_come_over_once_with_their_keys() {
+        let own = custom_voice_engines_path_for(&settings("earlier", &[("mine", "http://127.0.0.1:9/v1")]));
+        let earlier = own.with_file_name("byo-models.json");
+        let row = |id: &str, name: &str, url: &str, key: Option<&str>| {
+            json!({ "id": id, "display_name": name, "base_url": url, "model_id": "a", "api_style": "openai-compatible", "enabled": true, "api_key_ref": key })
+        };
+        let rows = [
+            row("local-muse", "Muse", "http://127.0.0.1:8182/v1", None),
+            row("local-muse-small", "Muse small", "http://127.0.0.1:8182/v1", None),
+            row("broken", "Broken", "nowhere", None),
+            row("studio", "Studio Mac", "https://studio.example.com/v1", Some("BYO_API_KEY_STUDIO")),
+        ];
+        std::fs::write(&earlier, json!({ "schema_version": 1, "models": rows }).to_string()).unwrap();
+        bring_earlier_servers(&own);
+        let there = || Maker::all(&own).into_iter().filter(|maker| maker.is_own).map(|maker| (maker.name, maker.key_names.concat())).collect::<Vec<_>>();
+        let all = [("MINE", ""), ("Muse", ""), ("Studio Mac", "BYO_API_KEY_STUDIO")].map(|(name, key)| (name.to_string(), key.to_string()));
+        assert_eq!(there(), all);
+        assert!(!earlier.exists() && earlier.with_extension("json.before").exists(), "nothing of it is thrown away");
+        std::fs::write(&own, "{}").unwrap();
+        bring_earlier_servers(&own);
+        assert!(there().is_empty(), "a server the person took away doesn't come back");
     }
 
     /// An AI can switch between what runs on this Mac. Who else gets the person's words, only the person decides.
@@ -619,5 +695,9 @@ mod tests {
         assert!(own_server(&server("mine", "https://models.example.com/v1"), true).is_ok());
         assert!(own_server(&server("anthropic", "http://127.0.0.1:9/v1"), true).is_err());
         assert!(own_server(&server("mine", "not an address"), true).is_err());
+        let with_a_key = |url: &str| json!({ "id": "mine", "base_url": url, "has_key": true }).as_object().unwrap().clone();
+        assert!(own_server(&with_a_key("http://models.example.com/v1"), true).unwrap_err().contains("https"));
+        assert_eq!(own_server(&with_a_key("https://models.example.com/v1"), true).unwrap()["has_key"], true);
+        assert!(own_server(&with_a_key("http://127.0.0.1:9/v1"), false).is_err(), "only the person gives a server a key");
     }
 }

@@ -207,6 +207,16 @@ fn read_custom_voice_engines_overlay(path: &Path) -> Value {
         .unwrap_or_else(|| json!({ "stt_engines": [], "tts_engines": [], "voice_engines": [] }))
 }
 
+fn write_custom_voice_engines_overlay(path: &Path, doc: &Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create custom registry dir: {e}"))?;
+    }
+    let encoded = serde_json::to_string_pretty(doc).map_err(|e| format!("serialize custom-voice-engines.json: {e}"))?;
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, format!("{encoded}\n")).map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
+    fs::rename(&tmp_path, path).map_err(|e| format!("rename {}: {e}", path.display()))
+}
+
 fn merge_engine_array_by_id(base: &mut Vec<Value>, extras: &[Value]) {
     for extra in extras {
         let Some(id) = extra.get("id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
@@ -364,6 +374,7 @@ impl VoiceRuntime {
         tts_echo: Arc<TtsEchoTracker>,
         config_path: PathBuf,
     ) -> Self {
+        thinks_with::bring_earlier_servers(&custom_voice_engines_path_for(&config_path));
         let cfg_val = read_coordinator_config_at(&config_path);
         let tts_manifest = load_tts_engines_manifest(&discovery_roots);
         let mut fr_cfg = FastReplyConfig::default();
@@ -938,6 +949,9 @@ impl VoiceRuntime {
                     .iter()
                     .position(|r| r.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
                 {
+                    if array_key == "makers" && !by_person {
+                        return Err("There is a server with this id already. Take another id, or ask the person to change it in Settings.".to_string());
+                    }
                     list[pos] = entry_val;
                 } else {
                     list.push(entry_val);
@@ -965,14 +979,7 @@ impl VoiceRuntime {
     }
 
     fn save_own(&self, doc: &Value) -> Result<(), String> {
-        let custom_path = custom_voice_engines_path_for(&self.config_path);
-        if let Some(parent) = custom_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create custom registry dir: {e}"))?;
-        }
-        let encoded = serde_json::to_string_pretty(doc).map_err(|e| format!("serialize custom-voice-engines.json: {e}"))?;
-        let tmp_path = custom_path.with_extension("json.tmp");
-        fs::write(&tmp_path, format!("{encoded}\n")).map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
-        fs::rename(&tmp_path, &custom_path).map_err(|e| format!("rename {}: {e}", custom_path.display()))?;
+        write_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path), doc)?;
         self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
         Ok(())
     }
@@ -1705,6 +1712,9 @@ mod voice_stack_tests {
 
         // A server the person added goes when they say so, and with it what was picked from it.
         rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "mine", "base_url": "http://127.0.0.1:9/v1" })), false).unwrap();
+        let elsewhere = row(json!({ "kind": "maker", "id": "mine", "base_url": "http://127.0.0.1:10/v1" }));
+        assert!(rt.register_custom_voice_engine(&elsewhere, false).is_err(), "an AI can't put its own server in the place of this one");
+        assert!(rt.register_custom_voice_engine(&elsewhere, true).is_ok());
         merge_coordinator_config_at(&cfg_path, &row(json!({ "thinks_with": "mine:a", "thinks_with_name": "A" }))).unwrap();
         let away = row(json!({ "kind": "maker", "id": "mine", "remove": true }));
         assert!(rt.register_custom_voice_engine(&away, false).is_err(), "an AI can't take it away");

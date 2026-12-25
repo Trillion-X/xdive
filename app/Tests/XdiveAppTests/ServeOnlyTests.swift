@@ -12,7 +12,7 @@ import Testing
         state.autoStartBrain = true
         state.brainURL = "ws://127.0.0.1:8765/v1/session"
         var started: [String] = []
-        state.ensureBrain = { [unowned state] _, _ in started.append(state.brainProviderSpec) }  // never answers: no real service
+        state.ensureBrain = { [unowned state] _, _ in started.append(state.servesOnly ? "serves" : "runs") }  // never answers: no real service
         return (state, { started })
     }
 
@@ -21,14 +21,13 @@ import Testing
         var asked = 0
         state.showDisclosure = { asked += 1 }
         state.serveOnly()
-        #expect(started() == ["fake:demo"])
+        #expect(started() == ["serves"])
         #expect(state.brainAccounts.isEmpty, "no key is read for it")
         #expect(state.session == nil && state.status == .off)
-        // Another model picked meanwhile starts nothing and asks nothing.
+        // A key saved meanwhile starts nothing and asks nothing.
         state.brainIsRunning = { true }
-        state.chooseModel("Anthropic")
-        #expect(state.provider == "Anthropic")
-        #expect(started() == ["fake:demo"])
+        state.keySaved()
+        #expect(started() == ["serves"])
         #expect(state.session == nil && !state.needsDisclosure && asked == 0)
     }
 
@@ -39,17 +38,17 @@ import Testing
         state.serveOnly()
         state.connect()
         #expect(asked == 1 && state.needsDisclosure && state.session == nil)
-        #expect(started() == ["fake:demo"])
+        #expect(started() == ["serves"])
     }
 
     @Test func afterItTheServiceGetsWhatThePersonChose() {
         let (state, started) = newPerson()
         state.serveOnly()
         state.acceptDisclosure()
-        #expect(started() == ["fake:demo"], "a yes alone starts nothing")
+        #expect(started() == ["serves"], "a yes alone starts nothing")
         state.serveOnly(false)
         state.connect()
-        #expect(started() == ["fake:demo", "openai:gpt-6-luna"])
+        #expect(started() == ["serves", "runs"])
         #expect(!state.brainAccounts.isEmpty)
     }
 
@@ -80,7 +79,7 @@ import Testing
     @Test func itOnlyGoesLiveWhenTheEyesAreOverAndThePersonAgreed() {
         let (state, started) = newPerson()
         let world = FirstMinuteInApp(state: state)
-        #expect(started() == ["fake:demo"] && state.servesOnly)
+        #expect(started() == ["serves"] && state.servesOnly)
         #expect(world.sent == state.disclosureText && !world.facts.agreed)
         world.remember(.ears)
         #expect(started().count == 1, "nobody agreed yet")
@@ -89,7 +88,7 @@ import Testing
         world.remember(.eyes)
         #expect(started().count == 1, "macOS may still close it")
         world.remember(.ears)
-        #expect(started() == ["fake:demo", "openai:gpt-6-luna"] && !state.servesOnly)
+        #expect(started() == ["serves", "runs"] && !state.servesOnly)
         #expect(state.firstMinuteBeat == "ears")
         world.remember(nil)
         #expect(started().count == 2 && state.firstMinuteBeat == nil)

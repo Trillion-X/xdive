@@ -537,7 +537,6 @@ struct CoordinatorActivityAndSoundCuesTests {
             now: t0.addingTimeInterval(0.4)
         )
         #expect(chimed.contains(.agentFinished))
-        #expect(state.sixSurfaceSnapshot.isWorking == false)
     }
 }
 

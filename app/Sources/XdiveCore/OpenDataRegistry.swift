@@ -61,17 +61,6 @@ public enum XdiveDataRegistry {
             .first { $0["chat_path"] != nil && ($0["key_env"] as? [String])?.contains(account) == true }
     }
 
-    /// Returns JSON-declared `suggested_models` for `vendor` from `vendors.json`.
-    public static func suggestedModels(forVendor vendor: String) -> [String] {
-        let doc = loadVendorsDocument()
-        guard let vendors = doc["vendors"] as? [String: [String: Any]],
-              let entry = vendors[vendor.lowercased()] ?? vendors[vendor],
-              let list = entry["suggested_models"] as? [String] else {
-            return []
-        }
-        return list
-    }
-
     /// Returns JSON-declared `live` vendor IDs and default live spec from `vendors.json`.
     public static func liveProviderDefaults() -> (defaultSpec: String, vendors: Set<String>, keyEnvByVendor: [String: String]) {
         let doc = loadVendorsDocument()

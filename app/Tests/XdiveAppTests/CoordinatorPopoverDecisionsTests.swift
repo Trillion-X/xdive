@@ -15,9 +15,6 @@ struct CoordinatorPopoverDecisionsTests {
         store.removePersistentDomain(forName: suite)
         let state = AppState(store: store)
         state.keyIsSaved = { _ in true }
-        state.provider = "OpenAI"
-        state.model = "gpt-6-luna"
-        state.chatgptSignIn = .missing
         state.status = .connected
         state.tasks = []
         state.actors = []

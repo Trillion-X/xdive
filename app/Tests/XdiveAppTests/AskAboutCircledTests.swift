@@ -30,8 +30,6 @@ import Testing
             store = UserDefaults(suiteName: suite)!
             state = AppState(store: store, mic: StillMic())
             state.keyIsSaved = { _ in true }
-            state.provider = "OpenAI"
-            state.model = "gpt-6-luna"
             state.consent = Disclosure.Consent(accepted: Set(state.recipients))
             state.startAudioWatch = { _ in {} }
             state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: microphone) }

@@ -64,9 +64,6 @@ const ASYNC_HANDLER_OPS: &[&str] = &[
     "actors_live",
     "set_targeted_actors",
     "get_targeted_actors",
-    "byo_models_list",
-    "byo_models_save",
-    "byo_models_remove",
 ];
 
 const SPACE_LAYER_OPS: &[&str] = &[

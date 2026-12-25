@@ -143,32 +143,25 @@ public enum InputReadiness {
         public var screenFramesSeen: Bool
         public var accessibility: Bool
         public var microphone: Microphone
-        /// "saved", "missing" or "not-needed" for the selected model.
-        public var modelKey: String
-        public var provider: String
         /// Nil when the talk shortcut works.
         public var talkShortcutProblem: String?
         public var problems: [String]
 
         enum CodingKeys: String, CodingKey {
             case version, checkedAt = "checked_at", appPath = "app_path", screenRecording = "screen_recording"
-            case screenFramesSeen = "screen_frames_seen", accessibility, microphone, modelKey = "model_key", provider
+            case screenFramesSeen = "screen_frames_seen", accessibility, microphone
             case talkShortcutProblem = "talk_shortcut_problem", problems
         }
 
-        public init(checkedAt: Date, appPath: String, permissions p: Permissions, provider: String,
-                    modelKey: String, talkShortcutProblem: String?) {
+        public init(checkedAt: Date, appPath: String, permissions p: Permissions, talkShortcutProblem: String?) {
             self.checkedAt = ISO8601DateFormatter().string(from: checkedAt)
             self.appPath = appPath
             screenRecording = p.screenRecording
             screenFramesSeen = p.screenFramesSeen
             accessibility = p.accessibility
             microphone = p.microphone
-            self.provider = provider
-            self.modelKey = modelKey
             self.talkShortcutProblem = talkShortcutProblem
             var ids = InputReadiness.problems(p, for: .spoken).map(\.id)
-            if modelKey == "missing" { ids.append("model-key") }
             if talkShortcutProblem != nil { ids.append("talk-shortcut") }
             problems = ids
         }

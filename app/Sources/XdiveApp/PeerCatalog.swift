@@ -1929,12 +1929,7 @@ struct InlineHarnessSetupDrawer: View {
 
         Task { @MainActor in
             if !skipVerify, let question = KeyCheck.request(account: account, key: trimmed) {
-                let verdict = await KeyCheck.check(question) { request in
-                    let session = URLSession(configuration: .ephemeral)
-                    defer { session.finishTasksAndInvalidate() }
-                    guard let (_, resp) = try? await session.data(for: request) else { return nil }
-                    return (resp as? HTTPURLResponse)?.statusCode
-                }
+                let verdict = await KeyCheck.check(question)
                 if !verdict.saves {
                     apiKeyBusy = false
                     apiKeyStatus = verdict.message
@@ -1955,7 +1950,7 @@ struct InlineHarnessSetupDrawer: View {
             AppState.keyPresence.clear()
             apiKeyDraft = ""
             onKeySaved?(account)
-            state?.keySaved(account: account)
+            state?.keySaved()
             await triggerCatalogRefresh()
             apiKeyBusy = false
             apiKeyStatus = "Ready — saved in Keychain."

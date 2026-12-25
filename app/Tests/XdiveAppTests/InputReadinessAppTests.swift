@@ -25,8 +25,6 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     store.removePersistentDomain(forName: suite)
     let s = AppState(store: store, mic: mic)
     s.keyIsSaved = { _ in false }
-    s.provider = "OpenAI"
-    s.model = "gpt-6-luna"
     s.captureMode = .screen
     s.consent = Disclosure.Consent(accepted: Set(s.recipients))
     s.startAudioWatch = { _ in { } }
@@ -47,8 +45,7 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     #expect(s.answer?.contains("Screen Recording is off for xdive") == true)
     #expect(s.draft == "open the Downloads folder", "the request can be sent again once it is fixed")
     let status = recorded().last
-    #expect(status?.problems == ["screen-recording", "model-key"])
-    #expect(status?.provider == "OpenAI")
+    #expect(status?.problems == ["screen-recording"])
 }
 
 /// The preflight said no, but this session's capture delivered a frame a
@@ -64,7 +61,7 @@ private func readinessState(_ p: InputReadiness.Permissions, mic: CountingMic = 
     let status = recorded().last
     #expect(status?.screenRecording == false)
     #expect(status?.screenFramesSeen == true)
-    #expect(status?.problems == ["model-key"])
+    #expect(status?.problems == [])
 }
 
 @MainActor @Test func anOldFrameIsNoProofOfScreenRecording() {

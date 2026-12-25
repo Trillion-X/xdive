@@ -134,7 +134,7 @@ env -i PATH="$CLEAN_PATH" "$APP/Contents/MacOS/xdive-voice" voices | grep -q rec
 echo "   $DAEMON_VER"
 
 if [ "$RUN_SELF_TEST" = 1 ]; then
-  echo "== xdive --self-test (Demo model > disclosure > dry run)"
+  echo "== xdive --self-test (nothing before the disclosure > its own service > a session)"
   START=$(date +%s)
   env -i HOME="$HOME" USER="${USER:-}" LOGNAME="${LOGNAME:-}" PATH="$CLEAN_PATH" \
     "$APP_BIN" --self-test "$OUT" >"$OUT/self-test.out" 2>"$OUT/self-test.err" || true
@@ -144,15 +144,12 @@ if [ "$RUN_SELF_TEST" = 1 ]; then
   field() { plutil -extract "$1" raw -o - "$OUT/result.json" 2>/dev/null || echo ""; }
   OK="$(field ok)"
   GATE="$(field disclosure_gate_held)"
-  DEMO="$(field demo)"
-  PROVIDER="$(field provider_spec)"
+  SESSION="$(field session)"
   EXE="$(field brain_executable)"
   BUNDLED="$(field brain_bundled)"
-  echo "   provider:   $PROVIDER"
-  echo "   disclosure: dry run asked before accepting it held at the gate (no brain, no session, no frame): $GATE"
+  echo "   disclosure: a session asked for before accepting it held at the gate (no brain, no session, no frame): $GATE"
   echo "   brain:      $EXE (bundled=$BUNDLED)"
-  echo "   dry run:    $DEMO, $(field planned_steps) steps planned in $(field seconds) s (self-test total $((END - START)) s)"
-  echo "   said:       $(field said)"
+  echo "   session:    $SESSION in $(field seconds) s (self-test total $((END - START)) s)"
 
   resolve() {
     d="$(dirname -- "$1")"
@@ -160,14 +157,11 @@ if [ "$RUN_SELF_TEST" = 1 ]; then
   }
   DAEMON_R="$(resolve "$DAEMON_BIN")"
 
-  [ "$PROVIDER" = "fake:demo" ] || fail "the app did not pick the Demo model"
   [ "$GATE" = "true" ] || fail "something connected before the disclosure was accepted"
   [ "$BUNDLED" = "true" ] && [ "$(resolve "$EXE")" = "$DAEMON_R" ] || fail "the app did not start its bundled xdive-daemon (got: $EXE)"
-  [ "$OK" = "true" ] && [ "$DEMO" = "done" ] || fail "the dry run did not finish: $DEMO"
+  [ "$OK" = "true" ] || fail "no session opened: $SESSION"
   echo "PASS ($OUT)"
 else
-  # Note: live `xdive --self-test` is opt-in (--self-test) because xdive-daemon
-  # currently initializes the audio/voice pipeline even under --app-provider fake:demo
-  # and does not yet implement the scripted Demo dry-run completion loop.
+  # Note: live `xdive --self-test` is opt-in (--self-test) because xdive-daemon initializes the audio/voice pipeline.
   echo "PASS ($DMG)"
 fi

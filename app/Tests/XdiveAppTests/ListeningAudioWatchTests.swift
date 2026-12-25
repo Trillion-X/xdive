@@ -46,10 +46,7 @@ private func watchState(_ mic: FakeMic) -> AppState {
     store.removePersistentDomain(forName: suite)
     let s = AppState(store: store, mic: mic)
     s.keyIsSaved = { _ in false }
-    s.chatgptSignIn = .chatgpt
     s.speechModel = ""
-    s.provider = "OpenAI"
-    s.model = "gpt-6-luna"
     s.captureMode = .screen
     s.voiceOn = true
     s.consent = Disclosure.Consent(accepted: Set(s.recipients))

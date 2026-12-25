@@ -664,21 +664,6 @@ pub fn dispatch_op(
             Ok(crate::doctor::dispatch_doctor_op(op, &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") })))
         }
-        "byo_models_load" => {
-            let val = Value::Object(req.clone());
-            let resp = crate::hub_ops::dispatch_hub_op("byo_models_load_file", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "byo_models_load failed" }));
-            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                Ok(resp)
-            } else {
-                Err(DaemonError::BadRequest(
-                    resp.get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("byo_models_load failed")
-                        .to_string(),
-                ))
-            }
-        }
         "tours_load" => {
             let val = Value::Object(req.clone());
             let resp = crate::hub_ops::dispatch_hub_op("tours_load_file", &val)
@@ -978,9 +963,6 @@ pub fn dispatch_op(
                 .dispatch_party_or_drop_op(state, op, &prepared, client)
         }
         "moment_tour_publish" => state.moment_tour_publish_stateful(req),
-        "byo_models_list" => state.byo_models_stateful_op("list", req),
-        "byo_models_save" => state.byo_models_stateful_op("save", req),
-        "byo_models_remove" => state.byo_models_stateful_op("remove", req),
         "tour" => state.tour_stateful_op(req),
         "mcp_validate_token" | "mcp_parse_http_bind" => {
             let val = Value::Object(req.clone());

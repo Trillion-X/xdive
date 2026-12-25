@@ -614,30 +614,6 @@ pub fn tour_check_signal(tour_state: Option<&Value>, signal_ref: &str) -> bool {
     tours_engine::may_advance(cond, &obs).unwrap_or(false)
 }
 
-// ------------------------------------------------------------------ BYO Models State Reducer
-
-pub fn byo_state_op(
-    action: &str,
-    store: &Value,
-    _req: &Map<String, Value>,
-    _read_data_dir: Option<&str>,
-) -> Result<Value, String> {
-    let models = store
-        .get("models")
-        .and_then(|v| v.as_array())
-        .cloned()
-        .unwrap_or_default();
-    match action {
-        "list" => Ok(json!({
-            "ok": true,
-            "store": store,
-            "changed": false,
-            "response": { "ok": true, "models": models, "providers": [] },
-        })),
-        other => Err(format!("byo action '{other}' retired — external harnesses manage their own models/providers")),
-    }
-}
-
 // ------------------------------------------------------------------ Hub Control & WS Validation
 
 pub fn control_preprocess(raw_line: &str, expected_token: Option<&str>) -> Result<Value, String> {
@@ -1016,18 +992,6 @@ pub fn dispatch_lifecycle_op(op: &str, req: &Value) -> Option<Value> {
             let signal_ref = req.get("ref").and_then(|v| v.as_str()).unwrap_or("");
             Some(json!({ "ok": true, "advance": tour_check_signal(tour_state, signal_ref) }))
         }
-        "hub_byo_state_op" => {
-            let action = req.get("action").and_then(|v| v.as_str()).unwrap_or("");
-            let default_store = json!({ "schema_version": 1, "models": [] });
-            let store = req.get("store").unwrap_or(&default_store);
-            let empty = Map::new();
-            let inner = req.get("req").and_then(|v| v.as_object()).unwrap_or(&empty);
-            let rd = req.get("read_data_dir").and_then(|v| v.as_str());
-            match byo_state_op(action, store, inner, rd) {
-                Ok(v) => Some(v),
-                Err(e) => Some(json!({ "ok": false, "error": e })),
-            }
-        }
         "hub_control_preprocess" => {
             let raw_line = req.get("raw_line").and_then(|v| v.as_str()).unwrap_or("");
             let expected = req.get("token").and_then(|v| v.as_str());
@@ -1187,7 +1151,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profile_and_byo_and_tour_state_reducers_match_hub_contract() {
+    fn profile_and_tour_state_reducers_match_hub_contract() {
         // Profile create -> rename -> select
         let created = profile_state_op(
             "create",

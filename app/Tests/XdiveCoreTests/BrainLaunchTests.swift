@@ -4,25 +4,12 @@ import Testing
 
 @Suite struct BrainLaunchTests {
     static let fake = "sk-or-v1-" + String(repeating: "x", count: 16)  // synthetic, built at runtime
-    @Test func providerSpecUsesModelOrDefault() {
-        #expect(BrainLaunch.spec(provider: "OpenRouter", model: "google/gemini-3.1-flash-lite") == "openrouter:google/gemini-3.1-flash-lite")
-        #expect(BrainLaunch.spec(provider: "Anthropic", model: "  ") == "anthropic:claude-haiku-5-5")
-        #expect(BrainLaunch.spec(provider: "Local", model: "llava") == "ollama:llava")
-        #expect(BrainLaunch.spec(provider: "Demo", model: "") == "fake:demo")
-        #expect(BrainLaunch.spec(provider: "openai", model: "gpt-6-luna") == "openai:gpt-6-luna")
-        #expect(BrainLaunch.keyAccounts == ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY",
-                                            "DEEPSEEK_API_KEY"])
-        #expect(BrainLaunch.spec(provider: "DeepSeek", model: "") == "deepseek:deepseek-flash")
-        #expect(BrainLaunch.provider(named: "Demo").keyAccount == nil)
-    }
-
-    @Test func brainGetsTheSelectedProvidersKeyNotEveryKey() {
-        #expect(BrainLaunch.brainKeyAccounts(provider: "OpenRouter", liveProvider: "gemini-live:gemini-4-live")
-            == ["OPENROUTER_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"])
-        #expect(BrainLaunch.brainKeyAccounts(provider: "Anthropic", liveProvider: "openai-realtime:gpt-realtime")
-            == ["ANTHROPIC_API_KEY", "OPENAI_API_KEY"])
-        #expect(BrainLaunch.brainKeyAccounts(provider: "Demo", liveProvider: "gemini-live:x") == ["GEMINI_API_KEY", "OPENAI_API_KEY"])
-        #expect(!BrainLaunch.brainKeyAccounts(provider: "OpenAI", liveProvider: "openai:x").contains("OPENROUTER_API_KEY"))
+    /// Everybody whose models can be picked and who needs a key, from the rows that the service reads too.
+    @Test func everyCompanyWithModelsHasAPlaceForItsKey() {
+        #expect(BrainLaunch.makers.prefix(5).map(\.name) == ["OpenRouter", "OpenAI", "Anthropic", "Gemini", "DeepSeek"])
+        #expect(BrainLaunch.makers.contains(BrainLaunch.Maker(name: "Mistral", account: "MISTRAL_API_KEY")))
+        #expect(BrainLaunch.keyAccounts.count >= 11 && Set(BrainLaunch.keyAccounts).count == BrainLaunch.keyAccounts.count)
+        #expect(!BrainLaunch.makers.contains { ["Ollama", "LM Studio", "vLLM"].contains($0.name) })  // they run here, without a key
     }
 
     @Test func childEnvironmentCarriesKeychainKeysAndStripsInheritedOnes() {
@@ -64,10 +51,9 @@ import Testing
     }
 
     @Test func externalBrainNoteSaysKeysStayInTheApp() {
-        let n = BrainLaunch.externalBrainNote(brainURL: "ws://127.0.0.1:8765/v1/session", provider: "OpenRouter", keySaved: true)
-        #expect(n.contains("already running") && n.contains("started outside the app") && n.contains("OPENROUTER_API_KEY"))
-        #expect(!BrainLaunch.externalBrainNote(brainURL: "u", provider: "OpenRouter", keySaved: false).contains("outside the app"))
-        #expect(!BrainLaunch.externalBrainNote(brainURL: "u", provider: "Demo", keySaved: true).contains("key"))
+        let note = BrainLaunch.externalBrainNote(brainURL: "ws://127.0.0.1:8765/v1/session", hasKeys: true)
+        #expect(note.contains("already running at ws://127.0.0.1:8765/v1/session") && note.contains("doesn't get the keys"))
+        #expect(!BrainLaunch.externalBrainNote(brainURL: "u", hasKeys: false).contains("keys"))
     }
 
     @Test func redactScrubsKeysAndTokenShapes() {
@@ -91,22 +77,11 @@ import Testing
         #expect(BrainLaunch.redact("plain https://example.com/a", secrets: []) == "plain https://example.com/a")
     }
 
-    @Test func demoModelAlwaysGetsADryRun() {
-        // Demo picked with Drive allowed: the scripted click and typing must stay a dry run
-        // (or Guide, which never acts and refuses those lines in the executor).
+    @Test func driveNeedsConsent() {
         for requested in InputMode.allCases {
-            for consent in [false, true] {
-                #expect(BrainLaunch.effectiveMode(requested: requested, provider: "Demo", driveConsent: consent)
-                        == (requested == .guide ? .guide : .dryRun))
-            }
+            #expect(BrainLaunch.effectiveMode(requested: requested, driveConsent: true) == requested)
+            #expect(BrainLaunch.effectiveMode(requested: requested, driveConsent: false) == (requested == .drive ? .background : requested))
         }
-        #expect(BrainLaunch.provider(named: "Demo").scripted)
-        #expect(BrainLaunch.providers.filter(\.scripted).map(\.name) == ["Demo"])
-        // Real models keep the requested mode; Drive still needs consent.
-        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "OpenAI", driveConsent: true) == .drive)
-        #expect(BrainLaunch.effectiveMode(requested: .drive, provider: "OpenAI", driveConsent: false) == .background)
-        #expect(BrainLaunch.effectiveMode(requested: .background, provider: "Local", driveConsent: false) == .background)
-        #expect(BrainLaunch.effectiveMode(requested: .dryRun, provider: "Gemini", driveConsent: true) == .dryRun)
     }
 
     @Test func onlyLocalURLsAreStarted() {
@@ -124,7 +99,7 @@ import Testing
     func command(_ install: BrainLaunch.Install?, files: Set<String>,
                  environment: [String: String] = [:]) throws -> BrainLaunch.Command {
         try BrainLaunch.command(install: install, bundlePath: app, uvCandidates: ["/u/.local/bin/uv", "/opt/homebrew/bin/uv"],
-                                host: "127.0.0.1", port: 8765, providerSpec: "fake:demo",
+                                host: "127.0.0.1", port: 8765,
                                 environment: environment, exists: { files.contains($0) })
     }
 
@@ -138,7 +113,7 @@ import Testing
         let cmd = try command(.init(python: "/x/.venv/bin/python", root: "/x"),
                               files: [bundled, resDaemon, nearDaemon, recordedDaemon, "/x/.venv/bin/python", "/x/pyproject.toml"])
         #expect(cmd.executable == bundled && cmd.bundled && cmd.isRustDaemon)
-        #expect(cmd.arguments == ["serve", "--host", "127.0.0.1", "--port", "8765", "--app-provider", "fake:demo"])
+        #expect(cmd.arguments == ["serve", "--host", "127.0.0.1", "--port", "8765"])
 
         let res = try command(.init(root: "/x"), files: [resDaemon, nearDaemon, recordedDaemon])
         #expect(res.executable == resDaemon && res.bundled && res.isRustDaemon)
@@ -180,7 +155,7 @@ import Testing
     @Test func theBundledBrainGetsTheVoiceArgumentsToo() throws {
         let bundled = BrainLaunch.bundledRustDaemon(bundlePath: app)
         let cmd = try BrainLaunch.command(
-            install: nil, bundlePath: app, uvCandidates: [], host: "127.0.0.1", port: 8765, providerSpec: "fake:demo",
+            install: nil, bundlePath: app, uvCandidates: [], host: "127.0.0.1", port: 8765,
             extraArguments: BrainLaunch.Voice(local: true, language: "es").serveArguments, exists: { $0 == bundled })
         #expect(cmd.bundled && cmd.isRustDaemon && cmd.arguments.first == "serve")
         #expect(Array(cmd.arguments.suffix(4)) == ["--stt", "whisper-local", "--stt-language", "es"])
@@ -219,7 +194,7 @@ import Testing
         let daemon = "/x/crates/xdive-daemon/target/release/xdive-daemon"
         let cmd = try BrainLaunch.command(
             install: .init(root: "/x"), bundlePath: app, uvCandidates: [],
-            host: "127.0.0.1", port: 8765, providerSpec: "fake:demo",
+            host: "127.0.0.1", port: 8765,
             extraArguments: BrainLaunch.Voice(local: true, language: "fr").serveArguments,
             exists: { $0 == daemon })
         #expect(cmd.isRustDaemon)
@@ -242,11 +217,11 @@ import Testing
     @Test func passesTheSpeechToTextChoice() throws {
         let daemon = "/x/crates/xdive-daemon/target/release/xdive-daemon"
         let c = try BrainLaunch.command(install: .init(root: "/x"), bundlePath: app, uvCandidates: [],
-                                        host: "127.0.0.1", port: 1, providerSpec: "fake:demo",
+                                        host: "127.0.0.1", port: 1,
                                         extraArguments: BrainLaunch.Voice(local: true, model: LocalSpeechModel.all[0].id).serveArguments,
                                         exists: { $0 == daemon })
         #expect(c.isRustDaemon)
-        #expect(Array(c.arguments.suffix(4)) == ["--app-provider", "fake:demo", "--stt", "parakeet:v3"])
+        #expect(Array(c.arguments.suffix(2)) == ["--stt", "parakeet:v3"])
     }
 
     @Test func explainsCommonFailuresInPlainWords() {

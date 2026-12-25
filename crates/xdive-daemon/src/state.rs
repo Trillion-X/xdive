@@ -1887,7 +1887,6 @@ pub struct DaemonConfig {
     pub actor_discovery_dylib: Option<PathBuf>,
     pub token: Option<String>,
     pub owner_token: Option<String>,
-    pub app_provider: Option<String>,
     pub screen_layer_dir: Option<PathBuf>,
     pub screen_layer_url_file: Option<PathBuf>,
     pub enable_native_engines: bool,
@@ -1916,7 +1915,6 @@ impl Default for DaemonConfig {
             actor_discovery_dylib: None,
             token: None,
             owner_token: None,
-            app_provider: None,
             screen_layer_dir: None,
             screen_layer_url_file: None,
             enable_native_engines: true,
@@ -2118,7 +2116,6 @@ struct InnerState {
     active_profile_id: Option<String>,
     voice_gate_enabled: bool,
     dynamic_tours: Map<String, Value>,
-    byo_models_store: Value,
     tour_state: Option<Value>,
 }
 
@@ -2217,10 +2214,6 @@ impl DaemonState {
             .and_then(|d| crate::profiles::load_dynamic_tours_file(&d.join("moment-tours.json")).ok())
             .and_then(|v| v.get("tours").and_then(|t| t.as_object()).cloned())
             .unwrap_or_default();
-        let init_byo_store = data_dir
-            .as_deref()
-            .and_then(|d| crate::hub_ops::byo_models_load_file(&d.join("byo-models.json")).ok())
-            .unwrap_or_else(|| json!({ "schema_version": 1, "models": [] }));
         let resolved_data_dir = data_dir.clone().unwrap_or_else(|| {
             std::env::var_os("HOME")
                 .map(PathBuf::from)
@@ -2302,7 +2295,6 @@ impl DaemonState {
                 active_profile_id: init_active_profile,
                 voice_gate_enabled: init_voice_gate,
                 dynamic_tours: init_dynamic_tours,
-                byo_models_store: init_byo_store,
                 tour_state: None,
             }),
             litert_coreai: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
@@ -2620,7 +2612,6 @@ impl DaemonState {
             "uptime_ms": self.started_at.elapsed().as_millis() as u64,
             "http_url": self.http_url(),
             "socket_path": self.config.socket_path.display().to_string(),
-            "app_provider": self.config.app_provider,
             "native_engines": status["native_engines"],
             "actors_count": status["actors"],
             "decisions_count": self.list_decisions(None)["decisions"].as_array().map(|a| a.len()).unwrap_or(0),
@@ -9442,7 +9433,7 @@ impl DaemonState {
         )
     }
 
-    // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate, BYO, Dynamic Tours, Tour Session)
+    // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate, Dynamic Tours, Tour Session)
 
     fn data_dir_path(&self) -> Option<PathBuf> {
         self.config
@@ -9552,28 +9543,6 @@ impl DaemonState {
                     &dir.join("moment-tours.json"),
                     &Value::Object(guard.dynamic_tours.clone()),
                 );
-            }
-        }
-        Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
-    }
-
-    pub fn byo_models_stateful_op(
-        &self,
-        action: &str,
-        req: &Map<String, Value>,
-    ) -> Result<Value, DaemonError> {
-        let mut guard = self.inner.write().unwrap();
-        let out = crate::hub_lifecycle::byo_state_op(action, &guard.byo_models_store, req, None)
-            .map_err(DaemonError::BadRequest)?;
-        if out.get("changed").and_then(|v| v.as_bool()) == Some(true) {
-            if let Some(next_store) = out.get("store") {
-                guard.byo_models_store = next_store.clone();
-                if let Some(dir) = self.data_dir_path() {
-                    let _ = crate::hub_ops::byo_models_save_file(
-                        &dir.join("byo-models.json"),
-                        &guard.byo_models_store,
-                    );
-                }
             }
         }
         Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))

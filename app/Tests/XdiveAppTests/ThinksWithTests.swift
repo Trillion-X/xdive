@@ -1,0 +1,194 @@
+import Foundation
+import Testing
+@testable import XdiveApp
+@testable import XdiveCore
+
+/// Settings > Models: who answers when the person talks to xdive itself.
+@MainActor @Suite struct ThinksWithTests {
+    static let everybody = """
+    {"ok": true, "active": {"pick": "anthropic:claude-haiku-5-5", "name": "Claude Haiku 5.5", "company": "Anthropic"},
+     "this_mac": {"name": "Gemma 4 E2B", "missing": null},
+     "makers": [
+       {"id": "ollama", "name": "Ollama", "company": null, "missing": null, "models": [{"id": "qwen3:8b", "name": "qwen3:8b"}]},
+       {"id": "own-studio-mac", "name": "Studio Mac", "company": "your server at 192.168.1.20", "missing": "Can't be reached", "models": []},
+       {"id": "anthropic", "name": "Anthropic", "company": "Anthropic", "missing": null, "models": [
+         {"id": "claude-opus-5-6", "name": "Claude Opus 5.6"}, {"id": "claude-haiku-5-5", "name": "Claude Haiku 5.5"}]},
+       {"id": "openai", "name": "OpenAI", "company": "OpenAI", "missing": "The key was not accepted", "models": []}],
+     "own": [{"id": "own-studio-mac", "label": "Studio Mac", "base_url": "http://192.168.1.20:8080/v1"}]}
+    """
+    static func list(picking pick: String? = nil) throws -> ThinksWith {
+        var list = try JSONDecoder().decode(ThinksWith.self, from: Data(everybody.utf8))
+        if let pick { list.active = .init(pick: pick.isEmpty ? nil : pick, name: "Claude Haiku 3", company: nil) }
+        return list
+    }
+
+    @Test func everybodyIsThereUnderTheirNameAndWhoCantAnswerSaysWhy() throws {
+        let options = try Self.list().options
+        #expect(options.map(\.value) == ["", "ollama:qwen3:8b", "own-studio-mac:", "anthropic:claude-opus-5-6", "anthropic:claude-haiku-5-5", "openai:"])
+        #expect(options.map(\.label) == ["Gemma 4 E2B", "qwen3:8b", "Can't be reached", "Claude Opus 5.6", "Claude Haiku 5.5", "The key was not accepted"])
+        #expect(options.map(\.group) == ["On this Mac", "Ollama", "Studio Mac", "Anthropic", "Anthropic", "OpenAI"])
+        #expect(options.map(\.isEnabled) == [true, true, false, true, true, false])
+    }
+
+    @Test func whenThePickedOneCantAnswerItSaysWhy() throws {
+        #expect(try Self.list().trouble == nil)
+        #expect(try Self.list(picking: "").trouble == nil)
+        #expect(try Self.list(picking: "openai:gpt-6").trouble == "OpenAI: The key was not accepted")
+        #expect(try Self.list(picking: "anthropic:claude-haiku-3").trouble == "Claude Haiku 3 isn't there any more. Anthropic has 2 others.")
+        #expect(try Self.list(picking: "own-gone:a").trouble == "Its server is gone. Pick another one.")
+        var nothingHere = try Self.list(picking: "")
+        nothingHere.this_mac.missing = "Not on this Mac yet"
+        #expect(nothingHere.trouble == "Not on this Mac yet")
+    }
+
+    /// Nothing leaves this Mac before the person has said yes to who gets it. What runs here needs no question.
+    @Test func whoeverGetsTheWordsIsAskedForOnce() throws {
+        let list = try Self.list()
+        var consent = Disclosure.Consent(accepted: [])
+        #expect(list.asksFor("anthropic:claude-opus-5-6", consent) == "Anthropic")
+        #expect(list.asksFor("own-studio-mac:a", consent) == "your server at 192.168.1.20")
+        #expect(list.asksFor("", consent) == nil && list.asksFor("ollama:qwen3:8b", consent) == nil)
+        consent.accept(["Anthropic"])
+        #expect(list.asksFor("anthropic:claude-haiku-5-5", consent) == nil && list.asksFor("openai:a", consent) == "OpenAI")
+        #expect(list.asksFor("anthropic:claude-opus-5-6", Disclosure.Consent()) == "Anthropic")  // before the first yes
+    }
+
+    /// The service with `picked` from now on, as it answers every change.
+    static func snapshot(_ picked: String, goesTo: String = "{}") -> String {
+        #"{"ok": true, "active": {"thinks_with": \#(picked)}, "goes_to": \#(goesTo)}"#
+    }
+
+    @Test func aPickGoesToTheServiceAndTheListFollows() async throws {
+        let haiku = #"{"pick": "anthropic:claude-haiku-5-5", "name": "Claude Haiku 5.5", "company": "Anthropic"}"#
+        let service = try MadeUpService { question in
+            switch question.line {
+            case "GET /api/voice-stack/thinks-with": (200, Self.everybody)
+            case "POST /api/voice-stack" where question.body["thinks_with"] is NSNull: (200, Self.snapshot(#"{"pick": null, "name": "Gemma 4 E2B", "company": null}"#))
+            default: (200, Self.snapshot(haiku, goesTo: #"{"words": "Anthropic"}"#))
+            }
+        }
+        let store = VoiceStackStore(daemonBaseURL: service.url)
+        store.authToken = { "made-up-token" }
+        await store.refresh()
+        #expect(store.snapshot?.active.thinksWith?.name == "Claude Haiku 5.5")  // known before anybody is asked for a list
+        await store.refreshThinkers()
+        await store.update(["thinks_with": nil])
+        #expect(store.thinkers?.active.pick == nil && store.snapshot?.goesTo == [:] && store.errorMessage == nil)
+        await store.update(["thinks_with": "anthropic:claude-haiku-5-5"])
+        #expect(store.thinkers?.active.pick == "anthropic:claude-haiku-5-5" && store.snapshot?.goesTo == ["words": "Anthropic"])
+        #expect(service.questions.map(\.line) == ["GET /api/voice-stack", "GET /api/voice-stack/thinks-with", "POST /api/voice-stack", "POST /api/voice-stack"])
+        #expect(service.questions.last?.body["thinks_with"] as? String == "anthropic:claude-haiku-5-5")
+        #expect(service.questions.allSatisfy { $0.token == "Bearer made-up-token" })  // so the service knows it's the person
+    }
+
+    @Test func whatTheServiceCantDoItSaysInItsOwnWords() async throws {
+        let service = try MadeUpService { question in
+            question.line.hasPrefix("GET") ? (200, Self.everybody) : (400, #"{"ok": false, "error": "OpenAI has no model called a that can talk."}"#)
+        }
+        let store = VoiceStackStore(daemonBaseURL: service.url)
+        await store.refreshThinkers()
+        await store.update(["thinks_with": "openai:a"])
+        #expect(store.errorMessage == "OpenAI has no model called a that can talk.")
+        #expect(store.thinkers?.active.pick == "anthropic:claude-haiku-5-5", "the picked one stays")
+        let nobody = VoiceStackStore(daemonBaseURL: URL(string: "http://127.0.0.1:9"))
+        await nobody.refresh()
+        #expect(nobody.errorMessage == "Voice service is offline.")
+    }
+
+    @Test func aServerOfOnesOwnComesAndGoes() async throws {
+        let service = try MadeUpService { $0.line.hasPrefix("GET") ? (200, Self.everybody) : (200, Self.snapshot("null")) }
+        let store = VoiceStackStore(daemonBaseURL: service.url)
+        #expect(await store.addServer(name: " Studio Mac ", address: " http://192.168.1.20:8080/v1 ", hasKey: false) == "own-studio-mac")
+        #expect(store.thinkers?.own.map(\.label) == ["Studio Mac"], "the new list is there")
+        #expect(await store.removeServer("own-studio-mac"))
+        let asked = service.questions.filter { $0.line == "POST /api/voice-stack/register" }.map(\.body)
+        #expect(NSDictionary(dictionary: asked[0]) == ["kind": "maker", "id": "own-studio-mac", "label": "Studio Mac", "base_url": "http://192.168.1.20:8080/v1", "has_key": false])
+        #expect(asked[1]["remove"] as? Bool == true && asked[1]["id"] as? String == "own-studio-mac")
+        let nobody = VoiceStackStore(daemonBaseURL: URL(string: "http://127.0.0.1:9"))
+        #expect(await nobody.removeServer("own-studio-mac") == false, "so its key stays, too")
+    }
+
+    /// The service gets every key at its start, so a server can be picked without another one.
+    @Test func theKeyOfAServerOfOnesOwnReachesTheService() throws {
+        let state = try OpenedScreensTests().sampleState()
+        let account = BrainLaunch.keyAccount(ofServer: "own-studio-mac")
+        #expect(account == "BYO_API_KEY_OWN_STUDIO_MAC")
+        state.savedKeyAccounts = { [account, "SOMETHING_ELSE"] }
+        #expect(state.keyAccountsForBrain == BrainLaunch.keyAccounts + [account])
+    }
+
+    @Test func whatWasPickedOnTheOldPageIsExplainedUntilItsRead() throws {
+        let store = try #require(UserDefaults(suiteName: "ai.xdive.tests.earlier-setup"))
+        defer { store.removePersistentDomain(forName: "ai.xdive.tests.earlier-setup") }
+        #expect(EarlierSetup.provider(in: store) == nil)
+        store.set("ChatGPT plan", forKey: "provider")
+        #expect(EarlierSetup.provider(in: store) == "ChatGPT plan")
+        store.set("Local", forKey: "provider")
+        #expect(EarlierSetup.provider(in: store) == "Ollama", "the list above calls it that")
+        var now = try Self.list(picking: "")
+        #expect(EarlierSetup.whatBecame(of: "ChatGPT plan", now: now) == "xdive can't think with it any more. Gemma 4 E2B on this Mac answers you now. Your saved keys are still here.")
+        now.this_mac.missing = "Not on this Mac yet"
+        #expect(EarlierSetup.whatBecame(of: "Anthropic", now: now) == "Nobody answers you until you pick a model. To go back, pick one of Anthropic's models above. Your saved keys are still here.")
+        store.set(true, forKey: "providerPickedForMe")
+        #expect(EarlierSetup.provider(in: store) == nil, "xdive had picked that one")
+        store.set(false, forKey: "providerPickedForMe")
+        EarlierSetup.forget(in: store)
+        #expect(EarlierSetup.provider(in: store) == nil)
+    }
+}
+
+/// A service that only one test knows, on a port of its own. It keeps what it was asked.
+final class MadeUpService: @unchecked Sendable {
+    struct Question {
+        var line: String
+        var token: String?
+        var body: [String: Any]
+    }
+
+    let url: URL
+    private let door: Int32
+    private let lock = NSLock()
+    private var heard: [Question] = []
+    var questions: [Question] { lock.withLock { heard } }
+
+    init(_ answer: @escaping (Question) -> (Int, String)) throws {
+        let door = socket(AF_INET, SOCK_STREAM, 0)
+        var here = sockaddr_in(), size = socklen_t(MemoryLayout<sockaddr_in>.size)
+        here.sin_family = sa_family_t(AF_INET)
+        here.sin_addr.s_addr = inet_addr("127.0.0.1")
+        try withUnsafeMutablePointer(to: &here) {
+            try $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                try #require(bind(door, $0, size) == 0 && listen(door, 8) == 0 && getsockname(door, $0, &size) == 0)
+            }
+        }
+        self.door = door
+        url = try #require(URL(string: "http://127.0.0.1:\(UInt16(bigEndian: here.sin_port))"))
+        Thread.detachNewThread { [weak self] in
+            while case let line = accept(door, nil, nil), line >= 0 {
+                defer { close(line) }
+                guard let question = Self.read(line) else { continue }
+                self?.lock.withLock { self?.heard.append(question) }
+                let (status, json) = answer(question)
+                let text = "HTTP/1.1 \(status) -\r\nContent-Type: application/json\r\nContent-Length: \(json.utf8.count)\r\nConnection: close\r\n\r\n\(json)"
+                _ = text.withCString { write(line, $0, strlen($0)) }
+            }
+        }
+    }
+
+    deinit { close(door) }
+
+    private static func read(_ line: Int32) -> Question? {
+        var raw = Data(), buffer = [UInt8](repeating: 0, count: 65_536)
+        while case let n = Darwin.read(line, &buffer, buffer.count), n > 0 {
+            raw.append(contentsOf: buffer[..<n])
+            guard let end = raw.range(of: Data("\r\n\r\n".utf8)) else { continue }
+            let head = String(decoding: raw[..<end.lowerBound], as: UTF8.self).components(separatedBy: "\r\n")
+            func header(_ name: String) -> String? { head.first { $0.lowercased().hasPrefix(name + ": ") }.map { String($0.dropFirst(name.count + 2)) } }
+            let body = raw[end.upperBound...]
+            guard body.count >= Int(header("content-length") ?? "0") ?? 0 else { continue }
+            let said = (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+            return Question(line: head[0].components(separatedBy: " HTTP").first ?? "", token: header("authorization"), body: said)
+        }
+        return nil
+    }
+}

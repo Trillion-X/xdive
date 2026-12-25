@@ -285,7 +285,7 @@ import XdiveCore
             .profiles: "Voiceprint, face, silent speech, and custom gestures.",
             .voice: "Microphone, on-device speech, and spoken replies.",
             .harnesses: "Connected harnesses, streaming engines, custom adapters, and context pointers.",
-            .models: "Providers, custom models, harnesses, and agent names.",
+            .models: "Who answers when you talk to xdive, and your API keys.",
             .safety: "Confirmations, emergency stop, and direct control.",
             .shortcuts: "Hotkeys for talking, typing, and stopping everything.",
             .privacy: "Screen sharing scope, local memory, and permissions.",
@@ -362,8 +362,6 @@ import XdiveCore
         defer { store.removePersistentDomain(forName: suite) }
         let state = AppState(store: store)
         state.keyIsSaved = { _ in true }
-        state.provider = "OpenAI"
-        state.model = "gpt-5.4"
         state.status = .connected
         state.activeProfileName = "Alex Mercer"
 

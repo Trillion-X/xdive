@@ -1,28 +1,33 @@
 import CryptoKit
 import Foundation
 
-/// Pure logic for starting the local brain from the app: which provider spec,
-/// which keys, which command, and what to tell the user when it fails.
+/// Pure logic for starting the local brain from the app: which keys, which
+/// command, and what to tell the user when it fails.
 /// The process itself lives in XdiveClient/BrainProcess.swift.
 public enum BrainLaunch {
-    /// A provider the app offers, with the brain's vendor prefix and key name.
-    public struct Provider: Equatable, Sendable {
-        public let name: String  // shown in the UI and stored in UserDefaults
-        public let vendor: String  // brain spec prefix
-        public let keyAccount: String?  // Keychain account = env var name
-        public let defaultModel: String
-        public let keyHint: String  // where to get a key, plain words
-        /// Replays a fixed script without looking at the screen: dry run only.
-        public var scripted: Bool { vendor == "fake" }
+    /// A company whose models can think for xdive, and the Keychain account (= the name of the variable) its key is saved under.
+    public struct Maker: Equatable, Sendable {
+        public let name: String
+        public let account: String
     }
 
-    /// What a change of provider, model or key does to a running setup.
+    /// From `vendors.json`, the rows that the service reads too: everybody with models who needs a key.
+    public static let makers: [Maker] = {
+        let rows = XdiveDataRegistry.loadVendorsDocument()["vendors"] as? [String: [String: Any]] ?? [:]
+        return rows.values.compactMap { row -> (Int, Maker)? in
+            guard row["chat_path"] != nil, let name = row["label"] as? String, let account = (row["key_env"] as? [String])?.first else { return nil }
+            return (row["app_order"] as? Int ?? .max, Maker(name: name, account: account))
+        }
+        .sorted { ($0.0, $0.1.name) < ($1.0, $1.1.name) }.map(\.1)
+    }()
+
+    /// What a change of a key or a voice setting does to a running setup.
     public enum SettingsChange: Equatable, Sendable {
-        /// Nothing is connected (first run): the next connect uses the new settings.
+        /// Nothing is connected: the next connect uses the new settings.
         case nothing
-        /// A brain someone else started: reopen the session (re-applies the mode; Demo = dry run).
+        /// A brain someone else started: reopen the session.
         case reconnect
-        /// The brain the app started: stop it and start it again with the new model and keys.
+        /// The brain the app started: stop it and start it again with the new settings and keys.
         case restart
     }
 
@@ -31,66 +36,21 @@ public enum BrainLaunch {
         return sessionOpen ? .reconnect : .nothing
     }
 
-    /// The mode a session really gets. The Demo model is always a dry run (its
-    /// script would click and type blindly) or Guide (which never acts), and
-    /// Drive needs consent.
-    public static func effectiveMode(requested: InputMode, provider name: String, driveConsent: Bool) -> InputMode {
-        if provider(named: name).scripted { return requested == .guide ? .guide : .dryRun }
-        if requested == .drive && !driveConsent { return .background }
-        return requested
+    /// The mode a session really gets: Drive needs consent.
+    public static func effectiveMode(requested: InputMode, driveConsent: Bool) -> InputMode {
+        requested == .drive && !driveConsent ? .background : requested
     }
 
-    /// Loaded dynamically from canonical `tools/route-model-calls/read-data/vendors.json`
-    /// (`app_order`, `app_display_name`, `default_model`, `key_env`, `key_hint`) — zero hardcoded model lists.
-    public static let providers: [Provider] = {
-        let doc = XdiveDataRegistry.loadVendorsDocument()
-        guard let vendors = doc["vendors"] as? [String: [String: Any]] else {
-            return [
-                Provider(name: ChatGPTPlan.providerName, vendor: "chatgpt", keyAccount: nil, defaultModel: "default", keyHint: "Uses your own Codex CLI (codex login), no API key"),
-                Provider(name: "Demo", vendor: "fake", keyAccount: nil, defaultModel: "demo", keyHint: "A scripted model for a first look: no key, no network"),
-            ]
-        }
-        var rows: [(order: Int, provider: Provider)] = []
-        for (vendorID, row) in vendors {
-            guard let order = (row["app_order"] as? NSNumber)?.intValue else { continue }
-            let displayName = (row["app_display_name"] as? String)
-                ?? (row["label"] as? String)
-                ?? vendorID.capitalized
-            let defaultModel = (row["default_model"] as? String) ?? "default"
-            let keyHint = (row["key_hint"] as? String) ?? ""
-            let keyAccount = (row["key_env"] as? [String])?.first
-            rows.append((
-                order: order,
-                provider: Provider(
-                    name: displayName,
-                    vendor: vendorID,
-                    keyAccount: keyAccount,
-                    defaultModel: defaultModel,
-                    keyHint: keyHint
-                )
-            ))
-        }
-        rows.sort { $0.order < $1.order }
-        return rows.map(\.provider)
-    }()
+    /// Every account of a maker's key (Settings > Models > API keys). The saved ones are handed to the brain the app starts.
+    public static var keyAccounts: [String] { makers.map(\.account) }
 
-    /// Every Keychain account the app can store (Settings > Models > API keys).
-    public static var keyAccounts: [String] { providers.compactMap(\.keyAccount) }
-
-    /// The accounts handed to the brain the app starts: the selected
-    /// provider's key, the Live model's key, and the OpenAI key, which the
-    /// brain uses for push-to-talk speech-to-text and the safety checker (it
-    /// falls back to an offline checker without one). Other saved keys stay
-    /// in the Keychain.
-    public static func brainKeyAccounts(provider name: String, liveProvider: String) -> [String] {
-        let liveVendor = liveProvider.split(separator: ":").first.map { $0.lowercased() } ?? ""
-        let liveKey = XdiveDataRegistry.liveProviderDefaults().keyEnvByVendor[liveVendor]
-        var out: [String] = []
-        for a in [provider(named: name).keyAccount, liveKey, "OPENAI_API_KEY"].compactMap({ $0 }) where !out.contains(a) {
-            out.append(a)
-        }
-        return out
+    /// The account of a key for a server of the person's own. The service makes the same name from the server's id and takes no other
+    /// (`key_name_of_server` in crates/xdive-daemon/src/voice/thinks_with.rs).
+    public static func keyAccount(ofServer id: String) -> String {
+        serverKeys + String(decoding: id.utf8.map { (97...122).contains($0) ? $0 - 32 : $0 == 45 ? 95 : $0 }, as: UTF8.self)
     }
+
+    public static let serverKeys = "BYO_API_KEY_"
 
     /// A model API key the app's own environment may carry (exported in a
     /// shell the app was opened from, or set with launchctl): any `*_API_KEY`
@@ -200,15 +160,9 @@ public enum BrainLaunch {
         return h.finalize()
     }
 
-    /// Plain words when the app talks to a brain it did not start: keys saved
-    /// in the app are not pushed to it.
-    public static func externalBrainNote(brainURL: String, provider name: String, keySaved: Bool) -> String {
-        let p = provider(named: name)
-        var note = "Using the brain already running at \(brainURL)."
-        if let account = p.keyAccount, keySaved {
-            note += " Your \(p.name) key is saved in xdive, but this brain was started outside the app and uses its own environment (\(account))."
-        }
-        return note
+    /// Plain words when the app talks to a brain it did not start: keys saved in the app are not pushed to it.
+    public static func externalBrainNote(brainURL: String, hasKeys: Bool) -> String {
+        "Using the brain already running at \(brainURL)." + (hasKeys ? " It was started outside xdive, so it doesn't get the keys you saved here." : "")
     }
 
     /// Auth schemes beyond Bearer and Basic: after `Authorization:` the token is the word after
@@ -281,38 +235,12 @@ public enum BrainLaunch {
         return t
     }
 
-    /// Every Keychain account a key may be saved under: each provider's, the
-    /// Live models' and any other the app stored (`stored`, read from the
-    /// Keychain). A report scrubs them all: an older brain log may come from
-    /// another provider than the one selected now.
+    /// Every Keychain account a key may be saved under: each maker's and any other the app stored (`stored`, read from the
+    /// Keychain). A report scrubs them all.
     public static func everyKeyAccount(stored: [String]) -> [String] {
         var out: [String] = []
-        let known = providers.compactMap(\.keyAccount) + ["GEMINI_API_KEY", "OPENAI_API_KEY"]
-        for a in known + stored where !a.isEmpty && !out.contains(a) { out.append(a) }
+        for a in keyAccounts + stored where !a.isEmpty && !out.contains(a) { out.append(a) }
         return out
-    }
-
-    public static func provider(named name: String) -> Provider {
-        providers.first { $0.name.lowercased() == name.lowercased() } ?? providers[0]
-    }
-
-    /// What to run once before the Local model works: the exact `ollama pull`
-    /// for the model that will be used (the default when the field is empty).
-    /// xdive never downloads it, so Settings names the command.
-    public static func localPullHint(model: String) -> String {
-        let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        let local = provider(named: "Local")
-        let name = m.isEmpty ? local.defaultModel : m
-        let size = name == local.defaultModel ? " (a 3.3 GB download)" : ""
-        return "Ollama on this Mac. No key, no cloud. Install Ollama, then run ollama pull \(name) once in "
-            + "Terminal\(size). xdive never downloads it for you."
-    }
-
-    /// "OpenRouter" + "google/gemini-3.1-flash-lite" -> "openrouter:google/gemini-3.1-flash-lite".
-    public static func spec(provider name: String, model: String) -> String {
-        let p = provider(named: name)
-        let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
-        return "\(p.vendor):\(m.isEmpty ? p.defaultModel : m)"
     }
 
     /// An absolute WebSocket endpoint from the app's Brain settings.
@@ -517,26 +445,25 @@ public enum BrainLaunch {
     /// Resolves the native arm64 Rust `xdive-daemon` command when available.
     /// Returns `nil` when no native binary is installed.
     public static func rustCommand(install: Install?, bundlePath: String,
-                                   host: String, port: Int, providerSpec: String,
-                                   extraArguments: [String] = [],
+                                   host: String, port: Int, extraArguments: [String] = [],
                                    environment: [String: String] = ProcessInfo.processInfo.environment,
                                    exists: (String) -> Bool) -> Command? {
         _ = environment
         let candidates = rustDaemonCandidates(install: install, bundlePath: bundlePath)
         guard let bin = candidates.first(where: exists) else { return nil }
-        let args = ["serve", "--host", host, "--port", String(port), "--app-provider", providerSpec] + extraArguments
+        let args = ["serve", "--host", host, "--port", String(port)] + extraArguments
         let isBundled = bin.hasPrefix(bundlePath + "/Contents/")
         return Command(executable: bin, arguments: args, bundled: isBundled, isRustDaemon: true)
     }
 
     /// Pick the pure-Rust `xdive-daemon` command. Never falls back to Python or `uv`.
     public static func command(install: Install?, bundlePath: String, uvCandidates: [String],
-                               host: String, port: Int, providerSpec: String, extraArguments: [String] = [],
+                               host: String, port: Int, extraArguments: [String] = [],
                                environment: [String: String] = ProcessInfo.processInfo.environment,
                                exists: (String) -> Bool) throws -> Command {
         _ = uvCandidates
         if let rust = rustCommand(install: install, bundlePath: bundlePath, host: host, port: port,
-                                  providerSpec: providerSpec, extraArguments: extraArguments,
+                                  extraArguments: extraArguments,
                                   environment: environment, exists: exists) {
             return rust
         }
@@ -547,7 +474,7 @@ public enum BrainLaunch {
     public static func tool(install: Install?, bundlePath: String, uvCandidates: [String], arguments: [String],
                             exists: (String) -> Bool) throws -> Command {
         var c = try command(install: install, bundlePath: bundlePath, uvCandidates: uvCandidates, host: "127.0.0.1",
-                            port: 8765, providerSpec: "", exists: exists)
+                            port: 8765, exists: exists)
         c.arguments = arguments
         return c
     }

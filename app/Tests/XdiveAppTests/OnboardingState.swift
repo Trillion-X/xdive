@@ -12,10 +12,7 @@ func onboardingState(loginItem: LaunchAtLogin = LaunchAtLogin()) -> AppState {
     store.removePersistentDomain(forName: suite)
     let s = AppState(store: store, loginItem: loginItem)
     s.keyIsSaved = { _ in false }
-    s.chatgptSignIn = .chatgpt  // no `codex` process in tests
     s.speechModel = ""
-    s.provider = "OpenAI"
-    s.model = "gpt-6-luna"
     s.captureMode = .screen
     s.voiceOn = true
     s.consent = Disclosure.Consent(accepted: Set(s.recipients))

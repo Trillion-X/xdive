@@ -1684,33 +1684,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 Err(msg) => (400, json!({ "ok": false, "error": msg })),
             }
         }
-        ("GET", "/v1/byo/models") | ("GET", "/api/byo/models") => {
-            match state.byo_models_stateful_op("list", &serde_json::Map::new()) {
-                Ok(v) => (200, v),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            }
-        }
-        ("POST", "/v1/byo/models") | ("POST", "/api/byo/models") => {
-            let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            match state.byo_models_stateful_op("save", &map) {
-                Ok(v) => (200, v),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            }
-        }
-        ("DELETE", "/v1/byo/models") | ("DELETE", "/api/byo/models") => {
-            let mut map = serde_json::Map::new();
-            if let Ok(Value::Object(body_map)) = serde_json::from_slice::<Value>(&req.body) {
-                map = body_map;
-            } else if let Some(id) = req.query.get("id") {
-                map.insert("id".to_string(), Value::String(id.clone()));
-            }
-            match state.byo_models_stateful_op("remove", &map) {
-                Ok(v) => (200, v),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            }
-        }
         ("POST", "/v1/moment-tours/publish") | ("POST", "/api/moment-tours/publish") => {
             let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
                 return (400, json!({ "ok": false, "error": "invalid JSON body" }));
@@ -1969,8 +1942,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/voice-stack/register")
         | (_, "/v1/voice-stack/thinks-with")
         | (_, "/api/voice-stack/thinks-with")
-        | (_, "/v1/byo/models")
-        | (_, "/api/byo/models")
         | (_, "/v1/moment-tours/publish")
         | (_, "/api/moment-tours/publish")
         | (_, "/v1/tours/action")

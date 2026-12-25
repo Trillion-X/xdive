@@ -26,22 +26,6 @@ struct CoordinatorChatMessage: Identifiable, Equatable, Sendable {
 
 typealias RoomChatMessage = CoordinatorChatMessage
 
-/// Unified six-surface live projection ensuring Menu Bar, Popover Header, Popover Thread,
-/// Floating Overlay Pill, Settings, and Desk read identical Coordinator status, heard-voice,
-/// and verified speaker identity from one source of truth.
-struct SixSurfaceCoordinatorSnapshot: Equatable, Sendable {
-    let menuBarLabel: BuddyState
-    let isWorking: Bool
-    let workingLabel: String
-    let activeTurnID: String?
-    let overlayPillState: BuddyState
-    let overlayPillLabel: String
-    let heardVoiceActive: Bool
-    let speakerName: String?
-    let speakerVerified: Bool
-    let settingsStatusText: String
-}
-
 /// Live activity phase of the Coordinator surfaced inside the inline popover chat AND header row.
 enum CoordinatorWorkingState: Equatable, Sendable {
     case idle
@@ -532,26 +516,6 @@ final class AppState: ObservableObject {
         }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
-    @Published var provider: String {
-        didSet {
-            defaults.set(provider, forKey: "provider")
-            if !pickingFirstModel { providerPickedForMe = false }  // the user chose: never picked again
-        }
-    }
-    @Published var model: String {
-        didSet {
-            defaults.set(model, forKey: "model")
-            if !pickingFirstModel { providerPickedForMe = false }  // a typed model is kept at the next launch too
-        }
-    }
-    /// The provider came from `ModelChoice.firstWorking`, not from the user,
-    /// so a better one found later (a Codex sign-in, a pulled Ollama model)
-    /// may replace it. Any choice the user makes clears it.
-    var providerPickedForMe: Bool {
-        get { defaults.object(forKey: "providerPickedForMe") as? Bool ?? false }
-        set { defaults.set(newValue, forKey: "providerPickedForMe") }
-    }
-    var pickingFirstModel = false
     @Published var driveConsent: Bool { didSet { defaults.set(driveConsent, forKey: "driveConsent"); if !driveConsent && mode == .drive { mode = .background } } }
     /// Ask before sending, deleting, paying or entering credentials (default
     /// on). Off: xdive asks only before quitting an app or closing a window
@@ -1224,19 +1188,13 @@ final class AppState: ObservableObject {
     @Published var liveProvider: String { didSet { defaults.set(liveProvider, forKey: "liveProvider") } }
     /// One line about the brain: who runs it, or what went wrong, in plain words.
     @Published var brainNote: String?
-    /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
-    @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
     /// The beat the first minute stopped at (`FirstMinute.Beat`), so it goes on there: macOS closes the app for Screen Recording.
     var firstMinuteBeat: String? {
         get { defaults.string(forKey: "onboardingStep") }
         set { defaults.set(newValue, forKey: "onboardingStep") }
     }
-    /// The first-run dry run: nil = not run, else what happened.
-    @Published var demo: DemoState = .idle
     /// The first minute, until the person agreed to what is sent: only the service runs (`serveOnly`).
     private(set) var servesOnly = false
-
-    enum DemoState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
 
     let defaults: UserDefaults
     let overlay: OverlayController
@@ -1251,35 +1209,10 @@ final class AppState: ObservableObject {
     var savedKeyAccounts: () -> [String] = { KeychainStore.accounts() }
     /// Is a key saved for this account (existence only); `--shot` answers without the Keychain.
     var keyIsSaved: (String) -> Bool = { AppState.keyPresence.has($0) }
-    /// Remembered for a few seconds: the popover's model card asks on every redraw.
+    /// Remembered for a few seconds.
     static let keyPresence = KeyPresence(lookup: { KeychainStore.has(account: $0) })
     /// This app's own grants, read without prompting; replaced in tests.
     var readPermissions: () -> InputReadiness.Permissions = { PermissionsModel.current }
-    /// Models Ollama has pulled on this Mac (loopback only, no proxy); replaced in tests.
-    lazy var listOllamaModels: (@escaping ([String]) -> Void) -> Void = { [unowned self] done in
-        AppState.pulledOllamaModels(done: done)
-    }
-    /// `codex login status` into `chatgptSignIn`; replaced in tests (no process runs).
-    lazy var checkCodexSignIn: (@escaping () -> Void) -> Void = { [unowned self] done in
-        self.checkChatGPTPlan(then: done)
-    }
-    /// "Sign in with ChatGPT": where `codex login` stands.
-    @Published var chatgptSigningIn: ChatGPTPlan.SignInProgress = .idle
-    var cancelChatGPTSignIn: (() -> Void)?
-    /// Runs `codex login`; replaced in tests (no process, no browser). Calls
-    /// `page` with a sign-in link it printed and `done(exit code, timed out)`
-    /// on the main queue; returns a cancel action.
-    lazy var runCodexLogin: (CodexLaunch, @escaping (URL) -> Void, @escaping (Int32?, Bool) -> Void) -> () -> Void
-        = { launch, page, done in AppState.codexLogin(launch, page: page, done: done) }
-    /// Where `codex` is and what it runs with; nil when it is not installed. Replaced in tests.
-    lazy var findCodex: () -> CodexLaunch? = { AppState.codexLaunch() }
-    /// Restart our brain so its Codex app-server reads a new sign-in; replaced in tests.
-    lazy var restartBrainForNewSignIn: () -> Void = { [unowned self] in
-        DispatchQueue.global().async { [self] in
-            brain.stop()
-            DispatchQueue.main.async { self.connect() }  // connect() still waits for the disclosure
-        }
-    }
     /// The missing permission the card shows, and its next check.
     private var permissionShown: InputReadiness.Problem?
     private var permissionWatch: DispatchWorkItem?
@@ -1293,12 +1226,10 @@ final class AppState: ObservableObject {
             InputReadiness.write(status)
         }
     }
-    /// `--self-test` sessions: no screen capture (plain gray frames instead),
-    /// no input tap, no Drop flight and no voice, so its dry run asks for no
-    /// permission, records nothing, draws nothing on screen and stays silent.
+    /// `--self-test` sessions: no screen capture (plain gray frames instead), no input tap, no Drop flight and no voice, so they
+    /// ask for no permission, record nothing, draw nothing on screen and stay silent.
     var quietSessions = false
     var pendingText: [PendingText] = []
-    var forcedMode: InputMode?
     var session: ClientSession?
     let mic: any MicrophoneStreaming
     var audioSeq: UInt32 = 0
@@ -1359,33 +1290,6 @@ final class AppState: ObservableObject {
         }
         if let savedHeight = d.object(forKey: Self.popoverCustomHeightKey) as? NSNumber, savedHeight.doubleValue > 0 {
             popoverCustomHeight = PopoverView.clampedHeight(CGFloat(savedHeight.doubleValue))
-        }
-        if let saved = d.string(forKey: "provider") {
-            provider = saved
-            model = d.string(forKey: "model") ?? BrainLaunch.provider(named: saved).defaultModel
-        } else if Self.existingInstall(d) {
-            // An install from before the first-model pick saved the provider
-            // only when it changed: its implicit choice was OpenAI. Keep it
-            // (and save it), so the consent it gave names the same company.
-            let kept = d.string(forKey: "model") ?? "gpt-6-luna"
-            provider = "OpenAI"
-            model = kept
-            d.set("OpenAI", forKey: "provider")
-            d.set(kept, forKey: "model")
-        } else {
-            // Never chosen: the first model that works with what is already on
-            // this Mac (saved keys now; the Codex and Ollama checks refine it
-            // in pickFirstModel). Nothing is sent before the disclosure names
-            // this provider's company.
-            let first = ModelChoice.firstWorking(keySaved: { AppState.keyPresence.has($0) }, chatgpt: .unchecked,
-                                                 ollamaModels: [])
-            provider = first.provider
-            model = first.model
-            // didSet does not run in init: save the pick, or the next launch
-            // would see an existing install and fall back to OpenAI.
-            d.set(first.provider, forKey: "provider")
-            d.set(first.model, forKey: "model")
-            d.set(true, forKey: "providerPickedForMe")
         }
         driveConsent = d.bool(forKey: "driveConsent")
         confirmRisky = d.object(forKey: "confirmRisky") as? Bool ?? true
@@ -1580,8 +1484,6 @@ final class AppState: ObservableObject {
             UserDefaults(suiteName: "com.apple.HIToolbox")?.array(forKey: "AppleEnabledInputSources") as? [[String: Any]])
     }
 
-    var providerSpec: String { BrainLaunch.spec(provider: provider, model: model) }
-
     /// Voice flags for the brain we start (a brain someone else runs keeps its own).
     /// The voice is set to stay on this Mac: the Whisper server or a speech
     /// model downloaded in Settings > Voice. Live, which streams the mic, stays off.
@@ -1632,30 +1534,6 @@ final class AppState: ObservableObject {
         return MenuBarActivity(label: effectiveLabel, microphoneOpen: listening || live)
     }
 
-    /// Snapshot projecting live room status, heard-voice, and verified speaker across surfaces.
-    var sixSurfaceSnapshot: SixSurfaceCoordinatorSnapshot {
-        let mba = menuBarActivity
-        let settingsStatus: String = {
-            if listeningOff { return "Listening paused" }
-            if listening || live {
-                return "Listening"
-            }
-            return status == .connected || !actors.isEmpty ? "Ready" : "Offline"
-        }()
-        return SixSurfaceCoordinatorSnapshot(
-            menuBarLabel: mba.displayLabel,
-            isWorking: false,
-            workingLabel: "",
-            activeTurnID: nil,
-            overlayPillState: overlay.model.state,
-            overlayPillLabel: overlay.model.labelText,
-            heardVoiceActive: heardVoiceActive || listening || live,
-            speakerName: activeSpeakerName,
-            speakerVerified: activeSpeakerVerified,
-            settingsStatusText: settingsStatus
-        )
-    }
-
     /// A capture change takes effect on a fresh session.
     func captureChanged(_ changed: Bool) {
         guard changed, session != nil else { return }
@@ -1670,7 +1548,7 @@ final class AppState: ObservableObject {
         wantsLive = false
         if liveWanted {
             setLive(true)  // connects too when needed
-        } else if wanted || !pendingText.isEmpty || demo == .running {
+        } else if wanted || !pendingText.isEmpty {
             connect()
         }
     }
@@ -1681,17 +1559,21 @@ final class AppState: ObservableObject {
         consent.accepted == nil ? nil : Disclosure.newRecipientsLine(consent.unaccepted(recipients))
     }
 
-    /// What the session gets: Demo forces dry run whatever the mode switch says.
-    var effectiveMode: InputMode {
-        BrainLaunch.effectiveMode(requested: forcedMode ?? mode, provider: provider, driveConsent: driveConsent)
+    /// What the session gets.
+    var effectiveMode: InputMode { BrainLaunch.effectiveMode(requested: mode, driveConsent: driveConsent) }
+
+    /// Keychain accounts handed to the service the app starts, as environment variables of that process only: the keys of everybody
+    /// whose models can think for xdive, so that a pick counts from the next answer on, those of the person's own servers, and those of
+    /// added harnesses.
+    var keyAccountsForBrain: [String] {
+        BrainLaunch.keyAccounts + savedKeyAccounts().filter { $0.hasPrefix(BrainLaunch.serverKeys) }
+            + harnessKeyAccounts.filter { !BrainLaunch.keyAccounts.contains($0) }
     }
 
-    /// Keychain accounts handed to the brain we start, as environment variables
-    /// of that process only: the selected provider's, the Live model's, and
-    /// OpenAI's (speech-to-text, safety checker). Read only for our own brain.
-    var keyAccountsForBrain: [String] {
-        let own = BrainLaunch.brainKeyAccounts(provider: provider, liveProvider: LiveProviders.forApp(liveProvider))
-        return own + harnessKeyAccounts.filter { !own.contains($0) }
+    /// A key was saved: the service starts again with it.
+    func keySaved() {
+        AppState.keyPresence.clear()
+        brainSettingsChanged()
     }
 
     /// Names of the saved keys that harnesses the person added need; the service hands each harness only its own.
@@ -1705,9 +1587,7 @@ final class AppState: ObservableObject {
 
     /// What to say when the app uses a brain it did not start.
     var externalBrainNote: String {
-        let account = BrainLaunch.provider(named: provider).keyAccount
-        return BrainLaunch.externalBrainNote(brainURL: brainURL, provider: provider,
-                                             keySaved: account.map { KeychainStore.has(account: $0) } ?? false)
+        BrainLaunch.externalBrainNote(brainURL: brainURL, hasKeys: BrainLaunch.keyAccounts.contains(where: keyIsSaved))
     }
 
     /// Checks this app's own permissions for a request, records what it found
@@ -1774,18 +1654,8 @@ final class AppState: ObservableObject {
 
     /// Writes the status file `xdive-client doctor` reads (no keys, no text).
     func recordStatus(_ permissions: InputReadiness.Permissions? = nil) {
-        let account = BrainLaunch.provider(named: provider).keyAccount
-        let key = account.map { keyIsSaved($0) ? "saved" : "missing" } ?? "not-needed"
         recordReadiness(InputReadiness.Status(checkedAt: Date(), appPath: Bundle.main.bundlePath,
-                                              permissions: permissions ?? currentPermissions(), provider: provider,
-                                              modelKey: key, talkShortcutProblem: shortcutNote))
-    }
-
-    /// Plain-words check before a real run: does the picked provider have a key?
-    var missingKey: String? {
-        let p = BrainLaunch.provider(named: provider)
-        guard let account = p.keyAccount, !KeychainStore.has(account: account) else { return nil }
-        return "\(p.name) needs a key. Paste it in Settings > Models."
+                                              permissions: permissions ?? currentPermissions(), talkShortcutProblem: shortcutNote))
     }
 
     var current: TaskRecord? { tasks.first { $0.state == "active" } }
@@ -1820,7 +1690,7 @@ final class AppState: ObservableObject {
             endLiveWithoutSession()
             return
         }
-        servesOnly = false  // from now on the service has the chosen model and its keys
+        servesOnly = false  // from now on the service has its keys
         status = .connecting
         guard autoStartBrain, BrainLaunch.localEndpoint(url.absoluteString) != nil else {
             brainNote = brain.running ? nil : externalBrainNote  // keys are never pushed to a brain we did not start
@@ -1867,7 +1737,7 @@ final class AppState: ObservableObject {
         }
         let accounts = self.brainAccounts
         let read = self.brainKeys
-        self.brain.ensure(brainURL: url, providerSpec: self.brainProviderSpec, arguments: self.brainArguments,
+        self.brain.ensure(brainURL: url, arguments: self.brainArguments,
                           keys: { read(accounts) }, done: done)
     }
 
@@ -1880,7 +1750,7 @@ final class AppState: ObservableObject {
         overlay.model.showError("No brain to talk to: Live is off")
     }
 
-    /// A key or the model changed: restart the brain we started so it picks them up.
+    /// A key or a voice setting changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
         // The first connect after the consent starts it with what is chosen by then.
         guard disclosureAccepted, !servesOnly else { return }
@@ -1888,7 +1758,7 @@ final class AppState: ObservableObject {
         case .nothing:
             return
         case .reconnect:
-            connect()  // re-apply the effective mode (Demo = dry run)
+            connect()
         case .restart:
             DispatchQueue.global().async { [self] in
                 brain.stop()
@@ -1900,32 +1770,8 @@ final class AppState: ObservableObject {
     /// Is the brain this app started running; replaced in tests.
     lazy var brainIsRunning: () -> Bool = { [unowned self] in self.brain.running }
 
-    /// Applies a provider or model change; replaced in tests to count calls.
-    lazy var applyBrainSettings: () -> Void = { [unowned self] in self.brainSettingsChanged() }
-
-    /// The person picks who thinks. The running brain and session switch at
-    /// once, so frames never keep going to the old company while the menu bar
-    /// names the new one; before the consent nothing is connected and nothing
-    /// else happens. ChatGPT plan restarts through `setUseChatGPTPlan`.
-    func chooseModel(_ name: String) {
-        providerPickedForMe = false  // the user chose, even the card the app had picked
-        if name == ChatGPTPlan.providerName { setUseChatGPTPlan(true); return }
-        guard provider != name else { return }
-        if name == "Demo" {
-            useDemoModel()
-        } else {
-            provider = name
-            model = ModelChoice.preselectedModel(provider: name)
-        }
-        applyBrainSettings()
-    }
-
     func failPending(_ why: String) {
         pendingText.removeAll()
-        if demo == .running {
-            demo = .failed(why)
-            forcedMode = nil  // the next session uses the mode the user picked
-        }
     }
 
     func openSession(at url: URL) {
@@ -2222,7 +2068,6 @@ final class AppState: ObservableObject {
         }
         s.events.say = { [weak self] text in
             guard let self else { return }
-            self.demoSaid = text
             self.showAnswer(text)
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty, !trimmed.hasPrefix("Sent to ") else { return }
@@ -3292,37 +3137,10 @@ final class AppState: ObservableObject {
         }
     }
 
-    // MARK: - First-run dry run
-
-    var demoSaid = ""
-    var demoTaskID: String?
-
-    /// The scripted model: no key, no network.
-    func useDemoModel() {
-        provider = "Demo"
-        model = BrainLaunch.provider(named: "Demo").defaultModel
-    }
-
-    /// A safe first run: a dry-run session (nothing is posted to any app) with
-    /// the picked model, or the scripted Demo model when no key is set.
-    func runDemo() {
-        if let missing = missingKey {
-            demo = .failed(missing + " Or go back and pick the Demo model.")
-            return
-        }
-        demo = .running
-
-        demoSaid = ""
-        demoTaskID = nil
-        forcedMode = .dryRun
-        pendingText = ["Find the most obvious button on screen and say what it does. Dry run: do not change anything."]
-        connect()
-    }
-
     // MARK: - Only the service
 
-    /// Before the person agreed to what is sent, only the service runs, with the Demo model and no keys, so that everybody at
-    /// work has a cursor. No session opens: nothing is captured and nothing is sent. False: from now on it is as chosen.
+    /// Before the person agreed to what is sent, only the service runs, without a key, so that everybody at work has a cursor.
+    /// No session opens: nothing is captured and nothing is sent. False: from now on it is as chosen.
     func serveOnly(_ only: Bool = true) {
         servesOnly = only
         guard only, autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else { return }
@@ -3338,8 +3156,6 @@ final class AppState: ObservableObject {
 
     /// Keychain accounts read for the service we start: none while it only serves.
     var brainAccounts: [String] { servesOnly ? [] : keyAccountsForBrain }
-    /// The model the service we start gets.
-    var brainProviderSpec: String { servesOnly ? BrainLaunch.spec(provider: "Demo", model: "") : providerSpec }
 
     /// A session that captures nothing: plain gray frames, no input tap, no
     /// voice and no Keychain read, and nothing drawn on the screen (the self-test).
@@ -3354,19 +3170,6 @@ final class AppState: ObservableObject {
         cfg.speechKey = { nil }
         cfg.onDeviceSpeech = nil
         return cfg
-    }
-
-    /// Called from task updates; finishes the demo and returns to the chosen mode.
-    func demoProgress(_ t: TaskUpdated) {
-        guard demo == .running else { return }
-        if demoTaskID == nil { demoTaskID = t.task_id }
-        guard t.task_id == demoTaskID, t.state == "done" || t.state == "stopped" else { return }
-        let key = TaskBook.run(session: brainSession, task: t.task_id)
-        let planned = tasks.first { $0.run == key }?.steps.count ?? 0
-        demo = t.state == "done" ? .done(planned: planned, said: demoSaid)
-            : .failed(t.notes?.last ?? "The dry run stopped before it finished.")
-        forcedMode = nil
-        connect()
     }
 
     /// Optional hook invoked when a pending confirmation is approved from the popover CTA.
@@ -4157,7 +3960,7 @@ final class AppState: ObservableObject {
 
     func showAnswer(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty, forcedMode == nil else { return }  // the first-run dry run shows its own result
+        guard !t.isEmpty else { return }
         answer = t
         answerNote = nil
         answerIsProblem = false
@@ -4280,16 +4083,15 @@ final class AppState: ObservableObject {
         let prevState = tasks.first(where: { $0.run == key })?.state
         if t.state == "done" || t.state == "stopped", let id = Int(t.task_id) { watchLinks.removeValue(forKey: id) }
         TaskBook.update(t, session: brainSession, mode: effectiveMode.rawValue, in: &tasks)
-        if t.state == "done" && prevState != "done" && forcedMode == nil {
+        if t.state == "done" && prevState != "done" {
             triggerSoundCue(.agentFinished)
         }
         // Task ids restart with each brain session; this set is cleared on connect.
-        if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: forcedMode != nil),
+        if MemoryPolicy.remembers(t, memoryOn: companion.memoryEnabled, firstRun: false),
            rememberedTaskIDs.insert(t.task_id).inserted {
             remember(task: t.title)
         }
         HistoryStore.save(tasks, session: brainSession)
-        demoProgress(t)
     }
 
     func commandDone(_ c: WireCommand, _ out: ExecOutcome) {
