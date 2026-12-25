@@ -2,8 +2,8 @@
 //
 // PURPOSE
 //   Nothing has to move or redraw where nobody can see it. macOS says when a window is closed, covered, hidden or on
-//   another Space, and a phone when its app is put away. These parts listen, so what is inside rests, and catches up when
-//   it can be seen again.
+//   another Space, a phone when its app is put away, and a watch when the wrist goes down. These parts listen, so what is
+//   inside rests, and catches up when it can be seen again.
 //
 // NON-NEGOTIABLE INVARIANTS
 //   1. Motion that never ends goes through `TimelineWhileSeen`. An animation with `repeatForever` and a plain `TimelineView`
@@ -13,6 +13,8 @@
 
 #if os(macOS)
 import AppKit
+#elseif os(watchOS)
+import WatchKit
 #else
 import UIKit
 #endif
@@ -114,7 +116,7 @@ public struct ObservedWhileSeen<Object: ObservableObject>: DynamicProperty {
     }
 
     nonisolated public func update() {
-        MainActor.assumeIsolated { follower.follow(wrappedValue, while: sight) }
+        onTheMainThread { follower.follow(wrappedValue, while: sight) }
     }
 
     @MainActor private final class Follower: ObservableObject {
@@ -127,7 +129,7 @@ public struct ObservedWhileSeen<Object: ObservableObject>: DynamicProperty {
             guard object !== self.object || sight !== self.sight else { return }
             (self.object, self.sight, following) = (object, sight, [])
             object.objectWillChange.sink { [weak self, weak sight] _ in
-                if sight?.isSeen ?? true { self?.objectWillChange.send() } else { self?.missedAChange = true }
+                onTheMainThread { if sight?.isSeen ?? true { self?.objectWillChange.send() } else { self?.missedAChange = true } }
             }.store(in: &following)
             sight?.changes.sink { [weak self] isSeen in
                 guard let self, isSeen, missedAChange else { return }
@@ -136,6 +138,11 @@ public struct ObservedWhileSeen<Object: ObservableObject>: DynamicProperty {
             }.store(in: &following)
         }
     }
+}
+
+/// An object can change on another thread, and SwiftUI may then draw there. It only warns about that, so this waits its turn.
+private func onTheMainThread(_ work: @escaping @MainActor () -> Void) {
+    if Thread.isMainThread { MainActor.assumeIsolated(work) } else { DispatchQueue.main.async { work() } }
 }
 
 public extension View {
@@ -159,6 +166,8 @@ private struct RefreshesWhenSeen: ViewModifier {
     @State private var timesForward = 0
     #if os(macOS)
     private static let cameForward = NSApplication.didBecomeActiveNotification
+    #elseif os(watchOS)
+    private static let cameForward = WKApplication.didBecomeActiveNotification
     #else
     private static let cameForward = UIApplication.didBecomeActiveNotification
     #endif
@@ -250,6 +259,18 @@ private struct WindowSight: NSViewRepresentable {
 
 private extension NSWindow {
     var canBeSeen: Bool { occlusionState.contains(.visible) }
+}
+#elseif os(watchOS)
+/// Passes on whether the app is in front and the wrist up. It takes no room and draws nothing.
+private struct WindowSight: View {
+    let tell: (Bool) -> Void
+    @Environment(\.scenePhase) private var phase
+
+    init(tell: @escaping (Bool) -> Void) { self.tell = tell }
+
+    var body: some View {
+        Color.clear.frame(width: 0, height: 0).onChange(of: phase, initial: true) { tell(phase == .active) }
+    }
 }
 #else
 /// Passes on whether the app is on the screen, and this in its window. It takes no room and draws nothing.

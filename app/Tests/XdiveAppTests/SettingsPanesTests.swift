@@ -113,6 +113,27 @@ extension OpenedScreensTests {
         #expect(model.drawn[.general] == model.value)
     }
 
+    /// While a change waits for the window's next turn, SwiftUI draws it on whatever thread changes something next. It only warns
+    /// about that, so a part that rests has to take it, too.
+    @Test func aChangeOnAnotherThreadIsDrawnAndEndsNothing() async throws {
+        let plain = ChangesAnywhere(), watched = ChangesAnywhere()
+        let window = hidden(DrawsBoth(plain: plain, watched: watched), size: CGSize(width: 60, height: 60))
+        try await settle(window)
+        for value in 1...5 {
+            watched.value = value
+            let changed = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                plain.value = value
+                watched.value = -value
+                changed.signal()
+            }
+            _ = changed.wait(timeout: .now() + 0.1)
+            try await settle(window)
+            #expect(plain.drawn == value && watched.drawn == -value)
+        }
+        #expect(plain.wasDrawnElsewhere, "or this test shows nothing")
+    }
+
     @Test func aKeptPaneComesBackInTheNewLook() async throws {
         let navigation = SettingsNavigationState(selectedPane: .general)
         let model = Watched()
@@ -266,6 +287,25 @@ private struct WatchedPane: View {
             Watched.colour
         }
     }
+}
+
+/// Not tied to the main thread, like much of the app's own state.
+private final class ChangesAnywhere: ObservableObject, @unchecked Sendable {
+    @Published var value = 0
+    private let lock = NSLock()
+    private var last = 0, elsewhere = false
+    var drawn: Int { lock.withLock { last } }
+    var wasDrawnElsewhere: Bool { lock.withLock { elsewhere } }
+    func draw() -> Int {
+        lock.withLock { (last, elsewhere) = (value, elsewhere || !Thread.isMainThread) }
+        return value
+    }
+}
+
+private struct DrawsBoth: View {
+    @ObservedObject var plain: ChangesAnywhere
+    @ObservedWhileSeen var watched: ChangesAnywhere
+    var body: some View { Color.red.animation(.linear(duration: 0.1), value: plain.draw() + watched.draw()) }
 }
 
 private final class Asked: @unchecked Sendable {
