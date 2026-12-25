@@ -226,7 +226,7 @@ public enum HarnessMCPInstaller {
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
         let format = cfg.format.lowercased()
         guard format == "toml" || format == "yaml" else {
-            let root = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+            let root = JSONText.read(text)
             guard let entry = (root?[cfg.serversKey] as? [String: Any])?["xdive"] as? [String: Any] else { return nil }
             let says = (entry["transport"] as? [String: Any]) ?? entry
             let whole = [says["command"] as? String].compactMap { $0 } + ((says["command"] as? [String]) ?? []) + ((says["args"] as? [String]) ?? [])
@@ -257,7 +257,8 @@ public enum HarnessMCPInstaller {
         }
         do {
             for path in paths {
-                let url = URL(fileURLWithPath: path)
+                // Some people keep their settings elsewhere and have only a link here: the link stays.
+                let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 switch cfg.format.lowercased() {
                 case "toml":
@@ -288,7 +289,7 @@ public enum HarnessMCPInstaller {
     }
 
     private static func installToml(at url: URL, serversKey: String, command: String, args: [String]) throws {
-        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        let existing = try words(at: url)
         let header = "[\(serversKey).xdive]"
         let escapedArgs = args.map { "\"\($0.replacingOccurrences(of: "\"", with: "\\\""))\"" }.joined(separator: ", ")
         let escapedCmd = command.replacingOccurrences(of: "\"", with: "\\\"")
@@ -340,7 +341,7 @@ public enum HarnessMCPInstaller {
     }
 
     private static func installYaml(at url: URL, serversKey: String, command: String, args: [String]) throws {
-        var text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        var text = try words(at: url)
         let escapedArgs = args.map { "\"\($0.replacingOccurrences(of: "\"", with: "\\\""))\"" }.joined(separator: ", ")
         let escapedCmd = command.replacingOccurrences(of: "\"", with: "\\\"")
         let xdiveEntry = [
@@ -388,45 +389,18 @@ public enum HarnessMCPInstaller {
     }
 
     private static func installJSON(spec: MCPConfigSpec, at url: URL, command: String, args: [String]) throws {
-        var root: [String: Any] = [:]
-        if let data = try? Data(contentsOf: url), !data.isEmpty,
-           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            root = parsed
+        let entry: [String: Any] = switch spec.entryStyle {
+        case "opencode_local": ["type": "local", "command": [command] + args, "enabled": true]
+        case "t3_transport": ["enabled": true, "transport": ["type": "stdio", "command": command, "args": args, "env": [Any]()] as [String: Any]]
+        case "stdio_type": ["type": "stdio", "command": command, "args": args]
+        default: ["command": command, "args": args]
         }
-        var servers = (root[spec.serversKey] as? [String: Any]) ?? [:]
-        switch spec.entryStyle {
-        case "opencode_local":
-            servers["xdive"] = [
-                "type": "local",
-                "command": [command] + args,
-                "enabled": true,
-            ] as [String: Any]
-        case "t3_transport":
-            servers["xdive"] = [
-                "enabled": true,
-                "transport": [
-                    "type": "stdio",
-                    "command": command,
-                    "args": args,
-                    "env": [] as [Any],
-                ] as [String: Any],
-            ] as [String: Any]
-        case "stdio_type":
-            servers["xdive"] = [
-                "type": "stdio",
-                "command": command,
-                "args": args,
-            ] as [String: Any]
-        default:
-            servers["xdive"] = [
-                "command": command,
-                "args": args,
-            ] as [String: Any]
-        }
-        root[spec.serversKey] = servers
-        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
-        var str = String(decoding: out, as: UTF8.self)
-        if !str.hasSuffix("\n") { str.append("\n") }
-        try str.write(to: url, atomically: true, encoding: .utf8)
+        try JSONText.put(entry, as: "xdive", in: spec.serversKey, of: words(at: url)).write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// What stands in a settings file: nothing when there is none. One that is there and cannot be read is never taken for empty,
+    /// or xdive's line would replace everything in it.
+    private static func words(at url: URL) throws -> String {
+        FileManager.default.fileExists(atPath: url.path) ? try String(contentsOf: url, encoding: .utf8) : ""
     }
 }
