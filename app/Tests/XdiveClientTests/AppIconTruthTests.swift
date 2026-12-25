@@ -39,7 +39,7 @@ private func ownIcon(of app: URL) throws -> [UInt8] {
         hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0))
     NSGraphicsContext.saveGraphicsState()
     NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
-    NSWorkspace.shared.icon(forFile: app.path).draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels))
+    NSWorkspace.shared.icon(forFile: app.resolvingSymlinksInPath().path).draw(in: NSRect(x: 0, y: 0, width: pixels, height: pixels))
     NSGraphicsContext.restoreGraphicsState()
     return bytes(try #require(bitmap.cgImage))
 }
@@ -90,6 +90,18 @@ struct AppIconTruthTests {
         }
         print("MEASURED installed apps showing their own icon: \(apps.count - wrong.count) of \(apps.count)")
         #expect(wrong.isEmpty)
+    }
+
+    /// Safari stands in the Applications folder as a link, and macOS puts an arrow on a link's icon.
+    @Test func anAppReachedThroughALinkHasNoArrow() async throws {
+        let app = try #require(NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.calculator"))
+        let link = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).app")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: app)
+        defer { try? FileManager.default.removeItem(at: link) }
+        _ = AppIcons.shared.picture(ofAppAt: link.path, size: side)
+        await AppIcons.shared.settle()
+        let picture = try #require(AppIcons.shared.picture(ofAppAt: link.path, size: side)?.cgImage(forProposedRect: nil, context: nil, hints: nil))
+        #expect(try bytes(picture) == ownIcon(of: app))
     }
 
     @Test func nothingIsEverLettersOnAColour() throws {

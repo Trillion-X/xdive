@@ -573,10 +573,15 @@ public final class AppIcons: ObservableObject, @unchecked Sendable {
         await withCheckedContinuation { done in reading.notify(queue: .main) { done.resume() } }
     }
 
+    /// The app's icon as macOS has it. Safari in the Applications folder is only a link, and a link's icon has an arrow on it.
+    public static func icon(ofAppAt path: String) -> NSImage {
+        NSWorkspace.shared.icon(forFile: URL(fileURLWithPath: path).resolvingSymlinksInPath().path)
+    }
+
     /// Drawn at the very pixels it is shown at, from the icon's own drawing for that size: sharp, and nothing is left to
     /// decode on the screen.
     private static func read(_ path: String, size: CGFloat) -> NSImage {
-        let icon = NSWorkspace.shared.icon(forFile: path)
+        let icon = icon(ofAppAt: path)
         let pixels = Int((size * 2).rounded(.up))
         guard let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4,

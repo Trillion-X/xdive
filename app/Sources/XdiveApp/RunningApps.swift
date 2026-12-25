@@ -1,4 +1,5 @@
 import AppKit
+import XdiveClient
 import XdiveCore
 
 /// The apps a person can choose from: those running with a Dock icon, by the names macOS gives them, without xdive.
@@ -15,7 +16,7 @@ enum RunningApps {
     /// The icon of the app with this name, also while it isn't running. The system's empty one when there is no such app.
     static func icon(of name: String) -> NSImage {
         let paths = ["/Applications", "/System/Applications", "/System/Applications/Utilities"].map { "\($0)/\(name).app" }
-        if let path = paths.first(where: FileManager.default.fileExists) { return NSWorkspace.shared.icon(forFile: path) }
+        if let path = paths.first(where: FileManager.default.fileExists) { return AppIcons.icon(ofAppAt: path) }
         return NSWorkspace.shared.runningApplications.first { $0.localizedName == name }?.icon ?? NSWorkspace.shared.icon(for: .application)
     }
 }

@@ -262,7 +262,7 @@ struct BigQuestionGround: View {
 #if os(macOS)
 import AppKit
 
-/// Asks a big question in a window of its own, or as a sheet over another one, and waits for the answer.
+/// Asks a big question in a window of its own, alone or over another one, and waits for the answer.
 @MainActor public enum BigQuestionWindow {
     private static var open: [String: NSWindow] = [:]
 
@@ -284,12 +284,15 @@ import AppKit
             let host = ClickThroughHostingView(rootView: Asked(words: words, hint: hint, text: text, atMost: atMost, thing: thing, window: panel) { given.resume(returning: $0) })
             panel.contentView = host
             panel.setContentSize(host.fittingSize)
-            if let window { window.beginSheet(panel) } else {
-                if let room = NSScreen.main?.visibleFrame { panel.setFrameOrigin(NSPoint(x: room.midX - panel.frame.width / 2, y: room.midY - panel.frame.height * 0.4)) }
-                panel.makeKeyAndOrderFront(nil)
+            if let room = window?.frame ?? NSScreen.main?.visibleFrame { panel.setFrameOrigin(NSPoint(x: room.midX - panel.frame.width / 2, y: room.midY - panel.frame.height * (window == nil ? 0.4 : 0.5))) }
+            // Not a sheet: macOS lays a plate of its own under one, and its corners look out behind the card's rounder ones.
+            if let window {
+                panel.level = window.level
+                window.addChildWindow(panel, ordered: .above)
             }
+            panel.makeKeyAndOrderFront(nil)
         }
-        if let window { window.endSheet(panel) }
+        window?.removeChildWindow(panel)
         panel.orderOut(nil)
         (panel.escape, open[words.title]) = ({}, nil)
         return given
