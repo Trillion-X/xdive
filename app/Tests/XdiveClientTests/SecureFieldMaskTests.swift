@@ -161,7 +161,7 @@ extension SecureFieldMask.Scan {
         let box = Box()
         m.now = { box.t }
         m.trusted = { box.trusted }
-        m.background = { box.queued.append($0) }
+        m.background = { $0 ? $1() : box.queued.append($1) }
         m.focused = focused
         m.inFocus = { nil }
         (m.windows, m.isRunning) = ({ [] }, { _ in true })
@@ -681,16 +681,82 @@ extension SecureFieldMask.Scan {
         #expect(m.look(.screen(front: 7), since: 10).verdict == .mask([]))
     }
 
+    /// The first scan of app 42 goes on until it is told to end, beside whoever waits for it.
+    func slow() -> (SecureFieldMask, Box, began: DispatchSemaphore, goOn: DispatchSemaphore) {
+        let (m, box) = mask { _ in .none }, began = DispatchSemaphore(value: 0), goOn = DispatchSemaphore(value: 0), password = Typed(1, Self.here, isSecure: true)
+        m.background = { DispatchQueue.global().async(execute: $1) }
+        m.windows = { [Self.its] }
+        m.scan = { _ in began.signal(); goOn.wait(); return .init(fields: [password.field!]) }
+        return (m, box, began, goOn)
+    }
+
     @Test func whoeverComesWhileAnAppIsScannedForTheFirstTimeWaitsToo() {
-        let (m, _) = mask { _ in .none }
-        let began = DispatchSemaphore(value: 0), goOn = DispatchSemaphore(value: 0)
-        m.scan = { _ in began.signal(); goOn.wait(); return .init(rects: [Self.here]) }
-        let first = DispatchGroup()
-        DispatchQueue.global().async(group: first) { _ = m.look(.app(42)) }
-        began.wait()
-        DispatchQueue.global().asyncAfter(deadline: .now() + 0.05) { goOn.signal() }
+        let (m, _, _, goOn) = slow()
+        m.firstWait = 0
+        #expect(m.look(.app(42)).verdict == .hold(.appUnknown))
+        m.firstWait = 600  // so that no slow Mac makes this one red
+        goOn.signal()
         #expect(m.look(.app(42)).verdict == .mask([Self.here]))
-        first.wait()
+    }
+
+    /// On a busy Mac an app may take long to say what is in it, and one that hangs never does.
+    @Test func nothingOfAnAppIsSeenHoweverLongItsFirstScanTakes() {
+        let (m, box, began, goOn) = slow()
+        m.firstWait = 0.01
+        func isBlack(_ found: SecureFieldMask.Found) -> Bool { found.known == [Self.its.rect] && found.servesOnce }
+        for t in [0, 0.5, 2.9] {
+            box.t = t
+            let found = m.look(.screen(front: 42))
+            #expect(found.verdict == .hold(.appUnknown) && isBlack(found), "black for a friend, and an AI waits")
+        }
+        for t in [3.0, 60] {
+            box.t = t
+            let found = m.look(.screen(front: 42))
+            #expect(found.verdict == .mask([Self.its.rect]) && isBlack(found), "an AI sees the rest by now")
+            #expect(m.look(.app(42)).verdict == .hold(.appUnknown), "here there is no rest")
+        }
+        began.wait()
+        #expect(began.wait(timeout: .now()) == .timedOut, "one scan at a time")
+        goOn.signal()
+        m.firstWait = 600
+        #expect(m.look(.app(42)).verdict == .mask([Self.here]) && m.look(.screen(front: 42)).verdict == .mask([Self.here]))
+    }
+
+    @Test func anAppThatStoppedAnsweringStaysBlackUntilItAnswers() {
+        let (m, box) = mask { _ in .none }, password = Typed(1, Self.here, isSecure: true)
+        var cut = SecureFieldMask.Scan(fields: [], isPart: true, isCut: true)
+        m.windows = { [Self.its] }
+        m.scan = { _ in cut }
+        func look(at t: Double) -> SecureFieldMask.Found {
+            box.t = t
+            _ = m.look(.screen(front: 42))
+            while !box.queued.isEmpty { box.queued.removeFirst()() }
+            return m.look(.screen(front: 42))
+        }
+        for t in [0, 2.9] { #expect(look(at: t).verdict == .hold(.appUnknown)) }
+        for t in [3.1, 60, 600] { #expect(look(at: t).verdict == .mask([Self.its.rect])) }
+        cut = .init(fields: [password.field!])
+        #expect(look(at: 601).verdict == .mask([Self.here]))
+        // Once it is known it stays so. It only says nothing new while it hangs.
+        cut = .init(fields: [], isPart: true, isCut: true)
+        #expect(look(at: 700).verdict == .mask([Self.here]))
+    }
+
+    @Test func rowsOutOfSightAreScannedNowAndThenAndWhenAWindowOpens() {
+        let (m, box) = mask { _ in .none }, below = Typed(1, Self.further, isSecure: true), here = Typed(2, Self.here, isSecure: true)
+        var open = [Self.its], all = [Double]()
+        m.windows = { open }
+        m.scan = { _ in .init(fields: [here.field!], isShort: true) }
+        m.scanAll = { _ in all.append(box.t); box.t += 0.1; return .init(fields: [below.field!], capped: true, isPart: true, isCut: true) }
+        func look() -> Set<CGFloat> { Set(m.look(.screen(front: 42)).known.map(\.minY)) }
+        #expect(look() == [Self.here.minY, Self.further.minY])
+        for t in 1...20 {
+            box.t = Double(t)
+            if t == 5 { open.append(Window(id: 9, pid: 42, rect: Self.its.rect)) }
+            #expect(look() == [Self.here.minY, Self.further.minY])
+            while !box.queued.isEmpty { box.queued.removeFirst()() }
+        }
+        #expect(all == [0, 5, 16])
     }
 
     @Test func anAppBehindIsScannedWhenSomethingChangesInItsWindows() {
