@@ -47,12 +47,15 @@ struct GuideCard: Equatable {
     deinit { task?.cancel() }
 }
 
+/// A screen: all of it, and what of it may be covered. The menu bar belongs to it and may not be.
+struct GuideScreen: Equatable { var all, free: CGRect }
+
 /// Where things are here. Places are in the points all screens share.
 @MainActor protocol GuideGround: AnyObject {
-    /// xdive's icon in the menu bar, the popover while it is open, and what may be covered of each screen.
+    /// xdive's icon in the menu bar, the popover while it is open, and the screens, the main one first.
     var icon: CGRect? { get }
     var popover: CGRect? { get }
-    var screens: [CGRect] { get }
+    var screens: [GuideScreen] { get }
 }
 
 /// xdive's own cursor when it shows somebody something: it flies out of a lamp or its icon, stands beside what it means, and says it.
@@ -110,7 +113,7 @@ struct GuideCard: Equatable {
     /// Where it stands when it means nothing in particular: under its icon, or where the person put it.
     var home: CGPoint {
         if let chosen { return chosen }
-        let screen = ground?.icon.map(screen) ?? ground?.screens.first ?? .zero
+        let screen = ground?.icon.map(screen) ?? ground?.screens.first?.free ?? .zero
         let icon = ground?.icon ?? CGRect(x: screen.maxX - 200, y: screen.minY, width: 0, height: 0)
         var tip = CGPoint(x: min(icon.midX + look.x, screen.maxX - wide), y: icon.midY + look.y)
         // Your popover comes first: it makes room for it.
@@ -127,8 +130,10 @@ struct GuideCard: Equatable {
         return (CGPoint(x: min(max(x, screen.minX + wide), screen.maxX - rows.arrow.width - look.edge), y: y), true)
     }
 
+    /// What may be covered of the screen this is on.
     func screen(of thing: CGRect) -> CGRect {
-        ground?.screens.first { $0.contains(CGPoint(x: thing.midX, y: thing.midY)) } ?? ground?.screens.first ?? .zero
+        let screens = ground?.screens ?? []
+        return (screens.first { $0.all.contains(CGPoint(x: thing.midX, y: thing.midY)) } ?? screens.first)?.free ?? .zero
     }
 
     /// The room its card needs beside its arrow, and the tallest one under it.

@@ -162,6 +162,20 @@ import XdiveCore
         #expect(run.guide.light.isDark)
     }
 
+    /// The icon is in the menu bar, which nothing may cover. It belongs to its screen all the same, and there it all happens.
+    @Test func onTheSecondScreenItStaysOnTheSecondScreen() async throws {
+        let run = Run([Self.icon, Self.done]), wide = 1728.0
+        let screens = [0, wide].map { GuideScreen(all: CGRect(x: $0, y: 0, width: wide, height: 1117), free: CGRect(x: $0, y: 33, width: wide, height: 1084)) }
+        (run.world.screens, run.world.icon) = (screens, CGRect(x: wide + 1390, y: 4, width: 30, height: 24))
+        try await run.begin()
+        await run.pass(2)
+        #expect(run.pointer.card?.title == "This is icon." && screens[1].free.contains(run.pointer.glide.current), "\(run.pointer.glide.current)")
+        #expect(screens[1].free.contains(run.pointer.home), "where it lives, too")
+        run.world.facts["open"] = .screens([Self.popover])
+        await run.pass(2)
+        #expect(run.guide.step?.id == "done" && screens[1].free.contains(run.pointer.glide.current), "and what means no place is said in its middle")
+    }
+
     /// A step about keys means no thing: the light falls on the words, and is gone the moment somebody tries the keys.
     @Test func whoTriesTheKeysSeesTheirScreen() async throws {
         let run = Run([Self.step("room", ["keys": "room"], ends: Self.fact("was_in_the_room", ["at_least": 1]))])
@@ -267,6 +281,36 @@ import XdiveCore
         #expect(tours.all.last?.by == "Juno" && tours.problem == "The tour “Old” is left out.")
         tours.hear(nil)
         #expect(tours.all.count == rows.count + 1, "a service that says nothing empties no list")
+    }
+
+    // MARK: Who is here
+
+    /// An AI that waits for you shows no cursor, and is in the room all the same: it isn't called once more. It comes out when a step is
+    /// about its cursor.
+    @Test func whoWaitsForYouIsHereAndComesOutWhenItIsAboutThem() throws {
+        let suite = "ai.xdive.tests.tours.\(UUID().uuidString)", store = try #require(UserDefaults(suiteName: suite)), screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        defer { store.removePersistentDomain(forName: suite) }
+        _ = NSApplication.shared
+        let state = AppState(store: store), cursors = state.overlay.cursors, world = TourInApp(state: state, icon: { nil }, click: {}, popover: { nil }, room: { nil }) { _ in }
+        var now = BuddyModel.now
+        func pass(_ seconds: Double) { for _ in 0..<Int(seconds * 60) { now += 1 / 60; cursors.step(pointer: CGPoint(x: 20, y: 900), now: now) } }
+        #expect(world.facts["ais_here"] == .number(0))
+        state.actors = [ActorSeen(id: "present:Juno", name: "Juno", voice: nil, working_on: nil, speaking: false, provider: "claude", on_call: true, lifecycle: "idle_ready", sessionId: "chat-Juno")]
+        cursors.saw(CursorDesk(screens: [.init(bounds: screen, free: screen)], windows: []), now: now)
+        pass(1)
+        #expect(cursors.shown.isEmpty && world.facts["ais_here"] == .number(1))
+        for who in ["anyone", "Juno"] {
+            let target = Tour.Target(from: .cursor, query: who)
+            #expect(world.place(of: target) == nil)
+            pass(1)
+            #expect(world.place(of: target) != nil && world.facts["ais_here"] == .number(1), "\(who)")
+            world.begins()
+            pass(1)
+            #expect(cursors.shown.isEmpty)
+        }
+        #expect(world.place(of: Tour.Target(from: .cursor, query: "Nobody")) == nil)
+        pass(1)
+        #expect(cursors.shown.isEmpty)
     }
 
     // MARK: xdive's own controls

@@ -27,6 +27,10 @@ import XdiveCore
     private let screen: NSScreen
     /// The screen it plays on.
     var display: CGDirectDisplayID? { (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value }
+    /// That screen is still there, and as big as it was.
+    var hasItsScreen: Bool { display.flatMap(Displays.screen)?.frame.size == stage.size }
+    /// The film plays, or waits for a click.
+    var isFilm: Bool { steps == nil }
     private var stage: ShowStage
     private var clock: ShowClock
     private var windows: [ShowPanel] = []
@@ -166,7 +170,10 @@ import XdiveCore
         begins(passed)
         let picture = steps == nil ? film(at: now, passed) : step(at: now, passed)
         last = now
-        light?.draw(picture, on: floor.paper, scale: floor.paper.contentsScale, above: screen.maximumExtendedDynamicRangeColorComponentValue)
+        if let light { light.draw(picture, on: floor.paper, scale: floor.paper.contentsScale, above: screen.maximumExtendedDynamicRangeColorComponentValue) } else {
+            // A Mac without a graphics card, like one inside another computer: dark all the same, so that every word can be read.
+            floor.layer?.backgroundColor = CGColor(gray: 0, alpha: picture.light.dark)
+        }
         windows.dropFirst().forEach { $0.alphaValue = picture.light.dark }
         if let ends = steps?.ends, now > ends { end() }
     }

@@ -47,7 +47,7 @@ import XdiveCore
         #expect(guide.card?.id == "hello")
         #expect(guide.card?.words.title == "Look who’s on your Mac." && guide.card?.isOnStage == false)
         #expect(guide.pointer.glide.current == guide.pointer.glide.target)
-        #expect(world.screens[0].contains(guide.pointer.glide.current))
+        #expect(world.screens[0].free.contains(guide.pointer.glide.current))
         #expect(world.did.isEmpty, "nothing is done before you say so")
     }
 
@@ -171,7 +171,7 @@ import XdiveCore
         if !Theme.Motion.reduce { #expect(guide.card == nil, "far: it flies there first") }
         SampleFirstMinute.arrive(guide, from: 2)
         #expect(guide.card?.id == "hi" && guide.pointer.onLeft, "at the edge its card hangs to the left")
-        #expect(world.screens[0].contains(guide.pointer.glide.current))
+        #expect(world.screens[0].free.contains(guide.pointer.glide.current))
     }
 
     @Test func aMessageOfYoursCountsAlsoWhenTheyAreGoneMeanwhile() {
@@ -187,24 +187,30 @@ import XdiveCore
         world.isWriting = false
         guide.look(now: 60)
         #expect(guide.card?.words.title == "Juno got your message.")
-        guide.look(now: 59 + look.seconds.asks)
-        #expect(guide.minute.beat == .hi, "an answer may still come")
-        guide.look(now: 61 + look.seconds.asks)
-        #expect(guide.minute.beat == .hands)
+        guide.look(now: 300)
+        #expect(guide.minute.beat == .hi && guide.card?.id == "hi-done", "an answer may still come, and nobody is rushed")
     }
 
-    @Test func itIsQuietUntilYouHadTimeToReadTheirAnswer() {
+    @Test func theirAnswerIsWhatItIsAboutAndItGoesOnWhenYouSaySo() {
         somebodyComes()
         let guide = guide(at: .hi)
         guide.said(to: "Juno")
         guide.look(now: 5)
-        #expect(guide.minute.beat == .hi, "what stood there before is no answer")
+        #expect(guide.card?.id == "hi-done", "what stood there before is no answer")
         world.somebody?.says = "Nice to meet you."
         guide.look(now: 6)
-        guide.look(now: 9 + look.seconds.asks)
-        #expect(guide.minute.beat == .hi && guide.card?.id == "hi-done", "it still stands there to be read")
+        #expect(guide.card?.id == "hi-answered")
         world.somebody?.says = nil
-        guide.look(now: 10 + look.seconds.asks)
+        guide.look(now: 90)
+        #expect(guide.minute.beat == .hi && guide.card?.id == "hi-answered")
+        world.isWriting = true
+        guide.look(now: 91)
+        #expect(guide.card == nil, "you write once more")
+        guide.said(to: "Juno")
+        world.isWriting = false
+        guide.look(now: 92)
+        #expect(guide.card?.id == "hi-done")
+        guide.press()
         #expect(guide.minute.beat == .hands)
     }
 
@@ -307,6 +313,10 @@ import XdiveCore
         #expect(guide(at: .hello, onStage: true).minute.beat == .hello && world.stands == .nobody)
         somebodyComes()
         #expect(guide(at: .hands, onStage: true).somebody == nil && world.stands == .nobody)
+        let hi = self.guide(at: .hi, onStage: true)
+        #expect(world.stands != .nobody)
+        hi.goOn()
+        #expect(hi.minute.beat == .hands && world.stands == .nobody, "whoever stood there goes at once, and not in front of what comes")
         (world.facts, world.voiceToCome) = (.init(somebodyIsHere: true, agreed: true, hands: true, eyes: true, ears: true, hasVoices: true), 0)
         let guide = guide(at: .voice, onStage: true)
         guard case .them(let at, let size)? = world.stands else { Issue.record("whoever gets a voice is there"); return }

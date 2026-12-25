@@ -357,6 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             queue: .main
         ) { [weak self] _ in
             self?.clampFloatingPopoverToVisibleDisplays()
+            MainActor.assumeIsolated { self?.firstMinuteMoves() }
         }
         Task { @MainActor [weak self] in
             await self?.state.partyPresence.refresh()
@@ -413,7 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             looks.begin {
                 guide.look()
                 if state?.tours.running == nil { window.lie(guide.stage == nil ? .byDay : .overTheDark) }
-                guard case .keys? = guide.card?.shows else { return guide.look.seconds.looks }
+                guard case .keys? = guide.card?.shows else { return guide.minute.beat == .hi ? guide.look.seconds.looks / 4 : guide.look.seconds.looks }
                 guide.keysAre(NSEvent.modifierFlags)
                 return 0.05
             }
@@ -423,6 +424,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             try? await Task.sleep(for: .seconds(guide.look.seconds.starts))
             if beat == nil { theatre?.play() } else { theatre?.goOn() }
         }
+    }
+
+    /// Its screen was unplugged or has another size now: it goes on at the same step, where the pointer is.
+    @MainActor private func firstMinuteMoves() {
+        guard let theatre, !theatre.hasItsScreen, let guide = firstMinute?.guide else { return }
+        beginFirstMinute(from: theatre.isFilm ? nil : guide.minute.beat?.rawValue)
     }
 
     /// Opening xdive again (Dock, Finder, Spotlight) opens or focuses the command box,
@@ -1590,6 +1597,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             w.isReleasedWhenClosed = false
             w.center()
             windows[name] = w
+        }
+        // What a tour opens comes to the screen the tour is on.
+        if let screen = shownOn.flatMap(Displays.screen), !screen.frame.contains(NSPoint(x: w.frame.midX, y: w.frame.midY)) {
+            w.setFrameOrigin(NSPoint(x: (screen.visibleFrame.midX - w.frame.width / 2).rounded(), y: (screen.visibleFrame.midY - w.frame.height / 2).rounded()))
         }
         w.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)

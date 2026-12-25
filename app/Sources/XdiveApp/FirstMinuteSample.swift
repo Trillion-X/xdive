@@ -28,7 +28,7 @@ import XdiveCore
     var keysToTalk = Shortcut.modifierOnly([.control, .option]).keyCaps
     var icon: CGRect? = CGRect(x: 1180, y: 5, width: 30, height: 24)
     var popover: CGRect?
-    var screens = [CGRect(x: 0, y: 37, width: 1470, height: 860)]
+    var screens = [GuideScreen(all: CGRect(x: 0, y: 0, width: 1470, height: 956), free: CGRect(x: 0, y: 37, width: 1470, height: 860))]
     /// What it was asked to do, in order.
     private(set) var did: [String] = []
     func forget() { did = [] }
@@ -100,8 +100,9 @@ import XdiveCore
             guide.press()
             world.facts.ears = true
             guide.look(now: 0)
-        case "done":
+        case "done", "answered":
             guide.said(to: "Juno")
+            if then == "answered" { world.somebody?.says = "Let’s start small: what’s on your list today?" }
             guide.look(now: 0)
         case "next", "failed": guide.couldNot("It says: Not logged in. Open it, sign in, and try again.")
         default: break

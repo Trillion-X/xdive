@@ -108,7 +108,7 @@ struct ToursSection: View {
 
     var icon: CGRect? { shownIcon().map(OwnControls.shared) }
     var popover: CGRect? { shownPopover().map { OwnControls.shared($0.frame) } }
-    var screens: [CGRect] { NSScreen.screens.map { OwnControls.shared($0.visibleFrame) } }
+    var screens: [GuideScreen] { NSScreen.screens.map { GuideScreen(all: OwnControls.shared($0.frame), free: OwnControls.shared($0.visibleFrame)) } }
 }
 
 /// A tour on this computer: where the things of `tour-words.json` are, what presses them, and what is true now.
@@ -130,11 +130,22 @@ struct ToursSection: View {
         controls.read(true)
     }
 
-    deinit { let controls = controls; Task { @MainActor in controls.read(false) } }
+    deinit {
+        let controls = controls, cursors = state.overlay.cursors
+        Task { @MainActor in
+            controls.read(false)
+            cursors.keep(nil)
+        }
+    }
 
     // MARK: What is true
 
     private var cursors: [LiveCursor] { state.overlay.cursors.shown.filter(\.here) }
+    /// The AIs that are in the room. One that waits for you has no cursor to be seen, and hears you all the same.
+    private var inTheRoom: [ActorSeen] {
+        let connected = state.connectedActorNames
+        return ActiveActors.strip(from: state.actors, connectedNames: connected).visible.filter { ActiveActors.isOnCall($0, connectedNames: connected) }
+    }
 
     var facts: [String: TourFact] {
         let isCircled = !state.overlay.hand.rings.isEmpty, isInRoom = room()?.isOpen == true
@@ -144,7 +155,7 @@ struct ToursSection: View {
         let ais = cursors.filter { $0.whose == nil }, share = state.surfaceShare
         return [
             "open": .screens(OwnControls.open.sorted()),
-            "ais_here": .number(ais.count),
+            "ais_here": .number(Set(ais.map(\.actor.id) + inTheRoom.map(\.id)).count),
             "friends_here": .number(cursors.count - ais.count),
             "link_handed_out": .yes(share.isLive),
             "drawing": .yes(state.overlay.screenLayer.isInteractive),
@@ -162,6 +173,7 @@ struct ToursSection: View {
     func begins() {
         before = (state.written.times, state.itemsDrawn, circled, rooms, Dictionary(cursors.compactMap { one in one.says.map { (one.id, $0) } }) { $1 })
         (found, front) = (nil, NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        state.overlay.cursors.keep(nil)
     }
 
     var isCovered: Bool {
@@ -187,13 +199,12 @@ struct ToursSection: View {
         }
     }
 
-    /// Somebody's cursor with its card: an AI's, a friend's, or that of one by name.
+    /// Somebody's cursor with its card: an AI's, a friend's, or that of one by name. An AI that waits comes out for it.
     private func cursor(_ who: String) -> CGRect? {
-        let one = switch who {
-        case "anyone": cursors.first { $0.whose == nil && $0.says != nil } ?? cursors.first { $0.whose == nil }
-        case "friend": cursors.first { $0.whose != nil }
-        default: cursors.first { $0.name.localizedCaseInsensitiveCompare(who) == .orderedSame }
-        }
+        if who == "friend" { return cursors.first { $0.whose != nil }?.touchFrame(cursorLook) }
+        func isMeant(_ name: String) -> Bool { who == "anyone" || name.localizedCaseInsensitiveCompare(who) == .orderedSame }
+        let ais = cursors.filter { isMeant($0.name) && (who != "anyone" || $0.whose == nil) }, one = ais.first { $0.says != nil } ?? ais.first
+        state.overlay.cursors.keep(one?.actor.id ?? inTheRoom.first { isMeant(ActiveActors.shortName(for: $0.name)) }?.id)
         return one?.touchFrame(cursorLook)
     }
 

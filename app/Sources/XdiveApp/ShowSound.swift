@@ -16,6 +16,9 @@ import QuartzCore
     /// How loud each piece is, where that goes, and how fast.
     private var levels: [Piece: (now: Float, to: Float, aSecond: Float)] = [:]
     private(set) var isRunning = false
+    /// Since when each piece plays, and whether it goes round.
+    private var began: [Piece: (at: Double, again: Bool)] = [:]
+    private var moves: (any NSObjectProtocol)?
     /// Four bells can ring at once.
     private var ringers: [AVAudioPlayerNode] = []
     private var rings = 0
@@ -40,6 +43,15 @@ import QuartzCore
         }
         engine.mainMixerNode.outputVolume = isOn ? 1 : 0
         engine.prepare()
+        moves = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.goesOn() }
+        }
+    }
+
+    /// The sound moved, for example into your AirPods. macOS stops everything then, so each piece goes on where it would be by now.
+    private func goesOn() {
+        guard isRunning else { return }
+        for (piece, one) in began { if let level = levels[piece], level.now > 0 || level.to > 0 { play(piece, at: one.at, again: one.again, level: level.now, to: level.to, aSecond: level.aSecond) } }
     }
 
     /// Seconds from a sound being played to being heard. Loudspeakers without a wire need some, and the picture waits for them.
@@ -56,20 +68,24 @@ import QuartzCore
     /// Nothing is heard yet. The first start takes a moment, and nobody should see that.
     func wake() { _ = run() }
 
-    /// Plays a piece at a moment of the clock pictures go by (`CACurrentMediaTime`).
-    func play(_ piece: Piece, at host: Double, again: Bool = false, level: Float = 1) {
+    /// Plays a piece from a moment of the clock pictures go by (`CACurrentMediaTime`). If that is past, it comes in where it would be now.
+    func play(_ piece: Piece, at host: Double, again: Bool = false, level: Float = 1) { play(piece, at: host, again: again, level: level, to: level, aSecond: 0) }
+
+    private func play(_ piece: Piece, at host: Double, again: Bool, level: Float, to: Float, aSecond: Float) {
         guard let player = players[piece], let file = files[piece], run() else { return }
         player.stop()
-        levels[piece] = (level, level, 0)
+        (levels[piece], began[piece]) = ((level, to, aSecond), (host, again))
         player.volume = level
-        let when = AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: max(host, CACurrentMediaTime())))
+        let now = CACurrentMediaTime(), when = AVAudioTime(hostTime: AVAudioTime.hostTime(forSeconds: max(host, now)))
         if again {
             guard let whole = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else { return }
             file.framePosition = 0
             guard (try? file.read(into: whole)) != nil else { return }
             player.scheduleBuffer(whole, at: nil, options: .loops)
         } else {
-            player.scheduleFile(file, at: nil)
+            let gone = AVAudioFramePosition(max(now - host, 0) * file.processingFormat.sampleRate)
+            guard gone < file.length else { return }
+            player.scheduleSegment(file, startingFrame: gone, frameCount: AVAudioFrameCount(file.length - gone), at: nil)
         }
         player.play(at: when)
     }
@@ -106,5 +122,6 @@ import QuartzCore
         (Array(players.values) + ringers).forEach { $0.stop() }
         engine.stop()
         isRunning = false
+        moves.map(NotificationCenter.default.removeObserver)
     }
 }

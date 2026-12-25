@@ -40,9 +40,13 @@ import XdiveCore
 
     /// Tells the guide when a message of the person went out.
     func tell(_ guide: FirstMinuteGuide) {
-        state.overlay.actorActions.onSendMessage = { [weak guide, send] actor, text in
+        state.overlay.actorActions.onSendMessage = { [weak guide, send, overlay = state.overlay] actor, text in
             let went = await send?(actor, text) ?? false
-            if went { guide?.said(to: ActiveActors.shortName(for: actor.name)) }
+            if went {
+                guide?.said(to: ActiveActors.shortName(for: actor.name))
+                // The stage says that it went, and the answer comes up where the box is.
+                if guide?.stage != nil { overlay.actorHoverGlance.dismissImmediately() }
+            }
             return went
         }
     }

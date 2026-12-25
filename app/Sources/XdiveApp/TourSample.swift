@@ -10,7 +10,7 @@ import XdiveCore
     var facts: [String: TourFact] = ["open": .screens([]), "ais_here": .number(1), "friends_here": .number(0), "hands": .yes(true), "eyes": .yes(true), "ears": .yes(true), "drawing": .yes(false)]
     var icon: CGRect? = CGRect(x: 1180, y: 5, width: 30, height: 24)
     var popover: CGRect?
-    var screens = [CGRect(x: 0, y: 37, width: 1470, height: 860)]
+    var screens = [GuideScreen(all: CGRect(x: 0, y: 0, width: 1470, height: 956), free: CGRect(x: 0, y: 37, width: 1470, height: 860))]
     /// Where things are, by what they are called or the address of their screen.
     var places: [String: CGRect] = [:]
     var isCovered = false, isListening = false, answers = true
@@ -81,7 +81,7 @@ import XdiveCore
         if condition(still)["op"] as? String != "tap-next" { still["advance_condition"] = ["op": "is still to come"] }
         one["steps"] = [still]
         let world = SampleTour([one]), icon = CGRect(x: size.width - 292, y: 5, width: 30, height: 24)
-        (world.icon, world.screens) = (icon, [CGRect(x: 0, y: 37, width: size.width, height: size.height - 37)])
+        (world.icon, world.screens) = (icon, [GuideScreen(all: CGRect(origin: .zero, size: size), free: CGRect(x: 0, y: 37, width: size.width, height: size.height - 37))])
         // As many AIs as the steps before it brought, and nobody asks for anything.
         let ais = steps.prefix(step).reduce(1) { max($0, (condition($1)["args"] as? [String: Any])?["at_least"] as? Int ?? 1) }
         (state.label, state.tasks, state.actors) = (.idle, [], Array(state.actors.prefix(ais)))
@@ -112,8 +112,10 @@ import XdiveCore
         pointer.begin(now: 0)
         _ = await guide.start(first, now: 0)
         var now = 0.0, lit = TourLight(guide.look, isCalm: false)
-        while now < 2.6 {
+        // What it writes for them takes a moment of real time, and only then does it speak.
+        while now < (pointer.card == nil ? 6 : 2.6) {
             now += 1 / 30
+            if now > 2, pointer.card == nil { try? await Task.sleep(for: .milliseconds(10)) }
             _ = guide.look(now: now)
             _ = pointer.fly(by: 1 / 30, now: now)
             lit.go(to: guide.light, by: 1 / 30, at: now)

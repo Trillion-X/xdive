@@ -184,7 +184,7 @@ enum OnStage: Equatable {
     private var calling: AIApp?, called: Set<String> = [], cameNot: Double?
     /// Since when it only waits a moment before it goes on.
     private var since: Double?
-    /// They answered. What they say stands there until you had time to read it.
+    /// They answered what you wrote last.
     private var answered = false
     private var lastSeen: (who: AIHere, when: Double)?
     /// How long they have been heard while they try their voice. Nil: they don't.
@@ -260,7 +260,6 @@ enum OnStage: Equatable {
     /// You did it, or it was said for long enough.
     private func isOver(_ beat: FirstMinute.Beat) -> Bool {
         switch beat {
-        case .hi: said != nil && (answered ? world.somebody?.says == nil : hasWaited(look.seconds.asks))
         case .ears: heard.map { $0 >= look.seconds.tries || hasWaited(look.seconds.asks) } ?? false
         case .bye: hasWaited(look.seconds.asks)
         default: false
@@ -304,6 +303,7 @@ enum OnStage: Equatable {
         if hasPressed, [.hands, .eyes, .ears].contains(before) { world.tidy() }
         (hasPressed, said, trouble, since, answered, heard, calling, cameNot, bands) = (false, nil, nil, nil, false, nil, nil, nil, [])
         world.remember(minute.beat)
+        world.stand(onStage)  // at once: whoever stood there would stand in front of what comes now
         if isLit(before), !isLit(minute.beat) { onReady?() }
         starts()
         if minute.beat == nil { end() }
@@ -423,7 +423,7 @@ enum OnStage: Equatable {
     /// A message of yours went out to them.
     func said(to name: String) {
         guard minute.beat == .hi else { return }
-        said = (name, world.somebody?.says)
+        (said, answered) = ((name, world.somebody?.says), false)
         pointer.play("cheer")
         onDone?(.hi, nil)
         look(now: now)
@@ -470,7 +470,7 @@ enum OnStage: Equatable {
         let id: String? = switch beat {
         case .hello: apps.isEmpty ? "hello-none" : coming.isEmpty && !isBusy ? "hello-ready" : "hello"
         case .call: call
-        case .hi: said != nil ? "hi-done" : world.isWriting ? nil : "hi"
+        case .hi: world.isWriting ? nil : said == nil ? "hi" : answered ? "hi-answered" : "hi-done"
         case .ears where heard != nil: "ears-done"
         case .hands, .eyes, .ears: macSwitch != nil ? "\(beat.rawValue)-on" : isAsking ? nil : beat.rawValue
         case .voice, .you, .ready, .bye: beat.rawValue
