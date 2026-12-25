@@ -1926,9 +1926,7 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         let chosen = target.scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let token: ActorSurfaceStreamToken?
         if target.scopeID == "window" {
-            let window = await captureBackend.listWindowCandidates().first {
-                !chosen.isEmpty && $0.appName.localizedCaseInsensitiveCompare(chosen) == .orderedSame
-            }
+            let window = ActorSurfaceWindowMatcher.window(of: chosen, in: await captureBackend.listWindowCandidates())
             if let window {
                 token = await captureBackend.startWindowStream(
                     actorID: target.actorID,
