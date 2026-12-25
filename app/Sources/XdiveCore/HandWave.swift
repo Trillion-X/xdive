@@ -25,10 +25,10 @@ public struct HandWave: Sendable {
     /// The way it goes now: every point since it last turned, and the farthest of them.
     private var way: [CGPoint] = []
     private var farthest = 0
-    /// Each time it turned, and which way it had gone before.
-    private var turns: [(at: Double, went: CGVector)] = []
-    /// Where it went since it began to wave.
-    private var line: [CGPoint] = []
+    /// Each time it turned: when, which way it had gone, and over which points.
+    private var turns: [(at: Double, went: CGVector, over: [CGPoint])] = []
+    /// You were told of this wave. However long it goes on, it is that one, until your hand rests or does something else.
+    private var isTold = false
 
     public init(_ numbers: Numbers) { self.numbers = numbers }
 
@@ -40,24 +40,22 @@ public struct HandWave: Sendable {
         guard Self.far(way[farthest], point) >= numbers.back else { return nil }
         turned(now: now)
         turns.removeAll { now - $0.at > numbers.seconds }
-        guard turns.count >= numbers.turns else { return nil }
-        defer { stop() }
-        return line
+        if turns.count < 2 { isTold = false }
+        guard turns.count >= numbers.turns, !isTold else { return nil }
+        isTold = true
+        return turns.flatMap(\.over)
     }
 
     /// It does something else now.
-    public mutating func stop() { (way, farthest, turns, line) = ([], 0, [], []) }
+    public mutating func stop() { (way, farthest, turns, isTold) = ([], 0, [], false) }
 
     private mutating func turned(now: Double) {
         let (start, end, gone) = (way[0], way[farthest], Array(way[...farthest])), straight = Self.far(start, end)
         let went = CGVector(dx: (end.x - start.x) / max(straight, 1), dy: (end.y - start.y) / max(straight, 1))
         let long = zip(gone, gone.dropFirst()).reduce(0) { $0 + Self.far($1.0, $1.1) }
-        let isBack = turns.last.map { $0.went.dx * went.dx + $0.went.dy * went.dy < -0.7 } ?? true
-        if straight < numbers.least || long > straight * numbers.bends || !isBack { (turns, line) = ([], []) }
-        if straight >= numbers.least, long <= straight * numbers.bends {
-            turns.append((now, went))
-            line += gone
-        }
+        let isStraight = straight >= numbers.least && long <= straight * numbers.bends
+        if let last = turns.last?.went, !isStraight || last.dx * went.dx + last.dy * went.dy > -0.7 { turns = [] }
+        if isStraight { turns.append((now, went, gone)) }
         (way, farthest) = (Array(way[farthest...]), 0)
         farthest = way.indices.max { Self.far(way[0], way[$0]) < Self.far(way[0], way[$1]) } ?? 0
     }

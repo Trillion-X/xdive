@@ -33,7 +33,9 @@ struct HandWaveTests {
     }
 
     @Test func oneWaveIsOneHoweverLongItIs() {
-        #expect((2 ... 6).contains(waves(for: 4, shake(80, 4))), "whoever goes on waving waves again, but not with each turn")
+        #expect(waves(for: 6, shake(80, 4)) == 1)
+        #expect(waves(for: 5) { shake(80, 4)($0 < 1.5 ? $0 : max(1.5, $0 - 1.5)) } == 2, "your hand rested, and waved again")
+        #expect(waves(for: 5) { $0 < 1.5 || $0 > 3 ? shake(80, 4)($0) : CGPoint(x: 700 + 400 * ($0 - 1.5), y: 500) } == 2, "it went somewhere, and waved again")
     }
 
     @Test func whatComesBackIsWhereYourHandWent() throws {

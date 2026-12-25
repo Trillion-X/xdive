@@ -24,7 +24,7 @@ import XdiveCore
             called.name = { "Alex" }
             day.cursors.onFriend = { [called] in if $1 == "waves" { called.wave(from: $0) } }
             day.cursors.onTouch = { [called] cursor, _ in _ = called.yes(cursor) }
-            day.cursors.share = { [unowned self] in if $0.isPerson { yours.append($0) } }
+            day.cursors.share = { [weak self] in if $0.isPerson { self?.yours.append($0) } }
             day.pointer = CGPoint(x: 400, y: 300)
             pass(0.1)
         }

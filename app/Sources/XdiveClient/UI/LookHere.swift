@@ -43,7 +43,8 @@ public final class LookHere {
     private var isForFriends = false
     /// When that began, and when you were last beside it.
     private var since = 0.0, there = 0.0
-    private var place = CGPoint.zero
+    /// Where your hand meant it, and how far it goes from there with a cursor until it means something else.
+    private var place = CGPoint.zero, reach = 0.0
     /// Where your hand holds still, since when, and what time it is.
     private var stillAt = CGPoint.zero, stillSince = 0.0, now = 0.0
     private var wave: HandWave
@@ -66,7 +67,7 @@ public final class LookHere {
         } else if let line = wave.move(to: pointer, now: now) {
             waved(line, at: pointer, with: carried)
         } else if let carried, now - stillSince >= numbers.holds, !isHeldOver {
-            begin(.isHeldOver, carried.actor, at: pointer, on: carried.place.tip, Self.dot(carried.place.tip))
+            begin(.isHeldOver, carried.actor, at: pointer, reach: numbers.leaves, on: carried.place.tip, Self.dot(carried.place.tip))
         }
         guard who != nil || isForFriends else { return }
         if far(pointer, place) <= numbers.near || hand.isHeld || isAsking { there = now }
@@ -75,7 +76,7 @@ public final class LookHere {
             return
         }
         switch step {
-        case .isHeldOver where carried == nil, .isHeldOver where far(pointer, place) > numbers.leaves, .asks where carried != nil && far(pointer, place) > numbers.leaves: over()
+        case .isHeldOver where carried == nil, .isHeldOver where far(pointer, place) > reach, .asks where carried != nil && far(pointer, place) > reach: over()
         case .isHeldOver where hand.rings.last?.thing.names.isEmpty == false: ask(who)
         case .asks where carried == nil && come(who): look(who)
         case .looksUp where now - since >= numbers.comes && come(who): step = .isThere
@@ -101,16 +102,19 @@ public final class LookHere {
         if isForFriends { cursors.yours(does: "met", now: now) }
     }
 
+    /// You mean the middle of where your hand goes to and fro.
     private func waved(_ line: [CGPoint], at pointer: CGPoint, with carried: LiveCursor?) {
-        guard shakesOff?() != true, !cursors.isWatched(pointer) else { return }
-        if carried == nil, let name = nameForFriends?(), cursors.nearest(to: pointer, within: numbers.near) == nil { return call(line, at: pointer, as: name) }
-        guard let next = carried?.actor ?? cursors.nearest(to: pointer) ?? whom?() else { return }
-        if next.id == who?.id, !isHeldOver, far(pointer, place) <= numbers.near {
+        let swing = HandLoops.box(line), middle = CGPoint(x: swing.midX, y: swing.midY)
+        guard shakesOff?() != true, !cursors.isWatched(middle) else { return }
+        if carried == nil, let name = nameForFriends?(), cursors.nearest(to: middle, within: numbers.near) == nil { return call(line, at: middle, as: name) }
+        guard let next = carried?.actor ?? cursors.nearest(to: middle) ?? whom?() else { return }
+        if next.id == who?.id, !isHeldOver, far(middle, place) <= numbers.near {
             cursors.act("is-here", at: nil, by: next.id, now: now)
             return
         }
-        begin(carried == nil ? .looksUp : .asks, next, at: pointer, on: carried?.place.tip ?? pointer, line)
-        cursors.turnHeads(to: pointer, each: numbers.heads, late: numbers.late, now: now)
+        let tip = carried.map { CGPoint(x: middle.x + $0.place.tip.x - pointer.x, y: middle.y + $0.place.tip.y - pointer.y) }
+        begin(carried == nil ? .looksUp : .asks, next, at: middle, reach: numbers.leaves + hypot(swing.width, swing.height) / 2, on: tip ?? middle, line)
+        cursors.turnHeads(to: middle, each: numbers.heads, late: numbers.late, now: now)
         cursors.expect(next)
         guard carried != nil else { return }
         cursors.act("shaken", at: nil, by: next.id, now: now)
@@ -118,18 +122,18 @@ public final class LookHere {
     }
 
     /// Your friends see your own cursor wave there. What it does travels with it, and each of them decides.
-    private func call(_ line: [CGPoint], at pointer: CGPoint, as name: String) {
+    private func call(_ line: [CGPoint], at middle: CGPoint, as name: String) {
         if !isForFriends { over() }
-        (isForFriends, there, place) = (true, now, pointer)
-        hand.waved(line, at: pointer, around: CGSize(width: numbers.around.wide, height: numbers.around.high))
-        cursors.turnHeads(to: pointer, each: numbers.heads, late: numbers.late, now: now)
+        (isForFriends, there, place) = (true, now, middle)
+        hand.waved(line, at: middle, around: CGSize(width: numbers.around.wide, height: numbers.around.high))
+        cursors.turnHeads(to: middle, each: numbers.heads, late: numbers.late, now: now)
         cursors.yours = name
         cursors.yours(does: "waves", now: now)
     }
 
-    private func begin(_ step: Step, _ next: ActorSeen, at pointer: CGPoint, on point: CGPoint, _ line: [CGPoint]) {
+    private func begin(_ step: Step, _ next: ActorSeen, at place: CGPoint, reach: Double, on point: CGPoint, _ line: [CGPoint]) {
         if isForFriends || who.map({ $0.id != next.id }) ?? false { over() }
-        (who, self.step, since, there, place) = (next, step, now, now, pointer)
+        (who, self.step, since, there, self.place, self.reach) = (next, step, now, now, place, reach)
         hand.waved(line, at: point, around: CGSize(width: numbers.around.wide, height: numbers.around.high))
     }
 

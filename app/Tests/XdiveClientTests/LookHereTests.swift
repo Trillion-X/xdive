@@ -24,9 +24,9 @@ import XdiveCore
             let button = HandThing(rect: LookHereTests.send, names: ["Send"], kind: "button", app: "Mail")
             hand.look = { loop, _, tell in await tell(loop.intersects(button.rect) ? button : HandThing(rect: loop, app: "Mail"), nil) }
             look = LookHere(cursors: day.cursors, hand: hand)
-            look.tell = { [unowned self] in
-                told.append($0.name)
-                return isHeard
+            look.tell = { [weak self] in
+                self?.told.append($0.name)
+                return self?.isHeard ?? true
             }
             day.cursors.hear(names.map { LiveCursorsTests.Day.row($0) }, now: day.now)
             pass(4)
@@ -122,8 +122,9 @@ import XdiveCore
         desk.carry(desk["Neon"], to: Self.middle)
         desk.pass(0.8)
         await desk.know()
-        desk.pass(0.1)
-        #expect(desk.look.who?.name == "Neon" && desk["Neon"].word == "This one?" && desk.told.isEmpty)
+        desk.pass(0.2)
+        #expect(desk.look.who?.name == "Neon", "\(desk.hand.rings.map(\.thing.names))")
+        #expect(desk["Neon"].word == "This one?" && desk.told.isEmpty, "\(desk["Neon"].word) \(desk.told)")
         desk.day.pressed = false
         desk.pass(1)
         await desk.know()
@@ -147,9 +148,10 @@ import XdiveCore
         let desk = try Desk()
         desk.carry(desk["Neon"], to: Self.middle)
         desk.wave(at: desk.day.pointer)
-        #expect(desk.look.who?.name == "Neon")
+        #expect(desk.look.who?.name == "Neon", "your hand swings on, and still means this")
         await desk.know()
-        desk.pass(0.1)
+        desk.pass(0.2)
+        #expect(desk["Neon"].word == "This one?" && desk.hand.rings.map(\.thing.name) == ["Send"])
         desk.day.pressed = false
         desk.pass(0.2)
         await desk.know()
