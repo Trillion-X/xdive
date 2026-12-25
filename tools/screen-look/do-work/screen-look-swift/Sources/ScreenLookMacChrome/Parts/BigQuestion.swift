@@ -269,7 +269,7 @@ import AppKit
     /// The same question is never open twice: asked again, the open one comes forward, and the second asking is answered with `later`.
     /// - Parameters:
     ///   - field: With a hint there is a line to write in. `text` is what stands in it, and it takes no more than `atMost` letters.
-    ///   - window: The window it belongs to. Nil: it stands alone in the middle of the screen.
+    ///   - window: The window it belongs to. When that closes, the answer is `later`. Nil: it stands alone in the middle of the screen.
     public static func ask(_ words: BigQuestionWords, field hint: String? = nil, text: String = "", atMost: Int = .max, over window: NSWindow? = nil,
                            @ViewBuilder thing: @MainActor () -> some View = { EmptyView() }) async -> (answer: BigQuestionAnswer, text: String) {
         if let already = open[words.title] {
@@ -280,6 +280,7 @@ import AppKit
         (panel.isOpaque, panel.backgroundColor, panel.hasShadow, panel.isMovableByWindowBackground) = (false, .clear, true, true)
         panel.setAccessibilityLabel(words.title)
         open[words.title] = panel
+        let closing = window.map { NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: $0, queue: .main) { _ in MainActor.assumeIsolated { panel.escape() } } }
         let given = await withCheckedContinuation { given in
             let host = ClickThroughHostingView(rootView: Asked(words: words, hint: hint, text: text, atMost: atMost, thing: thing, window: panel) { given.resume(returning: $0) })
             panel.contentView = host
@@ -292,6 +293,7 @@ import AppKit
             }
             panel.makeKeyAndOrderFront(nil)
         }
+        closing.map(NotificationCenter.default.removeObserver)
         window?.removeChildWindow(panel)
         panel.orderOut(nil)
         (panel.escape, open[words.title]) = ({}, nil)
