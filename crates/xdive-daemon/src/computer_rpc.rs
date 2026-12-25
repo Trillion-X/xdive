@@ -1135,23 +1135,21 @@ impl ComputerRpcHub {
             .map_err(|e| DaemonError::Internal(format!("serialize ladder resolution: {e}")))
     }
 
-    /// What a click at a place lands on, asked of the app now: a list from a moment ago may name what is gone. The smallest
-    /// thing there, and a button before the text or picture on it.
-    fn thing_at(&self, (x, y): (f64, f64)) -> Option<AxElementRecord> {
-        let read = self.op_elements(&Map::new()).ok().filter(|read| read["source"] == "live_ws")?;
-        let table = read["table_id"].as_str()?;
-        let mut g = self.inner.lock().ok()?;
+    /// What lies at a place, the smallest first, as the app says it now, and whether more than one of its windows is there. The list
+    /// doesn't say which window is in front, so what gets the click can be any of these.
+    fn things_at(&self, (x, y): (f64, f64)) -> (Vec<AxElementRecord>, bool) {
+        let Some(read) = self.op_elements(&Map::new()).ok().filter(|read| read["source"] == "live_ws") else { return Default::default() };
+        let (Some(table), Ok(mut g)) = (read["table_id"].as_str(), self.inner.lock()) else { return Default::default() };
         let inside = |at: f64, from: i32, size: i32| at >= f64::from(from) && at < f64::from(from + size);
-        let here = g
+        let mut here: Vec<AxElementRecord> = g
             .element_store
-            .lookup_table(table)?
-            .elements
-            .iter()
-            .filter(|el| inside(x, el.x, el.w) && inside(y, el.y, el.h))
-            .min_by_key(|el| (matches!(el.role.as_str(), "AXStaticText" | "AXImage"), i64::from(el.w) * i64::from(el.h)))
-            .cloned();
+            .lookup_table(table)
+            .map(|table| table.elements.iter().filter(|el| inside(x, el.x, el.w) && inside(y, el.y, el.h)).cloned().collect())
+            .unwrap_or_default();
         g.element_store.invalidate_table(table); // the numbers an AI knows are those of the list before
-        here
+        here.sort_by_key(|el| (matches!(el.role.as_str(), "AXStaticText" | "AXImage"), i64::from(el.w) * i64::from(el.h)));
+        let windows = here.iter().filter(|el| el.role == "AXWindow").count();
+        (here, windows > 1)
     }
 
     /// `act`: Execute validated command lines over active `/v1/session` `computer.commands`,
@@ -1581,34 +1579,44 @@ impl ComputerRpcHub {
                     // app presses a thing from its list only while it is still what the list says.
                     let verb = cmd_input["verb"].as_str().unwrap_or("").to_string();
                     let place = clicked_at.filter(|_| ["click", "double", "right_click"].contains(&verb.as_str()));
+                    let ask_the_gate = |thing: Option<&AxElementRecord>| {
+                        let known = thing.map(|el| el.to_safe_json(&resolver_policy.redact_secure_roles));
+                        let mut gate_cmd = cmd_input.clone();
+                        if let (Some(action), Some(known)) = (&resolved_action_name, &known) {
+                            gate_cmd["verb"] = json!(action);
+                            gate_cmd["element"] = known.clone();
+                        }
+                        state.evaluate_action_gate(&json!({
+                            "cmd": gate_cmd,
+                            "targets": known.iter().collect::<Vec<_>>(),
+                            "platform": "macos",
+                            "mode": "mutating",
+                            "confirmations": confirmations,
+                            "held": held_keys,
+                            "app": apps.first(),
+                            "use_local_fallback": true,
+                        }))
+                    };
+                    let mut lies_over_another = false;
                     let thing = match (&resolved_handle, place) {
                         (Some((table, n)), _) => self.inner.lock().ok().and_then(|g| g.element_store.lookup_element(table, *n).cloned()),
-                        (None, Some(place)) => self.thing_at(place),
+                        (None, Some(place)) => {
+                            // Any of them can be the one in front, so the riskiest is judged.
+                            let (here, is_over) = self.things_at(place);
+                            lies_over_another = is_over;
+                            let goes = |el: &AxElementRecord| ask_the_gate(Some(el)).is_ok_and(|said| said["verdict"]["action"] == "allow");
+                            let risky = here.iter().find(|el| !AREAS.contains(&el.role.as_str()) && (says_nothing(el) || !goes(el)));
+                            risky.or(here.first()).cloned()
+                        }
                         (None, None) => None,
                     };
                     // The mouse button goes down wherever the pointer is by then.
                     let holds_the_mouse = verb == "hold" && cmd_input["key"] == "mouse";
                     let is_unknown = match &thing {
-                        Some(el) => says_nothing(el),
+                        Some(el) => says_nothing(el) || lies_over_another && ask_the_gate(Some(el)).is_ok_and(|said| said["verdict"]["action"] == "allow"),
                         None => resolved_handle.is_some() || place.is_some() || holds_the_mouse,
                     };
-                    let known = thing.as_ref().map(|el| el.to_safe_json(&resolver_policy.redact_secure_roles));
-                    let mut gate_cmd = cmd_input.clone();
-                    if let (Some(action), Some(known)) = (&resolved_action_name, &known) {
-                        gate_cmd["verb"] = json!(action);
-                        gate_cmd["element"] = known.clone();
-                    }
-                    let gate_req = json!({
-                        "cmd": gate_cmd,
-                        "targets": known.iter().collect::<Vec<_>>(),
-                        "platform": "macos",
-                        "mode": "mutating",
-                        "confirmations": confirmations,
-                        "held": held_keys,
-                        "app": apps.first(),
-                        "use_local_fallback": true,
-                    });
-                    let gate_resp = state.evaluate_action_gate(&gate_req)?;
+                    let gate_resp = ask_the_gate(thing.as_ref())?;
                     let mut action = gate_resp
                         .get("verdict")
                         .and_then(|v| v.get("action"))
@@ -2970,6 +2978,9 @@ fn question(line: &str, verb: &str, text: Option<&str>, on: Option<&str>, app: O
     format!("{does}{place}{why}")
 }
 
+/// What only holds other things. A window called "Delete account" makes nothing in it risky.
+const AREAS: &[&str] = &["AXWindow", "AXWebArea", "AXToolbar", "AXTabGroup", "AXSheet", "AXDialog", "AXPopover", "AXMenu", "AXTable", "AXOutline", "AXList", "AXGroup"];
+
 /// It does something, and nobody can tell what: a button, a link or a switch without a name of its own.
 fn says_nothing(el: &AxElementRecord) -> bool {
     let names = [&el.title, &el.label, &el.placeholder, &el.help, &el.ax_id];
@@ -3728,14 +3739,17 @@ mod tests {
 
     /// An app with a few things in it. It answers what is on the screen, says no to every question, and does what it is told.
     fn bank(state: &Arc<DaemonState>) -> thread::JoinHandle<Vec<String>> {
-        let there = json!([
+        an_app_with(state, json!([
             { "n": 1, "role": "AXButton", "title": "Delete account", "x": 100, "y": 100, "w": 120, "h": 30 },
             { "n": 2, "role": "AXButton", "title": "Next", "x": 100, "y": 200, "w": 80, "h": 30 },
             { "n": 3, "role": "AXTextField", "label": "Notes", "x": 100, "y": 300, "w": 200, "h": 30 },
             { "n": 4, "role": "AXButton", "ancestor": "Anna", "x": 300, "y": 400, "w": 30, "h": 30 },
             { "n": 5, "role": "AXRow", "title": "Anna", "x": 100, "y": 400, "w": 240, "h": 30 },
             { "n": 6, "role": "AXStaticText", "value": "Next", "x": 110, "y": 205, "w": 40, "h": 20 }
-        ]);
+        ]))
+    }
+
+    fn an_app_with(state: &Arc<DaemonState>, there: Value) -> thread::JoinHandle<Vec<String>> {
         let (tell, told) = mpsc::channel::<String>();
         state.computer_rpc().attach_session_owned("bank", true, tell);
         state.computer_rpc().resolve_ax_result(&json!({ "table": "e1", "elements": there }));
@@ -3783,6 +3797,32 @@ mod tests {
         assert_eq!(seen[..3], ["Press \"Delete account\"?"; 3]);
         assert_eq!(seen[3..6], ["Press something without a name?"; 3]);
         assert_eq!(seen[6..], ["press #2", "press #2", "click 130 215", "click 150 415", "type #3 \"hello\"", "press cmd+l"]);
+    }
+
+    /// The list has the things of all windows of an app, and doesn't say which window is in front.
+    #[test]
+    fn a_click_by_its_place_asks_when_anything_that_lies_there_is_risky() {
+        let window = |title: &str, x: i32| json!({ "role": "AXWindow", "title": title, "x": x, "y": 0, "w": 600, "h": 500 });
+        let thing = |role: &str, name: &str, x: i32, w: i32| json!({ "role": role, "title": name, "x": x, "y": 100, "w": w, "h": 30 });
+        let click = |mut there: Vec<Value>, line: &str| {
+            let state = Arc::new(DaemonState::new(DaemonConfig { enable_native_engines: true, ..DaemonConfig::default() }));
+            there.iter_mut().enumerate().for_each(|(at, el)| el["n"] = json!(at + 1));
+            let app = an_app_with(&state, Value::Array(there));
+            (act(&state, line).replacen(line, "", 1).trim().to_string(), app.join().unwrap())
+        };
+        // The harmless link behind it is smaller, so it was the one that was judged.
+        let (said, seen) = click(vec![window("Terms", 0), thing("AXButton", "Delete account", 90, 200), window("News", 50), thing("AXLink", "More", 100, 40)], "click 110 115");
+        assert_eq!((said.as_str(), seen), ("(declined)", vec!["Press \"Delete account\"?".to_string()]));
+        // What lies in front isn't in the list at all, and two windows are there.
+        let (said, seen) = click(vec![window("Terms", 0), window("News", 50), thing("AXLink", "More", 100, 40)], "click 110 115");
+        assert_eq!((said.as_str(), seen), ("(declined)", vec!["Press something without a name?".to_string()]));
+        // One window, or a place that only one of them has: as before.
+        for there in [vec![window("Delete account", 0), thing("AXLink", "More", 100, 40)], vec![window("Terms", 0), window("News", 700), thing("AXLink", "More", 100, 40)]] {
+            assert_eq!(click(there, "click 110 115"), ("(ok)".to_string(), vec!["click 110 115".to_string()]));
+        }
+        // By its name, only that thing counts.
+        let (said, _) = click(vec![window("Terms", 0), thing("AXButton", "Delete account", 90, 200), window("News", 50), thing("AXLink", "More", 100, 40)], "click @\"More\"");
+        assert_eq!(said, "press #4 (ok)");
     }
 
     /// The app takes more spellings than one. None of them gets past the check.
