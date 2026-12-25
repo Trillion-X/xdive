@@ -26,8 +26,12 @@ struct RoomDoor: View {
             window
         } words: {
             VStack(spacing: 24) {
-                Text(problem ?? title).font(look.font(.display)).foregroundStyle(look.inkColor).multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true).contentTransition(.opacity).id(problem ?? title).transition(.blurReplace)
+                VStack(spacing: 12) {
+                    Text(problem ?? title).font(look.font(.display)).foregroundStyle(look.inkColor)
+                        .contentTransition(.opacity).id(problem ?? title).transition(.blurReplace)
+                    if problem == nil, let whoHasIt { Text(whoHasIt).font(look.font(.body)).foregroundStyle(look.inkSecondaryColor).transition(.opacity) }
+                }
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                 main
                 if isSideways { others }
             }
@@ -64,10 +68,18 @@ struct RoomDoor: View {
 
     private var title: String {
         switch camera.state {
-        case .unasked: return "Look at the code on your Mac"
-        case .looking: return "Point at the code on your Mac"
+        case .unasked, .looking: return "Point at the room's code"
         case .refused: return "The camera is off for this app"
-        case .none: return copied.isThere ? "Paste the link to go in" : "Copy the room's link, then come back"
+        case .none: return copied.isThere ? "Paste the link to go in" : "Tap the room's link to go in"
+        }
+    }
+
+    /// Where the way in comes from, for somebody who has never been in a room.
+    private var whoHasIt: String? {
+        switch camera.state {
+        case .unasked, .looking: return "It's on the computer of whoever opened the room."
+        case .refused: return nil
+        case .none: return copied.isThere ? nil : "Whoever opened the room can send it to you."
         }
     }
 
