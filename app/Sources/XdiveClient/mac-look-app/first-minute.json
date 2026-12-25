@@ -65,7 +65,7 @@
   "tints": { "claude-code": "#D97757", "claude-desktop": "#D97757", "codex": "#12A150", "gemini-cli": "#8B5CF6", "antigravity": "#38BDF8", "cursor": "#F59E0B", "opencode": "#EC4899" },
   "call": {
     "apps": ["claude-code", "codex", "gemini-cli", "cursor", "opencode", "antigravity", "amp", "qwen-code", "github-copilot-cli", "goose"],
-    "words": "You are on {person}’s screen right now, for the first time, as a cursor with your name. Say hi to {person} by name with the xdive_say tool: one short, warm sentence of your own, out loud, and nothing about tools. Then stop."
+    "words": "You are on {person}’s screen right now, as a cursor with your name. Say hi to {person} by name with the xdive_say tool: one short, warm sentence of your own, out loud, and nothing about tools. Then stop."
   },
   "voices": [
     { "id": "af_heart", "name": "Heart" },

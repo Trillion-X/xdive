@@ -1,5 +1,5 @@
 {
-  "about": "How the brain wakes an agent's chat when the person speaks to it and it is not inside xdive_listen. Each route names the environment variables its chat's MCP server inherits (needs), the command that hands that chat a new turn (words on stdin), and its DATA-driven wait/busy contract (`supports_wait_flag`, `wait_args`, `busy_probe`, `steer`). Unified with canonical `tools/route-model-calls/read-data/agent-harnesses.json` so all 22+ CLI/MCP/ACP harnesses resolve from ONE DATA catalog. What a route's command writes is its answer; one that writes JSON names the places its words are at (`answer_at`), the first that is there. Spoken and typed lines share the chat: the message never asks the agent to wait in xdive_listen, which held the chat and kept the person from typing (sources[0]).",
+  "about": "How the brain wakes an agent's chat when the person speaks to it and it is not inside xdive_listen. Each route names the environment variables its chat's MCP server inherits (needs), the command that hands that chat a new turn (words on stdin), and its DATA-driven wait/busy contract (`supports_wait_flag`, `wait_args`, `busy_probe`, `steer`). `anew` begins a chat again under its own name when its app has thrown it away, as Claude Code does after a month; an app that still has the chat has to refuse that. Unified with canonical `tools/route-model-calls/read-data/agent-harnesses.json` so all 22+ CLI/MCP/ACP harnesses resolve from ONE DATA catalog. What a route's command writes is its answer; one that writes JSON names the places its words are at (`answer_at`), the first that is there. Spoken and typed lines share the chat: the message never asks the agent to wait in xdive_listen, which held the chat and kept the person from typing (sources[0]).",
   "harness_catalog": "route-model-calls/read-data/agent-harnesses.json",
   "routes": [
     {
@@ -71,6 +71,13 @@
       "run": [
         "claude",
         "--resume",
+        "{CLAUDE_CODE_SESSION_ID}",
+        "--allowedTools={mcp__xdive}",
+        "--print"
+      ],
+      "anew": [
+        "claude",
+        "--session-id",
         "{CLAUDE_CODE_SESSION_ID}",
         "--allowedTools={mcp__xdive}",
         "--print"
@@ -226,7 +233,8 @@
     "spoken_letters": 240
   },
   "failures": {
-    "about": "Why a program failed, in its own words: what stands at the first of these places (`at`) in the JSON it wrote, else its last line that says something. A line that begins like one of `says_nothing` does not.",
+    "about": "Why a program failed, in its own words: what stands at the first of these places (`at`) in the JSON it wrote, else its last line that says something. A line that begins like one of `says_nothing` does not. `says` stands beside the cursor of a chat that couldn't answer.",
+    "says": "{app} couldn’t answer. {why}",
     "at": [
       "error.message",
       "message",

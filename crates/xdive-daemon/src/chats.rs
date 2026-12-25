@@ -121,6 +121,11 @@ fn key_in(row: &Value, name: &str) -> String {
     format!("{}:{name}", row["chat_key"].as_str().unwrap_or("session"))
 }
 
+/// The lasting name of a chat of this app.
+pub(crate) fn name_of_chat(app: &str, chat: &str, rows: &[Value]) -> String {
+    key_in(row_of(app, rows).unwrap_or(&Value::Null), chat)
+}
+
 /// The row of a program by what it calls itself. "codex-mcp-client" is Codex and "Visual Studio Code" is VS Code: the longest
 /// name in a row that it starts with wins, so "claude-ai" is not taken for Claude Code. "claude" fits two rows: the one that
 /// is called that wins over the one whose app has that name.
@@ -587,7 +592,7 @@ impl DaemonState {
                 session_title: titles.lookup_title(None, None, Some(&place.names)).map(|title| title.title),
                 favorites: known.0.clone(),
                 voices: known.1.clone(),
-                live_keys: here.iter().filter_map(|id| self.chats().key_of(id)).collect(),
+                live_keys: here.iter().filter_map(|id| self.chats().key_of(id)).chain(self.all_who_stay()).collect(),
                 ..Default::default()
             },
         );
@@ -643,7 +648,8 @@ impl DaemonState {
             self.tours_follow(seat, &key);
         }
         self.call_them_by_name();
-        if is_new_here && Instant::now() > *held(&self.chats().quiet_until) {
+        // One that stays never left.
+        if is_new_here && Instant::now() > *held(&self.chats().quiet_until) && self.who_stays(&key).is_none() {
             let mut listed = self.list_actors(None);
             let actor = listed["actors"].as_array_mut().and_then(|rows| rows.iter_mut().find(|row| row["canonical_key"] == key.as_str()));
             if let Some(actor) = actor {
@@ -672,12 +678,7 @@ impl DaemonState {
                 continue;
             }
             if let Some(Seat { who, shows, .. }) = seat {
-                row["name"] = json!(who.call_name);
-                row["named_by_you"] = json!(who.name_source == "user_renamed");
-                row["canonical_key"] = json!(who.canonical_key);
-                row["avatar_seed"] = json!(who.avatar_seed);
-                row["voice"] = json!(Some(who.voice_id).filter(|voice| !voice.is_empty()));
-                row["pinned"] = json!(who.pinned);
+                is_who(&mut row, who);
                 for (field, value) in shows.into_iter().filter(|(_, value)| !value.is_null()) {
                     row[field] = value;
                 }
@@ -694,6 +695,16 @@ impl DaemonState {
         }
         out
     }
+}
+
+/// What a row shows of who it is.
+pub(crate) fn is_who(row: &mut Value, who: PeerIdentity) {
+    row["name"] = json!(who.call_name);
+    row["named_by_you"] = json!(who.name_source == "user_renamed");
+    row["canonical_key"] = json!(who.canonical_key);
+    row["avatar_seed"] = json!(who.avatar_seed);
+    row["voice"] = json!(Some(who.voice_id).filter(|voice| !voice.is_empty()));
+    row["pinned"] = json!(who.pinned);
 }
 
 /// Two rows of one chat as one.

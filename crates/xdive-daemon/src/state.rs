@@ -2042,8 +2042,9 @@ impl SpawnedPeer {
             "workdir": self.workdir,
             "session_id": self.session_id,
             "status": self.status,
-            "lifecycle": "active",
-            "idle_s": 0.0,
+            // A chat rests between its turns. While it works its connection says how it is.
+            "lifecycle": if self.session_id.is_some() { "idle_ready" } else { "active" },
+            "idle_s": self.session_id.is_none().then_some(0.0),
             "speaking": false,
             "on_call": true,
             "ephemeral": self.ephemeral_role.is_some(),
@@ -3345,7 +3346,11 @@ impl DaemonState {
             }
             seen_ids.insert(peer.id.clone());
             let has_stream_slot = stream_ids.contains(&peer.id);
-            actors.push(peer.to_actor_row(has_stream_slot));
+            let mut row = peer.to_actor_row(has_stream_slot);
+            if let Some(who) = self.identities.get_identity(&peer.id) {
+                crate::chats::is_who(&mut row, who);
+            }
+            actors.push(row);
         }
 
         let mut actors = self.one_row_for_each_chat(actors);
@@ -4706,20 +4711,37 @@ impl DaemonState {
         }))
     }
 
+    /// The AI that the person called or added, and that stays until they take it out: by its id, its chat's lasting key or a connection.
+    pub(crate) fn who_stays(&self, who: &str) -> Option<SpawnedPeer> {
+        let key = self.chats.key_of(who).unwrap_or_else(|| who.to_string());
+        let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
+        let is_it = |peer: &&SpawnedPeer| peer.id == key || self.identities.resolve_alias(&peer.id).is_some_and(|is| is == key);
+        guard.spawned_peers.values().find(is_it).cloned()
+    }
+
+    /// The ids of all who stay. That of a chat is its lasting key.
+    pub(crate) fn all_who_stay(&self) -> Vec<String> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).spawned_peers.keys().cloned().collect()
+    }
+
     pub fn stop_peer(&self, peer_id: &str) -> Result<Value, DaemonError> {
         let trimmed_id = peer_id.trim();
         if trimmed_id.is_empty() {
             return Err(DaemonError::BadRequest("peer_id is required".to_string()));
         }
+        let stays = self.who_stays(trimmed_id);
+        let chat = self.chats.key_of(trimmed_id);
         let (spawned_removed, listener_removed) = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             guard.actor_roles.remove(trimmed_id);
-            let sr = guard.spawned_peers.remove(trimmed_id).is_some();
-            let lr = guard.listeners.remove(trimmed_id).is_some();
-            (sr, lr)
+            let sr = stays.as_ref().is_some_and(|peer| guard.spawned_peers.remove(&peer.id).is_some());
+            // All connections of its chat go, not only this one.
+            let before = guard.listeners.len();
+            guard.listeners.retain(|client, _| client != trimmed_id && (chat.is_none() || self.chats.key_of(client) != chat));
+            (sr, guard.listeners.len() < before)
         };
-        if spawned_removed {
-            self.identities.delete_spawned_peer(trimmed_id);
+        if let Some(peer) = stays {
+            self.identities.delete_spawned_peer(&peer.id);
         }
         let (stream_removed, closed_transport) =
             crate::voice::session_ws::remove_peer_stream(&self.peer_streams, trimmed_id, "peer_stop");
@@ -4952,6 +4974,14 @@ impl DaemonState {
                 if guard.listeners.remove(lid).is_some() {
                     removed = true;
                 }
+            }
+            // A chat that would stay goes, too.
+            let is_it = |peer: &&SpawnedPeer| peer.session_id.is_some() && Self::row_kick_keys(&peer.to_actor_row(false)).iter().any(|key| all_keys.contains(key));
+            let stays: Vec<String> = guard.spawned_peers.values().filter(is_it).map(|peer| peer.id.clone()).collect();
+            for id in stays {
+                guard.spawned_peers.remove(&id);
+                self.identities.delete_spawned_peer(&id);
+                removed = true;
             }
 
             let before_targets = guard.targeted_actor_ids.len();
@@ -6157,7 +6187,9 @@ impl DaemonState {
             }
             let route = crate::wake::route_for(&where_map, &rules, &catalog, true, None, None);
             let argv_opt = crate::wake::resolve_command(&where_map, &rules, &catalog, true, None, None);
-            let steer_opt = crate::wake::resolve_steer_command(&where_map, &rules, &catalog, None, None);
+            let steer_opt = crate::wake::resolve_other_command("steer", &where_map, &rules, &catalog, None, None);
+            // Only for a chat that is xdive's own: one of the person's own is never begun a second time.
+            let anew = self.who_stays(&actor_id).and_then(|_| crate::wake::resolve_other_command("anew", &where_map, &rules, &catalog, None, None));
 
             let Some(argv) = argv_opt else {
                 receipts.push(json!({
@@ -6201,10 +6233,12 @@ impl DaemonState {
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
 
-            let scoped = self.scoped_chat(&actor_id);
+            // One that xdive starts has a new connection for each turn, and is still one chat: what is said to it waits for its turn.
+            let key_bg = self.line_key(&actor_id, &mut None);
+            let scoped = self.scoped_chat(&key_bg);
             {
                 let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-                guard.known_chats.insert(actor_id.clone());
+                guard.known_chats.insert(key_bg.clone());
             }
             let mb = self.wake_mailbox_raw(&json!({
                 "op": "enqueue_or_dispatch",
@@ -6246,7 +6280,8 @@ impl DaemonState {
 
             let wake_bg = self.engines.wake_hearing.clone();
             let voice_bg = Arc::clone(&self.voice_runtime);
-            let key_bg = self.line_key(&actor_id, &mut None);
+            let app = route.as_ref().and_then(|route| crate::wake::name_of_app(route["harness_id"].as_str()?, &rules, &catalog));
+            let says = rules["failures"]["says"].as_str().unwrap_or("{why}").replace("{app}", app.as_deref().unwrap_or(&display_name));
             let service_bg = Arc::clone(&self.surfaces_party);
             let actor_bg = actor_id.clone();
             let rules_bg = rules.clone();
@@ -6266,8 +6301,11 @@ impl DaemonState {
                         let has_it = !std::mem::take(&mut is_first) && !voice_bg.is_news(&key_bg, &w);
                         let (res, failed) = if has_it { (None, None) } else {
                             voice_bg.send_as_message(&key_bg, &w, || {
-                                let res = crate::wake::run_subprocess_once(&todo_argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref());
-                                let failed = res.why_not(&ok_codes, &rules_bg);
+                                let (res, failed) = crate::wake::go_on(&todo_argv, anew.as_ref(), |argv| {
+                                    let res = crate::wake::run_subprocess_once(argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref());
+                                    let failed = res.why_not(&ok_codes, &rules_bg);
+                                    (res, failed)
+                                });
                                 let went_well = failed.is_none();
                                 ((Some(res), failed), went_well)
                             })
@@ -6275,9 +6313,11 @@ impl DaemonState {
                         if is_steer {
                             break;
                         }
-                        // A program that ends before its chat has answered has no answer.
-                        let ended_well = failed.is_none() && blocks_until_complete;
-                        let answer = route.as_ref().filter(|_| ended_well).and_then(|route| res.as_ref()?.answer(route));
+                        // A program that ends before its chat has answered has no answer. One that failed says why.
+                        let answer = match &failed {
+                            Some(why) => Some(says.replace("{why}", why)),
+                            None => route.as_ref().filter(|_| blocks_until_complete).and_then(|route| res.as_ref()?.answer(route)),
+                        };
                         let step = wake_mailbox_call(
                             &wake_bg,
                             &json!({
@@ -6333,8 +6373,7 @@ impl DaemonState {
             &rules, &catalog, project, title, harness, None, None, None, None, None,
         )
         .ok_or_else(|| {
-            let known = |id| Some(crate::wake::resolve_harness(id, &rules, &catalog, None, None, None, false)?["name"].as_str()?.to_string());
-            let name = harness.and_then(known).or(harness.map(String::from));
+            let name = harness.and_then(|id| crate::wake::name_of_app(id, &rules, &catalog)).or(harness.map(String::from));
             DaemonError::BadRequest(format!("{} isn't on this computer.", name.as_deref().unwrap_or("An AI that xDive can start")))
         })?;
         let sp = crate::wake::search_path(None, &rules);
@@ -6386,6 +6425,69 @@ impl DaemonState {
             "actor": actor,
             "argv": argv,
         }))
+    }
+
+    /// Calls an AI of this app into the room, where it stays when its program has ended, also after xdive starts again. For this
+    /// person it is one AI: called again it comes back as who it was.
+    pub(crate) fn call_to_stay(&self, project: Option<&str>, harness: &str, words: &str, actor: &str) -> Result<Value, DaemonError> {
+        let is_it = |peer: &&SpawnedPeer| peer.session_id.is_some() && peer.adapter_id.as_deref() == Some(harness) && peer.workdir.as_deref() == project;
+        let was_here = self.inner.read().unwrap_or_else(|e| e.into_inner()).spawned_peers.values().find(is_it).cloned();
+        if let Some(peer) = was_here.as_ref().filter(|peer| self.comes_back(peer, words)) {
+            return Ok(json!({ "thread_id": peer.session_id, "status": "completed" }));
+        }
+        let came = self.spawn_parallel_worker(project, None, Some(harness), words, actor, true)?;
+        let (_, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
+        let session = came["thread_id"].as_str().unwrap_or("");
+        let name = crate::chats::name_of_chat(harness, session, &catalog);
+        let key = self.identities.resolve_alias(&name).unwrap_or(name);
+        // One that didn't come to xdive can't be written to either.
+        let listed = self.list_actors(None);
+        let Some(row) = listed["actors"].as_array().and_then(|rows| rows.iter().find(|row| row["canonical_key"] == key.as_str())) else { return Ok(came) };
+        if let Some(gone) = was_here {
+            self.stop_peer(&gone.id)?;
+        }
+        let text = |field: &str| row[field].as_str().unwrap_or("").to_string();
+        let peer = SpawnedPeer {
+            id: key.clone(),
+            name: text("name"),
+            harness_kind: "turn".to_string(),
+            adapter_id: Some(harness.to_string()),
+            provider: text("provider"),
+            model: None,
+            endpoint_url: None,
+            protocol_dialect: None,
+            api_key_env: None,
+            room_id: text("room_id"),
+            ephemeral_role: None,
+            modalities: extract_string_list(row.get("modalities")).unwrap_or_default(),
+            operated_targets: Vec::new(),
+            budget_cap: None,
+            capabilities: extract_string_list(row.get("capabilities")).unwrap_or_default(),
+            workdir: project.map(String::from),
+            session_id: Some(session.to_string()),
+            context_profile: None,
+            status: "idle".to_string(),
+            created_at_ms: now_epoch_ms(),
+        };
+        let saved = serde_json::to_value(&peer).map_err(|e| DaemonError::Internal(e.to_string()))?;
+        self.identities.save_spawned_peer(&key, &saved).map_err(DaemonError::Internal)?;
+        self.inner.write().unwrap_or_else(|e| e.into_inner()).spawned_peers.insert(key, peer);
+        Ok(came)
+    }
+
+    /// Its chat goes on with these words. False: it can't.
+    fn comes_back(&self, peer: &SpawnedPeer, words: &str) -> bool {
+        let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
+        let (_, _, place, folder) = self.resolve_actor_where(&peer.id);
+        let Some(argv) = crate::wake::resolve_command(&place, &rules, &catalog, true, None, None) else { return false };
+        let anew = crate::wake::resolve_other_command("anew", &place, &rules, &catalog, None, None);
+        let path = crate::wake::search_path(None, &rules);
+        let run = |argv: &[String]| {
+            let res = crate::wake::run_subprocess_once(argv, Some(words), crate::wake::run_limit(&rules, true), Some(&path), folder.as_deref());
+            let why = res.why_not(&[0], &rules);
+            (res, why)
+        };
+        crate::wake::go_on(&argv, anew.as_ref(), run).1.is_none()
     }
 
     // ---------------------------------------------------------------- Placed Items (Canonical `libturn_router.dylib` `placed_items_op_json`)

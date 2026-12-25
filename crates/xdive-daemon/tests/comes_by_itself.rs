@@ -56,6 +56,11 @@ fn allowed() -> String {
 impl Service {
     /// Without a connection an AI is out of the list at once, as in the app.
     fn start(name: &str) -> Self {
+        Self::start_with(name, false)
+    }
+
+    /// The engines keep what is said to a chat until its turn comes.
+    fn start_with(name: &str, enable_native_engines: bool) -> Self {
         let dir = HOME.join(format!("data-{name}"));
         fs::create_dir_all(&dir).unwrap();
         let (voice, spoken) = a_voice();
@@ -65,7 +70,7 @@ impl Service {
             socket_path: dir.join("c.sock"),
             http_port: 0,
             auto_approve_rules_path: dir.join("auto-approve-rules.json"),
-            enable_native_engines: false,
+            enable_native_engines,
             listener_ttl_s: -1.0,
             ..DaemonConfig::default()
         };
@@ -167,6 +172,17 @@ fn folder(name: &str, does: &str) -> PathBuf {
     folder
 }
 
+/// What an AI that xdive starts does in a turn: like Claude Code it has the service's own program to talk to xdive, says this and
+/// ends. `meanwhile` runs while it is connected.
+fn a_turn(service: &Service, chat: &str, words: &str, meanwhile: &str) -> String {
+    let call = |id: u8, method: &str, params: Value| json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+    let comes = call(1, "initialize", json!({ "clientInfo": { "name": "claude-code" } }));
+    let says = call(2, "tools/call", json!({ "name": "xdive_say", "arguments": { "text": words } }));
+    let (xdive, socket) = (env!("CARGO_BIN_EXE_xdive-daemon"), service.daemon.socket_path().display());
+    let done = json!({ "is_error": false, "result": "Done.", "session_id": chat });
+    format!("{{ printf '%s\\n' '{comes}' '{says}'; {meanwhile}; }} | env -i HOME=\"$HOME\" CLAUDE_CODE_SESSION_ID={chat} '{xdive}' mcp --socket '{socket}' > heard\necho '{done}'")
+}
+
 fn did(folder: &Path) -> String {
     fs::read_to_string(folder.join("did")).unwrap()
 }
@@ -224,10 +240,10 @@ fn what_a_woken_chat_answers_is_shown_whole_and_spoken_in_part() {
     assert_eq!(json!(voice), row["voice"]);
     assert_eq!(did(&chat), format!("{}\n--resume\nchat-one\n{}\n--print\n[voice] What is seven times six?", chat.display(), allowed()));
 
-    // One that failed has no answer. One that spoke itself has given it.
-    folder("chat-one", "echo 'Not logged in · Please run /login'; touch failed; exit 1");
+    // One that failed says why. One that spoke itself has given its answer.
+    folder("chat-one", "echo 'Not logged in · Please run /login'; exit 1");
     service.write_to("one", "And now?");
-    wait_for(&chat.join("failed"));
+    assert_eq!(service.next_shown(LONG_ENOUGH).expect("why it has no answer")["text"], "Claude Code couldn’t answer. Not logged in · Please run /login");
     folder("chat-one", "touch asks; while [ ! -e said ]; do sleep 0.02; done; echo 'I said it out loud.'; touch over");
     service.write_to("one", "Say it to me.");
     wait_for(&chat.join("asks"));
@@ -281,13 +297,7 @@ fn what_an_ai_says_to_another_is_never_the_persons_voice() {
 #[test]
 fn an_ai_that_xdive_started_says_hi_and_can_be_written_to() {
     let service = Service::start("first");
-    // Like Claude Code it has the service's own program to talk to xdive, and ends after each turn.
-    let call = |id: u8, method: &str, params: Value| json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-    let comes = call(1, "initialize", json!({ "clientInfo": { "name": "claude-code" } }));
-    let says_hi = call(2, "tools/call", json!({ "name": "xdive_say", "arguments": { "text": "Hi Sam!" } }));
-    let (xdive, socket) = (env!("CARGO_BIN_EXE_xdive-daemon"), service.daemon.socket_path().display());
-    let turn = format!("printf '%s\\n' '{comes}' '{says_hi}' | env -i HOME=\"$HOME\" CLAUDE_CODE_SESSION_ID=chat-new '{xdive}' mcp --socket '{socket}' > heard");
-    let works = folder("its-own", &format!("{turn}\necho '{}'", json!({ "is_error": false, "result": "Done.", "session_id": "chat-new" })));
+    let works = folder("its-own", &a_turn(&service, "chat-new", "Hi Sam!", ":"));
     let came = service.ask(json!({ "op": "trigger", "force_spawn": true, "wait_for_spawns": true, "harness": "claude-code", "project": works, "text": "Say hi to Sam." }));
     assert_eq!(came["value"]["spawned"][0]["thread_id"], "chat-new", "{came}");
     wait_until("its connection has ended", || service.rows().iter().all(|row| row["present"] == 0));
@@ -303,6 +313,93 @@ fn an_ai_that_xdive_started_says_hi_and_can_be_written_to() {
     let answer = service.next_shown(LONG_ENOUGH).expect("its answer");
     assert_eq!((&answer["text"], &answer["speaker_name"]), (&json!("Here."), &row["name"]));
     assert!(did(&works).starts_with(&format!("{}\n--resume\nchat-new\n", works.display())));
+}
+
+/// "I'm up here when you need me." It is, also after xdive was closed, until the person takes it out.
+#[test]
+fn whom_the_person_calls_stays_in_the_room() {
+    let service = Service::start("stays");
+    let hello = folder("hello", &a_turn(&service, "chat-hello", "Hi Sam!", ":"));
+    let call = |service: &Service| {
+        let came = service.ask(json!({ "op": "trigger", "force_spawn": true, "wait_for_spawns": true, "stays": true, "harness": "claude-code", "project": hello, "text": "Say hi to Sam." }));
+        assert_eq!(came["value"]["spawned"][0]["thread_id"], "chat-hello", "{came}");
+    };
+    let only = |service: &Service| {
+        let rows = service.rows();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        rows[0].clone()
+    };
+    let who = |row: &Value| ["name", "voice", "avatar_seed", "canonical_key", "harness_id", "provider", "session_id"].map(|field| row[field].clone());
+    let how = |mode: &str| format!("{}\n--{mode}\nchat-hello\n", hello.display());
+    call(&service);
+    let first = who(&only(&service));
+    assert!(first.iter().all(Value::is_string), "{first:?}");
+
+    // xdive is closed and opened again. The AI has no connection then, and is written to like before.
+    drop(service);
+    let service = Service::start("stays");
+    assert_eq!(who(&only(&service)), first);
+    folder("hello", "echo Here.");
+    service.write_to(only(&service)["id"].as_str().unwrap(), "Where are you?");
+    let answer = service.next_shown(LONG_ENOUGH).expect("its answer");
+    assert_eq!((&answer["text"], &answer["speaker_name"]), (&json!("Here."), &first[0]));
+    assert!(did(&hello).starts_with(&how("resume")), "{}", did(&hello));
+
+    // Called again it is the same one, and only once in the list.
+    folder("hello", &a_turn(&service, "chat-hello", "Hi again!", ":"));
+    call(&service);
+    let hi = service.next_shown(LONG_ENOUGH).expect("its hello");
+    assert_eq!((&hi["text"], &hi["speaker_name"]), (&json!("Hi again!"), &first[0]));
+    assert!(did(&hello).starts_with(&how("resume")), "{}", did(&hello));
+    assert_eq!(who(&only(&service)), first);
+
+    // Its app has thrown the chat away, so it begins again as who it was.
+    let is_gone = r#"case "$1" in --resume) echo 'No conversation found' >&2; exit 1;; *) echo 'Here again.';; esac"#;
+    folder("hello", is_gone);
+    service.write_to(only(&service)["id"].as_str().unwrap(), "Still there?");
+    assert_eq!(service.next_shown(LONG_ENOUGH).expect("its answer")["text"], "Here again.");
+    assert!(did(&hello).starts_with(&how("session-id")), "{}", did(&hello));
+    // A chat of the person's own is never begun a second time.
+    service.comes("one", "chat-theirs");
+    let theirs = folder("chat-theirs", is_gone);
+    service.write_to("one", "Still there?");
+    assert_eq!(service.next_shown(LONG_ENOUGH).expect("why it has no answer")["text"], "Claude Code couldn’t answer. No conversation found");
+    assert!(did(&theirs).starts_with(&format!("{}\n--resume\n", theirs.display())));
+
+    // Taken out by any of its names it stays out.
+    let row = service.rows().into_iter().find(|row| row["canonical_key"] == first[3]).unwrap();
+    assert_ne!(row["id"], row["canonical_key"], "it is taken out by its connection");
+    assert_eq!(service.ask(json!({ "op": "peer_stop", "id": row["id"] }))["value"]["removed"], true);
+    assert_eq!(only(&service)["id"], "one");
+    drop(service);
+    let service = Service::start("stays");
+    assert_eq!(service.rows(), Vec::<Value>::new());
+
+    // An AI can start another one, and that one doesn't stay.
+    folder("hello", &a_turn(&service, "chat-hello", "Hi!", ":"));
+    let came = service.ask(json!({ "op": "trigger", "client": "mcp_one", "force_spawn": true, "wait_for_spawns": true, "stays": true, "harness": "claude-code", "project": hello, "text": "Say hi." }));
+    assert_eq!(came["value"]["spawned"][0]["thread_id"], "chat-hello", "{came}");
+    drop(service);
+    assert_eq!(Service::start("stays").rows(), Vec::<Value>::new());
+}
+
+/// Each turn of an AI that xdive starts has a connection of its own. What is said to it meanwhile still waits for its turn.
+#[test]
+fn what_is_said_to_it_while_it_works_comes_after() {
+    let service = Service::start_with("after", true);
+    let works = folder("works", &a_turn(&service, "chat-works", "One moment.", ":"));
+    service.ask(json!({ "op": "trigger", "force_spawn": true, "wait_for_spawns": true, "stays": true, "harness": "claude-code", "project": works, "text": "Come here." }));
+    assert_eq!(service.next_shown(LONG_ENOUGH).expect("its hello")["text"], "One moment.");
+    folder("works", &a_turn(&service, "chat-works", "On it.", "while [ ! -e go ]; do sleep 0.02; done"));
+    service.write_to(service.rows()[0]["id"].as_str().unwrap(), "Do this.");
+    assert_eq!(service.next_shown(LONG_ENOUGH).expect("it works")["text"], "On it.");
+    let row = service.rows()[0].clone();
+    assert_eq!(row["present"], 1, "{row}");
+    let sent = service.ask(json!({ "op": "actor_steer", "actor_id": row["id"], "text": "And then that." }));
+    assert_eq!(sent["value"]["dispatched"][0]["mode"], "coalesced", "{sent}");
+    assert!(did(&works).ends_with("[voice] Do this."), "{}", did(&works));
+    fs::write(works.join("go"), "").unwrap();
+    wait_until("the next one", || did(&works).ends_with("[voice] And then that."));
 }
 
 #[test]

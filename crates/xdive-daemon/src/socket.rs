@@ -1279,6 +1279,8 @@ pub fn dispatch_op(
         "trigger" => {
             let dry_run = req.get("dry_run").and_then(|v| v.as_bool()).unwrap_or(false);
             let wait_for_spawns = req.get("wait_for_spawns").and_then(|v| v.as_bool()).unwrap_or(false);
+            // Whom the person calls stays in the room. No AI can bring one that does.
+            let stays = req.get("stays") == Some(&json!(true)) && !crate::surfaces_party::is_an_ai(client);
             let project = req.get("project").and_then(|v| v.as_str());
             let harness = req.get("harness").and_then(|v| v.as_str());
             let (trigger, options) = crate::flow_dispatch::build_trigger_request(
@@ -1337,8 +1339,10 @@ pub fn dispatch_op(
                         }
                         "spawn" => {
                             let title = act.get("title").and_then(|v| v.as_str()).or(Some(text));
-                            let s = state.spawn_parallel_worker(project, title, harness, text, actor, wait_for_spawns)?;
-                            spawned.push(s);
+                            spawned.push(match harness.filter(|_| stays) {
+                                Some(harness) => state.call_to_stay(project, harness, text, actor)?,
+                                None => state.spawn_parallel_worker(project, title, harness, text, actor, wait_for_spawns)?,
+                            });
                         }
                         _ => {}
                     }

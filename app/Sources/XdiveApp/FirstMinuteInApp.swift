@@ -139,9 +139,10 @@ import XdiveCore
         } catch { return error.localizedDescription }
     }
 
-    /// Starts one, whatever names are in the words: the name of somebody who is here would call one more.
+    /// Starts one, whatever names are in the words: the name of somebody who is here would call one more. It stays in the room until
+    /// they take it out, also when macOS closes xdive for Screen Recording.
     static func toStart(_ app: AIApp, in folder: String, _ words: String) -> [String: Any] {
-        ["op": "trigger", "force_spawn": true, "wait_for_spawns": true, "harness": app.id, "project": folder, "text": words, "target_actors": ["hello"]]
+        ["op": "trigger", "force_spawn": true, "wait_for_spawns": true, "stays": true, "harness": app.id, "project": folder, "text": words, "target_actors": ["hello"]]
     }
 
     func stand(_ who: OnStage?) {

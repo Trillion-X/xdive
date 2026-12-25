@@ -1058,7 +1058,10 @@ pub fn resolve_command(
     None
 }
 
-pub fn resolve_steer_command(
+/// The other commands of a chat's row: `steer` tells it something while it works, and `anew` begins it again under its own name
+/// when its app has thrown it away.
+pub fn resolve_other_command(
+    what: &str,
     where_obj: &Map<String, Value>,
     rules: &Value,
     catalog: &[Value],
@@ -1075,13 +1078,13 @@ pub fn resolve_steer_command(
         if needs.is_empty() || !needs.iter().all(|n| where_obj.contains_key(n)) {
             continue;
         }
-        let steer_spec = string_list(row.get("steer"), false);
-        if steer_spec.is_empty() {
+        let spec = string_list(row.get(what), false);
+        if spec.is_empty() {
             return None;
         }
-        let program = which_program(&steer_spec[0], &sp, which_overrides)?;
+        let program = which_program(&spec[0], &sp, which_overrides)?;
         let mut argv = vec![program];
-        argv.extend(interpolate_argv(&steer_spec[1..], &where_str, true));
+        argv.extend(interpolate_argv(&spec[1..], &where_str, true));
         return Some(argv);
     }
     None
@@ -1824,7 +1827,7 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             let overrides = req.get("which_overrides").and_then(|v| v.as_object());
             Some(json!({
                 "ok": true,
-                "argv": resolve_steer_command(&where_obj, &rules, &catalog, path_env, overrides),
+                "argv": resolve_other_command("steer", &where_obj, &rules, &catalog, path_env, overrides),
             }))
         }
         "wake_busy_probe_command" => {
@@ -2215,6 +2218,19 @@ impl SubprocessResult {
             .or_else(|| [&self.stdout, &self.stderr].into_iter().find_map(|out| last_line(out, &says_nothing).and_then(told)));
         Some(why.unwrap_or_else(|| "It stopped and said nothing.".to_string()))
     }
+}
+
+/// What an app is called.
+pub fn name_of_app(id: &str, rules: &Value, catalog: &[Value]) -> Option<String> {
+    Some(resolve_harness(id, rules, catalog, None, None, None, false)?["name"].as_str()?.to_string())
+}
+
+/// A chat's next turn, and why it failed. One that its app has thrown away begins `anew` under its own name. An app that still has it
+/// refuses that, so nothing is lost, and the first reason stands.
+pub fn go_on(argv: &[String], anew: Option<&Vec<String>>, run: impl Fn(&[String]) -> (SubprocessResult, Option<String>)) -> (SubprocessResult, Option<String>) {
+    let first = run(argv);
+    let again = anew.filter(|_| first.1.is_some() && !first.0.timed_out).map(|argv| run(argv));
+    again.filter(|(_, why)| why.is_none()).unwrap_or(first)
 }
 
 /// What a program wrote as JSON, the newest first: one thing on each line, or all of it as one.
