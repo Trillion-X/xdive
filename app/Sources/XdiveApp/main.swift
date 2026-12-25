@@ -1377,6 +1377,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             b.toolTip = "xdive · Click to open"
             b.setAccessibilityLabel("xdive\(word). Click to open")
         }
+        if isPopoverShown { b.toolTip = nil }  // it says all that itself, and nothing should lie on it
     }
 
     @objc func togglePopover() { iconPressed(NSApp.currentEvent) }

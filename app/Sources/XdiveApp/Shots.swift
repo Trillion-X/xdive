@@ -120,12 +120,13 @@ enum Shots {
                 .background(isDark ? srgb(0x08090C) : srgb(0xE8E2D6))
                 .environment(\.profileShotStatic, true))
         case _ where name == "first-minute" || name.hasPrefix("first-minute-"):
-            // One card of `first-minute.json`: first-minute (hello), first-minute-eyes, first-minute-hands-on, … first-minute-all draws them
-            // all into the folder `--out`. `--desk`: a picture of a desktop to stand on, `--size`: how big it is.
+            // One card of `first-minute.json`: first-minute (hello), first-minute-eyes, first-minute-hands-on, … -hands-yes and -eyes-yes are the
+            // moment after "Allow", before macOS asks. first-minute-all draws them all into the folder `--out`. `--desk`: a picture of a desktop
+            // to stand on, `--size`: how big it is.
             let card = name == "first-minute" ? "hello" : String(name.dropFirst("first-minute-".count)), sides = option("--size")?.split(separator: "x").compactMap { Double($0) } ?? [1470, 956]
             let desk = option("--desk").flatMap { NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }, size = CGSize(width: sides[0], height: sides[1])
             let look: FirstMinuteLook = MacLook.current.rows()
-            for one in card == "all" ? look.cards.keys.sorted().filter({ look.cards[$0]?.title != "" }) : [card] {
+            for one in card == "all" ? look.cards.keys.sorted().filter({ look.cards[$0]?.title != "" }) + ["hands-yes", "eyes-yes"] : [card] {
                 let picture = SampleFirstMinute.picture(showing: one, on: size, desk: desk, isDark: isDark)
                 save(picture.map(NSBitmapImageRep.init(cgImage:)), to: card == "all" ? out.appendingPathComponent("\(one).png") : out)
             }

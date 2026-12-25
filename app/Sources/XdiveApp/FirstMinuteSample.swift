@@ -91,6 +91,7 @@ import XdiveCore
         case "on":
             (world.macSwitch, world.macWindows) = (CGRect(x: 900, y: 300, width: 38, height: 22), [CGRect(x: 500, y: 200, width: 480, height: 400)])
             guide.press()
+        case "yes": guide.press()
         case "done", "answered":
             guide.said(to: "Juno")
             if then == "answered" { world.somebody?.says = "Let’s start small: what’s on your list today?" }
@@ -111,7 +112,7 @@ import XdiveCore
         let guide = guide(showing: card, stage: size), stage = ShowStage(size: size, pointer: CGPoint(x: size.width * 0.4, y: size.height * 0.42), windows: windows), places = StepsPlaces(stage: stage)
         var now = ShowNow(show, at: show.ends, alive: 70, on: stage, name: ""), steps = StepsLight(after: now, isLit: true)
         if guide.stage == nil { steps.rise(at: -100) }
-        steps.go(to: .init(guide, after: now, show, places, at: 1.4, onStage: { $0 }), at: 0, by: 100, home: .zero, unit: stage.unit)
+        steps.go(to: .init(guide, after: now, show, places, at: StepsPlaces.still, onStage: { $0 }), at: 0, by: 100, home: .zero, unit: stage.unit)
         steps.paint(&now, at: 0)
         func paint(_ view: some View) -> CGImage? {
             let painter = ImageRenderer(content: view.frame(width: size.width, height: size.height, alignment: .topLeading).environment(\.livingAvatarStatic, true))
@@ -145,7 +146,7 @@ import XdiveCore
     /// Whoever is here, as the app's own cursors draw them: over everything else.
     static func cursor(of somebody: AIHere, size: CGFloat = 1) -> some View {
         let look: CursorLook = MacLook.current.rows(), minute: FirstMinuteLook = MacLook.current.rows(), tint = Color(hex: minute.tints["claude-code"] ?? "")
-        let face = ActorIdentityStack(actorId: somebody.name, size: look.sized(size).card.face, provider: "claude")
+        let card = look.sized(size).card, face = ActorIdentityStack(actorId: somebody.name, size: card.face, provider: "claude", bareLogos: true, cutOut: FaceCutOut(card.figure, status: .working, look: .current))
         return CursorWithCard(pointer: CursorPointer(colour: tint), card: CursorCard(name: somebody.name, says: somebody.says, open: true, faceWidth: face.totalWidth, light: tint) { face }, size: size)
             .offset(x: somebody.at.minX, y: somebody.at.minY)
     }

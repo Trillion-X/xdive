@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import ScreenLookMacChrome
 import SwiftUI
 import Testing
@@ -134,6 +135,32 @@ import Testing
             let shown = show.still(at: (line.at + min(line.until, show.holds)) / 2).0
             #expect(line.at <= shown && shown < line.until, "\(line.say) would stand over another picture")
         }
+    }
+
+    /// Whoever leaves early has the last card at daybreak, with its bell. The music takes five seconds to fade, and that bell four.
+    @Test @MainActor func `a bell never cuts off what fades, and a fade no bell`() {
+        let sound = ShowSound { _ in nil }, began = CACurrentMediaTime()
+        sound.rest(over: 5)
+        sound.ring(.last)
+        #expect(abs(sound.heardUntil - began - 5) < 0.5 && sound.isResting)
+        sound.ring(0, after: 3)
+        #expect(abs(sound.heardUntil - began - 3 - ShowSound.space) < 0.5)
+    }
+
+    @Test @MainActor func `when nothing is heard any more the loudspeaker is left alone, and one more bell can come`() async {
+        let sound = ShowSound { _ in nil }, began = CACurrentMediaTime()
+        func rings(_ seconds: Double) { sound.ring(0, after: seconds - ShowSound.space) }
+        func silence() async { while sound.isResting, CACurrentMediaTime() - began < 20 { try? await Task.sleep(for: .seconds(0.05)) } }
+        rings(0.1)
+        #expect(!sound.isResting, "on the stage it stays awake")
+        sound.rest(over: 0.4)
+        await silence()
+        #expect(CACurrentMediaTime() - began >= 0.4 && !sound.isResting && !sound.isRunning)
+        let rang = CACurrentMediaTime()
+        rings(0.3)
+        #expect(sound.isResting)
+        await silence()
+        #expect(CACurrentMediaTime() - rang >= 0.3 && !sound.isResting && !sound.isRunning)
     }
 
     @Test func `the wallpaper is read only where macOS does not ask`() {

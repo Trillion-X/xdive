@@ -167,13 +167,6 @@ struct TourLight {
         NotificationCenter.default.removeObserver(self)
         floors.forEach { $0.panel.orderOut(nil) }
         floors = []
-        Task { @MainActor [sound] in
-            sound.bring(.under, to: 0, over: 1)
-            for _ in 0..<30 {
-                sound.go(by: 0.1)
-                try? await Task.sleep(for: .seconds(0.1))
-            }
-            sound.end()
-        }
+        sound.rest(over: 1)
     }
 }

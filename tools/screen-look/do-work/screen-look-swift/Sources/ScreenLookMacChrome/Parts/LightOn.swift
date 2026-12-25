@@ -23,6 +23,9 @@ public struct LightOnLook: LookRows {
     public var dark: LookColour
     public var blur, edge: Double
     public var stops: [Stop]
+    /// Where it is this dark, nothing is sharp any more. What lies beside the thing gets soft sooner than dark: a window's edge that stayed
+    /// sharp there would look like a line somebody forgot.
+    public var soft: Double
     public var around, corner: Double
     public var glide, arrive, leave: AnimationLook
     public var mac: Mac
@@ -30,7 +33,7 @@ public struct LightOnLook: LookRows {
     /// The way the light goes to the next thing, for what goes with it.
     public var glides: Animation { .spring(glide.goes) }
 
-    /// How dark and soft it is this far from what is lit: 0 at its edge, 1 from `edge` points on.
+    /// How dark it is this far from what is lit: 0 at its edge, 1 from `edge` points on.
     public func fall(_ distance: Double) -> Double {
         let part = distance / edge
         guard let next = stops.firstIndex(where: { $0.location >= part }) else { return 1 }
@@ -38,6 +41,10 @@ public struct LightOnLook: LookRows {
         let (from, to) = (stops[next - 1], stops[next])
         return from.value + (to.value - from.value) * (part - from.location) / (to.location - from.location)
     }
+
+    /// The softness brings `soft` of the dark along, the shade over it the rest: together they are as dark as it is to be.
+    func soft(at dark: Double) -> Double { min(dark / soft, 1) }
+    func shade(at dark: Double) -> Double { max((dark - soft) / (1 - soft), 0) }
 }
 
 /// Something on the screen, and how round it is. In points from the top left. Nil: as round as the rows say.
@@ -82,7 +89,7 @@ public struct LightOnNow: Equatable, Sendable {
     public var share = 0.0
     public var lit: [Lit] = []
 
-    /// How dark and soft it is here, 0 to 1.
+    /// How dark it is here, 0 to 1.
     public func dark(at point: CGPoint, _ look: LightOnLook) -> Double {
         lit.reduce(share) { min($0, share * (1 - $1.share * (1 - look.fall($1.distance(to: point) - look.around)))) }
     }
@@ -193,7 +200,7 @@ public final class LightOnView: NSView {
     private static let step = 4.0
 
     private let look: LightOnLook, colours: MacLook
-    private let soft = NSVisualEffectView(), shade = NSView(), hole = CALayer()
+    private let soft = NSView(), shade = NSView(), softHole = CALayer(), shadeHole = CALayer()
     private let falls: [Double]
     private var shown: LightOnNow?, area = CGRect.zero
 
@@ -203,14 +210,17 @@ public final class LightOnView: NSView {
         falls = (0...256).map { [look] in look.fall(Double($0) / 256 * look.edge) }
         super.init(frame: .zero)
         wantsLayer = true
-        (soft.material, soft.blendingMode, soft.state, soft.appearance) = (.fullScreenUI, .behindWindow, .active, NSAppearance(named: .darkAqua))
-        shade.wantsLayer = true
-        for one in [soft, shade] {
+        let glass = NSVisualEffectView()
+        (glass.material, glass.blendingMode, glass.state, glass.appearance) = (.fullScreenUI, .behindWindow, .active, NSAppearance(named: .darkAqua))
+        glass.autoresizingMask = [.width, .height]
+        soft.addSubview(glass)
+        for (one, hole) in [(soft, softHole), (shade, shadeHole)] {
+            one.wantsLayer = true
             one.autoresizingMask = [.width, .height]
+            (hole.contentsGravity, hole.magnificationFilter) = (.resize, .linear)
+            one.layer?.mask = hole
             addSubview(one)
         }
-        (hole.contentsGravity, hole.magnificationFilter) = (.resize, .linear)
-        layer?.mask = hole
         isHidden = true
     }
 
@@ -231,20 +241,35 @@ public final class LightOnView: NSView {
         guard isSeen else { return shown = nil }
         let isPlain = NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
         let colour = NSColor(colours.colour(isPlain ? look.dark : look.mac.dark, scheme: NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light))
-        if soft.isHidden != isPlain { soft.isHidden = isPlain }
         shade.layer?.backgroundColor = colour.withAlphaComponent(max(colour.alphaComponent, dark) * part).cgColor
-        guard now != shown || area != self.area || hole.frame != bounds else { return }
-        (shown, self.area, hole.frame) = (now, area, bounds)
-        hole.contents = now.mask(of: area, step: Self.step, look, falls)
+        guard now != shown || area != self.area || shadeHole.frame != bounds || soft.isHidden != isPlain else { return }
+        (shown, self.area, shadeHole.frame, softHole.frame, soft.isHidden) = (now, area, bounds, bounds, isPlain)
+        let darks = now.darks(of: area, step: Self.step, look, falls)
+        softHole.contents = isPlain ? nil : darks.mask(look.soft(at:))
+        shadeHole.contents = darks.mask { [look] in isPlain ? $0 : look.shade(at: $0) }
+    }
+}
+
+/// How dark it is all over an area, in small squares, row by row.
+struct LightOnDarks {
+    let wide, high: Int
+    var all: [Double]
+
+    /// A small picture that covers as much as `part` says where it is this dark: black, and only as much of it.
+    func mask(_ part: (Double) -> Double) -> CGImage? {
+        let bytes = all.map { UInt32((part($0) * 255).rounded()) << 24 }.withUnsafeBytes { Data($0) }
+        guard let from = CGDataProvider(data: bytes as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        return CGImage(width: wide, height: high, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: wide * 4, space: space,
+                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: from, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 }
 
 extension LightOnNow {
-    /// The dark of an area as a small picture, dark where it covers. `falls`: `look.fall` from 0 to `edge`, in even steps.
-    func mask(of area: CGRect, step: Double, _ look: LightOnLook, _ falls: [Double]) -> CGImage? {
+    /// `falls`: `look.fall` from 0 to `edge`, in even steps.
+    func darks(of area: CGRect, step: Double, _ look: LightOnLook, _ falls: [Double]) -> LightOnDarks {
         let wide = max(Int((area.width / step).rounded(.up)), 1), high = max(Int((area.height / step).rounded(.up)), 1)
         let across = area.width / Double(wide), down = area.height / Double(high)
-        var dark = [Double](repeating: share, count: wide * high)
+        var darks = LightOnDarks(wide: wide, high: high, all: [Double](repeating: share, count: wide * high))
         for one in lit where one.share > 0 {
             let reach = one.frame.insetBy(dx: -look.around - look.edge, dy: -look.around - look.edge).intersection(area)
             guard !reach.isNull else { continue }
@@ -254,15 +279,11 @@ extension LightOnNow {
                 for column in columns {
                     let far = one.distance(to: CGPoint(x: area.minX + (Double(column) + 0.5) * across, y: area.minY + (Double(row) + 0.5) * down)) - look.around
                     let fall = far <= 0 ? falls[0] : far >= look.edge ? 1 : falls[Int((far / look.edge * Double(falls.count - 1)).rounded())], at = row * wide + column
-                    dark[at] = min(dark[at], share * (1 - one.share * (1 - fall)))
+                    darks.all[at] = min(darks.all[at], share * (1 - one.share * (1 - fall)))
                 }
             }
         }
-        // Black, and only as much of it as it is dark.
-        let bytes = dark.map { UInt32(($0 * 255).rounded()) << 24 }.withUnsafeBytes { Data($0) }
-        guard let from = CGDataProvider(data: bytes as CFData), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
-        return CGImage(width: wide, height: high, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: wide * 4, space: space,
-                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: from, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        return darks
     }
 
     /// The same over a picture of a screen, for a file: macOS blurs only what is on a real one.
@@ -270,11 +291,15 @@ extension LightOnNow {
         let look: LightOnLook = colours.rows(), whole = CGRect(x: 0, y: 0, width: desk.width, height: desk.height), scale = Double(desk.width) / area.width
         let falls = (0...256).map { look.fall(Double($0) / 256 * look.edge) }, own = NSColor(colours.colour(look.dark, scheme: isDark ? .dark : .light)).usingColorSpace(.sRGB) ?? .black
         // Mixed in the screen's own numbers, as macOS does it. Core Image's own way would leave the dark far too bright.
-        guard let mask = mask(of: area, step: 2, look, falls), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let all = darks(of: area, step: 2, look, falls)
+        guard let softly = all.mask(look.soft(at:)), let darkly = all.mask({ $0 }), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let shade = CIColor(red: own.redComponent, green: own.greenComponent, blue: own.blueComponent, alpha: max(own.alphaComponent, dark) * part), page = CIImage(cgImage: desk)
-        let soft = CIImage(color: shade).cropped(to: whole).composited(over: page.clampedToExtent().applyingGaussianBlur(sigma: look.blur * scale).cropped(to: whole))
-        let cut = CIImage(cgImage: mask).transformed(by: CGAffineTransform(scaleX: whole.width / Double(mask.width), y: whole.height / Double(mask.height))).clampedToExtent().cropped(to: whole)
-        let both = soft.applyingFilter("CIBlendWithAlphaMask", parameters: [kCIInputBackgroundImageKey: page, kCIInputMaskImageKey: cut])
+        func lay(_ cover: CIImage, over page: CIImage, through mask: CGImage) -> CIImage {
+            let cut = CIImage(cgImage: mask).transformed(by: CGAffineTransform(scaleX: whole.width / Double(mask.width), y: whole.height / Double(mask.height))).clampedToExtent().cropped(to: whole)
+            return cover.applyingFilter("CIBlendWithAlphaMask", parameters: [kCIInputBackgroundImageKey: page, kCIInputMaskImageKey: cut])
+        }
+        let soft = lay(page.clampedToExtent().applyingGaussianBlur(sigma: look.blur * scale).cropped(to: whole), over: page, through: softly)
+        let both = lay(CIImage(color: shade).cropped(to: whole).composited(over: soft), over: soft, through: darkly)
         return CIContext(options: [.workingColorSpace: space]).createCGImage(both, from: whole, format: .RGBA8, colorSpace: space)
     }
 }

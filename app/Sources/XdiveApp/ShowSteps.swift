@@ -49,6 +49,9 @@ struct StepsPlaces {
             .compactMap { open($0, under: fronts) }.max { $0.width * $0.height < $1.width * $1.height }
     }
 
+    /// The moment to look at where nothing may move.
+    static let still = 1.4
+
     /// Where an AI looks now, and what it sees there: it goes from one of the person's windows to the next, and where there are none, over
     /// the desktop. Of a window behind another one the part that is to be seen is lit, so no other one's edge is in its light.
     func looks(at time: Double) -> (at: CGPoint, thing: LitThing) {
@@ -79,16 +82,19 @@ struct StepsLight {
         var lit: [LitThing] = []
 
         /// What the step that stands there now asks for. `film`: the stage as the film left it. `at`: the clock, for a light that goes
-        /// from window to window. Nil: it stays where it is.
-        @MainActor init(_ guide: FirstMinuteGuide, after film: ShowNow, _ show: Show, _ places: StepsPlaces, at now: Double?, onStage: (CGRect) -> CGRect) {
+        /// from window to window.
+        @MainActor init(_ guide: FirstMinuteGuide, after film: ShowNow, _ show: Show, _ places: StepsPlaces, at now: Double, onStage: (CGRect) -> CGRect) {
             let row = guide.minute.beat.flatMap { guide.look.lights[$0.rawValue] }, stage = places.stage
             light = film.light
             (light.dark, light.beam, light.pool, light.wide) = (row?.dark ?? light.dark, row?.beam ?? light.beam, row?.pool ?? light.pool, row?.wide ?? light.wide)
             light.on = row?.on.map { show.spot($0, at: show.ends, on: stage) } ?? light.on
-            if guide.card?.shows == .windows, let now {
+            if let card = guide.card, card.shows == .windows {
                 let looks = places.looks(at: now), corner = onStage(.zero).origin
+                // Allowed: from the window it looks at the light opens over the whole desktop, and stays until macOS shows what it asks.
+                let seen = card.isAllowed ? LitThing(CGRect(origin: .zero, size: stage.size), corner: 0) : looks.thing
+                if card.isAllowed { (light.beam, light.pool, light.wide) = (0, 0, stage.size.width / stage.unit) }
                 light.on = looks.at
-                lit = [LitThing(looks.thing.frame.offsetBy(dx: -corner.x, dy: -corner.y), corner: looks.thing.corner)]
+                lit = [LitThing(seen.frame.offsetBy(dx: -corner.x, dy: -corner.y), corner: seen.corner)]
             } else if let somebody = guide.somebody.map(onStage) {
                 light.on = CGPoint(x: somebody.midX, y: somebody.midY)
             }
@@ -102,6 +108,7 @@ struct StepsLight {
     private(set) var light: Show.LightNow
     private(set) var mark: (at: CGPoint, size: CGFloat, seen: Double)
     private(set) var on: LightOnMotion
+    private let isCalm: Bool
     /// How much of the dark comes with the softness. Round a thing all of it, and without one the lamp makes its own.
     private(set) var shade = 0.0
     /// How much of the softness is left. As it gets day it goes with the dark.
@@ -113,11 +120,12 @@ struct StepsLight {
     /// As the film left it, or with nothing lit yet.
     init(after film: ShowNow, isLit: Bool, isCalm: Bool = false) {
         (light, mark) = (film.light, (film.metal.middle, film.metal.size, isLit ? 1 : 0))
-        on = LightOnMotion(MacLook.current.rows(), isCalm: isCalm)
+        (on, self.isCalm) = (LightOnMotion(MacLook.current.rows(), isCalm: isCalm), isCalm)
         if !isLit { (light.dark, light.beam, light.pool) = (0, 0, 0) }
     }
 
-    mutating func ring(from: CGPoint, far: CGFloat, strong: Double, at now: Double) { rings.append(Ring(from: from, began: now, far: far, strong: strong)) }
+    /// With Reduce Motion nothing runs over the screen.
+    mutating func ring(from: CGPoint, far: CGFloat, strong: Double, at now: Double) { if !isCalm { rings.append(Ring(from: from, began: now, far: far, strong: strong)) } }
 
     /// The dark with its softness, as it is now.
     var soft: LightOnNow {
@@ -190,17 +198,17 @@ struct StepsView: View {
             Color.clear
             StepsApps(guide: guide, places: places, shows: card?.shows ?? .nothing, isStill: isStill)
             if let card {
-                scene(card.shows).id(name(of: card.shows)).transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96, anchor: .init(x: 0.5, y: 0.4))))
+                scene(card).id(name(of: card.shows)).transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96, anchor: .init(x: 0.5, y: 0.4))))
                 // The old words are gone before the new ones rise: never two lines in one place.
-                words(card).id(card.id).transition(.asymmetric(insertion: .opacity.animation(.smooth(duration: 0.3).delay(0.14)), removal: .opacity.animation(.easeOut(duration: 0.14))))
+                if !card.isAllowed { words(card).id(card.id).transition(.asymmetric(insertion: .opacity.animation(.smooth(duration: 0.3).delay(0.14)), removal: .opacity.animation(.easeOut(duration: 0.14)))) }
             }
         }
         .frame(width: places.stage.size.width, height: places.stage.size.height, alignment: .topLeading)
         .animation(isStill ? nil : .smooth(duration: 0.45), value: card)
         .environment(\.macLook, .stage)
         .environment(\.colorScheme, .dark)
-        .onChange(of: card?.id) {
-            guard let words = card?.words else { return }
+        .onChange(of: card.flatMap { $0.isAllowed ? nil : $0.id }) { _, said in
+            guard said != nil, let words = card?.words else { return }
             AccessibilityNotification.Announcement([words.title, words.text].compactMap { $0 }.joined(separator: " ")).post()
         }
     }
@@ -216,11 +224,11 @@ struct StepsView: View {
             .offset(y: places.words)
     }
 
-    @ViewBuilder private func scene(_ shows: FirstMinuteGuide.Card.Shows) -> some View {
+    @ViewBuilder private func scene(_ card: FirstMinuteGuide.Card) -> some View {
         Group {
-            switch shows {
-            case .hands: StepsHands(unit: unit, tint: tint, at: isStill || reduceMotion ? 3.0 : nil)
-            case .windows: StepsEyes(places: places, tint: tint, at: isStill || reduceMotion ? 1.4 : nil)
+            switch card.shows {
+            case .hands: StepsHands(unit: unit, tint: tint, isAllowed: card.isAllowed, isStill: isStill || reduceMotion)
+            case .windows: StepsEyes(places: places, tint: tint, isAllowed: card.isAllowed, isStill: isStill || reduceMotion)
             case .voices: StepsVoices(guide: guide, unit: unit, tint: tint, isStill: isStill)
             case .name: StepsName(name: $guide.name, unit: unit, tint: Color(hex: "#38BDF8"), isStill: isStill)
             case .nothing, .apps, .app, .login: EmptyView()
@@ -298,25 +306,41 @@ struct StepsApps: View {
     }
 }
 
-/// What an AI may do once it has hands: it writes an answer and sends it, again and again.
-private struct StepsHands: View {
+/// What an AI may do once it has hands: it writes an answer and sends it, again and again. When they allow it, it writes the rest at once,
+/// sends it, and that stays.
+struct StepsHands: View {
     let unit: CGFloat
     let tint: Color
-    /// The moment, for a picture. Nil: the clock.
-    let at: Double?
+    let isAllowed: Bool
+    /// For a picture, and with Reduce Motion: one moment of it.
+    let isStill: Bool
 
-    private static let round = 5.4, words = "See you at eight!"
+    /// Since when it is allowed.
+    @ViewState private var since: Double?
+
+    private static let round = 5.4, sends = 3.1, sent = 4.4, words = "See you at eight!"
+    /// How long it takes at most to send it, once it is allowed.
+    static let quick = 0.5
+
+    /// Which moment of its round is seen. `since`: when they allowed it.
+    static func moment(at time: Double, since: Double?) -> Double {
+        guard let since else { return time.truncatingRemainder(dividingBy: round) }
+        let from = since.truncatingRemainder(dividingBy: round), passed = max(time - since, 0), next = from < sent ? 0 : round
+        let goes = next == 0 && from >= sends ? from : next + sends, now = passed < quick ? Show.mix(from, goes, passed / quick) : goes + passed - quick
+        return min(now, next + sent).truncatingRemainder(dividingBy: round)
+    }
     private static let stops: [(at: Double, x: Double, y: Double)] = [(0, 300, 60), (0.75, -118, 74), (2.35, -118, 74), (2.95, 190, 74), (4.5, 190, 74), (5.4, 300, 60)]
 
     var body: some View {
-        TimelineView(.animation(paused: at != nil)) { clock in
-            let now = at ?? clock.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.round)
+        TimelineView(.animation(paused: isStill)) { clock in
+            let now = isStill ? (isAllowed ? Self.sent : 3.0) : Self.moment(at: clock.date.timeIntervalSinceReferenceDate, since: since)
             ZStack {
                 window(now)
                 CursorWithCard(pointer: CursorPointer(colour: tint, clicks: now > 3.05 ? 2 : now > 0.85 ? 1 : 0), card: CursorCard(name: "", faceWidth: 0) { EmptyView() }, size: 1.7 * unit)
                     .offset(x: spot(now).x * unit, y: spot(now).y * unit)
             }
         }
+        .onChange(of: isAllowed) { since = isAllowed ? Date.timeIntervalSinceReferenceDate : nil }
         .accessibilityHidden(true)
     }
 
@@ -351,16 +375,16 @@ private struct StepsHands: View {
     }
 }
 
-/// An AI looks at one window after another, and the light goes with it (`StepsPlaces.looks`).
+/// An AI looks at one window after another, and the light goes with it (`StepsPlaces.looks`). When they allow it, it hops.
 private struct StepsEyes: View {
     let places: StepsPlaces
     let tint: Color
-    let at: Double?
+    let isAllowed, isStill: Bool
 
     var body: some View {
-        TimelineView(.animation(paused: at != nil)) { clock in
-            let now = places.looks(at: at ?? clock.date.timeIntervalSinceReferenceDate), size = 1.9 * places.stage.unit
-            CursorWithCard(pointer: CursorPointer(colour: tint), card: CursorCard(name: "", faceWidth: 0) { EmptyView() }, size: size)
+        TimelineView(.animation(paused: isStill)) { clock in
+            let now = places.looks(at: isStill ? StepsPlaces.still : clock.date.timeIntervalSinceReferenceDate), size = 1.9 * places.stage.unit
+            CursorWithCard(pointer: CursorPointer(colour: tint, plays: isAllowed ? MotionCall("hop") : nil), card: CursorCard(name: "", faceWidth: 0) { EmptyView() }, size: size)
                 .position(x: now.at.x - 10 * size, y: now.at.y - 8 * size)
         }
         .frame(width: places.stage.size.width, height: places.stage.size.height)

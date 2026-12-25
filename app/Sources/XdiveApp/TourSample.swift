@@ -120,7 +120,7 @@ import XdiveCore
         if target != nil, world.places[name] == nil { world.places[name] = middle }
         guard let first = world.first else { return nil }
         // A file on their desktop, for xdive to go round.
-        let file = HandThing(rect: CGRect(x: size.width * 0.45, y: size.height * 0.4, width: 96, height: 104), names: ["Beach.jpg"]), hand = HandMarks()
+        let file = HandThing(rect: CGRect(x: size.width * 0.2, y: size.height * 0.62, width: 96, height: 104), names: ["Beach.jpg"]), hand = HandMarks()
         if row.keys == "talk" { (world.thing, hand.screens) = (file, world.screens.map(\.free)) }
         let pointer = GuideCursor(on: world), guide = TourGuide(world: world, pointer: pointer)
         guide.onCircle = { hand.shows($0?.thing) }
@@ -152,7 +152,8 @@ import XdiveCore
                 Text(file.name).font(.system(size: 12, weight: .medium)).foregroundStyle(.white).shadow(radius: 2)
             }.frame(width: file.rect.width, height: file.rect.height).offset(x: file.rect.minX, y: file.rect.minY))
         }
-        let ink = paint(HandMarksView(hand: hand, screen: all, colour: MacLook.current.colour(pointer.look.colour, scheme: .light)))
+        // Only where something was circled: a picture of nothing isn't empty, it shows what lay in that memory before.
+        let ink = world.thing.flatMap { _ in paint(HandMarksView(hand: hand, screen: all, colour: MacLook.current.colour(pointer.look.colour, scheme: .light))) }
         func draw(_ pictures: CGImage?...) { for case let picture? in pictures { page.draw(picture, in: all) } }
         draw(own, photo ?? nil, mark, hangs.flatMap { popover in paint(popover.view.offset(x: popover.frame.minX, y: popover.frame.minY)) })
         draw(page.makeImage().flatMap { lit.dark(at: now).over($0, area: all, isDark: isDark) })

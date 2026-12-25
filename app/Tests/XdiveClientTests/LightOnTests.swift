@@ -30,7 +30,7 @@ import Testing
 
     @Test func whatIsDrawnIsWhatTheLightSays() throws {
         let now = resting(on: [window]).now, step = 4.0, falls = (0...256).map { look.fall(Double($0) / 256 * look.edge) }
-        let mask = try #require(now.mask(of: screen, step: step, look, falls)), bytes = try #require(mask.dataProvider?.data as Data?)
+        let mask = try #require(now.darks(of: screen, step: step, look, falls).mask { $0 }), bytes = try #require(mask.dataProvider?.data as Data?)
         let (across, down) = (screen.width / Double(mask.width), screen.height / Double(mask.height))
         for row in stride(from: 0, to: mask.height, by: 7) {
             for column in stride(from: 0, to: mask.width, by: 7) {
@@ -38,6 +38,16 @@ import Testing
                 #expect(abs(Double(bytes[(row * mask.width + column) * 4 + 3]) / 255 - now.dark(at: at, look)) < 0.02, "\(at)")
             }
         }
+    }
+
+    /// A line of the window behind it stood sharp in the dark, up to fifty points away.
+    @Test func whatIsBesideItIsSoftBeforeItIsDark() {
+        for far in stride(from: 0, through: look.edge, by: 0.5) {
+            let dark = look.fall(far), soft = look.soft(at: dark)
+            #expect(abs(look.soft * soft + (1 - look.soft) * look.shade(at: dark) - dark) < 1e-9, "the two together are as dark as the light says, \(far) points from it")
+            if far >= 12 { #expect(soft == 1, "\(far) points from it nothing is sharp") }
+        }
+        #expect(look.soft(at: 0) == 0 && look.shade(at: 0) == 0 && look.shade(at: 1) == 1)
     }
 
     @Test func itGlidesAndTakesTheNextShapeOnTheWayAlsoWhenItIsSentElsewhere() {

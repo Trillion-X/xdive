@@ -22,6 +22,11 @@ import QuartzCore
     /// Four bells can ring at once.
     private var ringers: [AVAudioPlayerNode] = []
     private var rings = 0
+    /// Until when something is heard: a bell rings out, and what fades is gone by then.
+    private(set) var heardUntil = 0.0
+    /// It is told to rest, and what ends it when nothing is heard any more.
+    private var rests = false, resting: Task<Void, Never>?
+    var isResting: Bool { resting != nil }
 
     var isOn: Bool { didSet { engine.mainMixerNode.outputVolume = isOn ? 1 : 0 } }
 
@@ -41,11 +46,9 @@ import QuartzCore
                 engine.connect(ringer, to: engine.mainMixerNode, format: bells.processingFormat)
             }
         }
+        guard !files.isEmpty else { return }
         engine.mainMixerNode.outputVolume = isOn ? 1 : 0
         engine.prepare()
-        moves = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.goesOn() }
-        }
     }
 
     /// The sound moved, for example into your AirPods. macOS stops everything then, so each piece goes on where it would be by now.
@@ -62,6 +65,11 @@ import QuartzCore
             do { try engine.start() } catch { NSLog("show: no sound: %@", error.localizedDescription) }
         }
         isRunning = engine.isRunning
+        if moves == nil {
+            moves = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.goesOn() }
+            }
+        }
         return isRunning
     }
 
@@ -92,6 +100,7 @@ import QuartzCore
 
     /// Rings a bell: a step of the scale, or one of the others.
     func ring(_ bell: Int, after seconds: Double = 0) {
+        isHeard(until: CACurrentMediaTime() + seconds + Self.space)
         guard let file = files[.bells], !ringers.isEmpty, run() else { return }
         let ringer = ringers[rings % ringers.count], rate = file.processingFormat.sampleRate
         rings += 1
@@ -118,10 +127,35 @@ import QuartzCore
         }
     }
 
-    func end() {
+    /// All that plays fades over some seconds, and from now on the loudspeaker is left alone whenever nothing is heard any more: the last
+    /// bell rings out first, and one that comes later wakes it only for itself.
+    func rest(over seconds: Double) {
+        Piece.allCases.forEach { bring($0, to: 0, over: seconds) }
+        rests = true
+        isHeard(until: CACurrentMediaTime() + seconds)
+    }
+
+    private func isHeard(until then: Double) {
+        heardUntil = max(heardUntil, then)
+        guard rests, resting == nil else { return }
+        resting = Task {
+            var last = CACurrentMediaTime()
+            while last < heardUntil {
+                try? await Task.sleep(for: .seconds(0.1))
+                let now = CACurrentMediaTime()
+                go(by: now - last)
+                last = now
+            }
+            end()
+            resting = nil
+        }
+    }
+
+    private func end() {
         (Array(players.values) + ringers).forEach { $0.stop() }
         engine.stop()
         isRunning = false
         moves.map(NotificationCenter.default.removeObserver)
+        moves = nil
     }
 }
