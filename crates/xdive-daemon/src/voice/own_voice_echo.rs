@@ -68,6 +68,18 @@ fn default_barge_in_recheck_interval_ms() -> u64 {
 fn default_barge_in_min_owner_score() -> f64 {
     0.32
 }
+fn default_own_voice_louder_by_db() -> f64 {
+    10.0
+}
+fn default_own_voice_learn_ms() -> u64 {
+    800
+}
+fn default_own_voice_follow() -> f64 {
+    0.02
+}
+fn default_own_voice_unknown_db() -> f64 {
+    -30.0
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EchoThresholds {
@@ -91,6 +103,18 @@ pub struct EchoThresholds {
     pub barge_in_recheck_interval_ms: u64,
     #[serde(default = "default_barge_in_min_owner_score")]
     pub barge_in_min_owner_score: f64,
+    /// Without a saved voice, how much louder than what is left of xdive's own voice a person has to be.
+    #[serde(default = "default_own_voice_louder_by_db")]
+    pub own_voice_louder_by_db: f64,
+    /// How much of its own voice it has to hear in a reply to know how loud that is.
+    #[serde(default = "default_own_voice_learn_ms")]
+    pub own_voice_learn_ms: u64,
+    /// How quickly that follows afterwards, for every 32 ms.
+    #[serde(default = "default_own_voice_follow")]
+    pub own_voice_follow: f64,
+    /// Until it knows, a person has to be at least this loud.
+    #[serde(default = "default_own_voice_unknown_db")]
+    pub own_voice_unknown_db: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -236,6 +260,8 @@ struct TtsEchoInner {
     recent_spoken: VecDeque<SpokenUtterance>,
     /// Lines asked for and not yet reported done. How long a line lasts is a guess, and it can start late.
     lines_playing: usize,
+    /// How loud a clip was that turned out to be xdive's own words, until the microphone was told.
+    own_words_rms: Option<f64>,
 }
 
 /// Shared daemon-wide tracker of active Kokoro/TTS playback windows and recent spoken text.
@@ -269,6 +295,7 @@ impl TtsEchoTracker {
                 active_vqe_backend: initial_backend,
                 recent_spoken: VecDeque::with_capacity(RECENT_SPOKEN_MAX_ENTRIES),
                 lines_playing: 0,
+                own_words_rms: None,
             }),
         }
     }
@@ -411,6 +438,18 @@ impl TtsEchoTracker {
                     .any(|u| u.ended_ms + RECENT_SPOKEN_WINDOW_MS >= now_ms)
             })
             .unwrap_or(false)
+    }
+
+    /// A clip as loud as `rms` had xdive's own words in it. The next reply starts with that, so a mistake isn't made twice.
+    pub fn heard_own_words(&self, rms: f64) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.own_words_rms = Some(rms);
+        }
+    }
+
+    /// How loud they were, said once. From then on every reply can show that it's different now.
+    pub fn take_own_words(&self) -> Option<f64> {
+        self.inner.lock().ok()?.own_words_rms.take()
     }
 
     /// Whether a clip is the owner speaking, so its words are theirs even when the last reply used the same ones.

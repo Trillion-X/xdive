@@ -197,6 +197,11 @@ impl SpeakerGateEngine {
         self.prints_cache.lock().map(|g| g.len()).unwrap_or(0)
     }
 
+    /// Whether a saved voice can tell who talks. Without one, xdive goes by how loud somebody is.
+    pub fn knows_a_voice(&self) -> bool {
+        self.has_wespeaker_onnx() && self.enrolled_count() > 0
+    }
+
     pub fn reload_prints(&self) -> usize {
         let fresh = load_enrolled_prints(&self.prints_path);
         let n = fresh.len();
@@ -348,7 +353,7 @@ impl SpeakerGateEngine {
         pcm_16k: &[i16],
     ) -> Option<SpeakerGateDecision> {
         let t0 = Instant::now();
-        if !self.has_wespeaker_onnx() || self.enrolled_count() == 0 {
+        if !self.knows_a_voice() {
             return None;
         }
         if pcm_16k.len() < 2880 {

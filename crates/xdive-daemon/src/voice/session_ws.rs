@@ -1596,6 +1596,7 @@ fn handle_binary_frame(
             } => {
                 // Verify genuine owner barge-in BEFORE stopping Kokoro playback:
                 // - When WeSpeaker + enrolled owner voiceprint are available, require owner match!
+                // - Without a saved voice the microphone has already waited for somebody clearly louder than xdive's own voice.
                 // - Under `software-ducking-only` (no hardware AEC), never auto-barge-in without
                 //   confirmed owner verification (explicit Escape/Stop/triple_clap/shhh still work).
                 let gate = state.voice_runtime().speaker_gate();
@@ -3424,6 +3425,7 @@ fn spawn_audio_turn_worker(
                     None,
                 );
                 if echo_eval.is_echo {
+                    state.tts_echo().heard_own_words(clip_rms);
                     eprintln!(
                         "[voice] turn={turn_id} vad_end_ms={vad_end_ms} dropped=self_echo reason={} backend={} speaker_gate_decision={gate_decision_lbl} score={gate_score_opt:?} is_me={gate_is_me} lexical_echo={:?} captured_during_tts={during_tts} text={:?}",
                         echo_eval.reason,
