@@ -419,7 +419,7 @@ struct SettingsView: View {
             case .sharing:
                 return ["sharing", "share screen", "screen share", "viewer link", "join", "collaborate"]
             case .history:
-                return ["history", "tasks", "runs", "log", "logs", "recent", "replay", "timing", "conversations"]
+                return ["history", "tasks", "runs", "log", "logs", "recent", "timing", "conversations"]
             case .profiles:
                 return ["profiles", "profile", "nickname", "voice signature", "face", "face review", "camera", "silent speech", "gestures", "biometrics", "account", "person", "triggers", "chimes", "sound", "schedules", "dnd", "do not disturb", "out of office"]
             case .voice:
@@ -635,6 +635,11 @@ struct SettingsView: View {
 // MARK: - General
 
 struct SettingsGeneralPane: View {
+    /// None of the three to pick from is Preview, so without this line nothing would say why AIs only plan.
+    static func whyNothingIsClicked(in mode: InputMode) -> String? {
+        mode == .dryRun ? "AIs can't click or type right now. Choose Keep mouse to let them." : nil
+    }
+
     @ObservedWhileSeen var state: AppState
     var onCompactTitleChange: ((Bool) -> Void)? = nil
 
@@ -693,6 +698,8 @@ struct SettingsGeneralPane: View {
             SettingsSection(title: "Behavior") {
                 SettingsRow(
                     title: "Input mode",
+                    subtitle: Self.whyNothingIsClicked(in: state.mode),
+                    subtitleColor: P.ink2,
                     help: SettingsHelpCatalog.inputMode
                 ) {
                     ModeSegments(mode: $state.mode, driveAllowed: state.driveConsent)
@@ -831,7 +838,7 @@ struct SettingsSafetyPane: View {
                 ) {
                     SettingsStepperControl(
                         value: $state.countdown,
-                        range: 1...10,
+                        range: AppState.countdownRange,
                         valueText: "\(state.countdown) s",
                         accessibilityLabel: "Confirmation countdown"
                     )

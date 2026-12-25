@@ -59,6 +59,11 @@ pub(super) fn is_harmless(line: &str) -> bool {
     verb(line) == "say" || words().draws.iter().any(|draws| draws == verb(line))
 }
 
+/// It is really done in Preview too: shown, said, noted or waited for.
+pub(super) fn touches_nothing(line: &str) -> bool {
+    is_harmless(line) || ["wait", "inspect", "point", "done", "note", "task"].contains(&verb(line))
+}
+
 /// `cmd+Enter` is `["cmd", "return"]`.
 pub(super) fn keys(combo: &str) -> Vec<String> {
     let keys = combo.split(['+', ' ']).map(|key| key.trim().to_lowercase()).filter(|key| !key.is_empty());

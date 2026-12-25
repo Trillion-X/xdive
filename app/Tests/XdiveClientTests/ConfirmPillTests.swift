@@ -14,7 +14,7 @@ import XdiveCore
     final class Box: @unchecked Sendable {
         var t = 100.0
         var injected: String?
-        var answers: [(String, Bool)] = []
+        var answers: [(String, Bool?)] = []
         var log: [String] = []
     }
 
@@ -63,7 +63,7 @@ import XdiveCore
             b.t = 101
             m.answerConfirm(true, source: source)
             #expect(b.log == ["confirmation c1 approved (\(words))"])
-            #expect(b.answers.count == 1 && b.answers[0].1)
+            #expect(b.answers.count == 1 && b.answers[0].1 == true)
         }
         // A cancel is not an approval: nothing to log.
         let (m, b) = model()
@@ -75,9 +75,11 @@ import XdiveCore
     @Test func noAnswerMeansNoAndTheWordsSaySo() {
         let (m, b) = model()
         m.advance(pointer: .zero, now: 111)
-        #expect(b.answers.map(\.1) == [false])
-        #expect(BuddyModel.confirmWords("Press Send", seconds: 10)
-            == "xdive wants your OK to press send. It is canceled in 10 seconds if you do nothing.")
+        #expect(b.answers.map(\.1) == [nil], "nobody said no")
+        let reply = ConfirmReply(confirmID: "c1", approved: nil)
+        #expect(!reply.approved && reply.unanswered == true && ConfirmReply(confirmID: "c1", approved: false).unanswered == nil)
+        #expect(BuddyModel.confirmWords("Claude wants to press \"Send\" in Mail", seconds: 10)
+            == "xdive needs your OK. Claude wants to press \"Send\" in Mail. It is canceled in 10 seconds if you do nothing.")
     }
 
     /// Return still on its way from the agent's typed line must not press Allow:

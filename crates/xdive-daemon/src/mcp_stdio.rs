@@ -13,9 +13,9 @@ use crate::state::{now_epoch_ms, DAEMON_NAME, DAEMON_VERSION};
 use serde_json::{json, Map, Value};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
@@ -63,6 +63,7 @@ impl McpStdioConfig {
 pub struct McpSessionContext {
     pub config: McpStdioConfig,
     pub client_kind: Option<String>,
+    calls: Arc<Mutex<Calls>>,
 }
 
 impl McpSessionContext {
@@ -70,28 +71,73 @@ impl McpSessionContext {
         Self {
             config,
             client_kind: None,
+            calls: Arc::default(),
         }
     }
 
     pub fn call_control(&self, op: &str, extra: &Map<String, Value>) -> Result<Value, String> {
-        call_unix_control_socket(
-            &self.config.socket_path,
-            op,
-            &self.config.client_id,
-            self.client_kind.as_deref(),
-            &self.config.where_map,
-            extra,
-            self.config.token.as_deref(),
-        )
+        let stream = UnixStream::connect(&self.config.socket_path).map_err(|_| NOT_OPEN.to_string())?;
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).open = stream.try_clone().ok();
+        let kind = self.client_kind.as_deref();
+        let answer = ask_over(stream, op, &self.config.client_id, kind, &self.config.where_map, extra, self.config.token.as_deref());
+        self.calls.lock().unwrap_or_else(|e| e.into_inner()).open = None;
+        answer
     }
+}
+
+/// The call that is answered now, and the ones their AI took back before their turn.
+#[derive(Default)]
+struct Calls {
+    id: Value,
+    open: Option<UnixStream>,
+    cancelled: Vec<Value>,
+}
+
+impl Calls {
+    /// False: it was cancelled while it waited.
+    fn start(&mut self, id: &Value) -> bool {
+        self.id = id.clone();
+        let waiting = self.cancelled.len();
+        self.cancelled.retain(|gone| gone != id);
+        self.cancelled.len() == waiting
+    }
+
+    fn cancel(&mut self, id: Value) {
+        if self.id == id { self.hang_up() } else { self.cancelled.push(id) }
+    }
+
+    /// The service sees it, and presses nothing for a question that is still open.
+    fn hang_up(&mut self) {
+        if let Some(stream) = self.open.take() {
+            let _ = stream.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
+/// The number of the call its AI no longer waits for.
+fn cancelled_call(line: &str) -> Option<Value> {
+    let said: Value = serde_json::from_str(line).ok().filter(|_| line.contains("notifications/cancelled"))?;
+    (said["method"] == "notifications/cancelled").then(|| said["params"]["requestId"].clone())
 }
 
 const NOT_OPEN: &str = "xDive is not open on this computer. Ask the person to open it, then try again.";
 const ONLY_THE_PERSON_ANSWERS: &str = "Only the person can answer a question. Their answer comes to you as a message; xdive_decisions with status \"resolved\" lists the answered ones.";
+/// How long an answer may take. Each step of an `act` can be a question to the person, which stands up to 45 seconds.
+fn answer_within(op: &str, extra: &Map<String, Value>) -> Duration {
+    match op {
+        "listen" => {
+            let asked = extra.get("timeout_s").and_then(|v| v.as_f64()).unwrap_or(30.0).clamp(1.0, 60.0);
+            Duration::from_secs_f64(asked + 5.0)
+        }
+        "act" => Duration::from_secs(30 + 45 * extra.get("lines").and_then(|v| v.as_array()).map_or(1, Vec::len) as u64),
+        _ => Duration::from_secs(30),
+    }
+}
+
 const NO_ANSWER: &str = "xDive did not answer. Try once more. If it happens again, ask the person to close xDive and open it again.";
 
-pub fn call_unix_control_socket(
-    socket_path: &Path,
+fn ask_over(
+    mut stream: UnixStream,
     op: &str,
     client: &str,
     kind: Option<&str>,
@@ -99,19 +145,8 @@ pub fn call_unix_control_socket(
     extra: &Map<String, Value>,
     token: Option<&str>,
 ) -> Result<Value, String> {
-    let mut stream = UnixStream::connect(socket_path).map_err(|_| NOT_OPEN.to_string())?;
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    let timeout = if op == "listen" {
-        let req_s = extra
-            .get("timeout_s")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(30.0)
-            .clamp(1.0, 60.0);
-        Duration::from_secs_f64(req_s + 5.0)
-    } else {
-        Duration::from_secs(30)
-    };
-    let _ = stream.set_read_timeout(Some(timeout));
+    let _ = stream.set_read_timeout(Some(answer_within(op, extra)));
 
     let line = build_control_request(op, client, kind, where_map, Some(extra), token);
     stream.write_all(line.as_bytes()).and_then(|()| stream.flush()).map_err(|_| NO_ANSWER.to_string())?;
@@ -182,15 +217,29 @@ pub fn run_stdio_server(config: McpStdioConfig) -> io::Result<()> {
     };
 
     let mut ctx = McpSessionContext::new(config);
-    let stdin = io::stdin();
+    let (tell, told) = mpsc::channel::<String>();
+    let calls = Arc::clone(&ctx.calls);
+    // Reads on while a call is answered, so that its AI can take it back.
+    thread::spawn(move || {
+        let parent = std::os::unix::process::parent_id();
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            match cancelled_call(&line) {
+                Some(id) => calls.lock().unwrap_or_else(|e| e.into_inner()).cancel(id),
+                None if tell.send(line).is_err() => return,
+                None => {}
+            }
+        }
+        drop(tell);
+        // Nothing more comes. What was asked is still answered, unless the program that asked is gone.
+        while std::os::unix::process::parent_id() == parent {
+            thread::sleep(Duration::from_millis(500));
+        }
+        calls.lock().unwrap_or_else(|e| e.into_inner()).hang_up();
+    });
     let stdout = io::stdout();
     let mut out_lock = stdout.lock();
 
-    for line_res in stdin.lock().lines() {
-        let line = match line_res {
-            Ok(l) => l,
-            Err(_) => break,
-        };
+    for line in told {
         let trimmed = line.trim();
         if trimmed.is_empty() {
             continue;
@@ -203,6 +252,9 @@ pub fn run_stdio_server(config: McpStdioConfig) -> io::Result<()> {
                 continue;
             }
         };
+        if !ctx.calls.lock().unwrap_or_else(|e| e.into_inner()).start(&parsed["id"]) {
+            continue;
+        }
         if let Some(resp) = handle_jsonrpc_message(&parsed, &mut ctx) {
             write_jsonrpc_line(&mut out_lock, &resp)?;
         }
@@ -520,6 +572,33 @@ pub fn tool_definitions() -> Vec<Value> {
 mod tests {
     use super::*;
     use std::collections::HashSet;
+
+    /// It used to hear "xDive did not answer" after 30 seconds, while a later Allow still pressed.
+    #[test]
+    fn an_ai_waits_as_long_as_the_question_stands() {
+        let lines = |n: usize| json!({ "lines": vec!["press #1"; n] }).as_object().unwrap().clone();
+        assert!(answer_within("act", &lines(1)) > Duration::from_secs(45));
+        assert!(answer_within("act", &lines(3)) > Duration::from_secs(135));
+        assert_eq!(answer_within("observe", &Map::new()), Duration::from_secs(30));
+    }
+
+    #[test]
+    fn a_call_its_ai_cancelled_hangs_up_or_never_starts() {
+        let cancel = |id: i64| json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": { "requestId": id } }).to_string();
+        assert_eq!(cancelled_call(&cancel(7)), Some(json!(7)));
+        assert_eq!(cancelled_call(r#"{"jsonrpc":"2.0","id":7,"method":"tools/list"}"#), None);
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        theirs.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        let mut calls = Calls::default();
+        assert!(calls.start(&json!(7)));
+        calls.open = Some(ours);
+        calls.cancel(json!(8));
+        assert!(io::Read::read(&mut theirs, &mut [0u8; 1]).is_err(), "another one's cancel ended it");
+        calls.cancel(json!(7));
+        assert_eq!(io::Read::read(&mut theirs, &mut [0u8; 1]).unwrap(), 0);
+        assert!(!calls.start(&json!(8)), "it was cancelled while it waited its turn");
+        assert!(calls.start(&json!(9)));
+    }
 
     #[test]
     fn tool_definitions_expose_all_six_pass2_mcp_tools() {

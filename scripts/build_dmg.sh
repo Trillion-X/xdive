@@ -141,11 +141,31 @@ LOCAL_FLAG=""
 # shellcheck disable=SC2086
 "$HOST_PY" "$HELPER" sign --app "$APP" --identity "$IDENTITY" --work "$WORK" $LOCAL_FLAG
 
+# The small app on the disk image that copies the setup prompt. `--app` compiles it too, for a later `--from`.
+compile_helper() {
+  HELPER_TMP="$(mktemp -d /tmp/xdive-copy-prompt-build.XXXXXX)"
+  ditto "$DMG_HELPER_SRC" "$HELPER_TMP/src"
+  swift build -c release \
+    --package-path "$HELPER_TMP/src" \
+    --scratch-path "$HELPER_TMP/out" \
+    -Xswiftc -file-prefix-map -Xswiftc "$HELPER_TMP=/build" \
+    -Xswiftc -file-prefix-map -Xswiftc "$ROOT=." \
+    -Xswiftc -file-prefix-map -Xswiftc "$ROOT_P=." \
+    -Xswiftc -file-prefix-map -Xswiftc "$HOME=/build" \
+    -Xswiftc -file-prefix-map -Xswiftc "$HOME_P=/build" \
+    -Xswiftc -debug-prefix-map -Xswiftc "$HELPER_TMP=/build" \
+    -Xswiftc -debug-prefix-map -Xswiftc "$HOME=/build"
+  HELPER_BIN="$HELPER_TMP/out/release/CopySetupPromptApp"
+}
+
 if [ "$APP_ONLY" = 1 ]; then
   BUILT="$ROOT/app/build/xdive.app"
   chmod -R u+w "$BUILT"
   rm -rf "$BUILT"
   ditto "$APP" "$BUILT"
+  compile_helper
+  cp "$HELPER_BIN" "$ROOT/app/build/CopySetupPromptApp"
+  rm -rf "$HELPER_TMP"
   step "Built app/build/xdive.app in $(($(date +%s) - START)) s"
   exit 0
 fi
@@ -153,25 +173,18 @@ fi
 # ---------------------------------------------------------------- step 2 helper app (translocation-safe pure Swift)
 step "Step 2 helper: Copy AI Setup Prompt.app (pure Swift, translocation-safe)"
 HELPER_APP="$STAGE/Copy AI Setup Prompt.app"
-HELPER_TMP="$(mktemp -d /tmp/xdive-copy-prompt-build.XXXXXX)"
-ditto "$DMG_HELPER_SRC" "$HELPER_TMP/src"
-swift build -c release \
-  --package-path "$HELPER_TMP/src" \
-  --scratch-path "$HELPER_TMP/out" \
-  -Xswiftc -file-prefix-map -Xswiftc "$HELPER_TMP=/build" \
-  -Xswiftc -file-prefix-map -Xswiftc "$ROOT=." \
-  -Xswiftc -file-prefix-map -Xswiftc "$ROOT_P=." \
-  -Xswiftc -file-prefix-map -Xswiftc "$HOME=/build" \
-  -Xswiftc -file-prefix-map -Xswiftc "$HOME_P=/build" \
-  -Xswiftc -debug-prefix-map -Xswiftc "$HELPER_TMP=/build" \
-  -Xswiftc -debug-prefix-map -Xswiftc "$HOME=/build"
+if [ -n "$FROM" ] && [ -x "$(dirname "$FROM")/CopySetupPromptApp" ]; then
+  HELPER_BIN="$(dirname "$FROM")/CopySetupPromptApp"  # compiled together with the app that came in
+else
+  compile_helper
+fi
 mkdir -p "$HELPER_APP/Contents/MacOS" "$HELPER_APP/Contents/Resources"
-cp "$HELPER_TMP/out/release/CopySetupPromptApp" "$HELPER_APP/Contents/MacOS/CopySetupPromptApp"
+cp "$HELPER_BIN" "$HELPER_APP/Contents/MacOS/CopySetupPromptApp"
 strip -S "$HELPER_APP/Contents/MacOS/CopySetupPromptApp"
 cp "$DMG_HELPER_SRC/Info.plist" "$HELPER_APP/Contents/Info.plist"
 cp "$MANIFEST_JSON" "$HELPER_APP/Contents/Resources/bootstrap-manifest.json"
 printf 'APPL????' > "$HELPER_APP/Contents/PkgInfo"
-rm -rf "$HELPER_TMP"
+[ -z "${HELPER_TMP:-}" ] || rm -rf "$HELPER_TMP"
 plutil -lint "$HELPER_APP/Contents/Info.plist" >/dev/null
 
 # Benign plain-text fallback (0 Gatekeeper dialogs, inspectable/accessible)

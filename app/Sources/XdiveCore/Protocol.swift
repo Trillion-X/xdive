@@ -59,6 +59,8 @@ public enum EventType {
     public static let safetyStarted = "computer.safety.started"
     public static let safetyFinished = "computer.safety.finished"
     public static let confirmRequest = "confirm.request"
+    /// The AI that asked is gone or no longer waits.
+    public static let confirmWithdrawn = "confirm.withdrawn"
     public static let inkDraw = "ink.draw"
     public static let say = "say"
     public static let taskUpdated = "task.updated"
@@ -75,6 +77,8 @@ public enum EventType {
     public static let surfacePlacement = "surface.placement"
     /// Live runtime update of mode, target app, capture mode, or drive consent (brain -> client).
     public static let sessionConfigure = "session.configure"
+    /// An AI was held back: the person has Preview or Guide picked.
+    public static let modeHeld = "mode.held"
     public static let error = "error"
 }
 
@@ -397,12 +401,18 @@ public struct AXResult: Codable, Equatable, Sendable {
     public var windows: [[Int]]?
     /// [width, height] of the frame these pixel coordinates belong to.
     public var frame: [Int]?
-    public init(queryID: String, app: String?, elements: [AXElementInfo], windows: [[Int]]? = nil, frame: [Int]? = nil) {
+    /// The kept list these are the numbers of, as in `ax.elements`.
+    public var table: String?
+    public var truncated: Bool?
+    public init(queryID: String, app: String?, elements: [AXElementInfo], windows: [[Int]]? = nil, frame: [Int]? = nil,
+                table: String? = nil, truncated: Bool? = nil) {
         query_id = queryID
         self.app = app
         self.elements = elements
         self.windows = windows
         self.frame = frame
+        self.table = table
+        self.truncated = truncated
     }
 }
 
@@ -464,19 +474,15 @@ public struct InputNack: Codable, Equatable, Sendable {
     }
 }
 
-/// A typed request. `replay: true` (History's "Replay in Dry-run") starts it
-/// as a model task (origin "model"): a replayed title may be model text, so
-/// it never becomes a remembered task or preference. Absent = typed by the user.
+/// A typed request.
 public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
-    public var replay: Bool?
     public var routine_only: Bool? = nil
     /// The app's on-device transcript of a push to talk the brain could not
     /// transcribe: handled as speech (docs/PROTOCOL.md).
     public var spoken: Bool? = nil
-    public init(text: String, replay: Bool? = nil, spoken: Bool? = nil) {
+    public init(text: String, spoken: Bool? = nil) {
         self.text = text
-        self.replay = replay
         self.spoken = spoken
     }
 }
@@ -498,9 +504,13 @@ public struct DrawEvent: Codable, Equatable, Sendable {
 public struct ConfirmReply: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var approved: Bool
-    public init(confirmID: String, approved: Bool) {
-        self.confirm_id = confirmID
-        self.approved = approved
+    /// Nobody answered in time.
+    public var unanswered: Bool?
+    /// `nil`: nobody answered, which counts as no.
+    public init(confirmID: String, approved: Bool?) {
+        confirm_id = confirmID
+        self.approved = approved ?? false
+        unanswered = approved == nil ? true : nil
     }
 }
 
@@ -1301,6 +1311,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// refuse with `ax_focus_failed` rather than click or type at the
     /// element's centre when AX focus fails.
     public var ax_only: Bool?
+    /// The command whose key was held back (`needs_a_look`): the button it would press is judged now.
+    public var judged: String?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
                 axOnly: Bool? = nil) {
         self.cmd_id = cmdID
@@ -1341,6 +1353,8 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var cmd_id: String?
     public var summary: String
+    /// The AI that asks, by the name the person knows.
+    public var who: String?
     public var countdown_s: Double
     public var confirmation_tier: String?
     public init(

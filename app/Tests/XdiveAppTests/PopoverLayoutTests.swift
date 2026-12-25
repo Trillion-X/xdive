@@ -321,7 +321,7 @@ private final class StubLoginItemService: LoginItemService {
     #expect(state.current?.steps[1].status == .active)
 
     // When a live BuddyModel confirmation is open (past settle time), approvePendingAction answers it true.
-    var confirmed: (String, Bool)?
+    var confirmed: (String, Bool?)?
     state.overlay.model.onConfirm = { id, approved in confirmed = (id, approved) }
     state.overlay.model.injectedReason = { nil }  // not whatever another program is clicking on this Mac
     state.overlay.model.requestConfirm(id: "confirm-42", summary: "Press Search", countdown: 60)

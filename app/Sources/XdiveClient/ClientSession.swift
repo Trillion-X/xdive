@@ -120,6 +120,8 @@ public struct SessionEvents {
     public var say: (String) -> Void = { _ in }
     public var error: (ErrorEvent) -> Void = { _ in }
     public var commandDone: (WireCommand, ExecOutcome) -> Void = { _, _ in }
+    /// An AI was held back by the mode the person picked.
+    public var modeHeld: () -> Void = {}
     public var safety: (SafetyEvent, Bool) -> Void = { _, _ in }  // (event, finished)
     public var frame: (CapturedFrame) -> Void = { _ in }
     public var liveState: (LiveState) -> Void = { _ in }
@@ -166,6 +168,8 @@ public final class ClientSession {
     var latest: Mapping?
     /// Runs dry-run commands. Internal so tests can read what it recorded.
     let simulation = Executor(mode: .dryRun)
+    /// What the person picked in Settings. Another choice of theirs begins a new session, and no message goes beyond this one.
+    let picked: SessionConfig
     /// Changes on every stop. A command checks it on the executor queue right
     /// before it runs, and `halt` changes it before it waits on that queue,
     /// so a command still queued when the user stops never posts input.
@@ -272,6 +276,7 @@ public final class ClientSession {
 
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         self.config = config
+        picked = config
         confirmCountdown = config.confirmCountdown
         speakLive = config.speakLive
         self.overlay = overlay
@@ -823,14 +828,25 @@ public final class ClientSession {
         return ok
     }
 
-    func applySessionConfigure(_ c: SessionConfigure) {
-        // Drive moves the real pointer: only the person's own setting allows it, never a message.
-        if let modeRaw = c.mode, let newMode = InputMode(rawValue: modeRaw), newMode != .drive || config.driveConsent {
+    func applySessionConfigure(_ asked: SessionConfigure) {
+        // Drive moves the real pointer, Preview and Guide promise that nothing is clicked, and "One app" that nothing else is
+        // seen: only the person's own setting changes that, never a message.
+        var c = asked
+        if let modeRaw = c.mode, let newMode = InputMode(rawValue: modeRaw), newMode != .drive || config.driveConsent,
+           picked.mode.postsInput || newMode == picked.mode {
             config.mode = newMode
             executor.mode = newMode
         }
         var captureNeedsRestart = false
         let actorID = (c.actor_id?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "default"
+        if picked.captureMode == .app {
+            (c.target_app, c.clear_target_app, c.capture_mode) = (nil, nil, nil)
+            if c.surface == "virtual_display" {
+                c.surface = nil
+                send(EventType.sessionSurface, SessionSurfaceReport(actor_id: actorID, surface: "virtual_display", display_id: 0, x: 0, y: 0, width: 0, height: 0,
+                                                                    available: false, error: "only_one_app"))
+            }
+        }
 
         if c.detach_virtual == true {
             if let existing = virtualDisplays.removeValue(forKey: actorID) {
@@ -953,7 +969,7 @@ public final class ClientSession {
             activeVirtualDisplayID = nil
             activeVirtualActorID = nil
             config.capture.displayID = CGMainDisplayID()
-            config.targetApp = nil
+            config.targetApp = picked.targetApp
             config.captureMode = .screen
         } else if c.surface != "virtual_display",
                   let appName = c.target_app?.trimmingCharacters(in: .whitespacesAndNewlines), !appName.isEmpty {
@@ -997,11 +1013,9 @@ public final class ClientSession {
         tap?.resetKillSwitch()
     }
 
-    /// `replay: true` (History's replay) asks the brain to start it as a
-    /// model task: the title may be model text, so it is never remembered.
-    public func sendText(_ text: String, replay: Bool = false) {
+    public func sendText(_ text: String) {
         resumeInput()
-        send(EventType.inputTextAppend, InputTextAppend(text: text, replay: replay ? true : nil))
+        send(EventType.inputTextAppend, InputTextAppend(text: text))
     }
 
     public func sendAudio(_ chunk: Data, seq: UInt32) {
@@ -1129,6 +1143,9 @@ public final class ClientSession {
         return true
     }
 
+    /// The key that was held back last, until the button it would press is judged.
+    private var heldBack: (cmd: String, key: KeyOnButton)?
+
     /// Set while an Insert waits for its `type` line (the brain refuses an
     /// Insert while anything else runs, so the next `type` is the Insert's).
     var insertPending = false
@@ -1173,13 +1190,15 @@ public final class ClientSession {
         let t0 = Date()
         axWork.async { [weak self] in
             let app = AXSearch.app(target: target, bound: bound)
-            let (name, els) = AXSearch.elements(of: app, mapping: mapping)
+            // Kept like the list after each frame, so that `press #N` from this answer finds what N is here.
+            let (entries, truncated) = ElementReader.table(of: app, mapping: mapping, limit: 300)
             let wins = AXSearch.windowRects(of: app, mapping: mapping)
             DispatchQueue.main.async {
                 guard let self else { return }
-                self.send(EventType.axResult, AXResult(queryID: q.query_id, app: name, elements: els, windows: wins,
-                                                          frame: mapping.map { [$0.shotW, $0.shotH] }))
-                self.events.axQuery(q, els.count, Date().timeIntervalSince(t0) * 1000)
+                self.send(EventType.axResult, AXResult(queryID: q.query_id, app: mapping == nil ? nil : app?.localizedName,
+                                                       elements: entries.map(\.info), windows: wins, frame: mapping.map { [$0.shotW, $0.shotH] },
+                                                       table: self.tables.add(entries), truncated: truncated))
+                self.events.axQuery(q, entries.count, Date().timeIntervalSince(t0) * 1000)
             }
         }
     }
@@ -1236,7 +1255,7 @@ public final class ClientSession {
     // MARK: element tables (ax.elements)
 
     var tables = ElementTableStore<AXNode>()
-    var lastTable: (id: String, entries: [ElementEntry<AXNode>], size: [Int])?
+    var lastTable: (id: String, size: [Int])?
     var readingElements = false
     var pendingElements: (seq: UInt32, mapping: Mapping)?
     public private(set) var elementReads: [Double] = []  // ms per table read, for logs and benches
@@ -1279,12 +1298,12 @@ public final class ClientSession {
     func publishTable(seq: UInt32, mapping: Mapping, entries: [ElementEntry<AXNode>], truncated: Bool) {
         guard connection.isOpen else { return }
         let size = [mapping.shotW, mapping.shotH]
-        if let last = lastTable, last.size == size, ElementOrdering.sameTable(last.entries, entries) {
-            send(EventType.axElements, AXElements(table: last.id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
+        let id = tables.add(entries)
+        if let last = lastTable, last == (id, size) {
+            send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: nil, unchanged: true))
             return
         }
-        let id = tables.add(entries)
-        lastTable = (id, entries, size)
+        lastTable = (id, size)
         send(EventType.axElements, AXElements(table: id, frameSeq: seq, frame: size, elements: entries.map(\.info),
                                               truncated: truncated ? true : nil))
     }
@@ -1507,6 +1526,8 @@ public final class ClientSession {
         case EventType.confirmRequest:
             guard !takeoverPending else { return }
             if let r = try? env.payload(ConfirmRequest.self) { confirm(r) }
+        case EventType.confirmWithdrawn:
+            if let id = env.data["confirm_id"]?.string { overlay?.model.withdrawQuestion(id) }
         case EventType.inkDraw:
             if let i = try? env.payload(InkDraw.self) { ink(i) }
         case EventType.say:
@@ -1520,6 +1541,8 @@ public final class ClientSession {
             if let w = try? env.payload(WatchLink.self) { events.watchLink(w) }
         case EventType.sessionConfigure:
             if let cfg = try? env.payload(SessionConfigure.self) { applySessionConfigure(cfg) }
+        case EventType.modeHeld:
+            events.modeHeld()
         case EventType.axQuery:
             if let q = try? env.payload(AXQuery.self) { answerAX(q) }
         case EventType.liveState:
@@ -1598,7 +1621,9 @@ public final class ClientSession {
                 id: r.confirm_id,
                 summary: r.summary,
                 countdown: Self.confirmWait(requested: r.countdown_s, limit: confirmCountdown),
-                confirmationTier: ConfirmationTier(rawTier: r.confirmation_tier)
+                confirmationTier: ConfirmationTier(rawTier: r.confirmation_tier),
+                who: r.who,
+                patience: r.countdown_s
             )
         } else {
             let ok = config.autoConfirm ?? false
@@ -1855,6 +1880,7 @@ public final class ClientSession {
             let g = m.toGlobal(Double(pt.x), Double(pt.y))
             o.model.fly(to: CGPoint(x: g.x, y: g.y))
         }
+        let judged = heldBack.flatMap { $0.cmd == cmd.judged ? $0.key : nil }
         let verifyReq = pendingVerifications.removeValue(forKey: cmd.cmd_id)
         let targetApp = config.targetApp
         let boundTarget = config.isPrivate ? capturer?.bound : nil
@@ -1862,7 +1888,9 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
+            backend.judged = judged
             let out = backend.inItsWindow(command, mapping: mapping) { backend.execute(command, mapping: mapping) }
+            backend.judged = nil
             let verification = Self.runPostActionVerification(
                 out: out,
                 request: verifyReq,
@@ -2004,6 +2032,7 @@ public final class ClientSession {
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
+        heldBack = out.heldBack.map { (cmd.cmd_id, $0) }
         let res = commandResult(cmd, out, verification: verification)
         if let v = verification,
            mayTalk,
@@ -2057,6 +2086,7 @@ public final class ClientSession {
     func halt(nack scope: NackScope?) {
         let interruptPlan = scope == .userInput && config.interruptsOnInput && planning && !takeoverPending
         planning = false
+        if scope != nil || stopped { overlay?.model.dropQuestions() }
         overlay?.model.cancelPreview()  // nothing previewed runs after a stop
         let ids = ([inFlight] + queue.map { Optional($0) }).compactMap { $0?.cmd_id }
         queue.removeAll()

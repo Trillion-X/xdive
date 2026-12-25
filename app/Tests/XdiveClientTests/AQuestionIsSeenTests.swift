@@ -1,0 +1,122 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import XdiveClient
+@testable import XdiveCore
+
+/// With the orb off, its default, a question showed nowhere on the screen, ended as a no after three seconds, and a second
+/// one or another AI's work wiped it out.
+@MainActor struct AQuestionIsSeenTests {
+    private final class Heard { var answers: [String] = []; var now = 100.0 }
+
+    private func model() -> (BuddyModel, Heard) {
+        let model = BuddyModel(), heard = Heard()
+        model.clock = { heard.now }
+        model.injectedReason = { nil }
+        model.onConfirm = { heard.answers.append("\($0) \($1.map { $0 ? "yes" : "no" } ?? "nobody")") }
+        model.visible = false  // the orb is off
+        return (model, heard)
+    }
+
+    /// Lays the overlay out as on the screen and says where it takes clicks.
+    private func taken(_ model: BuddyModel) -> [CGRect] {
+        let size = CGSize(width: 1440, height: 900)
+        let host = NSHostingView(rootView: OverlayRootView(model: model, cursors: LiveCursors(), hoverGlanceState: ActorHoverGlanceState(), displayID: model.cardDisplay,
+                                                           origin: .zero, size: size, visibleFrame: CGRect(origin: .zero, size: size)))
+        host.frame = CGRect(origin: .zero, size: size)
+        host.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date() + 0.1)
+        return OverlayController.interactiveHitRects(visible: model.visible, pillRect: model.pillRect, card: model.cardRect)
+    }
+
+    @Test func itStandsThereWithTheOrbOffAndSaysWhoAndWhat() throws {
+        let (model, _) = model()
+        #expect(taken(model).isEmpty)
+        model.requestConfirm(id: "c1", summary: "Press \"Delete account\" in Bank", countdown: 20, who: "Claude Code")
+        #expect(model.confirm?.words == "Claude Code wants to press \"Delete account\" in Bank")
+        #expect(BuddyModel.Confirm(id: "c", summary: "Press \"Next\"", total: 9, start: 0).words == "An AI wants to press \"Next\"")
+        for (program, name) in [("claude-code", "Claude Code"), ("codex-mcp-client", "Codex"), ("mcp-stdio", "An AI"), ("Rosa", "Rosa")] {
+            #expect(BuddyModel.Confirm.name(program) == name)
+        }
+        let place = try #require(taken(model).first)
+        #expect(place.width > 200 && place.height >= 36 && CGRect(x: 0, y: 0, width: 1440, height: 900).contains(place), "\(place)")
+    }
+
+    @Test func twoAtOnceAreBothAnswered() {
+        let (model, heard) = model()
+        model.requestConfirm(id: "c1", summary: "Press \"Send\"", countdown: 20)
+        model.requestConfirm(id: "c2", summary: "Press \"Pay\"", countdown: 20)
+        #expect(model.confirm?.id == "c1" && heard.answers.isEmpty)
+        heard.now += 5
+        model.answerConfirm(true, source: .click)
+        #expect(model.confirm?.id == "c2" && heard.answers == ["c1 yes"] && model.state == .waiting)
+        model.answerConfirm(true, source: .click)
+        #expect(heard.answers == ["c1 yes"], "the second click of a double-click is no answer to the next one")
+        heard.now += 1
+        model.answerConfirm(true, source: .click)
+        #expect(heard.answers == ["c1 yes", "c2 yes"] && model.confirm == nil)
+    }
+
+    @Test func oneWhoseAIGaveUpIsNotShown() {
+        let (model, heard) = model()
+        model.requestConfirm(id: "c1", summary: "Press \"Send\"", countdown: 20, patience: 60)
+        model.requestConfirm(id: "c2", summary: "Press \"Pay\"", countdown: 20, patience: 10)
+        model.requestConfirm(id: "c3", summary: "Press \"Quit\"", countdown: 20, patience: 25)
+        heard.now += 15
+        model.answerConfirm(false)
+        #expect(heard.answers == ["c1 no", "c2 nobody"] && model.confirm?.id == "c3" && model.confirm?.total == 10)
+    }
+
+    @Test func whatAnotherAIDoesEndsNoQuestionAndAStopEndsAll() {
+        let (model, heard) = model()
+        for id in ["c1", "c2"] { model.requestConfirm(id: id, summary: "Press \"Send\"", countdown: 20) }
+        for label in ["Working", "Listening", "Thinking"] { model.setLabel(label) }
+        model.set(state: .done)
+        model.showError("Can't find Search")
+        #expect(model.confirm?.id == "c1" && model.state == .waiting && heard.answers.isEmpty)
+        model.dropQuestions()
+        #expect(heard.answers == ["c1 no", "c2 no"] && model.confirm == nil && model.state == .idle)
+    }
+
+    @Test func oneThatItsAITookBackGoesAwayAndTheNextComes() {
+        let (model, heard) = model()
+        for id in ["c1", "c2", "c3"] { model.requestConfirm(id: id, summary: "Press \"Send\"", countdown: 20) }
+        model.withdrawQuestion("c2")
+        model.withdrawQuestion("c1")
+        #expect(model.confirm?.id == "c3" && heard.answers.isEmpty)
+        model.withdrawQuestion("c3")
+        #expect(model.confirm == nil && model.state == .idle)
+    }
+
+    /// A pointer on the card stops the clock, but the AI doesn't wait longer for that. The card said "19 s left" for 45 s.
+    @Test func theSecondsStayTrueUnderThePointer() throws {
+        let (model, _) = model()
+        model.requestConfirm(id: "c1", summary: "Press \"Send\"", countdown: 20, patience: 45)
+        var question = try #require(model.confirm)
+        question.hoverStart = 101
+        #expect(question.remaining(at: 120) == 19 && question.remaining(at: 135) == 10 && question.remaining(at: 145) == 0)
+    }
+
+    /// One touch of the card stopped its clock for good: it never heard that the pointer had left.
+    @Test func theClockRunsAgainOnceThePointerIsOff() {
+        let (model, heard) = model()
+        model.requestConfirm(id: "c1", summary: "Press \"Send\"", countdown: 20, patience: 45)
+        model.cardRect = CGRect(x: 100, y: 100, width: 400, height: 40)
+        for (second, x) in [(1.0, 0.0), (2, 200), (10, 200), (12, 0), (29, 0)] { model.advance(pointer: CGPoint(x: x, y: 120), now: 100 + second) }
+        #expect(model.confirm?.pausedFor == 10 && heard.answers.isEmpty)
+        model.advance(pointer: .zero, now: 130)
+        #expect(heard.answers == ["c1 nobody"])
+    }
+
+    /// Its screen is unplugged while it stands: Allow works on the main screen at once, and the old place takes no click.
+    @Test func itMovesWhenItsScreenIsGone() throws {
+        let (model, _) = model()
+        model.requestConfirm(id: "c1", summary: "Press \"Send\"", countdown: 20)
+        model.cardDisplay = 999_999
+        model.cardRect = CGRect(x: 3000, y: 700, width: 400, height: 40)
+        model.keepCard(on: [CGMainDisplayID()])
+        #expect(model.cardDisplay == CGMainDisplayID() && model.cardRect == nil)
+        let places = taken(model)
+        #expect(places.count == 1 && CGRect(x: 0, y: 0, width: 1440, height: 900).contains(places[0]), "\(places)")
+    }
+}

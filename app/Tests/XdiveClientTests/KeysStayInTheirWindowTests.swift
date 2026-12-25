@@ -97,4 +97,17 @@ import XdiveCore
             executor.personPause = { 0 } } == nil)
         #expect(act(.type(text: "seven")) == why)
     }
+
+    /// Seen in the real app: xDive started in dry-run, an AI switched it to drive, heard "ok" for every press, and nothing was pressed.
+    @Test func whatPostsTheKeysChangesWithTheMode() {
+        let executor = Executor(mode: .dryRun)
+        #expect(executor.poster is RecordingPoster)
+        for (mode, isReal) in [(InputMode.background, true), (.dryRun, false), (.drive, true), (.guide, false)] {
+            executor.mode = mode
+            #expect(executor.poster is CGEventPoster == isReal, "\(mode)")
+        }
+        let poster = RecordingPoster(), given = Executor(mode: .background, poster: poster)
+        given.mode = .drive
+        #expect(given.poster as? RecordingPoster === poster, "one that was given stays")
+    }
 }

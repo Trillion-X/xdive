@@ -1809,6 +1809,7 @@ fn handle_text_frame(
                     sess.target_app.as_deref(),
                     data.get("drive_consent").and_then(|v| v.as_bool()),
                 );
+                state.computer_rpc().sync_share(data.get("capture").and_then(|v| v.as_str()), sess.target_app.as_deref());
                 if let Some(asked) = data.get("confirmations").and_then(|v| v.as_bool()) {
                     if asked || sess.is_owner {
                         state.computer_rpc().sync_confirmations(asked);
@@ -2512,7 +2513,8 @@ fn handle_text_frame(
                 .unwrap_or(false);
             if !cid.is_empty() {
                 // First unblock any gated `op_act` confirmation wait on this session.
-                let resolved_act = state.computer_rpc().resolve_confirm_reply(cid, approved);
+                let answer = (data["unanswered"] != true).then_some(approved);
+                let resolved_act = state.computer_rpc().resolve_confirm_reply(cid, answer);
                 if !resolved_act {
                     let choice = if approved { "approve" } else { "reject" };
                     let _ = state.decision_respond(cid, choice, Some("confirm"), Some("user"), None);
@@ -4146,7 +4148,7 @@ fn is_policy_or_user_denial_value(val: &Value) -> bool {
             item.as_str()
                 .map(|s| {
                     let lc = s.to_lowercase();
-                    lc.contains("(blocked:") || lc.contains("(declined)") || lc.contains("policy denied")
+                    ["(blocked:", "(declined)", "(not done: the person", "policy denied"].iter().any(|no| lc.contains(no))
                 })
                 .unwrap_or(false)
         });
@@ -4468,6 +4470,7 @@ mod tests {
 
         // Denial detection sets is_denial = true for denial_epoch bumping.
         assert!(is_policy_or_user_denial_value(&json!(["press return (declined)"])));
+        assert!(is_policy_or_user_denial_value(&json!(["press return (not done: the person was asked and did not answer)"])));
         assert!(is_policy_or_user_denial_value(&json!(["rm -rf / (blocked: hard_deny)"])));
         assert!(is_policy_or_user_denial_msg(crate::computer_rpc::ONLY_THE_PERSON_ALLOWS_DRIVE));
     }

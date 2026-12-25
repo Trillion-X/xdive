@@ -330,11 +330,6 @@ struct SettingsHistoryPane: View {
 
             HStack(spacing: ScreenLookControlMetrics.gap) {
                 Spacer(minLength: 0)
-                ScreenLookTactileButton(title: "Preview replay", symbol: "play", variant: .secondary) {
-                    state.mode = .dryRun
-                    state.ask(task.title, replay: true)
-                }
-
                 ScreenLookTactileButton(
                     title: copiedTaskID == task.id ? "Copied" : "Copy log",
                     symbol: copiedTaskID == task.id ? "checkmark" : "doc.on.doc",
@@ -561,7 +556,7 @@ struct HistoryView: View {
         if task.steps.isEmpty {
             return FailureExplanation(
                 reason: "No steps ran before this task stopped.",
-                nextStep: "Use Preview replay to test it safely, or ask again.",
+                nextStep: "Ask again.",
                 settingsPane: nil
             )
         }

@@ -101,9 +101,23 @@ public final class BuddyModel: ObservableObject {
         public var pausedFor: Double = 0
         public var hoverStart: Double?
         public var confirmationTier: ConfirmationTier = .standard
+        /// The AI that asks. `asked` and `patience`: since when it waits, and how long.
+        public var who: String?
+        var asked: Double = 0
+        var patience: Double = .infinity
+        /// `Claude Code wants to press "Delete account" in Bank`.
+        public var words: String {
+            "\(Self.name(who ?? "")) wants to \(summary.prefix(1).lowercased())\(summary.dropFirst())"
+        }
+        /// Its name, or what its program calls itself, made readable: `codex-mcp-client` is Codex.
+        static func name(_ who: String) -> String {
+            if who.contains(where: \.isUppercase) { return who }
+            let words = who.split { "-_ ".contains($0) }.filter { !["mcp", "stdio", "client", "cli", "vscode"].contains($0) }
+            return words.isEmpty ? "An AI" : words.map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
+        }
         public func remaining(at time: Double) -> Double {
             let paused = pausedFor + (hoverStart.map { time - $0 } ?? 0)
-            return max(0, total - (time - start - paused))
+            return max(0, min(total - (time - start - paused), asked + patience - time))  // no pause outlasts its AI
         }
     }
 
@@ -152,6 +166,18 @@ public final class BuddyModel: ObservableObject {
     @Published public private(set) var pose = Pose()
     @Published public var bubble: Bubble?
     @Published public var confirm: Confirm?
+    /// Questions that came while one was open. Each gets its turn.
+    private var questions: [Confirm] = []
+    @Published public internal(set) var notice: PersonNotice?
+    /// A question or a notice stands on the screen the person was on when it came, with the orb on or off. The view sets
+    /// where (global): it takes clicks there.
+    @Published var cardDisplay = CGMainDisplayID()
+    var cardRect: CGRect?
+    /// The screens changed: a card whose screen is gone moves to the main one. Where it stood takes no clicks any more.
+    func keepCard(on screens: [CGDirectDisplayID]) {
+        if !screens.contains(cardDisplay) { cardDisplay = CGMainDisplayID() }
+        cardRect = nil
+    }
     /// Dedicated isolated audio meter observed directly by voice waveform leaf views.
     public let audioMeter = AudioSignalMeter()
     @Published public var micLevel: Double = 0 {
@@ -214,7 +240,8 @@ public final class BuddyModel: ObservableObject {
 
     public var onStop: (() -> Void)?
     public var onResume: (() -> Void)?
-    public var onConfirm: ((String, Bool) -> Void)?
+    /// `nil`: nobody answered, which counts as no.
+    public var onConfirm: ((String, Bool?) -> Void)?
     /// State to return to when a transient `.done` or `.error` badge clears after 4 s.
     /// Defaults to `.idle`; `AppState` returns `.listening` while the mic remains open
     /// in hands-free always-on local Live or Live mode.
@@ -352,6 +379,8 @@ public final class BuddyModel: ObservableObject {
     }
 
     public func set(state s: BuddyState, text: String? = nil) {
+        // A question stays until it is answered, whatever other AIs do meanwhile.
+        if confirm != nil, s != .waiting { return }
         let changed = s != state
         state = s
         labelText = text ?? s.word
@@ -362,13 +391,18 @@ public final class BuddyModel: ObservableObject {
         errorStart = s == .error ? Self.now : nil
         if s == .done { burstStart = Self.now }
         stateReset = (s == .error || s == .done) ? Self.now + 4 : nil
-        if s != .waiting, let c = confirm {
-            // Never drop a pending confirmation silently: the brain is blocked
-            // on the reply. Leaving the waiting state answers no.
-            confirm = nil
-            cancelPreview()  // the previewed line will not run
-            onConfirm?(c.id, false)
-        }
+    }
+
+    /// The person stopped, or the connection is gone: every open question ends as a no, and none silently, because an AI
+    /// waits for each.
+    public func dropQuestions() {
+        let open = [confirm].compactMap { $0 } + questions
+        guard !open.isEmpty else { return }
+        confirm = nil
+        questions = []
+        cancelPreview()  // the previewed line will not run
+        open.forEach { onConfirm?($0.id, false) }
+        set(state: .idle)
     }
 
     /// A few plain words on the pill: 40 characters at most, never cut mid-word.
@@ -412,29 +446,54 @@ public final class BuddyModel: ObservableObject {
         id: String,
         summary: String,
         countdown: Double,
-        confirmationTier: ConfirmationTier = .standard
+        confirmationTier: ConfirmationTier = .standard,
+        who: String? = nil,
+        patience: Double = .infinity
     ) {
-        confirm = Confirm(
-            id: id,
-            summary: summary,
-            total: max(1, countdown),
-            start: clock(),
-            confirmationTier: confirmationTier
-        )
-        set(state: .waiting, text: "Waiting for you")
-        Announcer.shared.announce(Self.confirmWords(summary, seconds: Int(countdown)), high: true)
+        questions.append(Confirm(id: id, summary: summary, total: max(1, countdown), start: clock(), confirmationTier: confirmationTier,
+                                 who: who, asked: clock(), patience: patience))
+        if confirm == nil { showNextQuestion() }
+    }
+
+    /// Its AI no longer waits for an answer.
+    public func withdrawQuestion(_ id: String) {
+        questions.removeAll { $0.id == id }
+        guard confirm?.id == id else { return }
+        confirm = nil
+        cancelPreview()
+        if !showNextQuestion() { set(state: .idle) }
+    }
+
+    @discardableResult
+    private func showNextQuestion() -> Bool {
+        while !questions.isEmpty {
+            var next = questions.removeFirst()
+            next.start = clock()
+            next.total = min(next.total, next.asked + next.patience - next.start)
+            guard next.total > 0.5 else {  // its AI has given up meanwhile
+                cancelPreview()
+                onConfirm?(next.id, nil)
+                continue
+            }
+            confirm = next
+            cardDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID()
+            set(state: .waiting, text: "Waiting for you")
+            Announcer.shared.announce(Self.confirmWords(next.words, seconds: Int(next.total)), high: true)
+            return true
+        }
+        return false
     }
 
     /// For screen readers. No answer means no, so it must not sound like it goes ahead by itself.
     static func confirmWords(_ summary: String, seconds: Int) -> String {
-        "xdive wants your OK to \(summary.lowercased()). It is canceled in \(seconds) seconds if you do nothing."
+        "xdive needs your OK. \(summary). It is canceled in \(seconds) seconds if you do nothing."
     }
 
     /// A "no" always counts. A "yes" counts only from the user: never in the
-    /// first `approveSettle` seconds, never from input xdive posted.
-    public func answerConfirm(_ approved: Bool, source: ConfirmSource = .program) {
+    /// first `approveSettle` seconds, never from input xdive posted. `nil`: nobody answered.
+    public func answerConfirm(_ approved: Bool?, source: ConfirmSource = .program) {
         guard let c = confirm else { return }
-        if approved {
+        if approved == true {
             if let why = Self.approvalRefusal(sinceShown: clock() - c.start, injected: injectedReason()) {
                 onLog?("confirmation \(c.id): approval by \(source.rawValue) ignored: \(why)")
                 return
@@ -442,17 +501,9 @@ public final class BuddyModel: ObservableObject {
             onLog?("confirmation \(c.id) approved (\(source.rawValue))")
         }
         confirm = nil
-        if !approved { cancelPreview() }  // declined or timed out: the previewed line will not run
+        if approved != true { cancelPreview() }  // declined or timed out: the previewed line will not run
         onConfirm?(c.id, approved)
-        set(state: approved ? .working : .idle)
-    }
-
-    public func hoverConfirm(_ inside: Bool) {
-        guard var c = confirm else { return }
-        let t = Self.now
-        if inside, c.hoverStart == nil { c.hoverStart = t }
-        if !inside, let h = c.hoverStart { c.pausedFor += t - h; c.hoverStart = nil }
-        confirm = c
+        if !showNextQuestion() { set(state: approved == true ? .working : .idle) }
     }
 
     public func setMicLevel(_ level: Double) {
@@ -607,8 +658,15 @@ public final class BuddyModel: ObservableObject {
     public func advance(pointer: CGPoint, now t: Double = BuddyModel.now) {
         let dt = lastAdvance == 0 ? 1.0 / 60 : min(0.05, t - lastAdvance)
         lastAdvance = t
+        // The clock of a question stands while the pointer rests on it. The window hears no mouse once the pointer is off the
+        // card, so nobody would tell that it left.
+        if var c = confirm, (cardRect?.contains(pointer) ?? false) != (c.hoverStart != nil) {
+            c.pausedFor += c.hoverStart.map { t - $0 } ?? 0
+            c.hoverStart = c.hoverStart == nil ? t : nil
+            confirm = c
+        }
         // Time-out means no. It can move the companion back, so it comes before this step's copy of the pose.
-        if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(false) }
+        if let c = confirm, c.remaining(at: t) <= 0 { answerConfirm(nil) }
         var p = pose
         p.time = t
         // Ultra-snappy dual-stage mic envelope (16 ms attack / 90 ms release -> 14 ms / 28 ms velocity follow):

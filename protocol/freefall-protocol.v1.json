@@ -163,6 +163,8 @@
             "computer.safety.started",
             "computer.safety.finished",
             "confirm.request",
+            "confirm.withdrawn",
+            "mode.held",
             "ink.draw",
             "say",
             "task.updated",
@@ -701,6 +703,40 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/ConfirmRequest"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "confirm.withdrawn"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ConfirmWithdrawn"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "mode.held"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ModeHeld"
               }
             }
           }
@@ -1790,6 +1826,13 @@
         },
         "approved": {
           "type": "boolean"
+        },
+        "unanswered": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Nobody answered in time. That counts as no, but it is no answer of the person's."
         }
       },
       "examples": [
@@ -2126,6 +2169,19 @@
         },
         "frame": {
           "$ref": "#/$defs/Size"
+        },
+        "table": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The client keeps this list under this id, as it keeps the ones of ax.elements: `press #N` presses its number N."
+        },
+        "truncated": {
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "examples": [
@@ -2915,6 +2971,10 @@
           "description": "Only with an element line that took the safety gate's fast path: act through AX only. If the element refuses AX focus, refuse the line with `ax_focus_failed` instead of clicking or typing at its centre; the brain checks it the normal way and sends it again without this flag.",
           "type": "boolean"
         },
+        "judged": {
+          "type": "string",
+          "description": "Only with a key the client held back with `needs_a_look`, because it would press a button: the `cmd_id` it was held back from. The button is judged now, and the key goes out if it would still press the same."
+        },
         "image": {
           "description": "Only with a `copy X Y W H` line: that region of frame `frame_seq`, cut by the brain, for the client to put on the clipboard.",
           "type": "object",
@@ -3065,6 +3125,13 @@
         "summary": {
           "type": "string"
         },
+        "who": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The AI that asks: the name the person knows, else its program."
+        },
         "countdown_s": {
           "type": "number"
         },
@@ -3082,6 +3149,51 @@
           "cmd_id": "0004",
           "summary": "press return (send)",
           "countdown_s": 60
+        }
+      ]
+    },
+    "ConfirmWithdrawn": {
+      "x-events": [
+        "confirm.withdrawn"
+      ],
+      "x-direction": "brain-to-client",
+      "description": "The AI that asked is gone, took it back or no longer waits: the question goes away, and an Allow presses nothing.",
+      "type": "object",
+      "required": [
+        "confirm_id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "confirm_id": {
+          "type": "string"
+        }
+      },
+      "examples": [
+        {
+          "confirm_id": "0004"
+        }
+      ]
+    },
+    "ModeHeld": {
+      "x-events": [
+        "mode.held"
+      ],
+      "x-direction": "brain-to-client",
+      "description": "An AI asked for a mode that acts while the person's own choice (Preview or Guide) holds. The app tells the person once how to change it.",
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "description": "The mode that holds."
+        }
+      },
+      "examples": [
+        {
+          "mode": "dry-run"
         }
       ]
     },
