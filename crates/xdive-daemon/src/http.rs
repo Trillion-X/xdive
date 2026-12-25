@@ -2639,6 +2639,9 @@ mod context_http_tests {
         let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("xvs-{}-{seq}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
+        let voices = |_: &crate::endpoint_cfg::stand_in::Question| (200, br#"{ "voices": ["mine-ann", "mine-ben"] }"#.to_vec());
+        let mine = json!({ "id": "mine", "label": "Mine", "default_base_url": crate::endpoint_cfg::stand_in::server_at("127.0.0.1", voices).0 });
+        std::fs::write(dir.join("custom-voice-engines.json"), json!({ "tts_engines": [mine] }).to_string()).unwrap();
         let mut cfg = crate::state::DaemonConfig::default();
         cfg.enable_native_engines = false;
         cfg.http_port = 0;
@@ -2654,7 +2657,7 @@ mod context_http_tests {
         let g_val: Value = serde_json::from_str(&g_body).unwrap();
         assert_eq!(g_val["ok"], true);
         assert!(g_val["stt_engines"].as_array().unwrap().len() >= 1);
-        assert!(g_val["tts_engines"].as_array().unwrap().len() >= 4);
+        assert!(g_val["tts_engines"].as_array().unwrap().iter().any(|e| e["id"] == "mine" && e["reachable"] == true));
         let modes = g_val["ai_interruption_modes"].as_array().unwrap();
         assert!(modes.iter().any(|m| m["id"] == "polite"));
         assert!(modes.iter().any(|m| m["id"] == "watchful"));
@@ -2663,18 +2666,16 @@ mod context_http_tests {
         // 2. POST /api/voice-stack merges a partial patch & hot-reloads without daemon restart.
         let patch = json!({
             "stt_engine_id": "parakeet-tdt-0.6b-v3",
-            "tts_engine_id": "caramel-2",
-            "tts_voice": "caramel-2-male",
-            "tts_language": "en",
+            "tts_engine_id": "mine",
+            "tts_voice": "ben",
             "ai_interruption_mode": "banter"
         });
         let (p_code, _, p_body) = raw_http_call(addr, "POST", "/api/voice-stack", &[], &patch.to_string());
         assert_eq!(p_code, 200);
         let p_val: Value = serde_json::from_str(&p_body).unwrap();
         assert_eq!(p_val["active"]["stt_engine_id"], "parakeet-tdt-0.6b-v3");
-        assert_eq!(p_val["active"]["tts_engine_id"], "caramel-2");
-        assert_eq!(p_val["active"]["tts_url"], "http://127.0.0.1:8183/v1");
-        assert_eq!(p_val["active"]["tts_voice"], "caramel-2-male");
+        assert_eq!(p_val["active"]["tts_engine_id"], "mine");
+        assert_eq!(p_val["active"]["tts_voice"], "mine-ben");
         assert_eq!(p_val["active"]["ai_interruption_mode"], "banter");
 
         // 3. Subsequent GET preserves the updated active selections.
@@ -2682,7 +2683,7 @@ mod context_http_tests {
         assert_eq!(g2_code, 200);
         let g2_val: Value = serde_json::from_str(&g2_body).unwrap();
         assert_eq!(g2_val["active"]["ai_interruption_mode"], "banter");
-        assert_eq!(g2_val["active"]["tts_voice"], "caramel-2-male");
+        assert_eq!(g2_val["active"]["tts_voice"], "mine-ben");
 
         // 4. Unknown interruption mode returns 400 cleanly.
         let (bad_code, _, _) = raw_http_call(

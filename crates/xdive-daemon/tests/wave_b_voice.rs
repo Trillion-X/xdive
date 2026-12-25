@@ -555,15 +555,14 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
     let potion = state.voice_runtime().potion_classifier();
     let dec = route_voice_turn(&state, potion.as_deref(), &profile, "What is two plus two?");
     let mut clauses = Vec::new();
-    let outcome = state.voice_runtime().fast_reply().execute_turn(
+    let outcome = xdive_daemon::voice::fast_reply::execute_turn(
         &state,
-        "wave-b-e2e-session",
-        None,
         &dec,
-        None,
         &tts_playing,
         &cancel,
         true, // synthesize_only_tts=true so test stays silent
+        None,
+        "live_duplex",
         |c| clauses.push(c.to_string()),
     );
     eprintln!(
@@ -573,6 +572,29 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
     assert!(outcome.fast_spoke);
     assert!(!clauses.is_empty());
 
+    handle.stop();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The app sends its voice menu each time it connects. What was picked in Settings since then stays.
+#[test]
+fn an_old_pick_in_the_voice_menu_does_not_undo_a_newer_one_in_settings() {
+    let (dir, cfg) = temp_config("voice-menu", None);
+    let mut handle = DaemonHandle::start(cfg).expect("start daemon");
+    let state = Arc::clone(handle.state());
+    let mut ws = ws_connect(handle.http_addr(), "/v1/session");
+    ws_send_json(&mut ws, &json!({ "type": "session.create", "data": { "client": "test", "mode": "background", "sample_rate": 16000 } }));
+    let _ = ws_read_until_type(&mut ws, "session.created", 6);
+    let mut menu_says = |voice: &str| {
+        ws_send_json(&mut ws, &json!({ "type": "voices.set", "data": { "agents": { "xdive": voice, "somebody": "else" } } }));
+        ws_send_json(&mut ws, &json!({ "type": "ping", "ts": 1.0 }));
+        let _ = ws_read_until_type(&mut ws, "pong", 20);
+        state.voice_runtime().voice_settings_get()["tts_voice"].clone()
+    };
+    assert_eq!(menu_says("ann"), "ann");
+    state.voice_runtime().voice_settings_set(json!({ "tts_voice": "ben" }).as_object().unwrap()).unwrap();
+    assert_eq!(menu_says("ann"), "ben");
+    assert_eq!(menu_says("cleo"), "cleo");
     handle.stop();
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -615,14 +637,12 @@ fn l101_vad_start_during_active_tts_never_kills_kokoro_and_session_sets_vqe_back
 
     // Only this daemon speaks to the mock server: other tests run beside it.
     let (dir, cfg) = temp_config("l101-no-self-kill", None);
-    std::fs::write(
-        dir.join("voice-config.json"),
-        json!({ "tts_url": format!("http://{mock_addr}/v1") }).to_string(),
-    )
-    .unwrap();
+    let mock = json!({ "id": "mock", "default_base_url": format!("http://{mock_addr}/v1") });
+    std::fs::write(dir.join("custom-voice-engines.json"), json!({ "tts_engines": [mock] }).to_string()).unwrap();
+    std::fs::write(dir.join("voice-config.json"), json!({ "tts_engine_id": "mock" }).to_string()).unwrap();
     let mut handle = DaemonHandle::start(cfg).expect("start daemon");
     let state = Arc::clone(handle.state());
-    assert_eq!(state.voice_runtime().fast_reply().config.kokoro_url, format!("http://{mock_addr}/v1"));
+    assert_eq!(state.voice_runtime().voice_stack_status()["active"]["tts_engine_id"], "mock");
 
     // 1. Connect WS and declare `vqe_backend: "software-ducking-only"` in `session.create`.
     let mut ws = ws_connect(handle.http_addr(), "/v1/session");
@@ -680,7 +700,7 @@ fn l101_vad_start_during_active_tts_never_kills_kokoro_and_session_sets_vqe_back
     assert_eq!(
         stop_hits.load(Ordering::Acquire),
         0,
-        "VadEvent::Start during active TTS MUST NOT call stop_kokoro_playback()"
+        "VadEvent::Start during active TTS MUST NOT stop the voice"
     );
 
     // 4. Verify live vqe_backend update via client.state switches to voice-processing-io!

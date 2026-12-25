@@ -1081,7 +1081,7 @@
       "id": "voice__list_stack",
       "daemon_op": "voice_list_stack",
       "mcp_exposed": true,
-      "description": "Lists the speech engines xDive can use, with their voices, tones and languages, and what is in use now.",
+      "description": "Lists the speech engines xDive can use, with their voices and tones, and what is in use now.",
       "inputSchema": {
         "type": "object",
         "properties": {}
@@ -1091,7 +1091,7 @@
       "id": "voice__configure_stack",
       "daemon_op": "voice_configure_stack",
       "mcp_exposed": true,
-      "description": "Changes how xDive hears and speaks: the engines, the voice, the language, when an AI may speak up, and the language model. Leave out what stays as it is. It counts at once.",
+      "description": "Changes how xDive hears and speaks: the engines, the voice, its tone, when an AI may speak up, and the language model. Leave out what stays as it is. It counts at once.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -1107,10 +1107,6 @@
             "type": "string",
             "description": "What turns text into speech, by its id from voice__list_stack."
           },
-          "tts_url": {
-            "type": "string",
-            "description": "The web address of the speech server, for engines that take one."
-          },
           "tts_voice": {
             "type": "string",
             "description": "Which voice. It must be one of that engine."
@@ -1118,10 +1114,6 @@
           "tts_tone": {
             "type": "string",
             "description": "Which tone, when that engine has some."
-          },
-          "tts_language": {
-            "type": "string",
-            "description": "A language code, like en."
           },
           "ai_interruption_mode": {
             "type": "string",

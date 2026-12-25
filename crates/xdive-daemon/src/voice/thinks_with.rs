@@ -7,7 +7,9 @@
 //! custom-voice-engines.json under `makers`. Which models there are, each of them says itself. When the picked model can't
 //! answer, the voice says why, and no other model answers in its place.
 
-use crate::endpoint_cfg::{is_loopback_host, parse_http_or_https_url, simple_json_request, your_server_elsewhere, NoAnswer};
+use crate::endpoint_cfg::{
+    ask_all, is_loopback_host, own_server_address, parse_http_or_https_url, simple_json_request, your_server_elsewhere, NoAnswer, ONLY_THE_PERSON,
+};
 use crate::litert_coreai::LiteRtHandle;
 use crate::state::DaemonState;
 use crate::voice::{custom_voice_engines_path_for, read_custom_voice_engines_overlay, write_custom_voice_engines_overlay};
@@ -15,8 +17,7 @@ use crate::voice::fast_reply::{read_coordinator_config_at, sanitize_spoken_reply
 use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const MAKERS: &str = include_str!("../../../../tools/route-model-calls/read-data/vendors.json");
 
@@ -340,19 +341,10 @@ pub fn offered(state: &DaemonState) -> Value {
 }
 
 fn offers(makers: Vec<Maker>, pick: Option<&str>) -> Vec<Value> {
-    let until = Instant::now() + MOST_FOR_A_LIST;
-    let asked: Vec<(Maker, mpsc::Receiver<Result<Vec<Model>, Trouble>>)> = makers
+    ask_all(makers, MOST_FOR_A_LIST, Maker::models)
         .into_iter()
-        .map(|maker| {
-            let ((tell, told), who) = (mpsc::channel(), maker.clone());
-            std::thread::spawn(move || tell.send(who.models()));
-            (maker, told)
-        })
-        .collect();
-    asked
-        .into_iter()
-        .filter_map(|(maker, told)| {
-            let models = told.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or(Err(Trouble::TooSlow));
+        .filter_map(|(maker, models)| {
+            let models = models.unwrap_or(Err(Trouble::TooSlow));
             let is_picked = pick.and_then(|p| p.split_once(':')).is_some_and(|(id, _)| id == maker.id);
             // Most people have none of the programs we know and a key for few companies, so the others aren't worth a line.
             let is_nothing_new = matches!(models, Err(Trouble::NeedsKey)) || (models.is_err() && maker.company.is_none());
@@ -389,8 +381,10 @@ fn key_name_of_server(id: &str) -> String {
 
 /// The person's own server, ready to be saved. An AI can only add one that runs on this Mac, and that one never gets a key.
 pub fn own_server(row: &Map<String, Value>, by_person: bool) -> Result<Map<String, Value>, String> {
-    let kept: Map<String, Value> =
-        row.iter().filter(|(key, _)| ["id", "label", "base_url", "has_key"].contains(&key.as_str())).map(|(key, v)| (key.clone(), v.clone())).collect();
+    let mut kept: Map<String, Value> =
+        row.iter().filter(|(key, _)| ["id", "label", "has_key"].contains(&key.as_str())).map(|(key, v)| (key.clone(), v.clone())).collect();
+    let address = own_server_address(row.get("base_url").and_then(Value::as_str).unwrap_or_default(), by_person)?;
+    kept.insert("base_url".to_string(), Value::String(address));
     let row = Value::Object(kept.clone());
     let has_key = row["has_key"] == true;
     let id = row["id"].as_str().unwrap_or_default();
@@ -398,11 +392,10 @@ pub fn own_server(row: &Map<String, Value>, by_person: bool) -> Result<Map<Strin
     if id.is_empty() || id.contains(':') || known["vendors"].get(id).is_some() {
         return Err(format!("'{id}' can't be the id of your own server."));
     }
-    let maker = Maker::of(id, &row, &[], Some("/chat/completions")).ok_or("base_url is where the server is, like http://127.0.0.1:8080/v1")?;
-    if (maker.company.is_some() || has_key) && !by_person {
-        return Err("Only the person can add a server outside this Mac, or one with a key. Ask them to add it in Settings.".to_string());
+    if has_key && !by_person {
+        return Err(ONLY_THE_PERSON.to_string());
     }
-    if has_key && maker.key_names.is_empty() {
+    if has_key && Maker::of(id, &row, &[], Some("/chat/completions")).is_none_or(|maker| maker.key_names.is_empty()) {
         return Err("A key only goes to an address that starts with https.".to_string());
     }
     Ok(kept)
@@ -432,47 +425,19 @@ pub fn bring_earlier_servers(own: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use crate::endpoint_cfg::stand_in::{self, Asked};
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
-
-    /// What a server was asked: the path, the key and the question.
-    type Asked = Arc<Mutex<Vec<(String, String, Value)>>>;
 
     /// A server with models that only this test knows. It answers the way `how` says.
-    fn server(how: impl Fn(&str, &Value) -> (u16, Value) + Send + 'static) -> (String, Asked) {
+    fn server(how: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static) -> (String, Asked) {
         server_at("127.0.0.1", how)
     }
 
-    fn server_at(host: &str, how: impl Fn(&str, &Value) -> (u16, Value) + Send + 'static) -> (String, Asked) {
-        let door = TcpListener::bind((host, 0)).unwrap();
-        let address = format!("http://{}/v1", door.local_addr().unwrap());
-        let asked = Asked::default();
-        let keep = Arc::clone(&asked);
-        std::thread::spawn(move || {
-            for line in door.incoming() {
-                let (mut line, mut raw, mut buf) = (line.unwrap(), Vec::new(), [0u8; 4096]);
-                let (head, body) = loop {
-                    let n = line.read(&mut buf).unwrap_or(0);
-                    raw.extend_from_slice(&buf[..n]);
-                    let text = String::from_utf8_lossy(&raw).into_owned();
-                    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
-                    let length = head.lines().find_map(|l| l.strip_prefix("Content-Length: ")?.parse().ok()).unwrap_or(0);
-                    if n == 0 || (text.contains("\r\n\r\n") && body.len() >= length) {
-                        break (head.to_string(), body.to_string());
-                    }
-                };
-                let path = head.split_whitespace().nth(1).unwrap_or_default().to_string();
-                let key = head.lines().find_map(|l| l.strip_prefix("Authorization: ")).unwrap_or_default().to_string();
-                let question = serde_json::from_str(&body).unwrap_or_default();
-                let (status, answer) = how(&path, &question);
-                keep.lock().unwrap().push((path, key, question));
-                let answer = answer.to_string();
-                let _ = write!(line, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\n\r\n{answer}", answer.len());
-            }
-        });
-        (address, asked)
+    fn server_at(host: &str, how: impl Fn(&str, &Value) -> (u16, Value) + Send + Sync + 'static) -> (String, Asked) {
+        stand_in::server_at(host, move |question| {
+            let (status, answer) = how(&question.what, &question.json());
+            (status, answer.to_string().into_bytes())
+        })
     }
 
     fn says(text: &str) -> (u16, Value) {
@@ -511,8 +476,8 @@ mod tests {
         assert_eq!(ask(&config), Ok(("I am two.".to_string(), "second".to_string())));
 
         let asked = asked.lock().unwrap();
-        let (path, key, question) = &asked[0];
-        assert_eq!((path.as_str(), key.as_str()), ("/v1/chat/completions", ""));
+        let question = asked[0].json();
+        assert_eq!((asked[0].what.as_str(), asked[0].key.as_str()), ("POST /v1/chat/completions", ""));
         assert_eq!((question["model"].as_str(), question["messages"][1]["content"].as_str()), (Some("first:8b"), Some("Who are you?")));
         let sent: Vec<&String> = question.as_object().unwrap().keys().collect();
         assert_eq!(sent, ["messages", "model", "stream"], "what one maker or another refuses isn't sent");
@@ -529,8 +494,7 @@ mod tests {
         let config = settings("shut", &[("one", &shut)]);
         pick(&config, "one:a");
         assert_eq!(ask(&config), Err("I have no key for ONE, so a can't answer. You can add one in Settings.".to_string()));
-        let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-        let config = settings("off", &[("one", &format!("http://{nobody}/v1")), ("two", &two)]);
+        let config = settings("off", &[("one", &stand_in::nobody()), ("two", &two)]);
         pick(&config, "one:a");
         assert_eq!(ask(&config), Err("ONE isn't running on this Mac, so a can't answer.".to_string()));
         pick(&config, "three:a");
@@ -540,14 +504,9 @@ mod tests {
         assert!(asked.lock().unwrap().is_empty());
     }
 
-    /// The address this computer has in its network is no address on this Mac to xdive, so it stands for another computer.
     #[test]
     fn a_persons_server_on_another_computer_answers_or_xdive_says_that_it_does_not() {
-        let way = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
-        if way.connect("192.0.2.1:9").is_err() {
-            return eprintln!("not checked: this computer has no network");
-        }
-        let host = way.local_addr().unwrap().ip().to_string();
+        let Some(host) = stand_in::elsewhere() else { return };
         let (far, _) = server_at(&host, |path, _| if path.ends_with("/models") { has(&["a"]) } else { says("I am far away.") });
         let config = settings("far", &[("far", &far), ("off", "http://192.0.2.1:9/v1")]);
         let own = custom_voice_engines_path_for(&config);
@@ -618,7 +577,7 @@ mod tests {
         assert!(asked.lock().unwrap().is_empty(), "without a key there's no use in asking");
         std::env::set_var("XDIVE_TEST_KEY_51BB", " made-up-51bb\n");
         assert_eq!(maker.ask("a", "", "Hello"), Err(Trouble::BadKey));
-        assert_eq!(asked.lock().unwrap()[0].1, "Bearer made-up-51bb");
+        assert_eq!(asked.lock().unwrap()[0].key, "Bearer made-up-51bb");
         assert!(!Trouble::BadKey.aloud(&maker, "a").contains("51bb"));
         let open_line = json!({ "base_url": "http://models.example.com/v1", "chat_path": "/chat/completions", "key_env": ["XDIVE_TEST_KEY_51BB"] });
         assert!(Maker::of("open", &open_line, &[], None).is_none(), "a key never goes over an open line");
@@ -630,7 +589,7 @@ mod tests {
         };
         for (id, has_key, got, trouble) in [("own-51bb", false, "", Trouble::NeedsKey), ("OWN_51bb", false, "", Trouble::NeedsKey), ("own-51bb", true, "Bearer made-up-51bb", Trouble::BadKey)] {
             assert_eq!(own(id, &url, has_key).ask("a", "", "Hello"), Err(trouble), "{id}");
-            assert_eq!(asked.lock().unwrap().last().unwrap().1, got, "{id}");
+            assert_eq!(asked.lock().unwrap().last().unwrap().key, got, "{id}");
         }
         assert_eq!(own("own-51bb", "http://models.example.com/v1", true).key(), None, "not over an open line either");
     }

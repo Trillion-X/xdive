@@ -1084,7 +1084,6 @@ pub fn dispatch_op(
                     "kicked": true,
                     "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
                     "words": crate::hub_ops::KICKED_REFUSAL_ERROR,
-                    "engine": "rust:kokoro",
                 }));
             }
             if state.is_actor_muted(client) {
@@ -1093,7 +1092,6 @@ pub fn dispatch_op(
                     "spoken": false,
                     "muted": true,
                     "words": "The person has muted you, so nobody heard that.",
-                    "engine": "rust:kokoro",
                 }));
             }
             let explicit_voice = req.get("voice").and_then(|v| v.as_str()).map(String::from);
@@ -1121,24 +1119,20 @@ pub fn dispatch_op(
                     "partial": false,
                 } }));
             }
-            let (ok, latency_ms, bytes) =
-                state
-                    .voice_runtime()
-                    .fast_reply()
-                    .speak_kokoro(text, resolved_voice.as_deref(), state.voice_volume(client), synthesize_only);
+            let spoken = state.say_aloud(text, resolved_voice.as_deref(), client, synthesize_only);
             let you = name.map(|name| format!(" You are {name} here.")).unwrap_or_default();
-            let words = match (synthesize_only, ok) {
-                (true, _) => json!({ "ok": ok, "bytes": bytes }).to_string(),
-                (_, true) => format!("They heard you, and saw your words beside your cursor.{you}"),
-                _ => format!("They see your words beside your cursor. Nobody heard them, because this computer has no voice yet.{you}"),
+            let words = match (synthesize_only, &spoken.why) {
+                (true, _) => json!({ "ok": spoken.ok, "bytes": spoken.bytes }).to_string(),
+                (_, None) => format!("They heard you, and saw your words beside your cursor.{you}"),
+                (_, Some(why)) if spoken.is_unsure => format!("They see your words beside your cursor, and may have heard them. {why}.{you}"),
+                (_, Some(why)) => format!("They see your words beside your cursor. Nobody heard them. {why}.{you}"),
             };
             Ok(json!({
-                "ok": ok,
-                "spoken": ok,
+                "ok": spoken.ok,
+                "spoken": spoken.ok,
                 "voice": resolved_voice,
-                "latency_ms": latency_ms,
-                "bytes": bytes,
-                "engine": "rust:kokoro",
+                "latency_ms": spoken.ms,
+                "bytes": spoken.bytes,
                 "words": words,
             }))
         }

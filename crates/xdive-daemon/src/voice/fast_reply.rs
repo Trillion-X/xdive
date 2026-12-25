@@ -1,125 +1,24 @@
-//! Direct Voice Turn Router -> Parallel Peer Delivery (`DaemonState::tell`)
-//! + pure Kokoro/system-say TTS playback.
+//! Brings what the person said to the AIs it is for, and has xdive's own answer said when one of them answers through xdive's voice.
 //!
-//! Zero embedded LLM harness, zero local model middleman, zero fake `"Got it."` drops.
+//! Where that answer comes from stands in `thinks_with`, and who says it in `speaks_with`.
 
 use crate::state::DaemonState;
-use crate::voice::own_voice_echo::TtsEchoTracker;
+use crate::voice::speaks_with::Spoken;
 use crate::voice::thinks_with;
 use crate::voice::turn_pipeline::TurnDecision;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 static ACTIVE_VOICE_GEN: AtomicU64 = AtomicU64::new(1);
-static ACTIVE_SAY_GEN: AtomicU64 = AtomicU64::new(1);
 static CONFIG_WRITE_LOCK: Mutex<()> = Mutex::new(());
 static CONFIG_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-const EMBEDDED_TTS_ENGINES_JSON: &str =
-    include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/tts-engines.json");
-
-fn default_tts_backend_name() -> String {
-    "openai_tts_http".to_string()
-}
-
-pub(crate) fn embedded_tts_engines_manifest() -> Value {
-    serde_json::from_str(EMBEDDED_TTS_ENGINES_JSON).unwrap_or_else(|_| json!({ "engines": [] }))
-}
-
-fn default_tts_url_and_backend_from_manifest() -> (String, String, String, String) {
-    let manifest = embedded_tts_engines_manifest();
-    let default_id = manifest
-        .get("default_selection_policy")
-        .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
-        .and_then(|v| v.as_str())
-        .unwrap_or("system-say");
-    if let Some(entry) = manifest
-        .get("engines")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| {
-            arr.iter()
-                .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(default_id))
-        })
-    {
-        let protocol = entry
-            .get("protocol")
-            .and_then(|v| v.as_str())
-            .unwrap_or("openai_audio_speech");
-        let backend = if protocol == "native_macos_say" {
-            "native_macos_say".to_string()
-        } else {
-            "openai_tts_http".to_string()
-        };
-        let base_url = entry
-            .get("default_base_url")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().trim_end_matches('/').to_string())
-            .unwrap_or_default();
-        let tone = entry
-            .get("default_tone")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "normal".to_string());
-        let language = entry
-            .get("default_language")
-            .and_then(|v| v.as_str())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| "en".to_string());
-        return (base_url, backend, tone, language);
-    }
-    (
-        String::new(),
-        "native_macos_say".to_string(),
-        "normal".to_string(),
-        "en".to_string(),
-    )
-}
-
-/// Bump generation so any in-flight voice reply immediately stops speaking/streaming.
+/// Whatever is answered now is out of date: no later step of it is taken.
 pub fn cancel_active_voice_turns() -> u64 {
-    ACTIVE_SAY_GEN.fetch_add(1, Ordering::AcqRel);
     ACTIVE_VOICE_GEN.fetch_add(1, Ordering::AcqRel) + 1
-}
-
-/// Clear shared conversation history hook (no-op now that external peers own memory).
-pub fn clear_voice_history() {}
-
-const DEFAULT_TTS_SAY_URL: &str = "http://127.0.0.1:8179/v1/audio/say";
-
-pub(crate) fn normalize_tts_say_url(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return DEFAULT_TTS_SAY_URL.to_string();
-    }
-    if trimmed.to_ascii_lowercase().contains("/audio/") {
-        return trimmed.to_string();
-    }
-    if trimmed.to_ascii_lowercase().ends_with("/v1") {
-        return format!("{trimmed}/audio/say");
-    }
-    trimmed.to_string()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct FastReplyConfig {
-    pub kokoro_url: String,
-    pub default_voice: String,
-    #[serde(default)]
-    pub tts_tone: String,
-    #[serde(default)]
-    pub tts_language: String,
-    #[serde(default = "default_tts_backend_name")]
-    pub tts_backend: String,
-    pub play_audio_on_kokoro: bool,
-    pub timeout_ms: u64,
 }
 
 /// Default path for pure voice I/O configuration (`~/.xdive/voice-config.json`).
@@ -176,184 +75,7 @@ pub fn merge_coordinator_config_at(
     Ok(Value::Object(current))
 }
 
-fn resolve_verified_loopback_addrs(parsed: &ParsedLoopbackUrl) -> Option<Vec<SocketAddr>> {
-    if parsed.scheme != "http" {
-        return None;
-    }
-    if parsed.host.is_empty()
-        || parsed.host.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || b.is_ascii_whitespace())
-    {
-        return None;
-    }
-    let addrs: Vec<SocketAddr> = if let Ok(ip) = parsed.host.parse::<IpAddr>() {
-        if !ip.is_loopback() {
-            return None;
-        }
-        vec![SocketAddr::new(ip, parsed.port)]
-    } else if parsed.host.eq_ignore_ascii_case("localhost") {
-        let resolved: Vec<SocketAddr> = (parsed.host.as_str(), parsed.port)
-            .to_socket_addrs()
-            .ok()?
-            .collect();
-        if resolved.is_empty() || !resolved.iter().all(|a| a.ip().is_loopback()) {
-            return None;
-        }
-        resolved
-    } else {
-        return None;
-    };
-    Some(addrs)
-}
-
-/// Strictly validate a TTS endpoint URL against SSRF and HTTP CRLF injection.
-/// Allows `http://` only for loopback hosts (`127.0.0.1`, `localhost`, `::1`), and allows
-/// remote `https://` ONLY when `allow_remote_https == true`.
-pub fn validate_tts_url(url: &str, allow_remote_https: bool) -> Result<String, String> {
-    if url.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
-        return Err("TTS URL must not contain CR, LF, or NUL bytes".to_string());
-    }
-    let trimmed = url.trim_matches(|c| c == ' ' || c == '\t');
-    if trimmed.is_empty() {
-        return Err("TTS URL must not be empty".to_string());
-    }
-    if trimmed.bytes().any(|b| b.is_ascii_whitespace()) {
-        return Err("TTS URL must not contain whitespace".to_string());
-    }
-    let parsed = parse_http_url(trimmed).ok_or_else(|| "invalid TTS URL syntax".to_string())?;
-    let is_loopback_host = if let Ok(ip) = parsed.host.parse::<IpAddr>() {
-        ip.is_loopback()
-    } else if parsed.host.eq_ignore_ascii_case("localhost") {
-        let resolved: Vec<SocketAddr> = (parsed.host.as_str(), parsed.port)
-            .to_socket_addrs()
-            .map_err(|_| "failed to resolve localhost for TTS URL".to_string())?
-            .collect();
-        if resolved.is_empty() || !resolved.iter().all(|a| a.ip().is_loopback()) {
-            return Err("localhost resolved to a non-loopback address".to_string());
-        }
-        true
-    } else {
-        false
-    };
-
-    if parsed.scheme == "http" {
-        if !is_loopback_host {
-            return Err(format!(
-                "refusing non-loopback HTTP TTS URL host '{}'",
-                parsed.host
-            ));
-        }
-        return Ok(trimmed.trim_end_matches('/').to_string());
-    }
-    if parsed.scheme == "https" {
-        if is_loopback_host || allow_remote_https {
-            return Ok(trimmed.trim_end_matches('/').to_string());
-        }
-        return Err("remote HTTPS TTS URL is only allowed for custom-openai-tts".to_string());
-    }
-    Err(format!("unsupported TTS URL scheme '{}'", parsed.scheme))
-}
-
-/// Fast loopback TCP reachability probe (`timeout_ms`, e.g. 15 ms).
-/// Verifies EVERY resolved socket address is strictly loopback before connecting.
-pub fn is_loopback_url_reachable(raw_url: &str, timeout_ms: u64) -> bool {
-    let Some(parsed) = parse_http_url(raw_url) else {
-        return false;
-    };
-    let Some(addrs) = resolve_verified_loopback_addrs(&parsed) else {
-        return false;
-    };
-    let timeout = Duration::from_millis(timeout_ms.max(1));
-    addrs
-        .into_iter()
-        .any(|addr| TcpStream::connect_timeout(&addr, timeout).is_ok())
-}
-
-impl Default for FastReplyConfig {
-    fn default() -> Self {
-        let cfg_val = read_coordinator_config_at(&default_coordinator_config_path());
-        let (manifest_tts_url, manifest_tts_backend, manifest_tts_tone, manifest_tts_lang) =
-            default_tts_url_and_backend_from_manifest();
-        let cfg_tts_backend = cfg_val
-            .get("tts_backend")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .or_else(|| {
-                let engine_id = cfg_val.get("tts_engine_id").and_then(|v| v.as_str())?;
-                let manifest = embedded_tts_engines_manifest();
-                let entry = manifest
-                    .get("engines")
-                    .and_then(|v| v.as_array())
-                    .and_then(|arr| arr.iter().find(|e| e.get("id").and_then(|v| v.as_str()) == Some(engine_id)))?;
-                let protocol = entry.get("protocol").and_then(|v| v.as_str()).unwrap_or("openai_audio_speech");
-                Some(if protocol == "native_macos_say" {
-                    "native_macos_say".to_string()
-                } else {
-                    "openai_tts_http".to_string()
-                })
-            })
-            .unwrap_or(manifest_tts_backend);
-        let cfg_tts_url = cfg_val
-            .get("tts_url")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .filter(|u| is_loopback_url_reachable(u, 15))
-            .map(String::from);
-        let cfg_tts_voice = cfg_val
-            .get("tts_voice")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from);
-        let tts_tone = cfg_val
-            .get("tts_tone")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .unwrap_or(manifest_tts_tone);
-        let tts_language = cfg_val
-            .get("tts_language")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(String::from)
-            .unwrap_or(manifest_tts_lang);
-        let kokoro_url = if cfg_tts_backend == "native_macos_say" {
-            std::env::var("XDIVE_VOICE_LOCAL_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_default()
-        } else {
-            std::env::var("XDIVE_VOICE_LOCAL_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .or(cfg_tts_url)
-                .unwrap_or(manifest_tts_url)
-        };
-        let default_voice = std::env::var("XDIVE_DEFAULT_VOICE")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .or(cfg_tts_voice)
-            .unwrap_or_else(|| "default".to_string());
-        let play_audio_on_kokoro = std::env::var("XDIVE_VOICE_MUTE_LOCAL_TTS")
-            .map(|v| v != "1")
-            .unwrap_or(true);
-        Self {
-            kokoro_url: kokoro_url.trim_end_matches('/').to_string(),
-            default_voice,
-            tts_tone,
-            tts_language,
-            tts_backend: cfg_tts_backend,
-            play_audio_on_kokoro,
-            timeout_ms: 4000,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default)]
 pub struct FastReplyOutcome {
     pub reply_text: String,
     pub first_clause: String,
@@ -367,532 +89,127 @@ pub struct FastReplyOutcome {
     pub model_used: String,
 }
 
-#[derive(Debug, Clone)]
-struct ParsedLoopbackUrl {
-    scheme: String,
-    host: String,
-    port: u16,
-    path: String,
-}
+#[allow(clippy::too_many_arguments)]
+pub fn execute_turn(
+    state: &Arc<DaemonState>,
+    decision: &TurnDecision,
+    tts_playing: &Arc<AtomicBool>,
+    cancel_flag: &Arc<AtomicBool>,
+    synthesize_only_tts: bool,
+    turn_event_id: Option<&str>,
+    capture_mode: &str,
+    mut on_clause: impl FnMut(&str),
+) -> FastReplyOutcome {
+    // Supersede any older in-flight voice turn so turns NEVER stack up or talk over each other!
+    let my_gen = cancel_active_voice_turns();
+    cancel_flag.store(false, Ordering::Release);
 
-impl ParsedLoopbackUrl {
-    fn host_header(&self) -> String {
-        if self.host.contains(':') {
-            format!("[{}]:{}", self.host, self.port)
-        } else {
-            format!("{}:{}", self.host, self.port)
-        }
-    }
-}
-
-fn parse_http_url(raw: &str) -> Option<ParsedLoopbackUrl> {
-    if raw.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0) {
-        return None;
-    }
-    let trimmed = raw.trim_matches(|c| c == ' ' || c == '\t');
-    if trimmed.is_empty() || trimmed.bytes().any(|b| b.is_ascii_whitespace()) {
-        return None;
-    }
-    let (scheme, rest, default_port) = if let Some(r) = trimmed.strip_prefix("http://") {
-        ("http", r, 80u16)
-    } else if let Some(r) = trimmed.strip_prefix("https://") {
-        ("https", r, 443u16)
+    // Route committed STT utterance deterministically straight to compatible peers.
+    let actors_woken = if !decision.text.trim().is_empty() {
+        dispatch_to_actors_parallel(state, decision, turn_event_id, capture_mode)
     } else {
-        return None;
+        Vec::new()
     };
-    let (authority, path) = match rest.find(|c| c == '/' || c == '?' || c == '#') {
-        Some(idx) => {
-            let tail = &rest[idx..];
-            let clean_path = if tail.starts_with('/') {
-                tail.to_string()
-            } else {
-                format!("/{tail}")
-            };
-            (&rest[..idx], clean_path)
-        }
-        None => (rest, "/".to_string()),
-    };
-    if authority.is_empty() || authority.contains('@') {
-        return None;
-    }
-    let (host, port) = if let Some(bracket_rest) = authority.strip_prefix('[') {
-        let close = bracket_rest.find(']')?;
-        let ipv6_host = &bracket_rest[..close];
-        let after = &bracket_rest[close + 1..];
-        let p = if after.is_empty() {
-            default_port
-        } else if let Some(port_str) = after.strip_prefix(':') {
-            let parsed = port_str.parse::<u16>().ok()?;
-            if parsed == 0 {
-                return None;
-            }
-            parsed
-        } else {
-            return None;
-        };
-        (ipv6_host.to_string(), p)
-    } else if let Some((h, p_str)) = authority.rsplit_once(':') {
-        let parsed = p_str.parse::<u16>().ok()?;
-        if parsed == 0 {
-            return None;
-        }
-        (h.to_string(), parsed)
-    } else {
-        (authority.to_string(), default_port)
-    };
-    if host.is_empty()
-        || host
-            .bytes()
-            .any(|b| b == b'\r' || b == b'\n' || b == 0 || b.is_ascii_whitespace() || b == b':' && !host.parse::<IpAddr>().is_ok())
+
+    // Check if a targeted/broadcast streaming peer (or un-targeted solo Live room) should reply
+    // via `local_cascade_inproc` (resolved purely from `voice-engines.json` + `~/.xdive/custom-voice-engines.json`).
+    // Respects modality isolation: if the user explicitly targeted ONLY turn-based peers
+    // (`!explicit_targets.is_empty() && actors_woken.is_empty()`), do NOT hijack the turn!
+    let trimmed_user_text = decision.text.trim();
+    let explicit_targets_nonempty = !decision.target_actors.is_empty()
+        || !state.targeted_actor_ids_snapshot().is_empty();
+    let (preferred_adapter_id, speaker_peer_id, speaker_peer_name) =
+        resolve_local_cascade_peer(state, &actors_woken);
+    let engine_entry = state
+        .voice_runtime()
+        .resolve_voice_engine_entry(preferred_adapter_id.as_deref());
+    let is_local_cascade = engine_entry
+        .as_ref()
+        .and_then(|e| e.get("wire_dialect").and_then(|v| v.as_str()))
+        == Some("local_cascade_inproc");
+    let should_run_local_cascade = is_local_cascade
+        && (!actors_woken.is_empty() || !explicit_targets_nonempty);
+
+    if !trimmed_user_text.is_empty()
+        && should_run_local_cascade
+        && capture_mode.eq_ignore_ascii_case("live_duplex")
+        && !cancel_flag.load(Ordering::Acquire)
     {
-        return None;
-    }
-    Some(ParsedLoopbackUrl {
-        scheme: scheme.to_string(),
-        host,
-        port,
-        path,
-    })
-}
+        if let Some(entry) = engine_entry {
+            let t_llm = Instant::now();
+            let voice = state.voice_runtime();
+            // Without an answer the person hears why.
+            let (reply_text, model_used) =
+                thinks_with::answer(voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry), trimmed_user_text)
+                    .unwrap_or_else(|why| (why, "none".to_string()));
+            let llm_ms = t_llm.elapsed().as_secs_f64() * 1000.0;
 
-pub struct FastReplyClient {
-    pub config: FastReplyConfig,
-    tts_echo: Option<Arc<TtsEchoTracker>>,
-}
-
-impl FastReplyClient {
-    pub fn new(config: FastReplyConfig) -> Self {
-        Self {
-            config,
-            tts_echo: None,
-        }
-    }
-
-    pub fn from_env() -> Self {
-        Self::new(FastReplyConfig::default())
-    }
-
-    pub fn from_env_with_echo(tts_echo: Arc<TtsEchoTracker>) -> Self {
-        Self::new_with_echo(FastReplyConfig::default(), tts_echo)
-    }
-
-    pub fn new_with_echo(config: FastReplyConfig, tts_echo: Arc<TtsEchoTracker>) -> Self {
-        Self {
-            config,
-            tts_echo: Some(tts_echo),
-        }
-    }
-
-    /// Fetch available voices from the configured HTTP TTS server (`GET /v1/audio/voices` or `/v1/voices`).
-    pub fn fetch_voices(&self) -> Vec<Value> {
-        fetch_voices_from_base_url(&self.config.kokoro_url)
-    }
-
-    /// Stop active playback on Kokoro / Caramel-2 (with fade_out_ms) AND any active local `/usr/bin/say` child immediately.
-    pub fn stop_kokoro_playback(&self) -> bool {
-        ACTIVE_SAY_GEN.fetch_add(1, Ordering::AcqRel);
-        if let Some(ref echo) = self.tts_echo {
-            echo.mark_tts_stopped();
-        }
-        if self.config.kokoro_url.trim().is_empty() {
-            return true;
-        }
-        let url = format!("{}/audio/stop", self.config.kokoro_url.trim_end_matches('/'));
-        let Some(parsed) = parse_http_url(&url) else {
-            return false;
-        };
-        http_request_bytes(
-            &parsed,
-            "POST",
-            br#"{"fade_out_ms":55}"#,
-            Duration::from_millis(250),
-        )
-        .map(|(s, _)| (200..300).contains(&s))
-        .unwrap_or(false)
-    }
-
-    /// Change how loud the line playing now is.
-    pub fn set_playing_volume(&self, volume: f64) {
-        let url = format!("{}/audio/volume", self.config.kokoro_url.trim_end_matches('/'));
-        if let Some(parsed) = parse_http_url(&url) {
-            let body = json!({ "volume": volume }).to_string();
-            let _ = http_request_bytes(&parsed, "POST", body.as_bytes(), Duration::from_millis(250));
-        }
-    }
-
-    fn speak_native_macos_say(
-        &self,
-        text: &str,
-        voice: Option<&str>,
-        speed: Option<f64>,
-        volume: f64,
-        synthesize_only: bool,
-    ) -> (bool, f64, usize) {
-        let t0 = Instant::now();
-        let say_bin = std::path::Path::new("/usr/bin/say");
-        if !say_bin.exists() {
-            return (false, t0.elapsed().as_secs_f64() * 1000.0, 0);
-        }
-        if synthesize_only {
-            return (true, t0.elapsed().as_secs_f64() * 1000.0, 0);
-        }
-        let my_say_gen = ACTIVE_SAY_GEN.fetch_add(1, Ordering::AcqRel) + 1;
-        let mut cmd = std::process::Command::new(say_bin);
-        if let Some(v) = voice
-            .map(str::trim)
-            .filter(|v| !v.is_empty() && *v != "default" && !v.starts_with("record:voice:") && !v.starts_with('-'))
-        {
-            cmd.arg("-v").arg(v);
-        }
-        if let Some(rate) = speed.filter(|r| r.is_finite() && *r > 0.25 && *r <= 2.5) {
-            let wpm = (175.0 * rate).round().clamp(90.0, 420.0) as u32;
-            cmd.arg("-r").arg(wpm.to_string());
-        }
-        // `say` has no volume option; this is its own command for the text that follows.
-        let spoken = if volume < 1.0 { format!("[[volm {volume:.2}]] {text}") } else { text.to_string() };
-        cmd.arg("--")
-            .arg(spoken)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-
-        if let Some(ref echo) = self.tts_echo {
-            let est_ms = TtsEchoTracker::estimate_duration_ms(text, speed);
-            echo.mark_tts_started(text, est_ms);
-        }
-
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(_) => {
-                if let Some(ref echo) = self.tts_echo {
-                    echo.mark_tts_stopped();
-                }
-                return (false, t0.elapsed().as_secs_f64() * 1000.0, 0);
-            }
-        };
-
-        let ok = loop {
-            if ACTIVE_SAY_GEN.load(Ordering::Acquire) != my_say_gen {
-                let _ = child.kill();
-                let _ = child.wait();
-                break true;
-            }
-            match child.try_wait() {
-                Ok(Some(status)) => break status.success(),
-                Ok(None) => thread::sleep(Duration::from_millis(10)),
-                Err(_) => break false,
-            }
-        };
-        if let Some(ref echo) = self.tts_echo {
-            echo.mark_tts_stopped();
-        }
-        (ok, t0.elapsed().as_secs_f64() * 1000.0, 0)
-    }
-
-    /// Speak text via Kokoro / Caramel-2 HTTP TTS (`POST /v1/audio/say` when `play_audio_on_kokoro` is true,
-    /// else synthesize WAV via `POST /v1/audio/speech` for silent/test verification) or native macOS `/usr/bin/say`.
-    pub fn speak_kokoro(
-        &self,
-        text: &str,
-        voice: Option<&str>,
-        volume: f64,
-        synthesize_only: bool,
-    ) -> (bool, f64, usize) {
-        self.speak_kokoro_with_rate(text, voice, None, volume, synthesize_only)
-    }
-
-    pub fn speak_kokoro_with_rate(
-        &self,
-        text: &str,
-        voice: Option<&str>,
-        speed: Option<f64>,
-        volume: f64,
-        synthesize_only: bool,
-    ) -> (bool, f64, usize) {
-        let t0 = Instant::now();
-        let trimmed = text.trim();
-        if trimmed.is_empty() {
-            return (false, 0.0, 0);
-        }
-        let chosen_voice = voice
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or(self.config.default_voice.as_str());
-        if self.config.tts_backend == "native_macos_say" {
-            return self.speak_native_macos_say(
-                trimmed,
-                Some(chosen_voice),
-                speed,
-                volume,
-                synthesize_only || !self.config.play_audio_on_kokoro,
-            );
-        }
-        let plays_aloud = !synthesize_only && self.config.play_audio_on_kokoro;
-        let endpoint = if plays_aloud {
-            format!("{}/audio/say", self.config.kokoro_url.trim_end_matches('/'))
-        } else {
-            format!("{}/audio/speech", self.config.kokoro_url.trim_end_matches('/'))
-        };
-        let Some(parsed) = parse_http_url(&endpoint) else {
-            return (false, 0.0, 0);
-        };
-        let build_body = |voice_id: &str| -> Option<Vec<u8>> {
-            let mut payload = json!({
-                "input": trimmed,
-                "voice": voice_id,
-                "volume": volume,
-            });
-            if !self.config.tts_tone.trim().is_empty() {
-                payload["tone"] = json!(self.config.tts_tone.trim());
-            }
-            if !self.config.tts_language.trim().is_empty() {
-                payload["language"] = json!(self.config.tts_language.trim());
-            }
-            if let Some(rate) = speed.filter(|r| r.is_finite() && *r > 0.25 && *r <= 2.5) {
-                payload["speed"] = json!(rate);
-            }
-            serde_json::to_vec(&payload).ok()
-        };
-        let Some(body) = build_body(chosen_voice) else {
-            return (false, 0.0, 0);
-        };
-        let req_timeout = Duration::from_millis(if plays_aloud {
-            self.config.timeout_ms.max(30_000)
-        } else {
-            self.config.timeout_ms
-        });
-        if plays_aloud {
-            if let Some(ref echo) = self.tts_echo {
-                let est_ms = TtsEchoTracker::estimate_duration_ms(trimmed, speed);
-                echo.mark_tts_started_in_voice(chosen_voice, trimmed, est_ms);
-            }
-        }
-        let mut resp = http_request_bytes(&parsed, "POST", &body, req_timeout);
-        // If the TTS server rejects a short/stale voice ID (e.g. `af_heart` when it offers
-        // `record:voice:kokoro-af_heart`), resolve against live offered voices and retry once.
-        if let Ok((400, _)) = &resp {
-            let offered = self.fetch_voices();
-            if let Some(resolved_voice) = resolve_offered_voice(chosen_voice, &offered) {
-                if resolved_voice != chosen_voice {
-                    if let Some(retry_body) = build_body(&resolved_voice) {
-                        eprintln!(
-                            "[voice] tts voice '{chosen_voice}' rejected (HTTP 400); retrying with offered voice '{resolved_voice}'"
-                        );
-                        resp = http_request_bytes(&parsed, "POST", &retry_body, req_timeout);
-                    }
-                }
-            }
-        }
-        if plays_aloud {
-            if let Some(ref echo) = self.tts_echo {
-                echo.mark_tts_stopped();
-            }
-        }
-        match resp {
-            Ok((status, resp_bytes)) if (200..300).contains(&status) => {
-                (true, t0.elapsed().as_secs_f64() * 1000.0, resp_bytes.len())
-            }
-            Ok((status, resp_bytes)) => {
-                let err_snip = String::from_utf8_lossy(&resp_bytes);
-                eprintln!(
-                    "[voice] tts POST {endpoint} voice={chosen_voice} failed http={status}: {}",
-                    err_snip.trim()
-                );
-                (false, t0.elapsed().as_secs_f64() * 1000.0, 0)
-            }
-            Err(err) => {
-                eprintln!(
-                    "[voice] tts POST {endpoint} voice={chosen_voice} transport error: {err}"
-                );
-                (false, t0.elapsed().as_secs_f64() * 1000.0, 0)
-            }
-        }
-    }
-
-    /// Execute one unified voice Coordinator turn through `CoordinatorHarness` (Goose `oi-kit`
-    /// multi-step loop + OpenMausBot safety + unified voice/typed memory + verified `[Speaker]` +
-    /// zero-bypass `libaction_gate.dylib`) while streaming clauses immediately to Kokoro `:8179`!
-    pub fn execute_turn<F>(
-        &self,
-        state: &Arc<DaemonState>,
-        session_id: &str,
-        speaker_similarity: Option<f64>,
-        decision: &TurnDecision,
-        voice_override: Option<&str>,
-        tts_playing: &Arc<AtomicBool>,
-        cancel_flag: &Arc<AtomicBool>,
-        synthesize_only_tts: bool,
-        on_clause: F,
-    ) -> FastReplyOutcome
-    where
-        F: FnMut(&str),
-    {
-        self.execute_turn_with_context(
-            state,
-            session_id,
-            speaker_similarity,
-            decision,
-            voice_override,
-            tts_playing,
-            cancel_flag,
-            synthesize_only_tts,
-            None,
-            "live_duplex",
-            on_clause,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn execute_turn_with_context<F>(
-        &self,
-        state: &Arc<DaemonState>,
-        session_id: &str,
-        speaker_similarity: Option<f64>,
-        decision: &TurnDecision,
-        voice_override: Option<&str>,
-        tts_playing: &Arc<AtomicBool>,
-        cancel_flag: &Arc<AtomicBool>,
-        synthesize_only_tts: bool,
-        turn_event_id: Option<&str>,
-        capture_mode: &str,
-        mut on_clause: F,
-    ) -> FastReplyOutcome
-    where
-        F: FnMut(&str),
-    {
-        // Supersede any older in-flight voice turn so turns NEVER stack up or talk over each other!
-        let my_gen = cancel_active_voice_turns();
-        cancel_flag.store(false, Ordering::Release);
-        let _ = (session_id, speaker_similarity);
-
-        // Route committed STT utterance deterministically straight to compatible peers.
-        let actors_woken = if !decision.text.trim().is_empty() {
-            dispatch_to_actors_parallel_with_context(state, decision, turn_event_id, capture_mode)
-        } else {
-            Vec::new()
-        };
-
-        // Check if a targeted/broadcast streaming peer (or un-targeted solo Live room) should reply
-        // via `local_cascade_inproc` (resolved purely from `voice-engines.json` + `~/.xdive/custom-voice-engines.json`).
-        // Respects modality isolation: if the user explicitly targeted ONLY turn-based peers
-        // (`!explicit_targets.is_empty() && actors_woken.is_empty()`), do NOT hijack the turn!
-        let trimmed_user_text = decision.text.trim();
-        let explicit_targets_nonempty = !decision.target_actors.is_empty()
-            || !state.targeted_actor_ids_snapshot().is_empty();
-        let (preferred_adapter_id, speaker_peer_id, speaker_peer_name) =
-            resolve_local_cascade_peer(state, &actors_woken);
-        let engine_entry = state
-            .voice_runtime()
-            .resolve_voice_engine_entry(preferred_adapter_id.as_deref());
-        let is_local_cascade = engine_entry
-            .as_ref()
-            .and_then(|e| e.get("wire_dialect").and_then(|v| v.as_str()))
-            == Some("local_cascade_inproc");
-        let should_run_local_cascade = is_local_cascade
-            && (!actors_woken.is_empty() || !explicit_targets_nonempty);
-
-        if !trimmed_user_text.is_empty()
-            && should_run_local_cascade
-            && capture_mode.eq_ignore_ascii_case("live_duplex")
-            && !cancel_flag.load(Ordering::Acquire)
-        {
-            if let Some(entry) = engine_entry {
-                let t_llm = Instant::now();
-                let voice = state.voice_runtime();
-                // Without an answer the person hears why.
-                let (reply_text, model_used) =
-                    thinks_with::answer(voice.coordinator_config_path(), state.litert_coreai(), &instructions(state, &entry), trimmed_user_text)
-                        .unwrap_or_else(|why| (why, "none".to_string()));
-                let llm_ms = t_llm.elapsed().as_secs_f64() * 1000.0;
-
-                if !reply_text.is_empty()
-                    && !cancel_flag.load(Ordering::Acquire)
-                    && ACTIVE_VOICE_GEN.load(Ordering::Acquire) == my_gen
-                {
-                    let reply_actor_id = speaker_peer_id
-                        .unwrap_or_else(|| {
-                            entry
-                                .get("id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("cascaded_local")
-                                .to_string()
-                        });
-                    let reply_actor_name = speaker_peer_name.unwrap_or_else(|| {
+            if !reply_text.is_empty()
+                && !cancel_flag.load(Ordering::Acquire)
+                && ACTIVE_VOICE_GEN.load(Ordering::Acquire) == my_gen
+            {
+                let reply_actor_id = speaker_peer_id
+                    .unwrap_or_else(|| {
                         entry
-                            .get("label")
-                            .or_else(|| entry.get("display_name"))
+                            .get("id")
                             .and_then(|v| v.as_str())
-                            .unwrap_or("Local voice")
+                            .unwrap_or("cascaded_local")
                             .to_string()
                     });
+                let reply_actor_name = speaker_peer_name.unwrap_or_else(|| {
+                    entry
+                        .get("label")
+                        .or_else(|| entry.get("display_name"))
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("Local voice")
+                        .to_string()
+                });
 
-                    // Record agent reply in Room Messages / desk events.
-                    let mut agent_ev = Map::new();
-                    agent_ev.insert("actor_id".to_string(), Value::String(reply_actor_id));
-                    agent_ev.insert("actor_name".to_string(), Value::String(reply_actor_name));
-                    agent_ev.insert("mine".to_string(), Value::Bool(false));
-                    agent_ev.insert("modality".to_string(), Value::String("voice".to_string()));
-                    agent_ev.insert("text".to_string(), Value::String(reply_text.clone()));
-                    agent_ev.insert("partial".to_string(), Value::Bool(false));
-                    agent_ev.insert("model".to_string(), Value::String(model_used.clone()));
-                    let _ = state.append_or_update_desk_event(&agent_ev);
+                // Record agent reply in Room Messages / desk events.
+                let mut agent_ev = Map::new();
+                agent_ev.insert("actor_id".to_string(), Value::String(reply_actor_id));
+                agent_ev.insert("actor_name".to_string(), Value::String(reply_actor_name));
+                agent_ev.insert("mine".to_string(), Value::Bool(false));
+                agent_ev.insert("modality".to_string(), Value::String("voice".to_string()));
+                agent_ev.insert("text".to_string(), Value::String(reply_text.clone()));
+                agent_ev.insert("partial".to_string(), Value::Bool(false));
+                agent_ev.insert("model".to_string(), Value::String(model_used.clone()));
+                let _ = state.append_or_update_desk_event(&agent_ev);
 
-                    on_clause(&reply_text);
+                on_clause(&reply_text);
 
-                    let should_speak = {
-                        let cfg = read_coordinator_config_at(
-                            state.voice_runtime().coordinator_config_path(),
-                        );
-                        cfg.get("speak_replies")
-                            .and_then(|v| v.as_bool())
-                            .unwrap_or(true)
-                    };
-                    let (fast_spoke, tts_first_ms, tts_bytes) = if should_speak
-                        && !cancel_flag.load(Ordering::Acquire)
-                        && ACTIVE_VOICE_GEN.load(Ordering::Acquire) == my_gen
-                    {
-                        tts_playing.store(true, Ordering::Release);
-                        let res = self.speak_kokoro(
-                            &reply_text,
-                            voice_override,
-                            state.voice_volume(None),
-                            synthesize_only_tts,
-                        );
-                        tts_playing.store(false, Ordering::Release);
-                        res
-                    } else {
-                        (false, 0.0, 0)
-                    };
+                let is_wanted = read_coordinator_config_at(voice.coordinator_config_path())["speak_replies"] != false;
+                let spoken = if is_wanted && !cancel_flag.load(Ordering::Acquire) && ACTIVE_VOICE_GEN.load(Ordering::Acquire) == my_gen {
+                    tts_playing.store(true, Ordering::Release);
+                    let spoken = state.say_aloud(&reply_text, None, None, synthesize_only_tts);
+                    tts_playing.store(false, Ordering::Release);
+                    spoken
+                } else {
+                    Spoken::default()
+                };
 
-                    return FastReplyOutcome {
-                        first_clause: reply_text.clone(),
-                        reply_text,
-                        fast_spoke,
-                        llm_ttft_ms: llm_ms,
-                        llm_total_ms: llm_ms,
-                        tts_first_ms,
-                        tts_bytes,
-                        cancelled: cancel_flag.load(Ordering::Acquire),
-                        actors_woken,
-                        model_used,
-                    };
-                }
-                eprintln!("[voice] answer_dropped llm_ms={llm_ms:.0} model={model_used} reason=stopped or a newer turn came");
+                return FastReplyOutcome {
+                    first_clause: reply_text.clone(),
+                    reply_text,
+                    fast_spoke: spoken.ok,
+                    llm_ttft_ms: llm_ms,
+                    llm_total_ms: llm_ms,
+                    tts_first_ms: spoken.ms,
+                    tts_bytes: spoken.bytes,
+                    cancelled: cancel_flag.load(Ordering::Acquire),
+                    actors_woken,
+                    model_used,
+                };
             }
+            eprintln!("[voice] answer_dropped llm_ms={llm_ms:.0} model={model_used} reason=stopped or a newer turn came");
         }
+    }
 
-        let cancelled = cancel_flag.load(Ordering::Acquire);
-        FastReplyOutcome {
-            reply_text: String::new(),
-            first_clause: String::new(),
-            fast_spoke: false,
-            llm_ttft_ms: 0.0,
-            llm_total_ms: 0.0,
-            tts_first_ms: 0.0,
-            tts_bytes: 0,
-            cancelled,
-            actors_woken,
-            model_used: "direct:peer_steer".to_string(),
-        }
+    FastReplyOutcome {
+        cancelled: cancel_flag.load(Ordering::Acquire),
+        actors_woken,
+        model_used: "direct:peer_steer".to_string(),
+        ..FastReplyOutcome::default()
     }
 }
 
@@ -947,27 +264,10 @@ fn instructions(state: &DaemonState, engine: &Value) -> String {
     format!("{how}{}", state.app_notes_block())
 }
 
-fn is_clause_ready(buf: &str) -> bool {
-    let trimmed = buf.trim();
-    if trimmed.len() < 10 {
-        return false;
-    }
-    if trimmed.ends_with('.') || trimmed.ends_with('!') || trimmed.ends_with('?') {
-        return true;
-    }
-    let words = trimmed.split_whitespace().count();
-    words >= 9 && (trimmed.ends_with(',') || trimmed.ends_with(';') || trimmed.ends_with(':'))
-}
-
-/// Dispatch a work turn to connected AI actors & Coordinator Desk asynchronously so fast TTS never waits.
-pub fn dispatch_to_actors_parallel(state: &Arc<DaemonState>, decision: &TurnDecision) -> Vec<String> {
-    dispatch_to_actors_parallel_with_context(state, decision, None, "turn_dictate")
-}
-
 /// Dispatch with explicit canonical `turn_event_id` and modality-safe `capture_mode` gate.
 /// In `"live_duplex"`, strictly filters targets through `state.peer_supports_live_stream()` so
 /// streaming audio chunks NEVER wake turn-based CLI/MCP peers!
-pub fn dispatch_to_actors_parallel_with_context(
+fn dispatch_to_actors_parallel(
     state: &Arc<DaemonState>,
     decision: &TurnDecision,
     turn_event_id: Option<&str>,
@@ -1044,351 +344,9 @@ pub fn dispatch_to_actors_parallel_with_context(
     targets
 }
 
-fn http_request_bytes(
-    parsed: &ParsedLoopbackUrl,
-    method: &str,
-    body: &[u8],
-    timeout: Duration,
-) -> Result<(u16, Vec<u8>), String> {
-    if method.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || b.is_ascii_whitespace())
-        || parsed.path.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0 || b.is_ascii_whitespace())
-    {
-        return Err("refusing HTTP request with invalid control/whitespace characters".to_string());
-    }
-    let full_url = format!(
-        "{}://{}{}",
-        parsed.scheme,
-        parsed.host_header(),
-        parsed.path
-    );
-    let _ = validate_tts_url(&full_url, false)?;
-    let addrs = resolve_verified_loopback_addrs(parsed)
-        .ok_or_else(|| format!("refusing non-loopback HTTP target '{}'", parsed.host))?;
-    let mut last_err = String::new();
-    let mut connected: Option<TcpStream> = None;
-    for addr in addrs {
-        match TcpStream::connect_timeout(&addr, timeout) {
-            Ok(s) => {
-                connected = Some(s);
-                break;
-            }
-            Err(e) => {
-                last_err = format!("connect {addr}: {e}");
-            }
-        }
-    }
-    let mut stream = connected.ok_or_else(|| last_err)?;
-    let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-
-    let host_hdr = parsed.host_header();
-    let head = if body.is_empty() {
-        format!(
-            "{} {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
-            method, parsed.path, host_hdr
-        )
-    } else {
-        format!(
-            "{} {} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
-            method,
-            parsed.path,
-            host_hdr,
-            body.len()
-        )
-    };
-    stream
-        .write_all(head.as_bytes())
-        .and_then(|_| {
-            if !body.is_empty() {
-                stream.write_all(body)
-            } else {
-                Ok(())
-            }
-        })
-        .and_then(|_| stream.flush())
-        .map_err(|e| format!("write req: {e}"))?;
-
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|e| format!("read resp: {e}"))?;
-
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "malformed HTTP response".to_string())?;
-    let header_str = String::from_utf8_lossy(&raw[..split]);
-    let status = header_str
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
-    let is_chunked = header_str
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked");
-    let body_slice = &raw[split + 4..];
-    let out = if is_chunked {
-        decode_chunked(body_slice)
-    } else {
-        body_slice.to_vec()
-    };
-    Ok((status, out))
-}
-
-fn decode_chunked(input: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < input.len() {
-        let Some(rel_end) = input[i..].windows(2).position(|w| w == b"\r\n") else {
-            break;
-        };
-        let size_str = String::from_utf8_lossy(&input[i..i + rel_end]);
-        let size_hex = size_str.split(';').next().unwrap_or("").trim();
-        let Ok(chunk_len) = usize::from_str_radix(size_hex, 16) else {
-            break;
-        };
-        i += rel_end + 2;
-        if chunk_len == 0 {
-            break;
-        }
-        let end = i.saturating_add(chunk_len).min(input.len());
-        out.extend_from_slice(&input[i..end]);
-        i = end.saturating_add(2).min(input.len());
-    }
-    out
-}
-
-/// Query offered voice IDs from an OpenAI-compatible local TTS server (`GET {base}/audio/voices`,
-/// falling back to `GET {base}/voices`).
-pub fn fetch_voices_from_base_url(base_url: &str) -> Vec<Value> {
-    let trimmed = base_url.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return Vec::new();
-    }
-    for suffix in ["/audio/voices", "/voices"] {
-        let url = format!("{trimmed}{suffix}");
-        let Some(parsed) = parse_http_url(&url) else {
-            continue;
-        };
-        let Ok((status, body)) = http_request_bytes(&parsed, "GET", &[], Duration::from_millis(350))
-        else {
-            continue;
-        };
-        if !(200..300).contains(&status) {
-            continue;
-        }
-        let Ok(val) = serde_json::from_slice::<Value>(&body) else {
-            continue;
-        };
-        let Some(arr) = val.get("voices").and_then(|v| v.as_array()) else {
-            continue;
-        };
-        let parsed_voices: Vec<Value> = arr
-            .iter()
-            .filter_map(|row| {
-                if let Some(id) = row.as_str() {
-                    return Some(json!({ "id": id, "label": id, "default": false }));
-                }
-                let id = row.get("id").and_then(|x| x.as_str())?;
-                let label = row
-                    .get("name")
-                    .or_else(|| row.get("label"))
-                    .and_then(|x| x.as_str())
-                    .unwrap_or(id);
-                let is_default = row.get("default").and_then(|x| x.as_bool()).unwrap_or(false);
-                Some(json!({
-                    "id": id,
-                    "label": label,
-                    "default": is_default,
-                }))
-            })
-            .collect();
-        if !parsed_voices.is_empty() {
-            return parsed_voices;
-        }
-    }
-    Vec::new()
-}
-
-/// Resolves a requested voice ID against live voices offered by a TTS server:
-/// exact ID match -> `-<req>` / `:<req>` suffix match -> server default -> first offered voice.
-pub fn resolve_offered_voice(requested: &str, offered: &[Value]) -> Option<String> {
-    let req = requested.trim();
-    let req_lower = req.to_ascii_lowercase();
-    let ids: Vec<(&str, bool)> = offered
-        .iter()
-        .filter_map(|row| {
-            let id = row.get("id").and_then(|v| v.as_str())?;
-            let is_default = row.get("default").and_then(|v| v.as_bool()).unwrap_or(false);
-            Some((id, is_default))
-        })
-        .collect();
-    if ids.is_empty() {
-        return None;
-    }
-    if !req_lower.is_empty() {
-        if let Some((id, _)) = ids.iter().find(|(id, _)| id.eq_ignore_ascii_case(req)) {
-            return Some((*id).to_string());
-        }
-        let dash_suffix = format!("-{req_lower}");
-        let colon_suffix = format!(":{req_lower}");
-        if let Some((id, _)) = ids.iter().find(|(id, _)| {
-            let lower = id.to_ascii_lowercase();
-            lower.ends_with(&dash_suffix) || lower.ends_with(&colon_suffix)
-        }) {
-            return Some((*id).to_string());
-        }
-    }
-    if let Some((id, _)) = ids.iter().find(|(_, is_def)| *is_def) {
-        return Some((*id).to_string());
-    }
-    ids.first().map(|(id, _)| (*id).to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn speak_kokoro_resolves_short_voice_id_on_http_400() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock tts server");
-        let port = listener.local_addr().unwrap().port();
-        let server = std::thread::spawn(move || {
-            for _ in 0..3 {
-                let (mut stream, _) = listener.accept().expect("accept");
-                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-                let mut raw = Vec::new();
-                let mut chunk = [0u8; 1024];
-                loop {
-                    let n = stream.read(&mut chunk).unwrap_or(0);
-                    if n == 0 {
-                        break;
-                    }
-                    raw.extend_from_slice(&chunk[..n]);
-                    if let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
-                        let hdr = String::from_utf8_lossy(&raw[..split]);
-                        let content_len = hdr
-                            .lines()
-                            .find_map(|l| {
-                                let (k, v) = l.split_once(':')?;
-                                k.trim()
-                                    .eq_ignore_ascii_case("content-length")
-                                    .then(|| v.trim().parse::<usize>().ok())
-                                    .flatten()
-                            })
-                            .unwrap_or(0);
-                        if raw.len() >= split + 4 + content_len {
-                            break;
-                        }
-                    }
-                }
-                let req = String::from_utf8_lossy(&raw);
-                let first_line = req.lines().next().unwrap_or("");
-                let (status, body) = if first_line.starts_with("GET /v1/audio/voices") {
-                    (
-                        "200 OK",
-                        r#"{"voices":[{"id":"record:voice:clive","default":true},{"id":"record:voice:kokoro-af_heart","default":false}]}"#,
-                    )
-                } else if req.contains("record:voice:kokoro-af_heart") && req.contains(r#""volume":0.5"#) {
-                    ("200 OK", r#"{"ok":true,"voice":"record:voice:kokoro-af_heart"}"#)
-                } else {
-                    ("400 Bad Request", r#"{"error":"no voice af_heart"}"#)
-                };
-                let resp = format!(
-                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
-                let _ = stream.write_all(resp.as_bytes());
-                let _ = stream.flush();
-            }
-        });
-
-        let client = FastReplyClient::new(FastReplyConfig {
-            kokoro_url: format!("http://127.0.0.1:{port}/v1"),
-            default_voice: "af_heart".to_string(),
-            tts_tone: "normal".to_string(),
-            tts_language: "en".to_string(),
-            tts_backend: "openai_tts_http".to_string(),
-            play_audio_on_kokoro: true,
-            timeout_ms: 2000,
-        });
-
-        let (ok, _ms, bytes) = client.speak_kokoro("Hello out loud.", None, 0.5, false);
-        assert!(ok, "short voice id should resolve to offered record:voice:kokoro-af_heart");
-        assert!(bytes > 0);
-        let _ = server.join();
-    }
-
-    #[test]
-    fn clause_boundary_splitter_detects_sentences_and_long_clauses() {
-        assert!(!is_clause_ready("Hi."));
-        assert!(is_clause_ready("Sure, I can help with that."));
-        assert!(is_clause_ready("One two three four five six seven eight nine,"));
-        assert!(!is_clause_ready("One two three,"));
-    }
-
-    #[test]
-    fn normalize_tts_say_url_handles_v1_base_and_preserves_audio_paths() {
-        assert_eq!(
-            normalize_tts_say_url("http://127.0.0.1:8183/v1"),
-            "http://127.0.0.1:8183/v1/audio/say"
-        );
-        assert_eq!(
-            normalize_tts_say_url("http://127.0.0.1:8183/v1/"),
-            "http://127.0.0.1:8183/v1/audio/say"
-        );
-        assert_eq!(
-            normalize_tts_say_url("http://127.0.0.1:8179/v1/audio/say"),
-            "http://127.0.0.1:8179/v1/audio/say"
-        );
-        assert_eq!(
-            normalize_tts_say_url("http://127.0.0.1:8179/v1/audio/speech"),
-            "http://127.0.0.1:8179/v1/audio/speech"
-        );
-    }
-
-    #[test]
-    fn validate_tts_url_blocks_ssrf_and_crlf_injection() {
-        // Metadata SSRF rejected (even when remote https allowed because scheme is http)
-        assert!(validate_tts_url("http://169.254.169.254/latest/meta-data", false).is_err());
-        assert!(validate_tts_url("http://169.254.169.254/latest/meta-data", true).is_err());
-        assert!(!is_loopback_url_reachable("http://169.254.169.254/latest/meta-data", 15));
-
-        // CRLF injection rejected everywhere
-        assert!(validate_tts_url("http://127.0.0.1:8183/v1\r\nX-Injected: 1", false).is_err());
-        assert!(validate_tts_url("http://127.0.0.1:8183/v1\r\nX-Injected: 1", true).is_err());
-        assert!(parse_http_url("http://127.0.0.1:8183/v1\r\nX-Injected: 1").is_none());
-        assert!(validate_tts_url("http://127.0.0.1:8183/v1\0evil", false).is_err());
-        assert!(validate_tts_url("http://127.0.0.1@169.254.169.254/v1", false).is_err());
-
-        // Remote cleartext HTTP rejected even for custom engines
-        assert!(validate_tts_url("http://api.example.com/v1", true).is_err());
-        // Remote HTTPS rejected unless explicitly allowed
-        assert!(validate_tts_url("https://api.example.com/v1", false).is_err());
-        assert_eq!(
-            validate_tts_url("https://api.example.com/v1/", true).unwrap(),
-            "https://api.example.com/v1"
-        );
-
-        // Valid loopback HTTP URLs accepted
-        assert_eq!(
-            validate_tts_url("http://127.0.0.1:8183/v1/", false).unwrap(),
-            "http://127.0.0.1:8183/v1"
-        );
-        assert_eq!(
-            validate_tts_url("http://[::1]:8183/v1", false).unwrap(),
-            "http://[::1]:8183/v1"
-        );
-        assert_eq!(
-            validate_tts_url("http://localhost:8183/v1", false).unwrap(),
-            "http://localhost:8183/v1"
-        );
-    }
 
     #[test]
     fn concurrent_merge_coordinator_config_preserves_all_keys() {

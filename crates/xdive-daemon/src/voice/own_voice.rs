@@ -7,13 +7,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use super::fast_reply::is_loopback_url_reachable;
 use super::model_files::models_dir;
+use crate::endpoint_cfg::is_there;
+use serde_json::Value;
 
-/// The voice server's address, as fast_reply.rs reads it.
+/// Where the voice is that says a line when the picked one can't: this one.
 fn address() -> String {
-    let given = std::env::var("XDIVE_VOICE_LOCAL_URL").ok().filter(|a| !a.trim().is_empty());
-    given.unwrap_or_else(|| "http://127.0.0.1:8179/v1".into())
+    let all: Value = serde_json::from_str(super::EMBEDDED_FALLBACK_TTS_ENGINES_JSON).unwrap_or_default();
+    let ours = all["engines"].as_array().into_iter().flatten().find(|row| row["id"] == all["default_selection_policy"]["fallback_engine_id"]);
+    ours.and_then(|row| row["default_base_url"].as_str()).unwrap_or_default().to_string()
 }
 
 fn port(address: &str) -> Option<&str> {
@@ -43,7 +45,7 @@ fn mac_can_run_it() -> bool {
 
 /// Whether there is nothing to download: a voice is here, or this copy or Mac cannot run ours.
 pub fn have() -> bool {
-    mark(&models_dir()).is_file() || is_loopback_url_reachable(&address(), 200) || program().is_none() || !mac_can_run_it()
+    mark(&models_dir()).is_file() || is_there(&address()) || program().is_none() || !mac_can_run_it()
 }
 
 fn command(program: &Path, action: &str, models: &Path) -> Command {
@@ -90,7 +92,7 @@ pub fn keep_running() {
     let _ = std::thread::Builder::new().name("xdive-own-voice".into()).spawn(move || {
         let mut child = None;
         loop {
-            look_after(&mut child, &program, &port, &models_dir(), || is_loopback_url_reachable(&address, 200));
+            look_after(&mut child, &program, &port, &models_dir(), || is_there(&address));
             std::thread::sleep(Duration::from_secs(3));
         }
     });

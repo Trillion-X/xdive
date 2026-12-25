@@ -1,180 +1,31 @@
-# The merge gate. Every pull request and every push to main runs the same
-# checks as `make ci` (CONTRIBUTING.md), one job per part, so each job name is
-# a short, stable required check: lint, schema, python-*,
-# swift, install, gitleaks, audit, workflows, leak-scan, dependency-review.
-# Read-only token, no secrets, no pull_request_target, actions pinned by commit.
 name: CI
-
+# Throwaway branch, never merged: the service's own tests on a Linux machine, with its engine libraries built there too.
 on:
-  push:
-    branches: [main]
-  pull_request:
   workflow_dispatch:
-
 permissions:
   contents: read
-
-concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-
-env:
-  PYTHONDONTWRITEBYTECODE: "1"
-
 jobs:
-  lint:
-    name: lint
+  service:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: ruff, ruff format
-        run: make ci-lint
-
-  schema:
-    name: schema
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Protocol schema and its examples validate; the Swift client agrees
-        run: make ci-schema
-
-  python:
-    name: python-${{ matrix.name }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { name: macos, os: macos-latest }
-          - { name: ubuntu, os: ubuntu-latest }
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Tests of the build scripts and tools
-        run: make ci-python
-
-  swift:
-    name: swift
-    runs-on: macos-latest
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Toolchain
+        with: { persist-credentials: false }
+      - run: sudo apt-get update -q && sudo apt-get install -qy libsqlite3-dev zsh && rustc --version && nproc
+      - name: Engine libraries
+        shell: bash -eo pipefail {0}
         run: |
-          sw_vers
-          swift --version
-      # GitHub switches motion off on its Macs. The tests about what moves need it on, as it is on a person's Mac.
-      - name: Motion on
-        run: defaults write com.apple.universalaccess reduceMotion -bool false
-      - name: swift build and swift test
-        run: make ci-swift
-        env:
-          STUCK_AFTER: 300
-
-  # A clean Mac, the way a user starts: one command, then the app's own service answers.
-  install:
-    name: install
-    runs-on: macos-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: One-command install (debug build of the Swift part)
-        run: scripts/install.sh --debug
-      - name: The built app's service starts and answers
+          # 0x4 is macOS's RTLD_LOCAL. On Linux it means "only if it is loaded already", so nothing would load.
+          grep -rlE "RTLD_LOCAL: c_int = 0x4" crates | xargs sed -i 's/RTLD_LOCAL: c_int = 0x4/RTLD_LOCAL: c_int = 0/'
+          # The same list the Mac build uses. Linux calls them .so; the service loads them by their Mac name.
+          one() { cd "$1" && CARGO_TARGET_DIR=$PWD/target cargo build -q 2>&1 | grep -E "^error" -A6; mkdir -p target/release && cp "target/debug/${2%.dylib}.so" "target/release/$2" && echo "built $2" || echo "NOT BUILT $2"; }
+          export -f one
+          sed -n '/^ENGINES="/,/^"/p' scripts/build_native_engines.sh | grep : | tr : ' ' | xargs -P 4 -L 1 bash -c 'one "$0" "$1"'
+      - name: Build
+        shell: bash -eo pipefail {0}
         run: |
-          app/build/xdive.app/Contents/MacOS/xdive-daemon --socket "$RUNNER_TEMP/x.sock" --http-port 8799 &
-          curl -fsS --retry 30 --retry-delay 1 --retry-connrefused http://127.0.0.1:8799/health
-
-  gitleaks:
-    name: gitleaks
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Secrets in the full history
-        run: make ci-secrets
-
-  audit:
-    name: audit
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: pip-audit on the tools' lock, cargo-deny on the service
-        run: make ci-deps
-
-  workflows:
-    name: workflows
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: actionlint, zizmor and the workflow policy
-        run: make ci-workflows
-
-  leak-scan:
-    name: leak-scan
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: No machine paths or personal emails in the tree
-        run: make ci-leaks
-
-  dependency-review:
-    name: dependency-review
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: New dependencies with a high or critical advisory, or a license outside the list, fail
-        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec  # v5.0.1
-        with:
-          fail-on-severity: high
-          allow-licenses: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, MPL-2.0, PSF-2.0, Python-2.0, Unicode-3.0, Unlicense, 0BSD, Zlib, CC0-1.0, IJG
-          comment-summary-in-pr: never
+          cd crates/xdive-daemon && cargo test --locked --no-run 2>&1 | grep -E "^error|^warning.*unused|-->|Finished" | tail -60
+      - name: Test
+        shell: bash -eo pipefail {0}
+        run: |
+          cd crates/xdive-daemon && cargo test --locked --no-fail-fast 2>&1 | grep -vE "\.\.\. ok$" | tail -300
