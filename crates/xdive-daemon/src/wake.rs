@@ -2247,6 +2247,30 @@ pub fn run_limit(rules: &Value, somebody_waits: bool) -> Duration {
     Duration::from_secs(if somebody_waits { limit.min(seconds("waited_for_at_most_s", 120)) } else { limit })
 }
 
+/// The programs that xdive has started and that still run.
+static STARTED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// Held for as long as a program that xdive started runs.
+pub(crate) struct Runs(u32);
+
+impl Runs {
+    pub(crate) fn now(pid: u32) -> Self {
+        STARTED.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+        Self(pid)
+    }
+}
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        STARTED.lock().unwrap_or_else(|e| e.into_inner()).retain(|pid| *pid != self.0);
+    }
+}
+
+/// Did xdive start this program, and does it still run?
+pub(crate) fn is_started_here(pid: u32) -> bool {
+    STARTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&pid)
+}
+
 /// Execute `argv` with `stdin_text` on stdin, enforcing `timeout` without shell interpolation. It works in `folder`, when there
 /// is such a folder: not every program can be told in its words.
 pub fn run_subprocess_once(
@@ -2292,6 +2316,7 @@ pub fn run_subprocess_once(
             };
         }
     };
+    let _runs = Runs::now(child.id());
 
     if let Some(input) = stdin_text {
         if let Some(mut stdin) = child.stdin.take() {

@@ -9,9 +9,8 @@ use std::net::TcpListener;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
 use std::sync::{mpsc, LazyLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 use xdive_daemon::state::DaemonConfig;
 use xdive_daemon::DaemonHandle;
 
@@ -46,6 +45,7 @@ struct Service {
 }
 
 impl Service {
+    /// Without a connection an AI is out of the list at once, as in the app.
     fn start(name: &str) -> Self {
         let dir = HOME.join(format!("data-{name}"));
         fs::create_dir_all(&dir).unwrap();
@@ -56,6 +56,7 @@ impl Service {
             http_port: 0,
             auto_approve_rules_path: dir.join("auto-approve-rules.json"),
             enable_native_engines: false,
+            listener_ttl_s: -1.0,
             ..DaemonConfig::default()
         };
         let daemon = DaemonHandle::start(config).unwrap();
@@ -226,30 +227,30 @@ fn what_a_woken_chat_answers_is_shown_whole_and_spoken_in_part() {
 }
 
 #[test]
-fn a_woken_chat_works_in_its_own_folder() {
-    struct Ends(Child);
-    impl Drop for Ends {
-        fn drop(&mut self) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-    let service = Service::start("folder");
-    let works = folder("where-it-works", "echo Here.");
-    // Its connection is a program in that folder. Both are gone when the person writes, as with an AI that xdive started.
-    let program = Ends(Command::new("/bin/sleep").arg("60").current_dir(&works).spawn().unwrap());
-    let client = format!("mcp_rust_{:x}_{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis(), program.0.id());
-    let mut connection = UnixStream::connect(service.daemon.socket_path()).unwrap();
-    let here = json!({ "op": "present", "client": client, "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": "chat-in-a-folder" } });
-    writeln!(connection, "{here}").unwrap();
-    let is_here = |present: u64| service.rows().iter().any(|row| row["id"] == client && row["present"] == present);
-    wait_until("it is here", || is_here(1));
-    drop((connection, program));
-    wait_until("it has left", || is_here(0));
-    assert_eq!(service.row(&client)["cwd"], json!(works));
-    service.write_to(&client, "Where are you?");
-    assert_eq!(service.next_shown(LONG_ENOUGH).expect("its answer")["text"], "Here.");
-    assert!(did(&works).starts_with(&format!("{}\n--resume\nchat-in-a-folder\n", works.display())));
+fn an_ai_that_xdive_started_says_hi_and_can_be_written_to() {
+    let service = Service::start("first");
+    // Like Claude Code it has the service's own program to talk to xdive, and ends after each turn.
+    let call = |id: u8, method: &str, params: Value| json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+    let comes = call(1, "initialize", json!({ "clientInfo": { "name": "claude-code" } }));
+    let says_hi = call(2, "tools/call", json!({ "name": "xdive_say", "arguments": { "text": "Hi Sam!" } }));
+    let (xdive, socket) = (env!("CARGO_BIN_EXE_xdive-daemon"), service.daemon.socket_path().display());
+    let turn = format!("printf '%s\\n' '{comes}' '{says_hi}' | env -i HOME=\"$HOME\" CLAUDE_CODE_SESSION_ID=chat-new '{xdive}' mcp --socket '{socket}' > heard");
+    let works = folder("its-own", &format!("{turn}\necho '{}'", json!({ "is_error": false, "result": "Done.", "session_id": "chat-new" })));
+    let came = service.ask(json!({ "op": "trigger", "force_spawn": true, "wait_for_spawns": true, "harness": "claude-code", "project": works, "text": "Say hi to Sam." }));
+    assert_eq!(came["value"]["spawned"][0]["thread_id"], "chat-new", "{came}");
+    wait_until("its connection has ended", || service.rows().iter().all(|row| row["present"] == 0));
+    let rows = service.rows();
+    assert_eq!(rows.len(), 1, "it is still here: {}", fs::read_to_string(works.join("heard")).unwrap());
+    let row = &rows[0];
+    let hi = service.next_shown(LONG_ENOUGH).expect("its hello");
+    assert_eq!((&hi["text"], &hi["speaker_name"]), (&json!("Hi Sam!"), &row["name"]));
+    assert_eq!(service.next_spoken(), ("Hi Sam!".to_string(), row["voice"].as_str().unwrap().to_string()));
+
+    folder("its-own", "echo Here.");
+    service.write_to(row["id"].as_str().unwrap(), "Where are you?");
+    let answer = service.next_shown(LONG_ENOUGH).expect("its answer");
+    assert_eq!((&answer["text"], &answer["speaker_name"]), (&json!("Here."), &row["name"]));
+    assert!(did(&works).starts_with(&format!("{}\n--resume\nchat-new\n", works.display())));
 }
 
 #[test]

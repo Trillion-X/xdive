@@ -3175,7 +3175,7 @@ impl DaemonState {
             })
             .collect();
 
-        let can_hear: HashSet<String> = if snapshots.is_empty() {
+        let mut can_hear: HashSet<String> = if snapshots.is_empty() {
             HashSet::new()
         } else if let Some(wake) = &self.engines.wake_hearing {
             match wake.hearing_op(&json!({
@@ -3198,6 +3198,7 @@ impl DaemonState {
         } else {
             self.pure_active_listener_ids(&guard.listeners, now_s)
         };
+        can_hear.extend(guard.listeners.keys().filter(|client| self.chats.is_here_between_turns(client)).cloned());
 
         let provider_filter = req
             .and_then(|r| r.get("provider"))
