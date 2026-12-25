@@ -343,6 +343,19 @@ extension Trait where Self == HeldMotion {
         #expect(day.cursors.takesClicks?.contains(day.pointer) == true)
     }
 
+    /// Her face reaches out of its room, and all you see of it is hers.
+    @Test func theRimOfAFaceTakesYourClick() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada"))
+        day.pass(5)
+        let ada = try #require(day["Ada"]), card = ada.cardFrame(Self.look)
+        for (out, isHers) in [(6.0, false), (3.0, true)] {
+            day.pointer = CGPoint(x: card.midX, y: card.maxY + out)
+            for _ in 0 ..< 60 { day.pass(1.0 / 60) }
+            #expect((day.cursors.takesClicks?.contains(day.pointer) == true) == isHers && ada.open == isHers, "\(out) points under it")
+        }
+    }
+
     /// With 33 at work, the one in your hand stays in it, and where you put it.
     @Test func whatYouHoldIsNotTakenOutOfYourHand() throws {
         let names = (0 ..< 33).map { "AI\($0)" }, day = try Day(names)

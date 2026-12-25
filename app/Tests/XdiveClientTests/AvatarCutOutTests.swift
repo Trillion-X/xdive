@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import Testing
 @testable import XdiveClient
@@ -58,6 +59,29 @@ import Testing
             // The full one is a circle, 28 wide.
             #expect(try seen("full", [(0, 0), (12, 0), (15, 0), (18, 0), (13, 13)]) == "rrwbb")
         }
+    }
+
+    /// You draw your character anew and save it under the same name: everybody who shows it is told, and its outline is the new one's.
+    @Test func aPictureYouChangeIsDrawnAnew() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("xdive-cut-out-\(UUID().uuidString)")
+        let avatars = home.appendingPathComponent("mine/avatars"), file = avatars.appendingPathComponent("mia.png")
+        try FileManager.default.createDirectory(at: avatars, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        func save(_ block: CGRect) throws {
+            try #require(NSBitmapImageRep(cgImage: picture(block)).representation(using: .png, properties: [:])).write(to: file)
+        }
+        try save(CGRect(x: 96, y: 88, width: 64, height: 128))
+        let defaults = try #require(UserDefaults(suiteName: home.lastPathComponent))
+        defer { defaults.removePersistentDomain(forName: home.lastPathComponent) }
+        let store = AvatarStyleStore(defaults: defaults, registry: AvatarStyleRegistry(userCustomPackURL: nil, userCustomPacksDirectoryURL: home))
+        let face = ResolvedImagePackAvatar(packId: "mine", characterId: "mia", imageURL: file, emoji: nil, blinkEntry: nil, overlayRendering: nil)
+        var told = 0
+        let listener = store.objectWillChange.sink { told += 1 }
+        defer { listener.cancel() }
+        #expect(ImagePackAvatarCache.shared.cutOut(face, edge: 0.1)?.box.width == 0.25)
+        try save(CGRect(x: 64, y: 88, width: 128, height: 128))
+        store.refreshAvailableStyles()
+        #expect(told > 0 && ImagePackAvatarCache.shared.cutOut(face, edge: 0.1)?.box.width == 0.5)
     }
 
     /// The people of one set are the only ones we ship with something around them.

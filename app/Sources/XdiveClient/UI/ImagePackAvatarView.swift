@@ -139,11 +139,12 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
     private init() {}
 
     /// Forgets the files that changed on disk since they were read, so an edited custom pack shows its new PNGs and
-    /// every other portrait stays ready.
-    public func forgetChangedFiles() {
+    /// every other portrait stays ready. True when a picture may look different now.
+    public func forgetChangedFiles() -> Bool {
         let known = lock.withLock { changedByPath }
         let stale = known.filter { Self.lastChanged($0.key) != $0.value }.keys
-        lock.withLock {
+        return lock.withLock {
+            let isAnyNew = !stale.isEmpty || !unreadableImagePaths.isEmpty
             for path in stale {
                 imagesByPath[path] = nil
                 manifestsByPath[path] = nil
@@ -152,6 +153,7 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
             missingManifestPaths.removeAll()
             unreadableImagePaths.removeAll()
             cutOuts.removeAll()
+            return isAnyNew
         }
     }
 

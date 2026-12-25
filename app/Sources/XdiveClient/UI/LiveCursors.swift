@@ -160,9 +160,14 @@ public final class LiveCursor: ObservableObject, Identifiable {
     private func arrowFrame(_ look: CursorLook) -> CGRect {
         points || !parts.contains(.arrow) ? .null : look.sized(size).arrow.offsetBy(dx: place.tip.x, dy: place.tip.y)
     }
-    func covers(_ point: CGPoint, _ look: CursorLook) -> Bool { cardFrame(look).contains(point) || arrowFrame(look).contains(point) }
+    /// What you see of the card: the face stands on its own and reaches out of it.
+    fileprivate func seenCard(_ look: CursorLook) -> CGRect {
+        let card = look.sized(size).card, out = card.figure.longest / 2 + card.figure.callingEdge - card.height / 2
+        return parts.contains(.face) && out > 0 ? cardFrame(look).insetBy(dx: -out, dy: -out) : cardFrame(look)
+    }
+    func covers(_ point: CGPoint, _ look: CursorLook) -> Bool { seenCard(look).contains(point) || arrowFrame(look).contains(point) }
     /// What takes your click once you rest on it.
-    public func touchFrame(_ look: CursorLook) -> CGRect { cardFrame(look).union(arrowFrame(look)) }
+    public func touchFrame(_ look: CursorLook) -> CGRect { seenCard(look).union(arrowFrame(look)) }
 
     /// What it says now. A new word opens the card for a while; words never change faster than they can be read. True: it has
     /// taken up something else, and has just said so.
@@ -920,7 +925,7 @@ public final class LiveCursors: ObservableObject {
         if pressed, resting == nil, reached == nil, let on = pointerOn { pointerOn = (on.id, now, .untilYouAreAway) }
         if let on = pointerOn, let under {
             // The second click of two is not its either. After that a stop on its face means it.
-            let isOver = !pressed && now - on.since >= Self.twoClicks && under.cardFrame(look).contains(pointer)
+            let isOver = !pressed && now - on.since >= Self.twoClicks && under.seenCard(look).contains(pointer)
             if on.isLeftAlone == .untilYouMove && !isStill || on.isLeftAlone == .untilYouAreAway && isOver { pointerOn = (on.id, now, nil) }
         }
         if let under, isForTheApp(under) { pointerOn?.since = now }
@@ -938,7 +943,7 @@ public final class LiveCursors: ObservableObject {
     /// The app comes first. A cursor that stands on something you can press has made room by the time this is known. Where it
     /// could not, a click on its arrow is the app's. Only a rest on its card opens it, so you see whose your click will be.
     private func isForTheApp(_ cursor: LiveCursor) -> Bool {
-        !cursor.cardFrame(look).contains(pointer) && desk.controls.contains { $0.contains(pointer) }
+        !cursor.seenCard(look).contains(pointer) && desk.controls.contains { $0.contains(pointer) }
     }
 
     private func opens(_ cursor: LiveCursor, now: Double) -> Bool {
@@ -948,7 +953,7 @@ public final class LiveCursors: ObservableObject {
 
     /// What you can press under its face comes first, as soon as that is known. It is asked when your pointer comes near.
     private func stops(on cursor: LiveCursor, now: Double) -> Bool {
-        guard let on = pointerOn, on.isLeftAlone == nil, !cursor.isMoving, cursor.cardFrame(look).contains(pointer) else { return false }
+        guard let on = pointerOn, on.isLeftAlone == nil, !cursor.isMoving, cursor.seenCard(look).contains(pointer) else { return false }
         return (see == nil || knowsNear || now - on.since >= look.seconds.rest) && !desk.controls.contains { $0.contains(pointer) }
     }
 
