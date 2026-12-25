@@ -41,6 +41,10 @@
       "part_of": "screen:xdive/surface-viewer"
     },
     {
+      "symbol": "APIKeysSection",
+      "part_of": "screen:xdive/pane-models"
+    },
+    {
       "symbol": "AvatarCharacterPicker",
       "part_of": "screen:xdive/actor-hover-card"
     },
@@ -121,6 +125,10 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
+      "symbol": "SettingsAddForm",
+      "part_of": "screen:xdive/settings"
+    },
+    {
       "symbol": "SomebodysPicture",
       "part_of": "screen:xdive/step-back"
     },
@@ -185,14 +193,6 @@
       "part_of": "screen:xdive/pane-sharing"
     },
     {
-      "symbol": "ChatGPTPlanRow",
-      "part_of": "screen:xdive/pane-models"
-    },
-    {
-      "symbol": "ChatGPTSignInControls",
-      "part_of": "screen:xdive/pane-models"
-    },
-    {
       "symbol": "ChimesAndSchedulesSettingsSection",
       "part_of": "screen:xdive/pane-voice"
     },
@@ -243,10 +243,6 @@
     {
       "symbol": "GlobsAvatarView",
       "part_of": "screen:xdive/pane-general"
-    },
-    {
-      "symbol": "HarnessesAndBYOModelsSection",
-      "part_of": "screen:xdive/pane-models"
     },
     {
       "symbol": "HarnessPickerRow",
@@ -345,6 +341,10 @@
       "part_of": "screen:xdive/menu-bar-popover"
     },
     {
+      "symbol": "ThinksWithSection",
+      "part_of": "screen:xdive/pane-models"
+    },
+    {
       "symbol": "ToolRulesSettingsSection",
       "part_of": "screen:xdive/pane-safety"
     },
@@ -399,10 +399,6 @@
     {
       "symbol": "ScreenLookSwitchButton",
       "part_of": "screen:xdive/settings"
-    },
-    {
-      "symbol": "SettingHelpAnimatedPanelRoot",
-      "part_of": "screen:xdive/setting-help"
     },
     {
       "symbol": "SettingHelpButton",
@@ -471,6 +467,10 @@
     {
       "symbol": "SetupSheetHeading",
       "part_of": "screen:xdive/voice-signature-sheet"
+    },
+    {
+      "symbol": "ShortcutKeys",
+      "part_of": "screen:xdive/settings"
     },
     {
       "symbol": "ShortcutRecorder",
@@ -994,7 +994,7 @@
       "level": 1,
       "made_from": {
         "file": "app/Sources/XdiveApp/PopoverView.swift",
-        "symbol": "kindFilterTrigger"
+        "symbol": "kindFilterList"
       },
       "opens_on": [
         "mac"
@@ -1039,19 +1039,6 @@
         "mac"
       ],
       "opened_by": "Shown inline when the state says so"
-    },
-    {
-      "address": "screen:xdive/model-offer-notice",
-      "title": "Model offer",
-      "level": 1,
-      "made_from": {
-        "file": "app/Sources/XdiveApp/PopoverView.swift",
-        "symbol": "modelOffer"
-      },
-      "opens_on": [
-        "mac"
-      ],
-      "opened_by": "Nothing opens this yet"
     },
     {
       "address": "screen:xdive/talk-moved-notice",

@@ -28,9 +28,7 @@ for item in \
   route-model-calls/read-data/target-resolver-policy.json \
   route-model-calls/read-data/check-verifier-policy.json \
   route-model-calls/read-data/multimodal-endpoints.json \
-  route-model-calls/read-data/byo-providers.json \
   route-model-calls/read-data/vendors.json \
-  route-model-calls/read-data/model-picks.json \
   talk-to-my-ais-by-voice/read-data/peer-presets.json \
   share-cursors-between-people-and-computers/read-data/default-gestures.json \
   operate-a-computer-screen/read-data/escalation-policy.json \

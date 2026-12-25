@@ -305,6 +305,7 @@ fn wave_b_ws_session_handshake_hmac_clock_sync_reply_and_protocol_events() {
     assert_eq!(created["data"]["engine"], "rust");
     assert_eq!(created["data"]["owner"], true);
     assert_eq!(created["data"]["voice_local"], true);
+    assert_eq!(created["data"]["goes_to"], json!({}), "nothing is picked, so nothing leaves this Mac");
 
     // Expect initial actors.updated, agents.updated, placed.updated, mic.state
     let mic = ws_read_until_type(&mut ws, "mic.state", 8);

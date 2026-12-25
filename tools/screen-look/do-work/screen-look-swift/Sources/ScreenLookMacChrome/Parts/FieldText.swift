@@ -88,16 +88,18 @@ struct FieldTextFace: View {
                     .foregroundStyle(look.colour(text.isEmpty ? rows.placeholderColour : rows.textColour, scheme: scheme))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity, alignment: .leading)
-            } else if isSecure {
-                SecureField(placeholder, text: $text)
-                    .textFieldStyle(.plain)
-                    .font(font.font)
-                    .onSubmit { onSubmit?() }
             } else {
-                TextField(placeholder, text: $text)
-                    .textFieldStyle(.plain)
-                    .font(font.font)
-                    .onSubmit { onSubmit?() }
+                Group {
+                    if isSecure {
+                        SecureField(placeholder, text: $text, prompt: Text(verbatim: ""))
+                    } else {
+                        TextField(placeholder, text: $text, prompt: Text(verbatim: ""))
+                    }
+                }
+                .textFieldStyle(.plain)
+                .font(font.font)
+                .onSubmit { onSubmit?() }
+                .fieldHint(placeholder, isEmpty: text.isEmpty, font: font.font, colour: look.colour(rows.placeholderColour, scheme: scheme))
             }
         }
         .foregroundStyle(look.colour(rows.textColour, scheme: scheme))

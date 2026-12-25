@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -108,6 +108,11 @@ pub fn parse_http_or_https_url(raw: &str) -> Option<ParsedUrl> {
 
 pub fn is_loopback_host(host: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost" | "::1")
+}
+
+/// What a person calls a server of their own that isn't on this Mac. None for one that is.
+pub fn your_server_elsewhere(url: &str) -> Option<String> {
+    parse_http_or_https_url(url).filter(|it| !is_loopback_host(&it.host)).map(|it| format!("your server at {}", it.host))
 }
 
 pub fn chat_completions_url(base_url: &str) -> String {
@@ -288,6 +293,15 @@ enum TransportStream {
     Tls(Box<StreamOwned<ClientConnection, TcpStream>>),
 }
 
+impl TransportStream {
+    fn socket(&self) -> &TcpStream {
+        match self {
+            Self::Plain(s) => s,
+            Self::Tls(s) => &s.sock,
+        }
+    }
+}
+
 impl Read for TransportStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         match self {
@@ -313,133 +327,175 @@ impl Write for TransportStream {
     }
 }
 
-fn connect_transport(parsed: &ParsedUrl, connect_timeout: Duration) -> Result<TransportStream, String> {
-    let addrs: Vec<SocketAddr> = (parsed.host.as_str(), parsed.port)
-        .to_socket_addrs()
-        .map_err(|e| format!("resolve {}:{}: {e}", parsed.host, parsed.port))?
-        .collect();
-    let addr = addrs
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("no address resolved for {}:{}", parsed.host, parsed.port))?;
-    let tcp = TcpStream::connect_timeout(&addr, connect_timeout)
-        .map_err(|e| format!("connect {}:{}: {e}", parsed.host, parsed.port))?;
-    let _ = tcp.set_nodelay(true);
-    let _ = tcp.set_read_timeout(Some(Duration::from_millis(50)));
-    let _ = tcp.set_write_timeout(Some(Duration::from_secs(15)));
-
-    if parsed.is_https {
-        let cfg = shared_tls_config()?;
-        let server_name = ServerName::try_from(parsed.host.clone())
-            .map_err(|_| format!("invalid TLS server name: {}", parsed.host))?;
-        let conn = ClientConnection::new(cfg, server_name)
-            .map_err(|e| format!("TLS connection init failed: {e}"))?;
-        Ok(TransportStream::Tls(Box::new(StreamOwned::new(conn, tcp))))
-    } else {
-        Ok(TransportStream::Plain(tcp))
-    }
+/// Why a server gave no answer at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoAnswer {
+    /// Nobody is there: no such name, no way to it, or nothing listens.
+    NotThere(String),
+    TooSlow,
+    Broke(String),
 }
 
-fn decode_chunked_body(raw: &str) -> String {
-    let mut out = String::new();
-    let mut rest = raw;
-    loop {
-        let Some((len_line, after_len)) = rest.split_once("\r\n") else {
-            break;
-        };
-        let len_hex = len_line.split(';').next().unwrap_or("").trim();
-        let Ok(len) = usize::from_str_radix(len_hex, 16) else {
-            break;
-        };
-        if len == 0 || after_len.len() < len {
-            break;
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotThere(why) | Self::Broke(why) => f.write_str(why),
+            Self::TooSlow => f.write_str("HTTP request timed out"),
         }
-        out.push_str(&after_len[..len]);
-        rest = after_len[len..]
-            .strip_prefix("\r\n")
-            .unwrap_or(&after_len[len..]);
     }
-    out
 }
 
+impl NoAnswer {
+    fn from_io(doing: &str, e: io::Error) -> Self {
+        match e.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => Self::TooSlow,
+            _ => Self::Broke(format!("{doing}: {e}")),
+        }
+    }
+}
+
+/// The longest one address of a server may take to answer the first knock. The next address is tried then.
+const KNOCK: Duration = Duration::from_secs(3);
+
+fn connect_transport(parsed: &ParsedUrl, most: Duration) -> Result<TransportStream, NoAnswer> {
+    let (host, port) = (parsed.host.as_str(), parsed.port);
+    let until = Instant::now() + most;
+    let addrs = (host, port).to_socket_addrs().map_err(|e| NoAnswer::NotThere(format!("resolve {host}:{port}: {e}")))?;
+    let mut last = NoAnswer::NotThere(format!("no address resolved for {host}:{port}"));
+    for addr in addrs {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(NoAnswer::TooSlow);
+        }
+        match TcpStream::connect_timeout(&addr, left.min(KNOCK)) {
+            Ok(tcp) => {
+                let _ = tcp.set_nodelay(true);
+                let _ = tcp.set_write_timeout(Some(most));
+                let _ = tcp.set_read_timeout(Some(most));
+                if !parsed.is_https {
+                    return Ok(TransportStream::Plain(tcp));
+                }
+                let name = ServerName::try_from(host.to_string()).map_err(|_| NoAnswer::Broke(format!("invalid TLS server name: {host}")))?;
+                let conn = ClientConnection::new(shared_tls_config().map_err(NoAnswer::Broke)?, name)
+                    .map_err(|e| NoAnswer::Broke(format!("TLS connection init failed: {e}")))?;
+                return Ok(TransportStream::Tls(Box::new(StreamOwned::new(conn, tcp))));
+            }
+            Err(e) => last = NoAnswer::NotThere(format!("connect {host}:{port}: {e}")),
+        }
+    }
+    Err(last)
+}
+
+/// An answer that is still coming in.
+#[derive(Default)]
+struct Incoming {
+    raw: Vec<u8>,
+    status: u16,
+    body: Vec<u8>,
+    /// Where the body begins, once the head is here; in a chunked answer, where its next chunk begins.
+    at: Option<usize>,
+    chunked: bool,
+    length: Option<usize>,
+    whole: bool,
+}
+
+impl Incoming {
+    /// No answer this service asks for is bigger.
+    const MOST: usize = 32 << 20;
+
+    fn take(&mut self, bytes: &[u8]) -> Result<(), NoAnswer> {
+        let broke = |why: &str| NoAnswer::Broke(format!("malformed HTTP response: {why}"));
+        self.raw.extend_from_slice(bytes);
+        if self.raw.len() > Self::MOST {
+            return Err(broke("too big"));
+        }
+        if self.at.is_none() {
+            let Some(end) = self.raw.windows(4).position(|w| w == b"\r\n\r\n") else { return Ok(()) };
+            let head = String::from_utf8_lossy(&self.raw[..end]).to_ascii_lowercase();
+            self.status = head.split_whitespace().nth(1).and_then(|s| s.parse().ok()).ok_or_else(|| broke("no status"))?;
+            let header = |name: &str| head.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(':').map(str::trim));
+            self.chunked = header("transfer-encoding").is_some_and(|how| how.contains("chunked"));
+            self.length = header("content-length").and_then(|n| n.parse().ok());
+            self.at = Some(end + 4);
+        }
+        let mut at = self.at.unwrap_or_default();
+        if !self.chunked {
+            self.whole = self.length.is_some_and(|n| self.raw.len() - at >= n);
+            return Ok(());
+        }
+        // Counted in bytes: a chunk may end in the middle of a letter.
+        while let Some(line) = self.raw[at..].windows(2).position(|w| w == b"\r\n") {
+            let size = std::str::from_utf8(&self.raw[at..at + line]).ok().and_then(|l| usize::from_str_radix(l.split(';').next()?.trim(), 16).ok());
+            let (size, from) = (size.filter(|n| *n <= Self::MOST).ok_or_else(|| broke("chunk size"))?, at + line + 2);
+            if size == 0 {
+                self.whole = true;
+                break;
+            }
+            if self.raw.len() < from + size + 2 {
+                break;
+            }
+            self.body.extend_from_slice(&self.raw[from..from + size]);
+            at = from + size + 2;
+            self.at = Some(at);
+        }
+        Ok(())
+    }
+
+    /// What came: the status and the text. An answer that named no length is whole when the server hangs up.
+    fn end(self) -> Result<(u16, String), NoAnswer> {
+        let at = self.at.filter(|_| self.whole || !(self.chunked || self.length.is_some()));
+        let at = at.ok_or_else(|| NoAnswer::Broke("the answer broke off".to_string()))?;
+        let body = if self.chunked { &self.body[..] } else { &self.raw[at..self.length.map_or(self.raw.len(), |n| at + n)] };
+        Ok((self.status, String::from_utf8_lossy(body).into_owned()))
+    }
+}
+
+/// Asks a server and waits for its whole answer, for `most` at the longest: the status and the text.
 pub fn simple_json_request(
     url: &str,
     method: &str,
     body: &str,
-    bearer: Option<&str>,
-    timeout: Duration,
-) -> Result<(u16, String), String> {
-    let parsed = parse_http_or_https_url(url)
-        .ok_or_else(|| format!("invalid http/https URL: {url}"))?;
-    let mut stream = connect_transport(&parsed, timeout)?;
-    let host_hdr = if (parsed.is_https && parsed.port == 443)
-        || (!parsed.is_https && parsed.port == 80)
-    {
-        parsed.host.clone()
-    } else {
-        format!("{}:{}", parsed.host, parsed.port)
-    };
+    headers: &[(&str, &str)],
+    most: Duration,
+) -> Result<(u16, String), NoAnswer> {
+    let until = Instant::now() + most;
+    let parsed = parse_http_or_https_url(url).ok_or_else(|| NoAnswer::Broke(format!("invalid http/https URL: {url}")))?;
+    let mut stream = connect_transport(&parsed, most)?;
+    let usual_port = if parsed.is_https { 443 } else { 80 };
+    let host = if parsed.host.contains(':') { format!("[{}]", parsed.host) } else { parsed.host.clone() };
+    let port = if parsed.port == usual_port { String::new() } else { format!(":{}", parsed.port) };
     let mut req = format!(
-        "{method} {} HTTP/1.1\r\nHost: {host_hdr}\r\nAccept: application/json\r\nConnection: close\r\n",
+        "{method} {} HTTP/1.1\r\nHost: {host}{port}\r\nUser-Agent: xdive\r\nAccept: application/json\r\nConnection: close\r\n",
         parsed.path
     );
-    if let Some(tok) = bearer {
-        req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
+    for (name, value) in headers {
+        req.push_str(&format!("{name}: {value}\r\n"));
     }
     if !body.is_empty() || method == "POST" {
-        req.push_str("Content-Type: application/json\r\n");
-        req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        req.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", body.len()));
     }
     req.push_str("\r\n");
-    stream
-        .write_all(req.as_bytes())
-        .map_err(|e| format!("write headers: {e}"))?;
-    if !body.is_empty() {
-        stream
-            .write_all(body.as_bytes())
-            .map_err(|e| format!("write body: {e}"))?;
-    }
-    let _ = stream.flush();
+    req.push_str(body);
+    stream.write_all(req.as_bytes()).and_then(|()| stream.flush()).map_err(|e| NoAnswer::from_io("write request", e))?;
 
-    let deadline = Instant::now() + timeout;
-    let mut raw = Vec::new();
-    let mut buf = [0u8; 4096];
-    loop {
-        if Instant::now() > deadline {
-            return Err("HTTP request timed out".to_string());
+    let mut answer = Incoming::default();
+    let mut buf = [0u8; 16 * 1024];
+    while !answer.whole {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(NoAnswer::TooSlow);
         }
+        let _ = stream.socket().set_read_timeout(Some(left));
         match stream.read(&mut buf) {
             Ok(0) => break,
-            Ok(n) => raw.extend_from_slice(&buf[..n]),
-            Err(ref e)
-                if e.kind() == io::ErrorKind::WouldBlock
-                    || e.kind() == io::ErrorKind::TimedOut =>
-            {
-                continue;
-            }
-            Err(e) => return Err(format!("read response: {e}")),
+            Ok(n) => answer.take(&buf[..n])?,
+            // Many servers hang up without saying so first.
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => break,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(NoAnswer::from_io("read response", e)),
         }
     }
-    let text = String::from_utf8_lossy(&raw).to_string();
-    let Some((head, rest)) = text.split_once("\r\n\r\n") else {
-        return Err("malformed HTTP response".to_string());
-    };
-    let status = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
-    let is_chunked = head.lines().any(|l| {
-        let low = l.to_ascii_lowercase();
-        low.starts_with("transfer-encoding:") && low.contains("chunked")
-    });
-    let decoded = if is_chunked {
-        decode_chunked_body(rest)
-    } else {
-        rest.to_string()
-    };
-    Ok((status, decoded))
+    answer.end()
 }
 
 #[cfg(test)]
@@ -481,5 +537,51 @@ mod tests {
         .unwrap();
         assert!(resolve_active_endpoint(Some(&tmp)).is_none());
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    /// Asks a server that sends these pieces, each on its own. Then it hangs up, or keeps the line until it is left.
+    fn ask(pieces: &'static [&'static [u8]], hangs_up: bool, most: Duration) -> Result<(u16, String), NoAnswer> {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1/models", server.local_addr().unwrap());
+        let serving = std::thread::spawn(move || {
+            let (mut line, _) = server.accept().unwrap();
+            let _ = line.set_nodelay(true);
+            let _ = line.read(&mut [0u8; 4096]);
+            for piece in pieces {
+                let _ = line.write_all(piece);
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            if !hangs_up {
+                let _ = line.read(&mut [0u8; 1]);
+            }
+        });
+        let got = simple_json_request(&url, "GET", "", &[], most);
+        serving.join().unwrap();
+        got
+    }
+
+    #[test]
+    fn an_answer_is_read_to_its_end_and_not_longer() {
+        let (whole, most) = (|text: &str| Ok((200, text.to_string())), Duration::from_secs(20));
+        // One letter in two chunks.
+        let letters: &[&[u8]] = &[b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nGr\xc3", b"\r\n4\r", b"\n\xbc\xc3\x9fe\r\n0\r\n\r\n"];
+        assert_eq!(ask(letters, false, most), whole("Gr\u{fc}\u{df}e"));
+        assert_eq!(ask(&[b"HTTP/1.1 200 OK\r\ncontent-length: 4\r\n", b"\r\nfour and more"], false, most), whole("four"));
+        assert_eq!(ask(&[b"HTTP/1.1 200 OK\r\n\r\nuntil it", b" hangs up"], true, most), whole("until it hangs up"));
+    }
+
+    #[test]
+    fn an_answer_that_breaks_off_or_never_comes_is_none() {
+        let broken: [&'static [&'static [u8]]; 3] = [
+            &[b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\nonly this"],
+            &[b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nfour\r\n"],
+            &[b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffff\r\n"],
+        ];
+        for pieces in broken {
+            assert!(matches!(ask(pieces, true, Duration::from_secs(20)), Err(NoAnswer::Broke(_))));
+        }
+        assert_eq!(ask(&[], false, Duration::from_millis(200)), Err(NoAnswer::TooSlow));
+        let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+        assert!(matches!(simple_json_request(&format!("http://{nobody}/"), "GET", "", &[], KNOCK), Err(NoAnswer::NotThere(_))));
     }
 }

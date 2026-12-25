@@ -1207,13 +1207,9 @@
             "type": "string",
             "description": "When an AI may speak up while somebody talks, like polite, watchful or banter."
           },
-          "base_url": {
+          "thinks_with": {
             "type": "string",
-            "description": "The web address of the language model."
-          },
-          "model": {
-            "type": "string",
-            "description": "The name of the language model."
+            "description": "Which language model answers, like ollama:qwen3:8b. Only the person can pick one outside this Mac."
           }
         }
       }
@@ -1235,9 +1231,10 @@
             "enum": [
               "voice_engine",
               "tts",
-              "stt"
+              "stt",
+              "maker"
             ],
-            "description": "What it does: voice_engine answers, tts speaks, stt hears."
+            "description": "What it does: voice_engine talks live, tts speaks, stt hears, maker is a server with language models for thinks_with."
           },
           "id": {
             "type": "string",
