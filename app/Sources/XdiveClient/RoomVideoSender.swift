@@ -284,6 +284,12 @@ enum RoomPeerRules {
     static let failureGrace: TimeInterval = 8
     static func reconnectsAfterFailure(opensPair: Bool) -> Bool { opensPair }
 
+    /// While a computer slept, the others closed their side of the connection, and nothing brings that one back. So when it
+    /// worked once, is down, and a call on it gets no answer, the side that opens the pair starts a new one.
+    static func startsAfresh(opensPair: Bool, worked: Bool, state: RTCPeerConnectionState, unanswered: Bool) -> Bool {
+        opensPair && worked && unanswered && state != .connected
+    }
+
     enum OfferAction: Equatable { case apply, ignore }
 
     /// Offers that cross. The impolite side ignores the other's offer; the polite side applies it.
@@ -446,7 +452,8 @@ public struct URLSessionRoomVideoTransport: RoomVideoRoomTransport {
     ) async throws {
         let id = roomID.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? roomID
         var request = URLRequest(url: try Self.url(origin, "rooms/\(id)/events"))
-        request.timeoutInterval = 120
+        // The server says something every fifteen seconds. Two of those missed is a line that is gone, after a sleep for example.
+        request.timeoutInterval = 35
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let (bytes, response) = try await URLSession.shared.bytes(for: request)
@@ -548,6 +555,9 @@ public final class RoomVideoSender {
     private static let cursorBacklogBytes: UInt64 = 65_536
 
     private static let isReady: Bool = {
+        // A friend's connection can close while something is written to it, as when this Mac wakes. macOS ends a program for that,
+        // without a crash report, unless it says that it doesn't want to be. Programs it starts are not touched by this.
+        signal(SIGPIPE, SIG_IGN)
         // Every picture is shown as soon as it is there. By itself WebRTC waits, so that they come more evenly.
         let atOnce = "min_ms:0,max_ms:0"
         RTCInitFieldTrialDictionary(["WebRTC-ForceSendPlayoutDelay": atOnce, "WebRTC-ForcePlayoutDelay": atOnce])
@@ -1189,6 +1199,14 @@ public final class RoomVideoSender {
         link.offerWatch = Task { @MainActor [weak self, weak link] in
             try? await Task.sleep(for: .milliseconds(ms))
             guard !Task.isCancelled, let self, let link, self.links[link.remoteID] === link else { return }
+            if RoomPeerRules.startsAfresh(opensPair: link.initiator, worked: link.verified, state: link.pc.connectionState, unanswered: link.pc.signalingState == .haveLocalOffer) {
+                let (id, session, name) = (link.remoteID, link.session, self.names[link.remoteID])
+                self.dropLink(id, removed: false)
+                self.names[id] = name
+                await self.freshWays()
+                self.reconnect(id, session: session)
+                return
+            }
             link.offerTries += 1
             guard link.offerTries <= 10 else { return }
             if link.pc.signalingState == .haveLocalOffer || link.pc.signalingState == .stable {

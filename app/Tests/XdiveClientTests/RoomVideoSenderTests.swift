@@ -79,14 +79,17 @@ private final class FakeBufferCapture: ActorSurfaceBufferCaptureBackend, @unchec
 }
 
 private final class FakeRoom: RoomVideoRoomTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [String] = []
     var gone = false
-    private(set) var calls: [String] = []
+    /// Several can come at the same time.
+    var calls: [String] { lock.withLock { all } }
     var peer: [String: Any] = [:]
     var ways: [String: Any] = [:]
     private(set) var say: @Sendable (String, [String: Any]) -> Void = { _, _ in }
 
     func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
-        calls.append("\(method) \(path)")
+        lock.withLock { all.append("\(method) \(path)") }
         if gone { throw RoomVideoRoomGone() }
         return path.hasSuffix("/join") ? ["peer": peer] : path.hasSuffix("/ice-credentials") ? ways : [:]
     }
@@ -238,6 +241,14 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     #expect(RoomPeerRules.announce(opensPair: true, current: failed, peerSession: "s1") == .restartIce)
 }
 
+@Test func aConnectionThatWorkedAndGetsNoAnswerIsStartedAfresh() {
+    #expect(RoomPeerRules.startsAfresh(opensPair: true, worked: true, state: .disconnected, unanswered: true))
+    #expect(RoomPeerRules.startsAfresh(opensPair: true, worked: true, state: .failed, unanswered: true))
+    #expect(!RoomPeerRules.startsAfresh(opensPair: true, worked: true, state: .connected, unanswered: true), "a slow answer never ends a call that goes on")
+    #expect(!RoomPeerRules.startsAfresh(opensPair: false, worked: true, state: .failed, unanswered: true), "only one of the two")
+    #expect(!RoomPeerRules.startsAfresh(opensPair: true, worked: false, state: .new, unanswered: true), "the first call is repeated as it is")
+}
+
 @Test func aConnectedPersonIsLeftAloneWhenAnnouncedAgain() {
     let live = RoomLinkSnapshot(session: "s1", state: .connected, haveLocalOffer: false)
     #expect(RoomPeerRules.announce(opensPair: true, current: live, peerSession: "s1") == .nothing)
@@ -332,6 +343,14 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
 }
 
 // MARK: - Sender
+
+@MainActor
+@Test func aConnectionThatClosesWhileItIsWrittenToDoesNotEndTheApp() {
+    _ = RoomVideoSender(captureBackend: FakeBufferCapture(), room: FakeRoom())
+    var now = sigaction()
+    sigaction(SIGPIPE, nil, &now)
+    #expect(unsafeBitCast(now.__sigaction_u.__sa_handler, to: Int.self) == unsafeBitCast(SIG_IGN, to: Int.self))
+}
 
 @MainActor
 @Test func noKeyMeansNothingStarts() async {
