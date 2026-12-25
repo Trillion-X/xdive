@@ -479,8 +479,8 @@ export class SurfaceRoom {
     /** Every pass given to an actor, so removing them ends all of them for good. */
     this.minted_jtis = new Map();
 
-    // Per-surface isolated layers: surface_id -> Map<actor_id, { visible, cursor, items: Map<item_id, item> }>
-    /** @type {Map<string, Map<string, { visible: boolean, cursor: object | null, items: Map<string, object> }>>} */
+    // Per-surface isolated layers: surface_id -> Map<actor_id, { cursor, items: Map<item_id, item> }>
+    /** @type {Map<string, Map<string, { cursor: object | null, items: Map<string, object> }>>} */
     this.surface_layers = new Map();
 
     // Latest fallback JPEG/PNG or AES-256-GCM encrypted frames per surface
@@ -867,7 +867,7 @@ export class SurfaceRoom {
     this.surface_layers.set(surface_id, layerMap);
     let actorLayer = layerMap.get(claims.actor_id);
     if (!actorLayer) {
-      actorLayer = { visible: true, cursor: null, items: new Map() };
+      actorLayer = { cursor: null, items: new Map() };
       layerMap.set(claims.actor_id, actorLayer);
     }
 
@@ -966,20 +966,6 @@ export class SurfaceRoom {
     return enriched;
   }
 
-  setLayerVisibility(token, { surface_id, target_actor_id, visible }, { now_ms = Date.now() } = {}) {
-    const claims = this.verifyToken(token, { surface_id, now_ms });
-    const layerMap = this.surface_layers.get(surface_id);
-    if (!layerMap) {
-      throw new SurfaceValidationError(`unknown surface_id: ${surface_id}`, 'SURFACE_NOT_FOUND');
-    }
-    const actorLayer = layerMap.get(target_actor_id);
-    if (!actorLayer) {
-      return { surface_id, actor_id: target_actor_id, visible: Boolean(visible), exists: false };
-    }
-    actorLayer.visible = Boolean(visible);
-    return { surface_id, actor_id: target_actor_id, visible: actorLayer.visible, updated_by: claims.actor_id };
-  }
-
   getSurfaceLayers(surface_id) {
     const layerMap = this.surface_layers.get(surface_id);
     if (!layerMap) return [];
@@ -989,7 +975,6 @@ export class SurfaceRoom {
         surface_id,
         actor_id,
         layer_id: `surface:${surface_id}:actor:${actor_id}`,
-        visible: layer.visible,
         cursor: layer.cursor,
         items: [...layer.items.values()],
       });

@@ -1103,16 +1103,6 @@ export function createSignalServer({
         return;
       }
 
-      if (req.method === 'POST' && subPath === 'layer-visibility') {
-        const body = await readJson(req);
-        const token = extractToken(req, body);
-        const updated = room.setLayerVisibility(token, body);
-        emitRoomEvent(roomId, 'layer.visibility', updated);
-        sendJson(res, 200, { ok: true, ...updated });
-        logFinish(200);
-        return;
-      }
-
       sendJson(res, 404, { error: `unknown room endpoint: ${subPath}` });
       logFinish(404);
     } catch (err) {
