@@ -1234,11 +1234,9 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         .spawn(move || {
             let mut last_json = String::new();
             while !stop_actors_poll_bg.load(Ordering::Acquire) {
-                for _ in 0..25 {
-                    if stop_actors_poll_bg.load(Ordering::Acquire) {
-                        return;
-                    }
-                    thread::sleep(Duration::from_millis(100));
+                thread::park_timeout(Duration::from_millis(2500)); // the end of the session wakes it
+                if stop_actors_poll_bg.load(Ordering::Acquire) {
+                    return;
                 }
                 let actors = state_actors_poll.list_actors(None)["actors"].clone();
                 // Compare structural identity (id, name, status, speaking) only so hovering an
@@ -1372,6 +1370,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         let _ = h.join();
     }
     if let Ok(h) = actors_poll_handle {
+        h.thread().unpark();
         let _ = h.join();
     }
     if let Ok(h) = rpc_bridge_handle {
