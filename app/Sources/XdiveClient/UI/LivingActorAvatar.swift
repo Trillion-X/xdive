@@ -348,6 +348,8 @@ public struct LivingActorAvatar: View {
     public let mouthOverride: Double?
     public let styleOverride: AvatarStylePreference?
     public let definitionOverride: AvatarStyleDefinition?
+    /// It stands on its own instead of in a circle, and may reach out of its room.
+    public let cutOut: FaceCutOut?
 
     @ViewState private var anchor = AvatarWindowAnchor()
     @ViewState private var gazeSmoother = LivingGazeSmoother()
@@ -373,8 +375,10 @@ public struct LivingActorAvatar: View {
         blinkOverride: Double? = nil,
         mouthOverride: Double? = nil,
         styleOverride: AvatarStylePreference? = nil,
-        definitionOverride: AvatarStyleDefinition? = nil
+        definitionOverride: AvatarStyleDefinition? = nil,
+        cutOut: FaceCutOut? = nil
     ) {
+        self.cutOut = cutOut
         self.actorId = actorId
         self.size = size
         self.speaking = speaking
@@ -457,6 +461,8 @@ public struct LivingActorAvatar: View {
         let badgeBrand = resolvedBrand
         let badgeSize = Self.cornerBadgeSize(for: size)
         let drawnAs = drawnAs
+        let picture = cutOut.flatMap { ImagePackAvatarRenderer.cutOut(actorId: drawnAs, definition: activeDefinition, edge: $0.edge / $0.longest) }
+        let side = cutOut.map { picture == nil ? $0.round : $0.longest + $0.edge * 4 } ?? size
         return Group {
             if paused {
                 avatarCanvas(
@@ -469,7 +475,8 @@ public struct LivingActorAvatar: View {
                     activeDefinition: activeDefinition,
                     activeKind: activeKind,
                     activeEmotion: activeEmotion,
-                    drawnAs: drawnAs
+                    drawnAs: drawnAs,
+                    picture: picture
                 )
             } else {
                 // Blinks and glances stay smooth at 15 frames a second. A moving mouth needs 30.
@@ -484,19 +491,24 @@ public struct LivingActorAvatar: View {
                         activeDefinition: activeDefinition,
                         activeKind: activeKind,
                         activeEmotion: activeEmotion,
-                        drawnAs: drawnAs
+                        drawnAs: drawnAs,
+                        picture: picture
                     )
                 }
             }
         }
-        .frame(width: size, height: size)
-        .clipShape(Circle())
+        .frame(width: side, height: side)
+        .clipShape(picture == nil ? AnyShape(Circle()) : AnyShape(Rectangle()))
+        .background {
+            if let cutOut, picture == nil { Circle().inset(by: -cutOut.edge).fill(cutOut.colour) }
+        }
         .overlay {
-            if let statusRing, showsRing {
+            if let statusRing, showsRing, cutOut == nil {
                 Circle()
                     .strokeBorder(statusRing.ringColor, lineWidth: statusRing.ringWidth)
             }
         }
+        .frame(width: size, height: size)
         .overlay(alignment: .bottomTrailing) {
             if showCornerBadge, let badgeBrand, size >= 15 {
                 ProviderCornerBadge(brand: badgeBrand, badgeSize: badgeSize)
@@ -523,7 +535,8 @@ public struct LivingActorAvatar: View {
         activeDefinition: AvatarStyleDefinition,
         activeKind: AvatarStyleKind,
         activeEmotion: GlobEmotion,
-        drawnAs: String
+        drawnAs: String,
+        picture: CutOutPicture?
     ) -> some View {
         let gaze = resolvedGaze(traits: tTraits, now: now, paused: paused)
         let blink = resolvedBlink(traits: tTraits, now: now, paused: paused)
@@ -548,6 +561,10 @@ public struct LivingActorAvatar: View {
                     suppressInternalBorder: statusRing != nil
                 )
             case .imagePack:
+                if let picture, let cutOut, let face = ImagePackAvatarRenderer.resolve(actorId: drawnAs, definition: activeDefinition) {
+                    let place = picture.draw(as: cutOut, in: &context, size: canvasSize, look: gaze, mouthOpen: mouth)
+                    return ImagePackAvatarRenderer.drawEyelids(of: face, in: &context, imageRect: place, blink: blink)
+                }
                 ImagePackAvatarRenderer.drawImagePackPortrait(
                     in: &context,
                     size: canvasSize,
@@ -1161,6 +1178,8 @@ public struct ActorIdentityStack: View {
     /// The logos stand beside the face as they are, instead of in circles that reach under it.
     public let bareLogos: Bool
     public let showsRing: Bool
+    /// The face stands on its own instead of in a circle.
+    public let cutOut: FaceCutOut?
 
     public init(
         actorId: String,
@@ -1175,8 +1194,10 @@ public struct ActorIdentityStack: View {
         mouthOverride: Double? = nil,
         showsLogos: Bool = true,
         bareLogos: Bool = false,
-        showsRing: Bool = true
+        showsRing: Bool = true,
+        cutOut: FaceCutOut? = nil
     ) {
+        self.cutOut = cutOut
         self.showsLogos = showsLogos
         self.bareLogos = bareLogos
         self.showsRing = showsRing
@@ -1240,11 +1261,14 @@ public struct ActorIdentityStack: View {
         round(size * overlapFraction)
     }
 
+    /// How far a face that stands on its own reaches out of its room, on each side.
+    var overhang: CGFloat { cutOut.map { ($0.longest - size) / 2 } ?? 0 }
+
     /// Combined width of the stack (`size + badgeCount * (size - overlap)`).
     public var totalWidth: CGFloat {
         let count = badgeCount
         guard count > 0 else { return size }
-        return size + CGFloat(count) * (bareLogos ? size * (Self.bareLogo + Self.bareGap) : size - Self.overlap(for: size))
+        return size + overhang + CGFloat(count) * (bareLogos ? size * (Self.bareLogo + Self.bareGap) : size - Self.overlap(for: size))
     }
 
     public var body: some View {
@@ -1263,8 +1287,10 @@ public struct ActorIdentityStack: View {
                 showsRing: showsRing,
                 lookOverride: lookOverride,
                 blinkOverride: blinkOverride,
-                mouthOverride: mouthOverride
+                mouthOverride: mouthOverride,
+                cutOut: cutOut
             )
+            .padding(.trailing, badges.isEmpty ? 0 : overhang)
             .zIndex(Double(badges.count + 2))
 
             if bareLogos {
