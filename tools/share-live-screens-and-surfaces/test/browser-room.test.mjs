@@ -1142,6 +1142,44 @@ test('R16: somebody who comes in late, or loses the network late, gets a relay p
   }
 });
 
+// A closed lid: nothing arrives any more, and nobody says that they left.
+test('R16: when the other computer falls asleep the page says so, and the picture comes back with it', { timeout: 120000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    for (const name of ['host', 'ben']) people.push(await newPerson(env.browser, env.relay, name, DESKTOP));
+    const [host, ben] = people;
+    await ben.context.addInitScript(() => {
+      const Real = window.RTCPeerConnection;
+      window.RTCPeerConnection = class extends Real {
+        constructor(c) { super(c); window.__pc = this; }
+        get connectionState() { return window.__asleep ? 'disconnected' : super.connectionState; }
+      };
+      window.__sleep = (on) => { window.__asleep = on; window.__pc.dispatchEvent(new Event('connectionstatechange')); };
+    });
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    await ben.page.goto(await inviteByHost(host, 'Ben'));
+    assert.ok(await waitLive(ben.page, 30000));
+    const says = () => ben.page.evaluate(() => (getComputedStyle(document.getElementById('emptyState')).display === 'none' ? '' : `${document.getElementById('emptyTitle').textContent} | ${document.getElementById('emptySub').textContent}`));
+    await ben.page.evaluate(() => window.__sleep(true));
+    await sleep(5000);
+    assert.equal(await says(), '', 'a short gap says nothing over the picture');
+    assert.ok(await until(async () => (await says()) !== '', { timeout: 15000 }), 'after a while it says something');
+    assert.equal(await says(), "Can't reach Ana Host | Their computer may be asleep or offline. The picture comes back by itself.");
+    if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await ben.page.screenshot({ path: path.join(SHOTS, 'asleep.png') }); await ben.page.setViewportSize({ width: 390, height: 844 }); await ben.page.screenshot({ path: path.join(SHOTS, 'asleep-phone.png') }); }
+    await ben.page.evaluate(() => window.__sleep(false));
+    assert.ok(await waitLive(ben.page, 20000), 'the picture is back');
+    assert.equal(await says(), '');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
 // On a phone the faces are too small to press one by one: together they open everybody's names, big enough for a finger.
 test('R5: on a phone a press on the faces lists everybody, and one on a name goes along with them', { timeout: 120000, skip: SKIP }, async () => {
   const env = await setupEnv();

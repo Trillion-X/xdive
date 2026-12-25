@@ -1854,6 +1854,7 @@ function initViewer() {
   function closeEntry(entry) {
     clearTimeout(entry.disconnectTimer);
     clearTimeout(entry.failedTimer);
+    clearTimeout(entry.goneTimer);
     clearTimeout(entry.offerWatch);
     offerLedger.closeConnection(entry.connId);
     try { entry.cursorDc?.close(); } catch {}
@@ -1968,6 +1969,13 @@ function initViewer() {
     clearTimeout(entry.offerWatch);
     entry.offerWatch = setTimeout(() => {
       if (ended || peerConnections.get(entry.remoteId) !== entry) return;
+      // While a computer slept, the others closed their side of the connection, and nothing brings that one back. It worked
+      // once, is down, and a call on it gets no answer: whoever opens the pair starts a new one.
+      if (entry.initiator && entry.worked && entry.pc.connectionState !== 'connected' && entry.pc.signalingState === 'have-local-offer') {
+        closeEntry(entry);
+        freshWays().then(() => { if (!ended && roomPeers.has(entry.remoteId)) entryFor(entry.remoteId, entry.session); });
+        return;
+      }
       if (entry.pc.signalingState === 'have-local-offer' || entry.pc.signalingState === 'stable') negotiate(entry);
     }, ms);
   }
@@ -2177,6 +2185,13 @@ function initViewer() {
     } catch {}
   }
 
+  function cannotReach(entry) {
+    if (ended || entry.noWay || peerConnections.get(entry.remoteId) !== entry) return;
+    entry.noWay = true;
+    refreshPicture();
+    if (!saidNoWay) toast(`Can't reach ${nameOfPeer(entry.remoteId)}`);
+  }
+
   function onConnectionState(entry) {
     if (ended) return;
     const st = entry.pc.connectionState;
@@ -2184,9 +2199,14 @@ function initViewer() {
       forgetPerson(entry.remoteId);
       return;
     }
+    // A computer that fell asleep never answers, so its connection fails only once, or not at all.
+    if (entry.worked && (st === 'disconnected' || st === 'failed')) entry.goneTimer ??= setTimeout(() => cannotReach(entry), 12000);
     if (st === 'connected') {
       clearTimeout(entry.disconnectTimer);
       clearTimeout(entry.failedTimer);
+      clearTimeout(entry.goneTimer);
+      entry.goneTimer = null;
+      entry.worked = true;
       entry.failedBefore = false;
       entry.noWay = false;
       entry.askedLastWay = false; // a way that worked and stopped is worth asking for again
@@ -2200,11 +2220,7 @@ function initViewer() {
       }, 3000);
     } else if (st === 'failed') {
       setStatus('warn', 'Reconnecting');
-      if (entry.failedBefore && !entry.noWay) {
-        entry.noWay = true;
-        refreshPicture();
-        if (!saidNoWay) toast(`Can't reach ${nameOfPeer(entry.remoteId)}`);
-      }
+      if (entry.failedBefore) cannotReach(entry);
       entry.failedBefore = true;
       tryAnotherWay(entry);
       // The connection closed for good if it has not come back: that person's cursor and drawings go.
@@ -2399,13 +2415,15 @@ function initViewer() {
   }
 
   const nameOfPeer = (actorId) => roomPeers.get(actorId)?.display_name || actorId;
-  // Nothing got through to whoever shares this screen, twice in a row. The page keeps trying, but a picture that stands still
+  // Nothing gets through to whoever shares this screen. The page keeps trying, but a picture that stands still
   // helps nobody: it says what the person can do.
   let saidNoWay = null; // the words that were there before
   function sayNoWay(actorId) {
     saidNoWay ??= [emptyTitle.textContent, emptySub.textContent];
     emptyTitle.textContent = `Can't reach ${nameOfPeer(actorId)}`;
-    emptySub.textContent = "One of your networks blocks the call. Try another one, like a phone's hotspot.";
+    emptySub.textContent = peerConnections.get(actorId)?.worked
+      ? 'Their computer may be asleep or offline. The picture comes back by itself.'
+      : "One of your networks blocks the call. Try another one, like a phone's hotspot.";
     videoEl.srcObject = null;
     emptyState.style.display = '';
   }
