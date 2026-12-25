@@ -255,10 +255,11 @@ import XdiveCore
         frames?.invalidate()
         frames = nil
         guide.stage = nil
-        let (windows, sound, onEnd) = (windows, sound, onEnd)
+        let (windows, sound, onEnd, intoTour) = (windows, sound, onEnd, steps?.rises?.intoTour == true)
         self.windows = []
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.4
+            // The dark of a tour comes up under this one, so it never gets light in between.
+            (context.duration, context.timingFunction) = intoTour ? (1.2, CAMediaTimingFunction(name: .easeIn)) : (0.4, nil)
             windows.forEach { $0.animator().alphaValue = 0 }
         } completionHandler: {
             MainActor.assumeIsolated { windows.forEach { $0.orderOut(nil) } }
