@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+use std::ops::Range;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -219,6 +220,9 @@ pub fn load_terminal_apps_data(
 // ------------------------------------------------------------------ Atomic Config Writers
 
 pub fn atomic_write_text(path: &Path, text: &str, default_mode: u32) -> Result<(), String> {
+    // Some people keep their settings elsewhere and have only a link here: the link stays.
+    let real = fs::canonicalize(path).or_else(|_| fs::read_link(path).map(|to| path.parent().unwrap_or(Path::new("")).join(to)));
+    let path = real.as_deref().unwrap_or(path);
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
@@ -432,637 +436,453 @@ fn attach_json_config(
     json!({ "path": path_str, "status": "attached", "updated": updated_existing })
 }
 
-// ------------------------------------------------------------------ TOML Config Merger & Validator
+// ------------------------------------------------------------------ TOML and YAML Settings
+// The same rules as the app's own writer (`HarnessMCPInstaller.swift`): the same file gives the same bytes. Only headers and keys
+// are read, line by line. What is not understood is an error, and then nothing is written.
 
-fn toml_basic_string(value: &str) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
-}
+const UNREADABLE: &str = "its settings have something in them that xdive can’t read, so nothing was changed";
+type Readable<T> = Result<T, &'static str>;
 
-fn toml_string_array(values: &[String]) -> String {
-    let parts: Vec<String> = values.iter().map(|v| toml_basic_string(v)).collect();
-    format!("[{}]", parts.join(", "))
-}
+/// A file's text with xdive's entry in it: whether it had one, and the new text, or None when that entry is right already.
+type WithXdive = fn(&str, &str, &str, &[String]) -> Readable<(bool, Option<String>)>;
 
-fn strip_toml_inline_comment(s: &str) -> &str {
-    let bytes = s.as_bytes();
-    let mut in_double = false;
-    let mut in_single = false;
-    let mut escaped = false;
-    for (i, &b) in bytes.iter().enumerate() {
-        if in_double {
-            if escaped {
-                escaped = false;
-            } else if b == b'\\' {
-                escaped = true;
-            } else if b == b'"' {
-                in_double = false;
-            }
-        } else if in_single {
-            if b == b'\'' {
-                in_single = false;
-            }
-        } else if b == b'"' {
-            in_double = true;
-        } else if b == b'\'' {
-            in_single = true;
-        } else if b == b'#' {
-            return &s[..i];
+fn attach_text_config(
+    path: &Path,
+    installed: bool,
+    servers_key: &str,
+    command: &str,
+    args: &[String],
+    dry_run: bool,
+    with_xdive: WithXdive,
+) -> Value {
+    let path_str = path.to_string_lossy().into_owned();
+    let skipped = |reason: &str| json!({ "path": path_str, "status": "skipped", "reason": reason });
+    if !installed {
+        return skipped("not installed");
+    }
+    let raw = match path.is_file().then(|| fs::read_to_string(path)).transpose() {
+        Ok(raw) => raw.unwrap_or_default(),
+        Err(e) => return skipped(&format!("read error: {e}")),
+    };
+    let (updated, text) = match with_xdive(&raw, servers_key, command, args) {
+        Ok((_, None)) => return json!({ "path": path_str, "status": "already_attached", "updated": false }),
+        Ok((updated, Some(text))) => (updated, text),
+        Err(e) => return skipped(e),
+    };
+    // Read once more before it is written: xdive has to be in it, and right.
+    if with_xdive(&text, servers_key, command, args) != Ok((true, None)) {
+        return skipped(UNREADABLE);
+    }
+    if !dry_run {
+        if let Err(e) = atomic_write_text(path, &text, 0o600) {
+            return skipped(&e);
         }
     }
-    s
+    json!({ "path": path_str, "status": "attached", "updated": updated })
 }
 
-fn is_toml_xdive_header(line: &str, servers_key: &str) -> bool {
-    let without_comment = strip_toml_inline_comment(line).trim();
-    let Some(inner) = without_comment
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-    else {
-        return false;
+/// The lines of a file, and what each has before its line break: nothing, or a return in a file with Windows line ends.
+fn split_lines(text: &str) -> (Vec<String>, &'static str) {
+    let mut lines: Vec<String> = text.split('\n').map(String::from).collect();
+    let cr = if lines[0].ends_with('\r') { "\r" } else { "" };
+    if let Some(last) = lines.last_mut().filter(|last| !last.is_empty()) {
+        last.push_str(cr);
+    }
+    (lines, cr)
+}
+
+fn join_lines(mut lines: Vec<String>) -> String {
+    if lines.last().is_some_and(|last| !last.is_empty()) {
+        lines.push(String::new());
+    }
+    lines.join("\n")
+}
+
+/// The command and its arguments, as both TOML and YAML write them.
+fn written(command: &str, args: &[String]) -> (String, String) {
+    let quote = |text: &str| Value::from(text).to_string();
+    (quote(command), format!("[{}]", args.iter().map(|arg| quote(arg)).collect::<Vec<_>>().join(", ")))
+}
+
+fn is_blank(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\r')
+}
+
+/// Nothing or a comment.
+fn is_done(rest: &str) -> bool {
+    let rest = rest.trim_start_matches(is_blank);
+    rest.is_empty() || rest.starts_with('#')
+}
+
+/// The text in the quotes `line` begins with, and what stands behind them. None when it begins with none.
+fn quoted(line: &str) -> Readable<Option<(String, &str)>> {
+    let Some(quote) = line.chars().next().filter(|c| matches!(c, '"' | '\'')) else {
+        return Ok(None);
     };
-    let expected = format!("{servers_key}.{SERVER_NAME}");
-    inner.trim() == expected
-}
-
-fn is_toml_table_header(line: &str) -> bool {
-    line.trim_start().starts_with('[')
-}
-
-fn parse_toml_string_val(raw: &str) -> Option<String> {
-    let v = strip_toml_inline_comment(raw).trim();
-    if v.starts_with('"') && v.ends_with('"') && v.len() >= 2 {
-        serde_json::from_str::<String>(v).ok()
-    } else if v.starts_with('\'') && v.ends_with('\'') && v.len() >= 2 {
-        Some(v[1..v.len() - 1].to_string())
+    let mut escaped = false;
+    let closes = |c: char| {
+        let closes = c == quote && !escaped;
+        escaped = quote == '"' && c == '\\' && !escaped;
+        closes
+    };
+    let end = line[1..].find(closes).ok_or(UNREADABLE)? + 1;
+    let inside = &line[1..end];
+    let text = if quote == '"' && inside.contains('\\') {
+        serde_json::from_str(&line[..=end]).map_err(|_| UNREADABLE)?
     } else {
-        None
+        inside.to_string()
+    };
+    Ok(Some((text, &line[end + 1..])))
+}
+
+/// One text, in quotes or, where `bare` words are texts too (YAML), without.
+fn scalar(text: &str, bare: bool) -> Option<String> {
+    match quoted(text.trim_start_matches(is_blank)).ok()? {
+        Some((text, rest)) => is_done(rest).then_some(text),
+        None => bare.then(|| yaml_value(text).0.to_string()),
     }
 }
 
-fn parse_toml_string_array(raw: &str) -> Option<Vec<String>> {
-    let v = strip_toml_inline_comment(raw).trim();
-    if !v.starts_with('[') || !v.ends_with(']') {
+/// The texts of a list, over as many lines as it takes: `["a", 'b']`, and in YAML also `[a, b]` or a line `- a` for each.
+fn list(text: &str, bare: bool) -> Option<Vec<String>> {
+    fn skip(mut rest: &str) -> &str {
+        loop {
+            rest = rest.trim_start();
+            if !rest.starts_with('#') {
+                return rest;
+            }
+            rest = rest.find('\n').map_or("", |end| &rest[end..]);
+        }
+    }
+    let Some(mut rest) = skip(text).strip_prefix('[') else {
+        return skip(text).lines().map(|line| scalar(line.trim_start().strip_prefix("- ").filter(|_| bare)?, bare)).collect();
+    };
+    let mut items = Vec::new();
+    loop {
+        rest = skip(rest);
+        if let Some(behind) = rest.strip_prefix(']') {
+            return skip(behind).is_empty().then_some(items);
+        }
+        let (item, behind) = match quoted(rest).ok()? {
+            Some(item) => item,
+            None => rest.find([',', ']']).filter(|_| bare).map(|end| (rest[..end].trim().to_string(), &rest[end..]))?,
+        };
+        items.push(item);
+        rest = skip(behind);
+        rest = rest.strip_prefix(',').or(rest.starts_with(']').then_some(rest))?;
+    }
+}
+
+/// Whether an entry, as its keys and what stands behind each, starts this command and is not turned off.
+fn is_right(entry: &[(String, String)], bare: bool, command: &str, args: &[String]) -> bool {
+    let says = |key: &str| {
+        let mut all = entry.iter().filter(|(name, _)| name == key).map(|(_, text)| text.as_str());
+        all.next().filter(|_| all.next().is_none())
+    };
+    let off = |text: &str| matches!(text.split('#').next().unwrap_or("").trim().to_ascii_lowercase().as_str(), "false" | "no" | "off");
+    says("command").and_then(|text| scalar(text, bare)).as_deref() == Some(command)
+        && says("args").and_then(|text| list(text, bare)).as_deref() == Some(args)
+        && !entry.iter().any(|(name, text)| name == "enabled" && off(text))
+}
+
+fn toml_with_xdive(raw: &str, servers_key: &str, command: &str, args: &[String]) -> Readable<(bool, Option<String>)> {
+    let (mut lines, cr) = split_lines(raw);
+    let (command_text, args_text) = written(command, args);
+    let (command_line, args_line) = (format!("command = {command_text}{cr}"), format!("args = {args_text}{cr}"));
+    let Some((header, parts)) = toml_table(&lines, servers_key)? else {
+        if lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        lines.extend([cr.to_string(), format!("[{servers_key}.{SERVER_NAME}]{cr}"), command_line, args_line]);
+        return Ok((false, Some(join_lines(lines))));
+    };
+    let mut entry = Vec::new();
+    let mut kept: Vec<String> = Vec::new();
+    let (mut has_command, mut has_args) = (false, false);
+    for (key, at) in &parts {
+        let text = lines[at.clone()].join("\n");
+        let key = if let [key] = key.as_slice() { key.as_str() } else { "" };
+        if !key.is_empty() {
+            entry.push((key.to_string(), toml_names(&text)?.1[1..].to_string()));
+        }
+        match key {
+            "command" if !std::mem::replace(&mut has_command, true) => kept.push(command_line.clone()),
+            "args" if !std::mem::replace(&mut has_args, true) => kept.push(args_line.clone()),
+            "command" | "args" => {}
+            "enabled" if lines[at.start].contains("false") => kept.push(format!("enabled = true{cr}")),
+            _ => kept.extend_from_slice(&lines[at.clone()]),
+        }
+    }
+    if is_right(&entry, false, command, args) {
+        return Ok((true, None));
+    }
+    if !has_command {
+        kept.insert(0, command_line);
+    }
+    if !has_args {
+        kept.insert(1, args_line);
+    }
+    lines.splice(header + 1..parts.last().map_or(header + 1, |(_, at)| at.end), kept);
+    Ok((true, Some(join_lines(lines))))
+}
+
+/// The names in `mcp_servers."xdive"`, and what stands behind them.
+fn toml_names(line: &str) -> Readable<(Vec<String>, &str)> {
+    let (mut names, mut rest) = (Vec::new(), line);
+    loop {
+        rest = rest.trim_start_matches(is_blank);
+        let bare = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-').unwrap_or(rest.len());
+        let (name, behind) = quoted(rest)?.unwrap_or_else(|| (rest[..bare].to_string(), &rest[bare..]));
+        if behind.len() == rest.len() {
+            return Err(UNREADABLE);
+        }
+        names.push(name);
+        rest = behind.trim_start_matches(is_blank);
+        match rest.strip_prefix('.') {
+            Some(more) => rest = more,
+            None => return Ok((names, rest)),
+        }
+    }
+}
+
+/// The lines that begin something. The others go on with a list or a long text from a line above.
+fn toml_starts(lines: &[String]) -> Readable<Vec<usize>> {
+    let (mut starts, mut open, mut deep) = (Vec::new(), String::new(), 0);
+    for (at, line) in lines.iter().enumerate() {
+        if open.is_empty() && deep == 0 {
+            starts.push(at);
+        }
+        let mut rest = line.as_str();
+        while let Some(now) = rest.chars().next() {
+            let mut behind = rest.chars();
+            behind.next();
+            if !open.is_empty() {
+                if rest.starts_with(&open) {
+                    // A long text may end with quotes of its own.
+                    rest = if open.len() == 3 { rest.trim_start_matches(now) } else { behind.as_str() };
+                    open.clear();
+                    continue;
+                }
+                if now == '\\' && open.starts_with('"') {
+                    behind.next();
+                }
+            } else {
+                match now {
+                    '#' => break,
+                    '"' | '\'' => {
+                        let long = now.to_string().repeat(3);
+                        open = if rest.starts_with(&long) { long } else { now.to_string() };
+                        rest = &rest[open.len()..];
+                        continue;
+                    }
+                    '[' | '{' => deep += 1,
+                    ']' | '}' => deep -= 1,
+                    _ => {}
+                }
+            }
+            rest = behind.as_str();
+        }
+        if open.len() == 1 || deep < 0 {
+            return Err(UNREADABLE);
+        }
+    }
+    if open.is_empty() && deep == 0 { Ok(starts) } else { Err(UNREADABLE) }
+}
+
+/// The line of a table's header, and what stands below it with the lines each part takes.
+type TomlTable = (usize, Vec<(Vec<String>, Range<usize>)>);
+
+/// xdive's own table. None when there is none.
+fn toml_table(lines: &[String], servers_key: &str) -> Readable<Option<TomlTable>> {
+    let own = [servers_key.to_string(), SERVER_NAME.to_string()];
+    let starts = toml_starts(lines)?;
+    let (mut table, mut found) = (Vec::new(), None::<TomlTable>);
+    for (nth, &at) in starts.iter().enumerate() {
+        let line = lines[at].trim_start_matches(is_blank);
+        if line.starts_with('[') {
+            let ends = if line.starts_with("[[") { "]]" } else { "]" };
+            let (names, rest) = toml_names(&line[ends.len()..])?;
+            let closed = rest.strip_prefix(ends).is_some_and(is_done);
+            if !closed || (ends == "]]" && own.starts_with(&names)) || (names == own && found.is_some()) {
+                return Err(UNREADABLE);
+            }
+            if names == own {
+                found = Some((at, Vec::new()));
+            }
+            table = names;
+            continue;
+        }
+        let mut key = Vec::new();
+        if !is_done(line) {
+            let (names, rest) = toml_names(line)?;
+            // `mcp_servers = { … }`, `mcp_servers.xdive.command = …` and `xdive = { … }` leave no room for a table.
+            if !rest.starts_with('=') || (table.is_empty() && names[0] == own[0]) || (table == own[..1] && names[0] == own[1]) {
+                return Err(UNREADABLE);
+            }
+            key = names;
+        }
+        if let Some((_, parts)) = found.as_mut().filter(|_| table == own) {
+            parts.push((key, at..starts.get(nth + 1).copied().unwrap_or(lines.len())));
+        }
+    }
+    Ok(found)
+}
+
+fn yaml_with_xdive(raw: &str, servers_key: &str, command: &str, args: &[String]) -> Readable<(bool, Option<String>)> {
+    let (mut lines, cr) = split_lines(raw);
+    let servers = yaml_servers(&lines, servers_key)?;
+    let pad = " ".repeat(servers.as_ref().map_or(2, |servers| servers.indent));
+    let (command_text, args_text) = written(command, args);
+    let entry = [
+        format!("{pad}{SERVER_NAME}:{cr}"),
+        format!("{pad}{pad}command: {command_text}{cr}"),
+        format!("{pad}{pad}args: {args_text}{cr}"),
+    ];
+    let Some(servers) = servers else {
+        if lines.last().is_some_and(String::is_empty) {
+            lines.pop();
+        }
+        lines.push(format!("{servers_key}:{cr}"));
+        lines.extend(entry);
+        return Ok((false, Some(join_lines(lines))));
+    };
+    let updated = servers.own.is_some();
+    if let Some(own) = servers.own {
+        if yaml_entry(&lines[own.clone()]).is_some_and(|entry| is_right(&entry, true, command, args)) {
+            return Ok((true, None));
+        }
+        // A part with a name (&name) may be used again elsewhere in the file.
+        if lines[own.clone()].iter().any(|line| line.contains(" &")) {
+            return Err(UNREADABLE);
+        }
+        lines.splice(own, entry);
+    } else {
+        if servers.end == lines.len() && lines.last().is_some_and(String::is_empty) {
+            lines[servers.end - 1] = cr.to_string();
+        }
+        lines.splice(servers.end..servers.end, entry);
+        if let Some(emptied) = servers.emptied {
+            lines[servers.header] = emptied + cr;
+        }
+    }
+    Ok((updated, Some(join_lines(lines))))
+}
+
+/// The keys of an entry and what stands behind each, its further lines too. None when it is not written key by key.
+fn yaml_entry(own: &[String]) -> Option<Vec<(String, String)>> {
+    let mut entry: Vec<(String, String)> = Vec::new();
+    let mut indent = None;
+    if !is_done(yaml_key(&own[0]).ok()??.1) {
         return None;
     }
-    if let Ok(arr) = serde_json::from_str::<Vec<String>>(v) {
-        return Some(arr);
-    }
-    // Support single-quoted TOML string arrays too
-    let inner = v[1..v.len() - 1].trim();
-    if inner.is_empty() {
-        return Some(Vec::new());
-    }
-    let mut items = Vec::new();
-    for part in inner.split(',') {
-        let p = part.trim();
-        if p.is_empty() {
-            continue;
+    for line in own[1..].iter().filter(|line| !is_done(line)) {
+        let depth = yaml_depth(line);
+        let key = if depth == *indent.get_or_insert(depth) { yaml_key(line).ok()? } else { None };
+        match key {
+            Some((name, rest)) => entry.push((name, rest.to_string())),
+            None => entry.last_mut()?.1.extend(["\n", line]),
         }
-        items.push(parse_toml_string_val(p)?);
     }
-    Some(items)
+    Some(entry)
 }
 
-#[derive(Debug, Default)]
-struct TomlXdiveEntry {
-    found_section: bool,
-    command: Option<String>,
-    args: Option<Vec<String>>,
-    enabled: Option<bool>,
+fn yaml_depth(line: &str) -> usize {
+    line.len() - line.trim_start_matches(' ').len()
 }
 
-/// Validate basic TOML syntax and extract `[<servers_key>.xdive]` fields.
-fn parse_and_validate_toml(raw: &str, servers_key: &str) -> Result<TomlXdiveEntry, String> {
-    let mut entry = TomlXdiveEntry::default();
-    let mut in_xdive = false;
-    let mut bracket_depth: i32 = 0;
-
-    for (line_no, raw_line) in raw.lines().enumerate() {
-        let stripped = strip_toml_inline_comment(raw_line).trim();
-        if stripped.is_empty() {
-            continue;
-        }
-        if bracket_depth > 0 {
-            for ch in stripped.chars() {
-                if ch == '[' {
-                    bracket_depth += 1;
-                } else if ch == ']' {
-                    bracket_depth -= 1;
-                }
-            }
-            continue;
-        }
-        if stripped.starts_with('[') {
-            if stripped.starts_with("[[") {
-                if !stripped.ends_with("]]") || stripped.len() < 5 {
-                    return Err(format!("unclosed array table header at line {}", line_no + 1));
-                }
-                in_xdive = false;
-            } else {
-                if !stripped.ends_with(']') || stripped.len() < 3 {
-                    return Err(format!("unclosed table header at line {}", line_no + 1));
-                }
-                in_xdive = is_toml_xdive_header(raw_line, servers_key);
-                if in_xdive {
-                    entry.found_section = true;
-                }
-            }
-            continue;
-        }
-        let Some((lhs, rhs)) = stripped.split_once('=') else {
-            return Err(format!("expected key = value at line {}", line_no + 1));
-        };
-        let key = lhs.trim();
-        let val = rhs.trim();
-        if key.is_empty() || val.is_empty() {
-            return Err(format!("invalid key/value at line {}", line_no + 1));
-        }
-        // Check unclosed quotes on single-line strings
-        if val.starts_with('"') && !val.starts_with("\"\"\"") && !val.ends_with('"') {
-            return Err(format!("unterminated string at line {}", line_no + 1));
-        }
-        if val.starts_with('\'') && !val.starts_with("'''") && !val.ends_with('\'') {
-            return Err(format!("unterminated literal string at line {}", line_no + 1));
-        }
-        if val.starts_with('[') {
-            let mut depth = 0i32;
-            let mut in_q = false;
-            let mut esc = false;
-            for b in val.bytes() {
-                if in_q {
-                    if esc {
-                        esc = false;
-                    } else if b == b'\\' {
-                        esc = true;
-                    } else if b == b'"' {
-                        in_q = false;
-                    }
-                } else if b == b'"' {
-                    in_q = true;
-                } else if b == b'[' {
-                    depth += 1;
-                } else if b == b']' {
-                    depth -= 1;
-                }
-            }
-            if depth < 0 {
-                return Err(format!("mismatched brackets at line {}", line_no + 1));
-            }
-            bracket_depth = depth;
-        }
-        if in_xdive {
-            match key {
-                "command" => entry.command = parse_toml_string_val(val),
-                "args" => entry.args = parse_toml_string_array(val),
-                "enabled" => {
-                    if val == "true" {
-                        entry.enabled = Some(true);
-                    } else if val == "false" {
-                        entry.enabled = Some(false);
-                    }
-                }
-                _ => {}
-            }
-        }
+/// The key a line begins with, and what stands behind its colon. None for a line of a list, or one that closes something.
+fn yaml_key(line: &str) -> Readable<Option<(String, &str)>> {
+    let ends = |rest: &str| rest.chars().next().is_none_or(is_blank);
+    let text = line.trim_start_matches(is_blank);
+    if text.starts_with(['}', ']']) || text.strip_prefix('-').is_some_and(ends) {
+        return Ok(None);
     }
-    if bracket_depth != 0 {
-        return Err("unclosed array bracket in TOML".to_string());
+    let own = quoted(text)?;
+    let from = own.as_ref().map_or(text, |(_, rest)| *rest);
+    let colon = from.match_indices(':').map(|(at, _)| at).find(|at| ends(&from[at + 1..])).ok_or(UNREADABLE)?;
+    let bare = from[..colon].trim();
+    let odd = if own.is_some() { !bare.is_empty() } else { text.starts_with(|c: char| "&*!?{[|>%@`,\u{FEFF}".contains(c)) };
+    if odd || bare.contains(" #") {
+        return Err(UNREADABLE);
     }
-    Ok(entry)
+    Ok(Some((own.map_or_else(|| bare.to_string(), |(name, _)| name), &from[colon + 1..])))
 }
 
-fn starts_with_toml_key(stripped: &str, key: &str) -> bool {
-    let Some(rest) = stripped.strip_prefix(key) else {
-        return false;
+/// What stands behind a colon, and the comment behind that.
+fn yaml_value(rest: &str) -> (&str, &str) {
+    let sign = rest.match_indices('#').map(|(at, _)| at).find(|&at| rest[..at].ends_with(is_blank)).unwrap_or(rest.len());
+    (rest[..sign].trim(), rest[sign..].trim())
+}
+
+/// The servers' part of a YAML file.
+struct YamlServers {
+    /// The line it begins with.
+    header: usize,
+    /// That line without its value, when the value says there are none.
+    emptied: Option<String>,
+    /// How far its entries are indented.
+    indent: usize,
+    /// xdive's own lines.
+    own: Option<Range<usize>>,
+    /// Where a new entry goes.
+    end: usize,
+}
+
+/// None when there is no such part.
+fn yaml_servers(lines: &[String], servers_key: &str) -> Readable<Option<YamlServers>> {
+    let depth = |at: usize| yaml_depth(&lines[at]);
+    let real: Vec<usize> = (0..lines.len()).filter(|&at| !is_done(&lines[at])).collect();
+    let mut keys: Vec<(usize, String, &str)> = Vec::new();
+    for &at in real.iter().filter(|&&at| at != real[0] || lines[at].trim() != "---") {
+        if depth(at) == 0 {
+            keys.extend(yaml_key(&lines[at])?.map(|(name, rest)| (at, name, rest)));
+        }
+        if keys.last().is_none_or(|(_, name, _)| name == "<<") || lines[at].starts_with('\t') {
+            return Err(UNREADABLE);
+        }
+    }
+    let Some(first) = keys.iter().position(|(_, name, _)| name == servers_key) else {
+        return Ok(None);
     };
-    rest.trim_start().starts_with('=')
-}
-
-fn is_enabled_false_line(stripped: &str) -> bool {
-    let Some(rest) = stripped.strip_prefix("enabled") else {
-        return false;
-    };
-    let Some(after_eq) = rest.trim_start().strip_prefix('=') else {
-        return false;
-    };
-    let val = strip_toml_inline_comment(after_eq).trim();
-    val == "false"
-}
-
-fn update_codex_toml_text(raw: &str, servers_key: &str, command: &str, args: &[String]) -> String {
-    let cmd_line = format!("command = {}", toml_basic_string(command));
-    let args_line = format!("args = {}", toml_string_array(args));
-
-    let lines: Vec<&str> = raw.lines().collect();
-    let header_idx = lines
-        .iter()
-        .position(|line| is_toml_xdive_header(line, servers_key));
-
-    let Some(h_idx) = header_idx else {
-        let block = format!("[{servers_key}.{SERVER_NAME}]\n{cmd_line}\n{args_line}\n");
-        if raw.trim().is_empty() {
-            return block;
-        }
-        let sep = if raw.ends_with("\n\n") {
-            ""
-        } else if raw.ends_with('\n') {
-            "\n"
-        } else {
-            "\n\n"
-        };
-        return format!("{raw}{sep}{block}");
-    };
-
-    let mut end_idx = lines.len();
-    for (idx, line) in lines.iter().enumerate().skip(h_idx + 1) {
-        if is_toml_table_header(line) {
-            end_idx = idx;
-            break;
-        }
-    }
-
-    let section_lines = &lines[h_idx + 1..end_idx];
-    let mut kept: Vec<String> = Vec::new();
-    let mut replaced_cmd = false;
-    let mut replaced_args = false;
-
-    for &line in section_lines {
-        let stripped = line.trim();
-        if starts_with_toml_key(stripped, "command") {
-            if !replaced_cmd {
-                kept.push(cmd_line.clone());
-                replaced_cmd = true;
-            }
-            continue;
-        }
-        if starts_with_toml_key(stripped, "args") {
-            if !replaced_args {
-                kept.push(args_line.clone());
-                replaced_args = true;
-            }
-            continue;
-        }
-        if is_enabled_false_line(stripped) {
-            kept.push("enabled = true".to_string());
-            continue;
-        }
-        kept.push(line.to_string());
-    }
-
-    let mut trailing_blanks: Vec<String> = Vec::new();
-    while kept.last().map(|s| s.trim().is_empty()).unwrap_or(false) {
-        if let Some(b) = kept.pop() {
-            trailing_blanks.push(b);
-        }
-    }
-    if !replaced_cmd {
-        kept.insert(0, cmd_line.clone());
-    }
-    if !replaced_args {
-        let insert_pos = if kept.first().map(|s| s == &cmd_line).unwrap_or(false) {
-            1
-        } else {
-            kept.len()
-        };
-        kept.insert(insert_pos, args_line);
-    }
-    for b in trailing_blanks.into_iter().rev() {
-        kept.push(b);
-    }
-
-    let mut rebuilt: Vec<String> = Vec::with_capacity(lines.len() + 2);
-    rebuilt.extend(lines[..=h_idx].iter().map(|s| (*s).to_string()));
-    rebuilt.extend(kept);
-    rebuilt.extend(lines[end_idx..].iter().map(|s| (*s).to_string()));
-    let mut out = rebuilt.join("\n");
-    while out.ends_with('\n') {
-        out.pop();
-    }
-    out.push('\n');
-    out
-}
-
-fn attach_toml_config(
-    path: &Path,
-    installed: bool,
-    servers_key: &str,
-    command: &str,
-    args: &[String],
-    dry_run: bool,
-) -> Value {
-    let path_str = path.to_string_lossy().into_owned();
-    if !installed {
-        return json!({ "path": path_str, "status": "skipped", "reason": "not installed" });
-    }
-
-    let mut raw = String::new();
-    let mut existing = TomlXdiveEntry::default();
-    if path.is_file() {
-        raw = match fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) => return json!({ "path": path_str, "status": "skipped", "reason": format!("read error: {e}") }),
-        };
-        if !raw.trim().is_empty() {
-            match parse_and_validate_toml(&raw, servers_key) {
-                Ok(parsed) => existing = parsed,
-                Err(e) => {
-                    return json!({
-                        "path": path_str,
-                        "status": "skipped",
-                        "reason": format!("invalid toml: {e}"),
-                    })
-                }
-            }
-        }
-    }
-
-    if existing.found_section
-        && existing.command.as_deref() == Some(command)
-        && existing.args.as_deref() == Some(args)
-        && existing.enabled != Some(false)
+    let (header, _, rest) = keys[first];
+    let stop = keys.get(first + 1).map_or(lines.len(), |key| key.0);
+    let below: Vec<usize> = real.iter().copied().filter(|&at| at > header && at < stop).collect();
+    let indent = below.first().map_or(2, |&at| depth(at));
+    let (value, comment) = yaml_value(rest);
+    let says_none = below.is_empty() && ["{}", "null", "~"].contains(&value.replace(' ', "").as_str());
+    if keys[first + 1..].iter().any(|(_, name, _)| name == servers_key)
+        || indent == 0
+        || !(value.is_empty() || says_none)
+        || below.iter().any(|&at| depth(at) < indent || lines[at][depth(at)..].starts_with('\t'))
     {
-        return json!({ "path": path_str, "status": "already_attached", "updated": false });
+        return Err(UNREADABLE);
     }
-
-    let updated_text = update_codex_toml_text(&raw, servers_key, command, args);
-    let verified = match parse_and_validate_toml(&updated_text, servers_key) {
-        Ok(v) => v,
-        Err(e) => {
-            return json!({
-                "path": path_str,
-                "status": "skipped",
-                "reason": format!("toml verification failed: {e}"),
-            })
-        }
+    let mut entries: Vec<(usize, String)> = Vec::new();
+    for &at in below.iter().filter(|&&at| depth(at) == indent) {
+        entries.extend(yaml_key(&lines[at])?.map(|(name, _)| (at, name)));
+    }
+    let own: Vec<usize> = (0..entries.len()).filter(|&nth| entries[nth].1 == SERVER_NAME).collect();
+    if entries.first().map(|entry| entry.0) != below.first().copied() || own.len() > 1 {
+        return Err(UNREADABLE);
+    }
+    // A comment at the edge that has a colon in it stays below what is written, unless an entry goes on after it.
+    let end = |from: usize, to: usize| {
+        let edge = |at: &usize| {
+            let next = below.iter().find(|&next| next > at && *next < to);
+            !lines[*at].is_empty() && depth(*at) == 0 && lines[*at].contains(':') && next.is_none_or(|next| entries.iter().any(|entry| entry.0 == *next))
+        };
+        (from..to).find(edge).unwrap_or(to)
     };
-    if !verified.found_section
-        || verified.command.as_deref() != Some(command)
-        || verified.args.as_deref() != Some(args)
-    {
-        return json!({
-            "path": path_str,
-            "status": "skipped",
-            "reason": "toml verification mismatch",
-        });
-    }
-
-    if !dry_run {
-        if let Err(e) = atomic_write_text(path, &updated_text, 0o600) {
-            return json!({ "path": path_str, "status": "skipped", "reason": e });
-        }
-    }
-    json!({ "path": path_str, "status": "attached", "updated": existing.found_section })
-}
-
-// ------------------------------------------------------------------ YAML Config Merger
-
-fn unquote_yaml_scalar(raw: &str) -> String {
-    let val = raw.trim();
-    if val.len() >= 2 {
-        if val.starts_with('"') && val.ends_with('"') {
-            if let Ok(parsed) = serde_json::from_str::<String>(val) {
-                return parsed;
-            }
-            return val[1..val.len() - 1].to_string();
-        }
-        if val.starts_with('\'') && val.ends_with('\'') {
-            return val[1..val.len() - 1].to_string();
-        }
-    }
-    val.to_string()
-}
-
-fn is_yaml_key_line(s: &str) -> bool {
-    let Some((key, _)) = s.split_once(':') else {
-        return false;
-    };
-    let k = key.trim_end();
-    !k.is_empty()
-        && k.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-}
-
-fn parse_yaml_xdive_block(block_lines: &[String]) -> (Option<String>, Option<Vec<String>>) {
-    let mut found_cmd: Option<String> = None;
-    let mut found_args: Option<Vec<String>> = None;
-    let mut i = 0usize;
-    while i < block_lines.len() {
-        let stripped = block_lines[i].trim();
-        if stripped.is_empty() || stripped.starts_with('#') {
-            i += 1;
-            continue;
-        }
-        if let Some(rest) = stripped.strip_prefix("command:") {
-            found_cmd = Some(unquote_yaml_scalar(rest));
-            i += 1;
-            continue;
-        }
-        if let Some(rest_raw) = stripped.strip_prefix("args:") {
-            let rest = rest_raw.trim();
-            if rest.starts_with('[') && rest.ends_with(']') {
-                if let Ok(parsed) = serde_json::from_str::<Vec<String>>(rest) {
-                    found_args = Some(parsed);
-                } else {
-                    let inner = rest[1..rest.len() - 1].trim();
-                    if inner.is_empty() {
-                        found_args = Some(Vec::new());
-                    } else {
-                        found_args = Some(
-                            inner
-                                .split(',')
-                                .filter(|p| !p.trim().is_empty())
-                                .map(unquote_yaml_scalar)
-                                .collect(),
-                        );
-                    }
-                }
-                i += 1;
-                continue;
-            }
-            let mut items = Vec::new();
-            let mut j = i + 1;
-            while j < block_lines.len() {
-                let s = block_lines[j].trim();
-                if s.is_empty() || s.starts_with('#') {
-                    j += 1;
-                    continue;
-                }
-                if let Some(item_raw) = s.strip_prefix("- ") {
-                    items.push(unquote_yaml_scalar(item_raw));
-                    j += 1;
-                    continue;
-                }
-                break;
-            }
-            found_args = Some(items);
-            i = j;
-            continue;
-        }
-        i += 1;
-    }
-    (found_cmd, found_args)
-}
-
-fn attach_yaml_config(
-    path: &Path,
-    installed: bool,
-    servers_key: &str,
-    command: &str,
-    args: &[String],
-    dry_run: bool,
-) -> Value {
-    let path_str = path.to_string_lossy().into_owned();
-    if !installed {
-        return json!({ "path": path_str, "status": "skipped", "reason": "not installed" });
-    }
-
-    let raw = if path.is_file() {
-        match fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) => return json!({ "path": path_str, "status": "skipped", "reason": format!("read error: {e}") }),
-        }
-    } else {
-        String::new()
-    };
-
-    let mut lines: Vec<String> = raw.lines().map(String::from).collect();
-    let cmd_yaml = serde_json::to_string(command).unwrap_or_else(|_| "\"\"".to_string());
-    let args_yaml = serde_json::to_string(args).unwrap_or_else(|_| "[]".to_string());
-
-    let xdive_block = |indent: usize| -> Vec<String> {
-        let pad = " ".repeat(indent);
-        let inner = " ".repeat(indent + 2);
-        vec![
-            format!("{pad}{SERVER_NAME}:"),
-            format!("{inner}command: {cmd_yaml}"),
-            format!("{inner}args: {args_yaml}"),
-        ]
-    };
-
-    let mcp_idx = lines.iter().position(|line| {
-        if let Some(rest) = line.strip_prefix(servers_key) {
-            rest.trim_start().starts_with(':')
-        } else {
-            false
-        }
-    });
-
-    let mut updated_existing = false;
-    let updated_text: String;
-
-    if let Some(m_idx) = mcp_idx {
-        let mut end_idx = lines.len();
-        for (idx, line) in lines.iter().enumerate().skip(m_idx + 1) {
-            if !line.is_empty()
-                && !line.chars().next().map(|c| c.is_whitespace()).unwrap_or(false)
-                && is_yaml_key_line(line)
-            {
-                end_idx = idx;
-                break;
-            }
-        }
-
-        if let Some((_, rest)) = lines[m_idx].split_once(':') {
-            let header_rest = rest.trim();
-            if matches!(header_rest, "{}" | "null" | "~") {
-                lines[m_idx] = format!("{servers_key}:");
-            }
-        }
-
-        let mut child_indent: Option<usize> = None;
-        let mut xdive_start: Option<usize> = None;
-        let mut xdive_end: Option<usize> = None;
-
-        for idx in (m_idx + 1)..end_idx {
-            let line = &lines[idx];
-            let stripped = line.trim();
-            if stripped.is_empty() || stripped.starts_with('#') {
-                continue;
-            }
-            let indent = line.len() - line.trim_start_matches(' ').len();
-            if indent == 0 {
-                continue;
-            }
-            if child_indent.is_none() {
-                child_indent = Some(indent);
-            }
-            if Some(indent) == child_indent && is_yaml_key_line(stripped) {
-                if stripped.starts_with(&format!("{SERVER_NAME}:")) {
-                    xdive_start = Some(idx);
-                    let mut x_end = end_idx;
-                    for j in (idx + 1)..end_idx {
-                        let s = lines[j].trim();
-                        if s.is_empty() || s.starts_with('#') {
-                            continue;
-                        }
-                        let j_indent = lines[j].len() - lines[j].trim_start_matches(' ').len();
-                        if j_indent <= indent {
-                            x_end = j;
-                            break;
-                        }
-                    }
-                    xdive_end = Some(x_end);
-                    break;
-                }
-            }
-        }
-
-        let effective_indent = child_indent.unwrap_or(2);
-        if let (Some(xs), Some(xe)) = (xdive_start, xdive_end) {
-            let (cur_cmd, cur_args) = parse_yaml_xdive_block(&lines[xs + 1..xe]);
-            if cur_cmd.as_deref() == Some(command) && cur_args.as_deref() == Some(args) {
-                return json!({ "path": path_str, "status": "already_attached", "updated": false });
-            }
-            updated_existing = true;
-            let mut rebuilt = Vec::new();
-            rebuilt.extend_from_slice(&lines[..xs]);
-            rebuilt.extend(xdive_block(effective_indent));
-            rebuilt.extend_from_slice(&lines[xe..]);
-            let mut joined = rebuilt.join("\n");
-            while joined.ends_with('\n') {
-                joined.pop();
-            }
-            joined.push('\n');
-            updated_text = joined;
-        } else {
-            let mut insert_at = end_idx;
-            while insert_at > m_idx + 1 && lines[insert_at - 1].trim().is_empty() {
-                insert_at -= 1;
-            }
-            let mut rebuilt = Vec::new();
-            rebuilt.extend_from_slice(&lines[..insert_at]);
-            rebuilt.extend(xdive_block(effective_indent));
-            rebuilt.extend_from_slice(&lines[insert_at..]);
-            let mut joined = rebuilt.join("\n");
-            while joined.ends_with('\n') {
-                joined.pop();
-            }
-            joined.push('\n');
-            updated_text = joined;
-        }
-    } else {
-        let mut new_block = vec![format!("{servers_key}:")];
-        new_block.extend(xdive_block(2));
-        if raw.trim().is_empty() {
-            updated_text = format!("{}\n", new_block.join("\n"));
-        } else {
-            let sep = if !raw.ends_with('\n') {
-                "\n\n"
-            } else if !raw.ends_with("\n\n") {
-                "\n"
-            } else {
-                ""
-            };
-            updated_text = format!("{raw}{sep}{}\n", new_block.join("\n"));
-        }
-    }
-
-    if !dry_run {
-        if let Err(e) = atomic_write_text(path, &updated_text, 0o600) {
-            return json!({ "path": path_str, "status": "skipped", "reason": e });
-        }
-    }
-    json!({ "path": path_str, "status": "attached", "updated": updated_existing })
+    Ok(Some(YamlServers {
+        header,
+        emptied: (!value.is_empty()).then(|| {
+            let line = &lines[header];
+            format!("{}{}{comment}", &line[..line.len() - rest.len()], if comment.is_empty() { "" } else { " " })
+        }),
+        indent,
+        own: own.first().map(|&nth| entries[nth].0..end(entries[nth].0 + 1, entries.get(nth + 1).map_or(stop, |next| next.0))),
+        end: end(header + 1, stop),
+    }))
 }
 
 fn attach_from_spec(
@@ -1162,8 +982,8 @@ fn attach_from_spec(
             path.is_file() || dir_found || app_found || bin_found
         };
         match fmt.as_str() {
-            "toml" => attach_toml_config(path, installed, servers_key, command, args, dry_run),
-            "yaml" => attach_yaml_config(path, installed, servers_key, command, args, dry_run),
+            "toml" => attach_text_config(path, installed, servers_key, command, args, dry_run, toml_with_xdive),
+            "yaml" => attach_text_config(path, installed, servers_key, command, args, dry_run, yaml_with_xdive),
             _ => attach_json_config(path, installed, servers_key, entry_style, command, args, dry_run),
         }
     };
@@ -3702,5 +3522,223 @@ mod tests {
         let (command, args) = resolve_mcp_command(None, Some("xdive")).unwrap();
         assert!(is_executable_file(Path::new(&command)), "{command} is not there");
         assert_eq!(args, ["mcp"]);
+    }
+
+    /// The program of a made-up home folder, and one AI app's settings in it.
+    struct Settings {
+        tmp: PathBuf,
+        program: PathBuf,
+        file: PathBuf,
+        id: &'static str,
+    }
+
+    impl Settings {
+        fn of(id: &'static str) -> Self {
+            let tmp = make_temp_dir("yours");
+            let program = tmp.join("xdive.app/Contents/MacOS/xdive-daemon");
+            make_exec(&program);
+            let file = tmp.join(match id {
+                "codex" => ".codex/config.toml",
+                "hermes" => ".hermes/config.yaml",
+                _ => ".cursor/mcp.json",
+            });
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            Self { tmp, program, file, id }
+        }
+
+        fn attach(&self, dry_run: bool) -> Value {
+            let catalog = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/route-model-calls/read-data/agent-harnesses.json");
+            let only = [self.id.to_string()];
+            attach_all_harnesses(Some(&self.tmp), Some(&self.program), None, dry_run, Some(&only), Some(&catalog), &[]).unwrap()["details"][self.id].clone()
+        }
+
+        fn text(&self) -> String {
+            fs::read_to_string(&self.file).unwrap()
+        }
+    }
+
+    impl Drop for Settings {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.tmp);
+        }
+    }
+
+    /// Attaches twice, the second time nothing is written. `<xdive>` is the program. Names every case that comes out differently.
+    fn becomes(cases: &[(&'static str, &str, &str)]) {
+        let mut wrong = Vec::new();
+        for (id, before, after) in cases {
+            let settings = Settings::of(id);
+            let wanted = after.replace("<xdive>", &settings.program.to_string_lossy());
+            fs::write(&settings.file, before).unwrap();
+            let (first, text) = (settings.attach(false), settings.text());
+            let (again, later) = (settings.attach(false), settings.text());
+            if first["status"] != "attached" || text != wanted || again["status"] != "already_attached" || later != wanted {
+                wrong.push(format!("CASE {id} {before:?}\n  {} then {}: {text:?}", first["status"], again["status"]));
+            }
+        }
+        assert!(wrong.is_empty(), "{} of {} cases differ\n{}", wrong.len(), cases.len(), wrong.join("\n"));
+    }
+
+    /// Each of these got a second entry, and Codex could not read its settings any more.
+    #[test]
+    fn codex_finds_its_entry_however_it_is_written() {
+        let headers = ["[mcp_servers.\"xdive\"]", "['mcp_servers'.xdive]", "[ mcp_servers . xdive ]", "[mcp_servers.xdive] # mine", "\t[mcp_servers.\"\\u0078dive\"]"];
+        let texts = headers.map(|header| {
+            (
+                format!("a = 1\n\n{header}\n\"command\" = \"/old\" # was here\nargs = [\n  [\"x\"], # ]\n]\nenv.A = \"b\"\n\n[z]\nb = 2\n"),
+                format!("a = 1\n\n{header}\ncommand = \"<xdive>\"\nargs = [\"mcp\"]\nenv.A = \"b\"\n\n[z]\nb = 2\n"),
+            )
+        });
+        becomes(&texts.each_ref().map(|(before, after)| ("codex", before.as_str(), after.as_str())));
+    }
+
+    #[test]
+    fn windows_line_ends_stay() {
+        becomes(&[
+            ("codex", "a = 1\r\n[mcp_servers.xdive]\r\ncommand = \"/old\"\r\nenabled = false\r\n\r\n[z]\r\nb = 2\r\n",
+             "a = 1\r\n[mcp_servers.xdive]\r\ncommand = \"<xdive>\"\r\nargs = [\"mcp\"]\r\nenabled = true\r\n\r\n[z]\r\nb = 2\r\n"),
+            ("codex", "a = 1\r\nb = 2", "a = 1\r\nb = 2\r\n\r\n[mcp_servers.xdive]\r\ncommand = \"<xdive>\"\r\nargs = [\"mcp\"]\r\n"),
+            ("hermes", "mcp_servers:\r\n  a:\r\n    command: x\r\nz: 1\r\n",
+             "mcp_servers:\r\n  a:\r\n    command: x\r\n  xdive:\r\n    command: \"<xdive>\"\r\n    args: [\"mcp\"]\r\nz: 1\r\n"),
+            ("hermes", "mcp_servers:\r\n  a: 1\r\n", "mcp_servers:\r\n  a: 1\r\n\r\n  xdive:\r\n    command: \"<xdive>\"\r\n    args: [\"mcp\"]\r\n"),
+        ]);
+    }
+
+    #[test]
+    fn hermes_keeps_the_indentation_of_the_file() {
+        becomes(&[
+            ("hermes", "mcp_servers:\n    a:\n        command: x\nz: 1\n",
+             "mcp_servers:\n    a:\n        command: x\n    xdive:\n        command: \"<xdive>\"\n        args: [\"mcp\"]\nz: 1\n"),
+            ("hermes", "\"mcp_servers\": # mine\n    'xdive': # old\n        command: /old\n    a:\n        command: x\n",
+             "\"mcp_servers\": # mine\n    xdive:\n        command: \"<xdive>\"\n        args: [\"mcp\"]\n    a:\n        command: x\n"),
+        ]);
+    }
+
+    #[test]
+    fn hermes_fills_an_empty_part() {
+        let texts = ["{}", "{ }", "null", "~"].map(|empty| (format!("a: 1\nmcp_servers: {empty}\nz: 1\n"), format!("mcp_servers: {empty}  # none yet\nz: 1\n")));
+        let entry = "  xdive:\n    command: \"<xdive>\"\n    args: [\"mcp\"]\nz: 1\n";
+        let (plain, noted) = (format!("a: 1\nmcp_servers:\n{entry}"), format!("mcp_servers: # none yet\n{entry}"));
+        let cases: Vec<_> = texts.iter().flat_map(|(a, b)| [("hermes", a.as_str(), plain.as_str()), ("hermes", b.as_str(), noted.as_str())]).collect();
+        becomes(&cases);
+    }
+
+    /// The same words inside a long text, or in somebody else's entry, are not xdive's place.
+    #[test]
+    fn the_same_words_elsewhere_are_left_alone() {
+        becomes(&[
+            ("codex", "a = '''\n[mcp_servers.xdive]\n'''\n", "a = '''\n[mcp_servers.xdive]\n'''\n\n[mcp_servers.xdive]\ncommand = \"<xdive>\"\nargs = [\"mcp\"]\n"),
+            ("hermes", "c: |\n  mcp_servers:\nmcp_servers:\n  a:\n    xdive: 1\nz: 1\n",
+             "c: |\n  mcp_servers:\nmcp_servers:\n  a:\n    xdive: 1\n  xdive:\n    command: \"<xdive>\"\n    args: [\"mcp\"]\nz: 1\n"),
+        ]);
+    }
+
+    /// An entry somebody wrote by hand, for an app that is gone.
+    #[test]
+    fn an_entry_for_an_app_that_is_gone_is_replaced() {
+        becomes(&[
+            ("codex", "[mcp_servers.'xdive']\ncommand = '/gone/xdive'\n", "[mcp_servers.'xdive']\ncommand = \"<xdive>\"\nargs = [\"mcp\"]\n"),
+            ("hermes", "mcp_servers:\n  xdive:\n    command: /gone/xdive # mine\n", "mcp_servers:\n  xdive:\n    command: \"<xdive>\"\n    args: [\"mcp\"]\n"),
+        ]);
+    }
+
+    /// What was right before stays the same to the letter.
+    #[test]
+    fn ordinary_settings_are_written_as_the_app_writes_them() {
+        becomes(&[
+            ("codex", "", "\n[mcp_servers.xdive]\ncommand = \"<xdive>\"\nargs = [\"mcp\"]\n"),
+            ("codex", "a = 1\n[projects.\"/a.b/c\"]\nt = \"x\"", "a = 1\n[projects.\"/a.b/c\"]\nt = \"x\"\n\n[mcp_servers.xdive]\ncommand = \"<xdive>\"\nargs = [\"mcp\"]\n"),
+            ("codex", "[mcp_servers.xdive]\nenabled = false\n# mine\ntimeout = 3\n\n[mcp_servers.xdive.env]\nA = \"b\"\n",
+             "[mcp_servers.xdive]\ncommand = \"<xdive>\"\nargs = [\"mcp\"]\nenabled = true\n# mine\ntimeout = 3\n\n[mcp_servers.xdive.env]\nA = \"b\"\n"),
+            ("hermes", "", "mcp_servers:\n  xdive:\n    command: \"<xdive>\"\n    args: [\"mcp\"]\n"),
+            ("hermes", "---\na:\n- b: 1\nc: {\n}\n", "---\na:\n- b: 1\nc: {\n}\nmcp_servers:\n  xdive:\n    command: \"<xdive>\"\n    args: [\"mcp\"]\n"),
+            ("hermes", "mcp_servers:\n  a:\n    command: x\n\n# more: here\nz: 1\n",
+             "mcp_servers:\n  a:\n    command: x\n\n  xdive:\n    command: \"<xdive>\"\n    args: [\"mcp\"]\n# more: here\nz: 1\n"),
+            ("hermes", "mcp_servers:\n  xdive:\n    command: /old\n  a:\n    command: x\n",
+             "mcp_servers:\n  xdive:\n    command: \"<xdive>\"\n    args: [\"mcp\"]\n  a:\n    command: x\n"),
+        ]);
+    }
+
+    /// Codex and Hermes could not read what came out.
+    #[test]
+    fn what_cannot_be_changed_safely_stays() {
+        let mut wrong = Vec::new();
+        for (id, text) in [
+            ("codex", "mcp_servers = { a = { command = \"x\" } }\n"), ("codex", "mcp_servers.xdive.command = \"/bin/ls\"\n"), ("codex", "\"mcp_servers\".a.command = \"x\"\n"),
+            ("codex", "[mcp_servers]\nxdive = { command = \"/bin/ls\" }\n"), ("codex", "[mcp_servers]\nxdive.command = \"/bin/ls\"\n"), ("codex", "[[mcp_servers]]\na = 1\n"),
+            ("codex", "[mcp_servers.xdive]\ncommand = \"/bin/ls\"\n[mcp_servers.\"xdive\"]\n"), ("codex", "[mcp_servers.xdive\n"), ("codex", "a = \"\"\"\nno end\n"), ("codex", "just words\n"),
+            ("hermes", "mcp_servers: { a: { command: x } }\n"), ("hermes", "mcp_servers: &all\n  a:\n    command: x\n"), ("hermes", "mcp_servers:\n\ta:\n\t\tcommand: x\n"),
+            ("hermes", "mcp_servers:\n- a\n"), ("hermes", "mcp_servers:\n    a: 1\n  b: 2\n"), ("hermes", "{ mcp_servers: {} }\n"), ("hermes", "a: 1\n---\nb: 2\n"), ("hermes", "  a: 1\n"),
+            ("hermes", "mcp_servers:\n  xdive: &x\n    command: /bin/ls\nb: *x\n"), ("hermes", "mcp_servers: {}\nmcp_servers: {}\n"), ("hermes", "just words\n"),
+        ] {
+            let settings = Settings::of(id);
+            fs::write(&settings.file, text).unwrap();
+            let result = settings.attach(false);
+            let nothing_changed = result["reason"].as_str().is_some_and(|reason| reason.contains("nothing was changed"));
+            if result["status"] != "skipped" || !nothing_changed || settings.text() != text {
+                wrong.push(format!("CASE {id} {text:?}\n  {result}: {:?}", settings.text()));
+            }
+        }
+        assert!(wrong.is_empty(), "{} cases differ\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// Letters another program saved in its own way cannot be read, and are not taken for an empty file.
+    #[test]
+    fn a_file_in_another_alphabet_stays() {
+        for id in ["codex", "hermes", "cursor"] {
+            let settings = Settings::of(id);
+            let bytes = [0x61, 0xFF, 0xFE, 0xC0, 0x62];
+            fs::write(&settings.file, bytes).unwrap();
+            assert_eq!(settings.attach(false)["status"], "skipped", "{id}");
+            assert_eq!(fs::read(&settings.file).unwrap(), bytes, "{id}");
+        }
+    }
+
+    /// Some people keep their settings elsewhere and have only a link here.
+    #[test]
+    fn a_link_to_your_settings_stays_a_link() {
+        let mut wrong = Vec::new();
+        for (id, there) in [("codex", true), ("hermes", true), ("cursor", true), ("codex", false)] {
+            let settings = Settings::of(id);
+            let real = settings.tmp.join("dotfiles/settings");
+            fs::create_dir_all(real.parent().unwrap()).unwrap();
+            if there {
+                fs::write(&real, "").unwrap();
+                fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+            }
+            std::os::unix::fs::symlink("../dotfiles/settings", &settings.file).unwrap();
+            let status = settings.attach(false)["status"].clone();
+            let mode = fs::metadata(&real).map(|meta| meta.permissions().mode() & 0o777).unwrap_or(0);
+            let written = fs::read_to_string(&real).unwrap_or_default().contains("xdive");
+            if status != "attached" || fs::read_link(&settings.file).is_err() || !written || mode != if there { 0o640 } else { 0o600 } {
+                wrong.push(format!("CASE {id}, its file is there: {there}. {status}, written: {written}, mode {mode:o}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// An entry that already says the right thing is left as somebody wrote it, and a dry run writes nothing.
+    #[test]
+    fn an_entry_that_is_right_is_not_written_again() {
+        let mut wrong = Vec::new();
+        for (id, text, status) in [
+            ("codex", "[mcp_servers.\"xdive\"]\nargs = [ # mine\n  'mcp',\n]\ncommand = '<xdive>' # here\nenabled = true # never false\ntimeout = 3\n", "already_attached"),
+            ("codex", "[mcp_servers.xdive]\r\ncommand = \"<xdive>\"\r\nargs = [\"mcp\"]\r\n", "already_attached"),
+            ("codex", "[mcp_servers.xdive]\ncommand = \"<xdive>\"\nargs = [\"mcp\", \"more\"]\n", "attached"),
+            ("codex", "[mcp_servers.xdive]\ncommand = \"<xdive>\"\nargs = [\"mcp\"]\nenabled = false\n", "attached"),
+            ("hermes", "mcp_servers:\n  xdive:\n    command: <xdive> # here\n    args:\n    - mcp\n    env:\n      A: b\n    timeout: 3\n", "already_attached"),
+            ("hermes", "mcp_servers:\n  xdive:\n    args: [mcp]\n    command: '<xdive>'\n    enabled: true\n", "already_attached"),
+            ("hermes", "mcp_servers:\n  xdive:\n    command: <xdive>\n    args:\n      - mcp\n      - more\n", "attached"),
+            ("hermes", "mcp_servers:\n  xdive:\n    command: <xdive>\n    args: [mcp]\n    enabled: false\n", "attached"),
+        ] {
+            let settings = Settings::of(id);
+            let text = text.replace("<xdive>", &settings.program.to_string_lossy());
+            fs::write(&settings.file, &text).unwrap();
+            let result = settings.attach(true);
+            if result["status"] != status || result["updated"] != (status == "attached") || settings.text() != text {
+                wrong.push(format!("CASE {id} {text:?}\n  {result}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{} cases differ\n{}", wrong.len(), wrong.join("\n"));
     }
 }
