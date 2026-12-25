@@ -2376,6 +2376,10 @@
           "type": "boolean",
           "description": "True only when something was left out."
         },
+        "coming": {
+          "type": "boolean",
+          "description": "True while a program that was just asked for its names does not say them yet: a moment later there is more."
+        },
         "error": {
           "type": "string",
           "description": "Instead of a list, why none was read (accessibility_off)."

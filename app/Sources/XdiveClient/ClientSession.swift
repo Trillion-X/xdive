@@ -1079,7 +1079,7 @@ public final class ClientSession {
             } else {
                 let isClosed = { (app: pid_t) in self?.isClosed(app) ?? true }
                 let whole = AXSearch.screen(mapping: mapping, isClosed: isClosed)
-                part = (elements: whole.elements, truncated: whole.truncated)
+                part = whole.part
                 (reply.windows, reply.closed) = (whole.windows.rects, whole.windows.closed.isEmpty ? nil : whole.windows.closed)
                 reply.keyboard = Apps.frontmost.flatMap { isClosed($0.processIdentifier) ? nil : AXSearch.keyboard(of: $0, mapping: mapping) }
             }
@@ -1089,6 +1089,7 @@ public final class ClientSession {
             let (numbered, cut) = ElementOrdering.numbered(entries, limit: AXSearch.listed)
             reply.elements = numbered.map(\.info)
             reply.truncated = (part?.truncated ?? false) || cut ? true : nil
+            reply.coming = part?.coming == true ? true : nil
             let listed = part != nil
             DispatchQueue.main.async {
                 guard let self else { return }

@@ -17,6 +17,9 @@ pub(super) const NOTHING_TO_READ: &str =
     "The names on the screen could not be read. Check that xDive is open on this computer and allowed under Accessibility, then try again.";
 /// How long the app may take to say what is on the screen.
 pub(super) const MAY_TAKE: Duration = Duration::from_secs(2);
+/// How long it waits for a program that has just been asked for its names, and how often it looks whether they are there.
+const NAMES_MAY_TAKE: Duration = Duration::from_secs(5);
+const LOOKS_EVERY: Duration = Duration::from_millis(250);
 /// How many things one answer lists.
 const LISTED: usize = 150;
 const LISTED_AS_DATA: usize = 500;
@@ -94,8 +97,21 @@ impl Shown {
 
 impl ComputerRpcHub {
     /// What is on the screen now: in `app`, else in the one xDive works in, else everywhere in sight. False when the app did
-    /// not say, and this is the last it told.
+    /// not say, and this is the last it told. While a program only begins to say its names, a window that is called so or a button
+    /// of another program would pass for what is meant. So it waits, unless whoever asks has less time than usual.
     pub(super) fn things(&self, app: Option<&str>, may_take: Duration) -> (Option<AxSnapshotTable>, bool) {
+        let until = Instant::now() + if may_take < MAY_TAKE { Duration::ZERO } else { NAMES_MAY_TAKE };
+        loop {
+            let (list, is_now) = self.things_so_far(app, may_take);
+            let is_whole = !list.as_ref().is_some_and(|list| list.names_are_coming);
+            if is_whole || !is_now || Instant::now() >= until {
+                return (list, is_now);
+            }
+            thread::sleep(LOOKS_EVERY);
+        }
+    }
+
+    fn things_so_far(&self, app: Option<&str>, may_take: Duration) -> (Option<AxSnapshotTable>, bool) {
         self.live.look(); // whoever wants the names is about to do something there
         let id = format!("ax_{:012}", NEXT_QUERY_SEQ.fetch_add(1, Ordering::Relaxed));
         let (tell, told) = mpsc::channel();

@@ -7,14 +7,14 @@ import XdiveCore
 /// The apps that keep a person's passwords stay out of what friends see.
 @Suite struct PasswordManagersTests {
     /// An app on disk that says of itself what a real one does.
-    static func app(_ name: String, fillsInPasswords: Bool, opensPages: Bool = false) throws -> URL {
+    static func app(_ name: String, fillsInPasswords: Bool, opensPages: Bool = false, kind: String = "NSApplication") throws -> URL {
         let app = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)/\(name).app")
         func write(_ info: [String: Any], in bundle: URL) throws {
             let contents = bundle.appendingPathComponent("Contents")
             try FileManager.default.createDirectory(at: contents, withIntermediateDirectories: true)
             try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: contents.appendingPathComponent("Info.plist"))
         }
-        try write(["CFBundleIdentifier": "com.example.\(name)", "CFBundleURLTypes": [["CFBundleURLSchemes": opensPages ? ["http", "https"] : [name]]]], in: app)
+        try write(["CFBundleIdentifier": "com.example.\(name)", "NSPrincipalClass": kind, "CFBundleURLTypes": [["CFBundleURLSchemes": opensPages ? ["http", "https"] : [name]]]], in: app)
         let point = fillsInPasswords ? "com.apple.authentication-services-credential-provider-ui" : "com.apple.share-services"
         try write(["CFBundleIdentifier": "com.example.\(name).part", "NSExtension": ["NSExtensionPointIdentifier": point]], in: app.appendingPathComponent("Contents/PlugIns/Part.appex"))
         return app

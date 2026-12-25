@@ -43,6 +43,8 @@ struct Pretended {
     is_busy: bool,
     /// What is on the screen after the next command.
     then: Option<Vec<Value>>,
+    /// For so many more looks there are only windows: the program was just asked for its names.
+    names_in: u32,
     lists: u32,
     /// In which app it looked last.
     looked_in: Value,
@@ -195,12 +197,14 @@ impl Pretended {
             "ax.query" => {
                 self.lists += 1;
                 self.looked_in = data["app"].clone();
+                let coming = self.names_in > 0;
+                self.names_in = self.names_in.saturating_sub(1);
                 let things: Vec<Value> = self.things.iter().enumerate().map(|(i, thing)| {
                     let mut thing = thing.clone();
                     thing["n"] = json!(i + 1);
                     thing
-                }).collect();
-                hub.resolve_ax_result(&json!({ "query_id": data["query_id"], "table": format!("e{}", self.lists), "app": self.name, "frame": [1000, 800], "elements": things, "windows": self.windows, "closed": self.closed, "pointer": self.pointer, "keyboard": self.keyboard }));
+                }).filter(|thing| !coming || thing["role"] == "AXWindow").collect();
+                hub.resolve_ax_result(&json!({ "query_id": data["query_id"], "table": format!("e{}", self.lists), "app": self.name, "frame": [1000, 800], "elements": things, "windows": self.windows, "closed": self.closed, "pointer": self.pointer, "keyboard": self.keyboard, "coming": coming }));
             }
             "confirm.request" => {
                 self.seen.push(format!("{}?", data["summary"].as_str().unwrap()));
@@ -336,6 +340,26 @@ fn a_list_says_which_app_it_is_and_what_to_do_when_nothing_fits() {
     app.is().things = (0..400).map(|i| thing("AXButton", &format!("Number {i}"), 0, 30 * i, 80, 20)).collect();
     let many = app.look(json!({}));
     assert!(many.ends_with("\n\nThese are 150 of 400 things. To see others, name an app, a role or some words in query."), "{many}");
+}
+
+/// Slack and everything else that is made like a web page says no names until it is asked. Its window is called something, though.
+#[test]
+fn a_program_that_only_begins_to_say_its_names_is_waited_for() {
+    let mut things = bank();
+    things.push(thing("AXWindow", "What comes next", 0, 0, 1000, 800));
+    let app = App::open(things);
+    let asked_for_names = |looks: u32| app.is().names_in = looks;
+    asked_for_names(2);
+    assert_eq!(app.mark(json!({ "at": "Next" })).1, ["circle 100 200 80 30 #2"], "round the button, not round the window");
+    asked_for_names(2);
+    assert_eq!(app.act("click \"Next\""), "(ok, \"Next\", a button)");
+    asked_for_names(2);
+    assert!(app.look(json!({})).contains("button \"Next\""), "the first look is whole");
+    // Whoever has no time to wait hears what there is.
+    asked_for_names(u32::MAX);
+    let looks = app.is().lists;
+    assert_eq!(app.look(json!({ "timeout_ms": 1000 })), "#10 window \"What comes next\"");
+    assert_eq!(app.is().lists, looks + 1, "at once");
 }
 
 #[test]

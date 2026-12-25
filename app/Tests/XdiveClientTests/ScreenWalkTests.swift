@@ -58,11 +58,11 @@ func window(_ title: String, _ kids: [FakeThing]) -> FakeThing {
     static let mail = ScreenWindow(pid: 1, layer: 0, frame: display)
 
     static func read(_ roots: [ScreenRoot<FakeThing>], windows: [ScreenWindow] = [mail], limit: Int = 300,
-                     deadline: Date = .distantFuture) -> (elements: [ScreenWalk.Listed<FakeThing>], truncated: Bool) {
+                     deadline: Date = .distantFuture) -> ScreenWalk.Found<FakeThing> {
         ScreenWalk.read(roots, app: "Mail", view: ScreenView(mapping: mapping, windows: windows, covering: true), limit: limit, deadline: deadline)
     }
 
-    static func titles(_ found: (elements: [ScreenWalk.Listed<FakeThing>], truncated: Bool)) -> [String] {
+    static func titles(_ found: ScreenWalk.Found<FakeThing>) -> [String] {
         found.elements.map { $0.info.title ?? "" }
     }
 
@@ -99,6 +99,25 @@ func window(_ title: String, _ kids: [FakeThing]) -> FakeThing {
         let found = Self.read([ScreenRoot(node: window("Mail", [button]), own: 0)],
                               windows: [Self.mail, ScreenWindow(pid: 2, layer: 0, frame: Self.display)])
         #expect(Self.titles(found) == ["Mail", "Send"])
+    }
+
+    /// It may have no name at all until it is asked.
+    @Test func aWindowThatSaysNothingIsStillInFrontOfYou() {
+        let front = ScreenWindow(pid: 2, layer: 0, frame: rect(0, 0, 1600, 900))
+        let secret = ScreenWindow(pid: 3, layer: 0, frame: rect(0, 0, 10, 10), shared: false)
+        let view = ScreenView(mapping: Self.mapping, windows: [secret, front, Self.mail], covering: true)
+        #expect([0, 1, 2, 9].map(view.shows) == [false, true, false, false])
+    }
+
+    /// A program that is made like a web page has an empty one, or none, until it is asked for its names.
+    @Test func aPageCountsOnceItSaysWhatIsInIt() {
+        let page = FakeThing("AXWebArea", frame: rect(0, 0, 800, 600))
+        let chat = window("Chat", [page])
+        #expect(!Self.read([ScreenRoot(node: window("Mail", []), own: 0)]).hasPage)
+        #expect(!Self.read([ScreenRoot(node: chat, own: 0)]).hasPage)
+        page.kids = [FakeThing("AXButton", "Send", frame: rect(100, 100, 80, 30))]
+        let found = Self.read([ScreenRoot(node: chat, own: 0)])
+        #expect(found.hasPage && Self.titles(found) == ["Chat", "Send"])
     }
 
     @Test func aRowScrolledOutOfAListIsLeftOutAndItsSubtreeIsNotAsked() {

@@ -175,6 +175,9 @@ pub struct AxSnapshotTable {
     pub elements: Vec<AxElementRecord>,
     /// The app keeps this list too, so it knows a thing by its number here.
     pub is_kept: bool,
+    /// A program was just asked for its names and doesn't say them yet: a moment later there is more.
+    #[serde(default)]
+    pub names_are_coming: bool,
     /// The things of one app, also those its own windows cover. Else it is the whole screen, as far as it is seen.
     #[serde(default)]
     pub is_one_app: bool,
@@ -513,6 +516,7 @@ impl ElementTableStore {
             ts_ms,
             elements,
             is_kept,
+            names_are_coming: data["coming"].as_bool().unwrap_or(false),
             is_one_app: app.is_some(),
             windows: data["windows"].as_array().map(|all| all.iter().filter_map(|rect| numbers(rect)?.try_into().ok()).collect()).unwrap_or_default(),
             closed: data["closed"].as_array().map(|all| all.iter().filter_map(|n| n.as_u64().map(|n| n as usize)).collect()).unwrap_or_default(),

@@ -38,8 +38,8 @@ import XdiveCore
 /// through, and windows that macOS shows smaller for a moment (Mission
 /// Control).
 /// Electron apps and Chromium browsers are asked to expose their tree
-/// (AXManualAccessibility, `askForPages`) while capture runs, and set back
-/// afterwards.
+/// (AXManualAccessibility, `askForPages`) while capture runs or an AI reads
+/// their names, and set back afterwards.
 /// When a browser reports the page (AXWebArea) as the focused element, the
 /// page is asked for its own focused element, then for the element at the
 /// caret (the start of its selected text marker range). Web pages fail
@@ -1528,17 +1528,28 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// pid is asked again) were asked, skipped, refused the flag, or had it
     /// turned on by this app. Kept apart from AX so its rules are tested.
     struct ManualLedger {
-        var asked = Set<ProcessIdentity>()
+        var askedAt: [ProcessIdentity: Double] = [:]
         /// Checked and not listed (not Electron, not a known Chromium browser).
         var skipped = Set<ProcessIdentity>()
         var failedAt: [ProcessIdentity: Double] = [:]
         /// Turned on by this app: set back when capture stops and when the app quits.
         var flipped: [ProcessIdentity] = []
+        /// When each was first asked. It is waited for only then: a window that its own program takes for hidden shows no names however
+        /// often it is asked, and all of them once it is seen.
+        var firstAsked: [ProcessIdentity: Double] = [:]
+        /// The ones that are on only so that an AI can read their names, and when one last did.
+        var lastRead: [ProcessIdentity: Double] = [:]
         /// A process whose set failed is asked again after this many seconds.
         static let retryAfter = 2.0
+        /// One that shows no page is asked again after this many: another program may have turned it off since.
+        static let askAgainAfter = 15.0
+        /// After this many seconds without an AI that reads its names, a process goes back as it was.
+        static let unread = 120.0
+        /// Names took up to 3.6 seconds on a busy Mac.
+        static let namesMayTake = 5.0
 
         func due(_ id: ProcessIdentity, now: Double) -> Bool {
-            guard !asked.contains(id) else { return false }
+            guard askedAt[id] == nil else { return false }
             return failedAt[id].map { now - $0 >= Self.retryAfter } ?? true
         }
 
@@ -1546,15 +1557,34 @@ public final class SecureFieldMask: @unchecked Sendable {
         mutating func record(_ id: ProcessIdentity, _ outcome: FlagOutcome, now: Double) -> Bool {
             switch outcome {
             case .flipped, .alreadyOn:
-                asked.insert(id)
+                askedAt[id] = now
                 failedAt[id] = nil
                 guard outcome == .flipped else { return false }
+                wasAsked(id, now: now)
+                guard !flipped.contains(id) else { return false }
                 flipped.append(id)
                 return true
             case .failed:
                 failedAt[id] = now
                 return false
             }
+        }
+
+        mutating func wasAsked(_ id: ProcessIdentity, now: Double) { firstAsked[id] = firstAsked[id] ?? now }
+
+        /// An AI has read what it shows. True while its names are on their way.
+        mutating func wasRead(_ id: ProcessIdentity, showsPage: Bool, now: Double) -> Bool {
+            if lastRead[id] != nil { lastRead[id] = now }
+            return !showsPage && firstAsked[id].map { now - $0 < Self.namesMayTake } ?? false
+        }
+
+        /// What no AI has read for a while goes back as it was, and the next AI that reads it asks again. One that can't be turned off
+        /// just now stays on the list. True when the list changed.
+        mutating func letUnreadGo(now: Double, turnOff: (ProcessIdentity) -> Bool) -> Bool {
+            let gone = flipped.filter { id in lastRead[id].map { now - $0 >= Self.unread } ?? false && turnOff(id) }
+            for id in gone { (lastRead[id], firstAsked[id], askedAt[id]) = (nil, nil, nil) }
+            flipped.removeAll(where: gone.contains)
+            return !gone.isEmpty
         }
     }
 
@@ -1589,11 +1619,19 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// process, or again after `ManualLedger.retryAfter` when the set failed.
     /// (AXEnhancedUserInterface is never set: it changes window behaviour.)
     /// `force`: whatever the app (its focused page showed no content).
-    static func enableManualAccessibility(pid: pid_t, force: Bool = false) {
+    /// `toRead`: only for an AI that reads its names and saw no page, so it is asked again after a while, and it doesn't stay on
+    /// for as long as the screen is captured.
+    static func enableManualAccessibility(pid: pid_t, force: Bool = false, toRead: Bool = false) {
         manualLock.lock()
         defer { manualLock.unlock() }
         let now = ProcessInfo.processInfo.systemUptime
-        guard let id = ProcessIdentity.of(pid), manual.due(id, now: now) else { return }
+        guard let id = ProcessIdentity.of(pid) else { return }
+        if !toRead {
+            manual.lastRead[id] = nil
+        } else if let at = manual.askedAt[id], now - at >= ManualLedger.askAgainAfter {
+            manual.askedAt[id] = nil
+        }
+        guard manual.due(id, now: now) else { return }
         if !force {
             guard !manual.skipped.contains(id) else { return }
             let running = NSRunningApplication(processIdentifier: pid)
@@ -1612,10 +1650,57 @@ public final class SecureFieldMask: @unchecked Sendable {
             let err = AXUIElementCopyAttributeValue(el, manualAccessibility, &current)
             return AXRead(err, current as? Bool)
         }, set: { AXUIElementSetAttributeValue($0, manualAccessibility, kCFBooleanTrue) == .success })
-        if manual.record(id, outcome, now: now), let file = manualStateFile {
-            let list = manual.flipped
-            saveQueue.async { saveFlipped(list, to: file) }  // enqueued in order; written off the lock
+        guard manual.record(id, outcome, now: now) else { return }
+        saveSoon()
+        if toRead {
+            manual.lastRead[id] = now
+            letUnreadGo()
         }
+    }
+
+    /// Call it with the lock.
+    private static func saveSoon() {
+        guard let file = manualStateFile else { return }
+        let list = manual.flipped
+        saveQueue.async { saveFlipped(list, to: file) }  // enqueued in order; written off the lock
+    }
+
+    /// An AI has read this program. Slack, a browser and everything else that is made like a web page has no names until it is
+    /// asked, so one that shows no page is asked here. True while its names are on their way.
+    static func askForNames(of pid: pid_t, showsPage: Bool) -> Bool {
+        if !showsPage {
+            enableManualAccessibility(pid: pid, toRead: true)
+            askForPages(pid: pid)
+        }
+        guard let id = ProcessIdentity.of(pid) else { return false }
+        return manualLock.withLock { manual.wasRead(id, showsPage: showsPage, now: ProcessInfo.processInfo.systemUptime) }
+    }
+
+    nonisolated(unsafe) private static var isWatchingUnread = false
+
+    /// What an AI read goes back as it was once none reads it any more. Call it with the lock.
+    private static func letUnreadGo() {
+        guard !isWatchingUnread else { return }
+        isWatchingUnread = true
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 30) {
+            manualLock.withLock {
+                if manual.letUnreadGo(now: ProcessInfo.processInfo.systemUptime, turnOff: turnOff) { saveSoon() }
+                isWatchingUnread = false
+                if !manual.lastRead.isEmpty { letUnreadGo() }
+            }
+        }
+    }
+
+    /// Unless another program wants the names too. Since Electron 44 its two flags are one switch, and this one always reads as off.
+    /// False when the program was too busy to hear it.
+    @discardableResult
+    private static func turnOff(_ id: ProcessIdentity) -> Bool {
+        guard ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)) else { return true }
+        let app = AXUIElementCreateApplication(id.pid)
+        AXUIElementSetMessagingTimeout(app, messagingTimeout)
+        var wanted: CFTypeRef?
+        if AXUIElementCopyAttributeValue(app, enhanced, &wanted) == .success, wanted as? Bool == true { return true }
+        return AXUIElementSetAttributeValue(app, manualAccessibility, kCFBooleanFalse) == .success
     }
 
     /// Browsers built on Chromium no longer know that flag, and describe no page (seen in Chrome 153 and Dia 1.62). They begin two
@@ -1625,8 +1710,8 @@ public final class SecureFieldMask: @unchecked Sendable {
         guard let id = ProcessIdentity.of(pid) else { return }
         manualLock.lock()
         let now = ProcessInfo.processInfo.systemUptime
-        let due = pagesAsked[id].map { now - $0 >= 15 } ?? isBrowser(NSRunningApplication(processIdentifier: pid)?.bundleURL)
-        pagesAsked[id] = due ? now : pagesAsked[id] ?? .infinity  // no browser: never asked
+        let due = pagesAsked[id].map { now - $0 >= ManualLedger.askAgainAfter } ?? saysPagesOnlyWhenAsked(NSRunningApplication(processIdentifier: pid)?.bundleURL)
+        pagesAsked[id] = due ? now : pagesAsked[id] ?? .infinity  // never asked
         manualLock.unlock()
         guard due else { return }
         let app = AXUIElementCreateApplication(pid)
@@ -1634,11 +1719,18 @@ public final class SecureFieldMask: @unchecked Sendable {
         var on: CFTypeRef?
         if AXUIElementCopyAttributeValue(app, enhanced, &on) == .success, on as? Bool == true { return }  // a screen reader's
         AXUIElementSetAttributeValue(app, enhanced, kCFBooleanTrue)  // it says "not implemented", and does it
+        manualLock.withLock { manual.wasAsked(id, now: now) }
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3) { AXUIElementSetAttributeValue(app, enhanced, kCFBooleanFalse) }
     }
 
     nonisolated(unsafe) private static var pagesAsked: [ProcessIdentity: Double] = [:]
     private static let enhanced = "AXEnhancedUserInterface" as CFString
+
+    /// ChatGPT is a Chromium browser that opens no web addresses. Safari opens them and always says what a page shows.
+    static func saysPagesOnlyWhenAsked(_ app: URL?) -> Bool {
+        let kind = app.flatMap { Bundle(url: $0)?.infoDictionary?["NSPrincipalClass"] } as? String
+        return kind == "BrowserCrApplication" || kind != "BrowserApplication" && isBrowser(app)
+    }
 
     /// Whether macOS opens web addresses in it.
     static func isBrowser(_ app: URL?) -> Bool {
@@ -1655,11 +1747,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// set back at the next launch (`restoreAfterCrash`).
     public static func restoreManualAccessibility() {
         manualLock.lock()
-        for id in manual.flipped where ProcessIdentity.stillBound(id, current: ProcessIdentity.of(id.pid)) {
-            let app = AXUIElementCreateApplication(id.pid)
-            AXUIElementSetMessagingTimeout(app, messagingTimeout)
-            AXUIElementSetAttributeValue(app, manualAccessibility, kCFBooleanFalse)
-        }
+        manual.flipped.forEach { turnOff($0) }
         manual = ManualLedger()
         manualLock.unlock()
         // After any write still queued, and before returning: the app may be quitting.
@@ -1694,11 +1782,7 @@ public final class SecureFieldMask: @unchecked Sendable {
     /// then forgotten.
     public static func restoreAfterCrash() {
         guard let file = manualStateFile else { return }
-        restoreAfterCrash(file: file, current: { ProcessIdentity.of($0) }, setOff: { pid in
-            let app = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(app, messagingTimeout)
-            AXUIElementSetAttributeValue(app, manualAccessibility, kCFBooleanFalse)
-        })
+        restoreAfterCrash(file: file, current: { ProcessIdentity.of($0) }, setOff: { if let id = ProcessIdentity.of($0) { turnOff(id) } })
     }
 
     static func restoreAfterCrash(file: URL, current: (pid_t) -> ProcessIdentity?, setOff: (pid_t) -> Void) {

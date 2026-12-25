@@ -447,6 +447,8 @@ public struct AXResult: Codable, Equatable, Sendable {
     public var keyboard: AXKeyboard?
     /// True only when something was left out.
     public var truncated: Bool?
+    /// True while a program that was just asked for its names doesn't say them yet: a moment later there is more.
+    public var coming: Bool?
     /// Instead of a list, why none was read (`accessibility_off`).
     public var error: String?
     public init(queryID: String, app: String?, elements: [AXElementInfo], windows: [[Int]]? = nil, frame: [Int]? = nil,

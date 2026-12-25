@@ -101,7 +101,7 @@ public final class HandMarks: ObservableObject {
     /// may be seen.
     public nonisolated static func something(in part: CGRect, mayLook: Bool = ScreenConsent.isGiven) async -> HandThing? {
         guard mayLook, let screen = Displays.containing(CGPoint(x: part.midX, y: part.midY)) else { return nil }
-        let all = AXSearch.screen(mapping: Displays.mapping(for: screen)) { !PasswordManagers.among([$0]).isEmpty }.elements
+        let all = AXSearch.screen(mapping: Displays.mapping(for: screen)) { !PasswordManagers.among([$0]).isEmpty }.part.elements
         return HandSight.best(of: all.compactMap { one in
             guard let name = one.info.title ?? one.info.label ?? (one.info.role == kAXStaticTextRole ? one.info.value : nil), one.snapshot.frame.count == 4 else { return nil }
             let frame = one.snapshot.frame

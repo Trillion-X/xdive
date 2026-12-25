@@ -731,6 +731,13 @@ import XdiveCore
         #expect(SecureFieldMask.wantsManualAccessibility(bundleID: "com.tinyspeck.slackmacgap", electron: true))
     }
 
+    @Test(arguments: [("BrowserCrApplication", false, true), ("BrowserCrApplication", true, true), ("NSApplication", true, true),
+                      ("NSApplication", false, false), ("BrowserApplication", true, false)])
+    func chatGPTIsAskedForItsPagesLikeAnyBrowserAndSafariIsNot(kind: String, opensPages: Bool, isAsked: Bool) throws {
+        let app = try PasswordManagersTests.app("pages", fillsInPasswords: false, opensPages: opensPages, kind: kind)
+        #expect(SecureFieldMask.saysPagesOnlyWhenAsked(app) == isAsked)
+    }
+
     @Test func theFlagIsSetOnlyWhenOffAndOnlyThenIsOursToSetBack() {
         var sets = 0
         let set: (Int) -> Bool = { _ in sets += 1; return true }
@@ -762,6 +769,34 @@ import XdiveCore
         #expect(!l.due(other, now: 100) && l.flipped == [id])  // not ours to set back
         // The same pid, another process instance: asked on its own.
         #expect(l.due(ProcessIdentity(pid: 600, startSec: 9, startUsec: 0), now: 100))
+    }
+
+    /// What is on only so that an AI can read it goes back as it was once none reads it any more. What the picture needs stays on.
+    @Test func whatNoAIReadsAnyMoreIsSetBack() {
+        var l = SecureFieldMask.ManualLedger()
+        let read = ProcessIdentity(pid: 600, startSec: 1, startUsec: 0), shown = ProcessIdentity(pid: 601, startSec: 1, startUsec: 0)
+        for id in [read, shown] { _ = l.record(id, .flipped, now: 0) }
+        l.lastRead[read] = 100
+        // At which second, whether the program hears it, and what is still on then.
+        for (now, hears, on) in [(219.0, true, [read, shown]), (220, false, [read, shown]), (250, true, [shown]), (9999, true, [shown])] {
+            let isChanged = l.letUnreadGo(now: now, turnOff: { id in hears && id == read })
+            #expect(l.flipped == on && isChanged == (now == 250), "after \(now) s")
+        }
+        #expect(l.due(read, now: 251) && !l.due(shown, now: 251), "the next AI that reads it asks it again")
+    }
+
+    /// Its names are waited for once. A window that its own program takes for hidden shows none however often it is asked.
+    @Test func namesAreWaitedForOnce() {
+        var l = SecureFieldMask.ManualLedger()
+        let id = ProcessIdentity(pid: 600, startSec: 1, startUsec: 0)
+        // At which second it was asked, or read with or without a page, and whether names are on their way then.
+        for (now, asked, showsPage, coming) in [(10.0, true, false, true), (12, false, true, false), (14.9, false, false, true),
+                                               (15.1, false, false, false), (30, true, false, false)] {
+            if asked { _ = l.record(id, .flipped, now: now) }
+            let isComing = l.wasRead(id, showsPage: showsPage, now: now)
+            #expect(isComing == coming, "after \(now) s")
+        }
+        #expect(l.flipped == [id], "asked again, it is still set back once")
     }
 
     // MARK: Overlay text (S2)
