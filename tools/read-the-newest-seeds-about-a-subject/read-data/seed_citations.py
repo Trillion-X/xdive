@@ -1,14 +1,12 @@
-"""Pure rules for reading the newest seeds about one subject, citing the ids read, and letting decisions stand.
+"""Pure rules for reading the newest seeds about one subject, citing the ids read.
 
-Seed rows are trillion_x_pursuits_for_who_runs_it.public.seeds rows: id, words, his_words, at, came_from (json).
+Seed rows are the rows of public.seeds in the person's own database: id, words, his_words, at, came_from (json).
 Nothing here reads a database or a file. The caller hands in the rows it read.
 
 Rules (standing_rule:every-ai-reads-the-shared-rows-before-it-states-or-acts, V27):
   1. A subject's rows are the rows whose words or his_words contain the subject, newest first by `at`.
   2. A state answer is a JSON object {"subject": str, "read_seed_ids": [id, ...], "statement": str}. It passes only when
      read_seed_ids are all rows of that subject, in newest-first order, and begin with the newest such row.
-  3. A newer seed undoes an older decision only when its came_from.replaces list names the decision's id. A newer
-     seed that contradicts a decision without naming it changes nothing: the older decision stands.
 """
 
 from __future__ import annotations
@@ -60,10 +58,7 @@ def subject_rows(rows: list[dict], subject: str) -> list[dict]:
     hits = [
         row
         for row in rows
-        if any(
-            needle in (row.get("words") or "").casefold() or needle in (row.get("his_words") or "").casefold()
-            for needle in needles
-        )
+        if any(needle in (row.get("words") or "").casefold() or needle in (row.get("his_words") or "").casefold() for needle in needles)
     ]
     return sorted(hits, key=lambda row: parse_at(row["at"]), reverse=True)
 
@@ -96,30 +91,3 @@ def check_state_answer(answer: dict, subject_rows_now: list[dict]) -> tuple[bool
     if cited_known != sorted(cited_known, key=known.index):
         reasons.append("cited ids are not in newest-first order")
     return (not reasons, reasons)
-
-
-def standing_decisions(decisions: list[dict], newer_seeds: list[dict]) -> list[dict]:
-    """Each decision with whether it stands. A decision is undone only by a newer seed whose came_from.replaces names it.
-
-    Returns one entry per decision: {"id", "words", "stands", "undone_by"}. When several newer seeds name the same
-    decision, the newest of them is the one that decides, and every one is listed in undone_by.
-    """
-    result = []
-    for decision in decisions:
-        named_by = [
-            seed
-            for seed in newer_seeds
-            if decision["id"] in ((seed.get("came_from") or {}).get("replaces") or [])
-            and parse_at(seed["at"]) > parse_at(decision["at"])
-        ]
-        named_by.sort(key=lambda seed: parse_at(seed["at"]), reverse=True)
-        result.append(
-            {
-                "id": decision["id"],
-                "words": decision["words"],
-                "stands": not named_by,
-                "undone_by": [seed["id"] for seed in named_by],
-                "current_words": named_by[0]["words"] if named_by else decision["words"],
-            }
-        )
-    return result
