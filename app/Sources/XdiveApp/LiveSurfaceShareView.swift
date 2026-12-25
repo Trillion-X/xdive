@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import Combine
 import ScreenLookMacChrome
+import SharedCameraBus
 import SwiftUI
 import TrillionScreens
 import XdiveClient
@@ -42,7 +43,18 @@ struct ActorShareGrant: Identifiable, Equatable, Sendable {
 
 // MARK: - Live Controller (Global Live Share + `tools/share-live-screens-and-surfaces` Universal Access Model)
 
-/// A screen or window of this Mac that can be shown in a room beside the first one.
+/// The room this Mac opened, or the friend's room it is in.
+enum RoomSide: Hashable, Sendable { case mine, friends }
+
+/// What this Mac shows and says in one of them.
+struct InRoom {
+    var shared: [AlsoShared] = []
+    var more: [MoreToShare] = []
+    var note: String?
+    var isTalking = false
+}
+
+/// A camera, screen or window of this Mac that can be shown in a room.
 struct MoreToShare: Identifiable, Hashable, Sendable {
     let scopeID: String
     let target: String
@@ -150,11 +162,9 @@ final class LiveSurfaceShareController: ObservableObject {
     /// Where joining stands, beside the box the link was pasted in.
     @Published private(set) var joinNote: String?
     private let guestRoom: RoomVideoSender
-    /// The friend's room hears this Mac's microphone.
-    @Published private(set) var isTalking = false
-    /// This Mac's own screen in a friend's room, by surface id.
-    @Published private(set) var sharedInRoom: String?
     private let mayHearMe: @MainActor () async -> Bool
+    private let maySeeMe: @MainActor () async -> Bool
+    private let openCameras: () -> [CameraDeviceDescriptor]
     private let openWindows: @MainActor () async -> [ActorSurfaceWindowCandidate]
 
     func clearJoinError() {
@@ -175,10 +185,11 @@ final class LiveSurfaceShareController: ObservableObject {
     /// While a share is on: this computer's cursors reach the room (`itemReporter`), and friends' cursors show here.
     private var cursorPort: LiveCursorRoomPort?
     private var itemReporter: RoomItemReporter?
-    /// What this Mac shows in its own room beside the first screen, and what it could add.
-    @Published private(set) var alsoShared: [AlsoShared] = []
-    @Published private(set) var moreToShare: [MoreToShare] = []
-    @Published private(set) var alsoShareNote: String?
+    @Published private var rooms: [RoomSide: InRoom] = [:]
+    func inRoom(_ side: RoomSide) -> InRoom { rooms[side] ?? InRoom() }
+    private func engine(_ side: RoomSide) -> RoomVideoSender { side == .mine ? videoSender : guestRoom }
+    private func isOpen(_ side: RoomSide) -> Bool { side == .mine ? isLive : isInFriendsRoom }
+    private var screensSeen: [RoomSide: [SharedScreen]] = [:]
     private var endTimer: Task<Void, Never>?
     /// What the waiting link was made for.
     private var linkChoices: [String] = []
@@ -192,6 +203,8 @@ final class LiveSurfaceShareController: ObservableObject {
         videoSender: RoomVideoSender? = nil,
         guestRoom: RoomVideoSender? = nil,
         mayHearMe: @escaping @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) },
+        maySeeMe: @escaping @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .video) },
+        openCameras: @escaping () -> [CameraDeviceDescriptor] = { CameraDeviceSelector.discoverSystemDevices() },
         openWindows: @escaping @MainActor () async -> [ActorSurfaceWindowCandidate] = { await ScreenCaptureKitSurfaceBackend.shared.listWindowCandidates() },
         transport: Transport? = nil,
         openURL: @escaping URLOpener = { NSWorkspace.shared.open($0) }
@@ -201,6 +214,8 @@ final class LiveSurfaceShareController: ObservableObject {
         self.guestRoom = guestRoom ?? RoomVideoSender(
             guestKeys: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/room-guest-keys"))
         self.mayHearMe = mayHearMe
+        self.maySeeMe = maySeeMe
+        self.openCameras = openCameras
         self.openWindows = openWindows
         self.videoSender = videoSender ?? RoomVideoSender(
             personKeyFile: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/room-person-key.json"))
@@ -397,7 +412,7 @@ final class LiveSurfaceShareController: ObservableObject {
 
     /// Keeping apps out applies to a whole screen (a display surface), before the share and during it.
     var keepsOutOfWholeScreen: Bool {
-        activeScopeDefinition.surfaceKind == "display" || alsoShared.contains { $0.what.scopeID == "display" }
+        activeScopeDefinition.surfaceKind == "display" || rooms.values.contains { $0.shared.contains { $0.what.scopeID == "display" } }
     }
 
     var keepOutInputs: ScreenKeepOutInputs {
@@ -731,7 +746,7 @@ final class LiveSurfaceShareController: ObservableObject {
         keptOutWindowIDs = []
         // Immediately halt live ScreenCaptureKit / fallback capture and wipe E2EE key in memory (<5 ms)
         videoSender.stop()
-        (alsoShared, moreToShare, alsoShareNote) = ([], [], nil)
+        left(.mine)
         isStreamingMedia = false
         activeSignalOrigin = nil
         activeHostToken = nil
@@ -798,7 +813,10 @@ final class LiveSurfaceShareController: ObservableObject {
             Task { @MainActor [weak self] in await self?.endSharing("Sharing stopped because \(because).") }
         }
         isStreamingMedia = started
-        if started { connectCursors(roomID: roomID) }
+        if started {
+            connectCursors(roomID: roomID)
+            showScreens(.mine)
+        }
         if !started, isSharing, self.roomID == roomID {
             await endSharing(whyNothing(name))
         }
@@ -824,12 +842,16 @@ final class LiveSurfaceShareController: ObservableObject {
         cursorPort = port
     }
 
-    // MARK: - More than one screen
+    // MARK: - More than one screen, cameras and voice, in this Mac's own room and in a friend's
 
-    /// The displays and windows that are open now and not shown in the room yet.
-    func refreshMoreToShare() async {
-        let first = selectedScopeID == "entire_screen" ? NSScreen.screens.first?.localizedName ?? "" : selectedScopeTarget
-        let shown = Set(alsoShared.map(\.what.id) + [(selectedScopeID == "window" ? "window:" : "display:") + first])
+    /// The cameras, displays and windows that are there now and not shown in this room yet.
+    func refreshMoreToShare(_ side: RoomSide = .mine) async {
+        var shown = Set(inRoom(side).shared.map(\.what.id))
+        if side == .mine {
+            let first = selectedScopeID == "entire_screen" ? NSScreen.screens.first?.localizedName ?? "" : selectedScopeTarget
+            shown.insert((selectedScopeID == "window" ? "window:" : "display:") + first)
+        }
+        let cameras = openCameras().map { MoreToShare(scopeID: "camera", target: $0.uniqueID, name: $0.localizedName, title: "Camera") }
         let displays = availableDisplayNames.map { MoreToShare(scopeID: "display", target: $0, name: $0, title: $0) }
         let windows = await openWindows()
             .filter { RoomWindowChoice.isShareable($0, ownBundleID: Bundle.main.bundleIdentifier) }
@@ -837,32 +859,86 @@ final class LiveSurfaceShareController: ObservableObject {
                 MoreToShare(scopeID: "window", target: String(window.windowID),
                             name: window.title.isEmpty ? window.appName : "\(window.appName): \(window.title)", title: window.appName)
             }
-        guard isLive else { return }
-        moreToShare = (displays + windows).filter { !shown.contains($0.id) }
+        guard isOpen(side) else { return }
+        rooms[side, default: InRoom()].more = (cameras + displays + windows).filter { !shown.contains($0.id) }
     }
 
-    func alsoShare(_ what: MoreToShare) async {
-        guard isLive, !alsoShared.contains(where: { $0.what == what }) else { return }
-        let id = await videoSender.share(
+    func alsoShare(_ what: MoreToShare, in side: RoomSide = .mine) async {
+        guard isOpen(side), !inRoom(side).shared.contains(where: { $0.what == what }) else { return }
+        if what.scopeID == "camera", await !maySeeMe() {
+            rooms[side, default: InRoom()].note = "xDive can't use your camera. Turn it on in System Settings > Privacy & Security > Camera."
+            return
+        }
+        let id = await engine(side).share(
             scopeID: what.scopeID, scopeTarget: what.target, title: what.title,
             keepOut: what.scopeID == "display" ? keepOutInputs : ScreenKeepOutInputs()
         ) { [weak self] _ in
-            guard let self else { return }
-            alsoShared.removeAll { $0.what == what }
-            alsoShareNote = "\(what.name) closed, so it isn't shared any more."
+            guard let self, isOpen(side) else { return }
+            rooms[side]?.shared.removeAll { $0.what == what }
+            rooms[side]?.note = "\(what.name) closed, so it isn't shared any more."
         }
         // Stopped while it was starting: the engine has let go of it already.
-        guard isLive else { return }
-        if let id { alsoShared.append(AlsoShared(surfaceID: id, what: what)) }
-        alsoShareNote = id == nil ? "\(what.name) couldn't be shared. Is it still open?" : nil
-        await refreshMoreToShare()
+        guard isOpen(side) else { return }
+        if let id { rooms[side, default: InRoom()].shared.append(AlsoShared(surfaceID: id, what: what)) }
+        rooms[side, default: InRoom()].note = id != nil ? nil : whyNotIn(side) ?? "\(what.name) couldn't be shared. Is it still open?"
+        await refreshMoreToShare(side)
     }
 
-    func stopAlsoSharing(_ shared: AlsoShared) async {
-        videoSender.stopSharing(shared.surfaceID)
-        alsoShared.removeAll { $0 == shared }
-        alsoShareNote = nil
-        await refreshMoreToShare()
+    func stopAlsoSharing(_ shared: AlsoShared, in side: RoomSide = .mine) async {
+        engine(side).stopSharing(shared.surfaceID)
+        rooms[side]?.shared.removeAll { $0 == shared }
+        rooms[side]?.note = nil
+        await refreshMoreToShare(side)
+    }
+
+    /// Talk, or stop talking. macOS asks for the microphone the first time.
+    func toggleTalking(in side: RoomSide = .friends) async {
+        let wanted = !inRoom(side).isTalking
+        guard isOpen(side) else { return }
+        if wanted, await !mayHearMe() {
+            rooms[side, default: InRoom()].note = "xDive can't use your microphone. Turn it on in System Settings > Privacy & Security > Microphone."
+            return
+        }
+        guard isOpen(side) else { return }
+        engine(side).setTalking(wanted)
+        let isTalking = engine(side).isTalking
+        rooms[side, default: InRoom()].isTalking = isTalking
+        rooms[side]?.note = wanted && !isTalking ? whyNotIn(side) : nil
+    }
+
+    private func whyNotIn(_ side: RoomSide) -> String? {
+        guard engine(side).ready else { return "Still joining. Try again in a moment." }
+        return side == .mine || guestRoom.mayPoint ? nil : "Your link only lets you watch and listen. Ask for one that lets you join in."
+    }
+
+    /// What the others in this room show opens in the viewer, the first time by itself.
+    private func showScreens(_ side: RoomSide) {
+        var hasShown = false
+        let room = engine(side)
+        room.onScreens = { [weak self, weak room] screens in
+            guard let self, let room, let appState else { return }
+            screensSeen[side] = screens.map { screen in
+                let name = screen.name ?? "Your friend"
+                let view = {
+                    RoomPointerView(RoomScreenView(screen), others: room.others, surfaceID: screen.surfaceID,
+                                    mayPoint: { room.mayPoint }, show: { room.show($0, on: screen) })
+                }
+                guard let size = screen.size else { return SharedScreen(id: screen.id, name: name, view: view) }
+                return SharedScreen(id: screen.id, name: name, size: size, view: view)
+            }
+            appState.actorSurfaceHub.shared = screensSeen.values.flatMap { $0 }
+            guard !hasShown, !screens.isEmpty else { return }
+            hasShown = true
+            if side == .friends { joinNote = "You're in the room." }
+            appState.onOpenSurfaceViewer?([])
+        }
+    }
+
+    /// Nothing of this room is left on this Mac.
+    private func left(_ side: RoomSide) {
+        rooms[side] = nil
+        screensSeen[side] = nil
+        appState?.actorSurfaceHub.shared = screensSeen.values.flatMap { $0 }
     }
 
     /// Stops a share the person did not stop, and says why.
@@ -936,23 +1012,7 @@ final class LiveSurfaceShareController: ObservableObject {
     }
 
     private func joinRoom(_ link: RoomFragmentLink) {
-        var hasShown = false
-        guestRoom.onScreens = { [weak self] screens in
-            guard let self, let appState else { return }
-            appState.actorSurfaceHub.shared = screens.map { screen in
-                let name = screen.name ?? "Your friend"
-                let view = { [guestRoom = self.guestRoom] in
-                    RoomPointerView(RoomScreenView(screen), others: guestRoom.others, surfaceID: screen.surfaceID,
-                                    mayPoint: { guestRoom.mayPoint }, show: { guestRoom.show($0, on: screen) })
-                }
-                guard let size = screen.size else { return SharedScreen(id: screen.id, name: name, view: view) }
-                return SharedScreen(id: screen.id, name: name, size: size, view: view)
-            }
-            guard !hasShown, !screens.isEmpty else { return }
-            hasShown = true
-            joinNote = "You're in the room."
-            appState.onOpenSurfaceViewer?([])
-        }
+        showScreens(.friends)
         guestRoom.onWrongHost = { [weak self] in
             self?.leaveRoom()
             self?.joinError = "This isn't the person your link came from. Ask them for a new link."
@@ -968,48 +1028,10 @@ final class LiveSurfaceShareController: ObservableObject {
         joinNote = "Joining. The screen opens as soon as somebody shares one."
     }
 
-    /// Talk, or stop talking. macOS asks for the microphone the first time.
-    func toggleTalking() async {
-        let wanted = !isTalking
-        guard isInFriendsRoom else { return }
-        if wanted, await !mayHearMe() {
-            joinError = "xDive can't use your microphone. Turn it on in System Settings > Privacy & Security > Microphone."
-            return
-        }
-        guestRoom.setTalking(wanted)
-        isTalking = guestRoom.isTalking
-        joinError = wanted && !isTalking ? "Your link only lets you watch and listen. Ask for one that lets you join in." : nil
-    }
-
-    /// Shares what is chosen above in the friend's room too, or stops it. The friend's screen stays.
-    func toggleSharingInRoom() async {
-        guard isInFriendsRoom else { return }
-        if let id = sharedInRoom {
-            guestRoom.stopSharing(id)
-            sharedInRoom = nil
-            return
-        }
-        let name = ownerShareLabel
-        let id = await guestRoom.share(
-            scopeID: selectedScopeID, scopeTarget: selectedScopeTarget.isEmpty ? nil : selectedScopeTarget,
-            title: friendFacingTarget ?? "Screen", // never the window's own title
-            keepOut: keepsOutOfWholeScreen ? keepOutInputs : ScreenKeepOutInputs()
-        ) { [weak self] _ in
-            self?.sharedInRoom = nil
-            self?.joinError = "\(name) closed, so it isn't shared any more."
-        }
-        guard isInFriendsRoom else { return }
-        sharedInRoom = id
-        joinError = id != nil ? nil : guestRoom.mayPoint ? whyNothing(name)
-            : "Your link only lets you watch and listen. Ask for one that lets you join in."
-    }
-
     func leaveRoom() {
         guestRoom.stop()
-        isTalking = false
-        sharedInRoom = nil
-        appState?.actorSurfaceHub.shared = []
         isInFriendsRoom = false
+        left(.friends)
         joinNote = nil
     }
 
@@ -1251,7 +1273,7 @@ final class LiveSurfaceShareController: ObservableObject {
         ]
         if active {
             ctrl.roomID = "room-4821-live"
-            ctrl.alsoShared = [AlsoShared(surfaceID: "surf-notes", what: MoreToShare(scopeID: "window", target: "7", name: "Notes: Plan for the week", title: "Notes"))]
+            ctrl.rooms[.mine] = InRoom(shared: [AlsoShared(surfaceID: "surf-notes", what: MoreToShare(scopeID: "window", target: "7", name: "Notes: Plan for the week", title: "Notes"))])
             ctrl.hostURL = "https://join.goxdive.com/r/room-4821-live#t=host-cap&k=preview-e2ee-key&m=host"
             ctrl.shareLink = "https://join.goxdive.com/r/room-4821-live#t=default-cap&k=preview-e2ee-key"
         }
@@ -1454,7 +1476,10 @@ struct LiveSurfaceShareView: View {
                 targetPickerRow.disabled(controller.isLive)
             }
 
-            if controller.isLive { alsoShareRows }
+            if controller.isLive {
+                SettingsRow(title: "Your voice") { talkButton(.mine) }
+                alsoShareRows(.mine)
+            }
 
             // Only for a whole screen. It can change while the share runs, so it is not disabled when live.
             if controller.keepsOutOfWholeScreen {
@@ -1484,33 +1509,44 @@ struct LiveSurfaceShareView: View {
             .padding(.bottom, 10)
     }
 
-    /// More screens and windows in the same room, each with its own Stop.
+    private func talkButton(_ side: RoomSide) -> some View {
+        let isTalking = controller.inRoom(side).isTalking
+        return ScreenLookTactileButton(
+            title: isTalking ? "Mute" : "Talk", variant: .secondary,
+            accessibilityLabelText: isTalking ? "Turn your microphone off" : "Talk to the room"
+        ) {
+            Task { await controller.toggleTalking(in: side) }
+        }
+    }
+
+    /// Cameras, screens and windows in this room, each with its own Stop.
     @ViewBuilder
-    private var alsoShareRows: some View {
-        ForEach(controller.alsoShared) { shared in
+    private func alsoShareRows(_ side: RoomSide) -> some View {
+        let room = controller.inRoom(side)
+        ForEach(room.shared) { shared in
             SettingsRow(title: shared.what.name) {
                 ScreenLookTactileButton(title: "Stop", variant: .secondary, accessibilityLabelText: "Stop sharing \(shared.what.name)") {
-                    Task { await controller.stopAlsoSharing(shared) }
+                    Task { await controller.stopAlsoSharing(shared, in: side) }
                 }
             }
         }
-        SettingsRow(title: "Also share") {
+        SettingsRow(title: side == .mine ? "Also share" : "Share") {
             Picker("", selection: Binding<MoreToShare?>(
                 get: { nil },
-                set: { what in if let what { Task { await controller.alsoShare(what) } } }
+                set: { what in if let what { Task { await controller.alsoShare(what, in: side) } } }
             )) {
-                Text("Pick a screen or window").tag(MoreToShare?.none)
-                ForEach(controller.moreToShare) { what in Text(what.name).tag(MoreToShare?.some(what)) }
+                Text("Pick a camera, screen or window").tag(MoreToShare?.none)
+                ForEach(room.more) { what in Text(what.name).tag(MoreToShare?.some(what)) }
             }
             .labelsHidden()
-            .frame(width: 216)
-            .accessibilityLabel("Also share")
+            .frame(width: 236)
+            .accessibilityLabel(side == .mine ? "Also share" : "Share in the room")
         }
-        .task { await controller.refreshMoreToShare() }
+        .task { await controller.refreshMoreToShare(side) }
         .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)) { _ in
-            Task { await controller.refreshMoreToShare() }
+            Task { await controller.refreshMoreToShare(side) }
         }
-        if let note = controller.alsoShareNote { noteText(note) }
+        if let note = room.note { noteText(note) }
     }
 
     /// "Keep out of the picture": the open apps and their windows, each with a switch.
@@ -1746,19 +1782,7 @@ struct LiveSurfaceShareView: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
                     if controller.isInFriendsRoom {
-                        let isShared = controller.sharedInRoom != nil
-                        ScreenLookTactileButton(
-                            title: isShared ? "Stop sharing" : "Share", variant: .secondary,
-                            accessibilityLabelText: isShared ? "Stop sharing your screen in the room" : "Share your screen in the room"
-                        ) {
-                            Task { await controller.toggleSharingInRoom() }
-                        }
-                        ScreenLookTactileButton(
-                            title: controller.isTalking ? "Mute" : "Talk", variant: .secondary,
-                            accessibilityLabelText: controller.isTalking ? "Turn your microphone off" : "Talk to the room"
-                        ) {
-                            Task { await controller.toggleTalking() }
-                        }
+                        talkButton(.friends)
                         ScreenLookTactileButton(title: "Leave", variant: .secondary, accessibilityLabelText: "Leave the room") {
                             controller.leaveRoom()
                         }
@@ -1796,6 +1820,7 @@ struct LiveSurfaceShareView: View {
             }
         .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
             .padding(.vertical, SettingsMetrics.rowVerticalPadding)
+            if controller.isInFriendsRoom { alsoShareRows(.friends) }
         }
     }
 

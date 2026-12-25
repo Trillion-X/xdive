@@ -1,19 +1,22 @@
 import AppKit
 import CoreVideo
 import Foundation
+import SharedCameraBus
 @preconcurrency import WebRTC
 
-/// One window or display this Mac shares in a room: its capture, its picture, and what the owner keeps out of it.
+/// One window, display or camera this Mac shares in a room: its capture, its picture, and what the owner keeps out of it.
 /// A room has any number of these (RoomVideoSender.shares).
 @MainActor
 final class RoomSharedScreen {
     let surfaceID: String
     private let tracks: [RoomPictureWay: RTCVideoTrack]
     private let backend: any ActorSurfaceBufferCaptureBackend
+    private let camera: () -> any CameraCaptureBackend
     private let sink: RoomPictureSink
     private var token: ActorSurfaceStreamToken?
     private var windowID: CGWindowID?
     private var displayID: CGDirectDisplayID?
+    private var isCamera = false
     private var isStopped = false
     /// The keep-out choice in force, and the watch that looks again when apps change.
     private var keepOutNow: ScreenKeepOutInputs
@@ -24,8 +27,8 @@ final class RoomSharedScreen {
     private let onEnded: @MainActor (String) -> Void
 
     init(surfaceID: String, keepOut: ScreenKeepOutInputs, factory: RTCPeerConnectionFactory,
-         backend: any ActorSurfaceBufferCaptureBackend, onEnded: @escaping @MainActor (String) -> Void) {
-        (self.surfaceID, self.backend, self.onEnded, keepOutNow) = (surfaceID, backend, onEnded, keepOut)
+         backend: any ActorSurfaceBufferCaptureBackend, camera: @escaping () -> any CameraCaptureBackend, onEnded: @escaping @MainActor (String) -> Void) {
+        (self.surfaceID, self.backend, self.camera, self.onEnded, keepOutNow) = (surfaceID, backend, camera, onEnded, keepOut)
         // The shared encoder knows itself how a screen is sent best. WebRTC's own ones have to be told that it is one.
         let sources = RoomPictureWay.allCases.map { way in (way, factory.videoSource(forScreenCast: way == .own)) }
         tracks = Dictionary(uniqueKeysWithValues: sources.map { way, source in (way, factory.videoTrack(with: source, trackId: "xdive-screen-\(surfaceID)-\(way)")) })
@@ -57,6 +60,9 @@ final class RoomSharedScreen {
                     onBuffer: onBuffer, onEnded: onEnded
                 )
             }
+        } else if scopeID == "camera" {
+            isCamera = true
+            token = await RoomCamera.start(chosen, backend: camera(), onBuffer: onBuffer, onEnded: onEnded)
         } else if let display = RoomVideoSender.displayID(scopeID: scopeID, scopeTarget: scopeTarget) {
             displayID = display
             token = await backend.startDisplayBufferStream(
@@ -76,7 +82,7 @@ final class RoomSharedScreen {
             sink.hold()
             Task { @MainActor [weak self] in await self?.applyKeepOut() }
         }
-        startKeepOutWatch()
+        if !isCamera { startKeepOutWatch() }
         return true
     }
 
@@ -111,7 +117,7 @@ final class RoomSharedScreen {
     /// The owner's choice for a whole screen: applied now, and looked at again when apps open or close and on a slow
     /// check (a new app's first window). A failure stops the share; the old filter is never kept.
     func setKeepOut(_ inputs: ScreenKeepOutInputs) {
-        guard windowID == nil else { return } // a shared window shows only itself
+        guard windowID == nil, !isCamera else { return } // these show only themselves
         if inputs != keepOutNow { sink.hold() }
         keepOutNow = inputs
         Task { @MainActor [weak self] in await self?.applyKeepOut() }

@@ -6,6 +6,7 @@ import Testing
 import WebRTC
 @testable import XdiveApp
 import XdiveClient
+import SharedCameraBus
 import XdiveCore
 
 // MARK: - Hermetic Test Doubles for Live Media Producer
@@ -396,34 +397,34 @@ private let roomKey = String(repeating: "A", count: 43)
             }
         )
         await share.refreshMoreToShare()
-        #expect(share.moreToShare.isEmpty, "nothing to add before the room is open")
+        #expect(share.inRoom(.mine).more.isEmpty, "nothing to add before the room is open")
         #expect(await share.startSharing())
         for _ in 0..<40 where !share.isStreamingMedia { try await Task.sleep(for: .milliseconds(50)) }
         await share.refreshMoreToShare()
-        #expect(share.moreToShare.filter { $0.scopeID == "window" }.map(\.name) == ["Notes: Diary", "Maps"])
-        let notes = try #require(share.moreToShare.first { $0.target == "7" })
+        #expect(share.inRoom(.mine).more.filter { $0.scopeID == "window" }.map(\.name) == ["Notes: Diary", "Maps"])
+        let notes = try #require(share.inRoom(.mine).more.first { $0.target == "7" })
         #expect(notes.title == "Notes", "friends never see a window's own title")
 
-        for _ in 0..<40 where share.alsoShared.isEmpty { // the room is still being joined at first
+        for _ in 0..<40 where share.inRoom(.mine).shared.isEmpty { // the room is still being joined at first
             await share.alsoShare(notes)
             try await Task.sleep(for: .milliseconds(50))
         }
-        #expect(share.alsoShared.map(\.what) == [notes] && share.alsoShareNote == nil)
-        #expect(!share.moreToShare.contains(notes), "what is shown already is not offered again")
+        #expect(share.inRoom(.mine).shared.map(\.what) == [notes] && share.inRoom(.mine).note == nil)
+        #expect(!share.inRoom(.mine).more.contains(notes), "what is shown already is not offered again")
 
-        await share.stopAlsoSharing(try #require(share.alsoShared.first))
-        #expect(share.alsoShared.isEmpty && share.isSharing && share.isStreamingMedia, "the first screen goes on")
-        #expect(share.moreToShare.contains(notes))
+        await share.stopAlsoSharing(try #require(share.inRoom(.mine).shared.first))
+        #expect(share.inRoom(.mine).shared.isEmpty && share.isSharing && share.isStreamingMedia, "the first screen goes on")
+        #expect(share.inRoom(.mine).more.contains(notes))
 
         await share.alsoShare(notes)
         screen.windowEnded?("closed")
-        for _ in 0..<40 where !share.alsoShared.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
-        #expect(share.alsoShared.isEmpty && share.isSharing)
-        #expect(share.alsoShareNote == "Notes: Diary closed, so it isn't shared any more.")
+        for _ in 0..<40 where !share.inRoom(.mine).shared.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(share.inRoom(.mine).shared.isEmpty && share.isSharing)
+        #expect(share.inRoom(.mine).note == "Notes: Diary closed, so it isn't shared any more.")
 
         await share.alsoShare(notes)
         #expect(await share.stopSharing())
-        #expect(share.alsoShared.isEmpty && share.moreToShare.isEmpty && share.alsoShareNote == nil && !video.isRunning)
+        #expect(share.inRoom(.mine).shared.isEmpty && share.inRoom(.mine).more.isEmpty && share.inRoom(.mine).note == nil && !video.isRunning)
     }
 
     @MainActor
@@ -451,22 +452,71 @@ private let roomKey = String(repeating: "A", count: 43)
     @MainActor
     @Test func talkingNeedsTheMicrophoneAndALinkThatLetsYouJoinIn() async {
         var mayHearMe = false
+        let friends = RoomVideoSender(room: QuietRoom())
         let share = LiveSurfaceShareController(
-            guestRoom: RoomVideoSender(room: QuietRoom()), mayHearMe: { mayHearMe }, transport: { _ in [:] }, openURL: { _ in false })
+            guestRoom: friends, mayHearMe: { mayHearMe }, transport: { _ in [:] }, openURL: { _ in false })
+        var room: InRoom { share.inRoom(.friends) }
         await share.toggleTalking()
-        #expect(!share.isTalking && share.joinError == nil) // in no room
+        #expect(!room.isTalking && room.note == nil) // in no room
         share.joinLinkDraft = "https://join.example/r/room-1#t=pass&k=\(roomKey)"
         #expect(share.joinSharedScreen())
         await share.toggleTalking()
-        #expect(!share.isTalking && share.joinError?.contains("microphone") == true)
-        // The room has not said that this person may join in.
+        #expect(!room.isTalking && room.note?.contains("microphone") == true)
         mayHearMe = true
         await share.toggleTalking()
-        #expect(!share.isTalking && share.joinError?.contains("only lets you watch") == true)
-        share.joinError = nil
-        await share.toggleSharingInRoom()
-        #expect(share.sharedInRoom == nil && share.joinError?.contains("only lets you watch") == true)
+        if !friends.ready { #expect(!room.isTalking && room.note?.contains("Still joining") == true) }
+        for _ in 0..<100 where !friends.ready { try? await Task.sleep(for: .milliseconds(50)) }
+        // The room has not said that this person may join in.
+        await share.toggleTalking()
+        #expect(!room.isTalking && room.note?.contains("only lets you watch") == true)
+        await share.alsoShare(MoreToShare(scopeID: "display", target: "Main Display", name: "Main Display", title: "Main Display"), in: .friends)
+        #expect(room.shared.isEmpty && room.note?.contains("only lets you watch") == true)
         share.leaveRoom()
+        #expect(room.note == nil && room.more.isEmpty)
+    }
+
+    /// The owner of the room is seen and heard too: a camera is one more shared picture, and its light goes off with it.
+    @MainActor
+    @Test func theHostShowsACameraAndTalks() async throws {
+        let camera = StandInCamera()
+        var maySeeMe = false
+        let video = RoomVideoSender(captureBackend: MockCaptureBackend(), camera: { camera }, room: QuietRoom())
+        let share = LiveSurfaceShareController(
+            videoSender: video, mayHearMe: { true }, maySeeMe: { maySeeMe }, openCameras: { camera.availableDevices() }, openWindows: { [] },
+            transport: { _ in
+                ["ok": true, "room_id": "room-1", "signal_url": "https://join.example", "host_token": "h",
+                 "public_url": "https://join.example/r/room-1#t=p", "reach_scope": "global", "e2ee_key": roomKey]
+            }
+        )
+        var room: InRoom { share.inRoom(.mine) }
+        #expect(await share.startSharing())
+        for _ in 0..<40 where !share.isStreamingMedia { try await Task.sleep(for: .milliseconds(50)) }
+        await share.refreshMoreToShare()
+        let desk = try #require(room.more.first)
+        #expect(desk.name == "Desk Camera" && desk.title == "Camera", "friends don't see which camera it is")
+
+        await share.alsoShare(desk)
+        #expect(room.shared.isEmpty && camera.starts == 0 && room.note?.contains("Camera.") == true)
+        maySeeMe = true
+        for _ in 0..<40 where room.shared.isEmpty { // the room is still being joined at first
+            await share.alsoShare(desk)
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(room.shared.map(\.what) == [desk] && camera.isRunning && room.note == nil)
+
+        share.setKeptOutWindow(99, true)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(camera.isRunning && room.shared.count == 1, "what stays out of a screen is nothing to a camera")
+
+        await share.toggleTalking(in: .mine)
+        #expect(room.isTalking && video.isTalking)
+        await share.toggleTalking(in: .mine)
+        #expect(!room.isTalking && !video.isTalking)
+
+        await share.stopAlsoSharing(try #require(room.shared.first))
+        for _ in 0..<40 where camera.isRunning { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(!camera.isRunning && share.isStreamingMedia, "the light is off and the screen goes on")
+        #expect(await share.stopSharing())
     }
 
     @MainActor
@@ -637,4 +687,20 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(ended == "window closed")
         #expect(screen.startedDisplayCalls == 0 && !sender.isRunning, "the screen was sent after the window closed")
     }
+}
+
+private final class StandInCamera: CameraCaptureBackend, @unchecked Sendable {
+    private(set) var isRunning = false
+    private(set) var starts = 0
+    var activeDeviceUID: String?
+    var currentFPS = 30.0
+    var activeSessionCount: Int { isRunning ? 1 : 0 }
+    func availableDevices() -> [CameraDeviceDescriptor] {
+        [CameraDeviceDescriptor(uniqueID: "cam-1", localizedName: "Desk Camera", modelID: "stand-in", isBuiltIn: false, isExternal: true)]
+    }
+    func start(device: CameraDeviceDescriptor, config: CameraBusConfig, onFrame: @escaping @Sendable (CVPixelBuffer, Double) -> Void) throws {
+        (isRunning, starts) = (true, starts + 1)
+    }
+    func setTargetFPS(_ fps: Double) {}
+    func stopAndRelease() { isRunning = false }
 }

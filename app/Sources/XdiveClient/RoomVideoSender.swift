@@ -3,6 +3,7 @@
 // answer is checked before it is applied, and a picture goes only on a connection whose answer was checked.
 // Cursors and drawings ride the same connections (room-messages.md); the daemon seals and opens them.
 
+import SharedCameraBus
 import AppKit
 import CoreGraphics
 import CoreVideo
@@ -570,6 +571,7 @@ public final class RoomVideoSender {
     }
 
     private let captureBackend: any ActorSurfaceBufferCaptureBackend
+    private let camera: () -> any CameraCaptureBackend
     private let room: any RoomVideoRoomTransport
     private let factory: RTCPeerConnectionFactory
     /// Proves that this Mac is the host its links name. Read off the main thread, once.
@@ -584,7 +586,8 @@ public final class RoomVideoSender {
     private var hostID: String?
     private var hostFingerprint: String?
     private var joinStarted = false
-    private var ready = false
+    /// The room answered: from here on it is known who is there and what this person may do.
+    public private(set) var ready = false
     private var pendingEvents: [RoomEvent] = []
     /// One ordered queue per person for their offers, answers and candidates (see receive).
     private lazy var personQueues = RoomKeyedQueues<RoomPersonWork> { [weak self] work in
@@ -613,6 +616,7 @@ public final class RoomVideoSender {
     private var tickCount = 0
     public init(
         captureBackend: any ActorSurfaceBufferCaptureBackend = ScreenCaptureKitSurfaceBackend.shared,
+        camera: @escaping () -> any CameraCaptureBackend = { AVCaptureSessionBackend() },
         room: any RoomVideoRoomTransport = URLSessionRoomVideoTransport(),
         personKeyFile: URL? = nil,
         guestKeys: URL? = nil
@@ -621,6 +625,7 @@ public final class RoomVideoSender {
         self.guestKeys = guestKeys
         personKey = Task.detached { personKeyFile.flatMap { try? RoomPersonKey.kept(in: $0) } }
         self.captureBackend = captureBackend
+        self.camera = camera
         self.room = room
         self.factory = RTCPeerConnectionFactory(
             encoderFactory: SharedVideoEncoder(),
@@ -662,7 +667,7 @@ public final class RoomVideoSender {
         }
         guard started, run == self.run else { return nil }
         do {
-            _ = try await post(target, "surfaces", ["surface_id": id, "kind": scopeID == "window" ? "window" : "display", "title": title, "acl_mode": "draw"])
+            _ = try await post(target, "surfaces", ["surface_id": id, "kind": ["window", "camera"].contains(scopeID) ? scopeID : "display", "title": title, "acl_mode": "draw"])
         } catch {
             stopSharing(id)
             return nil
@@ -690,7 +695,7 @@ public final class RoomVideoSender {
     /// Kept in `shares` from the start, so a stop or a keep-out choice made while the capture starts reaches it.
     private func capture(_ id: String, scopeID: String, scopeTarget: String?, keepOut: ScreenKeepOutInputs,
                          onEnded: @escaping @MainActor (String) -> Void) async -> Bool {
-        let share = RoomSharedScreen(surfaceID: id, keepOut: keepOut, factory: factory, backend: captureBackend, onEnded: onEnded)
+        let share = RoomSharedScreen(surfaceID: id, keepOut: keepOut, factory: factory, backend: captureBackend, camera: camera, onEnded: onEnded)
         shares[id] = share
         let started = await share.start(actorID: isGuest ? selfID : target?.actorID ?? "", scopeID: scopeID, scopeTarget: scopeTarget)
         if !started, shares[id] === share { shares[id] = nil }

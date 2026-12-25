@@ -354,6 +354,8 @@ public final class AVCaptureSessionBackend: NSObject, CameraCaptureBackend, AVCa
         if config.resolution.width <= 640 && config.resolution.height <= 480,
            captureSession.canSetSessionPreset(.vga640x480) {
             captureSession.sessionPreset = .vga640x480
+        } else if config.resolution.width >= 1280, captureSession.canSetSessionPreset(.hd1280x720) {
+            captureSession.sessionPreset = .hd1280x720
         } else if captureSession.canSetSessionPreset(.medium) {
             captureSession.sessionPreset = .medium
         }
