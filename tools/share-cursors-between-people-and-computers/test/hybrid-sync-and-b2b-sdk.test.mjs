@@ -230,7 +230,7 @@ test('signed capability tokens and envelopes verify cleanly and reject 1-byte ta
   const token = issueRoomCapabilityToken({
     roomId: 'room:court-1',
     spaceId: 'space:ethos',
-    actorId: 'coach:jibran',
+    actorId: 'coach:ana',
     actorKind: 'person',
     role: 'member',
     capabilities: ['read', 'write'],
@@ -245,7 +245,7 @@ test('signed capability tokens and envelopes verify cleanly and reject 1-byte ta
     requiredCapability: 'write',
     now: now + 1000,
   });
-  assert.equal(claims.actorId, 'coach:jibran');
+  assert.equal(claims.actorId, 'coach:ana');
 
   // Expired token rejected
   assert.throws(
@@ -263,7 +263,7 @@ test('signed capability tokens and envelopes verify cleanly and reject 1-byte ta
   // Valid signed envelope
   const env = signSyncEnvelope(
     { op: 'update_cursor', payload: { x: 412, y: 220, pinched: false } },
-    { secret, roomId: 'room:court-1', spaceId: 'space:ethos', actorId: 'coach:jibran', seq: 1, sentAt: now, capabilityToken: token }
+    { secret, roomId: 'room:court-1', spaceId: 'space:ethos', actorId: 'coach:ana', seq: 1, sentAt: now, capabilityToken: token }
   );
   assert.equal(verifySyncEnvelope(env, { secret, expectedRoomId: 'room:court-1', requireCapabilityToken: true, now }).ok, true);
 
@@ -341,7 +341,7 @@ test('tailscale_p2p delivers signed deltas over Tailscale mesh, tracks peer RTT,
 
   const peerA = new TailscaleP2PTransport({
     roomId: 'room:mesh',
-    actorId: 'jibran',
+    actorId: 'ana',
     secret,
     localAddress: '100.64.1.10:7777',
   });
@@ -364,7 +364,7 @@ test('tailscale_p2p delivers signed deltas over Tailscale mesh, tracks peer RTT,
     peerId: 'alec-mac',
     actorId: 'alec',
     address: '100.64.1.20:7777',
-    sendFn: (env) => peerB.receiveEnvelope(env, { fromAddress: '100.64.1.10:7777', fromPeerId: 'jibran-mac' }),
+    sendFn: (env) => peerB.receiveEnvelope(env, { fromAddress: '100.64.1.10:7777', fromPeerId: 'ana-mac' }),
     pingFn: async () => 4.2,
   });
 
@@ -459,7 +459,7 @@ test('hybrid_failover prefers zero-COGS tailscale_p2p, fails over cleanly to clo
   const hybrid = createSyncTransport({
     mode: 'hybrid_failover',
     roomId: 'room:hybrid-1',
-    actorId: 'jibran',
+    actorId: 'ana',
     secret,
     localAddress: '100.64.2.1:7777',
     cloudStoreAdapter: sharedCloud,
@@ -525,7 +525,7 @@ test('local_only privacy enforcement blocks peers, cloud adapters, and network e
     LocalOnlyPrivacyError
   );
 
-  const local = createSyncTransport({ mode: 'local_only', roomId: 'room:private', actorId: 'jibran' });
+  const local = createSyncTransport({ mode: 'local_only', roomId: 'room:private', actorId: 'ana' });
   assert.throws(() => local.addPeer({ peerId: 'p1', address: '100.64.0.2' }), LocalOnlyPrivacyError);
   await assert.rejects(() => local.pullCloudDeltas(), LocalOnlyPrivacyError);
   await assert.rejects(() => local.saveCloudSnapshot({}), LocalOnlyPrivacyError);
@@ -585,7 +585,7 @@ test('B2B SDK mount/unmount, pointer-events:none overlay, N x N visibility matri
     transport: 'local_only',
     localActor: { actorId: 'student:alex', actorKind: 'person', label: 'Alex', color: '#38bdf8' },
     actors: [
-      { actorId: 'coach:jibran', actorKind: 'person', label: 'Coach', color: '#22c55e' },
+      { actorId: 'coach:ana', actorKind: 'person', label: 'Coach', color: '#22c55e' },
       { actorId: 'ai:biomech', actorKind: 'ai', label: 'Swing AI', color: '#f59e0b' },
     ],
     autoStartLoop: false,
@@ -601,11 +601,11 @@ test('B2B SDK mount/unmount, pointer-events:none overlay, N x N visibility matri
   layer.on('gesture', (g) => events.push(g));
   layer.on('voice:state', (v) => events.push(v));
 
-  await layer.updateCursor({ actorId: 'coach:jibran', x: 200, y: 150, timestamp: clock });
+  await layer.updateCursor({ actorId: 'coach:ana', x: 200, y: 150, timestamp: clock });
   await layer.updateCursor({ actorId: 'ai:biomech', x: 400, y: 300, timestamp: clock });
   await layer.pinCard({
     cardId: 'card:coach',
-    actorId: 'coach:jibran',
+    actorId: 'coach:ana',
     title: 'Split Step',
     body: 'Land before opponent contact',
     x: 210,
@@ -626,22 +626,22 @@ test('B2B SDK mount/unmount, pointer-events:none overlay, N x N visibility matri
   // N x N per-actor visibility matrix: student hides AI, while coach STILL sees AI!
   layer.setActorVisibility('student:alex', 'ai:biomech', false);
   assert.equal(layer.isActorVisible('student:alex', 'ai:biomech'), false);
-  assert.equal(layer.isActorVisible('coach:jibran', 'ai:biomech'), true);
+  assert.equal(layer.isActorVisible('coach:ana', 'ai:biomech'), true);
   assert.equal(layer.getCards('student:alex').length, 1);
   assert.equal(layer.getCards('student:alex')[0].cardId, 'card:coach');
-  assert.equal(layer.getCards('coach:jibran').length, 2);
+  assert.equal(layer.getCards('coach:ana').length, 2);
   assert.equal(layer.getCursors('student:alex').length, 1);
 
   const matrix = layer.getVisibilityMatrix();
   assert.equal(matrix['student:alex']['ai:biomech'], false);
-  assert.equal(matrix['coach:jibran']['ai:biomech'], true);
+  assert.equal(matrix['coach:ana']['ai:biomech'], true);
 
   // Shorthand setActorVisibility(targetId, true) re-enables for localActor
   layer.setActorVisibility('ai:biomech', true);
   assert.equal(layer.getCards('student:alex').length, 2);
 
   // Voice & gesture event bus
-  await layer.emitVoiceState({ actorId: 'coach:jibran', state: 'speaking', cue: 'Good recovery step!', level: 0.8 });
+  await layer.emitVoiceState({ actorId: 'coach:ana', state: 'speaking', cue: 'Good recovery step!', level: 0.8 });
   layer.emitGesture({ actorId: 'student:alex', gesture: 'pinch_zoom', x: 300, y: 200 });
   assert.equal(events.length, 2);
 
@@ -672,13 +672,13 @@ test('B2B SDK mount/unmount, pointer-events:none overlay, N x N visibility matri
 
   // Dissolve actor removes their cursor & cards immediately
   await layer.dissolveActor('ai:biomech', { reason: 'session_ended' });
-  assert.equal(layer.isActorVisible('coach:jibran', 'ai:biomech'), false);
-  assert.equal(layer.getCards('coach:jibran').length, 1);
+  assert.equal(layer.isActorVisible('coach:ana', 'ai:biomech'), false);
+  assert.equal(layer.getCards('coach:ana').length, 1);
 
   // Fail-closed: dangling approval resolves to 'stop' on unmount and DOM is cleaned up
   const danglingPromise = layer.requestApproval({
     requestId: 'req-dangling',
-    actorId: 'coach:jibran',
+    actorId: 'coach:ana',
     action: 'export_clip',
     summary: 'Export clip?',
   });
@@ -717,7 +717,7 @@ test('Ethos School of Tennis live coaching embed example runs end-to-end on tail
 
       // Coach cursor & voice cue arrived on student's screen
       const voiceStates = session.studentLayer.getVoiceStates();
-      assert.ok(voiceStates.some((v) => v.actorId === 'coach:jibran' && v.cue.includes('Unit turn')));
+      assert.ok(voiceStates.some((v) => v.actorId === 'coach:ana' && v.cue.includes('Unit turn')));
 
       // Approval gate approved slow-mo playback change cleanly
       assert.equal(session.approval.decision, 'allow');

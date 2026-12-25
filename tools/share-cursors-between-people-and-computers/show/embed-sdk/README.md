@@ -13,7 +13,7 @@ const layer = mountXdiveLayer({
   roomId: 'room:ethos-court-1',
   secret: process.env.ROOM_HMAC_SECRET,
   actors: [
-    { actorId: 'coach:jibran', actorKind: 'person', label: 'Coach Jibran', color: '#22c55e' },
+    { actorId: 'coach:ana', actorKind: 'person', label: 'Coach Ana', color: '#22c55e' },
     { actorId: 'ai:biomech', actorKind: 'ai', label: 'Swing AI', color: '#f59e0b' },
   ],
 });

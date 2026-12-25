@@ -110,7 +110,7 @@
       "tools/screens/show/screen-layer-host/types.ts"
     ],
     "single_camera_verified_in_code": true,
-    "question_for_jibran": "Is graph-canvas CanvasCamera (tools/graph-canvas/show/camera-math.ts) the single canonical canvas camera every layer uses across desktop, mobile, and embedded boards?",
+    "question": "Is graph-canvas CanvasCamera (tools/graph-canvas/show/camera-math.ts) the single canonical canvas camera every layer uses across desktop, mobile, and embedded boards?",
     "awaiting_human_confirmation": true
   }
 }

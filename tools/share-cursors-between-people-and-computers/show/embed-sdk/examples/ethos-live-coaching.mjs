@@ -27,7 +27,7 @@ export async function runEthosLiveCoachingSession({
 
   const actors = [
     { actorId: 'student:alex', actorKind: 'person', label: 'Alex (Student)', color: '#38bdf8', role: 'owner' },
-    { actorId: 'coach:jibran', actorKind: 'person', label: 'Coach Jibran', color: '#22c55e', role: 'member' },
+    { actorId: 'coach:ana', actorKind: 'person', label: 'Coach Ana', color: '#22c55e', role: 'member' },
     { actorId: 'ai:ethos-biomech', actorKind: 'ai', label: 'Ethos Swing AI', color: '#f59e0b', role: 'member' },
   ];
 
@@ -107,7 +107,7 @@ export async function runEthosLiveCoachingSession({
     });
     studentLayer.transport.addPeer({
       peerId: 'peer:coach-mac',
-      actorId: 'coach:jibran',
+      actorId: 'coach:ana',
       actorKind: 'person',
       address: coachAddress,
       sendFn: (envelope) => coachLayer.transport.receiveP2PEnvelope(envelope, {
@@ -125,8 +125,8 @@ export async function runEthosLiveCoachingSession({
     metadata: { stroke: 'forehand', court: 'Court 1' },
   });
 
-  await coachLayer.updateCursor({ x: 320, y: 460, label: 'Coach Jibran' });
-  await coachLayer.updateCursor({ x: 610, y: 290, label: 'Coach Jibran', pinched: true });
+  await coachLayer.updateCursor({ x: 320, y: 460, label: 'Coach Ana' });
+  await coachLayer.updateCursor({ x: 610, y: 290, label: 'Coach Ana', pinched: true });
 
   // 4. Coach drops live swing-plane line annotation onto student's screen
   const swingPlaneCard = await coachLayer.pinCard({
@@ -179,7 +179,7 @@ export async function runEthosLiveCoachingSession({
 
   // 7. Inline Allow / Stop approval gate before coach changes student's playback speed
   const approval = await studentLayer.requestApproval({
-    actorId: 'coach:jibran',
+    actorId: 'coach:ana',
     actorKind: 'person',
     action: 'set_playback_slowmo',
     summary: 'Slow forehand clip to 0.25x for swing-plane breakdown?',
