@@ -13,15 +13,14 @@ import Testing
 
     @Test func theTapUsesTheInputHardwareFormat() throws {
         let hardware = try format(48_000, 1)
-        let node = try format(44_100, 1)  // the output device's rate
-        let tap = MicStreamer.tapFormat(hardware: hardware, node: node)
+        let tap = try #require(MicStreamer.tapFormat(hardware: hardware))
         #expect(tap.sampleRate == 48_000)
         #expect(tap == hardware)
     }
 
-    @Test func theNodeFormatIsTheFallbackWhenTheHardwareReportsNone() throws {
-        let node = try format(44_100, 1)
-        #expect(MicStreamer.tapFormat(hardware: AVAudioFormat(), node: node) == node)
+    /// macOS ended the whole app here ("Input HW format is invalid"): no format of ours helps when the hardware has none.
+    @Test func withoutAWorkingMicrophoneThereIsNoTap() {
+        #expect(MicStreamer.tapFormat(hardware: AVAudioFormat()) == nil)
     }
 
     /// The chosen format feeds the converter: 48 kHz hardware PCM still
@@ -29,7 +28,7 @@ import Testing
     @Test(arguments: [44_100.0, 48_000.0, 96_000.0])
     func theConverterTakesTheHardwareRate(_ rate: Double) throws {
         let hardware = try format(rate, 1)
-        let tap = MicStreamer.tapFormat(hardware: hardware, node: try format(44_100, 1))
+        let tap = try #require(MicStreamer.tapFormat(hardware: hardware))
         let input = try #require(AVAudioPCMBuffer(pcmFormat: tap, frameCapacity: AVAudioFrameCount(rate / 10)))
         input.frameLength = input.frameCapacity
         let data = try #require(input.floatChannelData)
