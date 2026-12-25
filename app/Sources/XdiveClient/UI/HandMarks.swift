@@ -125,8 +125,10 @@ public final class HandMarks: ObservableObject {
         taken = loops.closed.count
     }
 
-    /// First what its program says, then its picture, and what that says when nothing there has a name.
-    private nonisolated static func see(_ loop: CGRect, _ tell: @escaping @MainActor @Sendable (HandThing, HandSight.Picture?) -> Void) async {
+    /// First what its program says, then its picture, and what that says when nothing there has a name. Before the person said that
+    /// their screen may be seen, a loop is only a place on it.
+    nonisolated static func see(_ loop: CGRect, _ tell: @escaping @MainActor @Sendable (HandThing, HandSight.Picture?) -> Void) async {
+        guard ScreenConsent.isGiven else { return await tell(HandThing(rect: loop), nil) }
         let program = HandSight.program(under: loop)
         // xdive doesn't read itself, and no picture shows it.
         guard program != getpid() else { return await tell(HandThing(rect: loop, app: "xDive"), nil) }

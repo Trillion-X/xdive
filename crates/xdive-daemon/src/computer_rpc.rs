@@ -41,7 +41,8 @@ const HOW_THE_PERSON_ENDS_IT: &str =
     "Only the person can change this, in xDive's Settings, General, Input mode, by choosing \"Keep mouse\". Ask them.";
 const HOW_THE_PERSON_SHOWS_MORE: &str =
     "Only the person can change this, in xDive's Settings, Privacy, Share. Ask them.";
-pub(crate) const NOT_OPEN: &str = "xDive is not open on this computer. Ask the person to open it, then try again.";
+/// The app opens no session while it is closed, and none before the person agreed that their AIs see this screen.
+const MAY_NOT_LOOK: &str = "xDive may not look at this screen or do anything on it now: it isn't open here, or the person hasn't allowed it yet. Only they can change that, in xDive. xdive_say still reaches them.";
 thread_local! {
     /// The connection whose request this thread answers. When it ends, nobody waits for the answer any more.
     static CALLER: RefCell<Option<UnixStream>> = const { RefCell::new(None) };
@@ -167,8 +168,11 @@ impl ComputerRpcInner {
         Err(DaemonError::Forbidden(format!("The person lets AIs see only {what}. {HOW_THE_PERSON_SHOWS_MORE}")))
     }
 
-    /// They picked "One app" and no app yet, so there is nothing an AI may see or do.
+    /// There is nothing an AI may see or do without the app's session, or while "One app" is picked and no app yet.
     fn may_look(&self) -> Result<(), DaemonError> {
+        if !self.a_picture_comes() {
+            return Err(DaemonError::BadRequest(MAY_NOT_LOOK.to_string()));
+        }
         if self.only_app.as_deref() == Some("") { self.may_look_at(None) } else { Ok(()) }
     }
 
@@ -271,7 +275,7 @@ impl ComputerRpcHub {
                 let _ = tx.send(None);
             }
             for (_, tx) in g.pending_surface_waiters.drain(..) {
-                let _ = tx.send(json!({ "error": NOT_OPEN }));
+                let _ = tx.send(json!({ "error": MAY_NOT_LOOK }));
             }
         }
         self.frame_cv.notify_all();
@@ -302,6 +306,11 @@ impl ComputerRpcHub {
         if let Some(slot) = &g.active_session {
             let _ = slot.outbound_tx.send(make_rpc_envelope(kind, Some(&slot.session_id), data));
         }
+    }
+
+    /// What only the app does, and does now, needs its session at once.
+    fn is_open(&self) -> Result<(), DaemonError> {
+        if self.has_active_session() { Ok(()) } else { Err(DaemonError::BadRequest(MAY_NOT_LOOK.to_string())) }
     }
 
     pub fn has_active_session(&self) -> bool {
@@ -844,7 +853,7 @@ impl ComputerRpcHub {
             self.lock().pending_surface_waiters.retain(|(who, _)| *who != actor_id);
             told.map_err(|_| DaemonError::BadRequest(NOT_SAID.to_string()))?
         } else {
-            return Err(DaemonError::BadRequest(NOT_OPEN.to_string()));
+            return Err(DaemonError::BadRequest(MAY_NOT_LOOK.to_string()));
         };
         match report["error"].as_str().filter(|_| report["width"].as_f64().unwrap_or(0.0) == 0.0) {
             Some(why) => Err(DaemonError::BadRequest(why.to_string())),

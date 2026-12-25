@@ -6,7 +6,7 @@ use super::desks::LONGEST_QUESTION;
 use super::line::{self, Key, Line, On};
 use super::things::{Asking, NoThing, MAY_TAKE};
 use super::{
-    client, held_by_the_person, make_rpc_envelope, shown_as, signs, text, who, yes, ComputerRpcHub, FailedStep, HOW_THE_PERSON_ENDS_IT, NEXT_CMD_SEQ, NOT_OPEN,
+    client, held_by_the_person, make_rpc_envelope, shown_as, signs, text, who, yes, ComputerRpcHub, FailedStep, HOW_THE_PERSON_ENDS_IT, MAY_NOT_LOOK, NEXT_CMD_SEQ,
     ONLY_THE_PERSON_ALLOWS_DRIVE,
 };
 use crate::action_ladder::{load_ladder_config, resolve_ladder};
@@ -256,7 +256,7 @@ impl ComputerRpcHub {
         let mut g = self.lock();
         g.running.retain(|(_, step)| step.strong_count() > 0);
         g.running.push((client(req).to_string(), Arc::downgrade(&stopped)));
-        let session = g.active_session.as_ref().ok_or_else(|| DaemonError::BadRequest(NOT_OPEN.to_string()))?;
+        let session = g.active_session.as_ref().ok_or_else(|| DaemonError::BadRequest(MAY_NOT_LOOK.to_string()))?;
         if g.mode == "drive" && !g.drive_consent && !is_harmless {
             return Err(DaemonError::Forbidden(ONLY_THE_PERSON_ALLOWS_DRIVE.to_string()));
         }

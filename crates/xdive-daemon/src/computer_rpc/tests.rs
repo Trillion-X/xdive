@@ -412,9 +412,31 @@ fn without_the_app_nothing_is_done_and_it_says_so() {
     let app = App::open(bank());
     app.state.computer_rpc().detach_session("pretended");
     for line in ["click Next", "circle 400 300 40", "say \"hi\""] {
-        assert_eq!(app.call(json!({ "lines": [line] })), json!(NOT_OPEN), "{line}");
+        assert_eq!(app.call(json!({ "lines": [line] })), json!(MAY_NOT_LOOK), "{line}");
     }
-    assert_eq!(app.look(json!({})), things::NOTHING_TO_READ);
+}
+
+/// The app opens no session before the person agreed. Even a picture that somehow got here isn't told then, and nothing is done.
+#[test]
+fn without_the_persons_yes_nothing_on_the_screen_is_told() {
+    let (app, hub) = (App::open(bank()), ComputerRpcHub::new());
+    hub.record_jpeg_frame(1, vec![0x11; 64]);
+    let ai = json!({ "client": "claude-code", "question": "Is Next there?", "target": "Next", "at": "Next", "size": 2, "lines": ["click Next"] });
+    let decides = json!({ "questions": [{ "name": "next", "kind": "predicate", "instructions": "Is Next there?" }] });
+    let ai = ai.as_object().unwrap();
+    let told = [
+        hub.op_observe(&app.state, ai),
+        hub.op_elements(ai),
+        hub.op_find(&app.state, ai),
+        hub.op_check(&app.state, ai),
+        hub.op_decide(&app.state, decides.as_object().unwrap()),
+        hub.op_act(&app.state, ai),
+        hub.op_mark(&app.state, ai),
+        hub.op_cursor(&app.state, ai),
+    ];
+    for (at, told) in told.into_iter().enumerate() {
+        assert_eq!(told.unwrap_err().message(), MAY_NOT_LOOK, "{at}");
+    }
 }
 
 /// By its name, by its number or by its place: xDive's own check knows what is about to be pressed.
@@ -1062,7 +1084,7 @@ fn when_nothing_is_drawn_it_says_why() {
     let (told, drawn) = app.mark(json!({ "at": "Next", "kind": "star" }));
     assert!(told.contains("There is no \"star\", so it is another kind. kind takes circle, box, ") && drawn == ["circle 100 200 80 30 #2"], "{told}");
     app.state.computer_rpc().detach_session("pretended");
-    assert_eq!(app.state.computer_rpc().op_mark(&app.state, json!({ "at": "Next" }).as_object().unwrap()).unwrap_err().message(), NOT_OPEN);
+    assert_eq!(app.state.computer_rpc().op_mark(&app.state, json!({ "at": "Next" }).as_object().unwrap()).unwrap_err().message(), MAY_NOT_LOOK);
 }
 
 #[test]
@@ -1105,7 +1127,7 @@ fn an_ai_changes_cursors_when_the_person_asks() {
     app.is().changes_not = Some("Nobody here is called \"Zoe\".");
     assert_eq!(app.cursor(json!({ "who": "Zoe", "size": 2 })).0, "no: Nobody here is called \"Zoe\".");
     app.state.computer_rpc().detach_session("pretended");
-    assert_eq!(app.cursor(json!({ "size": 2 })), (format!("no: {NOT_OPEN}"), vec![]));
+    assert_eq!(app.cursor(json!({ "size": 2 })), (format!("no: {MAY_NOT_LOOK}"), vec![]));
 
     let app = App::with_rules(bank(), r#"{"rules":[{"tool_id":"all","label":"Hands off","decision":"off"}]}"#);
     assert_eq!(app.cursor(json!({ "show": "none" })), ("no: Nothing was changed, because the person has a rule: Hands off.".to_string(), vec![]));
@@ -1499,6 +1521,7 @@ fn op_check_diffs_previous_frame_against_current_frame() {
     cfg.enable_native_engines = false;
     let state = Arc::new(DaemonState::new(cfg));
     let hub = state.computer_rpc();
+    hub.attach_session_owned("pretended", true, mpsc::channel().0);
     // Record two genuinely different frames; op_check must NOT compare latest frame to itself.
     hub.record_jpeg_frame(1, vec![0x11u8; 64]);
     hub.record_jpeg_frame(2, vec![0xEEu8; 64]);

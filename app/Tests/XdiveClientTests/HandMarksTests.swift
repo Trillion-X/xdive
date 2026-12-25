@@ -44,6 +44,14 @@ import XdiveCore
         }
     }
 
+    /// The pen works, but nobody hears what lies inside a loop.
+    @Test func beforeYourYesALoopIsOnlyAPlace() async {
+        let loop = CGRect(x: 0, y: 0, width: 4000, height: 3000)
+        var told: [(thing: HandThing, picture: HandSight.Picture?)] = []
+        await HandMarks.see(loop) { told.append(($0, $1)) }
+        #expect(told.count == 1 && told[0].thing == HandThing(rect: loop) && told[0].picture == nil && told[0].thing.told == "a part of the screen")
+    }
+
     @Test func inkFollowsYourHandAndClosesRoundWhatYouMean() async throws {
         let desk = Desk()
         desk.circle(Self.mail)

@@ -37,11 +37,34 @@ import Testing
         var asked = 0
         state.showDisclosure = { asked += 1 }
         state.serveOnly()
-        state.ask("What is on my screen?", replay: true)
-        #expect(asked == 1 && state.needsDisclosure && state.session == nil)
+        // What you write goes to your AIs as words, and opens nothing.
+        state.ask("What is on my screen?")
+        #expect(asked == 0 && state.session == nil)
         state.startListening()
-        #expect(asked == 2 && state.session == nil && !state.listening)
+        #expect(asked == 1 && state.needsDisclosure && state.session == nil && !state.listening)
         #expect(started() == ["fake:demo"])
+    }
+
+    /// An AI's pictures, lists, clicks and marks all go through a session (`without_the_persons_yes…` in computer_rpc/tests.rs), and every picture xdive takes
+    /// itself through `ScreenCapturer.screenContent`. Until the yes there is no session, and that is shut.
+    @Test func nothingOnTheScreenIsSeenOrGivenAwayBeforeTheYes() {
+        let (state, started) = newPerson()
+        var told: [Bool] = []
+        state.letScreenBeSeen = { told.append($0) }
+        state.serveOnly()
+        state.connect()
+        state.chooseModel("Anthropic")
+        state.captureMode = .app
+        state.privateApp = "Safari"
+        state.ask("What is on my screen?")
+        state.startListening()
+        #expect(state.session == nil && !told.contains(true))
+        #expect(Set(started()) == ["fake:demo"] && state.brainAccounts.isEmpty, "nobody is there to send it to")
+        state.acceptDisclosure()
+        #expect(told == [true])
+        // Who had agreed before is seen from the start on. A new company alone shuts nothing on this Mac, but it gets no session.
+        state.consent = Disclosure.Consent()
+        #expect(told == [true, false])
     }
 
     /// The next start of the app, a closed window, a changed setting: xdive connects by itself, and nobody asked for anything.

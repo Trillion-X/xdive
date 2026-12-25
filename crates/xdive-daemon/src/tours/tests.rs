@@ -296,7 +296,9 @@ fn a_step_that_is_true_already_is_skipped_and_only_what_happens_in_a_step_ends_i
     // The answer that came before the message doesn't end the step that waits for one.
     assert_eq!(now(&tell("look", sees(json!({ "wrote_to": 1, "answers": 1 })))), "answer");
     assert_eq!(now(&tell("look", sees(json!({ "wrote_to": 1, "answers": 1 })))), "answer", "counted for the step before");
-    assert_eq!(now(&tell("answer", sees(json!({ "answers": 1 })))), "circle");
+    assert_eq!(now(&tell("answer", sees(json!({ "answers": 1 })))), "read");
+    assert_eq!(now(&tell("read", sees(json!({ "answers": 3 })))), "read", "it stays until they have read it");
+    assert_eq!(now(&ask(&state, None, json!({ "facts": sees(json!({})), "step": "read", "go_on": true })).unwrap()), "circle");
     let shown = tell("circle", sees(json!({ "circled": 1 })));
     assert_eq!((now(&shown).as_str(), &shown["last"]), ("room", &json!(true)));
     assert_eq!(tell("room", sees(json!({ "was_in_the_room": 1 }))), json!({ "ok": true, "over": true }));
@@ -306,7 +308,8 @@ fn a_step_that_is_true_already_is_skipped_and_only_what_happens_in_a_step_ends_i
     let shown = begin("tour:first-real-thing", json!({ "open": popover, "ais_here": 1, "hands": false, "eyes": false, "ears": false }));
     assert_eq!(now(&shown), "ask");
     assert_eq!(now(&tell("ask", json!({ "wrote_to": 1, "hands": false, "eyes": false }))), "answer");
-    assert_eq!(now(&tell("answer", json!({ "answers": 1, "hands": false, "eyes": false }))), "over");
+    assert_eq!(now(&tell("answer", json!({ "answers": 1, "hands": false, "eyes": false }))), "read");
+    assert_eq!(now(&ask(&state, None, json!({ "facts": { "hands": false, "eyes": false }, "step": "read", "go_on": true })).unwrap()), "over");
     let _ = begin("tour:three-ais", json!({ "open": popover, "ais_here": 9 }));
     assert_eq!(now(&tell("ask-all", json!({ "wrote_to": 9, "hands": false }))), "done");
     assert_eq!(now(&tell("done", json!({ "open": popover, "ais_here": 9, "answers": 9 }))), "done", "it waits for a click");

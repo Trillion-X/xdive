@@ -5,6 +5,7 @@ import Foundation
 import XdiveCore
 import ImageIO
 @preconcurrency import ScreenCaptureKit
+import os
 import ShareLiveData
 import UniformTypeIdentifiers
 
@@ -64,6 +65,14 @@ public struct CaptureOptions: Sendable {
     public init() {}
 }
 
+/// The person's yes to what is seen on their screen. Until they gave it, no part of xDive takes a picture of anything here or
+/// reads out what is on it, for whomever that would be. Whom it may go to is `Disclosure.Consent`.
+public enum ScreenConsent {
+    private static let yes = OSAllocatedUnfairLock(initialState: false)
+    public static var isGiven: Bool { yes.withLock { $0 } }
+    public static func set(_ isGiven: Bool) { yes.withLock { $0 = isGiven } }
+}
+
 /// ScreenCaptureKit capture of one display. When the service is on this computer, every picture goes, as sharp as the screen is,
 /// into memory it and its AIs look at (`LiveScreen`), and nothing is captured while nobody looks. A service on another
 /// computer gets JPEGs: change-gated by SCFrameStatus plus a cheap luma diff, downscaled, session-clock timestamped. Either
@@ -106,9 +115,17 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
 
     public static var hasPermission: Bool { CGPreflightScreenCaptureAccess() }
 
-    /// What macOS says is on the screen now: everything xDive takes a picture of starts here. The tests' own program is told no,
-    /// as macOS says it. Otherwise macOS asks the person whether the app that started the tests may record their screen.
-    static func screenContent(desktop: Bool = true, onScreenOnly: Bool = false) async throws -> SCShareableContent {
+    /// What macOS says is on the screen now: everything xDive takes a picture of starts here, and nothing does before the person's
+    /// yes (`ScreenConsent`).
+    static func screenContent(desktop: Bool = true, onScreenOnly: Bool = false, mayLook: Bool = ScreenConsent.isGiven,
+                              ask: (_ desktop: Bool, _ onScreenOnly: Bool) async throws -> SCShareableContent = askMacOS) async throws -> SCShareableContent {
+        guard mayLook else { throw SCStreamError(.userDeclined) }
+        return try await ask(desktop, onScreenOnly)
+    }
+
+    /// The tests' own program is told no, as macOS says it. Otherwise macOS asks the person whether the app that started the tests
+    /// may record their screen.
+    private static func askMacOS(desktop: Bool, onScreenOnly: Bool) async throws -> SCShareableContent {
         if ["swiftpm-testing-helper", "xctest"].contains(ProcessInfo.processInfo.processName) { throw SCStreamError(.userDeclined) }
         return try await .excludingDesktopWindows(!desktop, onScreenWindowsOnly: onScreenOnly)
     }

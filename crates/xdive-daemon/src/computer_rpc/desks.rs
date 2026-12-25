@@ -4,7 +4,7 @@
 //!
 //! The app looks at a desktop only once its AI asks, and stops a while after it last asked. One nobody uses costs nothing.
 
-use super::{caller_is_gone, client, text, who, ComputerRpcHub, NEXT_CONFIRM_SEQ, NOT_OPEN};
+use super::{caller_is_gone, client, text, who, ComputerRpcHub, NEXT_CONFIRM_SEQ};
 use crate::hub_ops::normalize_kick_key;
 use crate::state::{DaemonError, DaemonState};
 use serde_json::{json, Map, Value};
@@ -116,9 +116,7 @@ impl ComputerRpcHub {
             }
             if !has_asked {
                 has_asked = true;
-                if !self.has_active_session() {
-                    return Err(DaemonError::BadRequest(NOT_OPEN.to_string()));
-                }
+                self.is_open()?;
                 self.tell_app("desktop.look", json!({ "id": id }));
             }
             let left = deadline.saturating_duration_since(Instant::now());

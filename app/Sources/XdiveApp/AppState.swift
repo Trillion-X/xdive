@@ -706,8 +706,13 @@ final class AppState: ObservableObject {
     /// the model to a company not in it asks again before any frame or audio
     /// goes there.
     @Published var consent: Disclosure.Consent {
-        didSet { defaults.set(consent.stored, forKey: "disclosureRecipients") }
+        didSet {
+            defaults.set(consent.stored, forKey: "disclosureRecipients")
+            letScreenBeSeen(consent.accepted != nil)
+        }
     }
+    /// Told whenever the person says yes, and at the start whether they had. The app's own state opens the eyes of every part with it.
+    var letScreenBeSeen: (Bool) -> Void
     /// Live was asked for, but its company is not accepted yet: the
     /// disclosure names it, and accepting turns Live on.
     @Published var wantsLive = false
@@ -1427,6 +1432,7 @@ final class AppState: ObservableObject {
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
+        letScreenBeSeen = d === AppState.store ? ScreenConsent.set : { _ in }
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
@@ -1455,6 +1461,7 @@ final class AppState: ObservableObject {
             d.set(consent.stored, forKey: "disclosureRecipients")
             d.removeObject(forKey: "disclosureAccepted")
         }
+        letScreenBeSeen(consent.accepted != nil)
         if d === AppState.store {
             Task { @MainActor [weak self] in
                 self?.wireMultimodalBridges()

@@ -918,7 +918,7 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
     let mut handle = start_daemon(&dir);
     let sock = handle.socket_path().to_path_buf();
 
-    // Seed a JPEG frame on computer_rpc so `xdive_observe` returns both text + image blocks
+    // A picture is there, but the app has no session: the person hasn't allowed anything yet.
     handle
         .state()
         .computer_rpc()
@@ -996,13 +996,26 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
         );
     }
 
-    // 3. tools/call -> xdive_observe (returns text + image blocks)
-    let obs_call = rpc(json!({
+    // 3. tools/call -> xdive_observe: refused until the app has a session, then text + image blocks
+    let observe = json!({
         "jsonrpc": "2.0",
         "id": 3,
         "method": "tools/call",
         "params": { "name": "xdive_observe", "arguments": {} }
-    }));
+    });
+    let refused = rpc(observe.clone());
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    assert!(
+        !refused.to_string().contains("image/jpeg") && refused.to_string().contains("may not look at this screen"),
+        "{refused}"
+    );
+    let (tell, _app) = std::sync::mpsc::channel();
+    handle.state().computer_rpc().attach_session("app", tell);
+    handle
+        .state()
+        .computer_rpc()
+        .record_jpeg_frame(8, minimal_jpeg_320x240());
+    let obs_call = rpc(observe);
     assert_eq!(obs_call["result"]["isError"], false);
     let obs_content = obs_call["result"]["content"].as_array().unwrap();
     assert_eq!(obs_content.len(), 2, "observe must return text + image content");

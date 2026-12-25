@@ -2,7 +2,6 @@
 //!
 //! Offers the tools of `read-data/daemon-tools.json` over the live Unix control socket (`~/.xdive/control-8765.sock`).
 
-use crate::computer_rpc::NOT_OPEN;
 use crate::mcp_ops::{
     build_control_request, format_listen_result, sanitize_client_kind, unwrap_control_response,
 };
@@ -163,6 +162,7 @@ fn cancelled_call(line: &str) -> Option<Value> {
 }
 
 const ONLY_THE_PERSON_ANSWERS: &str = "Only the person can answer a question. Their answer comes to you as a message; xdive_decisions with status \"resolved\" lists the answered ones.";
+const NOT_OPEN: &str = "xDive is not open on this computer. Ask the person to open it, then try again.";
 const IN_A_SANDBOX: &str = "Your program keeps its commands in a sandbox, and xDive is outside of it. Run this again outside the sandbox. If the person is asked, they can say yes.";
 const NO_ANSWER: &str = "xDive did not answer. Try once more. If it happens again, ask the person to close xDive and open it again.";
 
