@@ -216,7 +216,10 @@ public final class ClientSession {
     }
     var pendingVerifications: [String: AXVerifyRequest] = [:]
     /// Injectable AX post-action verifier seam (defaults to live `AXTextVerifier.verify`).
-    public var axVerifier: ((AXVerifyRequest) -> AXVerificationResult)?
+    public var axVerifier: (AXVerifyRequest, AXTextVerifier.Place) -> AXVerificationResult = { request, place in
+        AXTextVerifier.verify(app: place.app.map { AXNode.application(pid: $0) }, on: place.screen, expectedText: request.expectedText,
+                              expectedRole: request.expectedRole, timeoutMs: request.timeoutMs)
+    }
     /// Input this session started and has not finished: a command queued or
     /// running, or a key or mouse button still held. Stop clears all of it.
     public var inputUnfinished: Bool { inFlight != nil || !queue.isEmpty || !executor.held.isEmpty }
@@ -1870,23 +1873,12 @@ public final class ClientSession {
         let judged = judgedKey(for: cmd)
         // The action runs now; the cursor goes to the target alongside it.
         goes(cmd.by, to: (command.end ?? command.point).flatMap { pt in mapping?.toGlobal(Double(pt.x), Double(pt.y)) }.map { CGPoint(x: $0.x, y: $0.y) }, for: command)
-        let verifyReq = pendingVerifications.removeValue(forKey: cmd.cmd_id)
-        let targetApp = config.onlyApp
-        let boundTarget = config.isPrivate ? capturer?.bound : nil
-        let verifierHook = axVerifier
+        let check = checkAfter(cmd)
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             let out = backend.inItsWindow(command, mapping: mapping, judged: judged) { backend.execute(command, mapping: mapping) }
-            let verification = Self.runPostActionVerification(
-                out: out,
-                request: verifyReq,
-                targetApp: targetApp,
-                bound: boundTarget,
-                there: self.config.desktopID == nil ? nil : self.appThere(target: nil, bound: nil),
-                isClosed: self.isClosed,
-                customVerifier: verifierHook
-            )
+            let verification = check(out)
             DispatchQueue.main.async { self.finishWhenSettled(cmd, out, verification: verification, ticket: ticket) }
         }
     }
@@ -1915,25 +1907,14 @@ public final class ClientSession {
         }
         let mapping = latest ?? Displays.mapping(for: ownDisplay), judged = judgedKey(for: cmd)
         if let c = entry.snapshot.center, !command.isShow { goes(cmd.by, to: CGPoint(x: c.x, y: c.y), for: command) }
-        let verifyReq = pendingVerifications.removeValue(forKey: cmd.cmd_id)
-        let targetApp = config.onlyApp
-        let boundTarget = config.isPrivate ? capturer?.bound : nil
-        let verifierHook = axVerifier
+        let check = checkAfter(cmd)
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
             let out = backend.inItsWindow(command, at: entry.ref, mapping: mapping, judged: judged) {
                 backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping, axOnly: cmd.ax_only == true)
             }
-            let verification = Self.runPostActionVerification(
-                out: out,
-                request: verifyReq,
-                targetApp: targetApp,
-                bound: boundTarget,
-                there: self.config.desktopID == nil ? nil : self.appThere(target: nil, bound: nil),
-                isClosed: self.isClosed,
-                customVerifier: verifierHook
-            )
+            let verification = check(out)
             DispatchQueue.main.async {
                 guard self.generation == ticket else { return }
                 if out.ok, case .screenLayer(let op) = command, let area = out.area {
@@ -1971,29 +1952,20 @@ public final class ClientSession {
         AXSearch.app(target: target, bound: bound) ?? (target == nil ? Apps.frontmost : nil)
     }
 
-    static func runPostActionVerification(
-        out: ExecOutcome,
-        request: AXVerifyRequest?,
-        targetApp: String?,
-        bound: ProcessIdentity?,
-        there: NSRunningApplication? = nil,
-        isClosed: (pid_t) -> Bool = { _ in false },
-        customVerifier: ((AXVerifyRequest) -> AXVerificationResult)?
-    ) -> AXVerificationResult? {
-        guard let req = request else { return nil }
-        guard out.ok else {
-            return AXVerificationResult(verified: false, matchedText: nil, matchedRole: nil, elapsedMs: 0, nodesChecked: 0)
+    /// Looks for the text a step expects, once the step is done. On an AI's own desktop only there: the person may have the same app.
+    func checkAfter(_ cmd: WireCommand) -> (ExecOutcome) -> AXVerificationResult? {
+        guard let request = pendingVerifications.removeValue(forKey: cmd.cmd_id) else { return { _ in nil } }
+        let target = config.onlyApp, bound = config.isPrivate ? capturer?.bound : nil, look = axVerifier
+        let display = config.desktopID == nil ? nil : config.capture.displayID ?? kCGNullDirectDisplay
+        return { [weak self] out in
+            guard out.ok, let self else {
+                return AXVerificationResult(verified: false, matchedText: nil, matchedRole: nil, elapsedMs: 0, nodesChecked: 0)
+            }
+            let its = display == nil ? Self.checkedApp(target, bound) : self.appThere(target: nil, bound: nil)
+            let app = its.flatMap { self.isClosed($0.processIdentifier) ? nil : $0 }  // a password manager is closed to every AI
+            let place = AXTextVerifier.Place(app: app?.processIdentifier, screen: display.map { ScreenPlaces().frame(displayID: $0) ?? .null })
+            return look(request, place)
         }
-        if let customVerifier {
-            return customVerifier(req)
-        }
-        let app = (there ?? checkedApp(targetApp, bound)).flatMap { isClosed($0.processIdentifier) ? nil : $0 }
-        return AXTextVerifier.verify(
-            app: app.map { AXNode.application(pid: $0.processIdentifier) },
-            expectedText: req.expectedText,
-            expectedRole: req.expectedRole,
-            timeoutMs: req.timeoutMs
-        )
     }
 
     func commandResult(_ cmd: WireCommand, _ out: ExecOutcome, verification: AXVerificationResult? = nil) -> CommandResult {
