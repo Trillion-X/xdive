@@ -101,6 +101,10 @@ impl App {
 
     /// `rules`: the person's own, as Settings saves them.
     fn with_rules(things: Vec<Value>, rules: &str) -> Self {
+        Self::on(DaemonState::new, things, rules)
+    }
+
+    fn on(service: fn(DaemonConfig) -> DaemonState, things: Vec<Value>, rules: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         // What no list names is looked for in the picture, by the model on this computer. Here it is only words that count.
         static NO_MODEL: std::sync::Once = std::sync::Once::new();
@@ -109,7 +113,7 @@ impl App {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(RULES_FILE), if rules.is_empty() { r#"{"rules":[]}"# } else { rules }).unwrap();
         let config = DaemonConfig { auto_approve_rules_path: dir.join("auto-approve-rules.json"), enable_native_engines: true, ..DaemonConfig::default() };
-        let state = Arc::new(DaemonState::new(config));
+        let state = Arc::new(service(config));
         let is = Arc::new(Mutex::new(Pretended { things, allows: Some(false), ..Pretended::default() }));
         let (tell, told) = mpsc::channel::<String>();
         state.computer_rpc().attach_session_owned("pretended", true, tell.clone());
@@ -1128,6 +1132,30 @@ fn untrusted_words_always_ask() {
     step("press return");
     state.computer_rpc().inner.lock().unwrap().active_session.as_ref().unwrap().outbound_tx.send(json!({ "data": "done" }).to_string()).unwrap();
     assert_eq!(asked.join().unwrap(), 3);
+}
+
+/// On Dec 24 2026 macOS refused the library that checks steps and loaded all the others. Nobody can say what is risky then, so
+/// everything asks: what comes from somewhere untrusted, though the person once allowed it for good, and every other step,
+/// though they turned asking off.
+#[test]
+fn while_nobody_can_check_a_step_it_asks() {
+    let app = App::on(DaemonState::without_the_gate, bank(), "");
+    let always = json!({ "version": 1, "rules": [{ "rule_id": "r1", "pattern": "press return", "tool": "xdive_act", "action_kind": "press", "title": "",
+        "source_decision_id": "", "approved_by": "user", "modality": "click", "enabled": true, "created_at": "" }] });
+    std::fs::write(&app.state.config().auto_approve_rules_path, always.to_string()).unwrap();
+    let untrusted = || app.call(json!({ "client": "a", "lines": ["press return"], "taint_sources": ["untrusted_web"], "confirm_timeout_ms": 1000 }))[0].to_string();
+    let judged = || app.state.evaluate_auto_approve(&json!({ "tool": "xdive_act", "action_kind": "press", "pattern": "press return", "taint_sources": ["untrusted_web"] })).unwrap();
+
+    let with_asking_on = untrusted();
+    app.state.computer_rpc().sync_confirmations(false);
+    let went = [with_asking_on, untrusted(), app.act("click \"Delete account\""), app.act("click Next")];
+    let seen = app.seen();
+    assert!(seen.iter().all(|seen| seen.ends_with('?')) && seen.len() == 4, "it was done without asking: {seen:?}, {went:?}");
+    assert!(went.iter().all(|said| said.contains("(declined: the person was asked '")), "{went:?}");
+    assert_eq!(judged()["auto_execute"], false, "somebody else judged it");
+
+    app.is().allows = Some(true);
+    assert_eq!(app.act("click Next"), "(ok, \"Next\", a button)", "their yes counts");
 }
 
 #[test]

@@ -1,7 +1,7 @@
 //! Core thread-safe state machines for `xdive-daemon`:
 //! - Native dynamic loader (`dlopen`/`dlsym`) for:
 //!   - `libwake_hearing_engine.dylib` (`wake_mailbox_op_json`, `hearing_roster_op_json`)
-//!   - `libturn_router.dylib` (`turn_router_route_json`, `placed_items_op_json`, fallback `policy_op_json`)
+//!   - `libturn_router.dylib` (`turn_router_route_json`, `placed_items_op_json`)
 //!   - `libaction_gate.dylib` (canonical Decide-Once `auto_approve_op_json` / `policy_op_json`)
 //!   with minimal fail-safe fallback only when a dylib path is absent.
 //! - Hearing listener presence & actor roster (`present`, `whoami`, `actors` / `actors_live`).
@@ -27,6 +27,10 @@ pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_LISTENER_TTL_S: f64 = 600.0;
 pub const DEFAULT_ACTIVE_LAYER: &str = "/workspace/default";
 pub const DESK_EVENTS_MAX: usize = 256;
+
+/// For the person, when the library that checks the steps of AIs did not load.
+const NOBODY_CHECKS: &str = "xDive can't check what your AIs do right now, because a part of it did not load. So it asks you before every step, \
+    even if you turned that off. To fix it, download xDive again and replace the app.";
 
 const FORBIDDEN_SECRET_KEYS: &[&str] = &[
     "api_key",
@@ -305,7 +309,6 @@ struct TurnRouterDylib {
     path: PathBuf,
     route_json: JsonFfiFn,
     placed_items_op_json: Option<JsonFfiFn>,
-    policy_op_json: Option<JsonFfiFn>,
     free_string: FreeStringFn,
 }
 
@@ -349,7 +352,6 @@ impl TurnRouterDylib {
                     continue;
                 }
                 let s_placed = dlsym(handle, c"placed_items_op_json".as_ptr());
-                let s_policy = dlsym(handle, c"policy_op_json".as_ptr());
                 return Some(Self {
                     handle,
                     path: path.clone(),
@@ -358,11 +360,6 @@ impl TurnRouterDylib {
                         None
                     } else {
                         Some(std::mem::transmute::<*mut c_void, JsonFfiFn>(s_placed))
-                    },
-                    policy_op_json: if s_policy.is_null() {
-                        None
-                    } else {
-                        Some(std::mem::transmute::<*mut c_void, JsonFfiFn>(s_policy))
                     },
                     free_string: std::mem::transmute::<*mut c_void, FreeStringFn>(s_free),
                 });
@@ -395,10 +392,6 @@ impl TurnRouterDylib {
 
     fn placed_items_op(&self, req: &Value) -> Option<Result<Value, String>> {
         self.placed_items_op_json.map(|f| self.call_json(f, req))
-    }
-
-    fn policy_op(&self, req: &Value) -> Option<Result<Value, String>> {
-        self.policy_op_json.map(|f| self.call_json(f, req))
     }
 }
 
@@ -2152,6 +2145,7 @@ pub struct DaemonState {
     /// Who was found on this computer, and until when that is good enough.
     discovered_actors_cache: Mutex<(Option<Instant>, Vec<Value>)>,
     voice_line_actor: Mutex<Option<String>>,
+    is_told_that_nobody_checks: AtomicBool,
 }
 
 impl Drop for DaemonState {
@@ -2185,6 +2179,9 @@ impl DaemonState {
             config.actor_discovery_dylib.as_deref(),
             config.enable_native_engines,
         );
+        if config.enable_native_engines && engines.action_gate.is_none() {
+            eprintln!("xdive-daemon: {NOBODY_CHECKS}");
+        }
         let initial_port = config.http_port;
         let roots = discovery_roots();
         let clutter_budget = crate::screen_layer::load_clutter_budget_from_roots(&roots);
@@ -2331,6 +2328,7 @@ impl DaemonState {
             screen_audio: RwLock::new(crate::screen_audio_share::AudioShareStore::default()),
             discovered_actors_cache: Mutex::new((None, Vec::new())),
             voice_line_actor: Mutex::new(None),
+            is_told_that_nobody_checks: AtomicBool::new(false),
         };
         let initial_rules = state.list_auto_approve_rules();
         if !initial_rules.is_empty() {
@@ -7251,16 +7249,9 @@ impl DaemonState {
         Ok(row)
     }
 
+    /// `None`: the library is not there. Nobody else is asked then, so whoever wants to know treats it as "ask the person".
     fn dispatch_policy_dylib(&self, req: &Value) -> Option<Result<Value, String>> {
-        if let Some(gate) = &self.engines.action_gate {
-            return Some(gate.auto_approve_op(req));
-        }
-        if let Some(router) = &self.engines.turn_router {
-            if let Some(res) = router.policy_op(req) {
-                return Some(res);
-            }
-        }
-        None
+        self.engines.action_gate.as_ref().map(|gate| gate.auto_approve_op(req))
     }
 
     fn recompile_auto_approve_policy(&self, rules: &[AutoApproveRule]) -> Option<String> {
@@ -7355,7 +7346,8 @@ impl DaemonState {
     }
 
     /// Deterministic computer-use safety gate via `libaction_gate.dylib` (`action_gate_eval_json`).
-    /// Fail-closed: if the dylib is absent, returns `confirm` so mutating actions never bypass review.
+    /// Fail-closed: if the dylib is absent, returns `confirm` with `nobody_checked`. Nobody knows what is risky then, so
+    /// everything asks, also where the person turned asking off.
     pub fn evaluate_action_gate(&self, gate_req: &Value) -> Result<Value, DaemonError> {
         if let Some(gate) = &self.engines.action_gate {
             return gate
@@ -7372,7 +7364,23 @@ impl DaemonState {
             },
             "confirmation_tier": "standard",
             "closes_reason": Value::Null,
+            "nobody_checked": true,
         }))
+    }
+
+    /// The words for the person when nobody can check what AIs do. Only the first who asks gets them, so it is said once.
+    pub fn nobody_checks(&self) -> Option<&'static str> {
+        let is_missing = self.config.enable_native_engines && self.engines.action_gate.is_none();
+        (is_missing && !self.is_told_that_nobody_checks.swap(true, Ordering::Relaxed)).then_some(NOBODY_CHECKS)
+    }
+
+    /// As on a Mac that refuses the library that checks steps, and loads all the others.
+    #[cfg(test)]
+    pub(crate) fn without_the_gate(config: DaemonConfig) -> Self {
+        let mut state = Self::new(config);
+        state.engines.action_gate = None;
+        state.inner.get_mut().unwrap().compiled_policy_id = None;
+        state
     }
 
     /// Direct Decide-Once policy op pass-through (`compile` | `evaluate` | `drop` | `list`)

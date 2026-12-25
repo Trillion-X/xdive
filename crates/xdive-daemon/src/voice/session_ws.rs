@@ -1966,6 +1966,9 @@ fn handle_text_frame(
                     "resume_phrases": DEFAULT_RESUME_PHRASES,
                 }),
             );
+            if let Some(why) = sess.is_owner.then(|| state.nobody_checks()).flatten() {
+                send_envelope(tx, "error", Some(&sess.session_id), started, json!({ "code": "nobody_checks", "message": why }));
+            }
         }
 
         // Exact Protocol.swift D11 contract: `clock.sync` -> `clock.sync.reply`
@@ -4335,6 +4338,45 @@ mod tests {
         cfg.http_port = 0;
         cfg.auto_approve_rules_path = tmp.join("auto-approve-rules.json");
         Arc::new(DaemonState::new(cfg))
+    }
+
+    /// What a program hears when it opens a session, up to the answer to its first question.
+    fn greeting(state: &Arc<DaemonState>, proof: Option<&str>) -> Vec<Value> {
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut app = TcpStream::connect(door.local_addr().unwrap()).unwrap();
+        let (service, its_state) = (door.accept().unwrap().0, Arc::clone(state));
+        thread::spawn(move || run_native_session_ws(service, its_state));
+        let hello = json!({ "type": "session.create", "data": { "client": "a test", "owner_nonce": "n", "owner_proof": proof } });
+        for said in [hello, json!({ "type": "clock.sync", "data": { "app": 1.0 } })] {
+            write_ws_frame(&mut app, 0x1, said.to_string().as_bytes()).unwrap();
+        }
+        let mut heard: Vec<Value> = Vec::new();
+        while !heard.iter().any(|said| said["type"] == "clock.sync.reply") {
+            if let WsFrameEx::Text(said) = read_ws_frame_ex(&mut app).unwrap().unwrap() {
+                heard.push(serde_json::from_str(&said).unwrap());
+            }
+        }
+        heard
+    }
+
+    #[test]
+    fn the_app_is_told_once_that_nobody_can_check_what_ais_do() {
+        let token = "a-token-only-this-test-knows-0123456789abcdef";
+        let proof = owner_proof(token, "xdive owner app\n", "n");
+        let dir = std::env::temp_dir().join(format!("xdive-nobody-checks-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let config = || DaemonConfig { owner_token: Some(token.to_string()), http_port: 0, auto_approve_rules_path: dir.join("auto-approve-rules.json"), ..DaemonConfig::default() };
+        let told = |state: &Arc<DaemonState>, proof: Option<&str>| -> Vec<Value> {
+            greeting(state, proof).into_iter().filter(|said| said["type"] == "error").map(|said| said["data"].clone()).collect()
+        };
+
+        let state = Arc::new(DaemonState::without_the_gate(config()));
+        assert_eq!(told(&state, None), Vec::<Value>::new(), "it is for the person's own app");
+        let said = told(&state, Some(&proof));
+        assert_eq!((said.len(), &said[0]["code"]), (1, &json!("nobody_checks")), "{said:?}");
+        assert!(said[0]["message"].as_str().unwrap().starts_with("xDive can't check what your AIs do right now"), "{said:?}");
+        assert_eq!(told(&state, Some(&proof)), Vec::<Value>::new(), "once is enough");
+        assert_eq!(told(&Arc::new(DaemonState::new(config())), Some(&proof)), Vec::<Value>::new(), "with everything there, nobody is told anything");
     }
 
     fn drain_envelopes(rx: &SessionOutboundRx) -> Vec<Value> {

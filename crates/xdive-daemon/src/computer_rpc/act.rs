@@ -359,7 +359,8 @@ impl Call<'_> {
         let mut action = judged["verdict"]["action"].as_str().unwrap_or("confirm").to_string();
         let mut reason = judged["verdict"]["reason"].as_str().unwrap_or("").to_string();
         let risk = &judged["verdict"]["risk"];
-        let closes = judged["closes_reason"].as_str().is_some_and(|why| !why.is_empty());
+        // What quits or closes something asks whatever else is said, and so does everything while nobody can check it.
+        let always_asks = judged["nobody_checked"] == true || judged["closes_reason"].as_str().is_some_and(|why| !why.is_empty());
 
         // The things of an app say which app that is. A line without one works in the apps xDive works in.
         let apps: Vec<String> = match aim.on.first().or(pressed).and_then(|el| el.app.clone()) {
@@ -387,7 +388,7 @@ impl Call<'_> {
         let is_tainted = why.starts_with("taint_firewall:");
         if is_tainted && action == "allow" {
             (action, reason) = ("confirm".to_string(), why.to_string());
-        } else if action == "confirm" && !closes && auto["auto_execute"] == true {
+        } else if action == "confirm" && !always_asks && auto["auto_execute"] == true {
             (action, reason) = ("allow".to_string(), why.to_string());
         }
 
@@ -403,7 +404,7 @@ impl Call<'_> {
         if aim.is_unknown && action == "allow" && rule.as_ref().is_none_or(|(decision, _)| decision != "auto") {
             (action, reason) = ("confirm".to_string(), "xdive can't tell what is there".to_string());
         }
-        if action == "confirm" && !self.confirmations && !is_tainted && !closes {
+        if action == "confirm" && !self.confirmations && !is_tainted && !always_asks {
             action = "allow".to_string();
         }
         // The owner's own rules come last: nothing above can loosen them.
