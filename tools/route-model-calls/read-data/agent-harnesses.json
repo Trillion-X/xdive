@@ -553,12 +553,14 @@
         "codex",
         "exec",
         "resume",
+        "--skip-git-repo-check",
         "{CODEX_SESSION_ID}",
         "-"
       ],
       "spawn_cmd": [
         "codex",
         "exec",
+        "--skip-git-repo-check",
         "--cd",
         "{project}",
         "--json",
