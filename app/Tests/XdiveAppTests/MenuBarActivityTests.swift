@@ -96,3 +96,12 @@ func tasksKeepTheirStatusWithTheMicClosed(label: BuddyState) {
         #expect(NSApp?.appearance == nil, "NSApp.appearance must stay nil so the macOS menu bar icon always follows system appearance")
     }
 }
+
+/// Seen on a Mac with a camera in its screen: "Check for Updates…" stood behind a small arrow at the top.
+@Test func theMenuOfTheIconBeginsUnderTheWholeMenuBar() {
+    let visible = CGRect(x: 0, y: 80, width: 1728, height: 1000)  // the bar is 37 points high, up to 1117
+    #expect(StatusIcon.menuPlace(under: CGRect(x: 1400, y: 1087, width: 28, height: 24), visible: visible) == CGPoint(x: 1400, y: 1080))
+    // A bar as high as the icon, and one that hides itself: a little under the icon, as before.
+    #expect(StatusIcon.menuPlace(under: CGRect(x: 1400, y: 1080, width: 28, height: 24), visible: visible) == CGPoint(x: 1400, y: 1076))
+    #expect(StatusIcon.menuPlace(under: CGRect(x: 1400, y: 1087, width: 28, height: 24), visible: CGRect(x: 0, y: 0, width: 1728, height: 1117)) == CGPoint(x: 1400, y: 1083))
+}

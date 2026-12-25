@@ -1183,7 +1183,6 @@ struct SettingsPrivacyPane: View {
     @ViewState private var askingForMicrophone = false
     @ViewState private var noteApp = ""
     @ViewState private var noteText = ""
-    /// The app whose notes Remove is about to delete (asks first).
     @ViewState private var memoryContents = MemoryStore.Contents()
     @ViewState private var showingMemoryItems = false
 

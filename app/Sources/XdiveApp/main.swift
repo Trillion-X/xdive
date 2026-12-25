@@ -1374,10 +1374,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc func togglePopover() {
-        guard let b = statusItem?.button else { return }
+        guard statusItem?.button != nil else { return }
         if let e = NSApp.currentEvent, e.type == .rightMouseUp || e.modifierFlags.contains(.control) {
             closePopover()
-            statusMenu().popUp(positioning: nil, at: NSPoint(x: 0, y: b.bounds.height + 4), in: b)
+            if let icon = statusItemButtonScreenFrame(), let screen = menuBarScreen {
+                statusMenu().popUp(positioning: nil, at: StatusIcon.menuPlace(under: icon, visible: screen.visibleFrame), in: nil)
+            }
             return
         }
         if isPopoverShown {
@@ -1690,6 +1692,10 @@ enum AppWindows {
 /// Always rendered as a pure macOS template image (`isTemplate = true`) with zero dot
 /// so macOS automatically matches light and dark menu bars on every Space/display.
 enum StatusIcon {
+    /// Where the menu of the icon begins, in the screen's own points. The bar beside a camera is higher than the icon in it, and a menu that
+    /// begins inside the bar loses its first line.
+    static func menuPlace(under icon: CGRect, visible: CGRect) -> CGPoint { CGPoint(x: icon.minX, y: min(icon.minY - 4, visible.maxY)) }
+
     enum Dot: Equatable {
         case none
 
