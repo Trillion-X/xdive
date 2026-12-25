@@ -26,4 +26,16 @@ import XdiveCore
         executor.hasWindow = { _ in true }
         #expect(executor.execute(.type(text: "hi"), mapping: mapping).ok)
     }
+
+    /// The person clicks into their own window of the same app while the AI's long text is on its way.
+    @Test(arguments: [InputMode.background, .drive]) func longTextStopsWhenTheCursorGoesToAnotherWindowOfTheSameApp(mode: InputMode) {
+        let (executor, poster) = hands(mode)
+        (executor.hasWindow, executor.frontmostPID, executor.appName) = ({ _ in true }, { 7 }, { _ in "Notes" })
+        executor.cursorsWindow = { [page] _ in poster.log.filter { $0.0.kind == .unicode }.count < 3 ? ("Its page", page, 1) : ("The person's letter", page, 2) }
+        let short = executor.execute(.type(text: "hi"), mapping: mapping)
+        #expect(short.observed["window"] == "Its page" && short.observed["app"] == "Notes", "the answer says where it went")
+        let out = executor.execute(.type(text: String(repeating: "abcdefghij", count: 40)), mapping: mapping)
+        #expect(!out.ok && out.error == Executor.targetChanged)
+        #expect(poster.log.filter { $0.0.kind == .unicode }.count == 3 && executor.held.isEmpty)
+    }
 }

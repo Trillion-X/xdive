@@ -208,7 +208,7 @@ public final class Executor {
     private(set) var keyPID: pid_t?
     static func isKey(_ e: OSEvent) -> Bool { e.kind == .keyDown || e.kind == .keyUp || e.kind == .unicode }
     static let keysOffTarget = "target_not_front: the shared app is not in front; keys would reach another app"
-    static let targetChanged = "target_changed: the shared app left the front while typing; stopped and released held keys"
+    static let targetChanged = "target_changed: another app or window got the cursor while this was typed, so the rest was not. Look at the screen before you go on"
     /// How long drive mode waits for the target to come forward after a click.
     public var frontmostWait: Double = 0.5
     /// How long `axType` polls `AXValue` after an AX write returns success, so
@@ -217,6 +217,12 @@ public final class Executor {
     public var axTypeSettleTimeout: Double = 0.2
     var axTypeSleep: (useconds_t) -> Void = { usleep($0) }
     static let noWindow = "nothing was typed: this app has no window open. Open one first, for example with press cmd+n, then type again"
+    /// The window an app's cursor stands in: what is typed lands there. Replaceable in tests.
+    var cursorsWindow: (pid_t) -> (title: String, frame: CGRect, id: CFHashCode)? = { pid in
+        let app = AXNode.application(pid: pid)
+        guard let window = app.focused?.node(kAXWindowAttribute) ?? app.node(kAXFocusedWindowAttribute) ?? app.node(kAXMainWindowAttribute) else { return nil }
+        return (window.title, window.frame ?? .zero, CFHash(window.element))
+    }
     /// Whether the app has anything to type in. One without a window takes the keys and drops them, and that looks like success.
     /// Replaceable in tests.
     var hasWindow: (pid_t) -> Bool = { pid in
@@ -491,8 +497,9 @@ public final class Executor {
             // (screenshots) never get them. Clicks stay HID events.
             var keyGuard: (() -> Bool)?
             var keysTo: PostTarget?
+            let sendsKeys = planned.contains { $0.kind == .keyDown || $0.kind == .unicode }
             if targetApp != nil, restrictClicksToTarget {
-                if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }) {
+                if sendsKeys {
                     guard let target = keyTarget() else {
                         releaseAll()  // keys an earlier `hold` line left down
                         return ExecOutcome(ok: false, error: "no_target_app", via: "none", planned: planned, cursor: cursor)
@@ -503,12 +510,21 @@ public final class Executor {
                         releaseAll()
                         return ExecOutcome(ok: false, error: Self.keysOffTarget, via: "none", planned: planned, cursor: cursor)
                     }
-                    keyGuard = { [unowned self] in self.frontmostPID() == target.pid && self.targetAlive(target) }
+                    let stays = staysInItsWindow(cmd, cursorsWindow(target.pid)?.id, target.pid)
+                    keyGuard = { [unowned self] in self.frontmostPID() == target.pid && self.targetAlive(target) && stays() }
                     keyPID = target.pid
                 }
                 // A release goes where its key went down.
                 keysTo = keyPID.map { .process($0) }
+            } else if sendsKeys {
+                // On the whole screen any app may get them, but never the rest of what another one began to get.
+                let front = frontmostPID()
+                let stays = front.map { staysInItsWindow(cmd, cursorsWindow($0)?.id, $0) }
+                keyGuard = { [unowned self] in self.frontmostPID() == front && stays?() != false }
             }
+            let gets = !sendsKeys ? nil : keysTo == nil ? frontmostPID() : keyPID
+            typedIn = gets.flatMap(cursorsWindow)
+            let observed = whoGetsKeys(gets)
             let t = clock.now()
             do {
                 try postAll(planned, to: .system, keysTo: keysTo, beforeKey: keyGuard)
@@ -524,11 +540,35 @@ public final class Executor {
             // Keys posted to the shared app's process are not HID events.
             let via = planned.isEmpty ? "noop"
                 : keysTo != nil && planned.allSatisfy({ Self.isKey($0) || $0.kind == .sleep }) ? "pid-events" : "hid-events"
-            return ExecOutcome(ok: true, via: via, postedAt: t, planned: planned, cursor: cursor)
+            return ExecOutcome(ok: true, via: via, postedAt: t, observed: observed, planned: planned, cursor: cursor)
         case .background:
-            return background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection)
+            var out = background(cmd, planned: planned, planHeld: planHeld, cursor: cursor, selection: selection)
+            if out.ok, planned.contains(where: Self.isKey) { (out.observed["app"], out.observed["window"]) = (lastPID.flatMap(appName), typedIn?.title) }
+            return out
         }
     }
+
+    /// Its name, for an AI to hear where its keys went. Replaceable in tests.
+    var appName: (pid_t) -> String? = { NSRunningApplication(processIdentifier: $0)?.localizedName }
+
+    /// The window the last keys went to. An app can have two that look alike, one of them the person's.
+    private var typedIn: (title: String, frame: CGRect, id: CFHashCode)?
+
+    /// Long text goes out in pieces. It stops when another window of the app gets the cursor meanwhile. A shortcut may open one.
+    private func staysInItsWindow(_ cmd: Command, _ id: CFHashCode?, _ pid: pid_t) -> () -> Bool {
+        guard case .type = cmd else { return { true } }
+        return { [unowned self] in cursorsWindow(pid)?.id == id }
+    }
+
+    /// The app that gets the keys, and what has the cursor in it.
+    private func whoGetsKeys(_ pid: pid_t?) -> [String: String] {
+        guard let pid, let name = appName(pid) else { return [:] }
+        var gets = AXNode.application(pid: pid).focused?.summary ?? [:]
+        gets["value"] = nil  // what stands there is not asked for
+        (gets["app"], gets["window"]) = (name, cursorsWindow(pid)?.title)
+        return gets
+    }
+
 
     func postEvent(_ e: OSEvent, to target: PostTarget, nextKind: OSEvent.Kind? = nil) throws {
         if case .process(let pid) = target, poster is CGEventPoster {
@@ -730,6 +770,8 @@ public final class Executor {
         } else if lastWindow?.pid != pid {
             lastWindow = nil
         }
+        typedIn = cmd.point == nil ? cursorsWindow(pid) : nil
+        let stays = staysInItsWindow(cmd, typedIn?.id, pid)
         if let selection, case .type(let text) = cmd {
             return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
         }
@@ -742,7 +784,7 @@ public final class Executor {
                 if let out = axClick(hit, planned: planned, cursor: p) { return out }
             }
         case .type(let text):
-            if let out = axType(text, app: app, planned: planned) { return out }
+            if stays(), let out = axType(text, app: app, planned: planned) { return out }
         case .press(let keys) where Self.isSelectAll(keys, held: planHeld):
             if let node = app.focused, node.pid == pid, node.isText, !node.isSecure {
                 guard let process = ProcessIdentity.of(pid) else { return fail("stale_target") }
@@ -764,7 +806,9 @@ public final class Executor {
         // Fallback: events to the process; the real pointer stays put.
         let t = clock.now()
         do {
-            try postAll(planned, to: .process(pid))
+            try postAll(planned, to: .process(pid), beforeKey: stays)
+        } catch is TargetLeftFront {
+            return ExecOutcome(ok: false, error: Self.targetChanged, via: "pid-events", postedAt: t, planned: planned, cursor: cursor)
         } catch let refused as RefusedKeys {
             return fail(refused.message)
         } catch {
