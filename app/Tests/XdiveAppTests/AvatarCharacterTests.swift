@@ -340,7 +340,9 @@ struct AvatarCharacterTests {
             store.keepCharacter = nil
             Self.forget()
         }
-        let ada = AppState.parseActors(from: Self.rows(given: []))[0], own = store.character(for: ada.id)
+        // She starts with a drawn face, which looks like none of the pictures. What everybody is given depends on who else is here.
+        let own = AvatarCharacter("illustrated-character/Ada"), ada = AppState.parseActors(from: Self.rows(given: [own?.text]))[0]
+        store.know([ada])
         let glance = ActorHoverGlanceController(hoverDelayMs: 0, captureSnapshot: { _, _ in nil })
         glance.ordersPanelFront = false
         // A card opened by a click closes once the pointer leaves it, and the person is using theirs.
@@ -379,7 +381,7 @@ struct AvatarCharacterTests {
             print("MEASURED characters: the card's face changed by \(changed)")
             #expect(changed > 0.1 && kept.isEmpty, "\(changed)")
             store.stopTrying(AvatarCharacter(set: "bright-badge-animals", name: "alligator"))
-            #expect(own != nil && store.character(for: ada.id) == own)
+            #expect(store.character(for: ada.id) == own)
 
             try Self.pressControl("alligator", in: try Self.panel(of: glance).contentView)
             try await Self.settleCard(glance)
