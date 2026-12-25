@@ -942,9 +942,10 @@ public final class Executor {
                 let focused = AXNode.application(pid: n.pid).focused.map { CFEqual($0.element, n.element) } ?? false
                 guard focused else { return nil }
                 lastFocused = n
+                let via = Self.clickField(n) { true } ?? "ax-focus"
                 var obs = n.summary
                 obs["focused"] = "true"
-                return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: obs, planned: planned, cursor: cursor)
+                return ExecOutcome(ok: true, via: via, postedAt: t, observed: obs, planned: planned, cursor: cursor)
             }
             if AXNode.pressRoles.contains(n.role), n.actions.contains(kAXPressAction) {
                 let t = clock.now()
@@ -954,6 +955,19 @@ public final class Executor {
             node = n.parent
         }
         return nil
+    }
+
+    /// A click on a field puts the cursor in it. macOS calls a page's drop-down a field too, and there a click also opens its
+    /// list: with the cursor alone the AI heard "ok" and no list came (seen in Dia). Nil: it is no field, or takes no cursor.
+    static func clickField(_ node: AXNode, focus: () -> Bool) -> String? {
+        clickField(isField: node.isText, isDropDown: node.role == "AXComboBox", focus: focus) {
+            node.actions.contains(kAXPressAction) && node.perform(kAXPressAction)
+        }
+    }
+
+    static func clickField(isField: Bool, isDropDown: Bool, focus: () -> Bool, press: () -> Bool) -> String? {
+        guard isField, focus() else { return nil }
+        return isDropDown && press() ? "ax-press" : "ax-focus"
     }
 
     /// Testable seam for `axType`: wraps the AX attributes of one focused text field.
@@ -1431,7 +1445,7 @@ public final class Executor {
 
         switch cmd {
         case .pressElement:
-            if node.isText, focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }
+            if let via = Self.clickField(node, focus: focus) { return ExecOutcome(ok: true, via: via, postedAt: t, observed: node.summary, cursor: center) }
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .focusElement:
             if focus() { return ExecOutcome(ok: true, via: "ax-focus", postedAt: t, observed: node.summary, cursor: center) }

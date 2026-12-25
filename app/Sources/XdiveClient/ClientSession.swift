@@ -1874,13 +1874,29 @@ public final class ClientSession {
         // The action runs now; the cursor goes to the target alongside it.
         goes(cmd.by, to: (command.end ?? command.point).flatMap { pt in mapping?.toGlobal(Double(pt.x), Double(pt.y)) }.map { CGPoint(x: $0.x, y: $0.y) }, for: command)
         let check = checkAfter(cmd)
-        work.async { [weak self] in
-            // Stopped while this waited on the queue: post nothing.
-            guard let self, self.generation == ticket else { return }
-            let out = backend.inItsWindow(command, mapping: mapping, judged: judged) { backend.execute(command, mapping: mapping) }
-            let verification = check(out)
-            DispatchQueue.main.async { self.finishWhenSettled(cmd, out, verification: verification, ticket: ticket) }
+        let go = { [weak self] in
+            guard let self else { return }
+            self.work.async { [weak self] in
+                // Stopped while this waited on the queue: post nothing.
+                guard let self, self.generation == ticket else { return }
+                let out = backend.inItsWindow(command, mapping: mapping, judged: judged) { backend.execute(command, mapping: mapping) }
+                let verification = check(out)
+                DispatchQueue.main.async { self.finishWhenSettled(cmd, out, verification: verification, ticket: ticket) }
+            }
         }
+        guard case .open = command else { return go() }
+        Self.whenKnown(tries: 40, isComing: { [weak self] in
+            guard let self, self.generation == ticket else { return nil }
+            return self.config.isPrivate && self.capturing && self.capturer?.bound == nil
+        }, go)
+    }
+
+    /// The app was chosen a moment ago and its picture is still starting: a web address waits for it, up to two seconds, instead
+    /// of being refused because nobody knows yet which browser it is. `isComing` nil: it was stopped, nothing is done.
+    static func whenKnown(tries: Int, isComing: @escaping () -> Bool?, _ go: @escaping () -> Void) {
+        guard let waits = isComing() else { return }
+        guard waits, tries > 0 else { return go() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(50)) { whenKnown(tries: tries - 1, isComing: isComing, go) }
     }
 
     /// Whoever does something is seen doing it: an AI by its own cursor, everybody else by the companion.
