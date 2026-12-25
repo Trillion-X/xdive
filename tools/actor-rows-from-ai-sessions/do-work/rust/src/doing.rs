@@ -822,7 +822,7 @@ fn matching(pattern: &str) -> Vec<(String, PathBuf)> {
             found.iter_mut().for_each(|(_, p)| p.push(part));
             continue;
         }
-        let shape = LazyCell::new(|| Regex::new(&format!("^{}$", regex::escape(part).replace("\\*", ".*").replace("\\{session\\}", "([0-9A-Za-z_-]{8,}?)"))));
+        let shape = LazyCell::new(|| Regex::new(&format!("^{}$", regex::escape(part).replace("\\*", ".*?").replace("\\{session\\}", "([0-9A-Za-z_-]{8,}?)"))));
         let list = |folder: &Path| -> Option<Fits> {
             let shape = shape.as_ref().ok()?;
             let fits = fs::read_dir(folder).ok()?.flatten().filter_map(|entry| {
@@ -1114,6 +1114,21 @@ mod tests {
         assert_eq!(from_log(&[asked.clone(), step.clone(), done.clone()]).0.unwrap().say, "Running tests", "for a moment after it ends");
         assert_eq!(from_log(&[asked.clone(), step, done, end]).0.unwrap().say, "Done");
         assert_eq!(from_log(&[asked]).0.unwrap().say, "Thinking");
+    }
+
+    /// Codex writes the time before the id, and both have dashes in them.
+    #[test]
+    fn a_session_is_the_whole_id_in_its_file_name() {
+        let home = tempfile::tempdir().unwrap();
+        let id = "01a2abf4-e3c3-7043-b934-69dfea95a8e8";
+        for (folder, name) in [(".claude/projects/p", format!("{id}.jsonl")), (".codex/sessions/2026/12/25", format!("rollout-2026-12-25T00-48-02-{id}.jsonl"))] {
+            fs::create_dir_all(home.path().join(folder)).unwrap();
+            fs::write(home.path().join(folder).join(name), "").unwrap();
+        }
+        for log in &Places::shipped().logs {
+            let found = matching(&log.files.replacen('~', &home.path().to_string_lossy(), 1));
+            assert_eq!(found.iter().map(|(session, _)| session.as_str()).collect::<Vec<_>>(), [id], "{}", log.id);
+        }
     }
 
     /// A long step writes nothing for a long time. The session is at work as long as somebody knows it is open.
