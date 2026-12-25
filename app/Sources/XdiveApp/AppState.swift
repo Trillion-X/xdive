@@ -814,11 +814,9 @@ final class AppState: ObservableObject {
         testVoice?.speak(text)
     }
 
-    /// The first minute once more (Settings > General). Set by the app delegate.
+    /// The first minute once more, and one of their tours (Settings > General). Set by the app delegate.
     var showMeRound: () -> Void = {}
     var startTour: (Tour) -> Void = { _ in }
-
-    /// Opens the interactive guided tour (Settings > General). Set by the app delegate.
 
     /// Opens the Drawing & Layers toolbar (⌘⇧D). Set by the app delegate.
     var openDrawingAndLayersToolbar: () -> Void = {}

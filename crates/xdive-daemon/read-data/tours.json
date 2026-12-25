@@ -18,7 +18,7 @@
         {
           "id": "call",
           "title": "Let’s get one of your AIs here.",
-          "body": "Press this, then paste the line into a chat with your AI. Its cursor shows up and says hi.",
+          "body": "Press this, then paste the line into a chat with your AI. Its cursor comes and says hi.",
           "target_ref": { "from": "words", "in": "screen:xdive/pane-general", "query": "Copy the line" },
           "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "ais_here", "at_least": 1 } }
         },

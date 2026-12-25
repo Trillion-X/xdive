@@ -127,7 +127,6 @@ struct PersonProfileSummary: Identifiable, Equatable, Sendable {
         [
             ProfileGestureItem(id: "pinch-confirm", label: "Pinch to confirm", action: "approve_active_suggestion", triggerModality: "hand_gesture", enabled: true, custom: false),
             ProfileGestureItem(id: "open-palm-stop", label: "Open palm to pause mic", action: "pause_mic", triggerModality: "hand_gesture", enabled: true, custom: false),
-            ProfileGestureItem(id: "two-finger-tap-next", label: "Two-finger tap to advance", action: "tour_advance", triggerModality: "hand_gesture", enabled: true, custom: false),
             ProfileGestureItem(id: "point-and-hold-select", label: "Point and hold to pin target", action: "put_pointed_item", triggerModality: "hand_gesture", enabled: true, custom: false),
             ProfileGestureItem(id: "wrist-flick-dismiss", label: "Wrist flick to dismiss", action: "dismiss_active_suggestion", triggerModality: "hand_gesture", enabled: true, custom: false),
         ]
