@@ -48,6 +48,8 @@ struct Pretended {
     /// Why it does not change the cursors.
     changes_not: Option<&'static str>,
     seen: Vec<String>,
+    /// Which look the last command says it was judged after.
+    judged: Value,
     has_heard_all: bool,
 }
 
@@ -207,6 +209,7 @@ impl Pretended {
             "computer.commands" => {
                 let command = &data["cmds"][0];
                 self.by = command["by"].as_str().unwrap().to_string();
+                self.judged = command["judged"].clone();
                 let list = command["element"]["table"].as_str().map(|list| format!(" of {list}")).unwrap_or_default();
                 self.seen.push(format!("{}{list}", command["line"].as_str().unwrap()));
                 let is_keys = list.is_empty() && command["line"].as_str().is_some_and(|line| line.starts_with("type ") || line.starts_with("press "));
@@ -574,6 +577,56 @@ fn a_key_is_judged_by_what_it_presses() {
     goes(chat, "type \"hi\"");
     asks(json!({ "on": field("AXTextField", "Name"), "return": delete }), "type \"Anna\\n\"", "Type \"Anna\", then press \"Delete account\"");
     asks(json!({ "return": delete }), "type \"Anna\\n\" into Notes", "Type \"Anna\" into \"Notes\", then press \"Delete account\"");
+}
+
+/// Tab to a button, then Return: the app says at that very moment what the key would press.
+#[test]
+fn a_key_the_app_held_back_is_judged_like_a_click_on_its_button() {
+    let app = App::open(bank());
+    app.is().allows = Some(true);
+    let press = |held: Vec<Value>, line: &str| {
+        app.is().answers = held.into_iter().map(|said| json!({ "ok": false, "error": "needs_a_look", "observed": said })).collect();
+        let said = app.act(line);
+        (said, app.seen().into_iter().filter(|seen| seen.ends_with('?')).collect::<Vec<_>>())
+    };
+    let on = |name: &str| json!({ "presses": name, "role": "AXButton" });
+    let field = |names: &str| json!({ "presses": names, "in_a_field": "true" });
+    assert_eq!(press(vec![], "press return"), (SENT.to_string(), vec![]), "it presses no button");
+    assert!(app.is().judged.is_null());
+    assert_eq!(press(vec![on("Next")], "press space"), (SENT.to_string(), vec![]));
+    assert!(app.is().judged.as_str().is_some_and(|id| id.starts_with("c_")), "it says which look it was");
+    for line in ["press return", "press space", "hold return", "type \" \""] {
+        let (said, asked) = press(vec![on("Delete account")], line);
+        assert!(said.starts_with("(ok"), "{line}: {said}");
+        assert_eq!(asked, ["Press \"Delete account\"?"], "{line}");
+    }
+    let mut dialog = on("OK");
+    dialog["dialog"] = json!("Delete “Report 12”? This cannot be undone.");
+    assert_eq!(press(vec![dialog], "press return").1, ["Press \"OK\"?"]);
+    assert_eq!(press(vec![json!({})], "press return").1, ["Press something without a name?"], "nobody can tell what has the keys");
+    assert_eq!(press(vec![field("Back\u{1f}Delete account")], "press return").1, ["Press \"Delete account\"?"]);
+    assert_eq!(press(vec![field("Attach\u{1f}Send")], "press return").1, Vec::<String>::new(), "a chat message goes out as before");
+    // What was judged before the app was asked isn't asked again.
+    app.is().keyboard = json!({ "on": thing("AXButton", "Delete account", 100, 100, 120, 30) });
+    assert_eq!(press(vec![on("Delete account")], "press return").1.len(), 1);
+    app.is().keyboard = json!({ "return": thing("AXButton", "Delete account", 100, 100, 120, 30) });
+    assert_eq!(press(vec![field("Delete account")], "type \"Anna\\n\" into Notes").1, ["Type \"Anna\" into \"Notes\", then press \"Delete account\"?"]);
+    app.is().keyboard = Value::Null;
+    // While the person thought about it, another button got the keys: that is another question. Then it's enough.
+    assert_eq!(press(vec![on("Delete account"), on("Empty trash")], "press return").1.len(), 2);
+    assert!(press(vec![on("Next"), on("Next"), on("Next")], "press return").0.starts_with("(error: each time xDive looked"));
+    app.is().allows = Some(false);
+    assert_eq!(press(vec![on("Delete account")], "press return").0, declined("Press \"Delete account\""));
+    assert_eq!(app.is().judged, Value::Null);
+
+    // The person's own rules hold for it too.
+    let app = App::with_rules(bank(), r#"{"rules":[{"tool_id":"payments","label":"Purchases","decision":"ask"},{"tool_id":"message_send","label":"Messages","decision":"ask"}]}"#);
+    for (names, question) in [("Back\u{1f}Pay now", "Press \"Pay now\" (your rule: Purchases)"), ("Pay now", "Press \"Pay now\" (your rule: Purchases)"), ("Send", "Send what stands in \"Notes\" (your rule: Messages)")] {
+        app.is().keyboard = json!({ "on": thing("AXTextField", "Notes", 100, 300, 200, 30) });
+        app.is().answers = [json!({ "ok": false, "error": "needs_a_look", "observed": field(names) })].into();
+        app.act("press return");
+        assert_eq!(app.seen(), ["press return", &format!("{question}?")], "{names}");
+    }
 }
 
 /// Two harmless lines that press something together are judged when the button goes down, by what lies under the pointer then.

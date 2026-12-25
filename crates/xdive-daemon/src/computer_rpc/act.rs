@@ -82,6 +82,29 @@ impl ByKey {
     }
 }
 
+/// A Return or Space the app held back: it would press a button, and that is judged first.
+struct HeldKey {
+    id: String,
+    /// The button that has the keys, or for a Return in a field those of its form. One without a name when nobody can tell.
+    presses: Vec<AxElementRecord>,
+    in_a_field: bool,
+}
+
+impl HeldKey {
+    fn read(id: &str, said: &Value) -> Self {
+        let text = |key: &str| said[key].as_str().filter(|text| !text.is_empty()).map(String::from);
+        let names = said["presses"].as_str().unwrap_or("").split('\u{1f}');
+        let one = |name: &str| AxElementRecord {
+            role: text("role").unwrap_or_else(|| "AXButton".to_string()),
+            title: Some(name.to_string()).filter(|name| !name.is_empty()),
+            dialog: text("dialog"),
+            enabled: true,
+            ..AxElementRecord::default()
+        };
+        Self { id: id.to_string(), presses: names.map(one).collect(), in_a_field: said["in_a_field"] == "true" }
+    }
+}
+
 struct Call<'a> {
     hub: &'a ComputerRpcHub,
     state: &'a DaemonState,
@@ -97,6 +120,7 @@ struct Call<'a> {
     /// What the AI is told when somebody stopped this.
     stopped: Arc<OnceLock<&'static str>>,
     policy: TargetResolverPolicy,
+    held_back: Option<HeldKey>,
     /// What the last question was that the person said yes to.
     allowed: Option<String>,
     // For an answer with all its details.
@@ -225,6 +249,7 @@ impl ComputerRpcHub {
             frame_seq,
             stopped,
             policy: load_target_resolver_policy(),
+            held_back: None,
             allowed: None,
             attempts: Vec::new(),
             fallbacks: Vec::new(),
@@ -245,9 +270,9 @@ impl Call<'_> {
             self.tell("say", json!({ "text": line.text }));
             return Ok(Did::ok("ok".to_string()));
         }
-        let mut tries = self.policy.stale_target_retry_limit + 1;
+        let (mut tries, mut looks) = (self.policy.stale_target_retry_limit + 1, 0);
+        self.held_back = None;
         loop {
-            tries -= 1;
             let aim = match self.aim(line) {
                 Ok(aim) => aim,
                 Err(NoThing { said, tried }) => {
@@ -272,9 +297,13 @@ impl Call<'_> {
             }
             match self.hand_over(line, &aim, &id, is_last) {
                 // It changed between the look and the press. Look again, once.
-                Did { failed: Some(why), .. } if why == "stale_target" && tries > 0 && !line.on.is_empty() => {
+                Did { failed: Some(why), .. } if why == "stale_target" && tries > 1 && !line.on.is_empty() => {
+                    tries -= 1;
                     self.fallbacks.push(json!({ "rung_id": self.via, "reason": "stale_target_retry" }));
                 }
+                // Judged now, and sent again. Something else may have got the keys while the person thought about it: that is
+                // judged too, and then it is enough.
+                Did { failed: Some(why), .. } if why == NEEDS_A_LOOK && looks < 2 => looks += 1,
                 did => return Ok(did),
             }
         }
@@ -324,10 +353,16 @@ impl Call<'_> {
             let (list, _) = self.hub.things(None, MAY_TAKE);
             places.push(list.and_then(|list| list.middle()).unwrap_or((w as i32 / 2, h as i32 / 2)));
         }
-        let key = line.return_or_space().and_then(|_| {
-            let (list, is_now) = self.hub.things(None, MAY_TAKE);
-            ByKey::of(line, on.first(), &list.filter(|_| is_now)?, &self.policy)
-        });
+        let list_now = || { let (list, is_now) = self.hub.things(None, MAY_TAKE); list.filter(|_| is_now) };
+        let key = match &self.held_back {
+            // The app knows at the very moment what the key would press.
+            Some(held) => {
+                let presses: Vec<_> = held.presses.iter().filter(|el| !(held.in_a_field && crate::owner_rules::only_sends(el.display_name()))).collect();
+                let field = || on.first().cloned().or_else(|| list_now()?.has_keyboard).unwrap_or_default();
+                Some(self.riskiest(&presses, |el| pressing(line, "", el)).map_or_else(|| ByKey::Sends(field()), |(el, _)| ByKey::Presses(el.clone())))
+            }
+            None => line.return_or_space().and_then(|_| ByKey::of(line, on.first(), &list_now()?, &self.policy)),
+        };
         let is_unknown = match &key {
             Some(ByKey::Presses(el)) => is_nameless(el, &self.policy),
             _ => presses && (lies_over_another || on.first().is_none_or(|el| is_nameless(el, &self.policy))),
@@ -380,10 +415,11 @@ impl Call<'_> {
         };
         let known: Vec<Value> = aim.on.iter().chain(pressed).map(|el| el.to_safe_json(&self.policy.redact_secure_roles)).collect();
         let mut check = line.for_the_check(&aim.wire);
-        if let Some(known) = known.last().filter(|_| line.verb == "press" && pressed.is_some()).or(known.first().filter(|_| aim.handle.is_some())) {
-            check["verb"] = json!(if aim.action.is_empty() { "el_press" } else { aim.action });
-            check["element"] = known.clone();
-            check["has_element"] = json!(true);
+        if let Some(known) = known.last().filter(|_| pressed.is_some() && (line.verb == "press" || self.held_back.is_some())) {
+            check = pressing(line, &aim.wire, known);
+        } else if let Some(known) = known.first().filter(|_| aim.handle.is_some()) {
+            check = pressing(line, &aim.wire, known);
+            check["verb"] = json!(aim.action);
         }
         let judged = self.check(check, &known)?;
         let mut action = judged["verdict"]["action"].as_str().unwrap_or("confirm").to_string();
@@ -485,6 +521,9 @@ impl Call<'_> {
             command["element"] = json!({ "table": list, "n": n });
             command["action"] = json!(aim.action);
         }
+        if let Some(held) = &self.held_back {
+            command["judged"] = json!(held.id);
+        }
         if self.frame_seq.is_none() && !line.is_harmless() {
             self.frame_seq = self.hub.picture_before_a_step(WAITS_FOR_THE_SCREEN);
         }
@@ -513,6 +552,9 @@ impl Call<'_> {
         if let Some(why) = self.stopped.get().filter(|_| answer["ok"] != true) {
             return Did::not(why.to_string());
         }
+        if answer["error"] == NEEDS_A_LOOK {
+            self.held_back = Some(HeldKey::read(id, &answer["observed"]));
+        }
         let did = match (answer["ok"] == true, expected) {
             (true, _) if self.mode == "dry-run" && !line.touches_nothing() => {
                 self.landed = false;
@@ -539,6 +581,18 @@ impl Call<'_> {
         });
         did
     }
+}
+
+/// What the app says when it held a key back.
+const NEEDS_A_LOOK: &str = "needs_a_look";
+
+/// A thing is pressed, as the check on risky actions reads it.
+fn pressing(line: &Line, wire: &str, known: &Value) -> Value {
+    let mut check = line.for_the_check(wire);
+    check["verb"] = json!("el_press");
+    check["element"] = known.clone();
+    check["has_element"] = json!(true);
+    check
 }
 
 const DECLINED: &str = "declined by user";
@@ -594,7 +648,7 @@ fn question(line: &Line, aim: &Aim, on: Option<&str>, app: Option<&String>, why:
         ("type", Some(field), Some(text)) => format!("Type \"{}\" into {field}", short(text)),
         ("type", None, Some(text)) => format!("Type \"{}\"", short(text)),
         ("open", _, Some(name)) => format!("Open \"{}\"", short(name)),
-        ("hold", Some(thing), _) => format!("Hold the mouse button down on {thing}"),
+        ("hold", Some(thing), _) if line.keys.first().is_some_and(|key| key == "mouse") => format!("Hold the mouse button down on {thing}"),
         ("double", Some(thing), _) => format!("Double-click {thing}"),
         ("right_click", Some(thing), _) => format!("Right-click {thing}"),
         ("drag", Some(thing), _) => format!("Drag something to {thing}"),
@@ -604,7 +658,9 @@ fn question(line: &Line, aim: &Aim, on: Option<&str>, app: Option<&String>, why:
             line.chars().take(1).flat_map(char::to_uppercase).chain(line.chars().skip(1)).collect()
         }
     };
+    let is_blank = line.verb == "type" && line.text.as_deref().is_some_and(|text| text.trim().is_empty());
     let does = match &aim.key {
+        Some(ByKey::Presses(el)) if is_blank => format!("Press {}", called(el.display_name())),
         Some(ByKey::Sends(field)) if line.verb == "press" => format!("Send what stands in {}", called(field.display_name())),
         Some(ByKey::Sends(_)) => format!("{does} and send it"),
         Some(ByKey::Presses(el)) if line.verb == "type" => format!("{does}, then press {}", called(el.display_name())),

@@ -986,6 +986,10 @@ public final class ClientSession {
         return true
     }
 
+    /// The key that was held back last, until the button it would press is judged.
+    private var heldBack: (cmd: String, key: KeyOnButton)?
+    private func judgedKey(for cmd: WireCommand) -> KeyOnButton? { heldBack.flatMap { $0.cmd == cmd.judged ? $0.key : nil } }
+
     /// Set while an Insert waits for its `type` line (the brain refuses an
     /// Insert while anything else runs, so the next `type` is the Insert's).
     var insertPending = false
@@ -1836,6 +1840,7 @@ public final class ClientSession {
             finish(cmd, out)
             return
         }
+        let judged = judgedKey(for: cmd)
         // The action runs now; the cursor goes to the target alongside it.
         goes(cmd.by, to: (command.end ?? command.point).flatMap { pt in mapping?.toGlobal(Double(pt.x), Double(pt.y)) }.map { CGPoint(x: $0.x, y: $0.y) }, for: command)
         let verifyReq = pendingVerifications.removeValue(forKey: cmd.cmd_id)
@@ -1845,7 +1850,7 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.inItsWindow(command, mapping: mapping) { backend.execute(command, mapping: mapping) }
+            let out = backend.inItsWindow(command, mapping: mapping, judged: judged) { backend.execute(command, mapping: mapping) }
             let verification = Self.runPostActionVerification(
                 out: out,
                 request: verifyReq,
@@ -1880,7 +1885,7 @@ public final class ClientSession {
             finish(cmd, ExecOutcome(ok: false, error: "stale_target", via: "none"))
             return
         }
-        let mapping = latest ?? Displays.mapping(for: ownDisplay)
+        let mapping = latest ?? Displays.mapping(for: ownDisplay), judged = judgedKey(for: cmd)
         if let c = entry.snapshot.center, !command.isShow { goes(cmd.by, to: CGPoint(x: c.x, y: c.y), for: command) }
         let verifyReq = pendingVerifications.removeValue(forKey: cmd.cmd_id)
         let targetApp = config.targetApp
@@ -1889,7 +1894,7 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.inItsWindow(command, at: entry.ref, mapping: mapping) {
+            let out = backend.inItsWindow(command, at: entry.ref, mapping: mapping, judged: judged) {
                 backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping, axOnly: cmd.ax_only == true)
             }
             let verification = Self.runPostActionVerification(
@@ -2000,6 +2005,7 @@ public final class ClientSession {
         inFlight = nil
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
+        heldBack = out.heldBack.map { (cmd.cmd_id, $0) }
         let res = commandResult(cmd, out, verification: verification)
         if let v = verification,
            mayTalk,

@@ -1356,6 +1356,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     public var ax_only: Bool?
     /// The id of the AI that wrote the command.
     public var by: String?
+    /// The command whose key was held back (`needs_a_look`): the button it would press is judged now.
+    public var judged: String?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,
                 axOnly: Bool? = nil) {
         self.cmd_id = cmdID
