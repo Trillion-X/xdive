@@ -29,8 +29,8 @@ import Testing
         }
     }
 
-    func executor() -> Executor {
-        let ex = Executor(mode: .background, poster: RecordingPoster())
+    func executor(_ poster: RecordingPoster = RecordingPoster()) -> Executor {
+        let ex = Executor(mode: .background, poster: poster)
         ex.resolveOpen = { _ in .app(path: "/tmp/FixtureApp.app") }
         ex.performOpen = { _, _ in nil }
         ex.runningPID = { _ in 42 }
@@ -62,6 +62,32 @@ import Testing
         }
         #expect(input.writes == [kAXSelectedTextAttribute, kAXSelectedTextAttribute])
         #expect(ex.postedCount == 0)
+    }
+
+    /// The words were replaced, the AI heard "ok", and Return never went out.
+    @Test func aReturnAtTheEndIsPressedAfterTheWordsAreReplaced() {
+        let poster = RecordingPoster(), ex = executor(poster), input = Field()
+        ex.buttonUnderKey = { _, _, _ in nil }
+        func types(_ text: String) -> [String] {
+            _ = ex.selectAll(field: input.field(), pid: 42, planned: []) { _ in true }
+            let before = poster.log.count
+            #expect(ex.execute(.type(text: text), mapping: nil).ok)
+            return poster.log.dropFirst(before).map { "\($0.0.kind.rawValue) \($0.0.key ?? "")" }
+        }
+        ex.writesInOneLine = { _ in true }
+        #expect(types("Berlin\n") == ["key_down return", "key_up return"] && input.value == "Berlin")
+        #expect(types("\n") == ["key_down return", "key_up return"] && input.value == "Berlin", "Return alone replaces nothing")
+        #expect(types("Bonn").isEmpty && input.value == "Bonn" && ex.held.isEmpty)
+        ex.writesInOneLine = { _ in false }
+        #expect(types("Berlin\n").isEmpty && input.value == "Berlin\n", "in a larger text it begins the next line")
+
+        // Return would press a button of the form. Until that is judged nothing changes, and what was selected still is.
+        ex.writesInOneLine = { _ in true }
+        ex.buttonUnderKey = { _, _, _ in KeyOnButton() }
+        _ = ex.selectAll(field: input.field(), pid: 42, planned: []) { _ in true }
+        let before = poster.log.count
+        #expect(ex.execute(.type(text: "Rom\n"), mapping: nil).error == "needs_a_look")
+        #expect(input.value == "Berlin\n" && ex.selectedAll != nil && poster.log.count == before)
     }
 
     @Test func elementReplacementChecksTheTargetAndUsesValueWithoutAppending() throws {

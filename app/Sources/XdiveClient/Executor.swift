@@ -522,11 +522,17 @@ public final class Executor {
 
     /// A field of one line has no next line, so what an AI means by a line break at the end is the key.
     private func withReturn(_ planned: [OSEvent], _ cmd: Command, _ pid: pid_t?) -> [OSEvent] {
-        guard case .type(let text) = cmd, text.last?.isNewline == true, let last = planned.last, let words = last.text, pid.map(writesInOneLine) == true else { return planned }
+        guard case .type(let text) = cmd, let pid, endsWithReturn(text, pid), let last = planned.last, let words = last.text else { return planned }
         var events = Array(planned.dropLast()), rest = last
         rest.text = String(words.dropLast())
         if rest.text?.isEmpty == false { events.append(rest) }
-        return events + [OSEvent(.keyDown, key: "return", flags: last.flags), OSEvent(.keyUp, key: "return", flags: last.flags)]
+        return events + Self.pressReturn(last.flags)
+    }
+
+    private func endsWithReturn(_ text: String, _ pid: pid_t) -> Bool { text.last?.isNewline == true && writesInOneLine(pid) }
+
+    private static func pressReturn(_ flags: UInt64 = 0) -> [OSEvent] {
+        [OSEvent(.keyDown, key: "return", flags: flags), OSEvent(.keyUp, key: "return", flags: flags)]
     }
 
     /// Return and Space press the button that has the keys, and Return in a field one of its form. Such a key is held back
@@ -869,11 +875,14 @@ public final class Executor {
         // Only now: while it waited, the cursor may have gone elsewhere.
         if cmd.point == nil, let why = isElsewhere(pid, for: cmd) { return fail(why) }
         if desktop == nil, cmd.point == nil { typedIn = cursorsWindow(pid) }
-        if let look = needsALook(cmd, pid) { return look }
+        if let look = needsALook(cmd, pid) {
+            selectedAll = selection  // nothing happened to it
+            return look
+        }
         let stays = staysInItsWindow(cmd, typedIn?.id, pid)
         (poster as? CGEventPoster)?.aimKeys(pid: pid, at: cursor)
         if let selection, case .type(let text) = cmd {
-            return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned)
+            return replaceSelection(selection, text: text, pid: pid, requested: nil, planned: planned, stays: stays)
         }
         let app = AXNode.application(pid: pid)
 
@@ -1016,8 +1025,9 @@ public final class Executor {
     }
 
     /// Refocusing can collapse the selection. Replace in place and check the
-    /// whole result, even when the original text already matched.
-    func replaceSelection(_ selection: SelectedAll, text: String, pid: pid_t, requested: AXNode?, planned: [OSEvent]) -> ExecOutcome {
+    /// whole result, even when the original text already matched. In a field of one line, a Return at the end is pressed after that.
+    func replaceSelection(_ selection: SelectedAll, text: String, pid: pid_t, requested: AXNode?, planned: [OSEvent],
+                          stays: () -> Bool = { true }) -> ExecOutcome {
         let field = selection.field
         guard mode == .background, preferAX, held.isEmpty, selection.pid == pid, selection.matchesFocus(requested),
               let value = field.readValue(), value.utf16.count == selection.range.length,
@@ -1025,14 +1035,20 @@ public final class Executor {
             return ExecOutcome(ok: false, error: "stale_target", via: "none")
         }
         let t = clock.now()
-        let expected = Self.normalizeAXText(text)
+        let sends = endsWithReturn(text, pid), words = sends ? String(text.dropLast()) : text
+        let expected = Self.normalizeAXText(words)
         guard let attribute = [kAXSelectedTextAttribute, kAXValueAttribute].first(where: field.isSettable),
-              field.set(attribute, text), waitForAXValue(field, matching: { Self.normalizeAXText($0) == expected }) != nil else {
+              sends && words.isEmpty || field.set(attribute, words) && waitForAXValue(field, matching: { Self.normalizeAXText($0) == expected }) != nil else {
             // An ambiguous write must never be retried as an append.
             return ExecOutcome(ok: false, error: "replacement_unverified", via: "none")
         }
-        return ExecOutcome(ok: true, via: attribute == kAXSelectedTextAttribute ? "ax-insert" : "ax-value",
-                           postedAt: t, observed: field.summary(), planned: planned)
+        let via = attribute == kAXSelectedTextAttribute ? "ax-insert" : "ax-value", observed = field.summary()
+        if sends {
+            guard stays(), (try? postAll(Self.pressReturn(), to: .process(pid))) != nil else {
+                return ExecOutcome(ok: false, error: Self.targetChanged, via: via, postedAt: t, planned: planned)
+            }
+        }
+        return ExecOutcome(ok: true, via: via, postedAt: t, observed: observed, planned: planned)
     }
 
     static func normalizeAXText(_ s: String) -> String {
@@ -1423,6 +1439,10 @@ public final class Executor {
             return atCenter(.click(x: 0, y: 0, button: .left, count: 1))
         case .typeElement(_, let text):
             if let selection {
+                if let look = needsALook(.type(text: text), pid) {
+                    selectedAll = selection
+                    return look
+                }
                 var out = replaceSelection(selection, text: text, pid: pid, requested: node, planned: [])
                 if out.ok { out.cursor = center }
                 return out
