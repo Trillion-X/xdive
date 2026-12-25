@@ -2726,8 +2726,8 @@ mod context_http_tests {
         // 5. What the voice can think with. Only the app the service belongs to can add a server on another computer.
         let (code, _, body) = raw_http_call(addr, "GET", "/api/voice-stack/thinks-with", &[], "");
         let offered: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!((code, &offered["active"]["pick"]), (200, &Value::Null));
-        assert!(offered["makers"].as_array().unwrap().iter().any(|m| m["company"] == "OpenAI"), "{offered}");
+        assert_eq!((code, &offered["active"]["pick"], &offered["own"]), (200, &Value::Null, &json!([])));
+        assert!(offered["this_mac"]["name"].is_string() && offered["makers"].is_array(), "{offered}");
         let away = json!({ "kind": "maker", "id": "mine", "label": "Mine", "base_url": "https://models.example.com/v1" }).to_string();
         let add = |token: &str| raw_http_call(addr, "POST", "/api/voice-stack/register", &[("Authorization", &format!("Bearer {token}"))], &away).0;
         assert_eq!((add("somebody else"), add(&"o".repeat(64))), (400, 200));

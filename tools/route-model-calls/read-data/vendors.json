@@ -1,6 +1,6 @@
 {
   "about": "Each vendor's facts, read once at start by src/vendors.py. `module`: the planner module in src/providers that serves this alias. `label`: human-readable name. `warm`: pre-warm local server. `model_optional`: spec may omit model. `keyless`: local server needs no key. `agent_clis`: CLI sign-in checks (src/accounts.py). `catalog`: vendor publishes a public model list (src/catalog.py). `live`: realtime speech-to-speech backend in src/live. `live_default_model`: default Live model. `cli_key`, `ping_model`, `app_names`, `key_vendor`, `key_env`, `base_url`: vendor routing metadata. `chat_path`: where a question goes, after `base_url`, in OpenAI's format; a row with one can be picked for what the voice thinks with (crates/xdive-daemon/src/voice/thinks_with.rs). `company`: who gets the words, when `label` doesn't say it. `headers`: sent with every question. `cannot_talk`: parts of the names of models that can't hold a conversation, for every vendor or for one.",
-  "cannot_talk": ["embed", "embedding", "embeddings", "rerank", "reranker", "moderation", "guard", "safeguard", "tts", "speech", "whisper", "transcribe", "transcription", "audio", "realtime", "live", "image", "images", "imagen", "dall", "sora", "veo", "lyria", "robotics", "computer", "aqa", "babbage", "davinci"],
+  "cannot_talk": ["embed", "embedding", "embeddings", "rerank", "reranker", "moderation", "guard", "safeguard", "tts", "speech", "whisper", "transcribe", "transcription", "audio", "realtime", "live", "image", "images", "imagen", "video", "ocr", "dall", "sora", "veo", "lyria", "robotics", "computer", "aqa", "babbage", "davinci"],
   "vendors": {
     "openai": {
       "label": "OpenAI",
@@ -144,6 +144,7 @@
         "AI_GATEWAY_API_KEY"
       ],
       "base_url": "https://ai-gateway.vercel.sh/v1",
+      "chat_path": "/chat/completions",
       "cli_key": true,
       "app_names": [
         "vercel",
@@ -157,8 +158,35 @@
         "TYPESAFE_API_KEY"
       ]
     },
+    "fireworks": {
+      "label": "Fireworks AI",
+      "key_env": ["FIREWORKS_API_KEY"],
+      "base_url": "https://api.fireworks.ai/inference/v1",
+      "chat_path": "/chat/completions"
+    },
     "groq": {
-      "label": "Groq"
+      "label": "Groq",
+      "key_env": ["GROQ_API_KEY"],
+      "base_url": "https://api.groq.com/openai/v1",
+      "chat_path": "/chat/completions"
+    },
+    "mistral": {
+      "label": "Mistral",
+      "key_env": ["MISTRAL_API_KEY"],
+      "base_url": "https://api.mistral.ai/v1",
+      "chat_path": "/chat/completions"
+    },
+    "together": {
+      "label": "Together AI",
+      "key_env": ["TOGETHER_API_KEY"],
+      "base_url": "https://api.together.xyz/v1",
+      "chat_path": "/chat/completions"
+    },
+    "xai": {
+      "label": "xAI",
+      "key_env": ["XAI_API_KEY"],
+      "base_url": "https://api.x.ai/v1",
+      "chat_path": "/chat/completions"
     },
     "openai-compatible": {
       "module": "openai_compatible",

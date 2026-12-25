@@ -24,14 +24,13 @@ const MAKERS: &str = include_str!("../../../../tools/route-model-calls/read-data
 const MOST: Duration = Duration::from_secs(20);
 const MOST_FOR_A_LIST: Duration = Duration::from_secs(5);
 
-/// Enough for a model that thinks before it speaks. The instructions ask for one or two sentences.
-const MOST_TOKENS: u32 = 2_000;
-
 /// Somebody who runs models: a company, or a program on this Mac.
 #[derive(Clone, Debug)]
 struct Maker {
     id: String,
     name: String,
+    /// Added by the person.
+    is_own: bool,
     /// Who gets the words. None: they stay on this Mac.
     company: Option<String>,
     chat: String,
@@ -95,14 +94,18 @@ impl Trouble {
             Self::BadKey => format!("{who} didn't accept your key, so {model} can't answer. You can put in a new one in Settings."),
             Self::NoCredit => format!("There's no credit left at {who}, so {model} can't answer."),
             Self::TooMany => format!("{who} is getting too many questions from you right now. Ask me again in a minute."),
-            Self::NoSuchModel => match maker.models().map_or(0, |all| all.len()) {
-                0 => format!("{model} isn't there any more. You can pick another one in Settings."),
-                1 => format!("{model} isn't there any more. {who} has one other, and you can pick it in Settings."),
-                n => format!("{model} isn't there any more. {who} has {n} others, and you can pick one in Settings."),
+            Self::NoSuchModel => match maker.models().map(|all| all.len()) {
+                Err(Self::BadKey) => Self::BadKey.aloud(maker, model),
+                Err(_) | Ok(0) => format!("{model} isn't there any more. You can pick another one in Settings."),
+                Ok(1) => format!("{model} isn't there any more. {who} has one other, and you can pick it in Settings."),
+                Ok(n) => format!("{model} isn't there any more. {who} has {n} others, and you can pick one in Settings."),
             },
             Self::CannotTalk => format!("{model} can't hold a conversation. You can pick another one in Settings."),
-            Self::NotThere if maker.company.is_some() => format!("I can't reach {who}. Is this Mac online?"),
-            Self::NotThere => format!("{who} isn't running on this Mac, so {model} can't answer."),
+            Self::NotThere => match &maker.company {
+                None => format!("{who} isn't running on this Mac, so {model} can't answer."),
+                Some(server) if maker.is_own => format!("I can't reach {who}, {server}, so {model} can't answer. Is it on?"),
+                Some(_) => format!("I can't reach {who}. Is this Mac online?"),
+            },
             Self::TooSlow => format!("{model} took too long. Ask me again, or pick a faster one in Settings."),
             Self::Down => format!("{who} has a problem right now. Ask me again in a minute."),
             Self::Empty => format!("{model} gave me no answer. Ask me again."),
@@ -126,12 +129,14 @@ impl Trouble {
 }
 
 impl Maker {
+    /// `chat_path` is only given for a person's own server: its row doesn't say it.
     fn of(id: &str, row: &Value, cannot_talk: &[String], chat_path: Option<&str>) -> Option<Self> {
         let text = |key: &str| row[key].as_str().map(str::trim).filter(|s| !s.is_empty());
         let chat = format!("{}{}", text("base_url")?.trim_end_matches('/'), text("chat_path").or(chat_path)?);
         let address = parse_http_or_https_url(&chat)?;
         let on_this_mac = is_loopback_host(&address.host);
-        let name = text("label").unwrap_or(id).to_string();
+        let (name, is_own) = (text("label").unwrap_or(id).to_string(), chat_path.is_some());
+        let company = if is_own { format!("your server at {}", address.host) } else { text("company").unwrap_or(&name).to_string() };
         let key_names = words(&row["key_env"]);
         // A key never goes over an open line to another computer.
         if !key_names.is_empty() && !address.is_https && !on_this_mac {
@@ -139,7 +144,8 @@ impl Maker {
         }
         Some(Self {
             id: id.to_string(),
-            company: (!on_this_mac).then(|| text("company").unwrap_or(&name).to_string()),
+            company: (!on_this_mac).then_some(company),
+            is_own,
             name,
             chat,
             headers: row["headers"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
@@ -203,7 +209,8 @@ impl Maker {
     fn models(&self) -> Result<Vec<Model>, Trouble> {
         let url = self.chat.replace("/chat/completions", "/models");
         let answer = self.request("GET", &url, "", MOST_FOR_A_LIST)?;
-        let mut rows: Vec<&Value> = answer["data"].as_array().ok_or(Trouble::Refused)?.iter().filter(|row| row["id"].is_string()).collect();
+        let list = answer.as_array().or(answer["data"].as_array()).ok_or(Trouble::Refused)?;
+        let mut rows: Vec<&Value> = list.iter().filter(|row| row["id"].is_string()).collect();
         rows.sort_by(|a, b| {
             let made = |row: &Value| (row["created"].as_i64(), row["created_at"].as_str().map(String::from));
             made(b).cmp(&made(a))
@@ -213,7 +220,8 @@ impl Maker {
         Ok(rows
             .iter()
             .filter_map(|row| {
-                let id = row["id"].as_str().filter(|id| can_talk(id) && !without_its_day(id).is_some_and(|same| ids.contains(same)))?;
+                let is_for_talk = can_talk(row["type"].as_str().unwrap_or_default());
+                let id = row["id"].as_str().filter(|id| is_for_talk && can_talk(id) && !without_its_day(id).is_some_and(|same| ids.contains(same)))?;
                 let name = row["display_name"].as_str().or(row["name"].as_str()).unwrap_or(id.trim_start_matches("models/"));
                 Some(Model { id: id.to_string(), name: name.to_string() })
             })
@@ -224,7 +232,6 @@ impl Maker {
         let question = json!({
             "model": model,
             "messages": [{ "role": "system", "content": instructions }, { "role": "user", "content": said }],
-            "max_completion_tokens": MOST_TOKENS,
             "stream": false,
         });
         let answer = self.request("POST", &self.chat, &question.to_string(), MOST)?;
@@ -319,6 +326,7 @@ pub fn offered(state: &DaemonState) -> Value {
         "active": now,
         "this_mac": { "name": on_this_mac()["label"], "missing": missing },
         "makers": offers(Maker::all(&own), now["pick"].as_str()),
+        "own": read_coordinator_config_at(&own)["makers"].as_array().cloned().unwrap_or_default(),
     })
 }
 
@@ -337,8 +345,9 @@ fn offers(makers: Vec<Maker>, pick: Option<&str>) -> Vec<Value> {
         .filter_map(|(maker, told)| {
             let models = told.recv_timeout(until.saturating_duration_since(Instant::now())).unwrap_or(Err(Trouble::TooSlow));
             let is_picked = pick.and_then(|p| p.split_once(':')).is_some_and(|(id, _)| id == maker.id);
-            // Most people have none of the programs we know, so one that gives no list isn't worth a line.
-            if models.is_err() && maker.company.is_none() && !is_picked {
+            // Most people have none of the programs we know and a key for few companies, so the others aren't worth a line.
+            let is_nothing_new = matches!(models, Err(Trouble::NeedsKey)) || (models.is_err() && maker.company.is_none());
+            if is_nothing_new && !maker.is_own && !is_picked {
                 return None;
             }
             let missing = models.as_ref().err().map(|trouble| trouble.in_the_list(&maker));
@@ -356,8 +365,8 @@ pub fn check(spec: &str, own: &Path, by_person: bool) -> Result<String, String> 
     let maker = all.iter().find(|m| m.id == id).ok_or_else(|| {
         format!("Nobody is called {id}. There is {}.", all.iter().map(|m| m.id.as_str()).collect::<Vec<_>>().join(", "))
     })?;
-    if let Some(company) = maker.company.as_ref().filter(|_| !by_person) {
-        return Err(format!("Only the person can pick this one, because {company} gets what they say. Ask them to pick it in Settings."));
+    if maker.company.is_some() && !by_person {
+        return Err("Only the person can pick this one, because what they say then leaves this Mac. Ask them to pick it in Settings.".to_string());
     }
     let models = maker.models().map_err(|trouble| trouble.aloud(maker, model))?;
     models.into_iter().find(|m| m.id == model).map(|m| m.name).ok_or_else(|| format!("{} has no model called {model} that can talk.", maker.name))
@@ -392,7 +401,11 @@ mod tests {
 
     /// A server with models that only this test knows. It answers the way `how` says.
     fn server(how: impl Fn(&str, &Value) -> (u16, Value) + Send + 'static) -> (String, Asked) {
-        let door = TcpListener::bind("127.0.0.1:0").unwrap();
+        server_at("127.0.0.1", how)
+    }
+
+    fn server_at(host: &str, how: impl Fn(&str, &Value) -> (u16, Value) + Send + 'static) -> (String, Asked) {
+        let door = TcpListener::bind((host, 0)).unwrap();
         let address = format!("http://{}/v1", door.local_addr().unwrap());
         let asked = Asked::default();
         let keep = Arc::clone(&asked);
@@ -460,7 +473,8 @@ mod tests {
         let (path, key, question) = &asked[0];
         assert_eq!((path.as_str(), key.as_str()), ("/v1/chat/completions", ""));
         assert_eq!((question["model"].as_str(), question["messages"][1]["content"].as_str()), (Some("first:8b"), Some("Who are you?")));
-        assert!(question.get("temperature").is_none(), "newer models refuse it");
+        let sent: Vec<&String> = question.as_object().unwrap().keys().collect();
+        assert_eq!(sent, ["messages", "model", "stream"], "what one maker or another refuses isn't sent");
     }
 
     #[test]
@@ -470,6 +484,10 @@ mod tests {
         let config = settings("gone", &[("one", &one), ("two", &two)]);
         pick(&config, "one:a");
         assert_eq!(ask(&config), Err("a isn't there any more. ONE has 2 others, and you can pick one in Settings.".to_string()));
+        let (shut, _) = server(|path, _| if path.ends_with("/models") { (401, json!("The API key is invalid")) } else { (404, json!("Model not found")) });
+        let config = settings("shut", &[("one", &shut)]);
+        pick(&config, "one:a");
+        assert_eq!(ask(&config), Err("ONE didn't accept your key, so a can't answer. You can put in a new one in Settings.".to_string()));
         let nobody = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let config = settings("off", &[("one", &format!("http://{nobody}/v1")), ("two", &two)]);
         pick(&config, "one:a");
@@ -479,6 +497,33 @@ mod tests {
         std::fs::write(&config, "{}").unwrap();
         assert_eq!(ask(&config), Err("There's no model on this Mac yet that I can think with. You can pick one in Settings.".to_string()));
         assert!(asked.lock().unwrap().is_empty());
+    }
+
+    /// The address this computer has in its network is no address on this Mac to xdive, so it stands for another computer.
+    #[test]
+    fn a_persons_server_on_another_computer_answers_or_xdive_says_that_it_does_not() {
+        let way = std::net::UdpSocket::bind("0.0.0.0:0").unwrap();
+        if way.connect("192.0.2.1:9").is_err() {
+            return eprintln!("not checked: this computer has no network");
+        }
+        let host = way.local_addr().unwrap().ip().to_string();
+        let (far, _) = server_at(&host, |path, _| if path.ends_with("/models") { has(&["a"]) } else { says("I am far away.") });
+        let config = settings("far", &[("far", &far), ("off", "http://192.0.2.1:9/v1")]);
+        let own = custom_voice_engines_path_for(&config);
+        pick(&config, "far:a");
+        assert_eq!(ask(&config), Ok(("I am far away.".to_string(), "a".to_string())));
+        assert_eq!(picked(&read_coordinator_config_at(&config), &own)["company"], format!("your server at {host}"));
+        assert!(check("far:a", &own, false).is_err(), "an AI can't send the words there");
+        pick(&config, "off:a");
+        assert_eq!(ask(&config), Err("I can't reach OFF, your server at 192.0.2.1, so a can't answer. Is it on?".to_string()));
+
+        // The settings list a person's own server also while it doesn't answer. A company without a key is a line only while it is picked.
+        let row = json!({ "base_url": "https://models.example.com/v1", "chat_path": "/chat/completions", "key_env": ["XDIVE_TEST_NO_KEY_51BB"] });
+        let no_key = Maker::of("no-key", &row, &[], None).unwrap();
+        let lines = |makers: Vec<Maker>, pick| offers(makers, pick).iter().map(|row| json!([row["id"], row["missing"]])).collect::<Vec<_>>();
+        let all = Maker::all(&own).into_iter().filter(|maker| maker.is_own).chain([no_key.clone()]).collect();
+        assert_eq!(lines(all, None), [json!(["far", null]), json!(["off", "Can't be reached"])]);
+        assert_eq!(lines(vec![no_key], Some("no-key:a")), [json!(["no-key", "Needs a key"])]);
     }
 
     /// The words each company uses, from their documentation and from asking them with a made-up key.
@@ -518,6 +563,9 @@ mod tests {
         let (dated, _) = server(|_, _| (200, json!({ "data": [{ "id": "a", "created_at": "2026-01-05T00:00:00Z" }, { "id": "b", "created_at": "2026-10-15T00:00:00Z", "display_name": "B" }] })));
         let maker = Maker::of("one", &json!({ "base_url": dated }), &[], Some("/chat/completions")).unwrap();
         assert_eq!(maker.models().unwrap()[0], Model { id: "b".to_string(), name: "B".to_string() });
+        let (bare, _) = server(|_, _| (200, json!([{ "id": "a/one", "type": "image" }, { "id": "a/two", "type": "chat" }])));
+        let maker = Maker::of("one", &json!({ "base_url": bare }), &["image".into()], Some("/chat/completions")).unwrap();
+        assert_eq!(maker.models().unwrap(), [Model { id: "a/two".to_string(), name: "a/two".to_string() }]);
     }
 
     #[test]
@@ -539,7 +587,7 @@ mod tests {
     fn everybody_we_know_can_be_asked() {
         let all = Maker::all(Path::new("/nowhere"));
         let who = |id: &str| all.iter().find(|m| m.id == id).unwrap_or_else(|| panic!("{id} is missing"));
-        for id in ["openai", "anthropic", "gemini", "openrouter", "deepseek"] {
+        for id in ["openai", "anthropic", "gemini", "openrouter", "deepseek", "fireworks", "groq", "mistral", "together", "vercel", "xai"] {
             assert!(who(id).chat.starts_with("https://") && who(id).company.is_some() && !who(id).key_names.is_empty(), "{:?}", who(id));
         }
         for id in ["ollama", "lmstudio", "vllm"] {

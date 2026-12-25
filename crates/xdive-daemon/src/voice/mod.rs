@@ -809,7 +809,7 @@ impl VoiceRuntime {
 
     /// Registers or updates a custom voice, TTS, or STT engine in `~/.xdive/custom-voice-engines.json`
     /// so UI, MCP (`voice__register_engine`), HTTP (`/api/voice-stack/register`), and CLI can add
-    /// new models/engines with zero code edits and instant hot-reload.
+    /// new models/engines with zero code edits and instant hot-reload. With `remove` true the person takes one away again.
     pub fn register_custom_voice_engine(&self, payload: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
         let kind = payload
             .get("kind")
@@ -828,6 +828,9 @@ impl VoiceRuntime {
                 ))
             }
         };
+        if payload.get("remove") == Some(&Value::Bool(true)) {
+            return self.remove_own(array_key, payload, by_person);
+        }
 
         let mut entry = payload
             .get("entry")
@@ -908,11 +911,7 @@ impl VoiceRuntime {
                 .or_insert_with(|| Value::String(spdx));
         }
 
-        let custom_path = custom_voice_engines_path_for(&self.config_path);
-        if let Some(parent) = custom_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create custom registry dir: {e}"))?;
-        }
-        let mut doc = read_custom_voice_engines_overlay(&custom_path);
+        let mut doc = read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path));
         if let Some(obj) = doc.as_object_mut() {
             let arr = obj
                 .entry(array_key.to_string())
@@ -929,15 +928,7 @@ impl VoiceRuntime {
                 }
             }
         }
-        let encoded = serde_json::to_string_pretty(&doc)
-            .map_err(|e| format!("serialize custom-voice-engines.json: {e}"))?;
-        let tmp_path = custom_path.with_extension("json.tmp");
-        fs::write(&tmp_path, format!("{encoded}\n"))
-            .map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
-        fs::rename(&tmp_path, &custom_path)
-            .map_err(|e| format!("rename {}: {e}", custom_path.display()))?;
-
-        self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
+        self.save_own(&doc)?;
 
         let should_select = payload
             .get("select")
@@ -953,6 +944,38 @@ impl VoiceRuntime {
             };
             patch.insert(key.to_string(), Value::String(id));
             return self.configure_voice_stack(&patch, by_person);
+        }
+        Ok(self.voice_stack_status())
+    }
+
+    fn save_own(&self, doc: &Value) -> Result<(), String> {
+        let custom_path = custom_voice_engines_path_for(&self.config_path);
+        if let Some(parent) = custom_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("create custom registry dir: {e}"))?;
+        }
+        let encoded = serde_json::to_string_pretty(doc).map_err(|e| format!("serialize custom-voice-engines.json: {e}"))?;
+        let tmp_path = custom_path.with_extension("json.tmp");
+        fs::write(&tmp_path, format!("{encoded}\n")).map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
+        fs::rename(&tmp_path, &custom_path).map_err(|e| format!("rename {}: {e}", custom_path.display()))?;
+        self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    /// Takes away something the person added. A model that was picked from it isn't picked any more.
+    fn remove_own(&self, list: &str, payload: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
+        if !by_person {
+            return Err("Only the person can take away what they added. Ask them to do it in Settings.".to_string());
+        }
+        let id = payload.get("id").and_then(Value::as_str).unwrap_or_default();
+        let mut own = read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path));
+        if let Some(rows) = own.get_mut(list).and_then(Value::as_array_mut) {
+            rows.retain(|row| row["id"] != id);
+        }
+        self.save_own(&own)?;
+        let pick = read_coordinator_config_at(&self.config_path)["thinks_with"].as_str().and_then(|pick| pick.split(':').next().map(String::from));
+        if list == "makers" && pick.as_deref() == Some(id) {
+            let nothing = Map::from_iter([("thinks_with".to_string(), Value::Null)]);
+            return self.configure_voice_stack(&nothing, by_person);
         }
         Ok(self.voice_stack_status())
     }
@@ -1658,6 +1681,14 @@ mod voice_stack_tests {
             let patch = row(json!({ "tts_engine_id": "custom-openai-tts", key: away }));
             assert!(rt.configure_voice_stack(&patch, false).is_err(), "{away}");
         }
+
+        // A server the person added goes when they say so, and with it what was picked from it.
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "mine", "base_url": "http://127.0.0.1:9/v1" })), false).unwrap();
+        merge_coordinator_config_at(&cfg_path, &row(json!({ "thinks_with": "mine:a", "thinks_with_name": "A" }))).unwrap();
+        let away = row(json!({ "kind": "maker", "id": "mine", "remove": true }));
+        assert!(rt.register_custom_voice_engine(&away, false).is_err(), "an AI can't take it away");
+        assert_eq!(rt.register_custom_voice_engine(&away, true).unwrap()["active"]["thinks_with"]["pick"], Value::Null);
+        assert_eq!(read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&cfg_path))["makers"], json!([]));
 
         let _ = fs::remove_dir_all(&tmp);
     }
