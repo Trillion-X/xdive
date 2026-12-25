@@ -102,7 +102,10 @@ struct CursorTouch: NSViewRepresentable {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func mouseDown(with event: NSEvent) {
             guard isYours(event) else { return }
-            open(event.modifierFlags.contains(.control) ? cursors?.menu() : cursors?.press(), event)
+            if event.modifierFlags.contains(.control) { open(cursors?.menu(), event) } else { cursors?.press() }
+        }
+        override func mouseUp(with event: NSEvent) {
+            if isYours(event) { open(cursors?.letGo(), event) }
         }
         override func rightMouseDown(with event: NSEvent) {
             if isYours(event) { open(cursors?.menu(), event) }

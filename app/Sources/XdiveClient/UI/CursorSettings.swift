@@ -1,6 +1,7 @@
 import Combine
 import CoreGraphics
 import Foundation
+import XdiveCore
 
 /// What you chose for the cursors on your screen: for everybody, for a group, for one program's AIs, or for one of them. The
 /// most exact choice wins, one thing at a time, so "everybody big" and "Juno only a face" go together. Something that ends
@@ -60,8 +61,8 @@ public final class CursorSettings: ObservableObject {
     public static let everybody = "all"
     public static func app(_ name: String) -> String { key("app:" + name) }
     public static func group(_ id: String) -> String { key("group:" + id) }
-    /// Whether a key means a program or a group, not one of them.
-    static func isMany(_ key: String) -> Bool { key.hasPrefix("app:") || key.hasPrefix("group:") }
+    /// Whether a key means everybody, a program or a group, not one of them.
+    static func isMany(_ key: String) -> Bool { key == everybody || key.hasPrefix("app:") || key.hasPrefix("group:") }
     public static func key(_ who: String) -> String { who.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
 
     /// Yours, by who they are for. Kept.
@@ -85,7 +86,7 @@ public final class CursorSettings: ObservableObject {
         }
     }
 
-    public func value<Value>(_ what: KeyPath<Choice, Value?>, for who: [String]) -> Value? { now(for: who)[keyPath: what] }
+    public func value<Value>(_ what: KeyPath<Choice, Value?>, for who: some Sequence<String>) -> Value? { now(for: Array(who))[keyPath: what] }
     public func motion(for what: String, who: [String]) -> String? { now(for: who).moves?[what] }
 
     // MARK: Changing
@@ -115,6 +116,24 @@ public final class CursorSettings: ObservableObject {
         guard next != choices else { return }
         choices = next
         defaults.set(try? JSONEncoder().encode(next), forKey: Self.kept)
+    }
+
+    /// What was chosen under the id of a connection goes to the AI that has it, and is kept for good there. When a connection's
+    /// program has ended nobody goes by its id again, so what is under it goes too.
+    func follow(_ actors: [ActorSeen]) {
+        guard choices.keys.contains(where: ActiveActors.isInternalTransportID) else { return }
+        var next = choices
+        for actor in actors where Self.key(actor.id) != Self.key(actor.lastingKey) {
+            guard var choice = next.removeValue(forKey: Self.key(actor.id)) else { continue }
+            choice.take(next[Self.key(actor.lastingKey)] ?? Choice())
+            next[Self.key(actor.lastingKey)] = choice
+        }
+        keep(next.filter { !Self.isOver($0.key) })
+    }
+
+    private static func isOver(_ key: String) -> Bool {
+        guard ActiveActors.isInternalTransportID(key), let pid = key.split(separator: "_").last.flatMap({ Int32($0) }), pid > 0 else { return false }
+        return kill(pid, 0) != 0 && errno == ESRCH
     }
 
     /// Nobody but these is hidden or shown any more. Everything else you chose stays.

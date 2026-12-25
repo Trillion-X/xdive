@@ -1712,8 +1712,8 @@ public struct ActorHoverGlanceCard: View {
                 }
 
                 // Per-agent on-screen cursor visibility toggle (`eye` / `eye.slash`, persisted per actor ID).
-                let cursorVisible = cursorVisibilityStore.isShown(actor.id)
-                let actorHidden = !cursorVisibilityStore.isShown(actor.id)
+                let cursorVisible = cursorVisibilityStore.isShown(actor.lastingKey)
+                let actorHidden = !cursorVisible
                 let eyeTooltip = ActorCursorVisibilityCopy.eyeTooltip(
                     shortName: shortName,
                     isActorHidden: actorHidden,
@@ -1727,7 +1727,7 @@ public struct ActorHoverGlanceCard: View {
                     tooltip: eyeTooltip,
                     accessibilityLabelText: cursorVisible ? "Hide \(shortName) cursor" : "Show \(shortName) cursor",
                     action: {
-                        cursorVisibilityStore.toggle(actor.id)
+                        cursorVisibilityStore.toggle(actor.lastingKey)
                         onToggleCursorVisibility?(actor)
                     }
                 )

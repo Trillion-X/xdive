@@ -109,7 +109,7 @@ public struct CursorCard<Face: View>: View {
     }
 }
 
-/// How many more there are, on the same card.
+/// How many more there are. The number stands alone, without a card: it has the arrow's edge, so it reads on any window.
 public struct CursorMore: View {
     public var count: Int
 
@@ -122,14 +122,48 @@ public struct CursorMore: View {
     }
 
     public var body: some View {
-        let card = look.rows(CursorLook.self).sized(size).card
-        Text("+\(count)")
-            .font(.system(size: card.name.size, weight: .named(card.name.weight)).monospacedDigit())
-            .foregroundStyle(look.colour(card.name.colour, scheme: scheme))
-            .padding(.horizontal, card.padding + card.wordsLeading)
-            .frame(height: card.height)
-            .modifier(CursorCardSurface(rows: card))
-            .accessibilityLabel("\(count) more")
+        let rows = look.rows(CursorLook.self).sized(size), (edge, words) = (rows.pointer, rows.card.more)
+        let shape = WordShape("+\(count)", size: words.size, weight: words.weight)
+        ZStack {
+            shape.stroke(look.colour(edge.outline, scheme: scheme), style: StrokeStyle(lineWidth: edge.outlineWidth * edge.scale * 2, lineCap: .round, lineJoin: .round))
+            shape.fill(look.colour(words.colour, scheme: scheme))
+        }
+        .frame(width: shape.width, height: rows.card.height)
+        .shadow(color: look.colour(edge.shadow.colour, scheme: scheme), radius: edge.shadow.radius, y: edge.shadow.y)
+        .padding(.horizontal, rows.card.padding)
+        .accessibilityElement()
+        .accessibilityLabel("\(count) more")
+    }
+}
+
+/// The outlines of one word, in the middle of its frame, so that it can have an edge around it.
+struct WordShape: Shape {
+    private let line: CTLine
+    private let height: Double
+    let width: Double
+
+    init(_ word: String, size: Double, weight: String) {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .named(weight))
+        line = CTLineCreateWithAttributedString(NSAttributedString(string: word, attributes: [.font: font]))
+        width = CTLineGetTypographicBounds(line, nil, nil, nil)
+        height = font.capHeight
+    }
+
+    func path(in rect: CGRect) -> Path {
+        let out = CGMutablePath()
+        // Letters count up from their line, a screen counts down.
+        let place = CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: rect.midX - width / 2, ty: rect.midY + height / 2)
+        for run in CTLineGetGlyphRuns(line) as? [CTRun] ?? [] {
+            let count = CTRunGetGlyphCount(run), all = CFRange(location: 0, length: 0)
+            guard let font = (CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName] else { continue }
+            var letters = [CGGlyph](repeating: 0, count: count), spots = [CGPoint](repeating: .zero, count: count)
+            CTRunGetGlyphs(run, all, &letters)
+            CTRunGetPositions(run, all, &spots)
+            for (letter, spot) in zip(letters, spots) {
+                if let path = CTFontCreatePathForGlyph(font as! CTFont, letter, nil) { out.addPath(path, transform: place.translatedBy(x: spot.x, y: spot.y)) }
+            }
+        }
+        return Path(out)
     }
 }
 

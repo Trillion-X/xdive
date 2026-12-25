@@ -12,6 +12,18 @@ public extension Font.Weight {
     }
 }
 
+/// The same for letters that are drawn as shapes.
+extension NSFont.Weight {
+    static func named(_ name: String) -> NSFont.Weight {
+        switch name {
+        case "medium": .medium
+        case "semibold": .semibold
+        case "bold": .bold
+        default: .regular
+        }
+    }
+}
+
 /// A `#RRGGBB` text (as used in a colour row side) to its sRGB components, for colours computed from one hex value.
 public enum SmallHex {
     public static func rgb(_ hex: String) -> (red: Double, green: Double, blue: Double) {

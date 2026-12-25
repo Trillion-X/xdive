@@ -198,8 +198,7 @@ public final class WhoseThings: ObservableObject {
         for one in marks.shown { things[one.id] = Thing(id: one.id, by: one.by, kind: "mark") }
         var made = Dictionary(grouping: things.values) { names(of: $0.by)[0] }
         // A group or a program that is hidden is no somebody.
-        for (key, choice) in settings.choices where choice.things == false && made[key] == nil && key != CursorSettings.everybody
-            && !CursorSettings.isMany(key) { made[key] = [] }
+        for (key, choice) in settings.choices where choice.things == false && made[key] == nil && !CursorSettings.isMany(key) { made[key] = [] }
         let next = made.map { key, things in
             let maker = things.first?.by ?? key, actor = actor(maker), isYou = isYou(maker)
             let name = isYou ? "You" : actor.map { ActiveActors.shortName(for: $0.name) } ?? name(of: maker)

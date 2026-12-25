@@ -19,7 +19,7 @@ extension LiveCursors {
         let choice = try read(ask, place)
         var says = told(choice, of: who)
         if ask.back == true {
-            guard who.names.allSatisfy({ settings.now(for: Array($0.dropFirst())).place == nil }) else {
+            guard who.names.allSatisfy({ settings.value(\.place, for: $0.dropFirst().filter(CursorSettings.isMany)) == nil }) else {
                 throw No(says: "\(who.called) was put there together with others. To let all of them go, give who everyone.")
             }
             says.append(who.says("goes where it works again", "go where they work again"))
@@ -143,7 +143,7 @@ extension LiveCursors {
     private func isNow(_ who: Whose) -> String {
         let others = who.names.contains([CursorSettings.everybody]) ? seen.map(names(of:)).filter { settings.choices[$0[0]] != nil } : []
         let says = (who.names + others).flatMap { names in
-            let called = names == [CursorSettings.everybody] ? "Everyone" : actors.first { CursorSettings.key($0.id) == names[0] }.map { ActiveActors.shortName(for: $0.name) }
+            let called = names == [CursorSettings.everybody] ? "Everyone" : actors.first { CursorSettings.key($0.lastingKey) == names[0] }.map { ActiveActors.shortName(for: $0.name) }
             return told(settings.now(for: names), of: Whose(names: [names], called: called ?? who.called))
         }
         return "\(says.nonEmpty?.joined(separator: ". ") ?? who.says("looks as usual", "look as usual")).\n\(whens)\n\(motionsAre)"
