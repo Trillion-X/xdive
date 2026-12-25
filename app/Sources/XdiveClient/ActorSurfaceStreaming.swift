@@ -837,7 +837,7 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
         let reason = providerID == "virtual_display"
             ? "Virtual display disconnected"
             : "Attached window closed or unavailable"
-        onEnded(reason)
+        onEnded(ScreenCaptureKitSurfaceBackend.isEndedByItself(error) ? reason : ScreenCaptureKitSurfaceBackend.stoppedInMacOS)
     }
 }
 
@@ -900,9 +900,21 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
     /// Its pictures leave this Mac, so a password is black in every one of them.
     public static let forFriends = ScreenCaptureKitSurfaceBackend(isForFriends: true)
 
+    /// Why a recording ended: the person stopped it with macOS's own button. It never begins again by itself then.
+    public static let stoppedInMacOS = "You stopped it in macOS"
+
     let isForFriends: Bool
 
     public init(isForFriends: Bool = false) { self.isForFriends = isForFriends }
+
+    /// Whether macOS says for sure that nobody stopped a recording: its own service fell over, there is nothing left to record, or the
+    /// system ended it, as when the screen sleeps. Everything else counts as the person's own stop.
+    static func isEndedByItself(_ error: Error) -> Bool {
+        let error = error as NSError
+        // -3804 and -3805: no line to macOS's recorder any more. -3811: it failed inside. -3813 to -3815: no window, no display, nothing to
+        // record. -3821: "stopped by the system". The person's own stop is -3817, and -3801 says that they don't allow it.
+        return error.domain == SCStreamErrorDomain && [-3804, -3805, -3811, -3813, -3814, -3815, -3821].contains(error.code)
+    }
 
     public var hidesPasswords: Bool { !isForFriends || AXIsProcessTrusted() }
 
@@ -1969,11 +1981,14 @@ public final class LiveShareFrameProducer: @unchecked Sendable {
         return await captureBackend.startDisplayStream(
             actorID: target.actorID, displayID: display, label: chosen.isEmpty ? "Shared Screen" : chosen,
             maxEdgePx: target.maxEdgePx, maxFPS: target.maxFPS, onFrame: onFrame,
-            onEnded: { [weak self] _ in self?.startAgain(target, run, onFrame, onStopped) }
+            onEnded: { [weak self] why in
+                guard why == ScreenCaptureKitSurfaceBackend.stoppedInMacOS else { self?.startAgain(target, run, onFrame, onStopped); return }
+                if self?.stop(run) == true { onStopped?(why) }
+            }
         )
     }
 
-    /// macOS ended the pictures of the screen, for example while it slept. They are asked for again for half a minute, the same
+    /// macOS ended the pictures of the screen by itself, for example while it slept. They are asked for again for half a minute, the same
     /// way: friends never get a picture that wasn't checked for passwords.
     private func startAgain(_ target: PublishTarget, _ run: UUID, _ onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
                             _ onStopped: (@Sendable (String) -> Void)?) {

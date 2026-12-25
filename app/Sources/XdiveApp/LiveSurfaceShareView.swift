@@ -606,6 +606,7 @@ final class LiveSurfaceShareController: ObservableObject {
             let because = switch why {
             case LiveShareFrameProducer.roomClosed: "the room closed. Start again for a new link"
             case LiveShareFrameProducer.noPicture: "macOS gives no picture of your screen"
+            case ScreenCaptureKitSurfaceBackend.stoppedInMacOS: "you stopped it in macOS"
             default: "\(shared)'s window closed"
             }
             Task { @MainActor [weak self] in await self?.endSharing("Sharing stopped because \(because).") }
