@@ -571,6 +571,8 @@ public struct ClientState: Codable, Equatable, Sendable {
     /// or no Accessibility access): the reason, and since when (session clock).
     public var frames_held: String? = nil
     public var frames_held_since: Double? = nil
+    /// The open apps no AI sees or works in, because they keep the person's passwords: their names and bundle ids.
+    public var closed_apps: [String]? = nil
     public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
                 focusContext: String? = nil, focusAfterCmd: String? = nil) {
         self.held = held

@@ -2518,13 +2518,12 @@ fn handle_text_frame(
             if let Some(a) = app {
                 sess.frontmost_app = Some(a.to_string());
             }
-            let held = data.get("held").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect::<Vec<_>>()
-            });
+            let words = |key: &str| {
+                let all = data.get(key).and_then(|v| v.as_array());
+                all.map(|all| all.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>())
+            };
             sess.screen.take_from(&sess.session_id, |hub| {
-                hub.sync_client_state(app, held);
+                hub.sync_client_state(app, words("held"), words("closed_apps").unwrap_or_default());
                 hub.sync_held_back(data.get("frames_held").and_then(|v| v.as_str()));
             });
             if let Some(vqe) = data

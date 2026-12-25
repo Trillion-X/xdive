@@ -94,6 +94,13 @@ public final class Executor {
     var stepsBackFor: Double = 6
     /// Our own pid, never targeted.
     let ownPID = ProcessInfo.processInfo.processIdentifier
+    /// Whether an app is closed to AIs: nothing in it is read, clicked or typed into. The session sets it.
+    public var isClosed: (pid_t) -> Bool = { _ in false }
+    /// Whose window a real click at a point lands in, floating panels too. Replaceable in tests.
+    var whoseWindow: (CGPoint) -> pid_t? = { HandSight.program(under: CGRect(origin: $0, size: .zero)) }
+    /// The app that has the keyboard. Its panel can, while another app stays in front. Replaceable in tests.
+    var whoHasTheKeys: () -> pid_t? = { AXNode.systemWide.node(kAXFocusedApplicationAttribute)?.pid }
+    static let keepsPasswords = "password_manager"
     /// Where the last pid-targeted command went (keyboard follows the last click).
     public private(set) var lastPID: pid_t?
     /// Background mode tries AX before events. Off = always CGEventPostToPid.
@@ -601,6 +608,7 @@ public final class Executor {
                                planned: planned, cursor: cursor)
         case .drive:
             guard waitForPerson(planned) else { return ExecOutcome(ok: false, error: Self.personSteppedBack, via: "none", planned: planned, cursor: cursor) }
+            if landsInAClosedApp(planned) { return ExecOutcome(ok: false, error: Self.keepsPasswords, via: "none", planned: planned, cursor: cursor) }
             // A release without a point (`release_mouse`) always goes through.
             if targetApp != nil, restrictClicksToTarget, planned.contains(where: { $0.kind == .mouseDown || $0.kind == .scroll || ($0.kind == .mouseUp && $0.x != nil) }) {
                 // HID events land on the frontmost window under the point:
@@ -649,7 +657,7 @@ public final class Executor {
                 // On the whole screen any app may get them, but never the rest of what another one began to get.
                 let front = frontmostPID()
                 let stays = front.map { staysInItsWindow(cmd, cursorsWindow($0)?.id, $0) }
-                keyGuard = { [unowned self] in self.frontmostPID() == front && stays?() != false }
+                keyGuard = { [unowned self] in self.frontmostPID() == front && stays?() != false && !self.keysLandInAClosedApp() }
             }
             let gets = !sendsKeys ? nil : keysTo == nil ? frontmostPID() : keyPID
             if let gets, let why = isElsewhere(gets, for: cmd) {
@@ -760,6 +768,21 @@ public final class Executor {
         return true
     }
 
+    /// Whether real keys, clicks or scrolls would reach an app that is closed to AIs. Letting go is always possible.
+    private func landsInAClosedApp(_ planned: [OSEvent]) -> Bool {
+        if planned.contains(where: { $0.kind == .keyDown || $0.kind == .unicode }), keysLandInAClosedApp() { return true }
+        let here = pointerLocation()
+        return planned.contains { event in
+            guard event.kind == .mouseDown || event.kind == .scroll || (event.kind == .mouseUp && event.x != nil) else { return false }
+            return whoseWindow(CGPoint(x: event.x ?? here.x, y: event.y ?? here.y)).map(isClosed) == true
+        }
+    }
+
+    private func keysLandInAClosedApp() -> Bool {
+        let gets = keysStayInApp ? [keyTarget()?.pid] : [frontmostPID(), whoHasTheKeys()]
+        return gets.contains { $0.map(isClosed) == true }
+    }
+
     private enum KeysOfAnApp { case ours(giveBack: () -> Void), theirs(String) }
 
     /// Nobody else acts in this app until it's given back. On an AI's own desktop, the app listens to its window there meanwhile, and
@@ -823,6 +846,7 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "noop", postedAt: clock.now(), planned: planned)
         case .inspect:
             guard let p = cursor, let pid = targetPID(at: p) else { return fail("no_target_app") }
+            if isClosed(pid) { return fail(Self.keepsPasswords) }
             let node = AXNode.application(pid: pid).element(at: p)
             return ExecOutcome(ok: true, via: "ax-read", postedAt: clock.now(), observed: node?.summary ?? [:], planned: planned, cursor: cursor)
         default:
@@ -830,6 +854,7 @@ public final class Executor {
         }
 
         guard let pid = targetPID(at: cursor) else { return fail("no_target_app") }
+        if isClosed(pid) { return fail(Self.keepsPasswords) }
         if !held.isEmpty && lastPID != pid {
             releaseAll()
             return fail("target_changed")
@@ -1246,6 +1271,7 @@ public final class Executor {
             }
         }
         var observed = ["open": kind]
+        if case .app(let path) = target, let pid = runningPID(path), isClosed(pid) { observed["but"] = Self.keepsPasswords }
         if mode == .drive, case .app(let path) = target, let pid = runningPID(path),
            let app = NSRunningApplication(processIdentifier: pid), app.bundleURL?.path == path {
             observed["opened_app"] = app.localizedName
@@ -1323,6 +1349,7 @@ public final class Executor {
             pid = expected.pid
         }
         guard expected.pid == pid, node.pid == pid else { return fail("off_target_element") }
+        if isClosed(pid) { return fail(Self.keepsPasswords) }
         let now = ElementReader.snapshot(node)
         if let why = ElementCheck.changed(expected, now) { return fail("stale_target", why) }
         guard let now else { return fail("stale_target", "element gone") }

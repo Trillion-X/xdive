@@ -175,6 +175,10 @@ public final class ClientSession {
     /// The screen in memory that the service on this computer looks at. Nil: pictures are sent to it.
     private(set) var liveScreen: LiveScreen?
     private var liveLine: LiveLine?
+    /// No AI sees, reads or touches an app that keeps the person's passwords, unless they picked it themself for "One app".
+    func isClosed(_ app: pid_t) -> Bool { picked.captureMode != .app && isManager(app) }
+    /// Replaceable in tests.
+    var isManager: (pid_t) -> Bool = { !PasswordManagers.among([$0]).isEmpty }
     /// Runs dry-run commands. Internal so tests can read what it recorded.
     let simulation = Executor(mode: .dryRun)
     /// What the person picked in Settings. Another choice of theirs begins a new session, and no message goes beyond this one.
@@ -318,6 +322,7 @@ public final class ClientSession {
             return self.capturer?.bound
         }
         simulation.targetBrowser = browser
+        for hands in [executor, simulation] { hands.isClosed = { [weak self] in self?.isClosed($0) ?? true } }
         if let s = config.speech { setSpeech(s, key: config.speechKey) }
     }
 
@@ -639,6 +644,7 @@ public final class ClientSession {
         o.targetApp = config.targetApp
         o.mode = config.captureMode
         o.isOnlyThatDisplay = config.desktopID != nil
+        o.isPickedByThem = picked.captureMode == .app
         if config.desktopID == nil, o.mode == .screen, let d = Displays.containing(Displays.pointer) {
             // Screen mode: the display the user is working on (the pointer's).
             o.displayID = d.id
@@ -739,10 +745,15 @@ public final class ClientSession {
     private func rest(_ id: String) { desktopSessions.removeValue(forKey: id)?.close() }
 
     /// The app with this name on an AI's desktop, or the front one there. On the person's screen as it always was.
-    private func appThere(target: String?, bound: ProcessIdentity?) -> NSRunningApplication? {
-        guard let there = executor.desktop else { return AXSearch.app(target: target, bound: bound) }
-        let window = there().first { target == nil || $0.appName.caseInsensitiveCompare(target!) == .orderedSame }
-        return window.flatMap { NSRunningApplication(processIdentifier: $0.pid) }
+    func appThere(target: String?, bound: ProcessIdentity?) -> NSRunningApplication? {
+        let app: NSRunningApplication?
+        if let there = executor.desktop {
+            let window = there().first { target == nil || $0.appName.caseInsensitiveCompare(target!) == .orderedSame }
+            app = window.flatMap { NSRunningApplication(processIdentifier: $0.pid) }
+        } else {
+            app = AXSearch.app(target: target, bound: bound)
+        }
+        return app.flatMap { isClosed($0.processIdentifier) ? nil : $0 }
     }
 
     /// `open` on an AI's own desktop: the app gets a window there. What the person has open stays theirs.
@@ -1063,10 +1074,11 @@ public final class ClientSession {
                     reply.keyboard = AXSearch.keyboard(of: app, mapping: mapping)
                 }
             } else {
-                let whole = AXSearch.screen(mapping: mapping)
+                let isClosed = { (app: pid_t) in self?.isClosed(app) ?? true }
+                let whole = AXSearch.screen(mapping: mapping, isClosed: isClosed)
                 part = (elements: whole.elements, truncated: whole.truncated)
                 reply.windows = whole.windows
-                reply.keyboard = Apps.frontmost.flatMap { AXSearch.keyboard(of: $0, mapping: mapping) }
+                reply.keyboard = Apps.frontmost.flatMap { isClosed($0.processIdentifier) ? nil : AXSearch.keyboard(of: $0, mapping: mapping) }
             }
             let entries = (part?.elements ?? []).map { item in
                 ElementEntry(info: item.info, actionable: ElementReader.actionable.contains(item.info.role), snapshot: item.snapshot, ref: item.node)
@@ -1306,7 +1318,7 @@ public final class ClientSession {
     /// Also while the mic is paused: what an AI may press is judged by it.
     func publishState(force: Bool = false) {
         guard mayReach else { return }
-        let front = config.desktopID == nil ? Apps.frontmost : appThere(target: nil, bound: nil)
+        let front = config.desktopID == nil ? Apps.frontmost.flatMap { isClosed($0.processIdentifier) ? nil : $0 } : appThere(target: nil, bound: nil)
         let p = Displays.pointer
         guard !busy || force else { return }
         let targetPID = config.targetApp.flatMap { t in capturer?.bound?.pid ?? ScreenCapturer.targetProcess(t)?.processIdentifier }
@@ -1345,6 +1357,7 @@ public final class ClientSession {
             frontPID: front?.processIdentifier, keysPID: executor.targetPID(at: nil))
         s.frames_held = framesHeld?.why.rawValue
         s.frames_held_since = framesHeld?.since
+        s.closed_apps = picked.captureMode == .app ? nil : OpenManagers.shared.names
         // Only on change, and the pointer only coarsely, to keep traffic low.
         var coarse = s
         coarse.pointer = .init(x: (p.x / 50).rounded() * 50, y: (p.y / 50).rounded() * 50)
@@ -1871,6 +1884,7 @@ public final class ClientSession {
                 targetApp: targetApp,
                 bound: boundTarget,
                 there: self.config.desktopID == nil ? nil : self.appThere(target: nil, bound: nil),
+                isClosed: self.isClosed,
                 customVerifier: verifierHook
             )
             DispatchQueue.main.async { self.finishWhenSettled(cmd, out, verification: verification, ticket: ticket) }
@@ -1917,6 +1931,7 @@ public final class ClientSession {
                 targetApp: targetApp,
                 bound: boundTarget,
                 there: self.config.desktopID == nil ? nil : self.appThere(target: nil, bound: nil),
+                isClosed: self.isClosed,
                 customVerifier: verifierHook
             )
             DispatchQueue.main.async {
@@ -1962,6 +1977,7 @@ public final class ClientSession {
         targetApp: String?,
         bound: ProcessIdentity?,
         there: NSRunningApplication? = nil,
+        isClosed: (pid_t) -> Bool = { _ in false },
         customVerifier: ((AXVerifyRequest) -> AXVerificationResult)?
     ) -> AXVerificationResult? {
         guard let req = request else { return nil }
@@ -1971,8 +1987,9 @@ public final class ClientSession {
         if let customVerifier {
             return customVerifier(req)
         }
+        let app = (there ?? checkedApp(targetApp, bound)).flatMap { isClosed($0.processIdentifier) ? nil : $0 }
         return AXTextVerifier.verify(
-            app: (there ?? checkedApp(targetApp, bound)).map { AXNode.application(pid: $0.processIdentifier) },
+            app: app.map { AXNode.application(pid: $0.processIdentifier) },
             expectedText: req.expectedText,
             expectedRole: req.expectedRole,
             timeoutMs: req.timeoutMs

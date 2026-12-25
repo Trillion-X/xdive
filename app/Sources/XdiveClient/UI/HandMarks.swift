@@ -38,7 +38,7 @@ public final class HandMarks: ObservableObject {
     /// Keeps a picture where an AI can open it, and says where.
     public var keep: ((Data) -> String?)?
     /// Finds what is inside a loop, and tells more as soon as it knows more. Tests say it themselves.
-    var look: @Sendable (CGRect, @escaping @MainActor @Sendable (HandThing, HandSight.Picture?) -> Void) async -> Void = HandMarks.see
+    var look: @Sendable (CGRect, @escaping @MainActor @Sendable (HandThing, HandSight.Picture?) -> Void) async -> Void = { await HandMarks.see($0, $1) }
 
     private let numbers: HandLoops.Numbers
     private let mark: MarkLook
@@ -127,12 +127,16 @@ public final class HandMarks: ObservableObject {
 
     /// First what its program says, then its picture, and what that says when nothing there has a name. Before the person said that
     /// their screen may be seen, a loop is only a place on it.
-    nonisolated static func see(_ loop: CGRect, _ tell: @escaping @MainActor @Sendable (HandThing, HandSight.Picture?) -> Void) async {
-        guard ScreenConsent.isGiven else { return await tell(HandThing(rect: loop), nil) }
-        let program = HandSight.program(under: loop)
+    nonisolated static func see(_ loop: CGRect, mayLook: Bool = ScreenConsent.isGiven, under: (CGRect) -> pid_t? = HandSight.program(under:),
+                                isManager: (pid_t) -> Bool = { !PasswordManagers.among([$0]).isEmpty }, read: (CGRect, pid_t) -> HandThing = HandSight.thing,
+                                _ tell: @escaping @MainActor @Sendable (HandThing, HandSight.Picture?) -> Void) async {
+        guard mayLook else { return await tell(HandThing(rect: loop), nil) }
+        let program = under(loop)
         // xdive doesn't read itself, and no picture shows it.
         guard program != getpid() else { return await tell(HandThing(rect: loop, app: "xDive"), nil) }
-        var thing = program.map { HandSight.thing(in: loop, of: $0) } ?? HandThing(rect: loop)
+        // An AI hears of an app that keeps passwords only which one it is.
+        if let program, isManager(program) { return await tell(HandThing(rect: loop, app: NSRunningApplication(processIdentifier: program)?.localizedName ?? ""), nil) }
+        var thing = program.map { read(loop, $0) } ?? HandThing(rect: loop)
         await tell(thing, nil)
         guard !Task.isCancelled, let picture = await HandSight.picture(around: loop, of: program) else { return }
         if thing.names.isEmpty, let words = HandSight.words(in: loop, of: picture) { thing.names = [words] }

@@ -212,7 +212,7 @@ impl ComputerRpcHub {
     pub fn op_find(&self, state: &DaemonState, req: &Map<String, Value>) -> Result<Value, DaemonError> {
         let target = ["target", "query", "text"].iter().find_map(|key| text(req, key));
         let target = target.ok_or_else(|| DaemonError::BadRequest("Say what to find in target, like \"Send\".".to_string()))?;
-        self.may_look()?;
+        self.may_look(text(req, "app"))?;
         let (who, policy) = (who(req), load_target_resolver_policy());
         Ok(match self.meant(Asking { state, who: &who, policy: &policy }, &on(target), For::Action, text(req, "app")) {
             Ok(found) => resolved_target_to_json(&self.remember(found)),
@@ -222,7 +222,7 @@ impl ComputerRpcHub {
 
     /// `elements`: what is on the screen, `{app?, role?, query?}`. With `in_words`, as lines an AI reads.
     pub fn op_elements(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        self.may_look()?;
+        self.may_look(text(req, "app"))?;
         let (who, policy) = (who(req), load_target_resolver_policy());
         if text(req, "mode").is_some_and(|mode| mode.eq_ignore_ascii_case("delta")) {
             return Ok(self.what_changed());

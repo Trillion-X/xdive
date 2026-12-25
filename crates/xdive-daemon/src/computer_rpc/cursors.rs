@@ -56,7 +56,7 @@ impl ComputerRpcHub {
         match things(req.get("at")).map_err(no)?.first() {
             Some(Where::Thing(On::Name(back))) if back == "back" => ask["back"] = json!(true),
             Some(Where::Thing(on)) => {
-                self.may_look()?;
+                self.may_look(None)?;
                 let policy = load_target_resolver_policy();
                 ask["at"] = json!(self.corner(Asking { state, who: &who, policy: &policy }, on).map_err(no)?);
             }

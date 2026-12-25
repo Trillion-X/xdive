@@ -155,6 +155,19 @@ import XdiveCore
         #expect(HandSight.program(at: point, of: [clear, gone], on: screen) == nil)
     }
 
+    /// Round a thing in an app that keeps passwords: nothing in there is read, and no picture is taken.
+    @Test func whatLiesInAPasswordManagerIsNotRead() async throws {
+        let finder = try #require(Apps.find("com.apple.finder")?.processIdentifier), loop = CGRect(x: 0, y: 0, width: 40, height: 20)  // it always runs
+        for (isManager, names) in [(true, [String]()), (false, ["hunter2"])] {
+            var told = [HandThing](), pictures = 0
+            await HandMarks.see(loop, mayLook: true, under: { _ in finder }, isManager: { _ in isManager }, read: { rect, _ in HandThing(rect: rect, names: ["hunter2"], app: "Finder") }) {
+                told.append($0)
+                pictures += $1 == nil ? 0 : 1
+            }
+            #expect(told.first == HandThing(rect: loop, names: names, app: "Finder") && (!isManager || (told.count == 1 && pictures == 0)))
+        }
+    }
+
     @Test func aPictureForAnAIHasYourLoopOnIt() throws {
         let page = try #require(CGContext(data: nil, width: 200, height: 100, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
         page.setFillColor(CGColor(gray: 0.5, alpha: 1))

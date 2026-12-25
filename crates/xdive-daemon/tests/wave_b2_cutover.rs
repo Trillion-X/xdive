@@ -614,6 +614,11 @@ fn after_a_change_of_what_ais_see_nothing_from_before_is_shown() {
     says(&mut now, 3, "A shopping list", "Notes");
     assert_eq!(first.join().unwrap()["value"]["seq"], 3);
 
+    // An app of theirs that keeps passwords is open. Asked for by name, no list of it comes, and the AI hears why.
+    ws_send_masked(&mut now, 0x1, json!({ "type": "client.state", "data": { "frontmost_app": "Notes", "closed_apps": ["Vault"] } }).to_string().as_bytes());
+    let list = || sees(json!({ "op": "elements", "app": "Vault", "timeout_ms": 50 })).to_string();
+    assert!((0..200).any(|_| { thread::sleep(Duration::from_millis(10)); list().contains("keeps the person's passwords") }), "{}", list());
+
     // They switch it off.
     drop(now);
     let gone = (0..200).any(|_| { thread::sleep(Duration::from_millis(10)); look()["value"]["jpeg"].is_null() });

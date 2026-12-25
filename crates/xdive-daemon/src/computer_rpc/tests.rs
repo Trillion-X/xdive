@@ -762,7 +762,7 @@ fn a_rule_holds_for_the_app_that_is_worked_in() {
     let app = App::with_rules(bank(), r#"{"rules":[{"tool_id":"Bank","label":"No Bank","decision":"off"},{"tool_id":"Games","label":"Games","decision":"auto"}]}"#);
     let works_in = |mode: &str, target: &str, front: &str, things_of: Option<&'static str>| {
         app.state.computer_rpc().sync_session_config(Some(mode), Some(target), Some(true));
-        app.state.computer_rpc().sync_client_state(Some(front), None);
+        app.state.computer_rpc().sync_client_state(Some(front), None, Vec::new());
         app.is().name = things_of;
     };
     works_in("background", "Bank", "Safari", None);
@@ -1190,7 +1190,7 @@ fn what_was_seen_before_is_gone_when_a_session_ends_or_another_begins() {
         hub.attach_session_owned(session, true, tell.clone());
         hub.record_jpeg_frame(1, vec![0x11; 64]);
         hub.resolve_ax_result(&json!({ "table": session, "frame_seq": 1, "elements": [{ "n": 1, "role": "AXButton", "title": "A letter to Rosa", "enabled": true, "x": 1, "y": 1, "w": 9, "h": 9 }] }));
-        hub.sync_client_state(Some("Mail"), None);
+        hub.sync_client_state(Some("Mail"), None, Vec::new());
         assert_eq!(sees(&state, 50), Ok(1));
         assert!(list().contains("A letter to Rosa"));
         let step = FailedStep::new("click Send", None, None, &json!({ "matched_text": "A letter to Rosa" }), "nothing".to_string());
@@ -1381,6 +1381,40 @@ fn an_ai_cannot_see_more_than_the_one_app_the_person_picked() {
     for (app, sees) in [(json!("Mail"), "app"), (json!("Notes"), "app"), (json!(null), "screen")] {
         assert_eq!(hub.op_set_target(&ask(json!({ "app": app }))).unwrap()["capture_mode"], sees);
     }
+}
+
+/// An app that keeps the person's passwords is closed to every AI. Whoever asks for it by name hears that, and nothing reaches
+/// the app. The rest of the screen stays open, and what is closed is said anew in each session.
+#[test]
+fn an_app_that_keeps_passwords_is_closed_to_every_ai_and_it_hears_why() {
+    let app = App::open(bank());
+    let (state, hub) = (&app.state, app.state.computer_rpc());
+    let ask = |ask: Value| ask.as_object().unwrap().clone();
+    let is_told = |what: &str, why: &str| assert!(why.contains("keeps the person's passwords, and only they can open it to an AI"), "{what}: {why}");
+    assert!(hub.op_set_target(&ask(json!({ "app": "Vault" }))).is_ok(), "it isn't open yet, so nobody knows what it is");
+    hub.take_from("pretended", |hub| hub.sync_client_state(None, None, vec!["Vault".to_string(), "com.example.vault".to_string()]));
+    let asked = Instant::now();
+    for (what, answer) in [
+        ("observe", hub.op_observe(state, &Map::new())),
+        ("elements", hub.op_elements(&ask(json!({ "app": "vault" })))),
+        ("find", hub.op_find(state, &ask(json!({ "target": "Next", "app": "com.example.vault" })))),
+        ("set_target", hub.op_set_target(&ask(json!({ "app": "Vault" })))),
+        ("set_target, the whole screen", hub.op_set_target(&ask(json!({ "app": "Vault", "capture_mode": "screen" })))),
+    ] {
+        let Err(DaemonError::Forbidden(why)) = answer else { panic!("{what}: {answer:?}") };
+        is_told(what, &why);
+    }
+    assert!(asked.elapsed() < Duration::from_secs(4), "it waited {:?}", asked.elapsed());
+    assert_eq!((app.seen(), app.is().lists), (vec![], 0), "the app was asked");
+    // The app holds the hands back itself, and says when it opened one.
+    app.is().answers = [json!({ "ok": false, "error": "password_manager" }), json!({ "ok": true, "observed": { "open": "app", "but": "password_manager" } })].into();
+    let (held_back, opened) = (app.act("press cmd+c"), app.act("open \"Vault\""));
+    is_told(&held_back, &held_back);
+    is_told(&opened, &opened);
+    assert!(held_back.starts_with("(error: ") && opened.starts_with("(ok, but "), "{held_back} {opened}");
+    assert!(hub.op_set_target(&Map::new()).is_ok() && hub.op_elements(&ask(json!({ "app": "Mail" }))).is_ok(), "the rest is open");
+    hub.attach_session_owned("the next one", true, app.tell.clone());
+    assert!(hub.op_set_target(&ask(json!({ "app": "Vault" }))).is_ok(), "it was closed in another session");
 }
 
 /// Preview and Guide are the person's word that nothing is clicked. An AI hears who can change that, and nothing changes.

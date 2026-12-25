@@ -171,7 +171,7 @@ impl ComputerRpcHub {
         }
         let is_harmless = read.iter().all(|line| line.as_ref().is_ok_and(Line::is_harmless));
         if !is_harmless {
-            self.may_look()?;
+            self.may_look(None)?;
         }
         let who = who(req);
         if yes(req, "reset_escalation") {
@@ -671,6 +671,9 @@ fn not_allowed(question: &str, answer: Option<bool>) -> String {
 /// went somewhere else, and is never told a plain ok about keys nobody can say where they went.
 fn went_to(line: &Line, on: Option<&AxElementRecord>, observed: &Value, is_sent: bool, policy: &TargetResolverPolicy) -> String {
     let own = |key: &str| observed[key].as_str().map(str::trim).filter(|words| !words.is_empty());
+    if let Some(why) = own("but") {
+        return format!(", but {}", line::error(why));
+    }
     let (app, window, named) = (own("app"), own("window"), on.map(|el| format!(", {}", said(el, policy))));
     let place = app.map(|app| window.map_or_else(|| app.to_string(), |window| format!("the window {} of {app}", quoted(window))));
     if let Some(named) = named {

@@ -2076,6 +2076,13 @@
         "frames_held_since": {
           "type": "number",
           "description": "Session clock time the hold began."
+        },
+        "closed_apps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The open apps no AI sees or works in, because they keep the person's passwords: their names and bundle ids. Absent while the person has picked the one app AIs see."
         }
       },
       "examples": [

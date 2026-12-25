@@ -175,7 +175,7 @@ enum HandSight {
         let secret = focused + (pid.map { SecureFieldMask.scanSecure(pid: $0).rects } ?? [])
         guard !area.isEmpty, let content = try? await ScreenCapturer.screenContent(onScreenOnly: true),
               let display = content.displays.first(where: { $0.displayID == screen.id }) else { return nil }
-        let filter = ScreenCapturer.displayFilter(display, content: content, includeOwn: false, me: getpid())
+        let filter = ScreenCapturer.displayFilter(display, content: content, includeOwn: false, me: getpid()).filter
         let scale = min(screen.scale, mostPixels / max(area.width, area.height)), config = SCStreamConfiguration()
         config.sourceRect = area.offsetBy(dx: -bounds.minX, dy: -bounds.minY)
         config.width = Int(area.width * scale)

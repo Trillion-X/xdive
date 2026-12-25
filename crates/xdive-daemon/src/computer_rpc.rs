@@ -113,6 +113,8 @@ struct ComputerRpcInner {
     capture_mode: String,
     /// The one app the person lets AIs see, while they have "One app" picked. Empty: they have not chosen it yet.
     only_app: Option<String>,
+    /// The open apps that keep the person's passwords, by name and bundle id. No AI sees one or works in it.
+    closed_apps: Vec<String>,
     forgotten_at: Option<Instant>,
     /// The steps of every AI that are not done yet. Whoever stops one leaves the words its AI is told.
     running: Vec<(String, Weak<OnceLock<&'static str>>)>,
@@ -148,6 +150,7 @@ impl Default for ComputerRpcInner {
             target_app: None,
             capture_mode: "screen".to_string(),
             only_app: None,
+            closed_apps: Vec::new(),
             forgotten_at: None,
             running: Vec::new(),
             pending_cmd_waiters: HashMap::new(),
@@ -168,18 +171,28 @@ impl ComputerRpcInner {
         Err(DaemonError::Forbidden(format!("The person lets AIs see only {what}. {HOW_THE_PERSON_SHOWS_MORE}")))
     }
 
-    /// There is nothing an AI may see or do without the app's session, or while "One app" is picked and no app yet.
-    fn may_look(&self) -> Result<(), DaemonError> {
+    /// There is nothing an AI may see or do without the app's session, or while "One app" is picked and no app yet. Nor may it in
+    /// `app`, when that keeps the person's passwords.
+    fn may_look(&self, app: Option<&str>) -> Result<(), DaemonError> {
         if !self.a_picture_comes() {
             return Err(DaemonError::BadRequest(MAY_NOT_LOOK.to_string()));
         }
-        if self.only_app.as_deref() == Some("") { self.may_look_at(None) } else { Ok(()) }
+        if self.only_app.as_deref() == Some("") {
+            return self.may_look_at(None);
+        }
+        let closed = app.filter(|app| self.closed_apps.iter().any(|its| its.eq_ignore_ascii_case(app)));
+        closed.map_or(Ok(()), |app| Err(DaemonError::Forbidden(format!("{app} is closed to you: {}.", line::error("password_manager")))))
+    }
+
+    /// The same for the picture there is. An AI may have chosen an app of theirs that wasn't open yet.
+    fn may_see(&self) -> Result<(), DaemonError> {
+        self.may_look(self.target_app.as_deref().filter(|_| self.capture_mode == "app"))
     }
 
     /// What was seen belongs to the session it was seen in: the person may let AIs see less in the next one, or nothing.
     fn forget_what_was_seen(&mut self) {
         (self.latest_frame, self.prev_frame, self.before_act, self.held_back, self.frontmost_app) = (None, None, None, None, None);
-        (self.element_store, self.resolved_refs, self.shown) = (ElementTableStore::new(8), BTreeMap::new(), Vec::new());
+        (self.element_store, self.resolved_refs, self.shown, self.closed_apps) = (ElementTableStore::new(8), BTreeMap::new(), Vec::new(), Vec::new());
         self.strikes.values_mut().for_each(strikes::Strikes::forget_the_screen);
         self.forgotten_at = Some(Instant::now());
     }
@@ -296,8 +309,8 @@ impl ComputerRpcHub {
     }
 
     /// Asked first by all that reads the screen or works in it.
-    fn may_look(&self) -> Result<(), DaemonError> {
-        self.lock().may_look()
+    fn may_look(&self, app: Option<&str>) -> Result<(), DaemonError> {
+        self.lock().may_look(app)
     }
 
     /// Tells the app something it did not ask for. Lost when no app is connected: a new session is told everything.
@@ -407,8 +420,9 @@ impl ComputerRpcHub {
         g.target_app.iter().chain(g.frontmost_app.iter()).cloned().collect()
     }
 
-    pub fn sync_client_state(&self, frontmost_app: Option<&str>, held: Option<Vec<String>>) {
+    pub fn sync_client_state(&self, frontmost_app: Option<&str>, held: Option<Vec<String>>, closed_apps: Vec<String>) {
         if let Ok(mut g) = self.inner.lock() {
+            g.closed_apps = closed_apps;
             if let Some(app) = frontmost_app {
                 g.frontmost_app = Some(app.to_string());
             }
@@ -544,7 +558,7 @@ impl ComputerRpcHub {
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| DaemonError::BadRequest("Say what to check in question, as something to answer with yes or no.".to_string()))?;
-        self.may_look()?;
+        self.may_look(None)?;
         let policy = load_check_policy();
         let endpoints = load_multimodal_endpoints();
 
@@ -758,6 +772,7 @@ impl ComputerRpcHub {
             .map(String::from)
             .unwrap_or_else(|| if app_name.is_some() { "app".to_string() } else { "screen".to_string() });
         g.may_look_at(app_name.as_deref().filter(|_| capture_mode == "app"))?;
+        g.may_look(app_name.as_deref())?;
         g.target_app = app_name.clone();
         g.capture_mode = capture_mode.clone();
         if let Some(ref slot) = g.active_session {
