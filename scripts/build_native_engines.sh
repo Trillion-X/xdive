@@ -42,8 +42,9 @@ step() { printf '==> %s\n' "$1"; }
 fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
 
 # Remap both logical and realpath $HOME and $ROOT so panic/registry paths never leak
-# build-machine paths into release Mach-O binaries or dylibs.
-REMAP_FLAGS="--remap-path-prefix=${ROOT}=/src --remap-path-prefix=${ROOT_P}=/src --remap-path-prefix=${HOME}=/src --remap-path-prefix=${HOME_P}=/src -C strip=debuginfo"
+# build-machine paths into release Mach-O binaries or dylibs. Debug symbols are taken out below, by Apple's strip:
+# Rust's own strip step leaves some libraries in a shape that macOS 27 refuses to load when Xcode 27 built them.
+REMAP_FLAGS="--remap-path-prefix=${ROOT}=/src --remap-path-prefix=${ROOT_P}=/src --remap-path-prefix=${HOME}=/src --remap-path-prefix=${HOME_P}=/src -C strip=none"
 
 ENGINES="
 tools/check-an-action-before-an-ai-takes-it/do-work/rust:libaction_gate.dylib
@@ -90,6 +91,9 @@ verify_macho() {
     if [ "$actual_id" != "@rpath/$expected_rpath_name" ]; then
       fail "$bin_path install name is '$actual_id', expected '@rpath/$expected_rpath_name'"
     fi
+    # Built with Xcode 27, a library whose names begin off a multiple of 8 does not load ("mis-aligned LINKEDIT string pool").
+    otool -l "$bin_path" | awk '$1 == "sdk" { sdk = $2 + 0 } $1 == "stroff" { off = $2 % 8 } END { exit (sdk >= 27 && off) }' ||
+      fail "$bin_path would not load on macOS 27: its string pool is mis-aligned"
   fi
 
   leaks_home="$(strings "$bin_path" | grep -F -c "$HOME" || true)"
