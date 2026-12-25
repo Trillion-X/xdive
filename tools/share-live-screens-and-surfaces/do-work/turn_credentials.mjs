@@ -10,10 +10,6 @@ import { DEFAULT_SHARE_TRANSPORTS } from './reachability_ladder.mjs';
 
 export const DEFAULT_TURN_TTL_SECONDS = 600;
 
-function sanitizeTokenPart(raw) {
-  return String(raw || 'anon').replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 64);
-}
-
 /**
  * Mint short-lived RFC 8489 HMAC-SHA1 TURN REST credentials (`eturnal` & `coturn`).
  */
@@ -34,7 +30,9 @@ export function mintEphemeralTurnCredentials({
   }
   const ttl = Math.max(60, Math.min(3600, Math.floor(Number(ttlSeconds) || DEFAULT_TURN_TTL_SECONDS)));
   const expirySec = Math.floor(nowSec) + ttl;
-  const username = `${expirySec}:${sanitizeTokenPart(roomId)}:${sanitizeTokenPart(actorId)}`;
+  // The relay writes this in its log, so it names neither the room nor the person. It is the same for one person in one room.
+  const who = crypto.createHmac('sha256', turnSecret).update(JSON.stringify([roomId, actorId])).digest('base64url').slice(0, 16);
+  const username = `${expirySec}:${who}`;
   const credential = crypto.createHmac('sha1', turnSecret).update(username).digest('base64');
 
   return {
