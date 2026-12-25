@@ -1862,7 +1862,7 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.execute(command, mapping: mapping)
+            let out = backend.inItsWindow(command, mapping: mapping) { backend.execute(command, mapping: mapping) }
             let verification = Self.runPostActionVerification(
                 out: out,
                 request: verifyReq,
@@ -1895,8 +1895,9 @@ public final class ClientSession {
         work.async { [weak self] in
             // Stopped while this waited on the queue: post nothing.
             guard let self, self.generation == ticket else { return }
-            let out = backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping,
-                                             axOnly: cmd.ax_only == true)
+            let out = backend.inItsWindow(command, at: entry.ref, mapping: mapping) {
+                backend.executeElement(command, node: entry.ref, expected: entry.snapshot, mapping: mapping, axOnly: cmd.ax_only == true)
+            }
             let verification = Self.runPostActionVerification(
                 out: out,
                 request: verifyReq,
