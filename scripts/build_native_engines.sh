@@ -94,6 +94,9 @@ verify_macho() {
     # Built with Xcode 27, a library whose names begin off a multiple of 8 does not load ("mis-aligned LINKEDIT string pool").
     otool -l "$bin_path" | awk '$1 == "sdk" { sdk = $2 + 0 } $1 == "stroff" { off = $2 % 8 } END { exit (sdk >= 27 && off) }' ||
       fail "$bin_path would not load on macOS 27: its string pool is mis-aligned"
+    # Loaded once, it shows whatever else macOS has against it. The line above is for a newer macOS than the one that builds.
+    said="$(python3 -I -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' "$bin_path" 2>&1)" ||
+      fail "macOS does not load $bin_path: $(printf '%s\n' "$said" | tail -n 1)"
   fi
 
   leaks_home="$(strings "$bin_path" | grep -F -c "$HOME" || true)"
