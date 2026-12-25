@@ -165,14 +165,16 @@ import XdiveCore
         #expect(text(["Claude Desktop"], false).hasPrefix("Quit Claude Desktop and open it again, so it knows me. "))
     }
 
-    @Test func theVoiceIsNamedWhileItIsStillToCome() {
-        #expect(guide(at: .hello).card?.words.text == "This adds xdive to these apps. Click one to leave it out. A voice for your AIs is on its way, too (176 MB).")
-        world.voiceToCome = 0
-        #expect(guide(at: .hello).card?.words.text == "This adds xdive to these apps. Click one to leave it out.")
+    /// They see who is there, and one button brings them in. Nothing about tools or megabytes stands under it.
+    @Test func whoIsOnTheirMacNeedsNoExplaining() throws {
+        var card = try #require(guide(at: .hello).card)
+        #expect(card.id == "hello" && card.words.text == nil && card.words.note == nil && card.words.press == "Bring them here")
         world.here = world.here.map { var app = $0; app.isIn = true; return app }
-        #expect(guide(at: .hello).card?.id == "hello-ready" && guide(at: .hello).card?.words.text == nil)
+        card = try #require(guide(at: .hello).card)
+        #expect(card.id == "hello-ready" && card.words.text == nil && card.words.note == nil)
         world.here = []
-        #expect(guide(at: .hello).card?.id == "hello-none")
+        card = try #require(guide(at: .hello).card)
+        #expect(card.id == "hello-none" && card.words.note == nil)
     }
 
     @Test func itStandsBesideThemAndGoesAlongWhenTheyMove() {

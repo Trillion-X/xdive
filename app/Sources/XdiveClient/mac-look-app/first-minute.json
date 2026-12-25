@@ -4,19 +4,16 @@
   "cards": {
     "hello": {
       "title": "Look who’s on your Mac.",
-      "text": "This adds xdive to {these apps}. Click {one} to leave it out. {voice}",
       "press": "Bring {them} here",
       "later": "Not now"
     },
     "hello-ready": {
       "title": "Look who’s on your Mac.",
-      "text": "{voice}",
       "press": "Call one of them"
     },
     "hello-none": {
       "title": "Hi {person}. Let’s bring your first AI.",
       "text": "I found no AI app on this Mac yet. Any AI that can run a command can come here, also one on another computer.",
-      "note": "{voice}",
       "press": "Show me how",
       "later": "Later"
     },
