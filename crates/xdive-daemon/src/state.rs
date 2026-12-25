@@ -5755,9 +5755,9 @@ impl DaemonState {
         }
     }
 
-    /// Resolve a target actor ID (or name) to `(actor_id, display_name, where_map)` across
+    /// Resolve a target actor ID (or name) to `(actor_id, display_name, where_map, the folder it works in)` across
     /// connected MCP listeners AND discovered local CLI/IDE actors.
-    pub fn resolve_actor_where(&self, target: &str) -> (String, String, Map<String, Value>) {
+    pub fn resolve_actor_where(&self, target: &str) -> (String, String, Map<String, Value>, Option<PathBuf>) {
         let wanted = target.trim();
         let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
         let actors_val = self.list_actors(None);
@@ -5777,10 +5777,10 @@ impl DaemonState {
                     &catalog,
                 );
                 self.enrich_where_with_t3_thread(&mut where_map, id, sid);
-                return (id.to_string(), name.to_string(), where_map);
+                return (id.to_string(), name.to_string(), where_map, row["cwd"].as_str().map(PathBuf::from));
             }
         }
-        (wanted.to_string(), wanted.to_string(), Map::new())
+        (wanted.to_string(), wanted.to_string(), Map::new(), None)
     }
 
     /// B-39: Wake or steer one or more target actors by spawning their DATA-resolved CLI command
@@ -5872,7 +5872,7 @@ impl DaemonState {
                 }));
                 continue;
             }
-            let (actor_id, display_name, where_map) = self.resolve_actor_where(raw_target);
+            let (actor_id, display_name, where_map, folder) = self.resolve_actor_where(raw_target);
             let mut post_keys = vec![actor_id.clone(), display_name.clone()];
             for field in ["thread_id", "session_id", "client", "id"] {
                 if let Some(s) = where_map.get(field).and_then(|v| v.as_str()) {
@@ -6249,7 +6249,6 @@ impl DaemonState {
             let key_bg = self.line_key(&actor_id, &mut None);
             let service_bg = Arc::clone(&self.surfaces_party);
             let actor_bg = actor_id.clone();
-            let folder_bg = self.chats.folder_of(&actor_id).map(PathBuf::from);
             let rules_bg = rules.clone();
             let scoped_bg = scoped.clone();
             let sp_bg = sp.clone();
@@ -6262,7 +6261,7 @@ impl DaemonState {
                     let mut todo_words = Some(launch_words);
                     while let Some(w) = todo_words.take() {
                         let sent_ms = now_epoch_ms();
-                        let res = crate::wake::run_subprocess_once(&todo_argv, Some(&w), run_limit, Some(&sp_bg), folder_bg.as_deref());
+                        let res = crate::wake::run_subprocess_once(&todo_argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref());
                         let failed = res.why_not(&ok_codes, &rules_bg);
                         if failed.is_none() {
                             voice_bg.has_read(&key_bg, sent_ms);

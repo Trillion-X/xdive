@@ -1819,7 +1819,7 @@ mod tests {
         let (state, dir) = temp_state("only-seen");
         state.register_present("bot-here", json!({ "name": "Here" }).as_object().unwrap()).unwrap();
         state.see_actors(vec![json!({ "id": "session:chat-9", "client": "session:chat-9", "name": "Nova", "provider": "codex",
-            "session_id": "chat-9", "status": "working", "lifecycle": "active", "on_call": true, "where": { "CODEX_SESSION_ID": "chat-9" } })]);
+            "session_id": "chat-9", "cwd": "/workspace/site", "status": "working", "lifecycle": "active", "on_call": true, "where": { "CODEX_SESSION_ID": "chat-9" } })]);
         assert!(state.list_actors(None)["actors"].as_array().unwrap().iter().any(|a| a["id"] == "session:chat-9"), "it is there to be seen");
 
         let steer = |ask: Value| dispatch_op(&state, "actor_steer", ask.as_object().unwrap(), Some("person"), None).unwrap()["targets"].clone();
@@ -1829,7 +1829,8 @@ mod tests {
         assert!(heard(&state, "session:chat-9").is_none());
 
         // Picked by the person, by its name or its cursor, it does get the words.
-        assert_eq!(state.resolve_actor_where("Nova").0, "session:chat-9");
+        let (id, _, _, folder) = state.resolve_actor_where("Nova");
+        assert_eq!((id.as_str(), folder), ("session:chat-9", Some("/workspace/site".into())));
         assert_eq!(steer(json!({ "actor_id": "session:chat-9", "text": "hi", "invoke_bridge": false })), json!(["session:chat-9"]));
         assert!(heard(&state, "session:chat-9").is_some());
         let _ = fs::remove_dir_all(&dir);

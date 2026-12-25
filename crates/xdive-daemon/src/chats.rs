@@ -396,11 +396,6 @@ impl Chats {
         self.seat(client).map(|seat| seat.who.call_name)
     }
 
-    /// The folder a connection's chat works in.
-    pub fn folder_of(&self, client: &str) -> Option<String> {
-        self.seat(client)?.shows.get("cwd")?.as_str().map(String::from)
-    }
-
     /// Called when a connection says something out loud.
     pub fn spoke(&self, client: &str) {
         if let Some(seat) = held(&self.seats).get_mut(connection(client)) {

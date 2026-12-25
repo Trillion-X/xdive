@@ -78,9 +78,12 @@ impl Service {
         self.daemon.state().register_present(client, place.as_object().unwrap()).unwrap();
     }
 
+    fn rows(&self) -> Vec<Value> {
+        self.daemon.state().list_actors(None)["actors"].as_array().unwrap().clone()
+    }
+
     fn row(&self, client: &str) -> Value {
-        let listed = self.daemon.state().list_actors(None);
-        listed["actors"].as_array().unwrap().iter().find(|row| row["id"] == client).unwrap().clone()
+        self.rows().into_iter().find(|row| row["id"] == client).unwrap()
     }
 
     /// The person writes to its cursor.
@@ -150,12 +153,16 @@ fn did(folder: &Path) -> String {
     fs::read_to_string(folder.join("did")).unwrap()
 }
 
-fn wait_for(file: &Path) {
+fn wait_until(what: &str, it_is: impl Fn() -> bool) {
     let until = Instant::now() + LONG_ENOUGH;
-    while !file.exists() {
-        assert!(Instant::now() < until, "{} never came", file.display());
+    while !it_is() {
+        assert!(Instant::now() < until, "never: {what}");
         std::thread::sleep(Duration::from_millis(5));
     }
+}
+
+fn wait_for(file: &Path) {
+    wait_until(&file.display().to_string(), || file.exists());
 }
 
 #[test]
@@ -229,10 +236,16 @@ fn a_woken_chat_works_in_its_own_folder() {
     }
     let service = Service::start("folder");
     let works = folder("where-it-works", "echo Here.");
-    // Its connection is a program in that folder.
+    // Its connection is a program in that folder. Both are gone when the person writes, as with an AI that xdive started.
     let program = Ends(Command::new("/bin/sleep").arg("60").current_dir(&works).spawn().unwrap());
     let client = format!("mcp_rust_{:x}_{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis(), program.0.id());
-    service.comes(&client, "chat-in-a-folder");
+    let mut connection = UnixStream::connect(service.daemon.socket_path()).unwrap();
+    let here = json!({ "op": "present", "client": client, "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": "chat-in-a-folder" } });
+    writeln!(connection, "{here}").unwrap();
+    let is_here = |present: u64| service.rows().iter().any(|row| row["id"] == client && row["present"] == present);
+    wait_until("it is here", || is_here(1));
+    drop((connection, program));
+    wait_until("it has left", || is_here(0));
     assert_eq!(service.row(&client)["cwd"], json!(works));
     service.write_to(&client, "Where are you?");
     assert_eq!(service.next_shown(LONG_ENOUGH).expect("its answer")["text"], "Here.");
