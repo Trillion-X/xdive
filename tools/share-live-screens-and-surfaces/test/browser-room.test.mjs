@@ -1180,6 +1180,66 @@ test('R16: when the other computer falls asleep the page says so, and the pictur
   }
 });
 
+// After a lost network the page makes a new connection. Both people already send then, so both offer at the same moment.
+for (const engineName of ['chromium', 'webkit']) {
+  test(`R16 with ${engineName}: two people who both send see and hear each other again after a lost network`, { timeout: 120000, skip: SKIP }, async (t) => {
+    const env = await setupEnv();
+    const people = [];
+    let other = null;
+    try {
+      try { other = await loadBrowserType(engineName).launch({ headless: true, args: engineName === 'chromium' ? LAUNCH_ARGS : [] }); } catch (err) {
+        t.skip(`${engineName} is not installed here: ${String(err.message).split('\n')[0]}`);
+        return;
+      }
+      const room = await openRoom(env.relay);
+      const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+      const cara = await newPerson(other, env.relay, 'cara', DESKTOP);
+      people.push(host, cara);
+      for (const p of people) await p.context.addInitScript(syntheticMedia);
+      await host.context.addInitScript(() => {
+        const Real = window.RTCPeerConnection;
+        window.__all = [];
+        window.RTCPeerConnection = class extends Real {
+          constructor(c) { super(c); window.__all.push(this); }
+          get connectionState() { const s = super.connectionState; return window.__cut && s === 'connected' ? 'disconnected' : s; }
+        };
+        window.__network = (on) => { window.__cut = !on; window.__all.forEach((pc) => pc.dispatchEvent(new Event('connectionstatechange'))); };
+      });
+      await host.page.goto(room.hostUrl);
+      await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+      await cara.page.goto(await inviteByHost(host, 'Cara'));
+      for (const p of people) await p.page.evaluate(syntheticMedia); // WebKit takes the stand-in only after the page has loaded
+      assert.ok(await waitPeers(host.page, 2));
+      await shareScreen(host.page);
+      for (const p of people) await p.page.click('#btnVoiceDesktop');
+      const heard = async (p) => {
+        const energy = () => p.page.evaluate(async () => {
+          let sum = 0;
+          for (const pc of window.__pcs) if (pc.connectionState === 'connected') for (const s of (await pc.getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'audio') sum += s.totalAudioEnergy ?? 0;
+          return sum;
+        });
+        const before = await energy();
+        await sleep(1000);
+        return (await energy()) > before + 0.05;
+      };
+      const all = () => until(async () => (await isLive(cara.page)) && (await heard(cara)) && (await heard(host)), { timeout: 20000 });
+      assert.ok(await all(), 'at first both hear each other and Cara sees the screen');
+      const made = await host.page.evaluate(() => window.__all.length);
+      await host.context.setOffline(true);
+      await host.page.evaluate(() => window.__network(false));
+      assert.ok(await until(() => host.page.evaluate((n) => window.__all.length > n, made), { timeout: 20000 }), 'the page makes a new connection');
+      await host.context.setOffline(false);
+      await host.page.evaluate(() => window.__network(true));
+      assert.ok(await all(), `it all comes back; ${await cara.page.evaluate(() => window.__pcs.map((pc) => `${pc.connectionState}/${pc.signalingState}`).join(' '))}`);
+      assertNoPageErrors(people);
+    } finally {
+      for (const p of people) await p.context.close().catch(() => {});
+      await other?.close();
+      await env.close();
+    }
+  });
+}
+
 // On a phone the faces are too small to press one by one: together they open everybody's names, big enough for a finger.
 test('R5: on a phone a press on the faces lists everybody, and one on a name goes along with them', { timeout: 120000, skip: SKIP }, async () => {
   const env = await setupEnv();

@@ -1832,6 +1832,9 @@ function initViewer() {
       entry.controlDc = pc.createDataChannel(dataChannelCfg.control.label, { ordered: true });
       wireDataChannel(entry.cursorDc, remoteId);
       wireDataChannel(entry.controlDc, remoteId);
+      // An empty lane for sound and one for a picture. When both sides then add their own at the same moment, one offer gives
+      // way to the other, and browsers can do that only if both number the lanes' parts alike, which this first offer settles.
+      for (const kind of ['audio', 'video']) pc.addTransceiver(kind, { direction: 'recvonly' });
     }
     pc.ondatachannel = (e) => {
       if (e.channel.label === dataChannelCfg.cursors.label) entry.cursorDc = e.channel;
