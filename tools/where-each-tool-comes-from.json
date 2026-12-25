@@ -724,40 +724,6 @@
       "module_requests": "relative",
       "tree_blake3": "4f6c49a9776eb729484391f761304bfeb5debfe89d517439a78d3027604e7f94"
     },
-    "guided-tours": {
-      "at": "tools/guided-tours",
-      "from": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools/guided-tours",
-        "commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5"
-      },
-      "synced": true,
-      "copied_at_commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5",
-      "copied_at_files_blake3": "7760deda0c18ef6119006996083500712772902880d02a1e8b859e03a00786a6",
-      "source_files_blake3": "7760deda0c18ef6119006996083500712772902880d02a1e8b859e03a00786a6",
-      "closure_blake3": "7760deda0c18ef6119006996083500712772902880d02a1e8b859e03a00786a6",
-      "needs_tools": [],
-      "files": {
-        "README.md": "b263b81b8d3fa84d9cbcab4d7d0e78ed9053b08b069c2c9b0d766d8178688619",
-        "do-work/define-a-tour-for-the-moment.mjs": "4449944f83b1e6883ddf4a2da94640a33f171e6d97cf5383752ced4062245267",
-        "do-work/pointing-problem.mjs": "45270c7ba64917cbcc6ef0512a6380211989c0acd79127c856213595061aae0b",
-        "do-work/tour.mjs": "130d83625c37c451225effb99f9cd7e6c777d7b1682349eda360826daa070c55",
-        "do-work/tours.mjs": "33793d8a76336bfca14bf832414e78f37e1f93366dd4eb3d584a0dd5cf2fc7e1",
-        "kits/check-if-a-tour-step-may-advance.json": "4cb542099c91c932ee1b8994db4e1ee0b58743d01085456c971694d6332929f4",
-        "kits/find-the-event-that-starts-one-tour.json": "bb85ebd85eaff22afeacab63d3a2bbea8ec96eb44cc004b87df237e0f0a985ee",
-        "kits/find-the-tour-an-event-starts.json": "bb9bf74e25c02151e7782fbf2bb04f97ee1eb12eb94346da1160f9efda4853e8",
-        "kits/step-through-a-guided-tour.json": "42971ea8499da8f6880209868aa7505a3010670c7ab57803ad309ab3a788d167",
-        "part.json": "a8b75880781e1eec0f90cebb94231f1cd75f06318e550c02aed08789f71131c6",
-        "what-this-tool-does-and-how-to-run-it.json": "497f1d12d37136fc54bd89556e6af7b4dea9834a44e8f1187274653412738e54"
-      },
-      "source": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools/guided-tours"
-      },
-      "executable_files": [],
-      "module_requests": "relative",
-      "tree_blake3": "147bd40574e460ed77c2956fb1a154cad922b3bd13c54e27271a279411732d77"
-    },
     "keep-a-space-board": {
       "at": "tools/keep-a-space-board",
       "from": {
@@ -1181,34 +1147,6 @@
       "executable_files": [],
       "module_requests": "relative",
       "tree_blake3": "687dbc4f34e1aea4035ca366f2e5e3f8acaeb5749054e7a0e49742632bcd967b"
-    },
-    "let-an-ai-write-a-guided-tour-for-the-moment": {
-      "at": "tools/let-an-ai-write-a-guided-tour-for-the-moment",
-      "from": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools/let-an-ai-write-a-guided-tour-for-the-moment",
-        "commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5"
-      },
-      "synced": true,
-      "copied_at_commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5",
-      "copied_at_files_blake3": "023ef0ad08cd1d2dc79099f0233053ad5e0adac2721be49fdf6bd4cad100ad15",
-      "source_files_blake3": "023ef0ad08cd1d2dc79099f0233053ad5e0adac2721be49fdf6bd4cad100ad15",
-      "closure_blake3": "023ef0ad08cd1d2dc79099f0233053ad5e0adac2721be49fdf6bd4cad100ad15",
-      "needs_tools": [],
-      "files": {
-        "README.md": "da2504a03bfdb0068eb4d4ffc2d328a893cbcf9f717cd83c6c1fb40db763f201",
-        "do-work/compose-moment-tour.mjs": "2e7fb56e38def859b4f6dd85115e36dadb30ca6d59b2d555aa16a22b09d68869",
-        "part.json": "9b796d5bd85b56c080cad8d74dc19746a60c6216573afb8e2daf44a075dd7e56",
-        "read-data/tour-authoring-prompt.json": "0a694a3bf2f7dc5097b2fe99d2464a7b14a63410ca4311a3a69ba2477d2a67c1",
-        "what-this-tool-does-and-how-to-run-it.json": "e34f4e5a74d130cc3089f11b8bffa649a71d9261a29c06d50cb5846e78736832"
-      },
-      "source": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools/let-an-ai-write-a-guided-tour-for-the-moment"
-      },
-      "executable_files": [],
-      "module_requests": "relative",
-      "tree_blake3": "3b980616f93f265a1c09b82d546c6068651eab39ba732e78121a14d757a64bcb"
     },
     "mount-system-context-by-pointer": {
       "at": "tools/mount-system-context-by-pointer",

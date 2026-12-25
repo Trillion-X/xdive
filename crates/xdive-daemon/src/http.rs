@@ -1522,33 +1522,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 .unwrap_or_else(|| json!({ "ok": false, "error": "filter_actor_surfaces failed" }));
             (200, resp)
         }
-        ("POST", "/v1/tours/step") | ("POST", "/api/tours/step") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::tours_engine::dispatch_tours_op("tours_step", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "tours_step failed" }));
-            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
-            (code, resp)
-        }
-        ("POST", "/v1/tours/may-advance") | ("POST", "/api/tours/may-advance") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::tours_engine::dispatch_tours_op("tours_may_advance", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "tours_may_advance failed" }));
-            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
-            (code, resp)
-        }
-        ("POST", "/v1/tours/find") | ("POST", "/api/tours/find") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::tours_engine::dispatch_tours_op("tours_find", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "tours_find failed" }));
-            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
-            (code, resp)
-        }
         ("POST", "/v1/cli/replay") | ("POST", "/api/cli/replay") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
                 return (400, json!({ "ok": false, "error": "invalid JSON body" }));
@@ -1572,33 +1545,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         }
         ("GET", "/v1/harnesses/list") | ("GET", "/api/harnesses/list") => {
             (200, state.harnesses_catalog_payload())
-        }
-        ("POST", "/v1/capabilities/discover") | ("POST", "/api/capabilities/discover") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::moment_tours::dispatch_moment_tours_op("moment_tours_discover", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "capabilities_discover failed" }));
-            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
-            (code, resp)
-        }
-        ("POST", "/v1/moment-tours/brief") | ("POST", "/api/moment-tours/brief") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::moment_tours::dispatch_moment_tours_op("moment_tours_brief", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "moment_tour_brief failed" }));
-            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
-            (code, resp)
-        }
-        ("POST", "/v1/moment-tours/compile") | ("POST", "/api/moment-tours/compile") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::moment_tours::dispatch_moment_tours_op("moment_tours_compile", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "moment_tour_compile failed" }));
-            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
-            (code, resp)
         }
         ("POST", "/v1/profiles/validate") | ("POST", "/api/profiles/validate") => {
             let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
@@ -1700,24 +1646,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
                 map.insert("id".to_string(), Value::String(id.clone()));
             }
             match state.byo_models_stateful_op("remove", &map) {
-                Ok(v) => (200, v),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            }
-        }
-        ("POST", "/v1/moment-tours/publish") | ("POST", "/api/moment-tours/publish") => {
-            let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            match state.moment_tour_publish_stateful(&map) {
-                Ok(v) => (200, v),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            }
-        }
-        ("POST", "/v1/tours/action") | ("POST", "/api/tours/action") => {
-            let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            match state.tour_stateful_op(&map) {
                 Ok(v) => (200, v),
                 Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
@@ -1926,24 +1854,12 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/dispatch/decide")
         | (_, "/v1/surfaces/filter")
         | (_, "/api/surfaces/filter")
-        | (_, "/v1/tours/step")
-        | (_, "/api/tours/step")
-        | (_, "/v1/tours/may-advance")
-        | (_, "/api/tours/may-advance")
-        | (_, "/v1/tours/find")
-        | (_, "/api/tours/find")
         | (_, "/v1/cli/replay")
         | (_, "/api/cli/replay")
         | (_, "/v1/wake/spawns")
         | (_, "/api/wake/spawns")
         | (_, "/v1/harnesses/list")
         | (_, "/api/harnesses/list")
-        | (_, "/v1/capabilities/discover")
-        | (_, "/api/capabilities/discover")
-        | (_, "/v1/moment-tours/brief")
-        | (_, "/api/moment-tours/brief")
-        | (_, "/v1/moment-tours/compile")
-        | (_, "/api/moment-tours/compile")
         | (_, "/v1/profiles/validate")
         | (_, "/api/profiles/validate")
         | (_, "/v1/profiles/tts-config")
@@ -1962,10 +1878,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/voice-stack/register")
         | (_, "/v1/byo/models")
         | (_, "/api/byo/models")
-        | (_, "/v1/moment-tours/publish")
-        | (_, "/api/moment-tours/publish")
-        | (_, "/v1/tours/action")
-        | (_, "/api/tours/action")
         | (_, "/mcp")
         | (_, "/v1/mcp/validate-token")
         | (_, "/api/mcp/validate-token")
@@ -1978,37 +1890,6 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             405,
             json!({ "ok": false, "error": format!("method {} not allowed for {}", req.method, req.path) }),
         ),
-        ("POST", "/v1/tours/tutor/event") | ("POST", "/api/tours/tutor/event") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::tours_engine::dispatch_tours_op("tours_tutor_event", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "tours_tutor_event failed" }));
-            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
-            (code, resp)
-        }
-        ("POST", "/v1/tours/tutor/guard") | ("POST", "/api/tours/tutor/guard") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::tours_engine::dispatch_tours_op("tours_tutor_guard", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "tours_tutor_guard failed" }));
-            (200, resp)
-        }
-        ("GET", "/v1/moment-tours/tutor/preset") | ("GET", "/api/moment-tours/tutor/preset") => {
-            let resp = crate::moment_tours::dispatch_moment_tours_op("moment_tours_tutor_preset", &json!({}))
-                .unwrap_or_else(|| json!({ "ok": false, "error": "moment_tours_tutor_preset failed" }));
-            (200, resp)
-        }
-        ("POST", "/v1/moment-tours/tutor/compile") | ("POST", "/api/moment-tours/tutor/compile") => {
-            let Ok(val) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            let resp = crate::moment_tours::dispatch_moment_tours_op("moment_tours_tutor_compile", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "moment_tours_tutor_compile failed" }));
-            let code = if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) { 200 } else { 400 };
-            (code, resp)
-        }
         ("GET", "/api/devices/sync") | ("GET", "/v1/devices/sync") => {
             let raw_q = req.raw_target.split_once('?').map(|(_, q)| q).unwrap_or("");
             crate::device_sync::handle_get_devices_sync(state.device_sync(), state, raw_q)

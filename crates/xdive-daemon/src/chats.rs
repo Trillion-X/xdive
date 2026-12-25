@@ -610,6 +610,7 @@ impl DaemonState {
         drop(choosing);
         if let Some(seat) = before.as_ref().map(|seat| &seat.who.canonical_key).filter(|was| was.starts_with("seat:") && **was != key) {
             self.lists_follow(seat, &key);
+            self.tours_follow(seat, &key);
         }
         self.call_them_by_name();
         if is_new_here && Instant::now() > *held(&self.chats().quiet_until) {

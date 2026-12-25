@@ -1,11 +1,10 @@
-//! Native arm64 Rust engine for Unified Multimodal Actor Profiles & Dynamic Moment Tour
-//! persistence.
+//! Native arm64 Rust engine for Unified Multimodal Actor Profiles.
 //!
 //! Covers:
 //! - Deterministic `slugify` & fail-closed recursive forbidden-key guard
 //! - Default gesture bindings & 5 returnable setup definitions
 //! - `create_profile`, `update_calibration`, `set_custom_gesture`, `list_returnable_setups`
-//! - Atomic JSON persistence for `actor-profiles.json` and `moment-tours.json`
+//! - Atomic JSON persistence for `actor-profiles.json`
 
 use crate::harness_attach::atomic_write_text;
 use crate::state::now_iso_utc;
@@ -40,15 +39,6 @@ pub fn default_gesture_bindings() -> Value {
             "gesture_id": "open-palm-stop",
             "label": "Open palm to pause mic & speech",
             "action": "pause_mic",
-            "trigger_modality": "hand_gesture",
-            "enabled": true,
-            "custom": false,
-            "params": {}
-        },
-        "two-finger-tap-next": {
-            "gesture_id": "two-finger-tap-next",
-            "label": "Two-finger tap to advance tour or step",
-            "action": "tour_advance",
             "trigger_modality": "hand_gesture",
             "enabled": true,
             "custom": false,
@@ -685,35 +675,6 @@ pub fn save_profiles_file(
     Ok(json!({ "ok": true }))
 }
 
-pub fn load_dynamic_tours_file(path: &Path) -> Result<Value, String> {
-    if !path.exists() {
-        return Ok(json!({ "ok": true, "tours": {} }));
-    }
-    let raw_str = fs::read_to_string(path).map_err(|e| format!("read dynamic tours error: {e}"))?;
-    let raw: Value =
-        serde_json::from_str(&raw_str).map_err(|e| format!("invalid dynamic tours json: {e}"))?;
-    let mut clean_tours = Map::new();
-    if let Some(t_obj) = raw
-        .as_object()
-        .and_then(|o| o.get("tours"))
-        .and_then(|v| v.as_object())
-    {
-        for (k, v) in t_obj {
-            if v.is_object() {
-                clean_tours.insert(k.clone(), v.clone());
-            }
-        }
-    }
-    Ok(json!({ "ok": true, "tours": clean_tours }))
-}
-
-pub fn save_dynamic_tours_file(path: &Path, tours: &Value) -> Result<Value, String> {
-    let rendered = serde_json::to_string_pretty(&json!({ "tours": tours }))
-        .map_err(|e| format!("serialize dynamic tours error: {e}"))?;
-    atomic_write_text(path, &rendered, 0o600)?;
-    Ok(json!({ "ok": true }))
-}
-
 // ------------------------------------------------------------------ JSON Dispatch Entry
 
 pub fn dispatch_profile_op(op: &str, req: &Value) -> Option<Value> {
@@ -788,27 +749,6 @@ pub fn dispatch_profile_op(op: &str, req: &Value) -> Option<Value> {
             let active = req.get("active_profile_id").and_then(|v| v.as_str());
             let voice_gate = req.get("voice_gate_enabled").and_then(|v| v.as_bool());
             match save_profiles_file(Path::new(path), &profiles, active, voice_gate) {
-                Ok(v) => Some(v),
-                Err(e) => Some(json!({ "ok": false, "error": e })),
-            }
-        }
-        "dynamic_tours_load_file" => {
-            let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            if path.is_empty() {
-                return Some(json!({ "ok": false, "error": "path is required" }));
-            }
-            match load_dynamic_tours_file(Path::new(path)) {
-                Ok(v) => Some(v),
-                Err(e) => Some(json!({ "ok": false, "error": e })),
-            }
-        }
-        "dynamic_tours_save_file" => {
-            let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            if path.is_empty() {
-                return Some(json!({ "ok": false, "error": "path is required" }));
-            }
-            let tours = req.get("tours").cloned().unwrap_or_else(|| json!({}));
-            match save_dynamic_tours_file(Path::new(path), &tours) {
                 Ok(v) => Some(v),
                 Err(e) => Some(json!({ "ok": false, "error": e })),
             }
@@ -2321,7 +2261,7 @@ mod tests {
     }
 
     #[test]
-    fn profiles_and_dynamic_tours_atomic_roundtrip() {
+    fn profiles_atomic_roundtrip() {
         let dir = std::env::temp_dir().join(format!("xdive-profiles-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let p_path = dir.join("actor-profiles.json");
@@ -2336,11 +2276,6 @@ mod tests {
         assert_eq!(loaded["active_profile_id"], "human:ana");
         assert_eq!(loaded["voice_gate_enabled"], false);
         assert!(loaded["profiles"]["human:ana"].is_object());
-
-        let t_path = dir.join("moment-tours.json");
-        save_dynamic_tours_file(&t_path, &json!({"moment:demo": {"id": "moment:demo"}})).unwrap();
-        let loaded_t = load_dynamic_tours_file(&t_path).unwrap();
-        assert_eq!(loaded_t["tours"]["moment:demo"]["id"], "moment:demo");
 
         let _ = fs::remove_dir_all(&dir);
     }

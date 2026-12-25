@@ -6,10 +6,8 @@
 //! Zero extra Cargo dependencies (`std` + `serde_json` only).
 
 use crate::hub_ops;
-use crate::moment_tours;
 use crate::profiles;
 use crate::state::constant_time_eq;
-use crate::tours_engine;
 use crate::wake;
 use serde_json::{json, Map, Value};
 use std::fs;
@@ -409,211 +407,6 @@ pub fn profile_state_op(
     }))
 }
 
-// ------------------------------------------------------------------ Dynamic Tour Publish Reducer
-
-pub fn moment_tour_publish_op(
-    req: &Map<String, Value>,
-    mut dynamic_tours: Map<String, Value>,
-    read_data_dir: Option<&str>,
-) -> Result<Value, String> {
-    let Some(spec) = req.get("spec").filter(|v| v.is_object()) else {
-        return Err("moment_tour_publish requires a spec object".to_string());
-    };
-    let spec_id = spec.get("id").and_then(|v| v.as_str()).unwrap_or("");
-    let earlier = if spec_id.is_empty() {
-        None
-    } else {
-        dynamic_tours.get(spec_id)
-    };
-    let authored_by = req.get("authored_by").and_then(|v| v.as_str());
-    let compiled = moment_tours::compile_moment_tour(spec, earlier, authored_by, read_data_dir)?;
-    let tour = compiled.get("tour").cloned().unwrap_or(Value::Null);
-    let tid = tour
-        .get("id")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    dynamic_tours.insert(tid.clone(), tour.clone());
-    let start_now = req.get("start_now").and_then(|v| v.as_bool()) == Some(true);
-    let demonstrate = req
-        .get("demonstrate")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    Ok(json!({
-        "ok": true,
-        "dynamic_tours": Value::Object(dynamic_tours),
-        "tour_id": tid,
-        "start_now": start_now,
-        "demonstrate": demonstrate,
-        "response": {
-            "ok": true,
-            "tour": tour,
-            "tour_id": tid,
-            "category": compiled.get("category").cloned().unwrap_or(Value::Null),
-            "returnable": compiled.get("returnable").cloned().unwrap_or(Value::Null),
-        },
-    }))
-}
-
-// ------------------------------------------------------------------ Guided Tour State Reducer
-
-pub fn tour_state_op(
-    req: &Map<String, Value>,
-    tour_state: Option<&Value>,
-    static_tours: &[Value],
-    dynamic_tours: &Map<String, Value>,
-) -> Result<Value, String> {
-    let action = req
-        .get("action")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_lowercase())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "status".to_string());
-
-    let active_state = tour_state.filter(|v| v.is_object());
-
-    if action == "list" {
-        let merged = hub_ops::tours_merge(static_tours, dynamic_tours);
-        let items = hub_ops::tours_list_summary(&merged);
-        return Ok(json!({
-            "ok": true,
-            "kind": "immediate",
-            "tour_state": active_state.cloned().unwrap_or(Value::Null),
-            "response": {
-                "ok": true,
-                "tours": items,
-                "active": active_state.is_some(),
-            },
-        }));
-    }
-
-    if action == "status" {
-        let resp = match active_state {
-            None => json!({ "ok": true, "active": false }),
-            Some(st) => json!({
-                "ok": true,
-                "active": true,
-                "tour_id": st.get("tour").and_then(|t| t.get("id")).cloned().unwrap_or(Value::Null),
-                "cursor": st.get("cursor").cloned().unwrap_or(Value::Null),
-                "step": st.get("step").cloned().unwrap_or(Value::Null),
-            }),
-        };
-        return Ok(json!({
-            "ok": true,
-            "kind": "immediate",
-            "tour_state": active_state.cloned().unwrap_or(Value::Null),
-            "response": resp,
-        }));
-    }
-
-    if action == "stop" {
-        return Ok(json!({
-            "ok": true,
-            "kind": "stop",
-            "tour_state": Value::Null,
-            "clear_ids": ["tour:active", "tour:demo", "tour:demo-card", "proactive:tour-demo-suggestion"],
-            "pop_suggestion": "tour-demo-suggestion",
-            "response": { "ok": true, "active": false },
-        }));
-    }
-
-    if action == "demonstrate" {
-        let Some(st) = active_state else {
-            return Err("no active tour to demonstrate; start a tour first".to_string());
-        };
-        let step = st.get("step").cloned().unwrap_or(Value::Null);
-        return Ok(json!({
-            "ok": true,
-            "kind": "demonstrate",
-            "tour_state": st.clone(),
-            "step": step,
-        }));
-    }
-
-    let (tour, stepped) = match action.as_str() {
-        "start" | "restart" => {
-            let merged = hub_ops::tours_merge(static_tours, dynamic_tours);
-            let tour_id = req.get("tour_id").and_then(|v| v.as_str());
-            let tour = hub_ops::tours_get(&merged, tour_id)?;
-            let stepped = tours_engine::step_tour(&tour, &action, None, None, None)?;
-            (tour, stepped)
-        }
-        "advance" | "back" | "jump" => {
-            let Some(st) = active_state else {
-                return Err(format!("cannot {action}: no active tour"));
-            };
-            let tour = st.get("tour").cloned().unwrap_or(Value::Null);
-            let cursor = st.get("cursor");
-            let answer = req.get("answer");
-            let step_id = req.get("step_id").and_then(|v| v.as_str());
-            let stepped = tours_engine::step_tour(&tour, &action, cursor, answer, step_id)?;
-            (tour, stepped)
-        }
-        other => return Err(format!("unknown tour action: {other}")),
-    };
-
-    let finished = stepped
-        .get("finished")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let cursor = stepped.get("cursor").cloned().unwrap_or(Value::Null);
-    let step = stepped.get("step").cloned().unwrap_or(Value::Null);
-    let tour_id = tour.get("id").cloned().unwrap_or(Value::Null);
-
-    if finished {
-        return Ok(json!({
-            "ok": true,
-            "kind": "finished",
-            "tour_state": Value::Null,
-            "tour": tour,
-            "cursor": cursor,
-            "response": {
-                "ok": true,
-                "tour_id": tour_id,
-                "cursor": cursor,
-                "step": step,
-                "finished": true,
-            },
-        }));
-    }
-
-    let next_state = json!({
-        "tour": tour,
-        "cursor": cursor,
-        "step": step,
-    });
-    let demonstrate = req
-        .get("demonstrate")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    Ok(json!({
-        "ok": true,
-        "kind": "active",
-        "tour_state": next_state,
-        "tour": tour,
-        "cursor": cursor,
-        "step": step,
-        "demonstrate": demonstrate,
-        "tour_id": tour_id,
-    }))
-}
-
-pub fn tour_check_signal(tour_state: Option<&Value>, signal_ref: &str) -> bool {
-    let Some(st) = tour_state.and_then(|v| v.as_object()) else {
-        return false;
-    };
-    let Some(cond) = st
-        .get("step")
-        .and_then(|s| s.get("advance_condition"))
-        .filter(|c| c.is_object())
-    else {
-        return false;
-    };
-    let obs = json!({ "surface_completion_refs": [signal_ref] });
-    tours_engine::may_advance(cond, &obs).unwrap_or(false)
-}
-
 // ------------------------------------------------------------------ BYO Models State Reducer
 
 pub fn byo_state_op(
@@ -979,43 +772,6 @@ pub fn dispatch_lifecycle_op(op: &str, req: &Value) -> Option<Value> {
                 Err(e) => Some(json!({ "ok": false, "error": e })),
             }
         }
-        "hub_moment_tour_publish_op" => {
-            let empty = Map::new();
-            let inner = req.get("req").and_then(|v| v.as_object()).unwrap_or(&empty);
-            let dyn_tours = req
-                .get("dynamic_tours")
-                .and_then(|v| v.as_object())
-                .cloned()
-                .unwrap_or_default();
-            let rd = req.get("read_data_dir").and_then(|v| v.as_str());
-            match moment_tour_publish_op(inner, dyn_tours, rd) {
-                Ok(v) => Some(v),
-                Err(e) => Some(json!({ "ok": false, "error": e })),
-            }
-        }
-        "hub_tour_state_op" => {
-            let empty = Map::new();
-            let inner = req.get("req").and_then(|v| v.as_object()).unwrap_or(&empty);
-            let tour_state = req.get("tour_state");
-            let static_tours = req
-                .get("static_tours")
-                .and_then(|v| v.as_array())
-                .map(Vec::as_slice)
-                .unwrap_or(&[]);
-            let dyn_tours = req
-                .get("dynamic_tours")
-                .and_then(|v| v.as_object())
-                .unwrap_or(&empty);
-            match tour_state_op(inner, tour_state, static_tours, dyn_tours) {
-                Ok(v) => Some(v),
-                Err(e) => Some(json!({ "ok": false, "error": e })),
-            }
-        }
-        "hub_tour_check_signal" => {
-            let tour_state = req.get("tour_state");
-            let signal_ref = req.get("ref").and_then(|v| v.as_str()).unwrap_or("");
-            Some(json!({ "ok": true, "advance": tour_check_signal(tour_state, signal_ref) }))
-        }
         "hub_byo_state_op" => {
             let action = req.get("action").and_then(|v| v.as_str()).unwrap_or("");
             let default_store = json!({ "schema_version": 1, "models": [] });
@@ -1187,7 +943,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profile_and_byo_and_tour_state_reducers_match_hub_contract() {
+    fn profile_state_reducer_matches_hub_contract() {
         // Profile create -> rename -> select
         let created = profile_state_op(
             "create",
@@ -1212,45 +968,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(renamed["response"]["name"], "Brian A");
-
-        // Tour start -> advance -> finish -> stop
-        let static_tours = vec![json!({
-            "id": "demo",
-            "title": "Demo Tour",
-            "entry_step": "s1",
-            "steps": [
-                {"id": "s1", "title": "One", "body": "First", "advance_condition": {"op": "surface-completed", "args": {"completion_ref": "xdive:put"}}},
-                {"id": "s2", "title": "Two", "body": "Second"}
-            ]
-        })];
-        let started = tour_state_op(
-            json!({"action": "start", "tour_id": "demo"}).as_object().unwrap(),
-            None,
-            &static_tours,
-            &Map::new(),
-        )
-        .unwrap();
-        assert_eq!(started["kind"], "active");
-        assert!(tour_check_signal(Some(&started["tour_state"]), "xdive:put"));
-        assert!(!tour_check_signal(Some(&started["tour_state"]), "xdive:other"));
-
-        let step2 = tour_state_op(
-            json!({"action": "advance"}).as_object().unwrap(),
-            Some(&started["tour_state"]),
-            &static_tours,
-            &Map::new(),
-        )
-        .unwrap();
-        assert_eq!(step2["step"]["id"], "s2");
-        let done = tour_state_op(
-            json!({"action": "advance"}).as_object().unwrap(),
-            Some(&step2["tour_state"]),
-            &static_tours,
-            &Map::new(),
-        )
-        .unwrap();
-        assert_eq!(done["kind"], "finished");
-        assert_eq!(done["response"]["finished"], true);
     }
 
     #[test]

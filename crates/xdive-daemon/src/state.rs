@@ -2110,9 +2110,7 @@ struct InnerState {
     profiles: Map<String, Value>,
     active_profile_id: Option<String>,
     voice_gate_enabled: bool,
-    dynamic_tours: Map<String, Value>,
     byo_models_store: Value,
-    tour_state: Option<Value>,
 }
 
 pub struct DaemonState {
@@ -2136,6 +2134,7 @@ pub struct DaemonState {
     peer_streams: crate::voice::session_ws::PeerStreamsMap,
     rules_io_lock: Mutex<()>,
     pub(crate) lists: Mutex<Option<crate::lists::Open>>,
+    pub(crate) tours: Mutex<Option<crate::tours::Running>>,
     web_ais: crate::mcp_web::WebAis,
     ws_subscribers: Mutex<Vec<(u64, mpsc::Sender<String>)>>,
     screen_items: RwLock<crate::screen_items_ops::ItemsMarksStore>,
@@ -2209,11 +2208,6 @@ impl DaemonState {
                 (p, a, vg)
             })
             .unwrap_or_else(|| (Map::new(), None, true));
-        let init_dynamic_tours = data_dir
-            .as_deref()
-            .and_then(|d| crate::profiles::load_dynamic_tours_file(&d.join("moment-tours.json")).ok())
-            .and_then(|v| v.get("tours").and_then(|t| t.as_object()).cloned())
-            .unwrap_or_default();
         let init_byo_store = data_dir
             .as_deref()
             .and_then(|d| crate::hub_ops::byo_models_load_file(&d.join("byo-models.json")).ok())
@@ -2298,9 +2292,7 @@ impl DaemonState {
                 profiles: init_profiles,
                 active_profile_id: init_active_profile,
                 voice_gate_enabled: init_voice_gate,
-                dynamic_tours: init_dynamic_tours,
                 byo_models_store: init_byo_store,
-                tour_state: None,
             }),
             litert_coreai: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             tts_echo: Arc::clone(&tts_echo),
@@ -2320,6 +2312,7 @@ impl DaemonState {
             peer_streams: Arc::new(Mutex::new(BTreeMap::new())),
             rules_io_lock: Mutex::new(()),
             lists: Mutex::default(),
+            tours: Mutex::default(),
             web_ais: Default::default(),
             ws_subscribers: Mutex::new(Vec::new()),
             screen_items: RwLock::new(crate::screen_items_ops::ItemsMarksStore::default()),
@@ -9450,7 +9443,7 @@ impl DaemonState {
         )
     }
 
-    // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate, BYO, Dynamic Tours, Tour Session)
+    // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate, BYO)
 
     fn data_dir_path(&self) -> Option<PathBuf> {
         self.config
@@ -9545,26 +9538,6 @@ impl DaemonState {
         }))
     }
 
-    pub fn moment_tour_publish_stateful(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        let mut guard = self.inner.write().unwrap();
-        let out = crate::hub_lifecycle::moment_tour_publish_op(
-            req,
-            guard.dynamic_tours.clone(),
-            None,
-        )
-        .map_err(DaemonError::BadRequest)?;
-        if let Some(m) = out.get("dynamic_tours").and_then(|v| v.as_object()) {
-            guard.dynamic_tours = m.clone();
-            if let Some(dir) = self.data_dir_path() {
-                let _ = crate::profiles::save_dynamic_tours_file(
-                    &dir.join("moment-tours.json"),
-                    &Value::Object(guard.dynamic_tours.clone()),
-                );
-            }
-        }
-        Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
-    }
-
     pub fn byo_models_stateful_op(
         &self,
         action: &str,
@@ -9585,44 +9558,6 @@ impl DaemonState {
             }
         }
         Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
-    }
-
-    pub fn tour_stateful_op(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        let mut guard = self.inner.write().unwrap();
-        let static_tours: Vec<Value> = req
-            .get("static_tours")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let out = crate::hub_lifecycle::tour_state_op(
-            req,
-            guard.tour_state.as_ref(),
-            &static_tours,
-            &guard.dynamic_tours,
-        )
-        .map_err(DaemonError::BadRequest)?;
-        let kind = out.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        match kind {
-            "stop" | "finished" => {
-                guard.tour_state = None;
-                Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
-            }
-            "active" => {
-                guard.tour_state = out.get("tour_state").cloned().filter(|v| v.is_object());
-                Ok(json!({
-                    "ok": true,
-                    "tour_id": out.get("tour_id").cloned().unwrap_or(Value::Null),
-                    "cursor": out.get("cursor").cloned().unwrap_or(Value::Null),
-                    "step": out.get("step").cloned().unwrap_or(Value::Null),
-                    "finished": false,
-                }))
-            }
-            "demonstrate" => Ok(json!({
-                "ok": true,
-                "step": out.get("step").cloned().unwrap_or(Value::Null),
-            })),
-            _ => Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true }))),
-        }
     }
 }
 

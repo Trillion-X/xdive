@@ -3,8 +3,7 @@
 //! Single authority (L101) for:
 //! - the hub (owner-token HMAC proof & nonce guard, anonymous MCP row hygiene,
 //!   `actors_live` / `actor_leave` / `targeted_actors`, drop-send payload & delivery formatting,
-//!   proactive suggestion card & decision prep, profile lifecycle state helpers, tours card/demo builders)
-//! - tours (tours JSON loading, merging, lookup, voice-phrase matching)
+//!   proactive suggestion card & decision prep, profile lifecycle state helpers)
 //! - BYO models (atomic `0600` BYO models store persistence)
 //! - seats (seat-names loading & legacy migration)
 //! - migration (idempotent folder & home directory migration)
@@ -13,7 +12,7 @@ use crate::profiles::{slugify, summarize_profile};
 use crate::state::{constant_time_eq, default_decision_choices, now_iso_utc};
 use crate::ws::owner_proof as ws_owner_proof;
 use serde_json::{json, Map, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -680,173 +679,89 @@ pub fn proactive_decide_validate(req: &Map<String, Value>, has_pending: bool) ->
     }))
 }
 
-// ------------------------------------------------------------------ Tours Catalog, Lookup & Card Builders
-
-pub fn tours_load_file(path: &Path) -> Result<Vec<Value>, String> {
-    let raw = fs::read_to_string(path).map_err(|e| format!("failed to read tours file: {e}"))?;
-    let data: Value = serde_json::from_str(&raw).map_err(|e| format!("invalid tours JSON: {e}"))?;
-    let tours = if let Some(obj) = data.as_object() {
-        obj.get("tours")
-    } else {
-        Some(&data)
-    };
-    match tours.and_then(|v| v.as_array()) {
-        Some(arr) => Ok(arr.clone()),
-        None => Err("tours.json must contain a list of walkthrough-definition records".to_string()),
-    }
-}
-
-pub fn tours_merge(static_tours: &[Value], dynamic_tours: &Map<String, Value>) -> Vec<Value> {
-    let mut order: Vec<String> = Vec::new();
-    let mut by_id: HashMap<String, Value> = HashMap::new();
-    for t in static_tours {
-        if let Some(tid) = t.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-            if !by_id.contains_key(tid) {
-                order.push(tid.to_string());
-            }
-            by_id.insert(tid.to_string(), t.clone());
-        }
-    }
-    for (tid, t) in dynamic_tours {
-        if !by_id.contains_key(tid) {
-            order.push(tid.clone());
-        }
-        by_id.insert(tid.clone(), t.clone());
-    }
-    order.into_iter().filter_map(|k| by_id.remove(&k)).collect()
-}
-
-pub fn tours_get(tours: &[Value], tour_id: Option<&str>) -> Result<Value, String> {
-    if tours.is_empty() {
-        return Err("no tours defined".to_string());
-    }
-    match tour_id.filter(|s| !s.is_empty()) {
-        None => Ok(tours[0].clone()),
-        Some(tid) => tours
-            .iter()
-            .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(tid))
-            .cloned()
-            .ok_or_else(|| format!("unknown tour: {tid}")),
-    }
-}
-
-pub fn tours_match_voice_phrase(tours: &[Value], text: &str) -> Option<String> {
-    let norm: String = text
-        .trim()
-        .to_ascii_lowercase()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    if norm.is_empty() {
-        return None;
-    }
-    for tour in tours {
-        if let Some(phrases) = tour.get("voice_phrases").and_then(|v| v.as_array()) {
-            for p in phrases {
-                if let Some(ps) = p.as_str() {
-                    if norm.contains(&ps.to_ascii_lowercase()) {
-                        return tour.get("id").and_then(|v| v.as_str()).map(String::from);
-                    }
-                }
-            }
-        }
-    }
-    None
-}
-
-pub fn tours_list_summary(tours: &[Value]) -> Vec<Value> {
-    tours
-        .iter()
-        .map(|t| {
-            let steps = t
-                .get("steps")
-                .and_then(|v| v.as_array())
-                .map(|a| a.len())
-                .unwrap_or(0);
-            json!({
-                "id": t.get("id").cloned().unwrap_or(Value::Null),
-                "title": t.get("title").cloned().unwrap_or(Value::Null),
-                "summary": t.get("summary").cloned().unwrap_or(Value::Null),
-                "category": t.get("category").and_then(|v| v.as_str()).unwrap_or("onboarding"),
-                "returnable": t.get("returnable").and_then(|v| v.as_bool()).unwrap_or(true),
-                "steps": steps,
-            })
-        })
-        .collect()
-}
-
-pub fn tours_render_card_req(
-    tour: &Value,
-    step: Option<&Value>,
-    cursor: &Value,
-    demo_note: Option<&str>,
+/// Native Rust port of `approveSuggestion(suggestion, decision, config)` from `proactive-next-step.mjs`.
+pub fn proactive_decide_suggestion(
+    suggestion: &Value,
+    verdict: &str,
+    approved_by: &str,
+    modality: Option<&str>,
+    approval_modality_default: Option<&str>,
 ) -> Value {
-    let is_complete = cursor.get("status").and_then(|v| v.as_str()) == Some("complete");
-    let Some(step_obj) = step.and_then(|v| v.as_object()) else {
-        return json!({ "ok": true, "clear": true, "card_req": Value::Null });
-    };
-    if is_complete {
-        return json!({ "ok": true, "clear": true, "card_req": Value::Null });
-    }
-    let mut lines: Vec<String> = Vec::new();
-    if let Some(body) = step_obj.get("body").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        lines.push(body.to_string());
-    }
-    if let Some(hint) = step_obj.get("hint").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
-        lines.push(hint.to_string());
-    }
-    if let Some(note) = demo_note.filter(|s| !s.is_empty()) {
-        lines.push(format!("Live demo: {note}"));
-    }
-    let title = step_obj
-        .get("title")
+    let sid = suggestion
+        .get("suggestion_id")
         .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty());
+    let Some(sid) = sid else {
+        return json!({ "execute": false, "refused": "missing-suggestion", "trigger": Value::Null });
+    };
+    if verdict != "approved" {
+        let v_str = if verdict.is_empty() { "none" } else { verdict };
+        return json!({
+            "execute": false,
+            "refused": format!("not-approved:{v_str}"),
+            "trigger": Value::Null,
+        });
+    }
+    let actor = approved_by.trim();
+    if actor.is_empty() {
+        return json!({ "execute": false, "refused": "missing-approved-by", "trigger": Value::Null });
+    }
+    let eff_modality = modality
         .filter(|s| !s.is_empty())
-        .or_else(|| tour.get("title").and_then(|v| v.as_str()).filter(|s| !s.is_empty()))
-        .unwrap_or("xdive Guide");
+        .or(approval_modality_default)
+        .unwrap_or("button");
     json!({
-        "ok": true,
-        "clear": false,
-        "card_req": {
-            "space": "screen",
-            "item_kind": "card",
-            "item_id": "tour:active",
-            "title": title,
-            "text": lines.join("\n"),
-            "persistence": "ephemeral",
-            "made_by": "xdive-guide",
-            "metadata": {
-                "tour_id": tour.get("id").cloned().unwrap_or(Value::Null),
-                "step_id": step_obj.get("id").cloned().unwrap_or(Value::Null),
+        "execute": true,
+        "refused": Value::Null,
+        "trigger": {
+            "op": "trigger",
+            "by": "person",
+            "made_by": actor,
+            "modality": eff_modality,
+            "text": suggestion.get("proposed_text").cloned().unwrap_or(Value::Null),
+            "payload": {
+                "suggestion_id": sid,
+                "approved_by": actor,
+                "source_app": suggestion.get("app").cloned().unwrap_or(Value::Null),
             },
-        }
+        },
     })
 }
 
-pub fn tours_demo_note(demo_out: Option<&Value>) -> Option<String> {
-    let obj = demo_out.and_then(|v| v.as_object())?;
-    let kind = obj.get("kind").and_then(|v| v.as_str())?;
-    if kind == "dry_run_parallel_trigger" {
-        let actors: Vec<String> = obj
-            .get("actions")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .map(|a| {
-                        a.get("actor")
-                            .and_then(|v| v.as_str())
-                            .map(String::from)
-                            .unwrap_or_else(|| "None".to_string())
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        Some(format!("Planned parallel actors: {}", actors.join(", ")))
-    } else if kind == "proactive_demo_card" {
-        Some("Suggestion card pinned (waiting for your approval)".to_string())
+/// Native Rust port of `buildSuggestionPutRequest(suggestion, madeBy, config)`.
+pub fn proactive_build_put_request(
+    suggestion: &Value,
+    made_by: &str,
+    space: Option<&str>,
+    item_kind: Option<&str>,
+    persistence: Option<&str>,
+) -> Result<Value, String> {
+    let sid = suggestion
+        .get("suggestion_id")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "suggestion with suggestion_id is required".to_string())?;
+    let eff_made_by = if made_by.is_empty() {
+        "ai:proactive"
     } else {
-        None
-    }
+        made_by
+    };
+    Ok(json!({
+        "op": "put",
+        "space": space.unwrap_or("screen"),
+        "item_kind": item_kind.unwrap_or("suggestion"),
+        "item_id": sid,
+        "persistence": persistence.unwrap_or("until_cleared"),
+        "made_by": eff_made_by,
+        "payload": {
+            "title": suggestion.get("title").cloned().unwrap_or(Value::Null),
+            "text": suggestion.get("action_summary").cloned().unwrap_or(Value::Null),
+            "suggestion_id": sid,
+            "confidence": suggestion.get("confidence").cloned().unwrap_or(Value::Null),
+            "requires_approval": true,
+            "actions": ["approve", "dismiss"],
+        },
+    }))
 }
 
 // ------------------------------------------------------------------ Profile Lifecycle Helpers
@@ -1468,48 +1383,32 @@ pub fn dispatch_hub_op(op: &str, req: &Value) -> Option<Value> {
                 Err(e) => Some(json!({ "ok": false, "error": e })),
             }
         }
-        "tours_load_file" => {
-            let path = req.get("path").and_then(|v| v.as_str()).unwrap_or("");
-            if path.is_empty() {
-                return Some(json!({ "ok": false, "error": "path is required" }));
-            }
-            match tours_load_file(Path::new(path)) {
-                Ok(tours) => Some(json!({ "ok": true, "tours": tours })),
+        "proactive_decide_suggestion" => {
+            let suggestion = req.get("suggestion").unwrap_or(&Value::Null);
+            let verdict = req.get("verdict").and_then(|v| v.as_str()).unwrap_or("");
+            let actor = req
+                .get("approved_by")
+                .or_else(|| req.get("actor"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let modality = req.get("modality").and_then(|v| v.as_str());
+            let default_mod = req.get("approval_modality").and_then(|v| v.as_str());
+            let res = proactive_decide_suggestion(suggestion, verdict, actor, modality, default_mod);
+            Some(json!({ "ok": true, "result": res }))
+        }
+        "proactive_build_put_request" => {
+            let suggestion = req.get("suggestion").unwrap_or(&Value::Null);
+            let made_by = req
+                .get("made_by")
+                .and_then(|v| v.as_str())
+                .unwrap_or("ai:proactive");
+            let space = req.get("space").and_then(|v| v.as_str());
+            let item_kind = req.get("item_kind").and_then(|v| v.as_str());
+            let persistence = req.get("persistence").and_then(|v| v.as_str());
+            match proactive_build_put_request(suggestion, made_by, space, item_kind, persistence) {
+                Ok(res) => Some(json!({ "ok": true, "result": res })),
                 Err(e) => Some(json!({ "ok": false, "error": e })),
             }
-        }
-        "tours_merge" => {
-            let st = req.get("static_tours").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            let dy = req.get("dynamic_tours").and_then(|v| v.as_object()).cloned().unwrap_or_default();
-            Some(json!({ "ok": true, "tours": tours_merge(&st, &dy) }))
-        }
-        "tours_get" => {
-            let tours = req.get("tours").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            let tid = req.get("tour_id").and_then(|v| v.as_str());
-            match tours_get(&tours, tid) {
-                Ok(t) => Some(json!({ "ok": true, "tour": t })),
-                Err(e) => Some(json!({ "ok": false, "error": e })),
-            }
-        }
-        "tours_match_voice_phrase" => {
-            let tours = req.get("tours").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            let text = req.get("text").and_then(|v| v.as_str()).unwrap_or("");
-            Some(json!({ "ok": true, "tour_id": tours_match_voice_phrase(&tours, text) }))
-        }
-        "tours_list_summary" => {
-            let tours = req.get("tours").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-            Some(json!({ "ok": true, "tours": tours_list_summary(&tours) }))
-        }
-        "tours_render_card_req" => {
-            let tour = req.get("tour").unwrap_or(&Value::Null);
-            let step = req.get("step").filter(|v| !v.is_null());
-            let cursor = req.get("cursor").unwrap_or(&Value::Null);
-            let demo_note = req.get("demo_note").and_then(|v| v.as_str());
-            Some(tours_render_card_req(tour, step, cursor, demo_note))
-        }
-        "tours_demo_note" => {
-            let demo_out = req.get("demo_out").filter(|v| !v.is_null());
-            Some(json!({ "ok": true, "note": tours_demo_note(demo_out) }))
         }
         "hub_profile_default_seed_spec" => {
             let me = req.get("me_rec").filter(|v| !v.is_null());
@@ -2165,7 +2064,7 @@ mod tests {
     }
 
     #[test]
-    fn drop_send_and_proactive_and_tours_match_python_contract() {
+    fn drop_send_and_proactive_match_python_contract() {
         let prep = drop_send_prepare(
             json!({
                 "op": "drop_send",
@@ -2195,25 +2094,31 @@ mod tests {
         );
         assert_eq!(card["card_req"]["item_id"], "proactive:s1");
         assert_eq!(card["card_req"]["metadata"]["source_refs"][0]["label"], "Dia: PR #42");
+    }
 
-        let tours = vec![json!({
-            "id": "welcome",
-            "title": "Welcome",
-            "voice_phrases": ["show me around", "start tour"],
-            "steps": [{"id": "s1", "title": "Step 1", "body": "Hello"}]
-        })];
-        assert_eq!(
-            tours_match_voice_phrase(&tours, "Hey please   SHOW ME AROUND "),
-            Some("welcome".to_string())
-        );
-        let card_req = tours_render_card_req(
-            &tours[0],
-            Some(&tours[0]["steps"][0]),
-            &json!({"status": "active"}),
-            Some("Planned parallel actors: a, b"),
-        );
-        assert_eq!(card_req["clear"], false);
-        assert_eq!(card_req["card_req"]["text"], "Hello\nLive demo: Planned parallel actors: a, b");
+    #[test]
+    fn proactive_approval_gate_enforces_approved_verdict_and_actor() {
+        let sug = json!({
+            "suggestion_id": "sug:1",
+            "title": "Run tests",
+            "action_summary": "Run cargo test",
+            "proposed_text": "run cargo test",
+            "confidence": 0.9,
+            "app": "Terminal",
+        });
+        let dismissed = proactive_decide_suggestion(&sug, "dismissed", "person", None, None);
+        assert_eq!(dismissed["execute"], false);
+        assert_eq!(dismissed["refused"], "not-approved:dismissed");
+
+        let approved = proactive_decide_suggestion(&sug, "approved", "Ana", None, None);
+        assert_eq!(approved["execute"], true);
+        assert_eq!(approved["trigger"]["made_by"], "Ana");
+        assert_eq!(approved["trigger"]["modality"], "button");
+        assert_eq!(approved["trigger"]["text"], "run cargo test");
+
+        let put_req = proactive_build_put_request(&sug, "ai:proactive", None, None, None).unwrap();
+        assert_eq!(put_req["item_id"], "sug:1");
+        assert_eq!(put_req["payload"]["requires_approval"], true);
     }
 
     #[test]

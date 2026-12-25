@@ -1078,6 +1078,76 @@
       }
     },
     {
+      "id": "xdive_tour",
+      "daemon_op": "tour",
+      "mcp_exposed": true,
+      "description": "Keeps guided tours for the person. A tour shows them something in xdive: the screen goes dark around one thing, and a cursor with your name presses it for them. Call it with nothing first: it tells you the tours that are there and what a step may point at, press and wait for. Only the person starts a tour, from their list.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "save": {
+            "type": "object",
+            "required": [
+              "title",
+              "steps"
+            ],
+            "description": "A tour to add. With the id of one of your own tours, it is changed.",
+            "properties": {
+              "id": {
+                "type": "string",
+                "description": "Only to change a tour of yours."
+              },
+              "title": {
+                "type": "string",
+                "description": "What the person will have done at the end, in a few words."
+              },
+              "steps": {
+                "type": "array",
+                "description": "1 to 12 steps, in order.",
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "title",
+                    "advance_condition"
+                  ],
+                  "properties": {
+                    "title": {
+                      "type": "string",
+                      "description": "One short sentence, as you would say it to them."
+                    },
+                    "body": {
+                      "type": "string",
+                      "description": "One or two more short sentences, if they need them."
+                    },
+                    "target_ref": {
+                      "type": "object",
+                      "description": "What to light: from, in and query, as the list says them."
+                    },
+                    "act": {
+                      "type": "object",
+                      "description": "What your cursor does for them. Leave it out where the person should do it."
+                    },
+                    "keys": {
+                      "type": "string",
+                      "description": "Shows the person's own shortcut: talk, room or draw."
+                    },
+                    "advance_condition": {
+                      "type": "object",
+                      "description": "What must be true before the next step."
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "remove": {
+            "type": "string",
+            "description": "The id of one of your own tours, to take it away."
+          }
+        }
+      }
+    },
+    {
       "id": "voice__list_stack",
       "daemon_op": "voice_list_stack",
       "mcp_exposed": true,

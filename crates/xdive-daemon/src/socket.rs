@@ -680,21 +680,6 @@ pub fn dispatch_op(
                 ))
             }
         }
-        "tours_load" => {
-            let val = Value::Object(req.clone());
-            let resp = crate::hub_ops::dispatch_hub_op("tours_load_file", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "tours_load failed" }));
-            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                Ok(resp)
-            } else {
-                Err(DaemonError::BadRequest(
-                    resp.get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("tours_load failed")
-                        .to_string(),
-                ))
-            }
-        }
         "set_actor_filter" => Ok(state.set_actor_filter(req)),
         "get_actor_filter" => Ok(state.get_actor_filter()),
         "decide_dispatch" => {
@@ -707,14 +692,9 @@ pub fn dispatch_op(
             Ok(crate::flow_dispatch::dispatch_flow_op("flow_filter_actor_surfaces", &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": "filter_actor_surfaces failed" })))
         }
-        "tours_step"
-        | "tours_may_advance"
-        | "tours_find"
-        | "tours_tutor_event"
-        | "tours_tutor_guard"
-        | "proactive_decide_suggestion" => {
+        "proactive_decide_suggestion" => {
             let val = Value::Object(req.clone());
-            let resp = crate::tours_engine::dispatch_tours_op(op, &val)
+            let resp = crate::hub_ops::dispatch_hub_op(op, &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
             if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
                 Ok(resp)
@@ -722,7 +702,7 @@ pub fn dispatch_op(
                 Err(DaemonError::BadRequest(
                     resp.get("error")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("tours op failed")
+                        .unwrap_or("proactive op failed")
                         .to_string(),
                 ))
             }
@@ -739,32 +719,6 @@ pub fn dispatch_op(
         }
         "harnesses_list" => {
             Ok(state.harnesses_catalog_payload())
-        }
-        "capabilities_discover"
-        | "moment_tour_brief"
-        | "moment_tour_compile"
-        | "moment_tours_tutor_preset"
-        | "moment_tours_tutor_brief"
-        | "moment_tours_tutor_compile" => {
-            let mapped = match op {
-                "capabilities_discover" => "moment_tours_discover",
-                "moment_tour_brief" => "moment_tours_brief",
-                "moment_tour_compile" => "moment_tours_compile",
-                other => other,
-            };
-            let val = Value::Object(req.clone());
-            let resp = crate::moment_tours::dispatch_moment_tours_op(mapped, &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
-            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                Ok(resp)
-            } else {
-                Err(DaemonError::BadRequest(
-                    resp.get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("moment_tours op failed")
-                        .to_string(),
-                ))
-            }
         }
         "sound_gesture_list"
         | "sound_gesture_record_start"
@@ -978,11 +932,10 @@ pub fn dispatch_op(
                 .surfaces_party()
                 .dispatch_party_or_drop_op(state, op, &prepared, client)
         }
-        "moment_tour_publish" => state.moment_tour_publish_stateful(req),
         "byo_models_list" => state.byo_models_stateful_op("list", req),
         "byo_models_save" => state.byo_models_stateful_op("save", req),
         "byo_models_remove" => state.byo_models_stateful_op("remove", req),
-        "tour" => state.tour_stateful_op(req),
+        "tour" => crate::tours::op(state, req, client),
         "mcp_validate_token" | "mcp_parse_http_bind" => {
             let val = Value::Object(req.clone());
             let resp = crate::mcp_ops::dispatch_mcp_op(op, &val)
