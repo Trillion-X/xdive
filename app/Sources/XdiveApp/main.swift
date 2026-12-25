@@ -1545,17 +1545,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Rename a seat: the name is what the AI says and what the cursor shows (1 to 40 characters).
     @objc func renameSeat(_ sender: NSMenuItem) {
         guard let seat = sender.representedObject as? SeatSeen else { return }
-        let alert = NSAlert()
-        alert.messageText = "Name for \(seat.name)"
-        alert.informativeText = "The name this AI goes by: it is said at its first line and shown by the cursor (1 to 40 characters)."
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-        field.stringValue = seat.name
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        if alert.runModal() == .alertFirstButtonReturn {
-            state.session?.setSeat(seat.key, name: field.stringValue)
-        }
+        Task { @MainActor in if let name = await AppState.newName(for: seat.name) { state.session?.setSeat(seat.key, name: name) } }
     }
 
     @objc func pickTalkMode(_ sender: NSMenuItem) {

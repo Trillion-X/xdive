@@ -5076,19 +5076,14 @@ final class AppState: ObservableObject {
 
     /// Presents a clean macOS prompt to rename any teammate chip directly from the popover.
     func promptRenameActor(_ actor: ActorSeen) {
-        let currentName = ActiveActors.shortName(for: actor.name)
-        let alert = NSAlert()
-        alert.messageText = "Rename \(currentName)"
-        alert.informativeText = "Choose the name this teammate goes by in the popover, cursor, and voice (1 to 40 characters)."
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
-        field.stringValue = currentName
-        alert.accessoryView = field
-        alert.addButton(withTitle: "Save")
-        alert.addButton(withTitle: "Cancel")
-        alert.window.initialFirstResponder = field
-        if alert.runModal() == .alertFirstButtonReturn {
-            _ = renameActor(actor, to: field.stringValue)
-        }
+        Task { @MainActor in if let name = await Self.newName(for: ActiveActors.shortName(for: actor.name), id: actor.id) { _ = renameActor(actor, to: name) } }
+    }
+
+    /// Asks what an AI is called from now on. Nil: nothing changes.
+    static func newName(for name: String, id: String? = nil) async -> String? {
+        let asked = await BigQuestionWindow.ask(BigQuestionWords("What do you want to call \(name)?", press: "Save", later: "Cancel"), field: "A name", text: name, atMost: 40) { BigQuestionThing.face(id ?? name) }
+        let new = asked.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return asked.answer == .press && !new.isEmpty && new != name ? new : nil
     }
 }
 

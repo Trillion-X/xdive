@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
 
@@ -14,8 +15,8 @@ final class UpdateController: NSObject {
     private(set) var phase: Phase = .idle { didSet { changed() } }
     /// Keeps the menu item current (set by the app delegate).
     var changed: () -> Void = {}
-    /// Shows a question and returns the button pressed; a test answers for the user.
-    lazy var ask: @MainActor (_ title: String, _ info: String, _ buttons: [String]) -> Int = Self.alert
+    /// Shows a question and returns the answer; a test answers for the user.
+    var ask: @MainActor (BigQuestionWords) async -> BigQuestionAnswer = { await BigQuestionWindow.ask($0) { BigQuestionThing.icon(NSApp.applicationIconImage) }.answer }
     var open: (URL) -> Void = { NSWorkspace.shared.open($0) }
     private var timer: Timer?
 
@@ -59,7 +60,7 @@ final class UpdateController: NSObject {
     var menuEnabled: Bool { phase != .checking }
 
     @MainActor @objc func menuAction() {
-        if phase == .available { offer() } else { Task { await check(.user) } }
+        Task { if phase == .available { await offer() } else { await check(.user) } }
     }
 
     @MainActor func check(_ trigger: UpdateCheck.Trigger) async {
@@ -72,14 +73,15 @@ final class UpdateController: NSObject {
         // A check that failed is not today's check: the next hour tries again.
         if case .failed = outcome {} else { state.defaults.set(Date(), forKey: "updateLastCheck") }
         switch (outcome, trigger) {
-        case (.available, .user): offer()
-        case (.available, .daily): state.updateNote = "A newer xdive is available."
+        case (.available, .user): await offer()
+        case (.available, .daily): state.updateNote = Self.isNew
         case (_, .daily): break
-        case (.upToDate, _): _ = ask("You have the newest xdive.", "", ["OK"])
+        case (.upToDate, _): _ = await ask(BigQuestionWords("You have the newest xDive.", press: "OK"))
         case (.ownBuild, _):
-            let info = "xdive cannot tell whether the public release is newer than it."
-            if ask("This copy was built from source.", info, ["OK", "View release"]) == 1 { open(UpdateCheck.notes) }
-        case (.failed(let why), _): _ = ask("xdive could not check for updates.", why, ["OK"])
+            let words = BigQuestionWords("This xDive was built from source.", text: "It can't tell whether the public one is newer.", press: "OK", more: "See the public one")
+            if await ask(words) == .more { open(UpdateCheck.notes) }
+        case (.failed(let why), _):
+            if await ask(BigQuestionWords("xDive couldn't check for updates.", text: why, press: "Try again", later: "Not now")) == .press { await check(.user) }
         }
     }
 
@@ -89,27 +91,20 @@ final class UpdateController: NSObject {
             let (body, response) = try await fetch(request)
             return UpdateCheck.outcome(status: (response as? HTTPURLResponse)?.statusCode ?? 0, body: body)
         } catch {
-            return .failed("xdive could not reach GitHub. Check your connection and try again.")
+            return .failed("GitHub didn't answer. Is this Mac online?")
         }
     }
 
-    @MainActor private func offer() {
+    private static let isNew = "There's a new xDive."
+
+    @MainActor private func offer() async {
         state.updateNote = nil
-        let info = "Your browser downloads it. Quit xdive, open the file and drag xdive to Applications. "
-            + "Your settings stay. If macOS blocks it, go to System Settings > Privacy & Security and click Open Anyway."
-        switch ask("A newer xdive is available.", info, ["Download", "Later", "What's new"]) {
-        case 0: open(UpdateCheck.download)
-        case 2: open(UpdateCheck.notes)
-        default: break  // It stays in the menu.
+        let words = BigQuestionWords(Self.isNew, text: "Your browser downloads it. Quit xDive, open the file and drag xDive into Applications. Your settings stay.",
+                                     press: "Download", later: "Later", more: "What's new")
+        switch await ask(words) {
+        case .press: open(UpdateCheck.download)
+        case .more: open(UpdateCheck.notes)
+        case .later: break  // It stays in the menu.
         }
-    }
-
-    @MainActor private static func alert(_ title: String, _ info: String, _ buttons: [String]) -> Int {
-        NSApp.activate(ignoringOtherApps: true)
-        let a = NSAlert()
-        a.messageText = title
-        a.informativeText = info
-        for b in buttons { a.addButton(withTitle: b) }
-        return a.runModal().rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
     }
 }
