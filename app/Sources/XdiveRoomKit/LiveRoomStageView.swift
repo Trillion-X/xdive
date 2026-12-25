@@ -201,7 +201,7 @@ private struct RoomScene: View {
         guard transport.phase == .connected else { return "Joining" }
         let others = room.people.filter { $0.id != room.me }
         guard let host = others.first(where: { $0.permission == .host }) ?? others.first else { return "Nobody else is here yet" }
-        return "\(host.displayName) isn't showing a screen yet"
+        return "\(host.displayName) isn’t showing a screen yet"
     }
 }
 
@@ -263,7 +263,7 @@ private struct RoomOver: View {
         switch end {
         case .closed: "The room has ended"
         case .removed: "The host took you out of this room"
-        case .gone: "This link doesn't open a room any more"
+        case .gone: "This link doesn’t open a room any more"
         }
     }
 }

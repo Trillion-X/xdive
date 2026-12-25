@@ -3,6 +3,25 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
+/// What a room's door is made of, for an app that stands it in a place of its own (`roomDoorLayout`).
+public struct RoomDoorParts {
+    /// The code, or the camera that looks for one. It is as large as it's asked to be.
+    public let window: (_ side: CGFloat) -> AnyView
+    public let words: AnyView
+    /// The other ways in, when there are any.
+    public let others: AnyView
+}
+
+private struct RoomDoorLayoutKey: EnvironmentKey { static let defaultValue: ((RoomDoorParts) -> AnyView)? = nil }
+
+public extension EnvironmentValues {
+    /// How this app lays out a room's door. Nil: the door does it.
+    var roomDoorLayout: ((RoomDoorParts) -> AnyView)? {
+        get { self[RoomDoorLayoutKey.self] }
+        set { self[RoomDoorLayoutKey.self] = newValue }
+    }
+}
+
 /// Before a room: one way in. The camera looks for the code on the Mac. A link the person has just copied is offered by
 /// itself, and the phone never has to ask about pasting: the system's own key hands it over.
 struct RoomDoor: View {
@@ -17,26 +36,24 @@ struct RoomDoor: View {
     @ViewState private var refusedCode: String?
     @Environment(\.xdiveLook) private var look
     @Environment(\.xdiveHostConfig) private var config
+    @Environment(\.roomDoorLayout) private var layout
     @Environment(\.accessibilityReduceMotion) private var isStill
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        RoomMiddle {
-            window
-        } words: {
-            VStack(spacing: 24) {
-                VStack(spacing: 12) {
-                    Text(problem ?? title).font(look.font(.display)).foregroundStyle(look.inkColor)
-                        .contentTransition(.opacity).id(problem ?? title).transition(.blurReplace)
-                    if problem == nil, let whoHasIt { Text(whoHasIt).font(look.font(.body)).foregroundStyle(look.inkSecondaryColor).transition(.opacity) }
+        Group {
+            if let layout {
+                layout(RoomDoorParts(window: { AnyView(window($0)) }, words: AnyView(words), others: AnyView(others)))
+            } else {
+                RoomMiddle {
+                    window(isSideways ? 240 : 288)
+                } words: {
+                    VStack(spacing: 24) { words; if isSideways { others } }
                 }
-                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                main
-                if isSideways { others }
+                .safeAreaInset(edge: .bottom) { if !isSideways { others.padding(.horizontal, 16).padding(.bottom, 12) } }
             }
         }
-        .safeAreaInset(edge: .bottom) { if !isSideways { others.padding(.horizontal, 16).padding(.bottom, 12) } }
         .overlay(alignment: .topTrailing) {
             if let leave {
                 Button(action: leave) { Image(systemName: "xmark").font(look.font(.symbol(17))).foregroundStyle(look.inkColor).frame(width: 48, height: 48).modifier(RoomGlass(isPressable: true)) }
@@ -53,12 +70,21 @@ struct RoomDoor: View {
         .onChange(of: camera.found) { _, found in if let found { Task { await see(found) } } }
     }
 
+    private var words: some View {
+        VStack(spacing: 24) {
+            VStack(spacing: 12) {
+                Text(problem ?? title).font(look.font(.display)).foregroundStyle(look.inkColor)
+                    .contentTransition(.opacity).id(problem ?? title).transition(.blurReplace)
+                if problem == nil, let whoHasIt { Text(whoHasIt).font(look.font(.body)).foregroundStyle(look.inkSecondaryColor).transition(.opacity) }
+            }
+            .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            main
+        }
+    }
+
     // MARK: The window
 
-    private var side: CGFloat { isSideways ? 240 : 288 }
-
-    @ViewBuilder
-    private var window: some View {
+    private func window(_ side: CGFloat) -> some View {
         ZStack {
             if camera.state == .looking { QRScannerView(camera: camera, side: side).transition(.opacity) } else { LivingCode().frame(width: side, height: side).transition(.opacity) }
         }
@@ -68,16 +94,16 @@ struct RoomDoor: View {
 
     private var title: String {
         switch camera.state {
-        case .unasked, .looking: return "Point at the room's code"
+        case .unasked, .looking: return "Point at the room’s code"
         case .refused: return "The camera is off for this app"
-        case .none: return copied.isThere ? "Paste the link to go in" : "Tap the room's link to go in"
+        case .none: return copied.isThere ? "Paste the link to go in" : "Tap the room’s link to go in"
         }
     }
 
     /// Where the way in comes from, for somebody who has never been in a room.
     private var whoHasIt: String? {
         switch camera.state {
-        case .unasked, .looking: return "It's on the computer of whoever opened the room."
+        case .unasked, .looking: return "It’s on the computer of whoever opened the room."
         case .refused: return nil
         case .none: return copied.isThere ? nil : "Whoever opened the room can send it to you."
         }
@@ -121,7 +147,7 @@ struct RoomDoor: View {
         guard !isBusy, found.words != refusedCode else { return }
         guard (try? RoomFragmentLink.parse(found.words, defaultOrigin: config.defaultJoinOrigin)) != nil else {
             refusedCode = found.words
-            return wrong("That code isn't a room's")
+            return wrong("That code isn’t a room’s")
         }
         room.feel(.found)
         isBusy = true
@@ -140,7 +166,7 @@ struct RoomDoor: View {
     private func join(_ words: String) async {
         isBusy = true
         defer { isBusy = false }
-        do { try await room.transport.join(linkString: words) } catch { wrong("That link isn't a room's") }
+        do { try await room.transport.join(linkString: words) } catch { wrong("That link isn’t a room’s") }
     }
 
     /// What was wrong is said for a moment. It stays when it is why this door is here at all: the link they tapped opened no room.
