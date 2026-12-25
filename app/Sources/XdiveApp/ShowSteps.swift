@@ -78,8 +78,8 @@ struct StepsLight {
     private(set) var mark: (at: CGPoint, size: CGFloat, seen: Double)
     private var opens: [CGRect] = [], openness = 0.0
     private var rings: [Ring] = []
-    /// The day begins: since when, and where the mark was then.
-    private(set) var rises: (at: Double, from: CGPoint, size: CGFloat)?
+    /// It is over: since when, and where the mark was then. `intoTour`: it stays dark, because a tour goes on with a light of its own.
+    private(set) var rises: (at: Double, from: CGPoint, size: CGFloat, intoTour: Bool)?
 
     /// As the film left it, or with nothing lit yet.
     init(after film: ShowNow, isLit: Bool) {
@@ -89,8 +89,10 @@ struct StepsLight {
 
     mutating func ring(from: CGPoint, far: CGFloat, strong: Double, at now: Double) { rings.append(Ring(from: from, began: now, far: far, strong: strong)) }
 
-    /// The lights go up, and the mark flies home.
-    mutating func rise(at now: Double) { rises = (now, mark.at, mark.size) }
+    /// The mark flies home, and the lights go up.
+    mutating func rise(at now: Double, intoTour: Bool = false) { rises = (now, mark.at, mark.size, intoTour) }
+    /// When nothing of it is needed any more.
+    var ends: Double? { rises.map { $0.at + ($0.intoTour ? Self.toHome : Self.day) } }
 
     static let toHome = 1.15, day = 2.7
 
@@ -100,7 +102,7 @@ struct StepsLight {
         if let rises {
             let part = (now - rises.at) / Self.day, way = ShowEase.into((now - rises.at) / Self.toHome)
             (light.beam, light.pool) = (near(light.beam, 0, 5), near(light.pool, 0, 5))
-            light.dark = min(light.dark, 0.72) * (1 - ShowEase.glide(part)) + 0
+            if !rises.intoTour { light.dark = min(light.dark, 0.72) * (1 - ShowEase.glide(part)) }
             // It goes home in a bow.
             let bow = sin(way * .pi) * 60 * unit
             mark = (CGPoint(x: Show.mix(rises.from.x, home.x, way), y: Show.mix(rises.from.y, home.y, way) + bow), Show.mix(rises.size, 7 * unit, way), now - rises.at >= Self.toHome ? 0 : 1)

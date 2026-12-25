@@ -89,7 +89,6 @@ import XdiveClient
             ("settings", "", settings, CGSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)),
             ("history", "", settings, CGSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)),
             ("disclosure", "What xdive sends", plain, nil),
-            ("guide", "xdive Guided Tour", [.titled, .closable], nil),
             ("default-window", "xdive", plain, nil),
             ("no window has this name", "xdive", plain, nil),
         ]
@@ -133,7 +132,8 @@ import XdiveClient
         }
         #expect(widths.count == 3, "the popover did not follow its anchor")
         func picture(_ view: some View) -> Data? {
-            let renderer = ImageRenderer(content: view)
+            // A still picture has no mark by which a screen is found: it is none.
+            let renderer = ImageRenderer(content: view.environment(\.livingAvatarStatic, true))
             return renderer.nsImage?.tiffRepresentation
         }
         let before = try #require(picture(direct.rootView))

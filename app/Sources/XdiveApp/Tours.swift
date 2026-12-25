@@ -39,7 +39,8 @@ import XdiveCore
     func start(_ tour: Tour, with pointer: GuideCursor? = nil, in window: GuideWindow? = nil, then: @escaping @MainActor () -> Void = {}) async {
         guard run == nil, let world = world?() else { return then() }
         let isOwn = pointer == nil, pointer = pointer ?? GuideCursor(on: world), window = window ?? GuideWindow(pointer), guide = TourGuide(world: world, pointer: pointer), stage = TourStage(guide)
-        if isOwn { pointer.begin(now: BuddyModel.now) }
+        // Out of its icon, also when it was only on the stage until now.
+        if !pointer.isHere { pointer.begin(now: BuddyModel.now) }
         // Esc ends it wherever the person is. It is theirs again in the same moment.
         let esc = Hotkey(id: 5, keyCode: 53, modifiers: 0, down: { [weak self] in MainActor.assumeIsolated { self?.stop() } }, up: {})
         run = (guide, stage, window, Looks(), esc, then)
@@ -210,6 +211,7 @@ struct ToursSection: View {
         await controls.write(text, into: found.control)
     }
 
+    var held: NSEvent.ModifierFlags { NSEvent.modifierFlags }
     func keys(_ shortcut: String) -> [String] {
         switch shortcut {
         case "talk": state.companion.talk.keyCaps

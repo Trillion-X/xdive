@@ -158,7 +158,7 @@
         {
           "id": "ask-all",
           "title": "Ask all three at once.",
-          "body": "I’ve started it for you. With nobody picked, it goes to everybody. Send it when you like it.",
+          "body": "I’ve started it for you. With nobody picked, it goes to everybody.",
           "target_ref": { "from": "words", "in": "screen:xdive/menu-bar-popover", "query": "Message " },
           "act": { "do": "type", "text": "Tell me in one line what you’re working on, and which of you should take the next job." },
           "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "wrote_to", "at_least": 3 } }

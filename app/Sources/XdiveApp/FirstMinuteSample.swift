@@ -121,13 +121,7 @@ import XdiveCore
         let settings = guide.macWindows.first
         let under = desk == nil ? paint(ShowOwnDesk(size: size, wallpaper: nil, windows: windows.map { .init(frame: $0, app: "", icon: nil) }, isDark: isDark)) : desk
         let over = paint(ZStack(alignment: .topLeading) {
-            // Whoever is here is drawn by the app's own cursors, over the stage.
-            if let somebody = guide.somebody.flatMap({ _ in guide.world.somebody }) {
-                let look: CursorLook = MacLook.current.rows(), tint = Color(hex: guide.look.tints["claude-code"] ?? "")
-                CursorWithCard(pointer: CursorPointer(colour: tint), card: CursorCard(name: somebody.name, says: somebody.says, open: true, faceWidth: look.card.face, light: tint) {
-                    ProviderLogoView(provider: "claude-code", maker: nil, size: look.card.face)
-                }).offset(x: somebody.at.minX, y: somebody.at.minY)
-            }
+            if let somebody = guide.somebody.flatMap({ _ in guide.world.somebody }) { cursor(of: somebody) }
             StepsView(guide: guide, places: places, isStill: true)
             GuideView.placed(guide.pointer).environment(\.colorScheme, isDark ? .dark : .light)
         })
@@ -144,6 +138,14 @@ import XdiveCore
         page.draw(lit, in: all)
         if let over { page.draw(over, in: all) }
         return page.makeImage()
+    }
+
+    /// Whoever is here, as the app's own cursors draw them: over everything else.
+    static func cursor(of somebody: AIHere) -> some View {
+        let look: CursorLook = MacLook.current.rows(), minute: FirstMinuteLook = MacLook.current.rows(), tint = Color(hex: minute.tints["claude-code"] ?? "")
+        return CursorWithCard(pointer: CursorPointer(colour: tint), card: CursorCard(name: somebody.name, says: somebody.says, open: true, faceWidth: look.card.face, light: tint) {
+            ProviderLogoView(provider: "claude-code", maker: nil, size: look.card.face)
+        }).offset(x: somebody.at.minX, y: somebody.at.minY)
     }
 
     /// Lets it fly until it stands. How long that took.

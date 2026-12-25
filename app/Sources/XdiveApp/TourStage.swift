@@ -14,6 +14,8 @@ struct TourLight {
     let isCalm: Bool
     private(set) var dark = 0.0
     private var open: CGRect?, openness = 0.0
+    /// Where words stand that mean no thing, and how much light falls on them.
+    private var words = CGPoint.zero, pool = 0.0
     private var rings: [Ring] = [], blinks = -1.0
 
     init(_ look: TourLook, isCalm: Bool) { (self.look, self.isCalm) = (look, isCalm) }
@@ -34,6 +36,10 @@ struct TourLight {
             open = CGRect(x: near(from.minX, to.minX, 7), y: near(from.minY, to.minY, 7), width: near(from.width, to.width, 7), height: near(from.height, to.height, 7))
             openness = near(openness, 1, 6)
         } else { openness = near(openness, 0, 6) }
+        if goal.isDark, let at = goal.words {
+            words = pool < 0.02 ? at : CGPoint(x: near(words.x, at.x, 7), y: near(words.y, at.y, 7))
+            pool = near(pool, 1, 4)
+        } else { pool = near(pool, 0, 5) }
         rings.removeAll { now - $0.began > 1.6 }
     }
 
@@ -48,8 +54,13 @@ struct TourLight {
             // The lamp hangs over the screen, a little to the side of what it shines on.
             light.on = CGPoint(x: open.midX, y: open.midY)
             light.lamp = CGPoint(x: open.midX + (screen.width / 2 - open.midX) * 0.4, y: -60 * stage.unit)
-            light.wide = max(look.wide, open.width / 2 / stage.unit)
-            if !isCalm { (light.beam, light.pool) = (look.beam * openness * dark / look.dark, look.pool * openness) }
+            light.wide = open.width * 0.6 / stage.unit + 40
+            if !isCalm { light.beam = look.beam * openness * dark / look.dark }
+        } else if pool > 0.01, screen.contains(words) {
+            // The card hangs to the right of the arrow and under it.
+            light.on = here(CGPoint(x: words.x + 170 * stage.unit, y: words.y + 90 * stage.unit))
+            (light.lamp, light.wide, light.pool) = (CGPoint(x: screen.width / 2, y: -60 * stage.unit), look.wide, look.pool * pool)
+            if !isCalm { light.beam = look.beam * pool * dark / look.dark }
         }
         var picture = ShowNow(light, alive: isCalm ? 0 : now.truncatingRemainder(dividingBy: 3600), on: stage)
         if let open { picture.opens = [.init(frame: open, corner: min(look.corner, open.height / 2), strong: now - blinks < 0.12 ? 0.3 : openness)] }

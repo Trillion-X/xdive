@@ -162,6 +162,21 @@ import XdiveCore
         #expect(run.guide.light.isDark)
     }
 
+    /// A step about keys means no thing: the light falls on the words, and is gone the moment somebody tries the keys.
+    @Test func whoTriesTheKeysSeesTheirScreen() async throws {
+        let run = Run([Self.step("room", ["keys": "room"], ends: Self.fact("was_in_the_room", ["at_least": 1]))])
+        try await run.begin()
+        await run.pass(1.5)
+        #expect(run.guide.light.isDark && run.guide.light.thing == nil && run.guide.light.words == run.pointer.glide.target)
+        #expect(run.pointer.card?.keys.count == 3 && run.pointer.card?.held.isEmpty == true)
+        run.world.held = [.control]
+        await run.pass(0.1)
+        #expect(!run.guide.light.isDark && run.pointer.card?.held.count == 1)
+        run.world.held = []
+        await run.pass(look.seconds.reads + 3)
+        #expect(!run.guide.light.isDark, "they have read it: now it is their turn")
+    }
+
     @Test func aServiceThatIsGoneLeavesNobodyInTheDark() async throws {
         let run = Run([Self.icon])
         try await run.begin()
@@ -259,6 +274,7 @@ import XdiveCore
         let suite = "ai.xdive.tests.tours.\(UUID().uuidString)", store = try #require(UserDefaults(suiteName: suite))
         defer { store.removePersistentDomain(forName: suite) }
         let state = AppState(store: store), host = AppWindows.host(Self.popover) { PopoverView(state: state).frame(width: PopoverView.fixedWidth) }
+        state.actors = [ActorSeen(id: "live:1", name: "Ada", voice: nil, working_on: nil, speaking: false, provider: "claude-code", on_call: true)]
         let window = NSWindow(contentViewController: host), controls = OwnControls(), was = OwnControls.isOpen
         window.isReleasedWhenClosed = false
         OwnControls.isOpen = { $0 === window }

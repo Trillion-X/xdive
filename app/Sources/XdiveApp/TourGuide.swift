@@ -80,8 +80,9 @@ enum TourFact: Equatable, Sendable {
     func open(_ screen: String)
     func press(_ target: Tour.Target)
     func write(_ text: String, into target: Tour.Target) async
-    /// The keycaps of a shortcut.
+    /// The keycaps of a shortcut, and which modifiers are down now.
     func keys(_ shortcut: String) -> [String]
+    var held: NSEvent.ModifierFlags { get }
     /// A menu or another app is in front, and the dark would lie over it.
     var isCovered: Bool { get }
     /// They listen to their Mac: then nothing is pressed by itself.
@@ -98,6 +99,8 @@ enum TourFact: Equatable, Sendable {
         /// Dark round `thing`. Else it is day.
         var isDark = false
         var thing: CGRect?
+        /// It means no thing, so the light falls on what is said here.
+        var words: CGPoint?
     }
 
     let pointer: GuideCursor
@@ -202,18 +205,22 @@ enum TourFact: Equatable, Sendable {
 
     // MARK: Where it stands, and what it says
 
+    /// The keys that are down now, by their caps.
+    private var down: Set<String> { GuideCard.down(world.held) }
     private var isMissing: Bool { step?.target != nil && thing == nil && now - seen > look.seconds.finds }
     /// Long words take longer.
     private var toRead: Double { max(look.seconds.reads, Double((step?.title.count ?? 0) + (step?.body?.count ?? 0)) * look.seconds.letter) }
-    /// It was said long ago and it is their turn, so they see everything again.
+    /// It was said long ago, and still it isn't done.
     private var hasWaited: Bool { !isActing && reads.map { now - $0 > toRead + look.seconds.waits } ?? false }
+    /// Then it is their turn, and they see everything again. With keys to hold that is once they have read which.
+    private var isTheirTurn: Bool { hasWaited || step?.keys != nil && (!down.isEmpty || reads.map { now - $0 > toRead } ?? false) }
     /// What it writes for them stands there before it speaks. What it presses, it presses when they have read why.
     private var wantsToAct: Bool {
         guard let act = step?.act, !hasActed, thing != nil else { return false }
         return isAsked || !world.isListening && (act.does == .type || reads.map { now - $0 >= toRead } ?? false)
     }
 
-    var light: Light { step == nil || hasWaited || world.isCovered ? Light() : Light(isDark: true, thing: thing) }
+    var light: Light { step == nil || isTheirTurn || world.isCovered ? Light() : Light(isDark: true, thing: thing, words: step?.target == nil ? spot.tip : nil) }
 
     private var spot: (tip: CGPoint, onLeft: Bool) {
         guard let thing else {
@@ -261,7 +268,7 @@ enum TourFact: Equatable, Sendable {
         let shows = step.act != nil && !hasActed, isEnd = isLast && step.waitsForAClick
         return GuideCard(id: step.id, title: step.title, text: step.body, note: tour?.by.map { words.by.replacingOccurrences(of: "{who}", with: $0) },
                          press: isEnd ? words.done : shows ? words.show : step.waitsForAClick || hasWaited ? words.go_on : nil, later: isEnd ? nil : words.stop,
-                         keys: step.keys.map(world.keys) ?? [], held: step.keys == nil ? [] : GuideCard.down(NSEvent.modifierFlags))
+                         keys: step.keys.map(world.keys) ?? [], held: step.keys == nil ? [] : down)
     }
 
     /// The one button on its card.

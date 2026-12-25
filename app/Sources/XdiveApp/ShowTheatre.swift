@@ -154,7 +154,7 @@ import XdiveCore
         last = now
         light?.draw(picture, on: floor.paper, scale: floor.paper.contentsScale, above: screen.maximumExtendedDynamicRangeColorComponentValue)
         windows.dropFirst().forEach { $0.alphaValue = picture.light.dark }
-        if let rises = steps?.rises, now - rises.at > StepsLight.day { end() }
+        if let ends = steps?.ends, now > ends { end() }
     }
 
     // MARK: The film
@@ -245,7 +245,7 @@ import XdiveCore
 
     /// The lights go up like daybreak.
     private func rise() {
-        steps?.rise(at: CACurrentMediaTime())
+        steps?.rise(at: CACurrentMediaTime(), intoTour: guide.minute.beat == .round)
         sound.ring(.flies)
         windows.first?.ignoresMouseEvents = true
     }

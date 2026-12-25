@@ -35,7 +35,8 @@ import XdiveCore
         onPress(target.query ?? "")
     }
     func write(_ text: String, into target: Tour.Target) async { did.append("write \(text)") }
-    func keys(_ shortcut: String) -> [String] { shortcut == "room" ? StepBack.keys.keyCaps : Shortcut.modifierOnly([.control, .option]).keyCaps }
+    var held: NSEvent.ModifierFlags = []
+    func keys(_ shortcut: String) -> [String] { ["talk": Shortcut.modifierOnly([.control, .option]), "room": StepBack.keys, "draw": Shortcut("cmd+shift+d")][shortcut]??.keyCaps ?? [] }
 
     func ask(_ request: [String: Any]) async -> [String: Any]? {
         guard answers else { return nil }
@@ -71,19 +72,24 @@ import XdiveCore
 
     // MARK: Pictures
 
-    /// One step as a person sees it: their desktop, the popover if the step is in it, the light, and what is said. Nothing opens for it.
+    /// One step as a person sees it: their desktop, the popover if the step is in it, the light, an AI, and what is said. Nothing opens for it.
     static func picture(_ tour: [String: Any], step: Int, on size: CGSize, desk: CGImage?, state: AppState, isDark: Bool) async -> CGImage? {
         guard let steps = tour["steps"] as? [[String: Any]], steps.indices.contains(step), let row: Tour.Step = Tour.read(steps[step]),
               let light = ShowLight(source: Bundle.xdiveApp.url(forResource: "ShowLight", withExtension: "metal")) else { return nil }
-        var one = tour
-        one["steps"] = [steps[step]]
+        func condition(_ step: [String: Any]) -> [String: Any] { step["advance_condition"] as? [String: Any] ?? [:] }
+        var one = tour, still = steps[step]
+        if condition(still)["op"] as? String != "tap-next" { still["advance_condition"] = ["op": "is still to come"] }
+        one["steps"] = [still]
         let world = SampleTour([one]), icon = CGRect(x: size.width - 292, y: 5, width: 30, height: 24)
         (world.icon, world.screens) = (icon, [CGRect(x: 0, y: 37, width: size.width, height: size.height - 37)])
-        for fact in ["hands", "eyes"] { world.facts[fact] = .yes(true) }
+        // As many AIs as the steps before it brought, and nobody asks for anything.
+        let ais = steps.prefix(step).reduce(1) { max($0, (condition($1)["args"] as? [String: Any])?["at_least"] as? Int ?? 1) }
+        (state.label, state.tasks, state.actors) = (.idle, [], Array(state.actors.prefix(ais)))
         // The popover hangs under the icon, and its controls are where they really are.
         var hangs: (view: AnyView, frame: CGRect)?
-        if row.target?.screen?.hasPrefix("screen:xdive/") == true {
-            let popover = PopoverView(state: state).fixedSize(), screen = "screen:xdive/menu-bar-popover", controls = OwnControls()
+        let target = row.target, name = target?.query ?? target?.screen ?? "", middle = CGRect(x: size.width * 0.42, y: size.height * 0.4, width: 210, height: 58)
+        if let inside = target?.screen, inside.hasPrefix("screen:xdive/") {
+            let popover = PopoverView(state: state, initialAddPeerExpanded: inside == "screen:xdive/add-peer").fixedSize(), screen = "screen:xdive/menu-bar-popover", controls = OwnControls()
             let host = AppWindows.host(screen) { popover }, window = NSWindow(contentViewController: host)
             window.isReleasedWhenClosed = false
             OwnControls.isOpen = { _ in true }
@@ -96,11 +102,11 @@ import XdiveCore
             let frame = CGRect(x: icon.midX - whole.width / 2, y: 34, width: whole.width, height: whole.height)
             hangs = (AnyView(popover.environment(\.popoverShotStatic, true)), frame)
             world.popover = frame
-            for name in ["Message ", "Add peer", "Peers in room", "Invite anyone to this room"] {
-                world.places[name] = controls.find(name, isField: TourWords.isField(name, on: screen), on: screen)?.frame?.offsetBy(dx: frame.minX - whole.minX, dy: frame.minY - whole.minY)
-            }
+            let found = target?.query == nil ? OwnControls.frame(of: inside) : controls.find(name, isField: TourWords.isField(name, on: inside), on: inside)?.frame
+            world.places[name] = found?.offsetBy(dx: frame.minX - whole.minX, dy: frame.minY - whole.minY)
         }
-        if row.target?.from == .cursor { world.places[row.target?.query ?? ""] = CGRect(x: size.width * 0.42, y: size.height * 0.4, width: 210, height: 58) }
+        // Windows of their own aren't drawn here.
+        if target != nil, world.places[name] == nil { world.places[name] = middle }
         guard let first = world.first else { return nil }
         let pointer = GuideCursor(on: world), guide = TourGuide(world: world, pointer: pointer)
         pointer.begin(now: 0)
@@ -119,7 +125,9 @@ import XdiveCore
         guard let space = CGColorSpace(name: CGColorSpace.sRGB), let page = CGContext(data: nil, width: Int(size.width), height: Int(size.height), bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         page.interpolationQuality = .high
         let own = desk ?? paint(ShowOwnDesk(size: size, wallpaper: nil, windows: [], isDark: isDark))
-        for picture in [own, hangs.flatMap { popover in paint(popover.view.offset(x: popover.frame.minX, y: popover.frame.minY)) }, light.picture(lit.picture(on: all, at: now), scale: 1), paint(GuideView.placed(pointer))] {
+        let mark = paint(Image(nsImage: StatusIcon.image(running: false)).renderingMode(.template).foregroundStyle(.white).frame(width: icon.width, height: icon.height).offset(x: icon.minX, y: icon.minY))
+        let ai = target?.from == .cursor ? paint(SampleFirstMinute.cursor(of: AIHere(name: "Juno", app: "Claude Code", says: nil, at: middle))) : nil
+        for picture in [own, mark, hangs.flatMap { popover in paint(popover.view.offset(x: popover.frame.minX, y: popover.frame.minY)) }, light.picture(lit.picture(on: all, at: now), scale: 1), ai, paint(GuideView.placed(pointer))] {
             if let picture { page.draw(picture, in: all) }
         }
         return page.makeImage()
