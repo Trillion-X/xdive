@@ -52,6 +52,13 @@
           "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "answers", "at_least": 1 } }
         },
         {
+          "id": "read",
+          "title": "There’s your answer.",
+          "body": "To write back, click their cursor.",
+          "target_ref": { "from": "cursor", "query": "anyone" },
+          "advance_condition": { "op": "tap-next" }
+        },
+        {
           "id": "circle",
           "title": "Ask about anything you see.",
           "body": "Hold these, move your pointer around it, and say what you want to know. Then let go.",

@@ -654,7 +654,7 @@ public final class LiveCursors: ObservableObject {
         let people = working.map { one in
             let target = targets[one.row.id], names = names(one.actor, app: one.row.windows?.first), own = names.prefix { !CursorSettings.isMany($0) }
             return CursorPlaces.Someone(
-                id: one.row.id, needsYou: one.row.needsYou, speaks: says[one.row.id] != nil, since: max(one.since, target?.at ?? one.since, says[one.row.id]?.since ?? one.since),
+                id: one.row.id, needsYou: one.row.needsYou, speaks: says[one.row.id] != nil || one.row.id == kept, since: max(one.since, target?.at ?? one.since, says[one.row.id]?.since ?? one.since),
                 pointsAt: one.friend?.tip ?? (held.contains(one.row.id) ? cursor(one.row.id)?.place.tip : target?.point),
                 isHand: one.friend?.isPerson == true,
                 put: settings.value(\.place, for: Array(own)), line: settings.value(\.place, for: names.dropFirst(own.count).dropLast()) ?? line,

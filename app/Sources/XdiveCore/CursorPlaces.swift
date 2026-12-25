@@ -93,7 +93,7 @@ public enum CursorPlaces {
     public struct Someone: Equatable, Sendable {
         public var id: String
         public var needsYou: Bool
-        /// It says something to you. One whose window you don't see walks over to you for that.
+        /// It says something to you, or you are asked to click it. One whose window you don't see walks over to you for that.
         public var speaks: Bool
         /// When what they do last changed. Same clock as `now`.
         public var since: Double
