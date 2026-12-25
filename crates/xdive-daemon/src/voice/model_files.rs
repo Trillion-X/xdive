@@ -1,18 +1,21 @@
 //! `xdive-daemon speech-model status|install ID [GIVES]|remove ID`: the files this Mac needs to hear and to speak
 //! (`voice-model-files.json`). The app runs it and reads one line at a time: `ID ready|missing` for status, and for each group
 //! what is still to come, `ID:GIVES 176000000`; `progress 0.42`, then `ready` or `error <plain words>` for install. With GIVES
-//! only that group is installed: `install parakeet:v3 speaking` gives a Mac a voice and leaves the hearing for later.
+//! only that group is installed: `install parakeet:v3 speaking` gives a Mac a voice and leaves the hearing for later. `hearing`
+//! is every group but that one.
 
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::own_voice;
+use super::stt_registry::SttRegistry;
 
 const SPEAKING: &str = "speaking";
+const HEARING: &str = "hearing";
 const FILES: &str = include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/voice-model-files.json");
 
 /// Where installed models live. The service looks here first.
@@ -21,12 +24,12 @@ pub fn models_dir() -> PathBuf {
     home.join("Library/Application Support/xdive/models")
 }
 
-/// Whether the service already finds something for this group, wherever it came from.
-fn have(gives: &str) -> bool {
+/// Whether the service already finds something for this group of the model, wherever it came from.
+fn have(model: &Value, gives: &str) -> bool {
     match gives {
         "speech to text" => {
-            super::ParakeetSttEngine::discover_dir().is_some()
-                || super::FluidAudioCoreMlAdapter::discover_parakeet_ultra_dir().is_some()
+            let known = SttRegistry::load_from_json_str(super::EMBEDDED_FALLBACK_VOICE_ENGINES_JSON).map(|all| all.engines()).unwrap_or_default();
+            known.iter().any(|engine| model["hears"] == engine.id.as_str() && engine.ears.is_installed())
         }
         "when speech starts" => super::discover_silero_onnx().is_some(),
         "when a turn ends" => super::SmartTurnOnnxScorer::discover_model_path().is_some(),
@@ -34,6 +37,10 @@ fn have(gives: &str) -> bool {
         SPEAKING => own_voice::have(),
         _ => false,
     }
+}
+
+fn is_part_of(group: &str, gives: &str) -> bool {
+    group == gives || (gives == HEARING && group != SPEAKING)
 }
 
 struct File {
@@ -64,11 +71,24 @@ fn missing_files(model: &Value, dir: &Path, have: impl Fn(&str) -> bool) -> Vec<
 
 /// What a group still has to bring, the voice program's own files included.
 fn bytes_to_come(model: &Value, gives: &str, dir: &Path, have: impl Fn(&str) -> bool) -> u64 {
-    if have(gives) {
-        return 0;
+    let is_here = |group: &str| !is_part_of(group, gives) || have(group);
+    let own = if is_here(SPEAKING) { 0 } else { model["voice_bytes"].as_u64().unwrap_or(0) };
+    own + missing_files(model, dir, is_here).iter().map(|file| file.bytes).sum::<u64>()
+}
+
+/// What xdive can fetch for the engine that `whose` ("hears" or "speaks") names, for Settings. Null: nothing, or it is all here.
+pub fn download(whose: &str, engine: &str) -> Value {
+    let all: Value = serde_json::from_str(FILES).unwrap_or_default();
+    download_of(&all, whose, engine, &models_dir(), have)
+}
+
+fn download_of(all: &Value, whose: &str, engine: &str, dir: &Path, have: impl Fn(&Value, &str) -> bool) -> Value {
+    let Some((id, model)) = all["models"].as_object().into_iter().flatten().find(|(_, model)| model[whose] == engine) else { return Value::Null };
+    let gives = if whose == "hears" { HEARING } else { SPEAKING };
+    match bytes_to_come(model, gives, dir, |group| have(model, group)) {
+        0 => Value::Null,
+        bytes => json!({ "model": id, "gives": gives, "bytes": bytes }),
     }
-    let own = if gives == SPEAKING { model["voice_bytes"].as_u64().unwrap_or(0) } else { 0 };
-    own + missing_files(model, dir, |other| other != gives).iter().map(|file| file.bytes).sum::<u64>()
 }
 
 fn sha256(path: &Path) -> Option<String> {
@@ -154,9 +174,10 @@ pub fn run(args: &[String]) -> i32 {
     match (args.first().map(String::as_str), model) {
         (Some("status"), _) => {
             for (id, model) in all["models"].as_object().into_iter().flatten() {
+                let have = |group: &str| have(model, group);
                 let ready = missing_files(model, &models_dir(), have).is_empty();
                 say(format!("{id} {}", if ready { "ready" } else { "missing" }));
-                for gives in model["groups"].as_array().into_iter().flatten().filter_map(|group| group["gives"].as_str()) {
+                for gives in model["groups"].as_array().into_iter().flatten().filter_map(|group| group["gives"].as_str()).chain([HEARING]) {
                     say(format!("{id}:{gives} {}", bytes_to_come(model, gives, &models_dir(), have)));
                 }
             }
@@ -172,7 +193,7 @@ pub fn run(args: &[String]) -> i32 {
                 }
             };
             let only = args.get(2).map(String::as_str);
-            let have = |gives: &str| only.is_some_and(|only| only != gives) || have(gives);
+            let have = |group: &str| only.is_some_and(|only| !is_part_of(group, only)) || have(model, group);
             // The voice program gets most of its own files, after the listed ones.
             let files = missing_files(model, &models_dir(), have);
             let listed = files.iter().map(|f| f.bytes).sum::<u64>() as f64;
@@ -218,6 +239,18 @@ pub fn run(args: &[String]) -> i32 {
 mod tests {
     use super::*;
 
+    /// Both lists name the same engines, or Settings would offer nothing.
+    #[test]
+    fn who_a_model_is_for_is_somebody_xdive_knows() {
+        let all: Value = serde_json::from_str(FILES).unwrap();
+        let hears = SttRegistry::load_from_json_str(crate::voice::EMBEDDED_FALLBACK_VOICE_ENGINES_JSON).unwrap().engines();
+        let speaks: Value = serde_json::from_str(include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/tts-engines.json")).unwrap();
+        for model in all["models"].as_object().unwrap().values() {
+            assert!(hears.iter().any(|engine| model["hears"] == engine.id.as_str()));
+            assert!(speaks["engines"].as_array().unwrap().iter().any(|engine| engine["id"] == model["speaks"]));
+        }
+    }
+
     fn scratch(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("xdive-model-files-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -245,6 +278,17 @@ mod tests {
             // The voice alone, and all of it.
             let of = |have: bool| bytes_to_come(model, SPEAKING, Path::new("/m"), |_| have);
             assert!(of(true) == 0 && (150_000_000..200_000_000).contains(&of(false)), "{}", of(false));
+            // Everything but the voice.
+            let hearing = |have: &'static str| bytes_to_come(model, HEARING, Path::new("/m"), |g| g == have);
+            assert_eq!(hearing(""), files.iter().map(|f| f.bytes).sum::<u64>() - (of(false) - model["voice_bytes"].as_u64().unwrap()));
+            assert_eq!(hearing(SPEAKING), hearing(""));
+            assert!(hearing("speech to text") < hearing(""));
+            // Settings know what can be fetched for whom, and nothing is offered twice.
+            let offer = |whose: &str, engine: &str, is_here: bool| download_of(&all, whose, engine, Path::new("/m"), |_, _| is_here);
+            assert_eq!(offer("hears", "parakeet-tdt-0.6b-v3", false), json!({ "model": id, "gives": "hearing", "bytes": hearing("") }));
+            assert_eq!(offer("speaks", "kokoro-82m", false), json!({ "model": id, "gives": "speaking", "bytes": of(false) }));
+            assert_eq!(offer("hears", "parakeet-tdt-0.6b-v3", true), Value::Null);
+            assert_eq!(offer("hears", "parakeet-ultra", false), Value::Null);
             // What this Mac already has is not fetched again.
             assert_eq!(missing_files(model, Path::new("/m"), |g| g != "when speech starts").len(), 1);
             assert!(missing_files(model, Path::new("/m"), |_| true).is_empty());

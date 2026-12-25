@@ -1105,10 +1105,17 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
 
 // ================================================================== TEST 6: The same AI from its shell
 
-/// Stands in for the voice of this computer. It makes no sound, and says no from when it is told to.
+/// Stands in for the voice of this computer. It makes no sound, and says no from when it is told to. Then nobody else speaks: a real
+/// voice may run on this computer, and nothing is ever heard of a test.
 fn a_voice(dir: &Path) -> Arc<AtomicBool> {
     let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    fs::write(dir.join("voice-config.json"), json!({ "tts_url": format!("http://{}/v1", door.local_addr().unwrap()) }).to_string()).unwrap();
+    let mut engines: Value = serde_json::from_str(xdive_daemon::voice::EMBEDDED_FALLBACK_TTS_ENGINES_JSON).unwrap();
+    engines["default_selection_policy"]["fallback_engine_id"] = json!("nobody");
+    fs::write(dir.join("tts-engines.json"), engines.to_string()).unwrap();
+    std::env::set_var("XDIVE_TTS_ENGINES_JSON", dir.join("tts-engines.json"));
+    let own = json!({ "id": "test", "label": "Test", "default_base_url": format!("http://{}/v1", door.local_addr().unwrap()) });
+    fs::write(dir.join("custom-voice-engines.json"), json!({ "tts_engines": [own] }).to_string()).unwrap();
+    fs::write(dir.join("voice-config.json"), json!({ "tts_engine_id": "test" }).to_string()).unwrap();
     let is_gone = Arc::new(AtomicBool::new(false));
     let gone = Arc::clone(&is_gone);
     thread::spawn(move || {
@@ -1172,7 +1179,7 @@ fn an_ai_of_a_chat_that_runs_already_comes_by_a_command_and_stays() {
     assert_eq!(steer["value"]["target_count"], 1, "{steer}");
     voice_is_gone.store(true, Ordering::Release);
     let answer = runs(&format!("{xdive} say 'How are you?' --wait_s 20"));
-    assert!(answer.starts_with(&format!("They see your words beside your cursor. Nobody heard them, because this computer has no voice yet. You are {name} here.\nThey say: Hi yourself")), "{answer}");
+    assert!(answer.starts_with(&format!("They see your words beside your cursor. Nobody heard them. Test gave no sound. You are {name} here.\nThey say: Hi yourself")), "{answer}");
 
     // With the tools of its next start it is no second AI.
     let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2024-11-05", "clientInfo": { "name": "codex-mcp-client" }, "capabilities": {} } });

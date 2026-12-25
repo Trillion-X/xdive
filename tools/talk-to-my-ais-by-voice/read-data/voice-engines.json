@@ -58,34 +58,30 @@
     "role_defaults": {
       "live_verbatim": [
         "parakeet-ultra",
-        "parakeet-tdt-0.6b-v3",
-        "cohere-transcribe-2.0-nano"
+        "parakeet-tdt-0.6b-v3"
       ],
       "coordinator_fast_verbatim": [
         "parakeet-ultra",
-        "parakeet-tdt-0.6b-v3",
-        "cohere-transcribe-2.0-nano"
+        "parakeet-tdt-0.6b-v3"
       ],
       "human_dictation_clean": [
-        "cohere-transcribe-2.0-nano",
-        "cohere-transcribe-2.0",
         "parakeet-ultra",
         "parakeet-tdt-0.6b-v3"
       ],
       "caption_word_timestamps": [
-        "cohere-transcribe-2.0",
-        "cohere-transcribe-2.0-nano",
         "parakeet-ultra"
       ]
     },
-    "fallback_stt_engine_id": "parakeet-tdt-0.6b-v3",
     "allow_custom_stt_engine_registration": true,
     "never_auto_select_paid": true
+  },
+  "own_stt_server": {
+    "model": "whisper-1"
   },
   "stt_engines": [
     {
       "id": "parakeet-tdt-0.6b-v3",
-      "display_name": "Parakeet TDT 0.6B v3 (NVIDIA CC-BY-4.0 ONNX Baseline)",
+      "display_name": "Parakeet v3",
       "family": "local_stt_tdt",
       "hf_repo_id": "nvidia/parakeet-tdt-0.6b-v3",
       "spdx_license": "CC-BY-4.0",
@@ -94,6 +90,7 @@
       "requires_explicit_user_pick": false,
       "params_billions": 0.6,
       "languages_count": 25,
+      "languages": ["bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"],
       "modes": [
         "verbatim"
       ],
@@ -165,7 +162,7 @@
     },
     {
       "id": "parakeet-ultra",
-      "display_name": "Parakeet Ultra (Moondream CC-BY-4.0 Apple Neural Engine / MLX)",
+      "display_name": "Parakeet Ultra",
       "family": "local_stt_tdt",
       "hf_repo_id": "moondream/parakeet-ultra",
       "spdx_license": "CC-BY-4.0",
@@ -174,6 +171,7 @@
       "requires_explicit_user_pick": false,
       "params_billions": 0.6,
       "languages_count": 25,
+      "languages": ["bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl", "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"],
       "modes": [
         "verbatim"
       ],
@@ -239,253 +237,6 @@
         "authoritative_for_commit": true,
         "preferred_compute_unit": "cpu_and_neural_engine"
       }
-    },
-    {
-      "id": "cohere-transcribe-2.0-nano",
-      "display_name": "Cohere Transcribe 2.0 Nano (Apache-2.0 CoreML / MLX / GGUF)",
-      "family": "local_stt_conformer_seq2seq",
-      "hf_repo_id": "CohereLabs/cohere-transcribe-2.0-nano",
-      "spdx_license": "Apache-2.0",
-      "commercial_safe": true,
-      "billing_tier": "free_local",
-      "requires_explicit_user_pick": false,
-      "params_billions": 0.4,
-      "languages_count": 14,
-      "modes": [
-        "clean",
-        "verbatim"
-      ],
-      "supports_word_timestamps": true,
-      "supports_hot_vocab_bias": true,
-      "latency_tier": "low_sub_200ms",
-      "role_hints": [
-        "coordinator_fast_verbatim",
-        "human_dictation_clean"
-      ],
-      "hardware_targets": [
-        "macos_arm64_ane",
-        "macos_arm64_metal",
-        "ios_arm64_ane",
-        "linux_x86_64_cpu",
-        "windows_x86_64_cpu"
-      ],
-      "min_ram_gb": 2,
-      "endpoint_env": "XDIVE_COHERE_TRANSCRIBE_NANO_URL",
-      "runtime_variants": [
-        {
-          "variant_id": "coreml_ane",
-          "backend": "coreml",
-          "repo_id": "whispernotes/cohere-transcribe-2-nano-coreml",
-          "spdx_license": "Apache-2.0",
-          "quantization": "fp16_ane",
-          "hardware_targets": [
-            "macos_arm64_ane",
-            "ios_arm64_ane"
-          ],
-          "local_cache_hints": [
-            "~/.cache/huggingface/hub/models--whispernotes--cohere-transcribe-2-nano-coreml"
-          ]
-        },
-        {
-          "variant_id": "gguf",
-          "backend": "llama_gguf_audio",
-          "repo_id": "ggml-org/cohere-transcribe-2.0-nano-GGUF",
-          "spdx_license": "Apache-2.0",
-          "quantization": "q8_0",
-          "hardware_targets": [
-            "macos_arm64_metal",
-            "linux_x86_64_cpu",
-            "windows_x86_64_cpu"
-          ],
-          "local_cache_hints": [
-            "~/.cache/huggingface/hub/models--ggml-org--cohere-transcribe-2.0-nano-GGUF"
-          ]
-        },
-        {
-          "variant_id": "mlx",
-          "backend": "mlx_audio",
-          "repo_id": "CohereLabs/cohere-transcribe-2.0-nano",
-          "spdx_license": "Apache-2.0",
-          "quantization": "bf16_or_4bit",
-          "hardware_targets": [
-            "macos_arm64_metal"
-          ],
-          "local_cache_hints": [
-            "~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0-nano"
-          ]
-        }
-      ],
-      "status": "available_downloadable",
-      "enabled": true,
-      "preferred_rank": 30,
-      "sha256_manifest": "pin_on_install",
-      "streaming_capability": {
-        "mode": "early_pause_windowed",
-        "chunk_ms": 200,
-        "min_audio_ms": 320,
-        "max_window_ms": 15000,
-        "static_shape_buckets_ms": [
-          2000,
-          5000,
-          10000,
-          15000
-        ],
-        "emits_native_eou": false,
-        "emits_word_confidence": true,
-        "authoritative_for_commit": true,
-        "preferred_compute_unit": "cpu_and_neural_engine"
-      }
-    },
-    {
-      "id": "cohere-transcribe-2.0",
-      "display_name": "Cohere Transcribe 2.0 (2B Apache-2.0 — 14 Languages, Clean/Verbatim + Word Timestamps)",
-      "family": "local_stt_conformer_seq2seq",
-      "hf_repo_id": "CohereLabs/cohere-transcribe-2.0",
-      "spdx_license": "Apache-2.0",
-      "commercial_safe": true,
-      "billing_tier": "free_local",
-      "requires_explicit_user_pick": false,
-      "params_billions": 2.0,
-      "languages_count": 14,
-      "modes": [
-        "clean",
-        "verbatim"
-      ],
-      "supports_word_timestamps": true,
-      "supports_hot_vocab_bias": true,
-      "latency_tier": "balanced_sub_500ms",
-      "role_hints": [
-        "human_dictation_clean",
-        "caption_word_timestamps"
-      ],
-      "hardware_targets": [
-        "macos_arm64_metal",
-        "linux_x86_64_cuda",
-        "windows_x86_64_cuda"
-      ],
-      "min_ram_gb": 6,
-      "endpoint_env": "XDIVE_COHERE_TRANSCRIBE_URL",
-      "runtime_variants": [
-        {
-          "variant_id": "mlx",
-          "backend": "mlx_audio",
-          "repo_id": "CohereLabs/cohere-transcribe-2.0",
-          "spdx_license": "Apache-2.0",
-          "quantization": "bf16_or_4bit",
-          "hardware_targets": [
-            "macos_arm64_metal"
-          ],
-          "local_cache_hints": [
-            "~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0"
-          ]
-        },
-        {
-          "variant_id": "transformers_cuda",
-          "backend": "transformers",
-          "repo_id": "CohereLabs/cohere-transcribe-2.0",
-          "spdx_license": "Apache-2.0",
-          "quantization": "bf16",
-          "hardware_targets": [
-            "linux_x86_64_cuda",
-            "windows_x86_64_cuda"
-          ],
-          "local_cache_hints": [
-            "~/.cache/huggingface/hub/models--CohereLabs--cohere-transcribe-2.0"
-          ]
-        }
-      ],
-      "status": "available_downloadable",
-      "enabled": true
-    },
-    {
-      "id": "phonon-2-tdt-int8",
-      "display_name": "Phonon-2 TDT INT8 (CC-BY-4.0 Main Weights Only)",
-      "family": "local_stt_tdt",
-      "hf_repo_id": "fermionresearch/phonon",
-      "spdx_license": "CC-BY-4.0",
-      "commercial_safe": true,
-      "billing_tier": "free_local",
-      "requires_explicit_user_pick": false,
-      "backend": "onnx_asr",
-      "preferred_rank": 25,
-      "sha256_manifest": "pin_on_install",
-      "notes": "Main Phonon-2 CC-BY-4.0 weights ONLY; do NOT use Fermion Community License nano-weights.",
-      "streaming_capability": {
-        "mode": "early_pause_windowed",
-        "chunk_ms": 160,
-        "min_audio_ms": 320,
-        "max_window_ms": 12000,
-        "static_shape_buckets_ms": [
-          2000,
-          4000,
-          8000,
-          12000
-        ],
-        "emits_native_eou": false,
-        "authoritative_for_commit": true,
-        "preferred_compute_unit": "cpu"
-      },
-      "status": "available_downloadable",
-      "enabled": true
-    },
-    {
-      "id": "moonshine-streaming-small",
-      "display_name": "Moonshine Streaming Small (MIT CoreML Native Chunk Streaming)",
-      "family": "local_stt_streaming",
-      "hf_repo_id": "moonshine-ai/moonshine-streaming-small",
-      "spdx_license": "MIT",
-      "commercial_safe": true,
-      "billing_tier": "free_local",
-      "requires_explicit_user_pick": false,
-      "backend": "coreml",
-      "preferred_rank": 15,
-      "sha256_manifest": "pin_on_install",
-      "streaming_capability": {
-        "mode": "native_chunk_streaming",
-        "chunk_ms": 100,
-        "min_audio_ms": 160,
-        "max_window_ms": 15000,
-        "static_shape_buckets_ms": [
-          2000,
-          5000,
-          10000,
-          15000
-        ],
-        "emits_native_eou": false,
-        "authoritative_for_commit": true,
-        "preferred_compute_unit": "cpu_and_neural_engine"
-      },
-      "status": "available_downloadable",
-      "enabled": true
-    },
-    {
-      "id": "moonshine-streaming-tiny",
-      "display_name": "Moonshine Streaming Tiny (MIT ONNX Native Chunk Streaming)",
-      "family": "local_stt_streaming",
-      "hf_repo_id": "moonshine-ai/moonshine-streaming-tiny",
-      "spdx_license": "MIT",
-      "commercial_safe": true,
-      "billing_tier": "free_local",
-      "requires_explicit_user_pick": false,
-      "backend": "onnx_asr",
-      "preferred_rank": 40,
-      "sha256_manifest": "pin_on_install",
-      "streaming_capability": {
-        "mode": "native_chunk_streaming",
-        "chunk_ms": 100,
-        "min_audio_ms": 160,
-        "max_window_ms": 10000,
-        "static_shape_buckets_ms": [
-          2000,
-          5000,
-          10000
-        ],
-        "emits_native_eou": false,
-        "authoritative_for_commit": false,
-        "preferred_compute_unit": "cpu"
-      },
-      "status": "available_downloadable",
-      "enabled": true
     }
   ],
   "engines": [
@@ -498,7 +249,6 @@
       "transport_adapter_id": "cascaded_duplex",
       "wire_dialect": "local_cascade_inproc",
       "default_model": "cascaded-local",
-      "reply_provider_order": ["configured_voice_llm", "local_coreai_npu"],
       "system_prompt": "You are xdive, a live real-time voice assistant running on the user's Mac. Every word you output is automatically spoken aloud to the user right now through their local voice synthesizer, so you CAN speak out loud — never say you are a text-only model or cannot speak out loud. Answer directly in 1 to 2 short natural spoken sentences with no markdown, lists, or filler.",
       "billing_tier": "free_local",
       "requires_explicit_user_pick": false,

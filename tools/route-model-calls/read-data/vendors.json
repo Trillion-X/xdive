@@ -1,18 +1,17 @@
 {
-  "about": "Each vendor's facts, read once at start by src/vendors.py. `module`: the planner module in src/providers that serves this alias. `label`: human-readable name. `warm`: pre-warm local server. `model_optional`: spec may omit model. `keyless`: local server needs no key. `agent_clis`: CLI sign-in checks (src/accounts.py). `catalog`: vendor publishes a public model list (src/catalog.py). `live`: realtime speech-to-speech backend in src/live. `live_default_model`: default Live model. `cli_key`, `ping_model`, `app_names`, `key_vendor`, `key_env`, `base_url`: vendor routing metadata.",
+  "about": "Each vendor's facts, read once at start by src/vendors.py. `module`: the planner module in src/providers that serves this alias. `label`: human-readable name. `warm`: pre-warm local server. `model_optional`: spec may omit model. `keyless`: local server needs no key. `agent_clis`: CLI sign-in checks (src/accounts.py). `catalog`: vendor publishes a public model list (src/catalog.py). `live`: realtime speech-to-speech backend in src/live. `live_default_model`: default Live model. `cli_key`, `ping_model`, `app_names`, `key_vendor`, `key_env`, `base_url`: vendor routing metadata. `chat_path`: where a question goes, after `base_url`, in OpenAI's format; a row with one can be picked for what the voice thinks with (crates/xdive-daemon/src/voice/thinks_with.rs). `company`: who gets the words, when `label` doesn't say it. `headers`: sent with every question. `cannot_talk`: parts of the names of models that can't hold a conversation, for every vendor or for one.",
+  "cannot_talk": ["embed", "embedding", "embeddings", "rerank", "reranker", "moderation", "guard", "safeguard", "tts", "speech", "whisper", "transcribe", "transcription", "audio", "realtime", "live", "image", "images", "imagen", "video", "ocr", "dall", "sora", "veo", "lyria", "robotics", "computer", "aqa", "babbage", "davinci"],
   "vendors": {
     "openai": {
       "label": "OpenAI",
-      "app_display_name": "OpenAI",
       "app_order": 20,
-      "default_model": "gpt-6-luna",
-      "suggested_models": ["gpt-6-luna", "gpt-5.4", "gpt-5.4-mini", "gpt-4.1", "gpt-4.1-mini"],
-      "key_hint": "platform.openai.com/api-keys",
       "module": "openai_responses",
       "key_env": [
         "OPENAI_API_KEY"
       ],
       "base_url": "https://api.openai.com/v1",
+      "chat_path": "/chat/completions",
+      "cannot_talk": ["codex", "pro", "research", "instruct"],
       "cli_key": true,
       "ping_model": "openai:gpt-6-luna",
       "app_names": [
@@ -36,17 +35,15 @@
     },
     "anthropic": {
       "label": "Anthropic",
-      "app_display_name": "Anthropic",
       "app_order": 30,
-      "default_model": "claude-haiku-5-5",
-      "suggested_models": ["claude-haiku-5-5", "claude-sonnet-4-6", "claude-opus-4-6"],
-      "key_hint": "console.anthropic.com/settings/keys",
       "module": "anthropic",
       "key_env": [
         "ANTHROPIC_API_KEY",
         "CLAUDE_API_KEY"
       ],
       "base_url": "https://api.anthropic.com/v1",
+      "chat_path": "/chat/completions",
+      "headers": { "anthropic-version": "2026-10-21" },
       "cli_key": true,
       "ping_model": "anthropic:claude-haiku-5-5",
       "app_names": [
@@ -59,17 +56,15 @@
     },
     "gemini": {
       "label": "Gemini",
-      "app_display_name": "Gemini",
       "app_order": 40,
-      "default_model": "gemini-3.1-flash-lite",
-      "suggested_models": ["gemini-3.1-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash"],
-      "key_hint": "aistudio.google.com/apikey",
       "module": "gemini",
       "key_env": [
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY"
       ],
       "base_url": "https://generativelanguage.googleapis.com/v1beta",
+      "chat_path": "/openai/chat/completions",
+      "company": "Google",
       "cli_key": true,
       "ping_model": "gemini:gemini-3.1-flash-lite",
       "app_names": [
@@ -93,16 +88,15 @@
     },
     "openrouter": {
       "label": "OpenRouter",
-      "app_display_name": "OpenRouter",
+      "company": "OpenRouter and the company it picks",
       "app_order": 10,
-      "default_model": "anthropic/claude-haiku-5.5",
-      "suggested_models": ["anthropic/claude-haiku-5.5", "anthropic/claude-sonnet-4.6", "openai/gpt-5.4-mini", "google/gemini-3.1-flash-lite"],
-      "key_hint": "One key for many models: openrouter.ai/keys",
       "module": "openrouter",
       "key_env": [
         "OPENROUTER_API_KEY"
       ],
       "base_url": "https://openrouter.ai/api/v1",
+      "chat_path": "/chat/completions",
+      "key_check_path": "/key",
       "cli_key": true,
       "ping_model": "openrouter:google/gemini-3.1-flash-lite",
       "app_names": [
@@ -112,16 +106,13 @@
     },
     "deepseek": {
       "label": "DeepSeek",
-      "app_display_name": "DeepSeek",
       "app_order": 50,
-      "default_model": "deepseek-flash",
-      "suggested_models": ["deepseek-flash", "deepseek-chat", "deepseek-reasoner"],
-      "key_hint": "platform.deepseek.com/api_keys",
       "module": "deepseek",
       "key_env": [
         "DEEPSEEK_API_KEY"
       ],
       "base_url": "https://api.deepseek.com",
+      "chat_path": "/chat/completions",
       "cli_key": true,
       "ping_model": "deepseek:deepseek-flash",
       "app_names": [
@@ -130,11 +121,13 @@
     },
     "vercel": {
       "label": "Vercel AI Gateway",
+      "company": "Vercel and the company it picks",
       "module": "vercel",
       "key_env": [
         "AI_GATEWAY_API_KEY"
       ],
       "base_url": "https://ai-gateway.vercel.sh/v1",
+      "chat_path": "/chat/completions",
       "cli_key": true,
       "app_names": [
         "vercel",
@@ -148,8 +141,35 @@
         "TYPESAFE_API_KEY"
       ]
     },
+    "fireworks": {
+      "label": "Fireworks AI",
+      "key_env": ["FIREWORKS_API_KEY"],
+      "base_url": "https://api.fireworks.ai/inference/v1",
+      "chat_path": "/chat/completions"
+    },
     "groq": {
-      "label": "Groq"
+      "label": "Groq",
+      "key_env": ["GROQ_API_KEY"],
+      "base_url": "https://api.groq.com/openai/v1",
+      "chat_path": "/chat/completions"
+    },
+    "mistral": {
+      "label": "Mistral",
+      "key_env": ["MISTRAL_API_KEY"],
+      "base_url": "https://api.mistral.ai/v1",
+      "chat_path": "/chat/completions"
+    },
+    "together": {
+      "label": "Together AI",
+      "key_env": ["TOGETHER_API_KEY"],
+      "base_url": "https://api.together.xyz/v1",
+      "chat_path": "/chat/completions"
+    },
+    "xai": {
+      "label": "xAI",
+      "key_env": ["XAI_API_KEY"],
+      "base_url": "https://api.x.ai/v1",
+      "chat_path": "/chat/completions"
     },
     "openai-compatible": {
       "module": "openai_compatible",
@@ -161,36 +181,33 @@
       "key_vendor": null
     },
     "ollama": {
-      "label": "Local",
-      "app_display_name": "Local",
+      "label": "Ollama",
       "app_order": 60,
-      "default_model": "qwen3-vl:4b-instruct",
-      "suggested_models": ["qwen3-vl:4b-instruct", "qwen3-vl:8b-instruct", "llama3.2-vision:11b", "gemma3:12b"],
-      "key_hint": "Runs on this Mac with Ollama, no key needed",
       "module": "openai_compatible",
       "base_url": "http://localhost:11434/v1",
+      "chat_path": "/chat/completions",
       "app_names": [
         "local"
       ],
       "key_vendor": null
     },
     "lmstudio": {
+      "label": "LM Studio",
       "module": "openai_compatible",
       "base_url": "http://localhost:1234/v1",
+      "chat_path": "/chat/completions",
       "key_vendor": null
     },
     "vllm": {
+      "label": "vLLM",
       "module": "openai_compatible",
       "base_url": "http://localhost:8000/v1",
+      "chat_path": "/chat/completions",
       "key_vendor": null
     },
     "chatgpt": {
       "label": "ChatGPT plan",
-      "app_display_name": "ChatGPT plan",
       "app_order": 70,
-      "default_model": "default",
-      "suggested_models": ["default"],
-      "key_hint": "Uses your own Codex CLI (codex login), no API key",
       "module": "chatgpt",
       "warm": true,
       "model_optional": true,
@@ -204,11 +221,7 @@
     },
     "fake": {
       "label": "Demo",
-      "app_display_name": "Demo",
       "app_order": 80,
-      "default_model": "demo",
-      "suggested_models": ["demo"],
-      "key_hint": "A scripted model for a first look: no key, no network",
       "module": "fake",
       "model_optional": true,
       "app_names": [

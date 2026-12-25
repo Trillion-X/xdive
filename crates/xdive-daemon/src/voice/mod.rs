@@ -3,19 +3,23 @@
 //! Replaces the 1.17 GB Python `:8767` `/v1/session` voice brain with in-process Rust:
 //! - `audio_capture`: 13-byte `MediaFrame` codec, `AudioRingBuffer`, `liblive_audio_dsp.dylib` DSP, `ort` Silero VAD, barge-in
 //! - `ring_buffer`: Zero-copy power-of-two `AudioRingBuffer` (262,144 × i16, 512 KB, 5 cursors)
-//! - `stt_registry`: Engine-agnostic Open-DATA `SttRegistry` (`voice-engines.json`, fail-closed SPDX gate)
+//! - `stt_registry`: The engines on this Mac that can hear (`voice-engines.json`, fail-closed SPDX gate), and the person's own words
 //! - `smart_turn`: Smart Turn v3.2 semantic EOT ONNX scorer (`silence_floor_ms: 600` + prosodic fallback)
 //! - `clause_fsm`: Dual-clock `ClauseBoundaryFsm` + Pattern 65 speculative taint & rollback ledger
 //! - `kaldi_fbank`: Pure-Rust FFT + 80-bin Kaldi Fbank (WeSpeaker) + 128-bin NeMo log-mel (Parakeet)
 //! - `speaker_gate`: WeSpeaker ONNX + `libspeaker_attribution.dylib` voiceprint gate (sticky epoch cache)
 //! - `parakeet_stt`: Parakeet TDT 0.6B v3 ONNX (`ort`, INT8-first, zero per-step clones)
 //! - `turn_pipeline`: `potion32m_pure_turn.onnx` (`memmap2` safetensors) + `libturn_router.dylib` + dual-clock profile
-//! - `fast_reply`: Direct peer utterance dispatch + optional Kokoro/system TTS playback
+//! - `fast_reply`: Brings what was said to the AIs it is for, and has xdive's own answer said
+//! - `thinks_with`: Where the voice's own answers come from: the model on this Mac or the one that is picked
+//! - `hears_with`: Who writes down what a person says: the one that is picked, or the next one on this Mac when that one can't
+//! - `speaks_with`: Who says a line out loud: the voice that is picked, or another one when that one can't
 //! - `session_ws`: Full 46-event `Protocol.swift` `/v1/session` WebSocket server
 
 pub mod audio_capture;
 pub mod clause_fsm;
 pub mod fast_reply;
+pub mod hears_with;
 pub mod kaldi_fbank;
 pub mod model_files;
 pub mod own_voice;
@@ -25,20 +29,20 @@ pub mod ring_buffer;
 pub mod session_ws;
 pub mod smart_turn;
 pub mod speaker_gate;
+pub mod speaks_with;
 pub mod stt_registry;
+pub mod thinks_with;
 pub mod turn_pipeline;
 
+use crate::endpoint_cfg::{own_server_address, your_server_elsewhere};
 use crate::state::DaemonState;
 use crate::voice::audio_capture::SileroVadModel;
-use crate::voice::fast_reply::{
-    default_coordinator_config_path, is_loopback_url_reachable, merge_coordinator_config_at,
-    read_coordinator_config_at, validate_tts_url, FastReplyClient, FastReplyConfig,
-};
+use crate::voice::fast_reply::{default_coordinator_config_path, merge_coordinator_config_at, read_coordinator_config_at};
 use crate::voice::own_voice_echo::TtsEchoTracker;
-use crate::voice::parakeet_stt::{ParakeetSttEngine, SttResult};
+use crate::voice::parakeet_stt::SttResult;
 use crate::voice::smart_turn::SmartTurnOnnxScorer;
 use crate::voice::speaker_gate::{SpeakerGateDecision, SpeakerGateEngine};
-use crate::voice::stt_registry::{EarlybirdSidecarAdapter, FluidAudioCoreMlAdapter, SttRegistry};
+use crate::voice::stt_registry::{EarlybirdSidecarAdapter, SttHypothesis, SttRegistry};
 use crate::voice::turn_pipeline::{
     load_ai_interruption_modes, load_turn_release_profile, resolve_ai_interruption_mode,
     AiInterruptionModePolicy, PotionTurnClassifier, TurnReleaseProfile,
@@ -205,6 +209,16 @@ fn read_custom_voice_engines_overlay(path: &Path) -> Value {
         .unwrap_or_else(|| json!({ "stt_engines": [], "tts_engines": [], "voice_engines": [] }))
 }
 
+fn write_custom_voice_engines_overlay(path: &Path, doc: &Value) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create custom registry dir: {e}"))?;
+    }
+    let encoded = serde_json::to_string_pretty(doc).map_err(|e| format!("serialize custom-voice-engines.json: {e}"))?;
+    let tmp_path = path.with_extension("json.tmp");
+    fs::write(&tmp_path, format!("{encoded}\n")).map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
+    fs::rename(&tmp_path, path).map_err(|e| format!("rename {}: {e}", path.display()))
+}
+
 fn merge_engine_array_by_id(base: &mut Vec<Value>, extras: &[Value]) {
     for extra in extras {
         let Some(id) = extra.get("id").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) else {
@@ -249,18 +263,12 @@ pub fn load_voice_engines_manifest(roots: &[PathBuf], custom_path: &Path) -> Val
         .filter(|v| v.get("engines").and_then(|e| e.as_array()).is_some())
         .unwrap_or_else(|| {
             serde_json::from_str(EMBEDDED_FALLBACK_VOICE_ENGINES_JSON)
-                .unwrap_or_else(|_| json!({ "engines": [], "stt_engines": [] }))
+                .unwrap_or_else(|_| json!({ "engines": [] }))
         });
     let overlay = read_custom_voice_engines_overlay(custom_path);
     if let (Some(arr), Some(extras)) = (
         base.get_mut("engines").and_then(|v| v.as_array_mut()),
         overlay.get("voice_engines").and_then(|v| v.as_array()),
-    ) {
-        merge_engine_array_by_id(arr, extras);
-    }
-    if let (Some(arr), Some(extras)) = (
-        base.get_mut("stt_engines").and_then(|v| v.as_array_mut()),
-        overlay.get("stt_engines").and_then(|v| v.as_array()),
     ) {
         merge_engine_array_by_id(arr, extras);
     }
@@ -288,48 +296,18 @@ pub fn find_tts_engines_json(roots: &[PathBuf]) -> Option<PathBuf> {
     None
 }
 
-fn load_tts_engines_manifest(roots: &[PathBuf]) -> Value {
-    load_tts_engines_manifest_with_custom(roots, &custom_voice_engines_path_for(&default_coordinator_config_path()))
-}
-
-fn load_tts_engines_manifest_with_custom(roots: &[PathBuf], custom_path: &Path) -> Value {
-    let mut base = find_tts_engines_json(roots)
-        .and_then(|p| fs::read_to_string(&p).ok())
-        .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-        .filter(|v| v.get("engines").and_then(|e| e.as_array()).is_some())
-        .unwrap_or_else(|| {
-            serde_json::from_str(EMBEDDED_FALLBACK_TTS_ENGINES_JSON)
-                .unwrap_or_else(|_| json!({ "engines": [] }))
-        });
-    let overlay = read_custom_voice_engines_overlay(custom_path);
-    if let (Some(arr), Some(extras)) = (
-        base.get_mut("engines").and_then(|v| v.as_array_mut()),
-        overlay.get("tts_engines").and_then(|v| v.as_array()),
-    ) {
-        merge_engine_array_by_id(arr, extras);
-    }
-    base
-}
-
-fn tts_backend_for_protocol(protocol: &str) -> &'static str {
-    if protocol == "native_macos_say" {
-        "native_macos_say"
-    } else {
-        "openai_tts_http"
+/// Which setting names the one of these that is picked.
+fn pick_of(list: &str) -> &'static str {
+    match list {
+        "voice_engines" => "voice_engine_id",
+        "tts_engines" => "tts_engine_id",
+        "makers" => "thinks_with",
+        _ => "stt_engine_id",
     }
 }
 
-fn find_tts_engine_entry<'a>(manifest: &'a Value, engine_id: &str) -> Option<&'a Value> {
-    manifest
-        .get("engines")
-        .and_then(|v| v.as_array())
-        .and_then(|arr| {
-            arr.iter().find(|e| {
-                e.get("id").and_then(|v| v.as_str()) == Some(engine_id)
-                    && e.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true)
-            })
-        })
-}
+/// Where the row of a live engine says who hears the person.
+const LIVE_ADDRESSES: [&str; 2] = ["base_url", "default_endpoint"];
 
 /// Shared voice runtime owned by `DaemonState`, lazily loading ONNX sessions on first use
 /// so daemon boot stays < 25 ms while keeping steady-state inference warm in-process.
@@ -337,7 +315,10 @@ pub struct VoiceRuntime {
     discovery_roots: Vec<PathBuf>,
     config_path: PathBuf,
     tts_echo: Arc<TtsEchoTracker>,
-    fast_reply: RwLock<Arc<FastReplyClient>>,
+    /// What is said out loud now.
+    speaking: Arc<speaks_with::Now>,
+    /// Who couldn't hear at the last try.
+    hearing: Arc<hears_with::Now>,
     ai_interruption_mode: RwLock<AiInterruptionModePolicy>,
     voice_stack_gen: AtomicU64,
     silero: OnceLock<Option<Arc<SileroVadModel>>>,
@@ -362,94 +343,20 @@ impl VoiceRuntime {
         tts_echo: Arc<TtsEchoTracker>,
         config_path: PathBuf,
     ) -> Self {
+        thinks_with::bring_earlier_servers(&custom_voice_engines_path_for(&config_path));
         let cfg_val = read_coordinator_config_at(&config_path);
-        let tts_manifest = load_tts_engines_manifest(&discovery_roots);
-        let mut fr_cfg = FastReplyConfig::default();
-        if let Some(engine_id) = cfg_val
-            .get("tts_engine_id")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            if let Some(entry) = find_tts_engine_entry(&tts_manifest, engine_id) {
-                let protocol = entry
-                    .get("protocol")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("openai_audio_speech");
-                fr_cfg.tts_backend = tts_backend_for_protocol(protocol).to_string();
-                if fr_cfg.tts_backend == "native_macos_say" {
-                    fr_cfg.kokoro_url.clear();
-                } else if let Some(u) = entry
-                    .get("default_base_url")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                {
-                    if is_loopback_url_reachable(u, 15) {
-                        fr_cfg.kokoro_url = u.trim_end_matches('/').to_string();
-                    }
-                }
-            }
-        }
-        if let Some(backend) = cfg_val
-            .get("tts_backend")
-            .and_then(|v| v.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            fr_cfg.tts_backend = backend.to_string();
-            if backend == "native_macos_say" {
-                fr_cfg.kokoro_url.clear();
-            }
-        }
-        if fr_cfg.tts_backend != "native_macos_say" {
-            if let Some(u) = cfg_val
-                .get("tts_url")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                if is_loopback_url_reachable(u, 15) {
-                    fr_cfg.kokoro_url = u.trim_end_matches('/').to_string();
-                }
-            }
-        }
-        if let Some(v) = cfg_val
-            .get("tts_voice")
-            .and_then(|x| x.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            fr_cfg.default_voice = v.to_string();
-        }
-        if let Some(tone) = cfg_val
-            .get("tts_tone")
-            .and_then(|x| x.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            fr_cfg.tts_tone = tone.to_string();
-        }
-        if let Some(lang) = cfg_val
-            .get("tts_language")
-            .and_then(|x| x.as_str())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            fr_cfg.tts_language = lang.to_string();
-        }
         let requested_mode = cfg_val
             .get("ai_interruption_mode")
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
         let initial_mode = resolve_ai_interruption_mode(&discovery_roots, requested_mode);
-        let fast_reply = Arc::new(FastReplyClient::new_with_echo(fr_cfg, Arc::clone(&tts_echo)));
         Self {
             discovery_roots,
             config_path,
             tts_echo,
-            fast_reply: RwLock::new(fast_reply),
+            speaking: Arc::default(),
+            hearing: Arc::default(),
             ai_interruption_mode: RwLock::new(initial_mode),
             voice_stack_gen: AtomicU64::new(1),
             silero: OnceLock::new(),
@@ -483,11 +390,45 @@ impl VoiceRuntime {
         &self.tts_echo
     }
 
-    pub fn fast_reply(&self) -> Arc<FastReplyClient> {
-        self.fast_reply
-            .read()
-            .map(|g| Arc::clone(&g))
-            .unwrap_or_else(|_| Arc::new(FastReplyClient::from_env_with_echo(Arc::clone(&self.tts_echo))))
+    /// Everybody who can speak: the engines xdive knows, and the person's own servers.
+    fn speaking_engines(&self) -> Value {
+        let given = find_tts_engines_json(&self.discovery_roots).and_then(|path| fs::read_to_string(path).ok());
+        let given = given.and_then(|raw| serde_json::from_str::<Value>(&raw).ok()).filter(|all| all["engines"].is_array());
+        let all = given.unwrap_or_else(|| serde_json::from_str(EMBEDDED_FALLBACK_TTS_ENGINES_JSON).unwrap_or_default());
+        speaks_with::with_own(all, &read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path)))
+    }
+
+    /// Who says a line now. It is read from the settings each time, so a new pick counts from the next line on.
+    pub fn speaker(&self) -> speaks_with::Speaker {
+        let settings = read_coordinator_config_at(&self.config_path);
+        speaks_with::Speaker::of(&self.speaking_engines(), &settings, Arc::clone(&self.tts_echo), Arc::clone(&self.speaking))
+    }
+
+    /// Everybody who can hear: the engines on this Mac, and the person's own servers.
+    fn hearing_engines(&self) -> Vec<hears_with::Engine> {
+        let registry = self.stt_registry();
+        let _ = registry.reload_if_changed();
+        hears_with::everybody(&registry, &read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path)))
+    }
+
+    /// Who writes down what is said now. It is read from the settings each time, so a new pick counts from the next sentence on.
+    pub fn listener(&self) -> hears_with::Listener {
+        let settings = read_coordinator_config_at(&self.config_path);
+        hears_with::Listener::of(self.hearing_engines(), &settings, Arc::clone(&self.hearing), Arc::clone(self.stt_registry().lexicon()))
+    }
+
+    /// Ends the line that is said now. A test never stops the real voice of the Mac it runs on.
+    fn stop_speaking(&self) {
+        #[cfg(not(test))]
+        self.speaker().stop();
+        #[cfg(test)]
+        self.tts_echo.mark_tts_stopped();
+    }
+
+    /// Nobody goes on: neither an answer that is still on its way nor the line that is said now.
+    pub fn be_quiet(&self) {
+        fast_reply::cancel_active_voice_turns();
+        self.stop_speaking();
     }
 
     pub fn turn_profile(&self) -> TurnReleaseProfile {
@@ -504,35 +445,14 @@ impl VoiceRuntime {
     /// Return the full Open-DATA Voice & Ears Stack snapshot (`GET /api/voice-stack`).
     pub fn voice_stack_status(&self) -> Value {
         let custom_path = custom_voice_engines_path_for(&self.config_path);
-        let reg = self.stt_registry();
-        let _ = reg.reload_if_changed();
-        let mut stt_engines = reg.catalog_entries_json();
-        let overlay = read_custom_voice_engines_overlay(&custom_path);
-        if let Some(custom_stts) = overlay.get("stt_engines").and_then(|v| v.as_array()) {
-            for entry in custom_stts {
-                let Some(id) = entry.get("id").and_then(|v| v.as_str()) else { continue };
-                if !stt_engines.iter().any(|r| r.get("id").and_then(|v| v.as_str()) == Some(id)) {
-                    stt_engines.push(json!({
-                        "id": id,
-                        "label": entry.get("label").or_else(|| entry.get("display_name")).and_then(|v| v.as_str()).unwrap_or(id),
-                        "display_name": entry.get("display_name").or_else(|| entry.get("label")).and_then(|v| v.as_str()).unwrap_or(id),
-                        "backend": entry.get("backend").and_then(|v| v.as_str()).unwrap_or("openai_stt_http"),
-                        "installed": true,
-                        "ready": true,
-                        "authoritative_for_commit": true,
-                        "languages": entry.get("languages").cloned().unwrap_or_else(|| json!(["en"])),
-                        "custom": true,
-                    }));
-                }
-            }
-        }
+        let mut stt_engines = hears_with::offered(self.hearing_engines());
 
         let voice_manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
         let default_voice_engine_id = voice_manifest
             .get("default_selection_policy")
             .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
             .and_then(|v| v.as_str())
-            .unwrap_or("cascaded_local_splash_kokoro")
+            .unwrap_or_default()
             .to_string();
         let voice_engines: Vec<Value> = voice_manifest
             .get("engines")
@@ -558,7 +478,6 @@ impl VoiceRuntime {
                             "billing_tier": e.get("billing_tier").cloned().unwrap_or_else(|| json!("free_local")),
                             "base_url": e.get("base_url").cloned().unwrap_or(Value::Null),
                             "model": e.get("model").or_else(|| e.get("default_model")).cloned().unwrap_or(Value::Null),
-                            "reply_provider_order": e.get("reply_provider_order").cloned().unwrap_or(Value::Null),
                             "status": e.get("status").cloned().unwrap_or_else(|| json!("available")),
                             "missing": crate::state::DaemonState::voice_engine_missing(e),
                         })
@@ -567,173 +486,15 @@ impl VoiceRuntime {
             })
             .unwrap_or_default();
 
-        let tts_manifest = load_tts_engines_manifest_with_custom(&self.discovery_roots, &custom_path);
-        let default_tts_id = tts_manifest
-            .get("default_selection_policy")
-            .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
-            .and_then(|v| v.as_str())
-            .unwrap_or("kokoro-82m")
-            .to_string();
-        let tts_engines: Vec<Value> = tts_manifest
-            .get("engines")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter(|e| e.get("enabled").and_then(|b| b.as_bool()).unwrap_or(true))
-                    .map(|e| {
-                        let id = e.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                        let raw_display = e
-                            .get("display_name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(&id);
-                        let label = e
-                            .get("label")
-                            .and_then(|v| v.as_str())
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| {
-                                let d = raw_display.trim();
-                                if d.is_empty() { id.as_str() } else { d }
-                            })
-                            .to_string();
-                        let protocol = e
-                            .get("protocol")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("openai_audio_speech");
-                        let default_base_url = e
-                            .get("default_base_url")
-                            .and_then(|v| v.as_str())
-                            .map(String::from);
-                        let reachable = if protocol == "native_macos_say" {
-                            true
-                        } else if let Some(ref u) = default_base_url {
-                            is_loopback_url_reachable(u, 15)
-                        } else {
-                            false
-                        };
-                        let live_voices = if reachable && protocol != "native_macos_say" {
-                            default_base_url
-                                .as_deref()
-                                .map(fast_reply::fetch_voices_from_base_url)
-                                .unwrap_or_default()
-                        } else {
-                            Vec::new()
-                        };
-                        let voices = if !live_voices.is_empty() {
-                            Value::Array(
-                                live_voices
-                                    .iter()
-                                    .filter_map(|row| row.get("id").cloned())
-                                    .collect(),
-                            )
-                        } else {
-                            e.get("voices").cloned().unwrap_or_else(|| json!([]))
-                        };
-                        let default_voice = if !live_voices.is_empty() {
-                            let configured_def = e
-                                .get("default_voice")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or("");
-                            fast_reply::resolve_offered_voice(configured_def, &live_voices)
-                                .map(Value::String)
-                                .unwrap_or_else(|| e.get("default_voice").cloned().unwrap_or(Value::Null))
-                        } else {
-                            e.get("default_voice").cloned().unwrap_or(Value::Null)
-                        };
-                        let tones = e.get("tones").cloned().unwrap_or_else(|| json!(["normal"]));
-                        let languages = e.get("languages").cloned().unwrap_or_else(|| json!(["en"]));
-                        json!({
-                            "id": id,
-                            "label": label,
-                            "display_name": raw_display,
-                            "protocol": protocol,
-                            "default_base_url": default_base_url,
-                            "voices": voices,
-                            "default_voice": default_voice,
-                            "tones": tones,
-                            "default_tone": e.get("default_tone").cloned().unwrap_or_else(|| json!("normal")),
-                            "languages": languages,
-                            "default_language": e.get("default_language").cloned().unwrap_or_else(|| json!("en")),
-                            "status": e.get("status").cloned().unwrap_or_else(|| json!("available")),
-                            "reachable": reachable,
-                            "missing": (!reachable).then_some("Its server is not running"),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
         let (default_int_mode_id, ai_modes) = load_ai_interruption_modes(&self.discovery_roots);
         let cfg = read_coordinator_config_at(&self.config_path);
-        let fr = self.fast_reply();
-
-        let active_stt_id = cfg
-            .get("stt_engine_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-            .unwrap_or_else(|| reg.active_engine_id());
-        let active_tts_id = cfg
-            .get("tts_engine_id")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-            .unwrap_or(default_tts_id);
-        let chosen_tts = tts_engines
-            .iter()
-            .find(|e| e.get("id").and_then(|v| v.as_str()) == Some(active_tts_id.as_str()));
-
-        let chosen_tts_protocol = chosen_tts
-            .and_then(|e| e.get("protocol").and_then(|v| v.as_str()))
-            .unwrap_or("openai_audio_speech");
-        let active_tts_backend = tts_backend_for_protocol(chosen_tts_protocol);
-        let active_tts_url = if active_tts_backend == "native_macos_say" {
-            String::new()
-        } else {
-            cfg.get("tts_url")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.trim().is_empty())
-                .map(String::from)
-                .or_else(|| {
-                    chosen_tts
-                        .and_then(|e| e.get("default_base_url").and_then(|v| v.as_str()))
-                        .map(String::from)
-                })
-                .unwrap_or_else(|| fr.config.kokoro_url.clone())
-        };
-        let active_tts_voice = cfg
-            .get("tts_voice")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-            .or_else(|| {
-                chosen_tts
-                    .and_then(|e| e.get("default_voice").and_then(|v| v.as_str()))
-                    .map(String::from)
-            })
-            .unwrap_or_else(|| fr.config.default_voice.clone());
-        let active_tts_tone = cfg
-            .get("tts_tone")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-            .or_else(|| {
-                chosen_tts
-                    .and_then(|e| e.get("default_tone").and_then(|v| v.as_str()))
-                    .map(String::from)
-            })
-            .unwrap_or_else(|| "normal".to_string());
-        let active_tts_language = cfg
-            .get("tts_language")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from)
-            .or_else(|| {
-                chosen_tts
-                    .and_then(|e| e.get("default_language").and_then(|v| v.as_str()))
-                    .map(String::from)
-            })
-            .unwrap_or_else(|| "en".to_string());
+        let (mut tts_engines, mut active) = speaks_with::offered(&self.speaking_engines(), &cfg);
+        for (engines, whose) in [(&mut stt_engines, "hears"), (&mut tts_engines, "speaks")] {
+            for engine in engines {
+                engine["download"] = model_files::download(whose, engine["id"].as_str().unwrap_or_default());
+            }
+        }
+        let hears = self.listener().hears();
         let active_int_mode = cfg
             .get("ai_interruption_mode")
             .and_then(|v| v.as_str())
@@ -746,17 +507,14 @@ impl VoiceRuntime {
             .filter(|s| !s.trim().is_empty())
             .map(String::from)
             .unwrap_or(default_voice_engine_id);
-        let active_base_url = cfg
-            .get("base_url")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from);
-        let active_model = cfg
-            .get("model")
-            .and_then(|v| v.as_str())
-            .filter(|s| !s.trim().is_empty())
-            .map(String::from);
-
+        active.extend([
+            ("voice_engine_id".to_string(), json!(active_voice_engine_id)),
+            ("stt_engine_id".to_string(), json!(speaks_with::text(&cfg, "stt_engine_id").or(hears.id.clone()))),
+            ("hears".to_string(), json!(hears.id)),
+            ("hears_why".to_string(), json!(hears.why)),
+            ("ai_interruption_mode".to_string(), json!(active_int_mode)),
+            ("thinks_with".to_string(), thinks_with::picked(&cfg, &custom_path)),
+        ]);
         json!({
             "ok": true,
             "generation": self.voice_stack_gen(),
@@ -765,19 +523,8 @@ impl VoiceRuntime {
             "stt_engines": stt_engines,
             "tts_engines": tts_engines,
             "ai_interruption_modes": ai_modes,
-            "active": {
-                "voice_engine_id": active_voice_engine_id,
-                "stt_engine_id": active_stt_id,
-                "tts_engine_id": active_tts_id,
-                "tts_backend": active_tts_backend,
-                "tts_url": active_tts_url,
-                "tts_voice": active_tts_voice,
-                "tts_tone": active_tts_tone,
-                "tts_language": active_tts_language,
-                "ai_interruption_mode": active_int_mode,
-                "base_url": active_base_url,
-                "model": active_model,
-            },
+            "active": active,
+            "goes_to": self.goes_to(),
         })
     }
 
@@ -792,7 +539,7 @@ impl VoiceRuntime {
             .get("default_selection_policy")
             .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
             .and_then(|v| v.as_str())
-            .unwrap_or("cascaded_local_splash_kokoro");
+            .unwrap_or_default();
         let chosen_id = preferred_id
             .map(str::trim)
             .filter(|s| !s.is_empty())
@@ -818,26 +565,51 @@ impl VoiceRuntime {
             .cloned()
     }
 
+    /// What xdive itself sends with what is picked now, and to whom, by the name a person knows: `{"words": "Anthropic"}`. Empty: it all
+    /// stays on this Mac. What a connected AI sees isn't meant here; that goes to its own company.
+    pub fn goes_to(&self) -> Value {
+        let mut all = Map::new();
+        let picked = thinks_with::picked(&read_coordinator_config_at(&self.config_path), &custom_voice_engines_path_for(&self.config_path));
+        if picked["company"].is_string() {
+            all.insert("words".to_string(), picked["company"].clone());
+        }
+        let looks_with = crate::endpoint_cfg::load_vision_settings(self.config_path.parent()).base_url;
+        if let Some(server) = looks_with.as_deref().and_then(your_server_elsewhere) {
+            all.insert("pictures".to_string(), Value::String(server));
+        }
+        if let Some(server) = self.speaker().company() {
+            all.insert("speech".to_string(), Value::String(server.to_string()));
+        }
+        if let Some(server) = self.listener().company() {
+            all.insert("voice".to_string(), Value::String(server.to_string()));
+        }
+        Value::Object(all)
+    }
+
     /// Registers or updates a custom voice, TTS, or STT engine in `~/.xdive/custom-voice-engines.json`
     /// so UI, MCP (`voice__register_engine`), HTTP (`/api/voice-stack/register`), and CLI can add
-    /// new models/engines with zero code edits and instant hot-reload.
-    pub fn register_custom_voice_engine(&self, payload: &Map<String, Value>) -> Result<Value, String> {
+    /// new models/engines with zero code edits and instant hot-reload. With `remove` true the person takes one away again.
+    pub fn register_custom_voice_engine(&self, payload: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
         let kind = payload
             .get("kind")
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_ascii_lowercase())
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "missing required 'kind' (voice_engine | tts | stt)".to_string())?;
+            .ok_or_else(|| "missing required 'kind' (voice_engine | tts | stt | maker)".to_string())?;
         let array_key = match kind.as_str() {
             "voice_engine" | "voice" | "stream" => "voice_engines",
             "tts" | "tts_engine" => "tts_engines",
             "stt" | "stt_engine" => "stt_engines",
+            "maker" => "makers",
             other => {
                 return Err(format!(
-                    "unsupported kind '{other}' (expected voice_engine, tts, or stt)"
+                    "unsupported kind '{other}' (expected voice_engine, tts, stt, or maker)"
                 ))
             }
         };
+        if payload.get("remove") == Some(&Value::Bool(true)) {
+            return self.remove_own(array_key, payload, by_person);
+        }
 
         let mut entry = payload
             .get("entry")
@@ -884,48 +656,21 @@ impl VoiceRuntime {
             entry
                 .entry("billing_tier".to_string())
                 .or_insert_with(|| Value::String("user_configured".to_string()));
-            if entry.get("base_url").and_then(|v| v.as_str()).is_some()
-                && entry.get("reply_provider_order").is_none()
-            {
-                entry.insert(
-                    "reply_provider_order".to_string(),
-                    json!(["engine_endpoint", "configured_voice_llm", "local_coreai_npu"]),
-                );
+            if entry["wire_dialect"] == "local_cascade_inproc" && entry.contains_key("base_url") {
+                return Err("a server that thinks is added as kind maker, and picked with thinks_with".to_string());
             }
+            for url in LIVE_ADDRESSES.iter().filter_map(|key| entry.get(*key)?.as_str()) {
+                own_server_address(url, by_person)?;
+            }
+        } else if array_key == "makers" {
+            entry = thinks_with::own_server(&entry, by_person)?;
         } else if array_key == "tts_engines" {
-            entry
-                .entry("protocol".to_string())
-                .or_insert_with(|| Value::String("openai_audio_speech".to_string()));
-            entry
-                .entry("billing_tier".to_string())
-                .or_insert_with(|| Value::String("user_configured".to_string()));
-            if let Some(raw_url) = entry
-                .get("default_base_url")
-                .or_else(|| entry.get("base_url"))
-                .and_then(|v| v.as_str())
-                .map(String::from)
-            {
-                let safe = validate_tts_url(&raw_url, true)?;
-                entry.insert("default_base_url".to_string(), Value::String(safe));
-            }
+            entry = speaks_with::own_server(&entry, &self.speaking_engines(), by_person)?;
         } else if array_key == "stt_engines" {
-            let spdx = entry
-                .get("spdx_license")
-                .and_then(|v| v.as_str())
-                .unwrap_or("MIT")
-                .to_string();
-            let policy = crate::voice::stt_registry::SttLicensePolicy::from_json(None);
-            policy.validate(&id, &spdx)?;
-            entry
-                .entry("spdx_license".to_string())
-                .or_insert_with(|| Value::String(spdx));
+            entry = hears_with::own_server(&entry, &self.stt_registry(), by_person)?;
         }
 
-        let custom_path = custom_voice_engines_path_for(&self.config_path);
-        if let Some(parent) = custom_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("create custom registry dir: {e}"))?;
-        }
-        let mut doc = read_custom_voice_engines_overlay(&custom_path);
+        let mut doc = read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path));
         if let Some(obj) = doc.as_object_mut() {
             let arr = obj
                 .entry(array_key.to_string())
@@ -936,54 +681,66 @@ impl VoiceRuntime {
                     .iter()
                     .position(|r| r.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
                 {
+                    if !by_person && array_key != "voice_engines" {
+                        return Err("There is a server with this id already. Take another id, or ask the person to change it in Settings.".to_string());
+                    }
                     list[pos] = entry_val;
                 } else {
                     list.push(entry_val);
                 }
             }
         }
-        let encoded = serde_json::to_string_pretty(&doc)
-            .map_err(|e| format!("serialize custom-voice-engines.json: {e}"))?;
-        let tmp_path = custom_path.with_extension("json.tmp");
-        fs::write(&tmp_path, format!("{encoded}\n"))
-            .map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
-        fs::rename(&tmp_path, &custom_path)
-            .map_err(|e| format!("rename {}: {e}", custom_path.display()))?;
+        self.save_own(&doc)?;
 
-        self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
-
-        let should_select = payload
-            .get("select")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if should_select {
-            let mut patch = Map::new();
-            let key = match array_key {
-                "voice_engines" => "voice_engine_id",
-                "tts_engines" => "tts_engine_id",
-                _ => "stt_engine_id",
-            };
-            patch.insert(key.to_string(), Value::String(id));
-            return self.configure_voice_stack(&patch);
+        if payload.get("select") == Some(&Value::Bool(true)) {
+            if array_key == "makers" {
+                return Err("pick one of its models with thinks_with, like mine:its-model".to_string());
+            }
+            return self.configure_voice_stack(&Map::from_iter([(pick_of(array_key).to_string(), Value::String(id))]), by_person);
         }
         Ok(self.voice_stack_status())
     }
 
-    /// Atomically merge a subset of voice-stack settings into `coordinator-config.json` and
-    /// hot-reload live `SttRegistry`, `FastReplyClient`, and `AiInterruptionModePolicy` immediately
-    /// (zero daemon restart required).
-    pub fn configure_voice_stack(&self, patch: &Map<String, Value>) -> Result<Value, String> {
+    fn save_own(&self, doc: &Value) -> Result<(), String> {
+        write_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path), doc)?;
+        self.voice_stack_gen.fetch_add(1, Ordering::AcqRel);
+        Ok(())
+    }
+
+    /// Takes away something the person added. When it was picked, nothing is picked any more.
+    fn remove_own(&self, list: &str, payload: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
+        if !by_person {
+            return Err("Only the person can take away what they added. Ask them to do it in Settings.".to_string());
+        }
+        let id = payload.get("id").and_then(Value::as_str).unwrap_or_default();
+        let mut own = read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&self.config_path));
+        if let Some(rows) = own.get_mut(list).and_then(Value::as_array_mut) {
+            rows.retain(|row| row["id"] != id);
+        }
+        self.save_own(&own)?;
+        let key = pick_of(list);
+        // Of a server that thinks, one of its models is picked: mine:its-model.
+        let is_picked = read_coordinator_config_at(&self.config_path)[key]
+            .as_str()
+            .is_some_and(|pick| pick == id || (list == "makers" && pick.split(':').next() == Some(id)));
+        if is_picked {
+            return self.configure_voice_stack(&Map::from_iter([(key.to_string(), Value::Null)]), by_person);
+        }
+        Ok(self.voice_stack_status())
+    }
+
+    /// Atomically merge a subset of voice-stack settings into `voice-config.json` and hot-reload the live
+    /// `AiInterruptionModePolicy` immediately (zero daemon restart required). `by_person`: it comes from the person's own app, and
+    /// only the person decides that a company gets what they say, or what xdive says.
+    pub fn configure_voice_stack(&self, patch: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
         const ALLOWED_KEYS: &[&str] = &[
             "voice_engine_id",
             "stt_engine_id",
             "tts_engine_id",
-            "tts_url",
             "tts_voice",
             "tts_tone",
-            "tts_language",
             "ai_interruption_mode",
-            "base_url",
-            "model",
+            "thinks_with",
         ];
         let custom_path = custom_voice_engines_path_for(&self.config_path);
         let mut clean_patch = Map::new();
@@ -1004,11 +761,10 @@ impl VoiceRuntime {
             }
         }
 
-        // Validate STT engine against fail-closed SPDX registry before persisting.
-        if let Some(Value::String(stt_id)) = clean_patch.get("stt_engine_id") {
-            let reg = self.stt_registry();
-            let _ = reg.reload_if_changed();
-            reg.set_active_engine(stt_id)?;
+        speaks_with::check(&mut clean_patch, &self.speaking_engines(), &read_coordinator_config_at(&self.config_path), by_person)?;
+
+        if let Some(Value::String(id)) = clean_patch.get("stt_engine_id") {
+            hears_with::check(id, &self.hearing_engines(), &self.hearing, by_person)?;
         }
 
         // Validate AI interruption mode against open-DATA turn-routing.json before persisting.
@@ -1026,144 +782,40 @@ impl VoiceRuntime {
         // Validate voice_engine_id against open-DATA voice-engines.json + custom-voice-engines.json.
         if let Some(Value::String(ve_id)) = clean_patch.get("voice_engine_id") {
             let voice_manifest = load_voice_engines_manifest(&self.discovery_roots, &custom_path);
-            let found = voice_manifest
-                .get("engines")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter().any(|e| {
-                        e.get("id").and_then(|v| v.as_str()) == Some(ve_id.as_str())
-                            || e.get("transport_adapter_id").and_then(|v| v.as_str()) == Some(ve_id.as_str())
-                    })
+            let found = voice_manifest.get("engines").and_then(|v| v.as_array()).and_then(|arr| {
+                arr.iter().find(|e| {
+                    e.get("id").and_then(|v| v.as_str()) == Some(ve_id.as_str())
+                        || e.get("transport_adapter_id").and_then(|v| v.as_str()) == Some(ve_id.as_str())
                 })
-                .unwrap_or(false);
-            if !found {
+            });
+            let Some(found) = found else {
                 return Err(format!(
                     "unknown voice_engine_id '{ve_id}' (not present in voice-engines.json or custom-voice-engines.json)"
                 ));
-            }
-        }
-
-        // Validate TTS engine against loaded tts-engines.json (+ custom overlay) and enforce SSRF/CRLF safety on tts_url.
-        let tts_manifest = load_tts_engines_manifest_with_custom(&self.discovery_roots, &custom_path);
-        let existing_cfg = read_coordinator_config_at(&self.config_path);
-        let effective_tts_id = clean_patch
-            .get("tts_engine_id")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-            .or_else(|| {
-                existing_cfg
-                    .get("tts_engine_id")
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-            });
-
-        let mut resolved_tts_backend: Option<String> = None;
-        let mut allow_remote_https = false;
-        if let Some(tts_id) = clean_patch
-            .get("tts_engine_id")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-        {
-            let Some(found) = find_tts_engine_entry(&tts_manifest, &tts_id) else {
-                return Err(format!(
-                    "unknown tts_engine_id '{tts_id}' (not present in tts-engines.json)"
-                ));
             };
-            let protocol = found
-                .get("protocol")
-                .and_then(|v| v.as_str())
-                .unwrap_or("openai_audio_speech");
-            let backend = tts_backend_for_protocol(protocol);
-            resolved_tts_backend = Some(backend.to_string());
-            clean_patch.insert("tts_backend".to_string(), Value::String(backend.to_string()));
-            allow_remote_https = tts_id == "custom-openai-tts"
-                || found.get("billing_tier").and_then(|v| v.as_str()) == Some("user_configured");
-
-            if backend == "native_macos_say" {
-                // Always clear any prior HTTP server URL when switching to native macOS say.
-                clean_patch.insert("tts_url".to_string(), Value::Null);
-            } else if !clean_patch.contains_key("tts_url") {
-                if let Some(u) = found.get("default_base_url").and_then(|v| v.as_str()) {
-                    clean_patch.insert("tts_url".to_string(), Value::String(u.trim().to_string()));
-                } else {
-                    clean_patch.insert("tts_url".to_string(), Value::Null);
-                }
-            }
-            if !clean_patch.contains_key("tts_voice") {
-                if let Some(v) = found.get("default_voice").and_then(|x| x.as_str()) {
-                    clean_patch.insert("tts_voice".to_string(), Value::String(v.trim().to_string()));
-                }
-            }
-        } else if let Some(ref eff_id) = effective_tts_id {
-            if let Some(found) = find_tts_engine_entry(&tts_manifest, eff_id) {
-                allow_remote_https = eff_id == "custom-openai-tts"
-                    || found.get("billing_tier").and_then(|v| v.as_str()) == Some("user_configured");
+            let is_elsewhere = LIVE_ADDRESSES.iter().any(|key| found[*key].as_str().and_then(your_server_elsewhere).is_some());
+            if !by_person && (is_elsewhere || found["requires_explicit_user_pick"] == true) {
+                return Err("Only the person can pick this one, because a company gets what they say. Ask them to pick it in Settings.".to_string());
             }
         }
 
-        // Validate any non-null tts_url before persisting (SSRF & CRLF injection guard).
-        if let Some(raw_tts_url) = clean_patch
-            .get("tts_url")
-            .and_then(|v| v.as_str())
-            .map(String::from)
-        {
-            let safe = validate_tts_url(&raw_tts_url, allow_remote_https)?;
-            clean_patch.insert("tts_url".to_string(), Value::String(safe));
+        // The picked model has to be there. Its plain name is kept with it, so nobody has to ask for it again.
+        match clean_patch.get("thinks_with").cloned() {
+            Some(Value::String(pick)) => {
+                let name = thinks_with::check(&pick, &custom_path, by_person)?;
+                clean_patch.insert("thinks_with_name".to_string(), Value::String(name));
+            }
+            Some(_) => {
+                clean_patch.insert("thinks_with_name".to_string(), Value::Null);
+            }
+            None => {}
         }
 
-        let merged = merge_coordinator_config_at(&self.config_path, &clean_patch)?;
-
-        // Hot-reload live FastReplyClient config immediately (NO restart!).
-        if let Ok(mut fr_guard) = self.fast_reply.write() {
-            let mut next_cfg = fr_guard.config.clone();
-            if let Some(backend) = resolved_tts_backend.or_else(|| {
-                merged
-                    .get("tts_backend")
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-            }) {
-                next_cfg.tts_backend = backend;
-            }
-            if next_cfg.tts_backend == "native_macos_say" {
-                next_cfg.kokoro_url.clear();
-            } else if let Some(u) = merged
-                .get("tts_url")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                next_cfg.kokoro_url = u.trim_end_matches('/').to_string();
-            } else if merged.get("tts_url").is_none() {
-                next_cfg.kokoro_url.clear();
-            }
-            if let Some(v) = merged
-                .get("tts_voice")
-                .and_then(|x| x.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                next_cfg.default_voice = v.to_string();
-            }
-            if let Some(tone) = merged
-                .get("tts_tone")
-                .and_then(|x| x.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                next_cfg.tts_tone = tone.to_string();
-            }
-            if let Some(lang) = merged
-                .get("tts_language")
-                .and_then(|x| x.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                next_cfg.tts_language = lang.to_string();
-            }
-            *fr_guard = Arc::new(FastReplyClient::new_with_echo(next_cfg, Arc::clone(&self.tts_echo)));
+        if clean_patch.contains_key("tts_engine_id") {
+            // Afterwards nobody knows any more whom to tell to stop.
+            self.stop_speaking();
         }
+        merge_coordinator_config_at(&self.config_path, &clean_patch)?;
 
         // Hot-reload live AI interruption mode policy immediately (active WS sessions pick it up next tick!).
         if let Some(policy) = new_int_policy {
@@ -1252,16 +904,6 @@ impl VoiceRuntime {
     /// (zero `base_url` / `model` / embedded LLM fields).
     pub fn voice_settings_get(&self) -> Value {
         let cfg = read_coordinator_config_at(&self.config_path);
-        let tts_voice = cfg
-            .get("tts_voice")
-            .and_then(|v| v.as_str())
-            .unwrap_or(&self.fast_reply().config.default_voice)
-            .to_string();
-        let speech_rate = cfg
-            .get("speech_rate")
-            .or_else(|| cfg.get("tts_rate"))
-            .and_then(|v| v.as_f64())
-            .unwrap_or(1.0);
         let speak_replies = cfg
             .get("speak_replies")
             .or_else(|| cfg.get("tts_enabled"))
@@ -1270,8 +912,8 @@ impl VoiceRuntime {
         let muted = cfg.get("muted").and_then(|v| v.as_bool()).unwrap_or(false);
         json!({
             "ok": true,
-            "tts_voice": tts_voice,
-            "speech_rate": speech_rate,
+            "tts_voice": self.speaker().voice(),
+            "speech_rate": speaks_with::speed(&cfg),
             "speak_replies": speak_replies,
             "muted": muted,
         })
@@ -1310,25 +952,14 @@ impl VoiceRuntime {
             clean.insert("muted".to_string(), Value::Bool(m));
         }
         if !clean.is_empty() {
-            let _ = merge_coordinator_config_at(&self.config_path, &clean)?;
-            if let Some(v) = clean.get("tts_voice").and_then(|x| x.as_str()) {
-                let mut fr_guard = self.fast_reply.write().unwrap_or_else(|e| e.into_inner());
-                let mut next_cfg = fr_guard.config.clone();
-                next_cfg.default_voice = v.to_string();
-                *fr_guard = Arc::new(FastReplyClient::new_with_echo(next_cfg, Arc::clone(&self.tts_echo)));
-            }
+            merge_coordinator_config_at(&self.config_path, &clean)?;
         }
         Ok(self.voice_settings_get())
     }
 
-    /// True when the local Mac has `libonnxruntime.dylib` + an installed local STT artifact
-    /// (`parakeet-ultra` CoreML ANE or `parakeet-tdt-0.6b-v3` INT8/FP32 ONNX) + Silero VAD on disk
-    /// so `/v1/session` defaults to NATIVE RUST without spawning Python `:8767`.
+    /// Whether this Mac hears when somebody talks, and then writes down what they say.
     pub fn is_native_ready(&self) -> bool {
-        discover_ort_dylib().is_some()
-            && (ParakeetSttEngine::discover_dir().is_some()
-                || FluidAudioCoreMlAdapter::discover_parakeet_ultra_dir().is_some())
-            && discover_silero_onnx().is_some()
+        discover_ort_dylib().is_some() && discover_silero_onnx().is_some() && self.listener().hears().id.is_some()
     }
 
     pub fn silero_model(&self) -> Option<Arc<SileroVadModel>> {
@@ -1341,21 +972,9 @@ impl VoiceRuntime {
             .clone()
     }
 
-    /// Engine-agnostic Open-DATA STT registry (`voice-engines.json` + fail-closed SPDX gate).
+    /// The engines on this Mac that can hear (`voice-engines.json` + fail-closed SPDX gate), and the person's own words.
     pub fn stt_registry(&self) -> Arc<SttRegistry> {
-        Arc::clone(self.stt_registry.get_or_init(|| {
-            let reg = SttRegistry::load_from_roots(&self.discovery_roots);
-            let cfg = read_coordinator_config_at(&self.config_path);
-            if let Some(saved_stt) = cfg
-                .get("stt_engine_id")
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let _ = reg.set_active_engine(saved_stt);
-            }
-            Arc::new(reg)
-        }))
+        Arc::clone(self.stt_registry.get_or_init(|| Arc::new(SttRegistry::load_from_roots(&self.discovery_roots))))
     }
 
     /// Smart Turn v3.2 semantic EOT scorer (`ort` CPU EP, `intra_threads = 1`, `silence_floor_ms: 600`).
@@ -1378,18 +997,6 @@ impl VoiceRuntime {
             .clone()
     }
 
-    /// Backwards-compatible accessor resolving an installed `ParakeetSttEngine` via `SttRegistry`
-    /// (prefers 636 MB INT8 ONNX over 2.37 GB FP32; no hardcoded `parakeet: OnceLock` field!).
-    pub fn parakeet_stt(&self) -> Option<Arc<ParakeetSttEngine>> {
-        let reg = self.stt_registry();
-        if let Some(eng) = reg.parakeet_onnx_engine() {
-            return Some(eng);
-        }
-        ensure_ort_initialized().ok()?;
-        let dir = ParakeetSttEngine::discover_dir()?;
-        ParakeetSttEngine::load(&dir).ok().map(Arc::new)
-    }
-
     pub fn potion_classifier(&self) -> Option<Arc<PotionTurnClassifier>> {
         self.potion
             .get_or_init(|| {
@@ -1406,28 +1013,21 @@ impl VoiceRuntime {
         }))
     }
 
+    /// Writes down a finished sentence. When nobody can, the error says why in plain words.
     pub fn transcribe_16k(&self, pcm_16k: &[i16]) -> Result<SttResult, String> {
-        let reg = self.stt_registry();
-        let _ = reg.reload_if_changed();
-        let Some(adapter) = reg.authoritative_adapter_for_transcribe() else {
-            return Err("no authoritative tier-1 STT engine available in SttRegistry".to_string());
-        };
-        match adapter.feed_chunk(pcm_16k, 0, false, true)? {
-            Some(hyp) => Ok(SttResult {
-                token_count: hyp.text.split_whitespace().count(),
-                text: hyp.text,
-                latency_ms: hyp.latency_ms,
-                audio_duration_ms: ((pcm_16k.len() as u64) * 1000) / 16_000,
-                engine: format!("{}:{}", hyp.engine_id, hyp.variant_id),
-            }),
-            None => Ok(SttResult {
-                text: String::new(),
-                latency_ms: 0.0,
-                audio_duration_ms: ((pcm_16k.len() as u64) * 1000) / 16_000,
-                engine: format!("{}:{}", adapter.engine_id(), adapter.variant_id()),
-                token_count: 0,
-            }),
-        }
+        let heard = self.listener().write_down(pcm_16k, 0, true)?.ok_or("nothing was said")?;
+        Ok(SttResult {
+            token_count: heard.text.split_whitespace().count(),
+            text: heard.text,
+            latency_ms: heard.latency_ms,
+            audio_duration_ms: ((pcm_16k.len() as u64) * 1000) / 16_000,
+            engine: format!("{}:{}", heard.engine_id, heard.variant_id),
+        })
+    }
+
+    /// What was said so far, while the person still talks. Only an engine on this Mac is asked for that.
+    pub fn transcribe_so_far(&self, pcm_16k: &[i16], span_start: u64) -> Option<SttHypothesis> {
+        self.listener().write_down(pcm_16k, span_start, false).ok()?.filter(|heard| !heard.text.trim().is_empty())
     }
 
     pub fn gate_speaker_16k(&self, state: &DaemonState, pcm_16k: &[i16]) -> SpeakerGateDecision {
@@ -1447,31 +1047,20 @@ impl VoiceRuntime {
     pub fn readiness_summary(&self) -> Value {
         let ort_path = discover_ort_dylib();
         let silero_path = discover_silero_onnx();
-        let parakeet_onnx_dir = ParakeetSttEngine::discover_dir();
-        let parakeet_ultra_dir = FluidAudioCoreMlAdapter::discover_parakeet_ultra_dir();
         let smart_turn_path = SmartTurnOnnxScorer::discover_model_path();
         let wespeaker_path = discover_wespeaker_path();
         let profile = self.turn_profile();
-        let reg = self.stt_registry();
-        let _ = reg.reload_if_changed();
-        let reg_json = reg.readiness_json();
-        let active_adapter = reg.active_adapter();
-        let stt_ready = parakeet_onnx_dir.is_some() || parakeet_ultra_dir.is_some();
-        let native_ready = ort_path.is_some() && silero_path.is_some() && stt_ready;
+        let hears = self.listener().hears();
+        let native_ready = ort_path.is_some() && silero_path.is_some() && hears.id.is_some();
         json!({
             "native_voice_ready": native_ready,
             "ort_dylib_found": ort_path.is_some(),
             "ort_dylib_path": ort_path.map(|p| p.display().to_string()),
             "silero_vad_ready": silero_path.is_some(),
             "silero_vad_path": silero_path.map(|p| p.display().to_string()),
-            // Engine-agnostic STT readiness fields (DATA-driven from voice-engines.json)
-            "active_stt_engine": reg.active_engine_id(),
-            "stt_backend": active_adapter.as_ref().map(|a| a.backend()),
-            "stt_compute_unit": active_adapter.as_ref().map(|a| a.compute_unit()),
-            "stt_streaming_mode": active_adapter.as_ref().map(|a| a.mode()),
-            "stt_authoritative": active_adapter.as_ref().map(|a| a.authoritative_for_commit()).unwrap_or(false),
-            "stt_ready": stt_ready,
-            "stt_registry": reg_json,
+            "hears": hears.id,
+            "hears_why": hears.why,
+            "stt_registry": self.stt_registry().readiness_json(),
             // Smart Turn v3.2 semantic EOT readiness
             "smart_turn": {
                 "model_found": smart_turn_path.is_some(),
@@ -1481,18 +1070,11 @@ impl VoiceRuntime {
                 "clause_threshold": profile.clause_smart_turn_threshold,
                 "turn_release_threshold": profile.turn_release_smart_turn_threshold,
             },
-            // Backwards-compatible fields kept for existing callers (e.g. session_ws.rs:888)
-            "parakeet_stt_ready": stt_ready,
-            "parakeet_stt_dir": parakeet_onnx_dir.map(|p| p.display().to_string()),
-            "parakeet_ultra_ane_ready": parakeet_ultra_dir.is_some(),
-            "parakeet_ultra_ane_dir": parakeet_ultra_dir.map(|p| p.display().to_string()),
             "wespeaker_onnx_ready": wespeaker_path.is_some(),
             "wespeaker_onnx_path": wespeaker_path.map(|p| p.display().to_string()),
             "potion_loaded": self.potion.get().and_then(|o| o.as_ref()).is_some(),
             "active_sessions": self.active_session_count(),
             "turn_profile": profile,
-            "splash_url": Value::Null,
-            "kokoro_url": self.fast_reply().config.kokoro_url,
             "ai_interruption_mode": self.active_ai_interruption_mode(),
             "echo_suppression": self.tts_echo.diagnostics_json(),
         })
@@ -1525,9 +1107,11 @@ pub fn discover_wespeaker_path() -> Option<PathBuf> {
 #[cfg(test)]
 mod voice_stack_tests {
     use super::*;
+    use crate::endpoint_cfg::stand_in::{elsewhere, nobody, server_at};
+    use crate::voice::hears_with::stand_in::Hearer;
 
     #[test]
-    fn voice_stack_hot_reloads_tts_url_stt_engine_and_custom_open_data_mode() {
+    fn voice_stack_hot_reloads_who_speaks_stt_engine_and_custom_open_data_mode() {
         let tmp = std::env::temp_dir().join(format!(
             "xdive_voice_stack_test_{}_{}",
             std::process::id(),
@@ -1572,9 +1156,23 @@ mod voice_stack_tests {
         )
         .unwrap();
 
+        let has = json!({ "voices": [{ "id": "record:voice:x-ann" }, { "id": "record:voice:x-ben", "default": true }] }).to_string();
+        let (voices, _) = server_at("127.0.0.1", move |_| (200, has.clone().into_bytes()));
+        let speaks = |id: &str, url: &str| json!({ "id": id, "protocol": "openai_audio_speech", "default_base_url": url, "tones": ["normal", "happy"], "default_tone": "normal" });
+        let engines = json!({
+            "default_selection_policy": { "desktop_macos_arm64": "usual", "fallback_engine_id": "usual" },
+            "own_server": { "protocol": "openai_audio_speech" },
+            "engines": [speaks("usual", &voices), speaks("other", &voices), speaks("off", &nobody())],
+        });
+        fs::write(rd.join("tts-engines.json"), engines.to_string()).unwrap();
+
         let cfg_path = tmp.join("coordinator-config.json");
         let echo = Arc::new(TtsEchoTracker::from_roots(&[tmp.clone()]));
         let rt = VoiceRuntime::new_with_config_path(vec![tmp.clone()], echo, cfg_path.clone());
+        let (ultra, v3) = (Hearer::new("ultra", true), Hearer::new("v3", true));
+        rt.stt_registry().stand_in("parakeet-ultra", ultra.clone());
+        rt.stt_registry().stand_in("parakeet-tdt-0.6b-v3", v3.clone());
+        let heard = || rt.transcribe_16k(&[0; 16_000]).map(|heard| heard.text);
         let gen0 = rt.voice_stack_gen();
 
         let initial = rt.voice_stack_status();
@@ -1583,81 +1181,157 @@ mod voice_stack_tests {
         assert!(rt.turn_profile().stay_quiet_policy.quiet_for_viewers);
         fs::write(tmp.join("capabilities-settings.json"), r#"{"livestream_camera_quiet_mode": false}"#).unwrap();
         assert!(!rt.turn_profile().stay_quiet_policy.quiet_for_viewers);
-        assert!(initial["tts_engines"].as_array().unwrap().len() >= 4);
-        assert!(initial["stt_engines"].as_array().unwrap().len() >= 1);
+        assert_eq!(initial["tts_engines"].as_array().unwrap().len(), 3);
+        assert_eq!(initial["active"]["tts_engine_id"], "usual");
+        assert_eq!(initial["stt_engines"].as_array().unwrap().len(), 2);
+        assert!(initial["stt_engines"][0].get("download").is_some() && initial["tts_engines"][0].get("download").is_some());
+        assert_eq!((&initial["active"]["stt_engine_id"], &initial["active"]["hears"]), (&json!("parakeet-ultra"), &json!("parakeet-ultra")));
+        assert_eq!(heard().unwrap(), "ultra heard it all");
 
         let mut patch = Map::new();
         patch.insert("stt_engine_id".to_string(), json!("parakeet-tdt-0.6b-v3"));
-        patch.insert("tts_engine_id".to_string(), json!("caramel-2"));
-        patch.insert("tts_url".to_string(), json!("http://127.0.0.1:8183/v1"));
-        patch.insert("tts_voice".to_string(), json!("caramel-2-male"));
-        patch.insert("tts_language".to_string(), json!("en"));
+        patch.insert("tts_engine_id".to_string(), json!("other"));
+        patch.insert("tts_voice".to_string(), json!("x-ann"));
+        patch.insert("tts_tone".to_string(), json!("happy"));
         patch.insert("ai_interruption_mode".to_string(), json!("coach_strict"));
 
-        let updated = rt.configure_voice_stack(&patch).expect("configure_voice_stack should succeed");
+        let updated = rt.configure_voice_stack(&patch, true).expect("configure_voice_stack should succeed");
         assert!(rt.voice_stack_gen() > gen0);
         assert_eq!(updated["active"]["stt_engine_id"], "parakeet-tdt-0.6b-v3");
-        assert_eq!(updated["active"]["tts_engine_id"], "caramel-2");
-        assert_eq!(updated["active"]["tts_url"], "http://127.0.0.1:8183/v1");
-        assert_eq!(updated["active"]["tts_voice"], "caramel-2-male");
+        assert_eq!(updated["active"]["tts_engine_id"], "other");
+        assert_eq!(updated["active"]["tts_voice"], "record:voice:x-ann");
+        assert_eq!(updated["active"]["tts_tone"], "happy");
         assert_eq!(updated["active"]["ai_interruption_mode"], "coach_strict");
 
         // Verify live hot-reload took effect immediately without restart!
-        assert_eq!(rt.stt_registry().active_engine_id(), "parakeet-tdt-0.6b-v3");
-        assert_eq!(rt.fast_reply().config.kokoro_url, "http://127.0.0.1:8183/v1");
-        assert_eq!(rt.fast_reply().config.default_voice, "caramel-2-male");
+        assert_eq!(heard().unwrap(), "v3 heard it all");
+        assert_eq!(rt.transcribe_so_far(&[0; 16_000], 0).unwrap().text, "v3 heard a part");
+        assert_eq!(rt.speaker().voice(), Some("record:voice:x-ann"));
         assert_eq!(rt.active_ai_interruption_mode().id, "coach_strict");
         assert_eq!(rt.active_ai_interruption_mode().max_interjection_words, 6);
 
         // Verify atomic persistence on disk.
         let disk = read_coordinator_config_at(&cfg_path);
-        assert_eq!(disk["tts_url"], "http://127.0.0.1:8183/v1");
+        assert_eq!(disk["tts_engine_id"], "other");
         assert_eq!(disk["ai_interruption_mode"], "coach_strict");
 
-        // Verify persisted stt_engine_id is restored on startup in a fresh VoiceRuntime.
+        // Verify what was picked is restored on startup in a fresh VoiceRuntime.
         let echo2 = Arc::new(TtsEchoTracker::from_roots(&[tmp.clone()]));
         let rt2 = VoiceRuntime::new_with_config_path(vec![tmp.clone()], echo2, cfg_path.clone());
-        assert_eq!(rt2.stt_registry().active_engine_id(), "parakeet-tdt-0.6b-v3");
-        assert_eq!(rt2.fast_reply().config.tts_language, "en");
+        assert_eq!(rt2.voice_stack_status()["active"]["stt_engine_id"], "parakeet-tdt-0.6b-v3");
+        assert_eq!(rt2.speaker().voice(), Some("record:voice:x-ann"));
 
-        // Unknown tts_engine_id must be rejected cleanly.
-        let mut bad_engine = Map::new();
-        bad_engine.insert("tts_engine_id".to_string(), json!("does-not-exist"));
-        assert!(rt.configure_voice_stack(&bad_engine).is_err());
+        // The picked one is away: the other one hears, and Settings and a new session say so.
+        *v3.is_here.lock().unwrap() = false;
+        let now = &rt.voice_stack_status()["active"];
+        assert_eq!((&now["stt_engine_id"], &now["hears"]), (&json!("parakeet-tdt-0.6b-v3"), &json!("parakeet-ultra")));
+        assert_eq!(now["hears_why"], "Parakeet v3 isn't on this Mac yet, so Parakeet Ultra writes down what you say.");
+        assert_eq!((heard().unwrap().as_str(), &rt.readiness_summary()["hears"]), ("ultra heard it all", &json!("parakeet-ultra")));
+        *ultra.is_here.lock().unwrap() = false;
+        assert_eq!(rt.readiness_summary()["hears"], Value::Null);
+        assert_eq!(heard().unwrap_err(), rt.voice_stack_status()["active"]["hears_why"].as_str().unwrap());
+        *v3.is_here.lock().unwrap() = true;
 
-        // SSRF & CRLF injection URLs must be rejected cleanly.
-        let mut bad_ssrf = Map::new();
-        bad_ssrf.insert("tts_url".to_string(), json!("http://169.254.169.254/latest/meta-data"));
-        assert!(rt.configure_voice_stack(&bad_ssrf).is_err());
+        // What can't speak or hear like that can't be picked, and nothing changes.
+        let row = |v: Value| v.as_object().unwrap().clone();
+        for (patch, why) in [
+            (json!({ "tts_engine_id": "does-not-exist" }), "Nobody who speaks is called does-not-exist."),
+            (json!({ "tts_engine_id": "off" }), "off isn't running on this Mac."),
+            (json!({ "stt_engine_id": "parakeet-ultra" }), "Parakeet Ultra isn't on this Mac yet."),
+            (json!({ "tts_voice": "x-cleo" }), "other has no voice called x-cleo."),
+            (json!({ "tts_tone": "angry" }), "other has no tone called angry."),
+        ] {
+            let refused = rt.configure_voice_stack(&row(patch), true).unwrap_err();
+            assert!(refused.starts_with(why), "{refused}");
+        }
+        assert_eq!(rt.speaker().voice(), Some("record:voice:x-ann"));
+        assert_eq!(rt.voice_settings_get()["tts_voice"], "record:voice:x-ann");
 
-        let mut bad_crlf = Map::new();
-        bad_crlf.insert("tts_url".to_string(), json!("http://127.0.0.1:8183/v1\r\nX-Injected: 1"));
-        assert!(rt.configure_voice_stack(&bad_crlf).is_err());
+        // Another engine has other voices.
+        let usual = &rt.configure_voice_stack(&row(json!({ "tts_engine_id": "usual" })), true).unwrap()["active"];
+        assert_eq!((&usual["tts_voice"], &usual["tts_tone"]), (&json!("record:voice:x-ben"), &json!("normal")));
+        assert!(read_coordinator_config_at(&cfg_path).get("tts_voice").is_none());
 
-        // Switching to system-say clears tts_url and sets native_macos_say backend.
-        let mut sys_patch = Map::new();
-        sys_patch.insert("tts_engine_id".to_string(), json!("system-say"));
-        let sys_updated = rt.configure_voice_stack(&sys_patch).expect("system-say should succeed");
-        assert_eq!(sys_updated["active"]["tts_engine_id"], "system-say");
-        assert_eq!(sys_updated["active"]["tts_backend"], "native_macos_say");
-        assert_eq!(sys_updated["active"]["tts_url"], "");
-        assert_eq!(rt.fast_reply().config.tts_backend, "native_macos_say");
-        assert_eq!(rt.fast_reply().config.kokoro_url, "");
+        // A server of the person's own is tried, and speaks from then on. An AI can neither change it nor take it away.
+        let sound = |it: &crate::endpoint_cfg::stand_in::Question| if it.what.ends_with("/audio/speech") { (200, b"RIFF".to_vec()) } else { (404, Vec::new()) };
+        let (mine, _) = server_at("127.0.0.1", sound);
+        let added = row(json!({ "kind": "tts", "id": "mine", "base_url": mine, "select": true }));
+        assert_eq!(rt.register_custom_voice_engine(&added, false).unwrap()["active"]["tts_engine_id"], "mine");
+        assert!(rt.register_custom_voice_engine(&added, false).is_err());
+        assert!(rt.register_custom_voice_engine(&added, true).is_ok());
+        assert!(rt.register_custom_voice_engine(&row(json!({ "kind": "tts", "id": "usual", "base_url": mine })), true).is_err());
+        let away = row(json!({ "kind": "tts", "id": "mine", "remove": true }));
+        assert!(rt.register_custom_voice_engine(&away, false).is_err());
+        assert_eq!(rt.register_custom_voice_engine(&away, true).unwrap()["active"]["tts_engine_id"], "usual");
+
+        // So does one that hears.
+        let words = |_: &crate::endpoint_cfg::stand_in::Question| (200, br#"{ "text": "my server heard it" }"#.to_vec());
+        let hears = row(json!({ "kind": "stt", "id": "ears", "base_url": server_at("127.0.0.1", words).0, "select": true }));
+        assert_eq!(rt.register_custom_voice_engine(&hears, false).unwrap()["active"]["hears"], "ears");
+        assert!(rt.register_custom_voice_engine(&hears, false).is_err());
+        assert_eq!(heard().unwrap(), "my server heard it");
+        assert!(rt.transcribe_so_far(&[0; 16_000], 0).is_none());
+        let away = row(json!({ "kind": "stt", "id": "ears", "remove": true }));
+        assert_eq!(rt.register_custom_voice_engine(&away, true).unwrap()["active"]["hears"], "parakeet-tdt-0.6b-v3");
+
+        // What is said leaves this Mac only when the person wants it, and then it says so.
+        if let Some(host) = elsewhere() {
+            let far = row(json!({ "kind": "tts", "id": "far", "base_url": server_at(&host, sound).0, "select": true }));
+            assert!(rt.register_custom_voice_engine(&far, false).is_err());
+            assert_eq!(rt.register_custom_voice_engine(&far, true).unwrap()["goes_to"], json!({ "speech": format!("your server at {host}") }));
+            let away = row(json!({ "kind": "tts", "id": "far", "remove": true }));
+            assert_eq!(rt.register_custom_voice_engine(&away, true).unwrap()["goes_to"], json!({}));
+            let far = row(json!({ "kind": "stt", "id": "far", "base_url": server_at(&host, words).0, "select": true }));
+            assert!(rt.register_custom_voice_engine(&far, false).is_err());
+            assert_eq!(rt.register_custom_voice_engine(&far, true).unwrap()["goes_to"], json!({ "voice": format!("your server at {host}") }));
+            let away = row(json!({ "kind": "stt", "id": "far", "remove": true }));
+            assert_eq!(rt.register_custom_voice_engine(&away, true).unwrap()["goes_to"], json!({}));
+        }
+
+        // So does what the person says.
+        let far = row(json!({ "kind": "voice_engine", "id": "far", "base_url": "wss://192.0.2.1:9/duplex", "wire_dialect": "openai_realtime_ws" }));
+        assert_eq!(rt.register_custom_voice_engine(&far, false).unwrap_err(), crate::endpoint_cfg::ONLY_THE_PERSON);
+        assert!(rt.register_custom_voice_engine(&far, true).is_ok());
+        assert!(rt.configure_voice_stack(&row(json!({ "voice_engine_id": "far" })), false).unwrap_err().starts_with("Only the person can pick this one"));
+        assert!(rt.configure_voice_stack(&row(json!({ "voice_engine_id": "far" })), true).is_ok());
+        let away = row(json!({ "kind": "voice_engine", "id": "far", "remove": true }));
+        assert_ne!(rt.register_custom_voice_engine(&away, true).unwrap()["active"]["voice_engine_id"], "far");
 
         // Register a brand-new custom voice engine into custom-voice-engines.json and activate it live!
-        let mut reg_req = Map::new();
-        reg_req.insert("kind".to_string(), json!("voice_engine"));
-        reg_req.insert("id".to_string(), json!("custom-test-cascade"));
-        reg_req.insert("label".to_string(), json!("Custom Test Cascade"));
-        reg_req.insert("base_url".to_string(), json!("http://127.0.0.1:11434/v1"));
-        reg_req.insert("model".to_string(), json!("custom-model:latest"));
-        reg_req.insert("select".to_string(), json!(true));
-        let reg_resp = rt.register_custom_voice_engine(&reg_req).expect("register_custom_voice_engine should succeed");
-        assert_eq!(reg_resp["active"]["voice_engine_id"], "custom-test-cascade");
-        let resolved = rt.resolve_voice_engine_entry(None).expect("must resolve custom engine");
-        assert_eq!(resolved["id"], "custom-test-cascade");
-        assert_eq!(resolved["wire_dialect"], "local_cascade_inproc");
-        assert_eq!(resolved["model"], "custom-model:latest");
+        let engine = json!({ "kind": "voice_engine", "id": "custom-duplex", "label": "Mine", "base_url": "ws://127.0.0.1:9/duplex", "wire_dialect": "openai_realtime_ws", "select": true });
+        let added = rt.register_custom_voice_engine(&row(engine), false).expect("register_custom_voice_engine should succeed");
+        assert_eq!(added["active"]["voice_engine_id"], "custom-duplex");
+        assert_eq!(rt.resolve_voice_engine_entry(None).expect("must resolve custom engine")["id"], "custom-duplex");
+        let thinks = json!({ "kind": "voice_engine", "id": "a", "base_url": "http://127.0.0.1:9/v1", "model": "b" });
+        assert!(rt.register_custom_voice_engine(&row(thinks), true).unwrap_err().contains("maker"), "it would be ignored");
+
+        // What the voice thinks with is picked and taken back, and an AI can't send the person's words to a company.
+        assert_eq!(added["active"]["thinks_with"]["pick"], Value::Null);
+        let kept = json!({ "thinks_with": "openai:a", "thinks_with_name": "A" });
+        merge_coordinator_config_at(&cfg_path, &row(kept)).unwrap();
+        let now = &rt.voice_stack_status()["active"]["thinks_with"];
+        assert_eq!((&now["name"], &now["company"]), (&json!("A"), &json!("OpenAI")));
+        assert_eq!(rt.voice_stack_status()["goes_to"], json!({ "words": "OpenAI" }));
+        fs::write(tmp.join("vision-endpoint.json"), r#"{"base_url":"https://looks.example.com/v1"}"#).unwrap();
+        assert_eq!(rt.goes_to()["pictures"], "your server at looks.example.com");
+        fs::write(tmp.join("vision-endpoint.json"), r#"{"base_url":"http://127.0.0.1:9/v1"}"#).unwrap();
+        assert_eq!(rt.goes_to(), json!({ "words": "OpenAI" }));
+        assert_eq!(rt.configure_voice_stack(&row(json!({ "thinks_with": null })), false).unwrap()["active"]["thinks_with"]["pick"], Value::Null);
+        assert!(read_coordinator_config_at(&cfg_path).get("thinks_with_name").is_none());
+        for (key, away) in [("thinks_with", "openai:a"), ("voice_engine_id", "openai_realtime_gpt_live")] {
+            assert!(rt.configure_voice_stack(&row(json!({ key: away })), false).is_err(), "{away}");
+        }
+
+        // A server the person added goes when they say so, and with it what was picked from it.
+        rt.register_custom_voice_engine(&row(json!({ "kind": "maker", "id": "mine", "base_url": "http://127.0.0.1:9/v1" })), false).unwrap();
+        let elsewhere = row(json!({ "kind": "maker", "id": "mine", "base_url": "http://127.0.0.1:10/v1" }));
+        assert!(rt.register_custom_voice_engine(&elsewhere, false).is_err(), "an AI can't put its own server in the place of this one");
+        assert!(rt.register_custom_voice_engine(&elsewhere, true).is_ok());
+        merge_coordinator_config_at(&cfg_path, &row(json!({ "thinks_with": "mine:a", "thinks_with_name": "A" }))).unwrap();
+        let away = row(json!({ "kind": "maker", "id": "mine", "remove": true }));
+        assert!(rt.register_custom_voice_engine(&away, false).is_err(), "an AI can't take it away");
+        assert_eq!(rt.register_custom_voice_engine(&away, true).unwrap()["active"]["thinks_with"]["pick"], Value::Null);
+        assert_eq!(read_custom_voice_engines_overlay(&custom_voice_engines_path_for(&cfg_path))["makers"], json!([]));
 
         let _ = fs::remove_dir_all(&tmp);
     }

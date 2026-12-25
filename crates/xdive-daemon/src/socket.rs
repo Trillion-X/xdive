@@ -668,21 +668,6 @@ pub fn dispatch_op(
             Ok(crate::doctor::dispatch_doctor_op(op, &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") })))
         }
-        "byo_models_load" => {
-            let val = Value::Object(req.clone());
-            let resp = crate::hub_ops::dispatch_hub_op("byo_models_load_file", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "byo_models_load failed" }));
-            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                Ok(resp)
-            } else {
-                Err(DaemonError::BadRequest(
-                    resp.get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("byo_models_load failed")
-                        .to_string(),
-                ))
-            }
-        }
         "set_actor_filter" => Ok(state.set_actor_filter(req)),
         "get_actor_filter" => Ok(state.get_actor_filter()),
         "decide_dispatch" => {
@@ -821,10 +806,10 @@ pub fn dispatch_op(
         "profile_get" => state.profile_stateful_op("get", req, kind),
         "voice_list_stack" => Ok(state.voice_runtime().voice_stack_status()),
         "voice_configure_stack" => state
-            .configure_voice_stack(req)
+            .configure_voice_stack(req, state.owner_token().is_none())
             .map_err(DaemonError::BadRequest),
         "voice_register_engine" => state
-            .register_voice_engine(req)
+            .register_voice_engine(req, state.owner_token().is_none())
             .map_err(DaemonError::BadRequest),
         "profile_rename" => state.profile_stateful_op("rename", req, kind),
         "profile_set_calibration" => state.profile_stateful_op("set_calibration", req, kind),
@@ -935,9 +920,6 @@ pub fn dispatch_op(
                 .surfaces_party()
                 .dispatch_party_or_drop_op(state, op, &prepared, client)
         }
-        "byo_models_list" => state.byo_models_stateful_op("list", req),
-        "byo_models_save" => state.byo_models_stateful_op("save", req),
-        "byo_models_remove" => state.byo_models_stateful_op("remove", req),
         "tour" => crate::tours::op(state, req, client),
         "mcp_validate_token" | "mcp_parse_http_bind" => {
             let val = Value::Object(req.clone());
@@ -1059,7 +1041,6 @@ pub fn dispatch_op(
                     "kicked": true,
                     "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
                     "words": crate::hub_ops::KICKED_REFUSAL_ERROR,
-                    "engine": "rust:kokoro",
                 }));
             }
             if state.is_actor_muted(client) {
@@ -1068,7 +1049,6 @@ pub fn dispatch_op(
                     "spoken": false,
                     "muted": true,
                     "words": "The person has muted you, so nobody heard that.",
-                    "engine": "rust:kokoro",
                 }));
             }
             // Who speaks is who is connected: nobody puts words beside somebody else's cursor.
@@ -1102,24 +1082,20 @@ pub fn dispatch_op(
                     "partial": false,
                 } }));
             }
-            let (ok, latency_ms, bytes) =
-                state
-                    .voice_runtime()
-                    .fast_reply()
-                    .speak_kokoro(aloud, resolved_voice.as_deref(), state.voice_volume(client), synthesize_only);
+            let spoken = state.say_aloud(aloud, resolved_voice.as_deref(), client, synthesize_only);
             let you = name.map(|name| format!(" You are {name} here.")).unwrap_or_default();
-            let words = match (synthesize_only, ok) {
-                (true, _) => json!({ "ok": ok, "bytes": bytes }).to_string(),
-                (_, true) => format!("They heard you, and saw your words beside your cursor.{you}"),
-                _ => format!("They see your words beside your cursor. Nobody heard them, because this computer has no voice yet.{you}"),
+            let words = match (synthesize_only, &spoken.why) {
+                (true, _) => json!({ "ok": spoken.ok, "bytes": spoken.bytes }).to_string(),
+                (_, None) => format!("They heard you, and saw your words beside your cursor.{you}"),
+                (_, Some(why)) if spoken.is_unsure => format!("They see your words beside your cursor, and may have heard them. {why}.{you}"),
+                (_, Some(why)) => format!("They see your words beside your cursor. Nobody heard them. {why}.{you}"),
             };
             Ok(json!({
-                "ok": ok,
-                "spoken": ok,
+                "ok": spoken.ok,
+                "spoken": spoken.ok,
                 "voice": resolved_voice,
-                "latency_ms": latency_ms,
-                "bytes": bytes,
-                "engine": "rust:kokoro",
+                "latency_ms": spoken.ms,
+                "bytes": spoken.bytes,
                 "words": words,
             }))
         }

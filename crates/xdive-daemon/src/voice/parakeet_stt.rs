@@ -1,9 +1,6 @@
 //! Pure-Rust local Parakeet TDT 0.6B v3 ONNX Speech-to-Text engine (`ort`).
 //!
-//! Prefers the compact **636 MB INT8** model installed at:
-//! - `~/Library/Application Support/xdive/models/parakeet-tdt-0.6b-v3-int8/`
-//!   (`encoder-model.int8.onnx` + `decoder_joint-model.int8.onnx` + `vocab.txt`)
-//! and falls back to the 2.37 GB FP32 HuggingFace cache (`istupakov/parakeet-tdt-0.6b-v3-onnx`).
+//! Takes the compact INT8 files (636 MB) of a folder when they are there, else the FP32 ones (2.37 GB).
 //!
 //! Uses pre-allocated reusable `DecoderScratch` buffers + zero-clone `TensorRef::from_array_view`
 //! on every TDT decoder step, plus static CoreML duration buckets (`[2s, 4s, 8s, 12s]`).
@@ -89,50 +86,6 @@ pub struct ParakeetSttEngine {
 }
 
 impl ParakeetSttEngine {
-    /// Discover Parakeet TDT ONNX model directory, **preferring 636 MB INT8 over 2.37 GB FP32**.
-    pub fn discover_dir() -> Option<PathBuf> {
-        if let Ok(env_dir) = std::env::var("XDIVE_PARAKEET_ONNX_DIR") {
-            let p = PathBuf::from(env_dir.trim());
-            if is_valid_parakeet_dir(&p) {
-                return Some(p);
-            }
-        }
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
-
-        // 1. Prefer compact 636 MB INT8 ONNX model installed in Application Support.
-        let int8_dir = home
-            .join("Library")
-            .join("Application Support")
-            .join("xdive")
-            .join("models")
-            .join("parakeet-tdt-0.6b-v3-int8");
-        if is_valid_parakeet_dir(&int8_dir) {
-            return Some(int8_dir);
-        }
-
-        // 2. Fallback to HuggingFace FP32 cache snapshot.
-        let snaps_root = home
-            .join(".cache")
-            .join("huggingface")
-            .join("hub")
-            .join("models--istupakov--parakeet-tdt-0.6b-v3-onnx")
-            .join("snapshots");
-        if let Ok(rd) = fs::read_dir(&snaps_root) {
-            let mut dirs: Vec<PathBuf> = rd
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| is_valid_parakeet_dir(p))
-                .collect();
-            dirs.sort();
-            if let Some(latest) = dirs.pop() {
-                return Some(latest);
-            }
-        }
-        None
-    }
-
     pub fn load(model_dir: &Path) -> Result<Self, String> {
         let (enc_path, dec_path, quantization) = resolve_model_files(model_dir)
             .ok_or_else(|| format!("no valid parakeet ONNX files in {}", model_dir.display()))?;
@@ -414,7 +367,7 @@ fn resolve_model_files(dir: &Path) -> Option<(PathBuf, PathBuf, String)> {
     None
 }
 
-fn is_valid_parakeet_dir(dir: &Path) -> bool {
+pub fn is_valid_parakeet_dir(dir: &Path) -> bool {
     resolve_model_files(dir).is_some()
 }
 
@@ -501,20 +454,12 @@ mod tests {
     }
 
     #[test]
-    fn static_coreml_buckets_and_int8_preferred_discovery() {
+    fn static_coreml_buckets() {
         assert_eq!(select_static_bucket_ms(500), 2000);
         assert_eq!(select_static_bucket_ms(2000), 2000);
         assert_eq!(select_static_bucket_ms(2500), 4000);
         assert_eq!(select_static_bucket_ms(7900), 8000);
         assert_eq!(select_static_bucket_ms(9000), 12000);
         assert_eq!(select_static_bucket_ms(30000), 12000);
-
-        // On this Mac, discover_dir() must prefer the 636 MB INT8 dir over 2.37 GB FP32 cache.
-        if let Some(dir) = ParakeetSttEngine::discover_dir() {
-            if dir.to_string_lossy().contains("parakeet-tdt-0.6b-v3-int8") {
-                let (_, _, q) = resolve_model_files(&dir).unwrap();
-                assert_eq!(q, "int8");
-            }
-        }
     }
 }

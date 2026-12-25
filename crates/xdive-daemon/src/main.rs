@@ -64,9 +64,8 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "serve" => {
-                // Compatible with BrainLaunch `serve --host ... --port ... --app-provider ...`
-            }
+            // Compatible with BrainLaunch `serve --host ... --port ...`
+            "serve" => {}
             "-h" | "--help" => {
                 print_usage();
                 return Ok(None);
@@ -102,12 +101,6 @@ fn parse_args() -> Result<Option<DaemonConfig>, String> {
                         .join(".xdive")
                         .join(format!("control-{}.sock", cfg.http_port));
                 }
-            }
-            "--app-provider" => {
-                cfg.app_provider = Some(
-                    args.next()
-                        .ok_or_else(|| "--app-provider requires a provider spec".to_string())?,
-                );
             }
             "--stt" | "--stt-language" | "--answer-routes" => {
                 let _ = args
@@ -421,9 +414,6 @@ fn main() {
         }
     };
 
-    if let Some(ref spec) = handle.state().config().app_provider {
-        eprintln!("xdive-daemon provider={spec}");
-    }
     if let Ok(app_keys) = std::env::var("XDIVE_APP_KEYS")
         .or_else(|_| std::env::var("FREEFALL_APP_KEYS"))
     {

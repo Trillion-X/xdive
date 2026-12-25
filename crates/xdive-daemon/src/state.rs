@@ -11,6 +11,7 @@
 //!   and Decide-Once policy evaluation delegated to `libaction_gate.dylib` `auto_approve_op_json`.
 
 use crate::on_your_screen::{Keep, Kept};
+use crate::voice::speaks_with::Spoken;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -1880,7 +1881,6 @@ pub struct DaemonConfig {
     pub actor_discovery_dylib: Option<PathBuf>,
     pub token: Option<String>,
     pub owner_token: Option<String>,
-    pub app_provider: Option<String>,
     pub screen_layer_dir: Option<PathBuf>,
     pub screen_layer_url_file: Option<PathBuf>,
     pub enable_native_engines: bool,
@@ -1909,7 +1909,6 @@ impl Default for DaemonConfig {
             actor_discovery_dylib: None,
             token: None,
             owner_token: None,
-            app_provider: None,
             screen_layer_dir: None,
             screen_layer_url_file: None,
             enable_native_engines: true,
@@ -2110,7 +2109,6 @@ struct InnerState {
     profiles: Map<String, Value>,
     active_profile_id: Option<String>,
     voice_gate_enabled: bool,
-    byo_models_store: Value,
 }
 
 pub struct DaemonState {
@@ -2208,10 +2206,6 @@ impl DaemonState {
                 (p, a, vg)
             })
             .unwrap_or_else(|| (Map::new(), None, true));
-        let init_byo_store = data_dir
-            .as_deref()
-            .and_then(|d| crate::hub_ops::byo_models_load_file(&d.join("byo-models.json")).ok())
-            .unwrap_or_else(|| json!({ "schema_version": 1, "models": [] }));
         let resolved_data_dir = data_dir.clone().unwrap_or_else(|| {
             std::env::var_os("HOME")
                 .map(PathBuf::from)
@@ -2292,7 +2286,6 @@ impl DaemonState {
                 profiles: init_profiles,
                 active_profile_id: init_active_profile,
                 voice_gate_enabled: init_voice_gate,
-                byo_models_store: init_byo_store,
             }),
             litert_coreai: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             tts_echo: Arc::clone(&tts_echo),
@@ -2561,8 +2554,8 @@ impl DaemonState {
         self.voice_runtime.hear(&self.chats().names_of_listener(called, client), most, stop)
     }
 
-    pub fn configure_voice_stack(&self, patch: &Map<String, Value>) -> Result<Value, String> {
-        let updated = self.voice_runtime.configure_voice_stack(patch)?;
+    pub fn configure_voice_stack(&self, patch: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
+        let updated = self.voice_runtime.configure_voice_stack(patch, by_person)?;
         self.broadcast_ws(&json!({
             "type": "voice_stack:updated",
             "voice_stack": updated,
@@ -2570,8 +2563,8 @@ impl DaemonState {
         Ok(updated)
     }
 
-    pub fn register_voice_engine(&self, payload: &Map<String, Value>) -> Result<Value, String> {
-        let updated = self.voice_runtime.register_custom_voice_engine(payload)?;
+    pub fn register_voice_engine(&self, payload: &Map<String, Value>, by_person: bool) -> Result<Value, String> {
+        let updated = self.voice_runtime.register_custom_voice_engine(payload, by_person)?;
         self.broadcast_ws(&json!({
             "type": "voice_stack:updated",
             "voice_stack": updated,
@@ -2611,7 +2604,6 @@ impl DaemonState {
             "uptime_ms": self.started_at.elapsed().as_millis() as u64,
             "http_url": self.http_url(),
             "socket_path": self.config.socket_path.display().to_string(),
-            "app_provider": self.config.app_provider,
             "native_engines": status["native_engines"],
             "actors_count": status["actors"],
             "decisions_count": self.list_decisions(None)["decisions"].as_array().map(|a| a.len()).unwrap_or(0),
@@ -4187,10 +4179,7 @@ impl DaemonState {
             .and_then(in_env)
             .or_else(|| text("base_url").or_else(|| text("default_endpoint")).map(String::from));
         match endpoint {
-            Some(url) => {
-                let url = url.strip_prefix("ws").map(|rest| format!("http{rest}")).unwrap_or(url);
-                (!crate::voice::fast_reply::is_loopback_url_reachable(&url, 15)).then(|| "Its server is not running".to_string())
-            }
+            Some(url) => (!crate::endpoint_cfg::is_there(&url)).then(|| "Its server is not running".to_string()),
             None => Some("Not set up on this Mac".to_string()),
         }
     }
@@ -4865,7 +4854,7 @@ impl DaemonState {
         let doc = json!({ "volume": volume, "actors": actors });
         fs::write(self.voice_volume_path(), doc.to_string()).map_err(|e| format!("cannot save the volume: {e}"))?;
         let speaking = self.voice_line_actor.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        self.voice_runtime().fast_reply().set_playing_volume(self.voice_volume(speaking.as_deref()));
+        self.voice_runtime().speaker().set_volume(self.voice_volume(speaking.as_deref()));
         Ok(json!({ "ok": true, "volume": volume, "actors": doc["actors"] }))
     }
 
@@ -4879,6 +4868,13 @@ impl DaemonState {
         let level = |v: Option<&Value>| v.and_then(Value::as_f64).unwrap_or(1.0).clamp(0.0, 1.0);
         let own = actor.and_then(|id| doc.get("actors")?.get(id.to_lowercase()));
         level(doc.get("volume")) * level(own)
+    }
+
+    /// Says it in the picked voice, or in `voice`, as loud as the person wants `actor` (`None`: xdive itself), and shows them when
+    /// nobody can.
+    pub fn say_aloud(&self, words: &str, voice: Option<&str>, actor: Option<&str>, silently: bool) -> Spoken {
+        let volume = self.voice_volume(actor);
+        self.voice_runtime().speaker().say(words, voice, volume, silently).shown(self.computer_rpc())
     }
 
     pub fn is_actor_muted(&self, actor_id: Option<&str>) -> bool {
@@ -5249,8 +5245,8 @@ impl DaemonState {
             .unwrap_or_default();
         let voice_choices: Vec<crate::identities::VoiceChoice> = self
             .voice_runtime()
-            .fast_reply()
-            .fetch_voices()
+            .speaker()
+            .voices()
             .into_iter()
             .filter_map(|v| {
                 let id = v.get("id").and_then(|x| x.as_str())?;
@@ -6019,6 +6015,7 @@ impl DaemonState {
                         let prompt_bg = text.to_string();
                         let search_path_bg = sp.clone();
                         let voice_rt = self.voice_runtime().clone();
+                        let app = self.computer_rpc().clone();
                         let http_port = *self.actual_http_port.read().unwrap_or_else(|e| e.into_inner());
                         let _ = std::thread::Builder::new()
                             .name(format!("xdive-peer-cli-{}", peer_id_bg))
@@ -6132,7 +6129,7 @@ impl DaemonState {
                                     }
                                 }
                                 if voice_rt.voice_settings_get()["speak_replies"] != false {
-                                    let _ = voice_rt.fast_reply().speak_kokoro(&spoken_clip, voice_bg.as_deref(), volume_bg, false);
+                                    voice_rt.speaker().say(&spoken_clip, voice_bg.as_deref(), volume_bg, false).shown(&app);
                                 }
                             });
                         receipts.push(json!({
@@ -9386,7 +9383,7 @@ impl DaemonState {
         )
     }
 
-    // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate, BYO)
+    // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate)
 
     fn data_dir_path(&self) -> Option<PathBuf> {
         self.config
@@ -9480,28 +9477,6 @@ impl DaemonState {
             "updated_sessions": 0,
         }))
     }
-
-    pub fn byo_models_stateful_op(
-        &self,
-        action: &str,
-        req: &Map<String, Value>,
-    ) -> Result<Value, DaemonError> {
-        let mut guard = self.inner.write().unwrap();
-        let out = crate::hub_lifecycle::byo_state_op(action, &guard.byo_models_store, req, None)
-            .map_err(DaemonError::BadRequest)?;
-        if out.get("changed").and_then(|v| v.as_bool()) == Some(true) {
-            if let Some(next_store) = out.get("store") {
-                guard.byo_models_store = next_store.clone();
-                if let Some(dir) = self.data_dir_path() {
-                    let _ = crate::hub_ops::byo_models_save_file(
-                        &dir.join("byo-models.json"),
-                        &guard.byo_models_store,
-                    );
-                }
-            }
-        }
-        Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
-    }
 }
 
 #[cfg(test)]
@@ -9518,6 +9493,43 @@ mod unit_tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn who_speaks_out_loud_is_told_when_nobody_heard_it_and_so_is_the_person() {
+        let dir = std::env::temp_dir().join(format!("xdive-say-aloud-{}", std::process::id()));
+        let data = dir.join("tools/talk-to-my-ais-by-voice/read-data");
+        fs::create_dir_all(&data).unwrap();
+        let is_gone = Arc::new(AtomicBool::new(false));
+        let gone = Arc::clone(&is_gone);
+        let how = move |_: &crate::endpoint_cfg::stand_in::Question| (if gone.load(Ordering::Acquire) { 500 } else { 200 }, b"{}".to_vec());
+        let (url, asked) = crate::endpoint_cfg::stand_in::server_at("127.0.0.1", how);
+        // It knows only this voice: a real one may run on this computer, and nothing is ever heard of a test.
+        let engines = json!({ "default_selection_policy": { "fallback_engine_id": "test" }, "engines": [{ "id": "test", "label": "Test", "default_base_url": url }] });
+        fs::write(data.join("tts-engines.json"), engines.to_string()).unwrap();
+        let mut cfg = DaemonConfig::default();
+        cfg.enable_native_engines = false;
+        cfg.auto_approve_rules_path = dir.join("rules.json");
+        let mut state = DaemonState::new(cfg);
+        let echo = Arc::clone(state.tts_echo());
+        state.voice_runtime = Arc::new(crate::voice::VoiceRuntime::new_with_config_path(vec![dir.clone()], echo, dir.join("voice-config.json")));
+        let state = Arc::new(state);
+        let (app, shown) = mpsc::channel();
+        state.computer_rpc().attach_session("app", app);
+        state.set_voice_volume(json!({ "volume": 0.5 }).as_object().unwrap()).unwrap();
+        let say = |words: &str| {
+            let said = crate::socket::dispatch_op(&state, "say", json!({ "text": words, "voice": "ann" }).as_object().unwrap(), None, None).unwrap();
+            json!([said["spoken"], said["words"]])
+        };
+
+        assert_eq!(say("Hello."), json!([true, "They heard you, and saw your words beside your cursor."]));
+        let line = asked.lock().unwrap().iter().find(|it| it.what.ends_with("/audio/say")).unwrap().json();
+        assert_eq!(line, json!({ "input": "Hello.", "voice": "ann", "volume": 0.5 }));
+        is_gone.store(true, Ordering::Release);
+        assert_eq!(say("Hello?"), json!([false, "They see your words beside your cursor. Nobody heard them. Test gave no sound."]));
+        let told: Vec<Value> = shown.try_iter().map(|it: String| serde_json::from_str::<Value>(&it).unwrap()).filter(|it| it["type"] == "error").map(|it| it["data"]["message"].clone()).collect();
+        assert_eq!(told, ["Test gave no sound, so I can't say it out loud. You can change that in Settings > Voice."]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

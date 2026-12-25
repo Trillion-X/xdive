@@ -60,7 +60,9 @@ impl Service {
         fs::create_dir_all(&dir).unwrap();
         let (voice, spoken) = a_voice();
         let settings = dir.join("voice-config.json");
-        fs::write(&settings, json!({ "tts_url": voice, "speak_replies": true }).to_string()).unwrap();
+        let own = json!({ "tts_engines": [{ "id": "here", "label": "Here", "default_base_url": voice }] });
+        fs::write(dir.join("custom-voice-engines.json"), own.to_string()).unwrap();
+        fs::write(&settings, json!({ "tts_engine_id": "here", "speak_replies": true }).to_string()).unwrap();
         let config = DaemonConfig {
             socket_path: dir.join("c.sock"),
             http_port: 0,

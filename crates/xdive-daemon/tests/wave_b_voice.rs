@@ -305,6 +305,7 @@ fn wave_b_ws_session_handshake_hmac_clock_sync_reply_and_protocol_events() {
     assert_eq!(created["data"]["engine"], "rust");
     assert_eq!(created["data"]["owner"], true);
     assert_eq!(created["data"]["voice_local"], true);
+    assert_eq!(created["data"]["goes_to"], json!({}), "nothing is picked, so nothing leaves this Mac");
 
     // Expect initial actors.updated, agents.updated, placed.updated, mic.state
     let mic = ws_read_until_type(&mut ws, "mic.state", 8);
@@ -452,19 +453,19 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
     let pcm_16k = state.resample_pcm16(&wav_pcm, wav_rate, 16_000);
     assert!(pcm_16k.len() > 8000, "synthesized speech too short: {}", pcm_16k.len());
 
-    // 3. Direct Parakeet TDT 0.6B v3 ONNX benchmark on real synthesized speech!
-    let parakeet = state.voice_runtime().parakeet_stt().expect("load parakeet onnx");
+    // 3. Whoever hears on this Mac, on real synthesized speech!
+    let ears = state.voice_runtime();
     // Warmup + measured pass
-    let stt1 = parakeet.transcribe_16k(&pcm_16k).expect("parakeet transcribe 1");
-    let stt2 = parakeet.transcribe_16k(&pcm_16k).expect("parakeet transcribe 2");
+    let stt1 = ears.transcribe_16k(&pcm_16k).expect("transcribe 1");
+    let stt2 = ears.transcribe_16k(&pcm_16k).expect("transcribe 2");
     eprintln!(
-        "[wave-b-e2e] Parakeet ONNX ({}) cold={:.1}ms warm={:.1}ms audio={}ms text={:?}",
+        "[wave-b-e2e] {} cold={:.1}ms warm={:.1}ms audio={}ms text={:?}",
         stt2.engine, stt1.latency_ms, stt2.latency_ms, stt2.audio_duration_ms, stt2.text
     );
     let lower_txt = stt2.text.to_lowercase();
     assert!(
         lower_txt.contains("two") || lower_txt.contains("2") || lower_txt.contains("plus"),
-        "Parakeet ONNX transcript unexpected: {:?}",
+        "transcript unexpected: {:?}",
         stt2.text
     );
 
@@ -554,15 +555,14 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
     let potion = state.voice_runtime().potion_classifier();
     let dec = route_voice_turn(&state, potion.as_deref(), &profile, "What is two plus two?");
     let mut clauses = Vec::new();
-    let outcome = state.voice_runtime().fast_reply().execute_turn(
+    let outcome = xdive_daemon::voice::fast_reply::execute_turn(
         &state,
-        "wave-b-e2e-session",
-        None,
         &dec,
-        None,
         &tts_playing,
         &cancel,
         true, // synthesize_only_tts=true so test stays silent
+        None,
+        "live_duplex",
         |c| clauses.push(c.to_string()),
     );
     eprintln!(
@@ -572,6 +572,29 @@ fn wave_b_live_e2e_pcm16_silero_parakeet_potion_splash_kokoro_over_ws() {
     assert!(outcome.fast_spoke);
     assert!(!clauses.is_empty());
 
+    handle.stop();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The app sends its voice menu each time it connects. What was picked in Settings since then stays.
+#[test]
+fn an_old_pick_in_the_voice_menu_does_not_undo_a_newer_one_in_settings() {
+    let (dir, cfg) = temp_config("voice-menu", None);
+    let mut handle = DaemonHandle::start(cfg).expect("start daemon");
+    let state = Arc::clone(handle.state());
+    let mut ws = ws_connect(handle.http_addr(), "/v1/session");
+    ws_send_json(&mut ws, &json!({ "type": "session.create", "data": { "client": "test", "mode": "background", "sample_rate": 16000 } }));
+    let _ = ws_read_until_type(&mut ws, "session.created", 6);
+    let mut menu_says = |voice: &str| {
+        ws_send_json(&mut ws, &json!({ "type": "voices.set", "data": { "agents": { "xdive": voice, "somebody": "else" } } }));
+        ws_send_json(&mut ws, &json!({ "type": "ping", "ts": 1.0 }));
+        let _ = ws_read_until_type(&mut ws, "pong", 20);
+        state.voice_runtime().voice_settings_get()["tts_voice"].clone()
+    };
+    assert_eq!(menu_says("ann"), "ann");
+    state.voice_runtime().voice_settings_set(json!({ "tts_voice": "ben" }).as_object().unwrap()).unwrap();
+    assert_eq!(menu_says("ann"), "ben");
+    assert_eq!(menu_says("cleo"), "cleo");
     handle.stop();
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -614,14 +637,12 @@ fn l101_vad_start_during_active_tts_never_kills_kokoro_and_session_sets_vqe_back
 
     // Only this daemon speaks to the mock server: other tests run beside it.
     let (dir, cfg) = temp_config("l101-no-self-kill", None);
-    std::fs::write(
-        dir.join("voice-config.json"),
-        json!({ "tts_url": format!("http://{mock_addr}/v1") }).to_string(),
-    )
-    .unwrap();
+    let mock = json!({ "id": "mock", "default_base_url": format!("http://{mock_addr}/v1") });
+    std::fs::write(dir.join("custom-voice-engines.json"), json!({ "tts_engines": [mock] }).to_string()).unwrap();
+    std::fs::write(dir.join("voice-config.json"), json!({ "tts_engine_id": "mock" }).to_string()).unwrap();
     let mut handle = DaemonHandle::start(cfg).expect("start daemon");
     let state = Arc::clone(handle.state());
-    assert_eq!(state.voice_runtime().fast_reply().config.kokoro_url, format!("http://{mock_addr}/v1"));
+    assert_eq!(state.voice_runtime().voice_stack_status()["active"]["tts_engine_id"], "mock");
 
     // 1. Connect WS and declare `vqe_backend: "software-ducking-only"` in `session.create`.
     let mut ws = ws_connect(handle.http_addr(), "/v1/session");
@@ -679,7 +700,7 @@ fn l101_vad_start_during_active_tts_never_kills_kokoro_and_session_sets_vqe_back
     assert_eq!(
         stop_hits.load(Ordering::Acquire),
         0,
-        "VadEvent::Start during active TTS MUST NOT call stop_kokoro_playback()"
+        "VadEvent::Start during active TTS MUST NOT stop the voice"
     );
 
     // 4. Verify live vqe_backend update via client.state switches to voice-processing-io!

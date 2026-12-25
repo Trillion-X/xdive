@@ -38,23 +38,26 @@ public struct IconButtonSizes: Codable, Sendable, Equatable {
     public var compact: IconButtonSize
     public var small: IconButtonSize
     public var large: IconButtonSize
+    public var big: IconButtonSize
 }
 
 public struct IconButtonInk: Codable, Sendable, Equatable {
     public var rest: LookColour
     public var hover: LookColour
-    /// The symbol of a button that is on or open.
-    public var active: LookColour
     /// Text on the primary face.
     public var primary: LookColour
-    /// The destructive symbol while hovered.
-    public var destructiveHover: LookColour
+    /// A button that takes something away, its words and its symbol.
+    public var destructive: LookColour
     public var shortcut: LookColour
 }
 
 public struct IconButtonWell: Codable, Sendable, Equatable {
     public var rest: LookColour
+    /// Behind a symbol without words: nothing, until the pointer comes.
+    public var alone: LookColour
     public var hover: LookColour
+    public var destructive: LookColour
+    public var destructiveHover: LookColour
 }
 
 /// One button that holds a symbol, words or both. Its spoken name is always given; `title` is the visible words.
@@ -67,7 +70,7 @@ public struct IconButton: View {
         case secondary
         /// Toolbars, rows and close buttons: flat, raised only while on or open.
         case subtle
-        /// Removes something: raised, and the symbol turns red on hover.
+        /// Takes something away: flat and quietly red, so it never stands out more than the answer beside it.
         case destructive
     }
 
@@ -78,6 +81,8 @@ public struct IconButton: View {
         case small
         /// 24 points square, the largest of the icon-only buttons.
         case large
+        /// The answers of a big question.
+        case big
     }
 
     public var name: String
@@ -306,6 +311,7 @@ public struct IconButtonDrawing: View {
         case .compact: return sizes.compact
         case .small: return sizes.small
         case .large: return sizes.large
+        case .big: return sizes.big
         }
     }
 
@@ -317,7 +323,7 @@ public struct IconButtonDrawing: View {
             } else if let symbol {
                 let drawn = Image(systemName: symbol)
                     .font(.system(size: CGFloat(iconSize ?? sizes.iconSize), weight: .named(sizes.iconWeight)))
-                    .foregroundStyle(symbolStyle(rows.ink, ink: ink, lit: rows.symbolsMove ? lit(symbol) : nil))
+                    .foregroundStyle(symbolStyle(ink, lit: rows.symbolsMove ? lit(symbol) : nil))
                 if rows.symbolsMove {
                     drawn
                         .litEdges(lit(symbol), look, scheme)
@@ -362,15 +368,15 @@ public struct IconButtonDrawing: View {
         (hovered && enabled) || isOpen ? look.rows(IconMotionLook.self).moves(of: symbol).lit : nil
     }
 
-    private func symbolStyle(_ rows: IconButtonInk, ink: Color, lit: IconMotionLook.Lit?) -> AnyShapeStyle {
+    private func symbolStyle(_ ink: Color, lit: IconMotionLook.Lit?) -> AnyShapeStyle {
         if let lit { return AnyShapeStyle(lit.gradient(look, scheme)) }
-        return AnyShapeStyle((hovered ? hoverTint : nil) ?? tint ?? (isActive && variant != .primary ? look.colour(rows.active, scheme: scheme) : ink))
+        return AnyShapeStyle((hovered ? hoverTint : nil) ?? tint ?? ink)
     }
 
     /// Ink for the symbol and words. Hover counts even when the button is disabled, as the voice app's copy always did.
     private func inkColour(_ ink: IconButtonInk) -> Color {
         if variant == .primary { return look.colour(ink.primary, scheme: scheme) }
-        if variant == .destructive && hovered { return look.colour(ink.destructiveHover, scheme: scheme) }
+        if variant == .destructive { return look.colour(ink.destructive, scheme: scheme) }
         let bright = variant != .subtle || hovered || isActive || isOpen
         return look.colour(bright ? ink.hover : ink.rest, scheme: scheme)
     }
@@ -382,13 +388,19 @@ public struct IconButtonDrawing: View {
         switch variant {
         case .primary:
             TactileButtonFace(primary: true, cornerRadius: radius)
-        case .secondary, .destructive:
+        case .secondary:
             TactileButtonFace(cornerRadius: radius)
         case .subtle where raised:
             TactileButtonFace(cornerRadius: radius)
         case .subtle:
-            RoundedRectangle(cornerRadius: radius, style: .continuous).fill(look.colour(pointerOver ? rows.well.hover : rows.well.rest, scheme: scheme))
+            flat(pointerOver ? rows.well.hover : title == nil ? rows.well.alone : rows.well.rest, radius)
+        case .destructive:
+            flat(pointerOver ? rows.well.destructiveHover : rows.well.destructive, radius)
         }
+    }
+
+    private func flat(_ fill: LookColour, _ radius: CGFloat) -> some View {
+        RoundedRectangle(cornerRadius: radius, style: .continuous).fill(look.colour(fill, scheme: scheme))
     }
 }
 

@@ -1,7 +1,9 @@
 {
-  "about": "What `xdive-daemon speech-model install` downloads so a Mac can hear and speak: each file pinned to one revision and checked against its SHA-256. They go to ~/Library/Application Support/xdive/models. `gives` is what a group is for; a group this Mac already has is not downloaded again. `voice_bytes` is what the voice program then gets itself (tools/voice-local-server/do-work/xdive-voice), pinned and checked by FluidAudio.",
+  "about": "What `xdive-daemon speech-model install` downloads so a Mac can hear and speak: each file pinned to one revision and checked against its SHA-256. They go to ~/Library/Application Support/xdive/models. `gives` is what a group is for; a group this Mac already has is not downloaded again. `hears` and `speaks` name whose files they are, in voice-engines.json and tts-engines.json. `voice_bytes` is what the voice program then gets itself (tools/voice-local-server/do-work/xdive-voice), pinned and checked by FluidAudio.",
   "models": {
     "parakeet:v3": {
+      "hears": "parakeet-tdt-0.6b-v3",
+      "speaks": "kokoro-82m",
       "remove": ["parakeet-tdt-0.6b-v3-int8", "kokoro-voice"],
       "voice_bytes": 164000000,
       "groups": [

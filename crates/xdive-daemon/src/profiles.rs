@@ -825,7 +825,7 @@ pub fn dispatch_profile_op(op: &str, req: &Value) -> Option<Value> {
             Some(json!({ "ok": true, "result": validate_profile_canonical(profile, rdd) }))
         }
         "profile_tts_config" => {
-            let engine_id = req.get("engine_id").and_then(|v| v.as_str()).unwrap_or("caramel-2");
+            let engine_id = req.get("engine_id").and_then(|v| v.as_str()).unwrap_or_default();
             let rdd = req.get("read_data_dir").and_then(|v| v.as_str());
             match get_tts_engine_config(engine_id, rdd) {
                 Ok(engine) => Some(json!({ "ok": true, "engine": engine })),
@@ -1108,15 +1108,12 @@ pub fn summarize_profile(
 // ------------------------------------------------------------------ Canonical Schema-Driven Engine (V80-4, zero Node spawns)
 
 fn canonical_tts_registry_for_profiles() -> (String, Value) {
-    let manifest: Value = serde_json::from_str(
-        include_str!("../../../tools/talk-to-my-ais-by-voice/read-data/tts-engines.json"),
-    )
-    .unwrap_or_else(|_| json!({}));
+    let manifest: Value = serde_json::from_str(crate::voice::EMBEDDED_FALLBACK_TTS_ENGINES_JSON).unwrap_or_else(|_| json!({}));
     let default_id = manifest
         .get("default_selection_policy")
         .and_then(|p| p.get("desktop_macos_arm64").or_else(|| p.get("fallback_engine_id")))
         .and_then(|v| v.as_str())
-        .unwrap_or("system-say")
+        .unwrap_or_default()
         .to_string();
     let mut map = Map::new();
     if let Some(arr) = manifest.get("engines").and_then(|v| v.as_array()) {
@@ -1307,7 +1304,7 @@ pub fn get_tts_engine_config(engine_id: &str, read_data_dir: Option<&str>) -> Re
     let def_id = schema
         .get("default_tts_engine")
         .and_then(|v| v.as_str())
-        .unwrap_or("caramel-2");
+        .unwrap_or_default();
     let clean = engine_id.trim();
     let id = if clean.is_empty() { def_id } else { clean };
     let engines = schema.get("tts_engines").and_then(|v| v.as_object());
@@ -1491,7 +1488,7 @@ pub fn create_profile_canonical(
             schema
                 .get("default_tts_engine")
                 .and_then(|v| v.as_str())
-                .unwrap_or("caramel-2")
+                .unwrap_or_default()
         });
     let tts_config = get_tts_engine_config(tts_engine_id, read_data_dir)?;
     let def_tone = tts_config
@@ -1751,7 +1748,7 @@ pub fn update_calibration_canonical(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .or_else(|| prev_vs.and_then(|v| v.get("preferred_tts_engine")).and_then(|v| v.as_str()).filter(|s| !s.is_empty()))
-                .unwrap_or_else(|| schema.get("default_tts_engine").and_then(|v| v.as_str()).unwrap_or("caramel-2"));
+                .unwrap_or_else(|| schema.get("default_tts_engine").and_then(|v| v.as_str()).unwrap_or_default());
             let tts_config = get_tts_engine_config(eng_id, read_data_dir)?;
             let tone = data_map
                 .get("tts_tone")

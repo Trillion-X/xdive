@@ -365,6 +365,12 @@ fn handle_desk_sse(
     state.unsubscribe_ws(sub_id);
 }
 
+/// Whether the app this service belongs to asks, so the person did it. A service that somebody started by hand belongs to nobody.
+fn is_its_app(state: &DaemonState, req: &HttpRequest) -> bool {
+    let shown: Vec<String> = req.headers.get("authorization").cloned().into_iter().collect();
+    state.owner_token().is_none_or(|token| crate::mcp_ops::check_bearer_auth(&shown, &format!("Bearer {token}")))
+}
+
 /// An AI at the web address (`mcp_web.rs`): a call, or its goodbye.
 fn answer_web_ai(state: &DaemonState, req: &HttpRequest) -> crate::screen_pages::RawHttpResponse {
     let failed = |status: u16, code: i64, why: &str| (status, Some(json!({ "jsonrpc": "2.0", "id": null, "error": { "code": code, "message": why } })), None);
@@ -1609,45 +1615,19 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
             let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
                 return (400, json!({ "ok": false, "error": "invalid JSON body" }));
             };
-            match state.configure_voice_stack(&map) {
+            match state.configure_voice_stack(&map, is_its_app(state, req)) {
                 Ok(v) => (200, v),
                 Err(msg) => (400, json!({ "ok": false, "error": msg })),
             }
         }
+        ("GET", "/v1/voice-stack/thinks-with") | ("GET", "/api/voice-stack/thinks-with") => (200, crate::voice::thinks_with::offered(state)),
         ("POST", "/v1/voice-stack/register") | ("POST", "/api/voice-stack/register") => {
             let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
                 return (400, json!({ "ok": false, "error": "invalid JSON body" }));
             };
-            match state.register_voice_engine(&map) {
+            match state.register_voice_engine(&map, is_its_app(state, req)) {
                 Ok(v) => (200, v),
                 Err(msg) => (400, json!({ "ok": false, "error": msg })),
-            }
-        }
-        ("GET", "/v1/byo/models") | ("GET", "/api/byo/models") => {
-            match state.byo_models_stateful_op("list", &serde_json::Map::new()) {
-                Ok(v) => (200, v),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            }
-        }
-        ("POST", "/v1/byo/models") | ("POST", "/api/byo/models") => {
-            let Ok(Value::Object(map)) = serde_json::from_slice::<Value>(&req.body) else {
-                return (400, json!({ "ok": false, "error": "invalid JSON body" }));
-            };
-            match state.byo_models_stateful_op("save", &map) {
-                Ok(v) => (200, v),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
-            }
-        }
-        ("DELETE", "/v1/byo/models") | ("DELETE", "/api/byo/models") => {
-            let mut map = serde_json::Map::new();
-            if let Ok(Value::Object(body_map)) = serde_json::from_slice::<Value>(&req.body) {
-                map = body_map;
-            } else if let Some(id) = req.query.get("id") {
-                map.insert("id".to_string(), Value::String(id.clone()));
-            }
-            match state.byo_models_stateful_op("remove", &map) {
-                Ok(v) => (200, v),
-                Err(e) => (e.http_status(), json!({ "ok": false, "error": e.message() })),
             }
         }
         ("POST", "/v1/mcp/validate-token") | ("POST", "/api/mcp/validate-token") => {
@@ -1876,8 +1856,8 @@ fn route_http(state: &Arc<DaemonState>, req: &HttpRequest) -> (u16, Value) {
         | (_, "/api/voice-stack")
         | (_, "/v1/voice-stack/register")
         | (_, "/api/voice-stack/register")
-        | (_, "/v1/byo/models")
-        | (_, "/api/byo/models")
+        | (_, "/v1/voice-stack/thinks-with")
+        | (_, "/api/voice-stack/thinks-with")
         | (_, "/mcp")
         | (_, "/v1/mcp/validate-token")
         | (_, "/api/mcp/validate-token")
@@ -2540,13 +2520,20 @@ mod context_http_tests {
         let seq = HTTP_TEST_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("xvs-{}-{seq}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
+        let voices = |_: &crate::endpoint_cfg::stand_in::Question| (200, br#"{ "voices": ["mine-ann", "mine-ben"] }"#.to_vec());
+        let mine = json!({ "id": "mine", "label": "Mine", "default_base_url": crate::endpoint_cfg::stand_in::server_at("127.0.0.1", voices).0 });
+        std::fs::write(dir.join("custom-voice-engines.json"), json!({ "tts_engines": [mine] }).to_string()).unwrap();
         let mut cfg = crate::state::DaemonConfig::default();
         cfg.enable_native_engines = false;
         cfg.http_port = 0;
         cfg.socket_path = dir.join("c.sock");
         cfg.auto_approve_rules_path = dir.join("rules.json");
+        cfg.owner_token = Some("o".repeat(64));
         let mut handle = crate::DaemonHandle::start(cfg).expect("start daemon");
         let addr = handle.http_addr();
+
+        let hearer = crate::voice::hears_with::stand_in::Hearer::new("v3", true);
+        handle.state().voice_runtime().stt_registry().stand_in("parakeet-tdt-0.6b-v3", hearer);
 
         // 1. GET /api/voice-stack returns dynamic STT, TTS, AI interruption modes & active state.
         let (g_code, _, g_body) = raw_http_call(addr, "GET", "/api/voice-stack", &[], "");
@@ -2554,7 +2541,7 @@ mod context_http_tests {
         let g_val: Value = serde_json::from_str(&g_body).unwrap();
         assert_eq!(g_val["ok"], true);
         assert!(g_val["stt_engines"].as_array().unwrap().len() >= 1);
-        assert!(g_val["tts_engines"].as_array().unwrap().len() >= 4);
+        assert!(g_val["tts_engines"].as_array().unwrap().iter().any(|e| e["id"] == "mine" && e["reachable"] == true));
         let modes = g_val["ai_interruption_modes"].as_array().unwrap();
         assert!(modes.iter().any(|m| m["id"] == "polite"));
         assert!(modes.iter().any(|m| m["id"] == "watchful"));
@@ -2563,18 +2550,16 @@ mod context_http_tests {
         // 2. POST /api/voice-stack merges a partial patch & hot-reloads without daemon restart.
         let patch = json!({
             "stt_engine_id": "parakeet-tdt-0.6b-v3",
-            "tts_engine_id": "caramel-2",
-            "tts_voice": "caramel-2-male",
-            "tts_language": "en",
+            "tts_engine_id": "mine",
+            "tts_voice": "ben",
             "ai_interruption_mode": "banter"
         });
         let (p_code, _, p_body) = raw_http_call(addr, "POST", "/api/voice-stack", &[], &patch.to_string());
         assert_eq!(p_code, 200);
         let p_val: Value = serde_json::from_str(&p_body).unwrap();
         assert_eq!(p_val["active"]["stt_engine_id"], "parakeet-tdt-0.6b-v3");
-        assert_eq!(p_val["active"]["tts_engine_id"], "caramel-2");
-        assert_eq!(p_val["active"]["tts_url"], "http://127.0.0.1:8183/v1");
-        assert_eq!(p_val["active"]["tts_voice"], "caramel-2-male");
+        assert_eq!(p_val["active"]["tts_engine_id"], "mine");
+        assert_eq!(p_val["active"]["tts_voice"], "mine-ben");
         assert_eq!(p_val["active"]["ai_interruption_mode"], "banter");
 
         // 3. Subsequent GET preserves the updated active selections.
@@ -2582,7 +2567,7 @@ mod context_http_tests {
         assert_eq!(g2_code, 200);
         let g2_val: Value = serde_json::from_str(&g2_body).unwrap();
         assert_eq!(g2_val["active"]["ai_interruption_mode"], "banter");
-        assert_eq!(g2_val["active"]["tts_voice"], "caramel-2-male");
+        assert_eq!(g2_val["active"]["tts_voice"], "mine-ben");
 
         // 4. Unknown interruption mode returns 400 cleanly.
         let (bad_code, _, _) = raw_http_call(
@@ -2593,6 +2578,15 @@ mod context_http_tests {
             &json!({ "ai_interruption_mode": "nonexistent_mode" }).to_string(),
         );
         assert_eq!(bad_code, 400);
+
+        // 5. What the voice can think with. Only the app the service belongs to can add a server on another computer.
+        let (code, _, body) = raw_http_call(addr, "GET", "/api/voice-stack/thinks-with", &[], "");
+        let offered: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!((code, &offered["active"]["pick"], &offered["own"]), (200, &Value::Null, &json!([])));
+        assert!(offered["this_mac"]["name"].is_string() && offered["makers"].is_array(), "{offered}");
+        let away = json!({ "kind": "maker", "id": "mine", "label": "Mine", "base_url": "https://models.example.com/v1" }).to_string();
+        let add = |token: &str| raw_http_call(addr, "POST", "/api/voice-stack/register", &[("Authorization", &format!("Bearer {token}"))], &away).0;
+        assert_eq!((add("somebody else"), add(&"o".repeat(64))), (400, 200));
 
         handle.stop();
         let _ = std::fs::remove_dir_all(&dir);

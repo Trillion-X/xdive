@@ -12,13 +12,21 @@
     "desktop_macos_arm64": "kokoro-82m",
     "desktop_linux_windows": "kokoro-82m",
     "mobile_ios": "system-say",
-    "fallback_engine_id": "system-say",
+    "fallback_engine_id": "kokoro-82m",
     "never_auto_select_paid": true
+  },
+  "own_server": {
+    "protocol": "openai_audio_speech",
+    "model": "tts-1",
+    "default_voice": "alloy",
+    "tones": [
+      "normal"
+    ]
   },
   "engines": [
     {
       "id": "caramel-2",
-      "label": "Caramel 2 (Conversational)",
+      "label": "Caramel 2",
       "display_name": "Caramel-2 (1.1B Apache-2.0 Expressive Local MLX)",
       "family": "local_tts_mlx_flow",
       "hf_repo_id": "naklecha/caramel-2",
@@ -77,7 +85,7 @@
     },
     {
       "id": "kokoro-82m",
-      "label": "Kokoro (Fast)",
+      "label": "Kokoro",
       "display_name": "Kokoro-82M (Apache-2.0 Fast Multi-Language Local)",
       "family": "local_tts_lightweight",
       "hf_repo_id": "mlx-community/Kokoro-82M-bf16",
@@ -188,13 +196,13 @@
     {
       "id": "system-say",
       "label": "System Voice",
-      "display_name": "macOS System Voice (Native Fallback, Zero Downloads)",
+      "display_name": "macOS System Voice (Zero Downloads)",
       "family": "native_macos",
       "hf_repo_id": null,
       "spdx_license": "Apple-OS-Builtin",
       "commercial_safe": true,
       "billing_tier": "free_local",
-      "requires_explicit_user_pick": false,
+      "requires_explicit_user_pick": true,
       "protocol": "native_macos_say",
       "default_base_url": null,
       "native_sample_rate_hz": 22050,
@@ -225,56 +233,6 @@
       "status": "installed_ready",
       "enabled": true,
       "preferred_rank": 90
-    },
-    {
-      "id": "custom-openai-tts",
-      "label": "Custom TTS",
-      "display_name": "Custom OpenAI-Compatible TTS Endpoint",
-      "family": "custom_openai_tts",
-      "hf_repo_id": null,
-      "spdx_license": "user-provided",
-      "commercial_safe": true,
-      "billing_tier": "user_configured",
-      "requires_explicit_user_pick": true,
-      "protocol": "openai_audio_speech",
-      "default_base_url": null,
-      "health_path": "/health",
-      "voices_path": "/v1/voices",
-      "speech_path": "/v1/audio/speech",
-      "endpoint_env": "XDIVE_CUSTOM_TTS_URL",
-      "api_key_env": "XDIVE_CUSTOM_TTS_API_KEY",
-      "default_sample_rate_hz": 24000,
-      "supported_formats": [
-        "wav",
-        "pcm"
-      ],
-      "voices": [],
-      "default_voice": null,
-      "tones": [
-        "normal"
-      ],
-      "default_tone": "normal",
-      "languages": [
-        "en"
-      ],
-      "default_language": "en",
-      "supports_speed": true,
-      "supports_streaming": false,
-      "supports_pause_tags": false,
-      "platforms": [
-        "macos_arm64",
-        "macos_x86_64",
-        "linux_x86_64",
-        "linux_arm64",
-        "windows_x86_64",
-        "ios_arm64",
-        "web"
-      ],
-      "min_ram_gb": 1,
-      "local_cache_hint": null,
-      "status": "available_custom",
-      "enabled": true,
-      "preferred_rank": 100
     }
   ]
 }

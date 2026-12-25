@@ -1208,12 +1208,7 @@ pub fn dispatch_sound_gesture_operation(
         | "control.emergency_stop"
         | "emergency_stop"
         | "barge_in" => {
-            crate::voice::fast_reply::cancel_active_voice_turns();
-            state.tts_echo().mark_tts_stopped();
-            #[cfg(not(test))]
-            {
-                let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
-            }
+            state.voice_runtime().be_quiet();
             let is_emergency = matches!(
                 lower.as_str(),
                 "control.emergency_stop" | "emergency_stop"
@@ -1307,12 +1302,7 @@ pub fn dispatch_sound_gesture_operation(
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             if engaged {
-                crate::voice::fast_reply::cancel_active_voice_turns();
-                state.tts_echo().mark_tts_stopped();
-                #[cfg(not(test))]
-                {
-                    let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
-                }
+                state.voice_runtime().be_quiet();
                 let _ = state.computer_rpc().op_cancel(&Map::new());
             }
             #[cfg(not(test))]

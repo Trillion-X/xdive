@@ -15,11 +15,12 @@ use crate::voice::clause_fsm::{
     SPECULATIVE_TAINT_TAG,
 };
 use crate::voice::ring_buffer::SMART_TURN_WINDOW_SAMPLES;
+use crate::voice::speaker_gate::SpeakerGateDecision;
 use crate::voice::turn_pipeline::route_voice_turn;
 use crate::ws::{owner_proof, read_ws_frame_ex, send_ws_close, write_ws_frame, WsFrameEx};
 use crate::voice::clause_fsm::TurnCancelToken;
 use realtime::{
-    default_transport_registry, resolve_active_stt_engine_id, AudioChunk, AudioRing,
+    default_transport_registry, AudioChunk, AudioRing,
     EnvCredentialProvider, LiveToolSpec, RealtimeEvent, RealtimeTransport,
     ToolWorkerPool, TransportCatalog, TxWakeup, VideoFrame,
 };
@@ -270,7 +271,6 @@ struct QueuedTurn {
     session_id: String,
     turn_event_id: String,
     capture_mode: String,
-    voice_override: Option<String>,
     synthesize_only_tts: bool,
     text: String,
     user_transcript_to_emit: Option<String>,
@@ -281,7 +281,6 @@ struct QueuedTurn {
     stt_ms: f64,
     gate_ms: f64,
     gate_score: f64,
-    speaker_similarity: Option<f64>,
     t_pipeline: Instant,
     promoted_speculative: Option<PromotedSpeculativeDelivery>,
 }
@@ -439,8 +438,7 @@ fn execute_queued_turn(
         barge_in_cancel.store(true, Ordering::Release);
         tts_playing.store(false, Ordering::Release);
         tx.bump_playback_gen();
-        crate::voice::fast_reply::cancel_active_voice_turns();
-        let _ = voice_rt.fast_reply().stop_kokoro_playback();
+        voice_rt.be_quiet();
 
         let ack_text = profile.end_call_policy.ack_text.trim();
         if !ack_text.is_empty() {
@@ -530,7 +528,6 @@ fn execute_queued_turn(
         deliver_promoted_speculative_turn(
             state,
             &job.session_id,
-            job.voice_override.as_deref(),
             job.synthesize_only_tts,
             promoted,
             job.turn_id,
@@ -538,7 +535,6 @@ fn execute_queued_turn(
             job.stt_ms,
             job.gate_ms,
             job.gate_score,
-            job.speaker_similarity,
             job.t_pipeline,
             tts_playing,
             tts_active_speakers,
@@ -553,7 +549,6 @@ fn execute_queued_turn(
             &job.session_id,
             &job.turn_event_id,
             &job.capture_mode,
-            job.voice_override.as_deref(),
             job.synthesize_only_tts,
             &job.text,
             job.turn_id,
@@ -561,7 +556,6 @@ fn execute_queued_turn(
             job.stt_ms,
             job.gate_ms,
             job.gate_score,
-            job.speaker_similarity,
             job.t_pipeline,
             tts_playing,
             tts_active_speakers,
@@ -1024,7 +1018,6 @@ struct SessionRuntimeState {
     mode: String,
     target_app: Option<String>,
     frontmost_app: Option<String>,
-    voice_override: Option<String>,
     synthesize_only_tts: bool,
     clock_offset_s: Option<f64>,
     session_cancel: TurnCancelToken,
@@ -1207,7 +1200,6 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         mode: "background".to_string(),
         target_app: None,
         frontmost_app: None,
-        voice_override: None,
         synthesize_only_tts: std::env::var("XDIVE_VOICE_MUTE_LOCAL_TTS").as_deref() == Ok("1"),
         clock_offset_s: None,
         session_cancel: session_cancel.clone(),
@@ -1484,22 +1476,11 @@ fn handle_binary_frame(
                 let _ = thread::Builder::new()
                     .name("xdive-dictation-preview".to_string())
                     .spawn(move || {
-                        let res = state_pv.voice_runtime().transcribe_16k(&snap_pcm);
+                        let so_far = state_pv.voice_runtime().transcribe_so_far(&snap_pcm, 0);
                         busy_pv.store(false, Ordering::Release);
-                        if let Ok(stt) = res {
-                            let clean = stt.text.trim();
-                            if !clean.is_empty() {
-                                send_envelope(
-                                    &tx_pv,
-                                    "dictation.preview",
-                                    Some(&sid_pv),
-                                    started,
-                                    json!({
-                                        "text": clean,
-                                        "utterance_epoch": utt_ep,
-                                    }),
-                                );
-                            }
+                        if let Some(heard) = so_far {
+                            let preview = json!({ "text": heard.text.trim(), "utterance_epoch": utt_ep });
+                            send_envelope(&tx_pv, "dictation.preview", Some(&sid_pv), started, preview);
                         }
                     });
             } else {
@@ -1550,7 +1531,7 @@ fn handle_binary_frame(
                 {
                     emit_speculative_rollbacks(state, tx, &sess.session_id, started, ep, &rbs);
                 }
-                let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
+                state.voice_runtime().be_quiet();
             }
             crate::sound_gestures::dispatch_sound_gesture_operation(
                 state,
@@ -1631,9 +1612,8 @@ fn handle_binary_frame(
                     turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
                     tts_playing.store(false, Ordering::Release);
                     audio_cap.accept_barge_in();
-                    crate::voice::fast_reply::cancel_active_voice_turns();
                     sess.session_cancel.cancel("voice_barge_in");
-                    let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
+                    state.voice_runtime().be_quiet();
                     send_envelope(
                         tx,
                         "live.activity",
@@ -1692,7 +1672,6 @@ fn handle_binary_frame(
                 spawn_audio_turn_worker(
                     Arc::clone(state),
                     sess.session_id.clone(),
-                    sess.voice_override.clone(),
                     sess.synthesize_only_tts,
                     pcm_16k,
                     vad_end_ms,
@@ -1721,7 +1700,6 @@ fn handle_binary_frame(
             spawn_early_pause_worker(
                 Arc::clone(state),
                 sess.session_id.clone(),
-                sess.voice_override.clone(),
                 sess.synthesize_only_tts,
                 utt_epoch,
                 tick,
@@ -1882,22 +1860,19 @@ fn handle_text_frame(
             let voice_rt = state.voice_runtime();
             // Warm Potion ONNX turn classifier on session open (<5 ms) so /health reports potion_loaded: true
             let _ = voice_rt.potion_classifier();
-            let voices = voice_rt.fast_reply().fetch_voices();
-            let speaks = !voices.is_empty();
             let readiness = voice_rt.readiness_summary();
             let native_engines = state.status_payload()["native_engines"].clone();
 
-            let active_stt_id = resolve_active_stt_engine_id(&state.discovery_roots_list());
             let mut created_data = json!({
                 "session": sess.session_id,
                 "session_id": sess.session_id,
                 "live_picture": state.socket_path(),
                 "brain": format!("{DAEMON_NAME}/{DAEMON_VERSION}"),
-                "provider": state.config().app_provider.clone().unwrap_or_else(|| "local:splash".to_string()),
-                "stt": if readiness["parakeet_stt_ready"].as_bool().unwrap_or(false) { active_stt_id } else { "local".to_string() },
+                "goes_to": voice_rt.goes_to(),
+                "stt": readiness["hears"].as_str().unwrap_or("local"),
                 "voice_local": true,
-                "speaks": speaks,
-                "voices": voices,
+                "speaks": true,
+                "voices": voice_rt.speaker().voices(),
                 "routines": true,
                 "engine": "rust",
                 "owner": sess.is_owner,
@@ -2230,9 +2205,8 @@ fn handle_text_frame(
             sess.tool_pool.cancel_all(msg_type);
             turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
             tts_playing.store(false, Ordering::Release);
-            crate::voice::fast_reply::cancel_active_voice_turns();
             sess.session_cancel.cancel("voice_barge_in");
-            let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
+            state.voice_runtime().be_quiet();
             let stream_key = stream_key_from_data(data);
             for transport in all_live_peer_transports(&sess.peer_streams) {
                 let _ = transport.cancel_response(msg_type);
@@ -2342,28 +2316,14 @@ fn handle_text_frame(
                     let _ = thread::Builder::new()
                         .name("xdive-dictation-final".to_string())
                         .spawn(move || {
-                            let text = match state_bg.voice_runtime().transcribe_16k(&pcm_16k) {
-                                Ok(stt) => stt.text.trim().to_string(),
-                                Err(_) => String::new(),
-                            };
-                            send_envelope(
-                                &tx_bg,
-                                "dictation.final",
-                                Some(&sid_bg),
-                                started,
-                                json!({
-                                    "text": text,
-                                    "auto_send": auto_send,
-                                    "utterance_epoch": utt_epoch,
-                                }),
-                            );
+                            let heard = state_bg.voice_runtime().transcribe_16k(&pcm_16k).map(|heard| heard.text);
+                            send_envelope(&tx_bg, "dictation.final", Some(&sid_bg), started, dictation_final(heard, auto_send, utt_epoch));
                         });
                 } else {
                     let ticket = turn_queue.reserve();
                     spawn_audio_turn_worker(
                         Arc::clone(state),
                         sess.session_id.clone(),
-                        sess.voice_override.clone(),
                         sess.synthesize_only_tts,
                         pcm_16k,
                         vad_end_ms,
@@ -2386,17 +2346,8 @@ fn handle_text_frame(
                     json!({ "mode": if is_dictate { "turn_dictate" } else { "live_duplex" } }),
                 );
                 if is_dictate {
-                    send_envelope(
-                        tx,
-                        "dictation.final",
-                        Some(&sess.session_id),
-                        started,
-                        json!({
-                            "text": "",
-                            "auto_send": auto_send,
-                            "utterance_epoch": sess.active_utterance_epoch.load(Ordering::Acquire),
-                        }),
-                    );
+                    let nothing = dictation_final(Ok(String::new()), auto_send, sess.active_utterance_epoch.load(Ordering::Acquire));
+                    send_envelope(tx, "dictation.final", Some(&sess.session_id), started, nothing);
                 }
             }
         }
@@ -2419,7 +2370,7 @@ fn handle_text_frame(
             let is_urgent_control = is_end_call || crate::voice::turn_pipeline::is_mic_mute_command(&text);
             if is_urgent_control {
                 turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
-                crate::voice::fast_reply::cancel_active_voice_turns();
+                state.voice_runtime().be_quiet();
                 let reason = if is_end_call { "voice_end_call" } else { "mic_mute" };
                 sess.session_cancel.cancel(reason);
             }
@@ -2429,7 +2380,6 @@ fn handle_text_frame(
                 session_id: sess.session_id.clone(),
                 turn_event_id,
                 capture_mode: "turn_dictate".to_string(),
-                voice_override: sess.voice_override.clone(),
                 synthesize_only_tts: sess.synthesize_only_tts,
                 text: text.clone(),
                 user_transcript_to_emit: Some(text),
@@ -2440,7 +2390,6 @@ fn handle_text_frame(
                 stt_ms: 0.0,
                 gate_ms: 0.0,
                 gate_score: 1.0,
-                speaker_similarity: None,
                 t_pipeline: Instant::now(),
                 promoted_speculative: None,
             });
@@ -2461,9 +2410,8 @@ fn handle_text_frame(
             }
             turn_queue.interrupt_older_turns_and_cancel(barge_in_cancel);
             tts_playing.store(false, Ordering::Release);
-            crate::voice::fast_reply::cancel_active_voice_turns();
             sess.session_cancel.cancel("user_nack");
-            let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
+            state.voice_runtime().be_quiet();
             let _ = sess.screen.op_cancel(&Map::new());
             if scope == "user-input" {
                 send_envelope(
@@ -2611,20 +2559,17 @@ fn handle_text_frame(
 
         "voices.set" => {
             // B-19: ClientSession sends `{"agents": {"xdive": "<voice>", ...}}` (also accept top-level fallback)
-            let coord_voice = data
-                .get("agents")
-                .and_then(|a| a.get("xdive").or_else(|| a.get("coordinator")))
-                .or_else(|| data.get("xdive"))
-                .and_then(|x| x.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(String::from);
-            if let Some(ref v) = coord_voice {
-                sess.voice_override = Some(v.clone());
-                let mut patch = Map::new();
-                patch.insert("tts_voice".to_string(), Value::String(v.clone()));
-                let _ = state.voice_runtime().voice_settings_set(&patch);
+            let of_xdive = |voices: &Value| {
+                let voice = [&voices["agents"]["xdive"], &voices["agents"]["coordinator"], &voices["xdive"]].into_iter().find_map(Value::as_str)?;
+                Some(voice.trim().to_string()).filter(|voice| !voice.is_empty())
+            };
+            let path = state.data_dir_resolved().join("voices.json");
+            let before = fs::read(&path).ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()).unwrap_or_default();
+            // The app sends this each time it connects. Only a new pick counts, or an old one would undo what was picked in Settings.
+            if let Some(voice) = of_xdive(data).filter(|voice| of_xdive(&before).as_ref() != Some(voice)) {
+                let _ = state.voice_runtime().voice_settings_set(&Map::from_iter([("tts_voice".to_string(), Value::String(voice))]));
             }
+            let _ = fs::write(path, serde_json::to_string_pretty(data).unwrap_or_default());
         }
 
         "seats.set" => {
@@ -2962,7 +2907,6 @@ fn spawn_ai_interjection_turn(
     _active_utterance_epoch: Arc<AtomicU64>,
     _session_cancel: TurnCancelToken,
     _active_interjection_cancel: Arc<Mutex<Option<(u64, TurnCancelToken)>>>,
-    _voice_override: Option<String>,
     _synthesize_only_tts: bool,
     _tts_playing: Arc<AtomicBool>,
     _tts_active_speakers: Arc<AtomicU64>,
@@ -2975,7 +2919,6 @@ fn spawn_ai_interjection_turn(
 fn spawn_early_pause_worker(
     state: Arc<DaemonState>,
     session_id: String,
-    voice_override: Option<String>,
     synthesize_only_tts: bool,
     utterance_epoch: u64,
     tick: EarlyPauseTick,
@@ -3056,19 +2999,10 @@ fn spawn_early_pause_worker(
                 .smart_turn_scorer()
                 .score_pcm16(&smart_turn_pcm, tick.quiet_ms);
 
-            // 3. Active local STT engine hypothesis from SttRegistry (early-pause windowed).
-            let reg = voice_rt.stt_registry();
-            let _ = reg.reload_if_changed();
-            let Some(adapter) = reg.authoritative_adapter_for_transcribe() else {
+            // 3. What was said so far.
+            let Some(hyp) = voice_rt.transcribe_so_far(&pcm_16k, tick.utterance_start) else {
                 return;
             };
-            let hyp = match adapter.feed_chunk(&pcm_16k, tick.utterance_start, true, false) {
-                Ok(Some(h)) => h,
-                _ => return,
-            };
-            if hyp.text.trim().is_empty() {
-                return;
-            }
 
             // 4. TtsEchoTracker own-voice suppression check.
             let echo_eval = state.tts_echo().evaluate_transcript(
@@ -3163,7 +3097,6 @@ fn spawn_early_pause_worker(
                         Arc::clone(&active_utterance_epoch),
                         session_cancel.clone(),
                         Arc::clone(&active_interjection_cancel),
-                        voice_override.clone(),
                         synthesize_only_tts,
                         Arc::clone(&tts_playing),
                         Arc::clone(&tts_active_speakers),
@@ -3323,11 +3256,33 @@ fn spawn_early_pause_worker(
     }
 }
 
+/// What becomes of a dictation. When nobody could write it down, `why` says so in plain words, and nothing is sent off.
+fn dictation_final(heard: Result<String, String>, auto_send: bool, utterance_epoch: u64) -> Value {
+    let (text, why) = heard.map_or_else(|why| (String::new(), Some(why)), |text| (text.trim().to_string(), None));
+    json!({ "text": text, "auto_send": auto_send && why.is_none(), "utterance_epoch": utterance_epoch, "why": why })
+}
+
+/// Whose voice it is, and what was said with how many milliseconds that took. Both are found out at once. When somebody outside this
+/// Mac writes it down, whose voice it is comes first: what somebody else in the room says never leaves this Mac.
+fn whose_and_what(
+    leaves: bool,
+    pressed_to_talk: bool,
+    whose: thread::JoinHandle<SpeakerGateDecision>,
+    what: impl FnOnce() -> Result<(String, f64), String>,
+) -> (Option<SpeakerGateDecision>, Result<(String, f64), String>) {
+    if !leaves {
+        let said = what();
+        return (whose.join().ok(), said);
+    }
+    let whose = whose.join().ok();
+    let may = pressed_to_talk || whose.as_ref().is_some_and(|voice| voice.admitted);
+    (whose, if may { what() } else { Ok((String::new(), 0.0)) })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_audio_turn_worker(
     state: Arc<DaemonState>,
     session_id: String,
-    voice_override: Option<String>,
     synthesize_only_tts: bool,
     pcm_16k: Vec<i16>,
     vad_end_ms: u64,
@@ -3349,7 +3304,6 @@ fn spawn_audio_turn_worker(
             let during_tts = captured_during_tts || state.tts_echo().is_playing_or_grace();
             let after_speaking = !during_tts && state.tts_echo().began_after_speaking(pcm_16k.len() as u64 / 16);
 
-            // Run speaker gate & Parakeet ONNX STT concurrently!
             let state_gate = Arc::clone(&state);
             let pcm_gate = pcm_16k.clone();
             let gate_handle = thread::spawn(move || {
@@ -3358,8 +3312,10 @@ fn spawn_audio_turn_worker(
                     .gate_speaker_16k_ex(&state_gate, &pcm_gate, during_tts)
             });
 
-            let stt_res = voice_rt.transcribe_16k(&pcm_16k);
-            let mut gate_res = gate_handle.join().ok();
+            let listener = voice_rt.listener();
+            let (mut gate_res, stt_res) = whose_and_what(listener.company().is_some(), pressed_to_talk, gate_handle, || {
+                listener.write_down(&pcm_16k, 0, true)?.map(|heard| (heard.text, heard.latency_ms)).ok_or_else(|| "nothing was said".to_string())
+            });
             if let Some(g) = gate_res.as_mut().filter(|g| pressed_to_talk && !g.admitted) {
                 g.admitted = true;
                 g.reason = "pressed_to_talk".to_string();
@@ -3371,7 +3327,7 @@ fn spawn_audio_turn_worker(
                 .unwrap_or(("none", None, false));
 
             let (raw_transcript, stt_ms) = match stt_res {
-                Ok(r) => (r.text, r.latency_ms),
+                Ok(said) => said,
                 Err(err) => {
                     if let Some(ref g) = gate_res {
                         if !g.admitted {
@@ -3628,8 +3584,7 @@ fn spawn_audio_turn_worker(
             // strict FIFO `turn_worker` (`execute_queued_turn`) so out-of-order STT completions can
             // NEVER put user turns backwards or after an agent reply!
             let gate_ms = gate_res.as_ref().map(|g| g.latency_ms).unwrap_or(0.0);
-            let speaker_similarity = gate_res.as_ref().and_then(|g| g.score);
-            let gate_score = speaker_similarity.unwrap_or(0.0);
+            let gate_score = gate_res.as_ref().and_then(|g| g.score).unwrap_or(0.0);
             let queue_epoch = ticket.epoch();
             let turn_event_id = format!("turn:{session_id}:{turn_id}");
             match resolve_final_commit_dispatch_text(&transcript, promo.as_ref(), &promoted_texts) {
@@ -3639,7 +3594,6 @@ fn spawn_audio_turn_worker(
                             session_id,
                             turn_event_id,
                             capture_mode: "live_duplex".to_string(),
-                            voice_override,
                             synthesize_only_tts,
                             text: transcript.clone(),
                             user_transcript_to_emit: Some(transcript),
@@ -3650,7 +3604,6 @@ fn spawn_audio_turn_worker(
                             stt_ms,
                             gate_ms,
                             gate_score,
-                            speaker_similarity,
                             t_pipeline,
                             promoted_speculative: Some(pd),
                         });
@@ -3663,7 +3616,6 @@ fn spawn_audio_turn_worker(
                         session_id,
                         turn_event_id,
                         capture_mode: "live_duplex".to_string(),
-                        voice_override,
                         synthesize_only_tts,
                         text: dispatch_text,
                         user_transcript_to_emit: Some(transcript),
@@ -3674,7 +3626,6 @@ fn spawn_audio_turn_worker(
                         stt_ms,
                         gate_ms,
                         gate_score,
-                        speaker_similarity,
                         t_pipeline,
                         promoted_speculative: None,
                     });
@@ -3696,7 +3647,6 @@ fn spawn_audio_turn_worker(
 fn deliver_promoted_speculative_turn(
     state: &Arc<DaemonState>,
     session_id: &str,
-    voice_override: Option<&str>,
     synthesize_only_tts: bool,
     promoted: PromotedSpeculativeDelivery,
     turn_id: u64,
@@ -3704,7 +3654,6 @@ fn deliver_promoted_speculative_turn(
     stt_ms: f64,
     gate_ms: f64,
     gate_score: f64,
-    speaker_similarity: Option<f64>,
     t_pipeline: Instant,
     tts_playing: &Arc<AtomicBool>,
     tts_active_speakers: &Arc<AtomicU64>,
@@ -3728,16 +3677,11 @@ fn deliver_promoted_speculative_turn(
         }
         SpeculativeWaitOutcome::Ready(Ok(final_text)) if !final_text.trim().is_empty() => {
             let trimmed = final_text.trim().to_string();
-            let _ = (speaker_similarity, t_pipeline);
-            let voice_rt = state.voice_runtime();
-            let vs = voice_rt.voice_settings_get();
-            let tts_enabled = vs.get("speak_replies").and_then(|v| v.as_bool()).unwrap_or(true)
-                && !vs.get("muted").and_then(|v| v.as_bool()).unwrap_or(false);
-            let tts_rate = vs.get("speech_rate").and_then(|v| v.as_f64());
-            let cfg_voice = vs.get("tts_voice").and_then(|v| v.as_str()).map(String::from);
+            let wanted = state.voice_runtime().voice_settings_get();
             let mut tts_first_ms = 0.0f64;
 
-            if tts_enabled
+            if wanted["speak_replies"] == true
+                && wanted["muted"] == false
                 && !promoted.cancel_token.is_cancelled()
                 && !barge_in_cancel.load(Ordering::Acquire)
             {
@@ -3748,9 +3692,6 @@ fn deliver_promoted_speculative_turn(
                     started,
                     json!({ "text": trimmed, "turn_seq": turn_id }),
                 );
-                let effective_voice = voice_override
-                    .filter(|v| !v.trim().is_empty())
-                    .or(cfg_voice.as_deref());
                 let _tts_guard = if !synthesize_only_tts {
                     Some(TtsSpeakerGuard::acquire_and_mark_playing(
                         tts_playing,
@@ -3761,33 +3702,9 @@ fn deliver_promoted_speculative_turn(
                 };
                 if !promoted.cancel_token.is_cancelled() && !barge_in_cancel.load(Ordering::Acquire)
                 {
-                    let (mut ok, mut lat_ms, mut bytes) = voice_rt.fast_reply().speak_kokoro_with_rate(
-                        &trimmed,
-                        effective_voice,
-                        tts_rate,
-                        state.voice_volume(None),
-                        synthesize_only_tts,
-                    );
-                    if !ok
-                        && !synthesize_only_tts
-                        && !promoted.cancel_token.is_cancelled()
-                        && !barge_in_cancel.load(Ordering::Acquire)
-                    {
-                        let retry = voice_rt.fast_reply().speak_kokoro_with_rate(
-                            &trimmed,
-                            effective_voice,
-                            tts_rate,
-                            state.voice_volume(None),
-                            false,
-                        );
-                        ok = retry.0;
-                        lat_ms += retry.1;
-                        bytes = retry.2;
-                    }
-                    tts_first_ms = lat_ms;
-                    eprintln!(
-                        "[voice] turn={turn_id} promoted_tts ok={ok} latency_ms={lat_ms:.1} bytes={bytes} synthesize_only={synthesize_only_tts}"
-                    );
+                    let spoken = state.say_aloud(&trimmed, None, None, synthesize_only_tts);
+                    tts_first_ms = spoken.ms;
+                    eprintln!("[voice] turn={turn_id} promoted_tts {spoken:?} synthesize_only={synthesize_only_tts}");
                 }
             }
 
@@ -3854,7 +3771,6 @@ fn deliver_promoted_speculative_turn(
                 session_id,
                 &fallback_event_id,
                 "live_duplex",
-                voice_override,
                 synthesize_only_tts,
                 &promoted.fallback_text,
                 turn_id,
@@ -3862,7 +3778,6 @@ fn deliver_promoted_speculative_turn(
                 stt_ms,
                 gate_ms,
                 gate_score,
-                speaker_similarity,
                 t_pipeline,
                 tts_playing,
                 tts_active_speakers,
@@ -3881,7 +3796,6 @@ fn run_routed_reply(
     session_id: &str,
     turn_event_id: &str,
     capture_mode: &str,
-    voice_override: Option<&str>,
     synthesize_only_tts: bool,
     text: &str,
     turn_id: u64,
@@ -3889,7 +3803,6 @@ fn run_routed_reply(
     stt_ms: f64,
     gate_ms: f64,
     gate_score: f64,
-    speaker_similarity: Option<f64>,
     t_pipeline: Instant,
     tts_playing: &Arc<AtomicBool>,
     tts_active_speakers: &Arc<AtomicU64>,
@@ -3907,8 +3820,7 @@ fn run_routed_reply(
         mic_paused.store(true, Ordering::Release);
         barge_in_cancel.store(true, Ordering::Release);
         tts_playing.store(false, Ordering::Release);
-        crate::voice::fast_reply::cancel_active_voice_turns();
-        let _ = voice_rt.fast_reply().stop_kokoro_playback();
+        voice_rt.be_quiet();
         send_envelope(
             tx,
             "mic.state",
@@ -3958,8 +3870,7 @@ fn run_routed_reply(
     if decision.cancel_speech {
         barge_in_cancel.store(true, Ordering::Release);
         tts_playing.store(false, Ordering::Release);
-        crate::voice::fast_reply::cancel_active_voice_turns();
-        let _ = voice_rt.fast_reply().stop_kokoro_playback();
+        voice_rt.be_quiet();
         send_envelope(
             tx,
             "live.activity",
@@ -4033,12 +3944,9 @@ fn run_routed_reply(
     let tx_say = tx.clone();
     let sid_say = session_id.to_string();
     let _speaker_guard = TtsSpeakerGuard::acquire_observer(tts_playing, tts_active_speakers);
-    let outcome = voice_rt.fast_reply().execute_turn_with_context(
+    let outcome = crate::voice::fast_reply::execute_turn(
         state,
-        session_id,
-        speaker_similarity,
         &decision,
-        voice_override,
         tts_playing,
         barge_in_cancel,
         synthesize_only_tts,
@@ -4285,7 +4193,6 @@ pub(crate) fn handle_memory_set(state: &DaemonState, data: &Map<String, Value>) 
     let is_empty = mem.as_str().map(|s| s.trim().is_empty()).unwrap_or(false);
 
     if explicit_clear {
-        crate::voice::fast_reply::clear_voice_history();
         let _ = fs::write(
             state.data_dir_resolved().join("memory.json"),
             serde_json::to_string_pretty(&json!({ "memory": "", "updated_at_ms": now_epoch_ms() }))
@@ -4390,6 +4297,35 @@ mod tests {
     }
 
     #[test]
+    fn what_somebody_else_in_the_room_says_never_leaves_this_mac() {
+        let is_asked = |leaves: bool, pressed_to_talk: bool, admitted: bool| {
+            let whose = thread::spawn(move || SpeakerGateDecision { admitted, ..SpeakerGateDecision::allow_open("test", 0.0, "test") });
+            let mut asked = false;
+            let (whose, said) = whose_and_what(leaves, pressed_to_talk, whose, || {
+                asked = true;
+                Ok(("hi".to_string(), 1.0))
+            });
+            assert_eq!((whose.unwrap().admitted, said.unwrap().0.as_str()), (admitted, if asked { "hi" } else { "" }));
+            asked
+        };
+        assert!(!is_asked(true, false, false));
+        assert!(is_asked(true, false, true) && is_asked(true, true, false) && is_asked(false, false, false));
+    }
+
+    #[test]
+    fn a_dictation_nobody_could_write_down_says_why() {
+        let heard = dictation_final(Ok(" hello ".to_string()), true, 3);
+        assert_eq!(heard, json!({ "text": "hello", "auto_send": true, "utterance_epoch": 3, "why": null }));
+        let state = test_daemon_state();
+        for id in ["parakeet-ultra", "parakeet-tdt-0.6b-v3"] {
+            state.voice_runtime().stt_registry().stand_in(id, crate::voice::hears_with::stand_in::Hearer::new("nobody", false));
+        }
+        let failed = dictation_final(state.voice_runtime().transcribe_16k(&[0; 1_600]).map(|heard| heard.text), true, 3);
+        assert_eq!((&failed["text"], &failed["auto_send"]), (&json!(""), &json!(false)));
+        assert!(failed["why"].as_str().unwrap().ends_with("so I can't write down what you say. You can change that in Settings > Voice."), "{failed}");
+    }
+
+    #[test]
     fn mute_your_mic_completes_cleanly_without_hanging_in_thinking() {
         let state = test_daemon_state();
         let (tx, rx) = SessionOutboundTx::new_pair(SESSION_CONTROL_QUEUE_CAP, SESSION_AUDIO_RING_CAP);
@@ -4407,7 +4343,6 @@ mod tests {
                 "sess-mute-test",
                 "turn:sess-mute-test:1",
                 "live_duplex",
-                None,
                 true,
                 phrase,
                 1,
@@ -4415,7 +4350,6 @@ mod tests {
                 0.0,
                 0.0,
                 1.0,
-                None,
                 Instant::now(),
                 &tts_playing,
                 &tts_active_speakers,
@@ -4458,7 +4392,6 @@ mod tests {
             "sess-silent-ack",
             "turn:sess-silent-ack:42",
             "live_duplex",
-            None,
             true,
             phrase,
             42,
@@ -4466,7 +4399,6 @@ mod tests {
             0.0,
             0.0,
             1.0,
-            None,
             Instant::now(),
             &tts_playing,
             &tts_active_speakers,
@@ -4814,7 +4746,6 @@ mod tests {
         deliver_promoted_speculative_turn(
             &state,
             "sess-promo-ok",
-            None,
             true,
             delivery,
             77,
@@ -4822,7 +4753,6 @@ mod tests {
             12.0,
             8.0,
             0.9,
-            Some(0.9),
             Instant::now(),
             &tts_playing,
             &tts_active_speakers,
@@ -4867,7 +4797,6 @@ mod tests {
         deliver_promoted_speculative_turn(
             &state,
             "sess-promo-fb",
-            None,
             true,
             err_delivery,
             78,
@@ -4875,7 +4804,6 @@ mod tests {
             0.0,
             0.0,
             1.0,
-            None,
             Instant::now(),
             &tts_playing,
             &tts_active_speakers,
@@ -5097,7 +5025,6 @@ mod tests {
             session_id: "sess-order".to_string(),
             turn_event_id: "turn:sess-order:202".to_string(),
             capture_mode: "live_duplex".to_string(),
-            voice_override: None,
             synthesize_only_tts: true,
             text: "Okay, what's your birthday?".to_string(),
             user_transcript_to_emit: Some("Okay, what's your birthday?".to_string()),
@@ -5108,7 +5035,6 @@ mod tests {
             stt_ms: 5.0,
             gate_ms: 2.0,
             gate_score: 0.95,
-            speaker_similarity: Some(0.95),
             t_pipeline: Instant::now(),
             promoted_speculative: Some(PromotedSpeculativeDelivery {
                 clause_id: "c2".to_string(),
@@ -5124,7 +5050,6 @@ mod tests {
             session_id: "sess-order".to_string(),
             turn_event_id: "turn:sess-order:201".to_string(),
             capture_mode: "live_duplex".to_string(),
-            voice_override: None,
             synthesize_only_tts: true,
             text: "Can you check the status?".to_string(),
             user_transcript_to_emit: Some("Can you check the status?".to_string()),
@@ -5135,7 +5060,6 @@ mod tests {
             stt_ms: 15.0,
             gate_ms: 3.0,
             gate_score: 0.95,
-            speaker_similarity: Some(0.95),
             t_pipeline: Instant::now(),
             promoted_speculative: Some(PromotedSpeculativeDelivery {
                 clause_id: "c1".to_string(),
@@ -5217,7 +5141,6 @@ mod tests {
             session_id: "sess-stale".to_string(),
             turn_event_id: "turn:sess-stale:99".to_string(),
             capture_mode: "live_duplex".to_string(),
-            voice_override: None,
             synthesize_only_tts: true,
             text: "old prompt".to_string(),
             user_transcript_to_emit: Some("old prompt".to_string()),
@@ -5228,7 +5151,6 @@ mod tests {
             stt_ms: 0.0,
             gate_ms: 0.0,
             gate_score: 1.0,
-            speaker_similarity: None,
             t_pipeline: Instant::now(),
             promoted_speculative: Some(PromotedSpeculativeDelivery {
                 clause_id: "old".to_string(),
@@ -5264,9 +5186,9 @@ mod tests {
         let queue = Arc::new(SessionTurnQueue::<QueuedTurn>::new());
         queue.enqueue_immediate(QueuedTurn {
             session_id: "s".into(), turn_event_id: "turn:s:1".into(), capture_mode: "live_duplex".into(),
-            voice_override: None, synthesize_only_tts: true, text: "Quiet mode.".into(),
+            synthesize_only_tts: true, text: "Quiet mode.".into(),
             user_transcript_to_emit: Some("Quiet mode.".into()), utterance_epoch: 1, queue_epoch: 0, turn_id: 1,
-            vad_end_ms: 0, stt_ms: 0.0, gate_ms: 0.0, gate_score: 1.0, speaker_similarity: None,
+            vad_end_ms: 0, stt_ms: 0.0, gate_ms: 0.0, gate_score: 1.0,
             t_pipeline: Instant::now(), promoted_speculative: None,
         });
         queue.close();
@@ -5325,7 +5247,6 @@ mod tests {
             session_id: "sess-end-call".to_string(),
             turn_event_id: "turn:sess-end-call:501".to_string(),
             capture_mode: "live_duplex".to_string(),
-            voice_override: None,
             synthesize_only_tts: true,
             text: "end the call".to_string(),
             user_transcript_to_emit: Some("end the call".to_string()),
@@ -5336,7 +5257,6 @@ mod tests {
             stt_ms: 0.0,
             gate_ms: 0.0,
             gate_score: 1.0,
-            speaker_similarity: None,
             t_pipeline: Instant::now(),
             promoted_speculative: None,
         });
@@ -5496,7 +5416,6 @@ mod tests {
             session_id: "sess-w2".into(),
             turn_event_id: "turn:sess-w2:1".into(),
             capture_mode: "live_duplex".into(),
-            voice_override: None,
             synthesize_only_tts: true,
             text: "So".into(),
             user_transcript_to_emit: Some("So".into()),
@@ -5507,7 +5426,6 @@ mod tests {
             stt_ms: 10.0,
             gate_ms: 2.0,
             gate_score: 0.9,
-            speaker_similarity: Some(0.9),
             t_pipeline: Instant::now(),
             promoted_speculative: None,
         };
@@ -5538,7 +5456,6 @@ mod tests {
             session_id: "sess-w2".into(),
             turn_event_id: "turn:sess-w2:2".into(),
             capture_mode: "live_duplex".into(),
-            voice_override: None,
             synthesize_only_tts: true,
             text: "Open the build status dashboard please".into(),
             user_transcript_to_emit: Some("Open the build status dashboard please".into()),
@@ -5549,7 +5466,6 @@ mod tests {
             stt_ms: 10.0,
             gate_ms: 2.0,
             gate_score: 0.9,
-            speaker_similarity: Some(0.9),
             t_pipeline: Instant::now(),
             promoted_speculative: None,
         };

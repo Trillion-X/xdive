@@ -239,7 +239,7 @@ struct TtsEchoInner {
 }
 
 /// Shared daemon-wide tracker of active Kokoro/TTS playback windows and recent spoken text.
-/// Used across `coordinator.rs::speak_reply`, `voice/fast_reply.rs`, `socket.rs` (`say`),
+/// Used across `voice/speaks_with.rs`, which says every line,
 /// `audio_capture.rs`, and `session_ws.rs` so there is zero split-brain between TTS writers and mic readers.
 pub struct TtsEchoTracker {
     policy: EchoSuppressionPolicy,
