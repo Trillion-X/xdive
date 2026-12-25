@@ -32,6 +32,9 @@ struct ShowClock: Equatable {
     /// Seconds since it began, which go on while it waits: everybody breathes.
     func alive(at now: Double) -> Double { max(now - began, 0) }
 
+    /// Its first moment is known now. Before that it stands at the first picture, and a skip counts already.
+    mutating func begin(at now: Double) { began = now }
+
     /// How much of the picture is gone for a moment, 0 to 1, because they skipped.
     func veil(at now: Double) -> Double {
         guard let skipped else { return 0 }

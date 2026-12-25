@@ -53,6 +53,9 @@ import QuartzCore
         return isRunning
     }
 
+    /// Nothing is heard yet. The first start takes a moment, and nobody should see that.
+    func wake() { _ = run() }
+
     /// Plays a piece at a moment of the clock pictures go by (`CACurrentMediaTime`).
     func play(_ piece: Piece, at host: Double, again: Bool = false, level: Float = 1) {
         guard let player = players[piece], let file = files[piece], run() else { return }

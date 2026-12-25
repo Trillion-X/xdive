@@ -10,7 +10,8 @@ import XdiveCore
     /// The window its cursor flies in, for a tour that shows them round with it.
     var window: () -> GuideWindow? = { nil }
     private let look: CursorLook = MacLook.current.rows()
-    private var follows: String?
+    /// The AI all this is about: whoever was at work first, as long as they are in the room.
+    private var who: ActorSeen?
     private var isLive = false, hadHands = AXIsProcessTrusted()
     /// The switch as Accessibility says it, looked for beside the main thread.
     private var switchAt: CGRect?
@@ -41,13 +42,14 @@ import XdiveCore
     func tell(_ guide: FirstMinuteGuide) {
         state.overlay.actorActions.onSendMessage = { [weak guide, send] actor, text in
             let went = await send?(actor, text) ?? false
-            if went { await guide?.said(to: ActiveActors.shortName(for: actor.name)) }
+            if went { guide?.said(to: ActiveActors.shortName(for: actor.name)) }
             return went
         }
     }
 
     func end() {
         finding?.cancel()
+        stand(nil)
         state.overlay.actorActions.onSendMessage = send
         state.onboarded = true
         keepName()
@@ -58,7 +60,7 @@ import XdiveCore
         let hands = AXIsProcessTrusted()
         if hands, !hadHands { state.shortcutsChanged?() }  // its keys reach it in other apps from now on
         hadHands = hands
-        return .init(somebodyIsHere: somebody != nil, agreed: state.disclosureAccepted, hands: hands, eyes: CGPreflightScreenCaptureAccess(), ears: MicStreamer.permission == .authorized, hasVoices: voice.available && voice.toCome[SpeechModels.voice] == 0)
+        return .init(somebodyIsHere: whoIsHere != nil, agreed: state.disclosureAccepted, hands: hands, eyes: CGPreflightScreenCaptureAccess(), ears: MicStreamer.permission == .authorized, hasVoices: voice.available && voice.toCome[SpeechModels.voice] == 0)
     }
 
     // MARK: The person
@@ -102,14 +104,17 @@ import XdiveCore
         return outcome.connected ? nil : "\(app.name): \(outcome.note ?? "its settings could not be changed")."
     }
 
-    private var here: LiveCursor? {
-        let here = state.overlay.cursors.shown.filter { $0.whose == nil && $0.here }
-        return here.first { $0.id == follows } ?? here.first
+    private var cursors: LiveCursors { state.overlay.cursors }
+
+    private var whoIsHere: ActorSeen? {
+        who = who.flatMap { who in cursors.actors.first { $0.id == who.id } ?? cursors.actors.first { $0.sessionId != nil && $0.sessionId == who.sessionId } }
+            ?? cursors.shown.first { $0.whose == nil && $0.here }?.actor
+        return who
     }
+    private var cursor: LiveCursor? { whoIsHere.flatMap { who in cursors.shown.first { $0.whose == nil && $0.here && $0.actor.id == who.id } } }
 
     var somebody: AIHere? {
-        guard let one = here else { return nil }
-        follows = one.id
+        guard let one = cursor else { return nil }
         let card = one.cardFrame(look), tip = one.place.tip
         return AIHere(name: one.name, app: allApps.first { $0.id == one.actor.harnessId }?.name, says: one.says,
                       at: card.isNull ? look.arrow.offsetBy(dx: tip.x, dy: tip.y) : card.union(CGRect(origin: tip, size: .zero)))
@@ -134,11 +139,26 @@ import XdiveCore
         ["op": "trigger", "force_spawn": true, "wait_for_spawns": true, "harness": app.id, "project": folder, "text": words, "target_actors": ["hello"]]
     }
 
-    func lead(to place: CGPoint) {
-        guard let one = here else { return }
-        // Its card hangs to the right of its arrow, and the two together stand in the middle.
-        _ = state.overlay.cursors.lead(one.id, to: CGPoint(x: place.x - 60, y: place.y - 20))
+    func stand(_ who: OnStage?) {
+        // The stage is dark, whatever this Mac is.
+        state.overlay.appearance = who == nil ? state.appearanceMode.nsAppearance : NSAppearance(named: .darkAqua)
+        guard let who, let one = whoIsHere else {
+            cursors.keep(nil)
+            return cursors.settings.lift(Self.stage)
+        }
+        var seen = [CursorSettings.everybody: CursorSettings.Choice(show: CursorSettings.Show.none)]
+        if case .them(let middle, let size) = who {
+            // It is done when it has said hi, and yet you are asked to click it.
+            cursors.keep(one.id)
+            seen[one.id] = .init(show: .all, parts: [.arrow, .face, .name, .news], size: size, place: cursor.map { cursor in
+                // Its arrow and its card stand there together, however much it says.
+                let all = cursor.cardFrame(look).union(look.sized(cursor.size).arrow.offsetBy(dx: cursor.place.tip.x, dy: cursor.place.tip.y))
+                return CGPoint(x: (middle.x - all.midX + cursor.place.tip.x).rounded(), y: (middle.y - all.midY + cursor.place.tip.y).rounded())
+            } ?? middle)
+        } else { cursors.keep(nil) }
+        cursors.settings.lay(seen, by: Self.stage)
     }
+    private static let stage = "first-minute"
 
     /// An AI with a shell can come at once (`crates/xdive-daemon/src/by_hand.rs`). The others get their tools when they start.
     var chats: (apps: [String], knowMe: Bool) {
@@ -151,14 +171,15 @@ import XdiveCore
 
     func say(_ words: String, in voice: String) async {
         var ask: [String: Any] = ["op": "say", "text": words, "voice": voice]
-        if let one = here { (ask["actor_id"], ask["speaker_name"]) = (one.actor.id, one.name) }
+        if let one = whoIsHere { (ask["actor_id"], ask["speaker_name"]) = (one.id, ActiveActors.shortName(for: one.name)) }
         _ = try? await state.controlSocketSend(state.controlSocketPath, ask, 30)
     }
 
     /// The one who is here has it from now on, and who comes later without a voice of their own, too.
     func keep(voice: String) {
-        if let one = here, let seat = state.seatsByAgent[one.actor.name] ?? state.seatsByAgent[one.name] { state.session?.setSeat(seat.key, voice: voice) }
-        if let one = here { state.setVoice(voice, of: one.actor) }
+        guard let one = whoIsHere else { return }
+        if let seat = state.seatsByAgent[one.name] ?? state.seatsByAgent[ActiveActors.shortName(for: one.name)] { state.session?.setSeat(seat.key, voice: voice) }
+        state.setVoice(voice, of: one)
     }
 
     func listen(_ hears: (([Double]) -> Void)?) {
@@ -171,7 +192,7 @@ import XdiveCore
         }, failed: { NSLog("first minute: the microphone does not open: %@", $0.localizedDescription) })
     }
 
-    var isWriting: Bool { state.overlay.cursors.talkingTo?() != nil }
+    var isWriting: Bool { cursors.talkingTo?() != nil }
 
     // MARK: What macOS is asked for
 

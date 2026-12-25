@@ -47,7 +47,15 @@ import XdiveCore
         did.append("call \(app.id)")
         return await calls(app)
     }
-    func lead(to place: CGPoint) { did.append("lead") }
+    /// Who is on the stage, and whoever is here goes where they are to stand.
+    private(set) var stands: OnStage?
+    func stand(_ who: OnStage?) {
+        stands = who
+        guard case .them(let at, let size) = who, let one = somebody else { return }
+        let look: CursorLook = MacLook.current.rows(), wide = ShowPicture.wide(one.name, says: one.says, look, size: size)
+        let high = (look.card.y + look.card.height + (one.says == nil ? 0 : look.card.says.size * 1.4)) * size
+        somebody?.at = CGRect(x: at.x - wide / 2, y: at.y - high / 2, width: wide, height: high)
+    }
     func say(_ words: String, in voice: String) async { did.append("say \(words) in \(voice)") }
     func keep(voice: String) { did.append("keep \(voice)") }
     func tidy() { did.append("tidy") }
@@ -80,8 +88,8 @@ import XdiveCore
             world.somebody = AIHere(name: "Juno", app: "Claude Code", says: beat == "hi" ? "Hi Sam! Nice to see you." : nil, at: CGRect(x: 640, y: 350, width: 190, height: 60))
             world.facts.somebodyIsHere = true
         }
-        let guide = FirstMinuteGuide(world: world, saved: beat), places = StepsPlaces(stage: ShowStage(size: stage, pointer: .zero))
-        if guide.look.lights[beat] != nil { guide.stage = (CGPoint(x: stage.width / 2, y: stage.height * 0.05), places.middle) }
+        let guide = FirstMinuteGuide(world: world, saved: beat)
+        if guide.look.lights[beat] != nil { guide.stage = CGRect(origin: .zero, size: stage) }
         guide.begin(now: 0)
         arrive(guide)
         switch then {
@@ -121,7 +129,9 @@ import XdiveCore
         let settings = guide.macWindows.first
         let under = desk == nil ? paint(ShowOwnDesk(size: size, wallpaper: nil, windows: windows.map { .init(frame: $0, app: "", icon: nil) }, isDark: isDark)) : desk
         let over = paint(ZStack(alignment: .topLeading) {
-            if let somebody = guide.somebody.flatMap({ _ in guide.world.somebody }) { cursor(of: somebody) }
+            if let world = guide.world as? SampleFirstMinute, let somebody = world.somebody {
+                if case .them(_, let size) = world.stands { cursor(of: somebody, size: size).environment(\.colorScheme, .dark) } else if world.stands == nil { cursor(of: somebody) }
+            }
             StepsView(guide: guide, places: places, isStill: true)
             GuideView.placed(guide.pointer).environment(\.colorScheme, isDark ? .dark : .light)
         })
@@ -141,11 +151,11 @@ import XdiveCore
     }
 
     /// Whoever is here, as the app's own cursors draw them: over everything else.
-    static func cursor(of somebody: AIHere) -> some View {
+    static func cursor(of somebody: AIHere, size: CGFloat = 1) -> some View {
         let look: CursorLook = MacLook.current.rows(), minute: FirstMinuteLook = MacLook.current.rows(), tint = Color(hex: minute.tints["claude-code"] ?? "")
-        return CursorWithCard(pointer: CursorPointer(colour: tint), card: CursorCard(name: somebody.name, says: somebody.says, open: true, faceWidth: look.card.face, light: tint) {
-            ProviderLogoView(provider: "claude-code", maker: nil, size: look.card.face)
-        }).offset(x: somebody.at.minX, y: somebody.at.minY)
+        let face = ActorIdentityStack(actorId: somebody.name, size: look.sized(size).card.face, provider: "claude")
+        return CursorWithCard(pointer: CursorPointer(colour: tint), card: CursorCard(name: somebody.name, says: somebody.says, open: true, faceWidth: face.totalWidth, light: tint) { face }, size: size)
+            .offset(x: somebody.at.minX, y: somebody.at.minY)
     }
 
     /// Lets it fly until it stands. How long that took.

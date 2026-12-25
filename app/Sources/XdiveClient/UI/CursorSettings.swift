@@ -148,8 +148,9 @@ public final class CursorSettings: ObservableObject {
     }
 
     public func lay(_ choices: [String: Choice], by: String) {
-        let next = (by, Dictionary(choices.map { (Self.key($0.key), $0.value) }, uniquingKeysWith: { _, last in last }))
-        if let at = laid.firstIndex(where: { $0.by == by }) { laid[at] = next } else { laid.append(next) }
+        let next = Dictionary(choices.map { (Self.key($0.key), $0.value) }, uniquingKeysWith: { _, last in last })
+        guard let at = laid.firstIndex(where: { $0.by == by }) else { return laid.append((by, next)) }
+        if laid[at].choices != next { laid[at].choices = next }
     }
 
     public func lift(_ by: String) {

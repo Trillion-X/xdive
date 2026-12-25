@@ -293,6 +293,8 @@ public final class LiveCursors: ObservableObject {
     private var targets: [String: Target] = [:]
     /// What each said, until you had time to read it.
     private var says: [String: (words: String, since: Double)] = [:]
+    /// Whom you are asked to click, so that one is there though it has nothing to do.
+    private var kept: String?
     /// AIs that did or said something here before the service told that they work, and who they are.
     private var early: [String: (row: AIAtWork, by: String)] = [:]
     /// The cursors that come from friends' computers, and when each last changed.
@@ -402,6 +404,13 @@ public final class LiveCursors: ObservableObject {
         let isThere = cursor(id) != nil || desk.screens.isEmpty
         if !isThere { says[id] = nil }
         return isThere
+    }
+
+    /// You are asked to click this one now: it waits for you though it is done. Say it again and again, because who it is by its row
+    /// may change. Nil: as usual again.
+    public func keep(_ by: String?) {
+        let next = by.flatMap { id(of: $0, now: "talk", "")?.id }
+        if next != kept { (kept, nextArrange) = (next, 0) }
     }
 
     /// The id of the cursor of who goes by this: the one their row has or will have, so it stays the same cursor when the service
@@ -610,13 +619,17 @@ public final class LiveCursors: ObservableObject {
         guard !seen.isEmpty || !friends.isEmpty else { return [] }
         var taken = Set<String>()
         var out: [Working] = rows.compactMap { row in
+            var row = row
+            if row.isDone, row.id == kept {
+                row = AIAtWork(id: row.id, session: row.session, kind: "talk", say: "", windows: row.windows, pid: row.pid)
+            }
             // One that is done only stays to say so, and what it still says.
             if row.isDone, says[row.id] == nil, cursor(row.id)?.doneSince.map({ now - $0 >= look.seconds.done }) ?? true { return nil }
             guard let actor = seen.first(where: row.isWork), taken.insert(actor.id).inserted else { return nil }
             return Working(row: row, actor: actor, since: began[row.id] ?? now)
         }
         // One whose program leaves no trace has a cursor while it does something on the screen, and while it speaks.
-        early = early.filter { targets[$0.key] != nil || says[$0.key] != nil }
+        early = early.filter { targets[$0.key] != nil || says[$0.key] != nil || $0.key == kept }
         for (id, one) in early {
             guard let actor = actors.first(where: { $0.id == one.by }), taken.insert(actor.id).inserted else { continue }
             out.append(Working(row: one.row, actor: actor, since: targets[id]?.at ?? says[id]?.since ?? now))

@@ -222,7 +222,8 @@ public struct ShowStage: Equatable, Sendable {
 
     /// The length everything is measured in: a thousandth of the height, and on a tall screen less, so that everybody has room beside
     /// the page.
-    public var unit: CGFloat { min(size.height / 1000, size.width / 1400) }
+    public var unit: CGFloat { Self.unit(of: size) }
+    public static func unit(of size: CGSize) -> CGFloat { min(size.height / 1000, size.width / 1400) }
     public var middle: CGPoint { CGPoint(x: size.width / 2, y: size.height / 2) }
     /// The nearest place to their pointer that has room for everybody around it.
     public var gather: CGPoint {

@@ -10,7 +10,7 @@ struct FirstMinuteLook: LookRows {
         var title: String
         var text, note, press, later: String?
     }
-    struct Seconds: Codable, Sendable { var starts, looks, reads, stays, asks, tries, comes: Double }
+    struct Seconds: Codable, Sendable { var starts, looks, stays, asks, tries, comes: Double }
     struct Voice: Codable, Sendable, Equatable, Identifiable { var id, name: String }
     /// The light of a step on the stage. What it leaves out stays as the film left it.
     struct Light: Codable, Sendable, Equatable {
@@ -19,6 +19,13 @@ struct FirstMinuteLook: LookRows {
         /// Where the mark is, and how big. Small, it is the lamp.
         var mark: Show.Spot?
         var size: Double?
+        /// Where the AI that is here stands.
+        var ai: Stands?
+    }
+    struct Stands: Codable, Sendable, Equatable {
+        var x, y: Double
+        /// How many times as big as on your desktop.
+        var size: Double
     }
     struct Call: Codable, Sendable {
         /// The AI apps it can start by itself, best first.
@@ -62,6 +69,13 @@ struct AIHere: Equatable {
     var at: CGRect
 }
 
+/// Which of your AIs' own cursors are to be seen on the stage.
+enum OnStage: Equatable {
+    case nobody
+    /// Whoever is here. `at`: the middle of all that is to be seen of them. `size`: how many times as big as on your desktop.
+    case them(at: CGPoint, size: CGFloat)
+}
+
 /// What the first minute sees and does here. The app gives the real one, tests a made-up one.
 @MainActor protocol FirstMinuteWorld: GuideGround {
     var facts: FirstMinute.Facts { get }
@@ -78,8 +92,8 @@ struct AIHere: Equatable {
     /// Starts an AI, which comes by itself. It ends when the AI has said what it was asked to. Nil: it did. Else why not.
     func call(_ app: AIApp, _ words: String) async -> String?
     var somebody: AIHere? { get }
-    /// Whoever is here comes to this place.
-    func lead(to place: CGPoint)
+    /// Whoever is here stands there, and nobody else is on the stage. Nil: there is none, and everybody is where they live.
+    func stand(_ who: OnStage?)
     /// The AI apps where a line can be pasted that calls one here. `knowMe`: they can do that right away. Else they have to be
     /// opened anew first.
     var chats: (apps: [String], knowMe: Bool) { get }
@@ -153,8 +167,9 @@ struct AIHere: Equatable {
     /// From here on it is their desktop again.
     var onReady: (() -> Void)?
 
-    /// The stage while it is there: where its lamp hangs, and its middle.
-    var stage: (lamp: CGPoint, middle: CGPoint)? { didSet { if hasBegun, (stage == nil) != (oldValue == nil) { look(now: now) } } }
+    /// The stage while it is there, in the points all screens share.
+    var stage: CGRect? { didSet { if hasBegun, (stage == nil) != (oldValue == nil) { look(now: now) } } }
+    private var lamp: CGPoint? { stage.map { CGPoint(x: $0.midX, y: $0.minY + $0.height * StepsPlaces.lamp) } }
 
     let world: any FirstMinuteWorld
     let look: FirstMinuteLook
@@ -167,8 +182,10 @@ struct AIHere: Equatable {
     private var trouble: String?
     /// The app that is being started, those that were tried, and since when it said it was done and yet nobody came.
     private var calling: AIApp?, called: Set<String> = [], cameNot: Double?
-    /// Since when it only waits a moment before it goes on, and since when their answer is there.
-    private var since: Double?, answered: Double?
+    /// Since when it only waits a moment before it goes on.
+    private var since: Double?
+    /// They answered. What they say stands there until you had time to read it.
+    private var answered = false
     private var lastSeen: (who: AIHere, when: Double)?
     /// How long they have been heard while they try their voice. Nil: they don't.
     private var heard: Double?, lastHeard = 0.0
@@ -196,7 +213,7 @@ struct AIHere: Equatable {
 
     /// Out of the lamp, or out of its icon.
     func begin(now: Double = BuddyModel.now) {
-        pointer.begin(from: stage?.lamp, now: now)
+        pointer.begin(from: lamp, now: now)
         (apps, opensAtLogin, name) = (world.apps(), world.opensAtLogin, world.person)
         joined = Set(apps.filter(\.isIn).map(\.id))
         (self.now, hasBegun) = (now, true)
@@ -210,14 +227,17 @@ struct AIHere: Equatable {
         guard let before = minute.beat else { return }
         if let somebody = world.somebody {
             lastSeen = (somebody, now)
-            if let said, let says = somebody.says, says != said.before { answered = answered ?? now }
+            if let said, let says = somebody.says, says != said.before { answered = true }
         }
         let facts = self.facts
         if before == .ears, hasPressed, heard == nil, facts.ears { tryVoice() }
         minute.look(self.facts)
         if minute.beat == before, isOver(before) { minute.goOn(from: before, self.facts) }
-        if minute.beat != before { began(after: before) }
-        if minute.beat == .hi, !world.isWriting, let stage { world.lead(to: stage.middle) }
+        if minute.beat != before {
+            if before == .call, minute.beat == .hi { onDone?(.call, nil) }  // whoever was called is here
+            began(after: before)
+        }
+        world.stand(onStage)
         // The tour has a light of its own, so it waits until the stage is gone.
         if minute.beat == .round, stage == nil, !isShown {
             isShown = true
@@ -240,11 +260,18 @@ struct AIHere: Equatable {
     /// You did it, or it was said for long enough.
     private func isOver(_ beat: FirstMinute.Beat) -> Bool {
         switch beat {
-        case .hi: said != nil && (hasWaited(look.seconds.asks) || answered.map { now - $0 >= look.seconds.reads } ?? false)
+        case .hi: said != nil && (answered ? world.somebody?.says == nil : hasWaited(look.seconds.asks))
         case .ears: heard.map { $0 >= look.seconds.tries || hasWaited(look.seconds.asks) } ?? false
         case .bye: hasWaited(look.seconds.asks)
         default: false
         }
+    }
+
+    /// On the stage is whoever the step is about, and nobody else.
+    private var onStage: OnStage? {
+        guard let stage, let light = minute.beat.flatMap({ look.lights[$0.rawValue] }) else { return nil }
+        guard let ai = light.ai else { return .nobody }
+        return .them(at: CGPoint(x: stage.minX + stage.width * ai.x, y: stage.minY + stage.height * ai.y), size: ai.size * ShowStage.unit(of: stage.size))
     }
 
     private func hasWaited(_ seconds: Double) -> Bool {
@@ -275,7 +302,7 @@ struct AIHere: Equatable {
     private func began(after before: FirstMinute.Beat) {
         if heard != nil { world.listen(nil) }
         if hasPressed, [.hands, .eyes, .ears].contains(before) { world.tidy() }
-        (hasPressed, said, trouble, since, answered, heard, calling, cameNot, bands) = (false, nil, nil, nil, nil, nil, nil, nil, [])
+        (hasPressed, said, trouble, since, answered, heard, calling, cameNot, bands) = (false, nil, nil, nil, false, nil, nil, nil, [])
         world.remember(minute.beat)
         if isLit(before), !isLit(minute.beat) { onReady?() }
         starts()
@@ -290,6 +317,7 @@ struct AIHere: Equatable {
     private func end() {
         // Back into its icon, where you find it from now on.
         card = nil
+        world.stand(nil)
         pointer.fly(to: pointer.iconPoint, now: now)
         pointer.onMove?()
     }
@@ -372,7 +400,7 @@ struct AIHere: Equatable {
         called = called.contains(app.id) ? [app.id] : called.union([app.id])
         (calling, trouble, cameNot) = (app, nil, nil)
         show()
-        Task { [weak self] in
+        Task { [weak self, look] in
             guard let words = self?.filled(look.call.words) else { return }
             let why = await self?.world.call(app, words)
             guard let self, minute.beat == .call, calling == app else { return }
@@ -402,7 +430,7 @@ struct AIHere: Equatable {
     }
 
     /// Whoever is here, for the light.
-    var somebody: CGRect? { [.call, .hi, .voice].contains(minute.beat) ? world.somebody?.at : nil }
+    var somebody: CGRect? { [.call, .hi].contains(minute.beat) ? world.somebody?.at : nil }
 
     /// You asked for it from somewhere else: here it is.
     func wave() { pointer.play("wave") }
@@ -426,7 +454,7 @@ struct AIHere: Equatable {
     func hear(voice id: String) {
         voice = id
         speaks = id
-        Task { [weak self] in
+        Task { [weak self, look] in
             guard let words = self?.filled(look.sample) else { return }
             await self?.world.say(words, in: id)
             if let self, speaks == id { speaks = nil }
@@ -451,7 +479,7 @@ struct AIHere: Equatable {
         let isOnStage = stage != nil && isLit(beat) && !isAsking
         // What is said without the stage waits until it is day.
         let isDawn = stage != nil && !isLit(beat)
-        pointer.stand(at: isOnStage || isDawn ? (stage?.lamp ?? pointer.home, false) : spot(beat), now: now)
+        pointer.stand(at: isOnStage || isDawn ? (lamp ?? pointer.home, false) : spot(beat), now: now)
         let next = isDawn ? nil : id.flatMap { id in look.cards[id].map { Card(id: id, words: filled($0), shows: shows(beat), isOnStage: isOnStage) } }
         // It says nothing while it flies: first there, then the words. On the stage nobody has to fly anywhere.
         let arrives = pointer.isFlying && !isOnStage ? nil : next
@@ -537,7 +565,7 @@ struct AIHere: Equatable {
     /// Where its cursor stands: beside what it means, else where it lives.
     private func spot(_ beat: FirstMinute.Beat) -> (tip: CGPoint, onLeft: Bool) {
         let thing = beat == .hi ? lastSeen?.who.at : [.hands, .eyes, .ears].contains(beat) ? macSwitch : nil
-        return thing.map(pointer.spot) ?? (stage?.lamp ?? pointer.home, false)
+        return thing.map(pointer.spot) ?? (lamp ?? pointer.home, false)
     }
 
     /// Its cursor is there: now the words. Or it is back in its icon, and all is said.

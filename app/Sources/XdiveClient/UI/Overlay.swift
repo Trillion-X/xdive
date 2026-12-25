@@ -940,6 +940,10 @@ public final class OverlayController {
     public var whoIsAsked: ((String) -> (actor: ActorSeen, isSure: Bool)?)?
     /// False in tests: nothing opens on the screen.
     var opensWindows = true
+    /// Light or dark for all that lies over your screen. Nil: as this Mac is.
+    public var appearance: NSAppearance? {
+        didSet { if appearance != oldValue { panels.forEach { $0.appearance = appearance } } }
+    }
     /// The screen you stepped back from, in the points all screens share.
     @MainActor public var away: CGRect? {
         didSet { (cursors.away, marks.away) = (away, away) }
@@ -1004,6 +1008,7 @@ public final class OverlayController {
     @MainActor
     private func syncHoverGlanceHandlers(to controller: ActorHoverGlanceController) {
         let handlers = actorActions
+        controller.appearance = appearance
         controller.onLoadHarnesses = { [weak controller] actor in
             guard let loader = handlers.onLoadHarnesses else { return }
             controller?.state.loadingHarnesses = true
@@ -1198,6 +1203,7 @@ public final class OverlayController {
         panels = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
+            p.appearance = appearance
             let b = CGDisplayBounds(id)
             let localVisible = Self.localVisibleFrame(for: screen, displayBounds: b, mainDisplayHeight: mainH)
             visible.append(localVisible.offsetBy(dx: b.minX, dy: b.minY))

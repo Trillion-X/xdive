@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Testing
 @testable import XdiveApp
 @testable import XdiveClient
@@ -134,6 +134,41 @@ import Testing
         let (state, _) = newPerson()
         state.activeProfileName = "Maya R. Lin"
         #expect(FirstMinuteInApp(state: state).person == "Maya")
+    }
+
+    /// Its own cursor, big and in the light, waiting for a click though it is done. Nobody else walks about there, and then all are back.
+    @Test func whoeverIsHereStandsBigOnTheStageAndNobodyElse() throws {
+        let (state, _) = newPerson(), world = FirstMinuteInApp(state: state), cursors = state.overlay.cursors
+        var now = BuddyModel.now
+        func pass(_ seconds: Double) {
+            let end = now + seconds
+            while now < end {
+                now += 1 / 60
+                cursors.step(pointer: CGPoint(x: 20, y: 900), now: now)
+            }
+        }
+        func row(_ name: String, _ state: String) -> AIAtWork { AIAtWork(id: "chat-\(name)", state: state, say: state == "working" ? "Editing code" : "Done", since_ms: Date().timeIntervalSince1970 * 1000, windows: ["Chat"]) }
+        cursors.know(["Juno", "Neon"].map { ActorSeen(id: "present:\($0)", name: $0, voice: nil, working_on: nil, speaking: false, provider: "claude", on_call: true, lifecycle: "active", sessionId: "chat-\($0)") }, connected: [])
+        let screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        cursors.saw(CursorDesk(screens: [.init(bounds: screen, free: screen)], windows: [.init(id: 1, pid: 10, owner: "Chat", frame: CGRect(x: 100, y: 100, width: 900, height: 700))]), now: now)
+        #expect(!world.facts.somebodyIsHere)
+        cursors.hear([row("Juno", "working"), row("Neon", "working")], now: now)
+        pass(1)
+        let name = try #require(world.somebody?.name), other = name == "Juno" ? "Neon" : "Juno"
+        cursors.hear([row(name, "finished"), row(other, "working")], now: now)
+        for _ in 0..<100 {
+            world.stand(.them(at: CGPoint(x: 735, y: 370), size: 2.3))
+            pass(0.4)
+        }
+        let at = try #require(world.somebody?.at)
+        #expect(cursors.shown.map(\.name) == [name] && cursors.shown[0].size == 2.3 && abs(at.midX - 735) <= 2 && abs(at.midY - 370) <= 2, "\(at)")
+        #expect(state.overlay.appearance?.name == .darkAqua, "the stage is dark, whatever this Mac is")
+        world.stand(.nobody)
+        pass(1)
+        #expect(cursors.shown.isEmpty && world.facts.somebodyIsHere, "they are still in the room")
+        world.stand(nil)
+        pass(1)
+        #expect(cursors.shown.map(\.name) == [other] && cursors.shown[0].size == 1 && state.overlay.appearance == state.appearanceMode.nsAppearance)
     }
 
     /// The service starts nobody for a kind of trigger it doesn't know (the kinds stand in `flow_dispatch.rs`), and one more for each

@@ -32,6 +32,8 @@ import XdiveCore
     private var windows: [ShowPanel] = []
     private var frames: CADisplayLink?
     private var last = 0.0
+    /// Before the film: since when its first picture stands there, and how many came in time one after another.
+    private var warms: (since: Double, row: Int)?
     private var words: Show.Words?
     /// The light of the steps, once the film is over.
     private var steps: StepsLight?
@@ -59,7 +61,7 @@ import XdiveCore
         super.init()
         if !ShowType.isHere { NSLog("show: its letters are missing") }
         light?.hang(ShowDesks.pictures(show, stage: stage, wallpaper: desktop.wallpaper, windows: desktop.windows, isDark: desktop.isDark))
-        guide.stage = (shared(show.spot(.init(x: 0.5, y: 0.05), at: show.ends, on: stage)), shared(places.middle))
+        guide.stage = CGRect(origin: corner, size: stage.size)
         guide.onDone = { [weak self] in self?.happened($0, $1) }
         guide.onReady = { [weak self] in self?.rise() }
         raise()
@@ -96,17 +98,26 @@ import XdiveCore
 
     /// The stage's corner in the points all screens share.
     private var corner: CGPoint { CGPoint(x: screen.frame.minX, y: Displays.main.heightPt - screen.frame.maxY) }
-    private func shared(_ at: CGPoint) -> CGPoint { CGPoint(x: at.x + corner.x, y: at.y + corner.y) }
     private func onStage(_ frame: CGRect) -> CGRect { frame.offsetBy(dx: -corner.x, dy: -corner.y) }
     private var places: StepsPlaces { StepsPlaces(stage: stage) }
 
     // MARK: How it goes
 
+    /// The film begins when its pictures come steadily: on a Mac that has just opened an app the first ones take longer.
     func play() {
         open()
-        let began = CACurrentMediaTime() + 0.35
-        clock = ShowClock(show, began: began)
-        if !isCalm || model.hasSound { sound.play(.score, at: began) }
+        sound.wake()
+        warms = (CACurrentMediaTime(), 0)
+    }
+
+    private func begins(_ passed: Double) {
+        guard let since = warms?.since, let row = warms?.row else { return }
+        let now = CACurrentMediaTime()
+        warms = (since, passed < 0.025 ? row + 1 : 0)
+        guard row >= 20 || now - since > 1.5 else { return }
+        warms = nil
+        clock.begin(at: now + 0.3)
+        if !isCalm || model.hasSound { sound.play(.score, at: now + 0.3) }
     }
 
     /// The steps without the film: it was seen before macOS closed the app. Those that need no stage are said by day.
@@ -116,7 +127,7 @@ import XdiveCore
             return end()
         }
         open()
-        clock = ShowClock(show, began: CACurrentMediaTime())
+        clock.begin(at: CACurrentMediaTime())
         beginSteps(isLit: false, at: CACurrentMediaTime())
     }
 
@@ -152,6 +163,7 @@ import XdiveCore
     @objc private func frame(_ link: CADisplayLink) {
         let now = link.targetTimestamp - sound.late, passed = last == 0 ? link.duration : min(max(now - last, 0), 0.1)
         sound.go(by: passed)
+        begins(passed)
         let picture = steps == nil ? film(at: now, passed) : step(at: now, passed)
         last = now
         light?.draw(picture, on: floor.paper, scale: floor.paper.contentsScale, above: screen.maximumExtendedDynamicRangeColorComponentValue)

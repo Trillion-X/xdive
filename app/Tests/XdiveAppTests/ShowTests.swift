@@ -118,6 +118,17 @@ import Testing
         #expect(clock.veil(at: 13) == 0 && goes && clock.part(at: 13.3) == .goesOn)
     }
 
+    @Test func `before its pictures come steadily it stands at the first one, and a skip counts already`() {
+        var clock = ShowClock(show, began: .infinity)
+        #expect(clock.time(at: 900) == 0 && clock.part(at: 900) == .plays && clock.alive(at: 900) == 0)
+        var early = clock
+        let skips = early.press(at: 900)
+        early.begin(at: 901)
+        #expect(skips && early.time(at: 902) == show.holds && early.alive(at: 902) == 1)
+        clock.begin(at: 901)
+        #expect(clock.time(at: 900.5) == 0 && clock.time(at: 903) == 2)
+    }
+
     @Test func `with less motion every line of it still has its picture`() {
         for line in show.words where line.at < show.holds {
             let shown = show.still(at: (line.at + min(line.until, show.holds)) / 2).0

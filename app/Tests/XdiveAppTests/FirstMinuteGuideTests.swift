@@ -15,7 +15,7 @@ import XdiveCore
     /// It stands at this beat, and the clock shows 0.
     private func guide(at beat: FirstMinute.Beat, onStage: Bool = false) -> FirstMinuteGuide {
         let guide = FirstMinuteGuide(world: world, saved: beat.rawValue)
-        if onStage { guide.stage = (CGPoint(x: 735, y: 48), CGPoint(x: 735, y: 382)) }
+        if onStage { guide.stage = CGRect(x: 0, y: 0, width: 1470, height: 956) }
         guide.begin(now: 0)
         SampleFirstMinute.arrive(guide)
         return guide
@@ -201,10 +201,10 @@ import XdiveCore
         #expect(guide.minute.beat == .hi, "what stood there before is no answer")
         world.somebody?.says = "Nice to meet you."
         guide.look(now: 6)
+        guide.look(now: 9 + look.seconds.asks)
+        #expect(guide.minute.beat == .hi && guide.card?.id == "hi-done", "it still stands there to be read")
         world.somebody?.says = nil
-        guide.look(now: 5 + look.seconds.reads)
-        #expect(guide.minute.beat == .hi && guide.card?.id == "hi-done")
-        guide.look(now: 6 + look.seconds.reads)
+        guide.look(now: 10 + look.seconds.asks)
         #expect(guide.minute.beat == .hands)
     }
 
@@ -234,10 +234,13 @@ import XdiveCore
         let first = try #require(world.callable(look.call.apps).first), guide = guide(at: .call)
         #expect(guide.card?.words.title == "\(first.name) is on its way.")
         try await until { world.did == ["call \(first.id)"] }
+        var heard: [FirstMinute.Beat] = []
+        guide.onDone = { beat, _ in heard.append(beat) }
         somebodyComes()
         guide.look(now: 1)
         SampleFirstMinute.arrive(guide, from: 1)
         #expect(guide.minute.beat == .hi && world.did == ["call \(first.id)", "remember hi"])
+        #expect(heard == [.call], "it is heard that they are here")
     }
 
     @Test func whoCouldNotComeSaysWhyAndTheNextOneIsCalled() async throws {
@@ -292,11 +295,24 @@ import XdiveCore
     @Test func whoeverIsHereComesIntoTheLight() {
         somebodyComes()
         let guide = guide(at: .hi, onStage: true)
-        #expect(world.did.contains("lead") && guide.somebody == world.somebody?.at)
-        world.forget()
-        world.isWriting = true
+        guard case .them(let at, let size)? = world.stands else { Issue.record("nobody stands on the stage"); return }
+        #expect(at.x == 735 && at.y < 420 && size > 2 && size < 2.7, "as big as the app that was announced there, now that it speaks")
         guide.look(now: 1)
-        #expect(!world.did.contains("lead"), "nobody walks away while you write to them")
+        let covers = guide.somebody ?? .null
+        #expect(covers == world.somebody?.at && abs(covers.midX - 735) < 1 && covers.maxY < 956 * 0.645, "all of it is in the light, over the words")
+    }
+
+    /// The stage is for one thing at a time: whoever the step is about, else nobody, and in the end everybody where they live.
+    @Test func nobodyWalksAboutOnTheStage() {
+        #expect(guide(at: .hello, onStage: true).minute.beat == .hello && world.stands == .nobody)
+        somebodyComes()
+        #expect(guide(at: .hands, onStage: true).somebody == nil && world.stands == .nobody)
+        (world.facts, world.voiceToCome) = (.init(somebodyIsHere: true, agreed: true, hands: true, eyes: true, ears: true, hasVoices: true), 0)
+        let guide = guide(at: .voice, onStage: true)
+        guard case .them(let at, let size)? = world.stands else { Issue.record("whoever gets a voice is there"); return }
+        #expect(at.y < 956 * 0.25 && size < 2, "over the voices, and it says what you hear")
+        guide.stage = nil
+        #expect(world.stands == nil)
     }
 
     @Test func youHearYourselfBeforeItGoesOn() {

@@ -1155,6 +1155,39 @@ extension Trait where Self == HeldMotion {
         #expect(day.cursors.look(of: "chat-Ada").colour == ada.colour && day.cursors.look(of: "present:Neon").name == "Neon")
     }
 
+    /// You are asked to click it, so it waits for you: done, silent, or without a trace of its work. After that it goes as always.
+    @Test func whomYouAreAskedToClickWaitsForYou() throws {
+        let day = try Day()
+        day.hear(Day.row("Ada", "Done", state: "finished"))
+        day.cursors.say("Hi Sam!", by: "present:Ada", now: day.now)
+        day.cursors.keep("present:Ada")
+        day.pass(60)
+        let ada = try #require(day["Ada"])
+        #expect(ada.here && ada.says == nil && ada.word.isEmpty && ada.status != .needsYou)
+        day.cursors.settings.lay(["all": .init(show: CursorSettings.Show.none), "present:Ada": .init(show: .all, parts: [.arrow, .face, .name, .news], size: 2.4, place: CGPoint(x: 400, y: 300))], by: "a stage")
+        day.pass(3)
+        #expect(ada.place.tip == CGPoint(x: 400, y: 300) && ada.size == 2.4)
+        // Its arrow takes your click as well: it shows you nothing but itself.
+        day.pointer = CGPoint(x: 400 + 20, y: 300 + 24)
+        day.pass(0.4)
+        #expect(day.cursors.takesClicks != nil)
+        day.pointer = CGPoint(x: 20, y: 980)
+        // What it does now that you wrote to it is told as always.
+        day.hear(Day.row("Ada", "Thinking", kind: "think", step: 5000))
+        day.pass(3)
+        #expect(ada.word == "Thinking")
+        day.hear(Day.row("Ada", "Done", state: "finished", step: 9000))
+        day.cursors.keep(nil)
+        day.cursors.settings.lift("a stage")
+        day.pass(10)
+        #expect(day["Ada"] == nil)
+        // One without a row comes when you are asked to click it.
+        day.cursors.keep("present:Neon")
+        day.cursors.settings.lay(["present:Neon": .init(place: CGPoint(x: 500, y: 300))], by: "a stage")
+        day.pass(20)
+        #expect(day["Neon"]?.here == true && day["Neon"]?.place.tip == CGPoint(x: 500, y: 300))
+    }
+
     @Test func aFriendCannotMoveYourAI() throws {
         let day = try Day()
         day.hear(Day.row("Ada"))

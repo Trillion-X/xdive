@@ -7,6 +7,8 @@ import XdiveCore
 struct StepsPlaces {
     let stage: ShowStage
 
+    /// How far down the lamp hangs, as a part of the height.
+    static let lamp = 0.05
     /// What is talked about stands here, and the words begin below it.
     var middle: CGPoint { CGPoint(x: stage.size.width / 2, y: stage.size.height * 0.4) }
     var words: CGFloat { stage.size.height * 0.645 }
@@ -269,7 +271,7 @@ struct StepsApps: View {
     private func one(_ app: AIApp, _ at: Int, stands: CGPoint, size: Double) -> some View {
         let isAlone = shows == .app(app.id), isThere = (isOut || isStill) && (shows == .apps || isAlone)
         let isLeft = guide.leftOut.contains(app.id), isIn = guide.joined.contains(app.id), tint = Self.tint(app.id, at: at, guide.look), alone = places.apps([app.name]), big = isAlone ? alone.size : size
-        let lamp = CGPoint(x: places.stage.size.width / 2, y: places.stage.size.height * 0.05)
+        let lamp = CGPoint(x: places.stage.size.width / 2, y: places.stage.size.height * StepsPlaces.lamp)
         let place = isThere ? (isAlone ? alone.tips[0] : stands) : lamp
         let look: CursorLook = MacLook.current.rows(), wide = sizes[app.id] ?? .zero
         return ZStack(alignment: .topLeading) {
@@ -391,7 +393,12 @@ private struct StepsKeys: View {
 /// Your voice, as the app shows voices everywhere.
 private struct StepsWave: View {
     /// A voice this loud, strongest in the middle.
-    static func bands(_ loud: Double) -> [Double] { (0..<12).map { loud * (1 - 0.35 * abs(Double($0) - 5.5) / 6.5) } }
+    static func bands(_ loud: Double) -> [Double] {
+        (0..<12).map { (band: Int) -> Double in
+            let out: Double = abs(Double(band) - 5.5) / 6.5
+            return loud * (1 - 0.35 * out)
+        }
+    }
 
     let bands: [Double]
     let unit: CGFloat

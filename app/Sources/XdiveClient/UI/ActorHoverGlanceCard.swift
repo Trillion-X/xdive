@@ -2468,6 +2468,8 @@ public final class ActorHoverGlanceController: ObservableObject {
     public let registry: ActorSurfaceProviderRegistry
     public let cursorVisibilityStore: CursorSettings
     public var panelLevel: NSWindow.Level
+    /// Light or dark. Nil: as this Mac is.
+    public var appearance: NSAppearance?
     public var hoverDelayMs: Int
     public var dismissGraceMs: Int
     /// Injectable thumbnail capturer (defaults to `ActorSurfaceGlanceCapturer.captureThumbnail`).
@@ -3041,6 +3043,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         let placement = place()
         state.flippedAbove = placement.flippedAbove
         let p = ActorHoverGlancePanel(contentRect: placement.panelFrameAppKit, panelLevel: panelLevel)
+        p.appearance = appearance
         hosting.frame = CGRect(origin: .zero, size: placement.panelFrameAppKit.size)
         hosting.autoresizingMask = [.width, .height]
         p.contentView = hosting
