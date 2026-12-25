@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// A key cap that shows a key name. `lit` draws it as on; `raised` draws the tactile raised look instead of the flat one.
+/// A key cap that shows a key name. `lit` draws it as on; `raised` draws the tactile raised look instead of the flat one, and `lit` holds it down.
 public struct Keycap: View {
     public let text: String
     public var lit: Bool
@@ -8,6 +8,7 @@ public struct Keycap: View {
 
     @Environment(\.macLook) private var look
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(text: String, lit: Bool = false, raised: Bool = false) {
         self.text = text
@@ -21,13 +22,23 @@ public struct Keycap: View {
         let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         let sideRows = lit ? rows.lit : nil
         if raised, let face = rows.raised {
-            Text(text)
-                .font(.system(size: CGFloat(face.fontSize), weight: .named(face.fontWeight), design: face.rounded ? .rounded : .default))
-                .foregroundStyle(look.colour(face.text, scheme: scheme))
-                .padding(.horizontal, CGFloat(face.horizontalPadding))
-                .frame(minWidth: CGFloat(face.minWidth), minHeight: CGFloat(face.minHeight))
-                .background(TactileButtonFace(cornerRadius: cornerRadius))
-                .accessibilityLabel(text)
+            // "⌃ control" is a sign and its word, "Esc Esc" is not.
+            let parts = text.split(separator: " ", maxSplits: 1).map(String.init)
+            let word = parts.count == 2 && parts[0].count == 1 && !parts[0].allSatisfy { $0.isLetter || $0.isNumber } ? face.word : nil
+            let design: Font.Design = face.rounded ? .rounded : .default
+            VStack(alignment: .trailing, spacing: word.map { CGFloat($0.gap) }) {
+                Text(word == nil ? text : parts[0])
+                if let word { Text(parts[1]).font(.system(size: CGFloat(word.fontSize), weight: .named(word.fontWeight), design: design)) }
+            }
+            .font(.system(size: CGFloat(face.fontSize), weight: .named(face.fontWeight), design: design))
+            .foregroundStyle(look.colour(lit ? rows.lit.text : face.text, scheme: scheme))
+            .padding(.horizontal, CGFloat(word?.horizontalPadding ?? face.horizontalPadding))
+            .frame(minWidth: CGFloat(word?.minWidth ?? face.minWidth), minHeight: CGFloat(word?.minHeight ?? face.minHeight), alignment: word == nil ? .center : .trailing)
+            .background(TactileButtonFace(pressed: lit, cornerRadius: word.map { CGFloat($0.cornerRadius) } ?? cornerRadius))
+            .offset(y: lit ? CGFloat(face.sinks ?? 0) : 0)
+            .animation(face.motion?.animation(reduceMotion: reduceMotion), value: lit)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
         } else {
             Text(text)
                 .font(.system(size: CGFloat(rows.fontSize), weight: .named(rows.fontWeight)).monospacedDigit())

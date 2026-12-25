@@ -1,0 +1,197 @@
+import AppKit
+import Testing
+import WebKit
+@testable import XdiveClient
+@testable import XdiveCore
+
+/// The drawing page that ships with the app, in a web view without a window. It has no service, so nothing leaves it.
+@MainActor final class DrawingPage: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    static let left = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1200, heightPt: 800, scale: 2)
+    static let right = DisplayGeometry(id: 2, x: 1200, y: 0, widthPt: 1200, heightPt: 800, scale: 2)
+
+    let web: WKWebView
+    /// What it told the app, oldest first.
+    private(set) var told: [(type: String, payload: [String: Any])] = []
+    private var loaded: CheckedContinuation<Void, Never>?
+
+    /// On the screen `here`, one of `all`. The left one is the main screen.
+    init(on here: DisplayGeometry = left, of all: [DisplayGeometry] = [left]) async throws {
+        let setup = WKWebViewConfiguration()
+        setup.userContentController.addUserScript(WKUserScript(
+            source: ScreenLayerHostController.scriptForScreen(here, of: all, main: Self.left.id), injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        web = WKWebView(frame: CGRect(x: 0, y: 0, width: here.widthPt, height: here.heightPt), configuration: setup)
+        super.init()
+        setup.userContentController.add(self, name: ScreenLayerHostController.messageHandlerName)
+        web.navigationDelegate = self
+        let page = try #require(ScreenLayerHostController.bundledFallbackURL())
+        web.loadFileURL(page, allowingReadAccessTo: page.deletingLastPathComponent())
+        await withCheckedContinuation { loaded = $0 }
+        try await run(ScreenLayerHostController.scriptForSetInteractive(false))  // as the app does
+    }
+
+    func run(_ script: String?) async throws { _ = try await web.evaluateJavaScript("\(try #require(script));0") }
+    func ask<Answer>(_ script: String) async throws -> Answer { try #require(try await web.evaluateJavaScript(script) as? Answer) }
+    func click(_ testID: String) async throws { try await run("document.querySelector('[data-testid=\"\(testID)\"]').click()") }
+
+    func draw(_ op: ScreenLayerOp, by: String = "agent:xdive") async throws {
+        var op = op
+        op.params["by"] = .string(by)
+        try await run(ScreenLayerHostController.scriptForPushOperation(op.bridgeOperationPayload()))
+    }
+
+    /// Where each line is on this page, from its left to its right end.
+    func lines() async throws -> [ClosedRange<Double>] {
+        let ends: [[Double]] = try await ask("[...document.querySelectorAll('g[data-mark-ref]')].map((line) => line.getBoundingClientRect()).map((at) => [at.left, at.right])")
+        return ends.map { $0[0]...$0[1] }
+    }
+
+    struct Seen: Equatable { var lines = 0, words: [String] = [], cards = 0, bar = false, takesClicks = false }
+    func seen() async throws -> Seen {
+        Seen(lines: try await lines().count,
+             words: try await ask("[...document.querySelectorAll('g[data-mark-ref] text')].map((words) => words.textContent)"),
+             cards: try await ask("document.querySelectorAll('.sl-item-card').length"),
+             bar: try await ask("getComputedStyle(document.querySelector('[data-testid=\"mark-toolbar\"]')).display !== 'none'"),
+             takesClicks: try await ask("window.xdiveLayerBridge.getInteractive()"))
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        loaded?.resume()
+        loaded = nil
+    }
+
+    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let said = message.body as? [String: Any], let type = said["type"] as? String else { return }
+        told.append((type, said["payload"] as? [String: Any] ?? [:]))
+    }
+}
+
+/// The page and the app understand each other: what the app says is on the page, and what you press there reaches the app.
+@MainActor
+@Suite struct DrawingPageTests {
+    private typealias App = ScreenLayerHostController
+
+    @Test func whileYouAreNotDrawingOnlyWhatIsThereShows() async throws {
+        let page = try await DrawingPage()
+        try await page.draw(ScreenLayerOp(kind: "circle", nums: [300, 300, 50], id: "c"))
+        try await page.draw(ScreenLayerOp(kind: "arrow", nums: [100, 100, 260, 220], id: "a"))
+        try await page.draw(ScreenLayerOp(kind: "text", nums: [120, 180], text: "Look here", id: "t"), by: "Juno")
+        try await page.run(App.scriptForPutItem(["id": "note", "kind": "note", "made_by": "agent:xdive", "x": 40, "y": 60, "data": ["text": "Hi"]]))
+        #expect(try await page.seen() == .init(lines: 3, words: ["Look here"], cards: 1))
+        #expect(try await page.ask("getComputedStyle(document.querySelector('.sl-item-card')).pointerEvents") == "none")
+        // Whoever clears takes only their own things.
+        try await page.run(App.scriptForTakeAway(["agent:xdive"]))
+        #expect(try await page.seen() == .init(lines: 1, words: ["Look here"]))
+    }
+
+    @Test func doneAndEscapeLeaveDrawingAndTheLinesStay() async throws {
+        let page = try await DrawingPage()
+        try await page.draw(ScreenLayerOp(kind: "line", nums: [100, 100, 300, 100]), by: "actor:human")
+        let leaves = ["document.querySelector('[data-testid=\"toolbar-done\"]').click()",
+                      "window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))"]
+        for (n, leave) in leaves.enumerated() {
+            try await page.run(App.scriptForSetInteractive(true))
+            #expect(try await page.seen() == .init(lines: 1, bar: true, takesClicks: true))
+            try await page.run(leave)
+            #expect(try await page.seen() == .init(lines: 1))
+            #expect(page.told.filter { $0.type == "mode:interactive" && $0.payload["interactive"] as? Bool == false }.count == n + 2, "and at the start")
+        }
+    }
+
+    /// The app says the same to the page on every screen. A line shows where it was drawn, and nowhere else.
+    @Test func aLineIsOnTheScreenItWasDrawnOn() async throws {
+        let both = [DrawingPage.left, DrawingPage.right], line = ScreenLayerOp(kind: "line", nums: [1300, 100, 1500, 100])
+        let left = try await DrawingPage(on: both[0], of: both), right = try await DrawingPage(on: both[1], of: both), alone = try await DrawingPage()
+        for page in [left, right, alone] {
+            for by in ["actor:human", "Juno"] { try await page.draw(line, by: by) }
+        }
+        #expect(try await right.lines().allSatisfy { $0.contains(200) && !$0.contains(700) })
+        #expect(try await left.lines().allSatisfy { $0.lowerBound >= 1200 }, "beyond its right edge")
+        // That screen is gone: what is yours comes to the edge of the main one, and an AI's stays away.
+        let there = try await alone.lines()
+        #expect(there.filter { $0.upperBound <= 1200 + 4 }.count == 1 && there.filter { $0.lowerBound >= 1200 }.count == 1)
+    }
+
+    @Test func aFaceAtTheBarTellsTheAppWhose() async throws {
+        let page = try await DrawingPage()
+        func faces(_ makers: App.Makers) async throws -> Int {
+            try await page.run(App.scriptForMakers(makers))
+            return try await page.ask("document.querySelectorAll('[data-testid=\"only-person\"]').length")
+        }
+        let you = App.Makers.Person(id: "actor:me", name: "You", isYou: true, face: "", shown: true, makers: ["actor:human"])
+        let juno = App.Makers.Person(id: "present:juno", name: "Juno", isYou: false, face: "", shown: true, makers: ["Juno"])
+        try await page.run(App.scriptForSetInteractive(true))
+        #expect(try await faces(.init(people: [you])) == 0, "alone your face says nothing")
+        #expect(try await faces(.init(people: [you, juno])) == 2)
+        try await page.run("[...document.querySelectorAll('[data-testid=\"only-person\"]')].at(-1).click()")
+        #expect(page.told.last?.type == "people:only" && page.told.last?.payload["id"] as? String == "present:juno")
+    }
+
+    /// A page that comes after this one gets what the service doesn't have yet.
+    @Test func whatWasNotSavedYetGoesToTheNextPage() async throws {
+        let before = try await DrawingPage(), after = try await DrawingPage()
+        try await before.run("window.xdiveLayerBridge.putItem({ id: 'n', kind: 'note', made_by: 'actor:human', x: 50, y: 50, data: { text: 'Hi' } })")
+        let made: [Any] = try await before.ask("window.xdiveLayerBridge.unsaved()")
+        try await after.run("window.xdiveLayerBridge.save(\(try #require(App.encodeJSON(made))))")
+        #expect(made.count == 1)
+        #expect(try await after.seen().cards == 1)
+    }
+
+    // MARK: What the app does with it
+
+    private func session(_ overlay: OverlayController) -> ClientSession {
+        var config = SessionConfig()
+        (config.mode, config.inputTap) = (.guide, false)
+        return ClientSession(config: config, overlay: overlay)
+    }
+
+    /// One Esc leaves drawing and nothing else. The next one takes off what the AIs show you, and Esc twice does both.
+    @Test func escapeWipesNothingYouDrew() async throws {
+        let overlay = OverlayController(), session = session(overlay), layer = overlay.screenLayer, marks = overlay.marks
+        var now = 0.0
+        func show() { marks.show([MarkDay.circle("ring", at: MarkDay.spot(100, 100))], now: now) }
+        /// After two seconds, enough to fade.
+        func isThere() async -> Bool {
+            await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+            for _ in 0..<120 { now += 1.0 / 60; marks.step(now: now) }
+            return !marks.shown.isEmpty
+        }
+        show()
+        layer.setInteractive(true)
+        let said = layer.pendingScripts.count
+        session.escapePressed()
+        session.escapePressed()  // the same key, heard by the panel and by the tap
+        #expect(!layer.isInteractive)
+        #expect(await isThere())
+        #expect(layer.pendingScripts.dropFirst(said).allSatisfy { $0.contains("setInteractive(false)") || $0.contains("setMakers") }, "the page is told nothing else")
+        try await Task.sleep(for: .milliseconds(350))
+        session.escapePressed()
+        #expect(await !isThere())
+        show()
+        layer.setInteractive(true)
+        session.userStop()
+        #expect(!layer.isInteractive)
+        #expect(await !isThere())
+    }
+
+    @Test func whatAnAIDrawsHasTheColourOfItsCursorAndClearTakesOnlyItsOwn() async throws {
+        let overlay = OverlayController(), session = session(overlay), layer = overlay.screenLayer
+        var done: [Bool] = []
+        session.events.commandDone = { done.append($1.ok) }
+        func say(_ line: String) async throws -> String {
+            let count = done.count
+            var command = WireCommand(cmdID: UUID().uuidString, line: line, mode: "guide")
+            command.by = "chat-Juno"
+            session.queue = [command]
+            session.pump()
+            for _ in 0..<3000 where done.count == count { try await Task.sleep(for: .milliseconds(10)) }
+            return layer.pendingScripts.last { !$0.contains("setMakers") } ?? ""
+        }
+        let colour = overlay.cursors.hex(of: "chat-Juno")
+        #expect(try await say("circle 400 300 40").contains("\"color\":\"\(colour)\""))
+        #expect(try await say("circle 400 300 40 color=red").contains("\"color\":\"red\""), "it may choose another")
+        #expect(try await say("clear") == App.scriptForTakeAway(["chat-Juno"]))
+        layer.isPaused = true
+        #expect(try await say("circle 400 300 40") == App.scriptForTakeAway(["chat-Juno"]), "you turned it off: nothing is drawn")
+        #expect(done == [true, true, true, false])
+    }
+}

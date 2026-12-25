@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import ScreenLookMacChrome
 import SwiftUI
 import Testing
 import XdiveClient
@@ -241,17 +242,11 @@ import XdiveCore
         for scheme in [ColorScheme.dark, ColorScheme.light] {
             let sample = VStack(spacing: 12) {
                 ScreenLookSearchField(prompt: "Search settings", text: .constant(""), isStatic: true)
-                ScreenLookSliderRow(title: "Speech rate", value: .constant(0.5), minLabel: "Slow", maxLabel: "Fast")
+                ScreenLookSliderRow(value: .constant(0.5), minLabel: "Slow", maxLabel: "Fast", accessibilityLabel: "Speech rate")
                 ScreenLookDropdown(
                     selection: .constant("cascaded_duplex"),
                     simpleOptions: [("auto", "Automatic"), ("cascaded_duplex", "Cascaded duplex")],
                     accessibilityLabel: "Voice transport"
-                )
-                LayersStackMiniPreview(
-                    layers: SpaceLayersController.previewSample().layers,
-                    activeLayerID: "layer:me",
-                    soloLayerID: nil,
-                    onSelectLayer: { _ in }
                 )
                 MembershipCardSheet(model: HoloMembershipCardModel.previewSample(), isStatic: true)
             }

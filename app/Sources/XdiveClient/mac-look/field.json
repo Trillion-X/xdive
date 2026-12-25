@@ -1,0 +1,45 @@
+{
+  "text": {
+    "height": 30,
+    "cornerRadius": 10,
+    "horizontalPadding": 10,
+    "font": { "size": 12.5, "weight": "regular", "monospacedDigits": false },
+    "monospaced": { "size": 11, "weight": "regular", "monospacedDigits": true },
+    "textColour": "ink",
+    "placeholderColour": "ink_3",
+    "fill": { "light": "#000000@0.045", "dark": "#FFFFFF@0.07" },
+    "stroke": { "light": "#000000@0.09", "dark": "#FFFFFF@0.11" },
+    "strokeWidth": 0.5,
+    "hoverMotion": null
+  },
+  "search": {
+    "height": 30,
+    "cornerRadius": 10,
+    "horizontalPadding": 10,
+    "spacing": 6,
+    "icon": { "symbol": "magnifyingglass", "size": 11.5, "weight": "medium", "colour": "ink_3" },
+    "font": { "size": 12.5, "weight": "regular", "monospacedDigits": false },
+    "textColour": "ink",
+    "placeholderColour": "ink_3",
+    "fill": { "light": "#000000@0.05", "dark": "#FFFFFF@0.075" },
+    "stroke": { "light": "#000000@0.07", "dark": "#FFFFFF@0.09" },
+    "strokeWidth": 0.5,
+    "clear": { "label": "Clear search", "symbol": "xmark.circle.fill", "colour": "ink_3" }
+  },
+  "number": {
+    "height": 30,
+    "cornerRadius": 10,
+    "horizontalPadding": 10,
+    "spacing": 6,
+    "fieldWidth": 68,
+    "font": { "size": 11, "weight": "regular", "monospacedDigits": true },
+    "textColour": "ink",
+    "prefix": { "font": { "size": 11.5, "weight": "semibold", "monospacedDigits": true }, "colour": "ink_3" },
+    "suffix": { "font": { "size": 10, "weight": "semibold", "monospacedDigits": false }, "colour": "ink_3" },
+    "separator": { "colour": "hairline", "width": 0.5, "height": 14 },
+    "fill": { "light": "#000000@0.04", "dark": "#FFFFFF@0.065" },
+    "stroke": { "light": "#000000@0.085", "dark": "#FFFFFF@0.10" },
+    "strokeWidth": 0.5,
+    "disabledOpacity": 0.48
+  }
+}

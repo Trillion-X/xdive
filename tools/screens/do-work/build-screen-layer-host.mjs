@@ -16,7 +16,11 @@ const SCREENS_ROOT = resolve(HERE, '..');
 const REPO_ROOT = resolve(SCREENS_ROOT, '..', '..');
 const SRC_DIR = resolve(SCREENS_ROOT, 'show', 'screen-layer-host');
 const OUT_DIR = resolve(SCREENS_ROOT, 'show', 'built');
-const APP_RES_DIR = resolve(REPO_ROOT, 'app', 'Sources', 'XdiveClient', 'Resources', 'ScreenLayer');
+/** The same page, for the app without its service and for the page a friend opens. */
+const COPIES = [
+  { folder: resolve(REPO_ROOT, 'app', 'Sources', 'XdiveClient', 'Resources', 'ScreenLayer'), kinds: ['js', 'css', 'html'] },
+  { folder: resolve(REPO_ROOT, 'tools', 'share-live-screens-and-surfaces', 'show'), kinds: ['js', 'css'] },
+];
 
 const ENTRY_TS = resolve(SRC_DIR, 'index.ts');
 const SRC_CSS = resolve(SRC_DIR, 'screen-layer-host.css');
@@ -161,12 +165,10 @@ export async function buildScreenLayerHost() {
 `;
   writeFileSync(OUT_HTML, html, 'utf8');
 
-  // Keep offline WKWebView fallback bundle 100% synced with tools/screens/show/built/.
-  if (existsSync(dirname(APP_RES_DIR))) {
-    mkdirSync(APP_RES_DIR, { recursive: true });
-    for (const filename of ['screen-layer-host.js', 'screen-layer-host.css', 'screen-layer-host.html']) {
-      copyFileSync(resolve(OUT_DIR, filename), resolve(APP_RES_DIR, filename));
-    }
+  for (const { folder, kinds } of COPIES) {
+    if (!existsSync(dirname(folder))) continue;
+    mkdirSync(folder, { recursive: true });
+    for (const kind of kinds) copyFileSync(resolve(OUT_DIR, `screen-layer-host.${kind}`), resolve(folder, `screen-layer-host.${kind}`));
   }
 
   return {

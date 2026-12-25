@@ -77,3 +77,23 @@ assert_eq!(out.tell[0].to, ["some-computer"]);
 ```
 
 That example runs with the tests: `cargo test`.
+
+## Today's room rules that are not here
+
+Compared with `surface_room.mjs`, `signal_server.mjs` and their tests on Dec 24, 2026. What is not named here has a rule and a test in this library.
+
+**Dropped, on purpose**
+
+- The closed lists of kinds of screens and of input. Something nobody planned for is carried, never refused for its kind.
+- At most 64 screens in a room. Each person's things have a total size instead.
+- One screen active for the whole room, and layers hidden for everyone. Each person chooses what they look at.
+- Pictures one by one, and who may send them. The picture is live video, outside this library.
+- The host approving control of someone else's screen. Only the owner of a thing gives that yes. The host can still remove the thing or the person.
+
+**Still needed, but the caller's part** (see above)
+
+- Signed links: changed, run out, for another room, or in the wrong place in the address. The longest time a link or a room may last.
+- Links for some screens only. The caller turns the thing's `open` off, and its owner gives `see` to each person.
+- The same handed-over cursor arriving twice. Whoever receives it checks its id.
+- Web addresses that are safe to share, relay passwords, the size of a web request, and who may open rooms on a server.
+- 410 for a room that has ended and 404 for one that is not known.

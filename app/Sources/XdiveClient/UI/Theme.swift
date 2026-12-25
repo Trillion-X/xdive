@@ -649,7 +649,6 @@ public enum Theme {
         public static let ink3 = resolvedColor(key: "ink_3", fallbackLight: 0x191919, fallbackDark: 0xFFFFFF, fallbackLA: 0.60, fallbackDA: 0.64)
         public static let hairline = resolvedColor(key: "hairline", fallbackLight: 0x191919, fallbackDark: 0xFFFFFF, fallbackLA: 0.10, fallbackDA: 0.12)
         public static let hairlineStrong = resolvedColor(key: "hairline_strong", fallbackLight: 0x191919, fallbackDark: 0xFFFFFF, fallbackLA: 0.16, fallbackDA: 0.18)
-        public static let focusBorder = resolvedColor(key: "focus_border", fallbackLight: 0x191919, fallbackDark: 0xFFFFFF, fallbackLA: 0.90, fallbackDA: 0.90)
 
         // Surfaces (`--surface-base`, `--surface-1..3`) & Liquid Glass translucent layers.
         public static let surfaceBase = resolvedColor(key: "surface_base", fallbackLight: 0xF4F0E8, fallbackDark: 0x000000)
@@ -676,7 +675,6 @@ public enum Theme {
         public static let buttonHighlight = Color(.sRGB, red: 1, green: 1, blue: 1, opacity: 0.30)
         public static let buttonPressedHighlight = Color(.sRGB, red: 0, green: 0, blue: 0, opacity: 0.12)
         public static let buttonContact = Color(.sRGB, red: 0.098, green: 0.098, blue: 0.098, opacity: 0.16)
-        public static let buttonShadow = Color(.sRGB, red: 0.098, green: 0.098, blue: 0.098, opacity: 0.14)
 
         // Optical Liquid Glass prism refraction spectrum (derived from screen-look
         // semantic spectrum: champagne-hold, thread-red canopy, iridescent violet, cobalt-sky).
@@ -699,7 +697,7 @@ public enum Theme {
         public static func body(for s: BuddyState) -> LinearGradient {
             LinearGradient(colors: colors(for: s), startPoint: .topLeading, endPoint: .bottomTrailing)
         }
-        /// Altitude: high (cool) to horizon (warm), for onboarding art.
+        /// Altitude: high (cool) to horizon (warm).
         public static let altitude = LinearGradient(
             colors: [Color(nsColor: NSColor(hex: 0x8DB3EC)), Color(nsColor: NSColor(hex: 0xC9D3EA)), Color(nsColor: NSColor(hex: 0xF6C9A8)), Color(nsColor: NSColor(hex: 0xF4A27C))],
             startPoint: .top, endPoint: .bottom)

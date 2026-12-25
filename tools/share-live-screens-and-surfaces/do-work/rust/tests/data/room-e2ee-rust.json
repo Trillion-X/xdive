@@ -1,0 +1,62 @@
+{
+  "cases": [
+    {
+      "from_actor": "friend",
+      "name": "cursor from a friend",
+      "plaintext": {
+        "event": {
+          "actor_id": "friend",
+          "kind": "cursor",
+          "surface_id": "surf-1",
+          "u": 0.25,
+          "v": 0.5
+        },
+        "type": "overlay.event"
+      },
+      "wire": "{\"encrypted\":true,\"envelope\":{\"actor_id\":\"friend\",\"alg\":\"A256GCM\",\"content_type\":\"application/json\",\"ct_b64\":\"Zx5hqU2OfErJTHXxRuykC_GxpGvFUBcRc-3ldLrXm3KQv4a3ZVS3P0J-PRqc2duKPoitRTNcxRKjiABMcaVC7SW9DOU9WDOtLSkvecTzcJytkM-WnsqrUSke6L_79Zbb6APLooQRyUoX6XcZpPOLL62OBybI7LfyPlrMoPw\",\"iv_b64\":\"fzg4fAAAAAAAAAAB\",\"room_id\":\"room-fixture\",\"seq\":1,\"surface_id\":\"surf-1\",\"v\":1}}"
+    },
+    {
+      "from_actor": "friend",
+      "name": "stroke from a friend (mark:operation)",
+      "plaintext": {
+        "actor_id": "friend",
+        "channel": "sl",
+        "event_type": "mark:operation",
+        "payload": {
+          "coord_space": "picture-norm-v1",
+          "operation": {
+            "body": {
+              "coordinate_sets": [
+                {
+                  "points": [
+                    {
+                      "values": [
+                        0.1,
+                        0.1
+                      ]
+                    },
+                    {
+                      "values": [
+                        0.2,
+                        0.3
+                      ]
+                    }
+                  ]
+                }
+              ],
+              "effects": {}
+            },
+            "id": "rs-1",
+            "made_by": "friend",
+            "tool_ref": "tool:draw"
+          }
+        },
+        "surface_id": "surf-1",
+        "ts": 2
+      },
+      "wire": "{\"encrypted\":true,\"envelope\":{\"actor_id\":\"friend\",\"alg\":\"A256GCM\",\"content_type\":\"application/json\",\"ct_b64\":\"su6I26IiZxFpIn4wx7MnYeaCSc2dDMowfAk5Qz_mdbOJLqdQ3n-8cQRu9iBE9ky7Iz32j0bfcC7K2LfpszNr87ka_Q_2y6diiU8kXHu7RS8iUqn9meJoXu_sgFN9esQ5sasBfK15of2XiUHtLGpENMWbRzn6korNAW-WKdmm2l3EY4ttBesjJVYOQCkvKUw6Qd_8lao4Hm5EMWzvGzpDw9EPsszw3m1mYz1X8APe6l5e6yRjuNoEZlTIO2eWipXX0_hweeBUq8OPubLPSbytCJyatdtUQyEc39w1blpIExYPL2m7qmzOF0ur90pcCLXoHxPqdKNneEVuaDbXwSl625YnrKNSEEb2xDO0I7BtN_oj9yVdslXxocikVXnlttwayetsg1DFgm1Q4DGkCpLyjU-np-4NVCjZqS0EaWBty1Y\",\"iv_b64\":\"XuyPJAAAAAAAAAAC\",\"room_id\":\"room-fixture\",\"seq\":2,\"surface_id\":\"surf-1\",\"v\":1}}"
+    }
+  ],
+  "room_id": "room-fixture",
+  "root_key": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8"
+}

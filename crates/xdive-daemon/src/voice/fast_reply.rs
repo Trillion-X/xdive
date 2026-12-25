@@ -1,4 +1,4 @@
-//! Direct Voice Turn Router -> Parallel Peer Delivery (`enqueue_heard_line` + `dispatch_wake_or_steer`)
+//! Direct Voice Turn Router -> Parallel Peer Delivery (`DaemonState::tell`)
 //! + pure Kokoro/system-say TTS playback.
 //!
 //! Zero embedded LLM harness, zero local model middleman, zero fake `"Got it."` drops.
@@ -906,10 +906,7 @@ fn resolve_local_cascade_peer(
         return (None, None, None);
     };
     for target in actors_woken {
-        if let Some(a) = actors.iter().find(|row| {
-            row.get("id").and_then(|v| v.as_str()) == Some(target.as_str())
-                || row.get("name").and_then(|v| v.as_str()) == Some(target.as_str())
-        }) {
+        if let Some(a) = crate::chats::who_is(actors, target) {
             let adapter_id = a
                 .get("adapter_id")
                 .and_then(|v| v.as_str())
@@ -923,7 +920,7 @@ fn resolve_local_cascade_peer(
 }
 
 /// Strips hidden `<think>...</think>` blocks and markdown formatting so TTS speaks clean prose.
-fn sanitize_spoken_reply(raw: &str) -> String {
+pub(crate) fn sanitize_spoken_reply(raw: &str) -> String {
     let mut s = raw.to_string();
     while let Some(start) = s.to_ascii_lowercase().find("<think>") {
         if let Some(rel_end) = s[start..].to_ascii_lowercase().find("</think>") {
@@ -1174,11 +1171,8 @@ pub fn dispatch_to_actors_parallel_with_context(
             focus.insert("actor".to_string(), Value::String("user".to_string()));
             let _ = state_bg.update_speech_focus(&focus);
 
-            if !targets_bg.is_empty() {
-                state_bg.enqueue_heard_line(&text, &targets_bg);
-            }
             let dispatched = if !targets_bg.is_empty() {
-                state_bg.dispatch_wake_or_steer(&targets_bg, &text, "voice")
+                state_bg.tell(&text, &targets_bg, Some("voice"))
             } else {
                 Vec::new()
             };

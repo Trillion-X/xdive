@@ -257,9 +257,9 @@ private final class StubLoginItemService: LoginItemService {
 }
 
 @MainActor
-@Test func mouseModeAndGuidedTourStayAccessibleInSettings() throws {
+@Test func mouseModeStaysAccessibleInSettings() throws {
     _ = NSApplication.shared
-    let suite = "ai.xdive.settings-mode-tour-tests"
+    let suite = "ai.xdive.settings-mode-tests"
     let store = try #require(UserDefaults(suiteName: suite))
     store.removePersistentDomain(forName: suite)
     defer { store.removePersistentDomain(forName: suite) }
@@ -272,12 +272,8 @@ private final class StubLoginItemService: LoginItemService {
     state.mode = .drive
     #expect(state.mode == .drive)
 
-    var tourOpened = false
-    state.openInteractiveGuide = { tourOpened = true }
     let settingsHost = NSHostingController(rootView: SettingsView(state: state))
     settingsHost.view.layoutSubtreeIfNeeded()
-    state.openInteractiveGuide()
-    #expect(tourOpened == true)
 }
 
 @MainActor
@@ -637,55 +633,15 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
 }
 
 @MainActor
-@Test func focusedActorDetailStripAndOpenInPopoverRenderCleanlyWithinPopoverWidth() throws {
-    let onCallActor = ActorSeen(
-        id: "present:mcp_neon",
-        name: "Neon",
-        voice: "am_michael",
-        working_on: "Coordinating release",
-        speaking: false,
-        provider: "antigravity",
-        on_call: true
-    )
-    let diskActor = ActorSeen(
-        id: "proc:claude:42",
-        name: "Claude Code · xdive",
-        voice: nil,
-        working_on: "Active in xdive",
-        speaking: false,
-        provider: "claude",
-        on_call: false
-    )
+@Test func theListOfAppsToOpenAChatInIsDrawn() throws {
     let harnesses: [InstalledHarnessItem] = [
         InstalledHarnessItem(id: "t3-code", name: "T3 Code", provider: "t3-code", category: "ide", app_path: "/Applications/T3 Code (Nightly).app", launch_kind: "app", is_host: true),
         InstalledHarnessItem(id: "cursor", name: "Cursor", provider: "cursor", category: "ide", app_path: "/Applications/Cursor.app", launch_kind: "app", is_host: false),
         InstalledHarnessItem(id: "claude-code", name: "Claude Code", provider: "claude", category: "cli", binary_path: "/usr/local/bin/claude", launch_kind: "terminal", is_host: false),
     ]
 
-    for actor in [onCallActor, diskActor] {
-        for expanded in [false, true] {
-            let stripView = FocusedActorDetailStrip(
-                actor: actor,
-                installedHarnesses: harnesses,
-                openInPresented: .constant(false),
-                messageExpanded: .constant(expanded),
-                onOpenIn: { _, _ in },
-                onSendMessage: { _, _ in true },
-                onInvite: { _ in },
-                onLeave: { _ in }
-            )
-            .frame(width: 328)
-            .environment(\.colorScheme, .dark)
-            let renderer = ImageRenderer(content: stripView)
-            renderer.scale = 2
-            let cg = try #require(renderer.cgImage, "FocusedActorDetailStrip failed to render for \(actor.name)")
-            #expect(cg.width == 656)
-            #expect(cg.height > 40)
-        }
-    }
-
     let popoverView = AgentOpenInPopover(
-        actorName: onCallActor.name,
+        actorName: "Neon",
         harnesses: harnesses,
         loading: false,
         onSelect: { _ in }
@@ -810,14 +766,18 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
     let keysB = PopoverView.distinctAvatarKeys(for: screenshotActors)
     #expect(keysA == keysB, "distinct avatar assignment must be 100% deterministic")
 
-    // Every seat in the 6-seat popover gets a unique VRM palette, unique Character signature, and unique Glob silhouette.
-    let vrmTraits = screenshotActors.map { VrmActorTraits.forActor(keysA[$0.id]!) }
-    let charTraits = screenshotActors.map { LivingCharacterTraits.forActor(keysA[$0.id]!) }
-    let globTraits = screenshotActors.map { GlobCharacterTraits.forActor(keysA[$0.id]!) }
-
-    #expect(Set(vrmTraits.map(\.paletteIndex)).count == screenshotActors.count, "no two popover seats may share the same VRM palette")
-    #expect(Set(charTraits.map { "\($0.backdrop.rawValue):\($0.topper.rawValue)" }).count == screenshotActors.count, "no two popover seats may share the same Character face")
-    #expect(Set(globTraits.map(\.kind)).count == screenshotActors.count, "no two popover seats may share the same Glob silhouette")
+    // Whatever style is chosen, no two of the six seats look the same in it.
+    let looks: [(AvatarStylePreference, (String) -> String)] = [
+        (.vrm, { "\(VrmActorTraits.forActor($0).paletteIndex)" }),
+        (.illustratedCharacter, { "\(LivingCharacterTraits.forActor($0).backdrop):\(LivingCharacterTraits.forActor($0).topper)" }),
+        (.globs, { "\(GlobCharacterTraits.forActor($0).kind)" }),
+    ]
+    var studio: [String: String] = [:]
+    for (style, look) in looks {
+        let faces = OneFaceTests.store(style).faces(of: screenshotActors)
+        #expect(Set(faces.values.map(look)).count == screenshotActors.count, "\(style.rawValue): no two seats may look the same")
+        if style == .vrm { studio = faces }
+    }
 
     // Even direct VrmActorTraits.forActor on the raw names from the screenshot never collapses all 3 to teal Seed-san.
     let rawPalettes = Set(["Jennifer", "Claude", "ChatGPT"].map { VrmActorTraits.forActor($0).paletteIndex })
@@ -825,7 +785,7 @@ private final class StubHandsFreeMic: MicrophoneStreaming {
 
     // Pixel-level proof: rendered 44x44 VRM portraits for T3 (Jennifer), Claude, and ChatGPT have distinct bitmaps.
     func renderedRGBASignature(for actor: ActorSeen) throws -> Data {
-        let key = try #require(keysA[actor.id])
+        let key = try #require(studio[actor.id])
         let view = VrmAvatarView(actorId: key, size: 22)
             .environment(\.colorScheme, .dark)
             .environment(\.livingAvatarStatic, true)

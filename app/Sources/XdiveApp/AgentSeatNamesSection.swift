@@ -1,4 +1,5 @@
 import Foundation
+import ScreenLookMacChrome
 import SwiftUI
 import XdiveClient
 import XdiveCore
@@ -116,13 +117,12 @@ struct AgentSeatNamesSection: View {
                 subtitle: defaultNames.isEmpty ? "Unlimited dynamic names active" : "\(defaultNames.count) favorite \(defaultNames.count == 1 ? "name" : "names") · unlimited dynamic names after",
                 help: Self.helpContent
             ) {
-                Button(showingAddName ? "Close" : "Add favorite") {
+                ScreenLookTactileButton(title: showingAddName ? "Close" : "Add favorite", variant: .secondary) {
                     withAnimation(Theme.Motion.snappy) {
                         showingAddName.toggle()
                         newNameDraft = ""
                     }
                 }
-                .buttonStyle(SecondaryButton())
             }
 
             if showingAddName {
@@ -131,15 +131,14 @@ struct AgentSeatNamesSection: View {
                         .textFieldStyle(.roundedBorder)
                         .onSubmit(addDefaultName)
 
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: $newSexDraft,
                         options: [("female", "Female"), ("male", "Male")],
                         accessibilityLabel: "Voice style"
                     )
                     .frame(width: 148)
 
-                    Button("Save", action: addDefaultName)
-                        .buttonStyle(PrimaryButton())
+                    ScreenLookTactileButton(title: "Save", variant: .primary, action: addDefaultName)
                         .disabled(newNameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
                 .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
@@ -154,11 +153,9 @@ struct AgentSeatNamesSection: View {
                             TextField("Agent call-name", text: $editingSeatName)
                                 .textFieldStyle(.roundedBorder)
                                 .onSubmit { commitSeatRename(seat.id) }
-                            Button("Save") { commitSeatRename(seat.id) }
-                                .buttonStyle(PrimaryButton())
+                            ScreenLookTactileButton(title: "Save", variant: .primary) { commitSeatRename(seat.id) }
                                 .disabled(editingSeatName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            Button("Cancel") { editingSeatID = nil }
-                                .buttonStyle(SecondaryButton())
+                            ScreenLookTactileButton(title: "Cancel", variant: .secondary) { editingSeatID = nil }
                         }
                         .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
                         .padding(.vertical, 9)
@@ -167,11 +164,10 @@ struct AgentSeatNamesSection: View {
                             title: seat.name,
                             subtitle: seatVoiceSummary(seat.voice)
                         ) {
-                            Button("Rename") {
+                            ScreenLookTactileButton(title: "Rename", variant: .secondary) {
                                 editingSeatID = seat.id
                                 editingSeatName = seat.name
                             }
-                            .buttonStyle(SecondaryButton())
                         }
                     }
                 }

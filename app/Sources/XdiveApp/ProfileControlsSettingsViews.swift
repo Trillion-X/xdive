@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import ScreenLookMacChrome
 import SwiftUI
 import TrillionScreens
 import UniformTypeIdentifiers
@@ -503,7 +504,7 @@ struct ProfileTriggersSettingsSection: View {
                 if editingID == item.id {
                     triggerEditorRow(isNew: false, itemID: item.id)
                 } else {
-                    ScreenLookSettingsRow(
+                    SettingsRow(
                         title: item.label,
                         subtitle: "\(ScreenLookLabels.triggerModality(item.modality)) · \(Self.displayTriggerMatchKey(item.match_key, modality: item.modality)) → \(Self.displayTriggerOperation(item.operation))"
                     ) {
@@ -549,7 +550,7 @@ struct ProfileTriggersSettingsSection: View {
             if showingAddForm {
                 triggerEditorRow(isNew: true, itemID: nil)
             } else {
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: "Custom trigger",
                     subtitle: "Bind any phrase, gesture, sound, or hotkey to any operation"
                 ) {
@@ -949,16 +950,16 @@ struct ChimesAndSchedulesSettingsSection: View {
             .disabled(!engine.enabled)
             .opacity(engine.enabled ? 1.0 : 0.52)
 
-            ScreenLookSliderRow(
-                title: "Volume",
-                value: $engine.volume,
-                range: 0...1,
-                minLabel: "0%",
-                maxLabel: "100%",
-                valueText: "\(Int((engine.volume * 100).rounded()))%",
-                sliderWidth: 132,
-                accessibilityLabel: "Sound effects volume"
-            )
+            SettingsRow(title: "Volume") {
+                ScreenLookSliderRow(
+                    value: $engine.volume,
+                    minLabel: "0%",
+                    maxLabel: "100%",
+                    valueText: "\(Int((engine.volume * 100).rounded()))%",
+                    sliderWidth: 132,
+                    accessibilityLabel: "Sound effects volume"
+                )
+            }
             .disabled(isMuted)
             .opacity(isMuted ? 0.52 : 1.0)
 
@@ -1076,7 +1077,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                 let scopeLabel = rule.actor_scope == "*" ? "All actors" : rule.actor_scope
                 let assetLabel = displayAssetLabel(for: rule)
 
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: ScreenLookLabels.chimeEvent(rule.event_kind),
                     subtitle: "\(scopeLabel) · \(assetLabel)"
                 ) {
@@ -1092,7 +1093,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                         }
                         .disabled(isSilent)
 
-                        SettingsSegmentedControl(
+                        ScreenLookSegmentedControl(
                             selection: Binding(
                                 get: { rule.sound_mode },
                                 set: { nextMode in
@@ -1192,7 +1193,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                 .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
                 .padding(.vertical, 10)
             } else {
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: "Custom event chime",
                     subtitle: "Play a sound when your AIs say something happened, such as \"Build failed\""
                 ) {
@@ -1214,7 +1215,7 @@ struct ChimesAndSchedulesSettingsSection: View {
 
         SettingsSection(title: "Quiet schedules") {
             ForEach(store.schedules) { sched in
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: sched.label,
                     subtitle: "\(sched.start_hhmm)–\(sched.end_hhmm) · \(ScreenLookLabels.scheduleDays(sched.days)) · \(ScreenLookLabels.schedulePosture(sched.posture))"
                 ) {
@@ -1283,7 +1284,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                 .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
                 .padding(.vertical, 10)
             } else {
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: "Do Not Disturb & Out of Office",
                     subtitle: "Automatically mute chimes and route drops to inbox"
                 ) {
@@ -1441,10 +1442,9 @@ struct ChimesAndSchedulesSettingsSection: View {
         let event = eventDesc.eventID
         let hasCustomFile = engine.customEventFiles[event.rawValue] != nil
         let hasOverride = engine.hasCustomOverride(for: event)
-        ScreenLookSettingsRow(
+        SettingsRow(
             title: eventDesc.label,
-            subtitle: engine.sourceLabel(for: event),
-            preventTitleTruncation: true
+            subtitle: engine.sourceLabel(for: event)
         ) {
             HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
                 ScreenLookDropdown(
@@ -1546,14 +1546,14 @@ struct ToolRulesSettingsSection: View {
         VStack(alignment: .leading, spacing: SettingsMetrics.sectionSpacing) {
             SettingsSection(title: "Auto-approve & tool rules") {
                 ForEach(store.rules) { rule in
-                    ScreenLookSettingsRow(
+                    SettingsRow(
                         title: rule.label,
                         subtitle: rule.actor_scope == "*"
                             ? "\(ScreenLookLabels.toolCategory(rule.tool_id)) · All AIs"
                             : "\(ScreenLookLabels.toolCategory(rule.tool_id)) · \(rule.actor_scope)"
                     ) {
                         HStack(spacing: ScreenLookMetrics.actionClusterSpacing) {
-                            SettingsSegmentedControl(
+                            ScreenLookSegmentedControl(
                                 selection: Binding(
                                     get: { rule.decision },
                                     set: { store.setDecision(ruleID: rule.id, decision: $0) }
@@ -1584,7 +1584,7 @@ struct ToolRulesSettingsSection: View {
                             ScreenLookTextField(placeholder: "Label", text: $ruleLabelDraft)
                         }
                         HStack(spacing: 8) {
-                            SettingsSegmentedControl(
+                            ScreenLookSegmentedControl(
                                 selection: $ruleDecisionDraft,
                                 options: decisionOptions,
                                 accessibilityLabel: "Permission for new rule"
@@ -1611,7 +1611,7 @@ struct ToolRulesSettingsSection: View {
                     .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
                     .padding(.vertical, 10)
                 } else {
-                    ScreenLookSettingsRow(
+                    SettingsRow(
                         title: "Custom rule",
                         subtitle: "Auto, Ask or Off when an AI clicks or types in an app"
                     ) {

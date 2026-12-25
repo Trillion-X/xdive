@@ -149,7 +149,7 @@ make_app() {
 }
 
 mkdir -p "$OUT"
-make_app "xdive" XdiveApp Resources/xdive-Info.plist Resources/xdive.entitlements Resources/AppIcon.icns "Resources/talk-modes.json Resources/agent-accounts.json"
+make_app "xdive" XdiveApp Resources/xdive-Info.plist Resources/xdive.entitlements Resources/AppIcon.icns "Resources/talk-modes.json"
 make_app "FixtureApp" FixtureApp Resources/FixtureApp-Info.plist Resources/FixtureApp.entitlements
 # Headless client next to the apps, same signature.
 cp "$BIN/xdive-client" "$OUT/xdive-client"

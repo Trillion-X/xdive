@@ -325,6 +325,7 @@ fn run_action_spec(
 
 /// Zero-bypass command execution: ALWAYS evaluates `libaction_gate.dylib` (`action_gate_eval_json`)
 /// plus hardcoded catastrophic shell safety floor BEFORE spawning any command or `/bin/sh -c`!
+/// The person said yes to the words on a card, which don't show the command. So what nobody can check does not run.
 fn is_hard_denied_shell_command(state: &DaemonState, raw_cmd: &str) -> Option<String> {
     let gate_req = json!({
         "cmd": {
@@ -342,23 +343,12 @@ fn is_hard_denied_shell_command(state: &DaemonState, raw_cmd: &str) -> Option<St
         "require_known_focus": false,
         "decider_score": 0.0,
     });
-    if let Ok(res) = state.evaluate_action_gate(&gate_req) {
-        if res
-            .get("verdict")
-            .and_then(|v| v.get("action"))
-            .and_then(|v| v.as_str())
-            .map(|a| a.eq_ignore_ascii_case("deny"))
-            .unwrap_or(false)
-        {
-            let reason = res
-                .get("verdict")
-                .and_then(|v| v.get("reason"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("hard-denied by libaction_gate");
-            return Some(reason.to_string());
-        }
+    let Some(judged) = state.evaluate_action_gate(&gate_req).ok().filter(|judged| judged["nobody_checked"] != true) else {
+        return Some("xDive can't check commands right now".to_string());
+    };
+    if judged["verdict"]["action"].as_str().is_some_and(|action| action.eq_ignore_ascii_case("deny")) {
+        return Some(judged["verdict"]["reason"].as_str().unwrap_or("hard-denied by libaction_gate").to_string());
     }
-    // Secondary failsafe when dylib is disabled in unit tests (`enable_native_engines = false`)
     let low = raw_cmd.to_ascii_lowercase();
     if low.contains("sudo rm -rf /")
         || low.contains("rm -rf /")
@@ -576,10 +566,7 @@ fn execute_http_callback(
 }
 
 fn forward_actor_steer(state: &DaemonState, targets: &[String], text: &str) -> bool {
-    state.enqueue_heard_line(text, targets);
-    if !targets.is_empty() {
-        let _ = state.dispatch_wake_or_steer(targets, text, "decision");
-    }
+    state.tell(text, targets, Some("decision"));
     true
 }
 
@@ -593,6 +580,10 @@ mod tests {
     static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
     fn make_isolated_test_state() -> DaemonState {
+        DaemonState::new(isolated_config())
+    }
+
+    fn isolated_config() -> DaemonConfig {
         let seq = TEST_SEQ.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!(
             "xdive-decision-exec-test-{}-{seq}",
@@ -603,9 +594,25 @@ mod tests {
         let mut cfg = DaemonConfig::default();
         cfg.socket_path = dir.join("control.sock");
         cfg.http_port = 0;
-        cfg.enable_native_engines = false;
         cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
-        DaemonState::new(cfg)
+        cfg
+    }
+
+    /// The person says yes to a card. The file its command would write is the proof.
+    #[test]
+    fn a_command_that_nobody_can_check_does_not_run() {
+        let config = isolated_config();
+        let proof = config.auto_approve_rules_path.with_file_name("written-by-the-command.txt");
+        let asked = json!({
+            "decision_id": "dec:unchecked", "title": "Write the note?", "made_by": "mcp_1",
+            "choices": [{ "id": "write", "label": "Write", "kind": "approve",
+                "metadata": { "action": { "kind": "command", "argv": ["/usr/bin/touch", proof.display().to_string()] } } }],
+        });
+        let state = DaemonState::without_the_gate(config);
+        state.put_decision(asked.as_object().unwrap()).unwrap();
+        let answered = state.decision_respond("dec:unchecked", "write", None, Some("user"), None).unwrap();
+        assert!(!proof.exists(), "it ran, and nobody had checked it");
+        assert_eq!(answered["execution"]["summary"], "Blocked 'Write' by action_gate: xDive can't check commands right now", "{answered}");
     }
 
     #[test]
@@ -620,8 +627,8 @@ mod tests {
 
         state.decision_respond(id, "Friday", None, Some("user"), None).unwrap();
         assert_eq!((listed("pending"), listed("resolved")), (0, 1));
-        assert_eq!(state.pop_heard_line_for_actor(None, Some("mcp_1")).unwrap().text, "Answer to \"Which day?\": Friday");
-        assert!(state.pop_heard_line_for_actor(None, Some("mcp_2")).is_none());
+        let hears = |client: &str| state.hear_line(None, Some(client), std::time::Duration::ZERO, || false).map(|line| line.text);
+        assert_eq!((hears("mcp_2"), hears("mcp_1").as_deref()), (None, Some("Answer to \"Which day?\": Friday")));
     }
 
     /// Guests in a shared room and AIs place cards. The person sees their words, so words are all an answer can carry.

@@ -1,4 +1,5 @@
 import Foundation
+import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
 import SwiftUI
@@ -6,13 +7,17 @@ import SwiftUI
 /// The on-device speech models: asks the brain's `speech-model` command to
 /// check, download or remove them, one at a time, and follows its output.
 /// The states live in `SpeechInstall` (XdiveCore), which is tested.
-/// Used by Settings > Voice and by the Voice step of onboarding.
+/// Used by Settings > Voice.
 final class SpeechModels: ObservableObject {
     @Published private(set) var flow = SpeechInstall()
     @Published var available = true
     @Published var needsRuntime = false  // this brain has no local-stt extra: nothing to download into
     @Published private(set) var removing: String?  // the model being removed
     @Published private(set) var removalErrors: [String: String] = [:]  // why the last remove failed, by model
+    /// How many bytes of a group are still to come: "parakeet:v3:speaking".
+    @Published private(set) var toCome: [String: Int] = [:]
+    /// The voice your AIs speak with, without the model that hears you.
+    static let voice = "\(LocalSpeechModel.defaultID):speaking"
     private var process: Process?
     /// The brain's command line for `speech-model ...`; a fake tool in tests.
     var tool: ([String]) throws -> (executable: String, arguments: [String]) = {
@@ -34,6 +39,8 @@ final class SpeechModels: ObservableObject {
             if line == "unavailable" { self?.available = false }
             if line == "needs-runtime" { self?.needsRuntime = true }
             if LocalSpeechModel.status(line: line) != nil { self?.available = true; self?.flow.status(line: line) }
+            let words = line.split(separator: " ")
+            if words.count == 2, let bytes = Int(words[1]) { self?.toCome[String(words[0])] = bytes }
         } end: { _ in }
     }
 
@@ -46,6 +53,12 @@ final class SpeechModels: ObservableObject {
         } end: { [weak self] _ in
             if self?.flow.ended() == id { done() }
         }
+    }
+
+    /// Downloads one group of a model. The next `refresh` says whether it is here.
+    func bring(_ group: String) {
+        guard process == nil, toCome[group] != 0, let at = group.lastIndex(of: ":") else { return }
+        run(["install", String(group[..<at]), String(group[group.index(after: at)...])]) { _ in } end: { [weak self] _ in self?.refresh() }
     }
 
     func remove(_ id: String) {
@@ -186,7 +199,7 @@ struct SpeechRecognitionSection: View {
                     isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })
                 )
 
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: "Language",
                     help: SettingsHelpCatalog.voiceLanguage
                 ) {
@@ -203,7 +216,7 @@ struct SpeechRecognitionSection: View {
                     )
                 }
 
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: "Understand speech with",
                     subtitle: cloudConfigured ? nil : "Cloud hidden until an OpenAI, Deepgram, or Groq key is saved",
                     help: SettingsHelpCatalog.speechRecognition
@@ -224,7 +237,7 @@ struct SpeechRecognitionSection: View {
             SettingsSection(title: "Models on this computer") {
                 if models.available {
                     if models.needsRuntime {
-                        ScreenLookSettingsRow(
+                        SettingsRow(
                             title: "On-device speech runtime",
                             subtitle: "Included in xdive.dmg; for source builds run: make app"
                         ) {
@@ -235,7 +248,7 @@ struct SpeechRecognitionSection: View {
                     }
                     ForEach(LocalSpeechModel.all) { row($0) }
                 } else {
-                    ScreenLookSettingsRow(
+                    SettingsRow(
                         title: "On-device speech runtime",
                         subtitle: "Built natively in Rust + Swift — run: make app"
                     ) {
@@ -259,7 +272,7 @@ struct SpeechRecognitionSection: View {
             return models.removalErrors[m.id]
         }()
 
-        return ScreenLookSettingsRow(
+        return SettingsRow(
             title: m.name,
             subtitle: errorLine ?? m.size,
             subtitleColor: errorLine != nil ? P.cutaway : P.ink3,
@@ -284,7 +297,7 @@ struct SpeechRecognitionSection: View {
                     }
                 case .ready:
                     if state.speechModel == m.id {
-                        ScreenLookBadgePill(text: "In use", tone: P.landed)
+                        StatusPill("In use", tone: P.landed)
                     }
                     ScreenLookTactileButton(title: "Remove", variant: .destructive) {
                         if state.speechModel == m.id { state.speechModel = "" }

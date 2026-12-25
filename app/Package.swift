@@ -69,6 +69,10 @@ let package = Package(
         .package(name: "SharedCameraBus", path: "../tools/act-on-what-any-device-sees/do-work/act-on-what-any-device-sees-swift"),
         // Canonical shared macOS menu-bar popover chrome, lossless dictation, and delivery receipts (synced from tool-registry tools/screen-look/do-work/swift; unique dir name avoids SwiftPM 6 identity clash with capture-the-screen/do-work/swift).
         .package(name: "ScreenLookMacChrome", path: "../tools/screen-look/do-work/screen-look-swift"),
+        // The screen in memory that other programs look at (tools/share-live-data-between-programs). macOS only.
+        .package(name: "ShareLiveData", path: "../tools/share-live-data-between-programs/do-work/share-live-data-swift"),
+        // Google's WebRTC for the Mac app's live video to each person in a room. Pinned; macOS only.
+        .package(url: "https://github.com/stasel/WebRTC.git", exact: "159.0.0"),
     ] + phonePackages,
     targets: [
         // Pure Foundation + LocalAuthentication biometric gate: protocol, parser, mapping, event planning, kill switch.
@@ -82,12 +86,15 @@ let package = Package(
             name: "XdiveClient",
             dependencies: [
                 "XdiveCore",
+                "XdiveRoomKit",
                 .product(name: "CaptureTheScreen", package: "CaptureTheScreen"),
                 .product(name: "SharedCameraBus", package: "SharedCameraBus"),
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
                 .product(name: "TrillionScreens", package: "ScreenLookMacChrome"),
+                .product(name: "ShareLiveData", package: "ShareLiveData", condition: .when(platforms: [.macOS])),
+                .product(name: "WebRTC", package: "WebRTC", condition: .when(platforms: [.macOS])),
             ],
-            resources: [.process("Resources"), .copy("AvatarPacks"), .copy("mac-look"), .copy("mac-look-app")],
+            resources: [.process("Resources"), .copy("AvatarPacks"), .copy("mac-look"), .copy("mac-look-app"), .copy("mac-look-stage")],
             swiftSettings: v5,
             linkerSettings: [
                 .linkedFramework("ScreenCaptureKit"),
@@ -107,7 +114,7 @@ let package = Package(
         ),
         .target(
             name: "XdiveRoomKit",
-            dependencies: phoneLibraries,
+            dependencies: ["XdiveCore"] + phoneLibraries,
             path: "Sources/XdiveRoomKit",
             swiftSettings: v5
         ),
@@ -116,11 +123,14 @@ let package = Package(
             dependencies: [
                 "XdiveCore",
                 "XdiveClient",
+                "XdiveRoomKit",
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
                 .product(name: "TrillionScreens", package: "ScreenLookMacChrome"),
             ],
             // The screen list stays at the project root, and the app ships that same file.
-            resources: [.copy("Resources/HoloFoil.metal"), .copy("../../../screens-in-this-project.json")],
+            resources: [.copy("Resources/HoloFoil.metal"), .copy("Resources/ShowLight.metal"), .copy("Resources/show-score.m4a"), .copy("Resources/show-waits.m4a"), .copy("Resources/show-comes.m4a"),
+                        .copy("Resources/show-under.m4a"), .copy("Resources/show-bells.m4a"), .copy("Resources/show-ready.m4a"),
+                        .copy("Resources/CalSans.ttf"), .copy("Resources/CalSans-OFL.txt"), .copy("Resources/notification-kinds.json"), .copy("Resources/notice-symbols.json"), .copy("../../../screens-in-this-project.json")],
             swiftSettings: v5,
             linkerSettings: [.linkedFramework("Carbon"), .linkedFramework("Security"), .linkedFramework("Metal"), .linkedFramework("WebKit")]
         ),
@@ -149,9 +159,11 @@ let package = Package(
             dependencies: [
                 "XdiveCore",
                 "XdiveClient",
+                "XdiveRoomKit",
                 .product(name: "CaptureTheScreen", package: "CaptureTheScreen"),
                 .product(name: "SharedCameraBus", package: "SharedCameraBus"),
                 .product(name: "ScreenLookMacChrome", package: "ScreenLookMacChrome"),
+                .product(name: "ShareLiveData", package: "ShareLiveData"),
             ],
             swiftSettings: testSwift, linkerSettings: testLink),
     ]

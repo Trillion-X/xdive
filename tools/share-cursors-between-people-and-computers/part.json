@@ -16,6 +16,6 @@
     "show/embed-sdk/xdive-embed.mjs",
     "show/embed-sdk/xdive-embed.d.ts",
     "show/embed-sdk/package.json",
-    "show/embed-sdk/examples/ethos-live-coaching.mjs"
+    "show/embed-sdk/examples/tennis-lesson.mjs"
   ]
 }

@@ -19,7 +19,7 @@ public final class BrainConnection: NSObject, URLSessionWebSocketDelegate {
 
     public func connect() {
         let t = session.webSocketTask(with: url)
-        t.maximumMessageSize = 16 << 20
+        t.maximumMessageSize = 32 << 20  // a 12 MB picture written as text is just over 16
         task = t
         t.resume()
         receive()

@@ -5,6 +5,7 @@ import CoreImage
 import Darwin
 import SharedCameraBus
 import SwiftUI
+import TrillionScreens
 import XdiveClient
 import XdiveCore
 
@@ -46,6 +47,16 @@ enum ProfileSetupKind: String, CaseIterable, Identifiable, Sendable {
         case .silentSpeech: return "airpodspro"
         case .customGestures: return "hand.raised"
         }
+    }
+
+    /// The sheet that sets this up.
+    @MainActor func setupSheet(controller: ProfileSetupController) -> some View {
+        let screens = ScreenOpener()
+        screens.finished("screen:xdive/voice-signature-sheet") { VoiceSignatureEnrollmentSheet(controller: controller) }
+        screens.finished("screen:xdive/face-recognition-sheet") { FaceRecognitionSetupSheet(controller: controller) }
+        screens.finished("screen:xdive/silent-speech-sheet") { SilentSpeechSetupSheet(controller: controller) }
+        screens.finished("screen:xdive/custom-gestures-sheet") { CustomGesturesSetupSheet(controller: controller) }
+        return screens.view("screen:xdive/\(rawValue.replacingOccurrences(of: "_", with: "-"))-sheet")
     }
 }
 
@@ -116,7 +127,6 @@ struct PersonProfileSummary: Identifiable, Equatable, Sendable {
         [
             ProfileGestureItem(id: "pinch-confirm", label: "Pinch to confirm", action: "approve_active_suggestion", triggerModality: "hand_gesture", enabled: true, custom: false),
             ProfileGestureItem(id: "open-palm-stop", label: "Open palm to pause mic", action: "pause_mic", triggerModality: "hand_gesture", enabled: true, custom: false),
-            ProfileGestureItem(id: "two-finger-tap-next", label: "Two-finger tap to advance", action: "tour_advance", triggerModality: "hand_gesture", enabled: true, custom: false),
             ProfileGestureItem(id: "point-and-hold-select", label: "Point and hold to pin target", action: "put_pointed_item", triggerModality: "hand_gesture", enabled: true, custom: false),
             ProfileGestureItem(id: "wrist-flick-dismiss", label: "Wrist flick to dismiss", action: "dismiss_active_suggestion", triggerModality: "hand_gesture", enabled: true, custom: false),
         ]
@@ -1132,12 +1142,10 @@ struct PersonalSignatureOrb: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.profileShotStatic) private var isStatic
-    @Environment(\.onboardingStatic) private var isOnboardingStatic
 
     var body: some View {
         let geometry = PersonalSignatureGeometry.compute(for: profile, fallbackBands: fallbackBands)
-        let staticFrame = isStatic || isOnboardingStatic
-        let paused = reduceMotion || staticFrame
+        let paused = reduceMotion || isStatic
         let palette = geometry.spectrumTones.map(\.color)
 
         // Keep the orb at its full original large size (`radiusScale: 0.74`, `canvasSize = size * 1.68`)
@@ -1684,7 +1692,7 @@ private struct SetupSheetHeading: View {
     }
 }
 
-// MARK: - Nuraphone Voice Signature Capture Sheet (Shared by Settings > Profiles & Onboarding Step 4)
+// MARK: - Nuraphone Voice Signature Capture Sheet
 
 struct VoiceSignatureEnrollmentSheet: View {
     @ObservedObject var controller: ProfileSetupController
@@ -2695,7 +2703,7 @@ struct CustomGesturesSetupSheet: View {
         ("undock", "Float popover"),
         ("show_everyone", "Open all actor surfaces"),
         ("party_set_mode:lock", "Lock your room"),
-    ]
+    ].filter { AIDesktops.areOn || $0.0 != "show_everyone" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.s16) {

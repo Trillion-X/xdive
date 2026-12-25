@@ -5,6 +5,9 @@ pub mod actors;
 pub mod app_notes;
 pub mod app_status;
 pub mod at_work;
+pub mod by_hand;
+pub mod change_ai;
+pub mod chats;
 pub mod check_verifier;
 pub mod cli_ops;
 pub mod computer_rpc;
@@ -21,14 +24,19 @@ pub mod hub_control;
 pub mod hub_lifecycle;
 pub mod hub_ops;
 pub mod identities;
+pub mod lists;
 pub mod litert_coreai;
+pub mod live_pictures;
+pub mod look_up;
 pub mod mcp_ops;
 pub mod mcp_stdio;
+pub mod mcp_web;
 pub mod memory_store;
-pub mod moment_tours;
+pub mod on_your_screen;
 pub mod owner_rules;
 pub mod platform;
 pub mod profiles;
+pub mod programs;
 pub mod screen_audio_share;
 pub mod screen_drafts;
 pub mod screen_items_ops;
@@ -39,10 +47,11 @@ pub mod socket;
 pub mod sound_gestures;
 pub mod state;
 pub mod stickers_media;
+pub mod room_bridge;
 pub mod surfaces_party;
 pub mod target_resolver;
 pub mod title_resolver;
-pub mod tours_engine;
+pub mod tours;
 pub mod voice;
 pub mod wake;
 pub mod ws;
@@ -67,6 +76,7 @@ pub struct DaemonHandle {
     written_url: Option<String>,
     socket_thread: Option<JoinHandle<()>>,
     http_thread: Option<JoinHandle<()>>,
+    keeper: Option<crate::on_your_screen::Keeper>,
 }
 
 impl DaemonHandle {
@@ -77,6 +87,8 @@ impl DaemonHandle {
         let url_file = config.screen_layer_url_file.clone();
 
         let state = Arc::new(DaemonState::new(config));
+        state.surfaces_party().attach_owner(Arc::downgrade(&state));
+        let keeper = crate::on_your_screen::Keeper::start(Arc::clone(&state))?;
         let shutdown = Arc::new(AtomicBool::new(false));
 
         let http_server = HttpServer::bind(&http_host, http_port)?;
@@ -119,6 +131,7 @@ impl DaemonHandle {
             written_url,
             socket_thread: Some(socket_thread),
             http_thread: Some(http_thread),
+            keeper: Some(keeper),
         })
     }
 
@@ -157,6 +170,9 @@ impl DaemonHandle {
         }
         if let Some(h) = self.http_thread.take() {
             let _ = h.join();
+        }
+        if let Some(keeper) = self.keeper.take() {
+            keeper.end();
         }
     }
 }

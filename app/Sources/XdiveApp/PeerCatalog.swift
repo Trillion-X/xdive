@@ -1009,6 +1009,15 @@ extension AppState {
         return actors(inRoom: activeRoomID)
     }
 
+    /// Everybody the menu shows: the room's AIs, or those of all rooms.
+    var shownActors: [ActorSeen] { showsAllRooms ? actors : visibleRoomActors }
+
+    /// Shows one room again. It may be the one that was shown before all of them were.
+    @MainActor func goToRoom(_ id: String) {
+        showsAllRooms = false
+        selectRoom(id: id)
+    }
+
     /// Display label for the active room header.
     var activeRoomDisplayName: String {
         if let match = rooms.first(where: { $0.id == activeRoomID }) {
@@ -2443,29 +2452,14 @@ struct AddPeerLauncherView: View {
         HStack(spacing: 4) {
             ForEach(groups) { group in
                 let isSelected = effectiveTabKind == group.kind
-                Button {
+                Button(group.label) {
                     withAnimation(Theme.Motion.snappy) {
                         selectedTabKind = group.kind
                         selectedItemID = group.items.first?.id
                         expandedSetupItemID = nil
                     }
-                } label: {
-                    Text(group.label)
-                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                        .foregroundStyle(isSelected ? P.ink : P.ink2)
-                        .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .frame(height: 24)
-                        .background {
-                            if isSelected {
-                                TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                            } else {
-                                RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                    .fill(Color.clear)
-                            }
-                        }
                 }
-                .buttonStyle(TactilePressStyle())
+                .buttonStyle(ChipFilterStyle(chosen: isSelected))
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }

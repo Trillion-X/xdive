@@ -466,8 +466,10 @@ struct GazeCalibrationOverlayLeaf: View {
 /// Everything drawn on one screen: ink, buddy, bubble, pill, everybody's cursors, eye cursor.
 struct OverlayRootView: View {
     @ObservedObject var model: BuddyModel
-    @ObservedObject var cursors: LiveCursors
-    /// Only passed on to the cursors: following it here drew the whole overlay again with every change of an open card.
+    /// Only passed on to the views that draw them: following them here drew the whole overlay again with every change.
+    let cursors: LiveCursors
+    let marks: LiveMarks
+    let hand: HandMarks
     let hoverGlanceState: ActorHoverGlanceState
     let displayID: CGDirectDisplayID
     /// Quartz origin of this screen (global points, top-left).
@@ -485,6 +487,8 @@ struct OverlayRootView: View {
     init(
         model: BuddyModel,
         cursors: LiveCursors? = nil,
+        marks: LiveMarks? = nil,
+        hand: HandMarks? = nil,
         hoverGlanceState: ActorHoverGlanceState = ActorHoverGlanceState(),
         displayID: CGDirectDisplayID = CGMainDisplayID(),
         origin: CGPoint,
@@ -492,7 +496,9 @@ struct OverlayRootView: View {
         visibleFrame: CGRect? = nil
     ) {
         self.model = model
-        self.cursors = cursors ?? LiveCursors(visibility: model.cursorVisibility)
+        self.cursors = cursors ?? LiveCursors(settings: model.cursorSettings)
+        self.marks = marks ?? LiveMarks()
+        self.hand = hand ?? HandMarks()
         self.hoverGlanceState = hoverGlanceState
         self.displayID = displayID
         self.origin = origin
@@ -609,6 +615,7 @@ struct OverlayRootView: View {
         let bubbleAnchor = !showOrb ? pillPos : center
         ZStack(alignment: .topLeading) {
             Color.clear
+            CursorTouch(cursors: cursors)
             if !model.ink.isEmpty { InkLayer(inks: model.ink, origin: origin, time: pose.time) }
             if model.visible && onThisScreen {
                 ZStack(alignment: .topLeading) {
@@ -671,6 +678,8 @@ struct OverlayRootView: View {
                     .frame(width: size.width, height: size.height)
             }
 
+            LiveMarksView(marks: marks, screen: CGRect(origin: origin, size: size))
+            HandMarksView(hand: hand, screen: CGRect(origin: origin, size: size))
             LiveCursorsView(cursors: cursors, talk: hoverGlanceState, screen: CGRect(origin: origin, size: size))
 
             // Guided 5-point spotlight Eye Gaze Calibration overlay (top layer when active,
@@ -922,12 +931,29 @@ public final class OverlayController {
     public let screenLayer = ScreenLayerHostController()
     /// Everybody's cursors. The companion's switch hides only the companion.
     public let cursors: LiveCursors
+    /// What the AIs mark on the screen, each with its own cursor.
+    public let marks: LiveMarks
+    /// Whose marks, stickers and notes there are, and whose you want to see.
+    public let things: WhoseThings
+    /// What you circle yourself, to ask about it, and who gets that: chosen from your words, or only proposed.
+    public let hand: HandMarks
+    public var whoIsAsked: ((String) -> (actor: ActorSeen, isSure: Bool)?)?
+    /// False in tests: nothing opens on the screen.
+    var opensWindows = true
+    /// Light or dark for all that lies over your screen. Nil: as this Mac is.
+    public var appearance: NSAppearance? {
+        didSet { if appearance != oldValue { panels.forEach { $0.appearance = appearance } } }
+    }
+    /// The screen you stepped back from, in the points all screens share.
+    @MainActor public var away: CGRect? {
+        didSet { (cursors.away, marks.away) = (away, away) }
+    }
     private var _actorHoverGlance: ActorHoverGlanceController?
     /// The card a click on a cursor opens: the same one as in the menu bar.
     @MainActor public var actorHoverGlance: ActorHoverGlanceController {
         if let existing = _actorHoverGlance { return existing }
         let controller = ActorHoverGlanceController(
-            cursorVisibilityStore: model.cursorVisibility,
+            cursorVisibilityStore: model.cursorSettings,
             panelLevel: NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
         )
         _actorHoverGlance = controller
@@ -962,17 +988,27 @@ public final class OverlayController {
 
     @MainActor public init(model: BuddyModel = BuddyModel()) {
         self.model = model
-        cursors = LiveCursors(visibility: model.cursorVisibility)
-        model.onFly = { [weak cursors] point in MainActor.assumeIsolated { cursors?.act(at: point) } }
+        cursors = LiveCursors(settings: model.cursorSettings)
+        marks = LiveMarks()
+        hand = HandMarks()
+        things = WhoseThings(cursors: cursors, marks: marks, panel: screenLayer, stickers: .shared)
+        cursors.things = things
+        marks.lead = { [cursors] in cursors.lead($0, to: $1) }
+        marks.pen = { [cursors] in cursors.pen($0, at: $1) }
+        marks.who = { [cursors] in cursors.look(of: $0) }
         cursors.talkingTo = { [weak self] in self?._actorHoverGlance.flatMap { $0.isPresented ? $0.state.actor?.id : nil } }
+        ActorHoverGlanceCard.isAtWork = { [weak cursors] in cursors?.isAtWork($0) ?? false }
         cursors.onTouch = { [weak self] cursor, touch in
-            self?.presentActorHoverGlance(for: cursor.actor, anchorRect: cursor.cardFrame(MacLook.current.rows()), expandMessage: touch == .write)
+            guard let self else { return }
+            presentActorHoverGlance(for: cursor.actor, anchorRect: cursor.cardFrame(MacLook.current.rows()), expandMessage: touch == .write, openPanelWindow: opensWindows)
+            if touch == .character { actorHoverGlance.chooseCharacter() }
         }
     }
 
     @MainActor
     private func syncHoverGlanceHandlers(to controller: ActorHoverGlanceController) {
         let handlers = actorActions
+        controller.appearance = appearance
         controller.onLoadHarnesses = { [weak controller] actor in
             guard let loader = handlers.onLoadHarnesses else { return }
             controller?.state.loadingHarnesses = true
@@ -984,7 +1020,7 @@ public final class OverlayController {
             }
         }
         controller.onOpenIn = handlers.onOpenIn
-        controller.onSendMessage = handlers.onSendMessage
+        controller.onSendMessage = handlers.onSendMessage.map { send in { [weak self] in await self?.send($1, to: $0, by: send) ?? false } }
         // Enable the full Voice + SFX mixer backed by `ActorAudioPreferencesStore.shared` on on-screen cursor cards.
         controller.onToggleMute = { _ in }
         controller.onInvite = { [weak controller] actor in
@@ -1016,6 +1052,7 @@ public final class OverlayController {
     ) {
         let controller = actorHoverGlance
         syncHoverGlanceHandlers(to: controller)
+        ActorHoverGlanceCard.about = hand.called
         controller.presentImmediately(
             actor: actor,
             avatarKey: ActiveActors.shortName(for: actor.name),
@@ -1026,6 +1063,34 @@ public final class OverlayController {
             expandMessage: expandMessage,
             openPanelWindow: openPanelWindow
         )
+    }
+
+    /// Asks about what you circled. Words you said go at once. Without any the card opens for you to write, and it holds them when
+    /// it isn't sure who gets them or when they don't arrive.
+    @MainActor
+    public func askAboutCircled(_ words: String = "") {
+        guard let thing = hand.rings.last?.thing.rect, let (actor, isSure) = whoIsAsked?(words) else { return hand.clear() }
+        let open = { [self] in
+            if !words.isEmpty { ActorHoverGlanceCard.drafts[actor.id] = words }
+            presentActorHoverGlance(for: actor, anchorRect: thing, expandMessage: true, openPanelWindow: opensWindows)
+        }
+        guard !words.isEmpty, isSure, let send = actorActions.onSendMessage else { return open() }
+        let holds = hand.holds
+        Task { @MainActor in
+            guard await self.send(words, to: actor, by: send) else { return open() }
+            guard hand.holds == holds else { return }
+            hand.done()
+            if ActorHoverGlanceCard.about != nil { dismissActorHoverGlance() }  // you were asked to write it, and said it
+        }
+    }
+
+    /// Your words go to an AI together with what you circled, and its cursor comes there.
+    @MainActor
+    private func send(_ words: String, to actor: ActorSeen, by send: (ActorSeen, String) async -> Bool) async -> Bool {
+        let thing = hand.rings.last?.thing.rect
+        guard await send(actor, await hand.saying(words)) else { return false }
+        if let thing { cursors.act(nil, at: CGPoint(x: thing.maxX, y: thing.maxY), by: actor.id) }
+        return true
     }
 
     @MainActor
@@ -1044,7 +1109,7 @@ public final class OverlayController {
             observer = NotificationCenter.default.addObserver(
                 forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
             ) { [weak self] _ in
-                self?.screenLayer.rebuild()
+                self?.screenLayer.screensChanged()
                 self?.rebuild()
             }
         }
@@ -1133,16 +1198,21 @@ public final class OverlayController {
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)  // the number may go to another window of ours
         }
         let mainH = CGDisplayBounds(CGMainDisplayID()).height
+        var visible: [CGRect] = []
         model.keepCard(on: Displays.all().map { $0.id })
         panels = NSScreen.screens.map { screen in
             let id = (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? CGMainDisplayID()
             let p = OverlayPanel(screen: screen, displayID: id)
+            p.appearance = appearance
             let b = CGDisplayBounds(id)
             let localVisible = Self.localVisibleFrame(for: screen, displayBounds: b, mainDisplayHeight: mainH)
+            visible.append(localVisible.offsetBy(dx: b.minX, dy: b.minY))
             let hoverState = MainActor.assumeIsolated { actorHoverGlance.state }
             let root = OverlayRootView(
                 model: model,
                 cursors: cursors,
+                marks: marks,
+                hand: hand,
                 hoverGlanceState: hoverState,
                 displayID: id,
                 origin: b.origin,
@@ -1157,13 +1227,18 @@ public final class OverlayController {
             OwnWindows.set(p.windowNumber, ignoresMouseEvents: p.ignoresMouseEvents)
             return p
         }
+        MainActor.assumeIsolated { (marks.screens, hand.screens) = (visible, visible) }
     }
 
     func step() {
         let pointer = Displays.pointer
         model.advance(pointer: pointer)
         let cursor = MainActor.assumeIsolated {
-            cursors.step(pointer: pointer, pressed: NSEvent.pressedMouseButtons != 0)
+            let pressed = NSEvent.pressedMouseButtons != 0
+            cursors.step(pointer: pointer, pressed: pressed)
+            marks.pointer = pointer
+            marks.step(now: BuddyModel.now)
+            hand.step(pointer: pointer, pressed: pressed, isOpen: _actorHoverGlance?.isPresented == true, now: BuddyModel.now)
             if let glance = _actorHoverGlance, glance.isPresented {
                 glance.keepUp(level: model.micLevel, connected: cursors.connectedNames)
             }

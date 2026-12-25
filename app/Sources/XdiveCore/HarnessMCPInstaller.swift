@@ -1,7 +1,7 @@
 import Foundation
 
 /// Reads and writes real native pure-Rust `xdive-daemon mcp` (34+ tools) registrations across
-/// local AI apps on this Mac. Every `Connect` / `Connect all` button in Onboarding & Settings
+/// local AI apps on this Mac. Every `Connect` button in Settings and the first minute
 /// calls this directly so `Connected` always reflects real on-disk MCP configuration — never
 /// fake UI state, and never legacy Python MCP.
 ///
@@ -226,17 +226,25 @@ public enum HarnessMCPInstaller {
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
         let format = cfg.format.lowercased()
         guard format == "toml" || format == "yaml" else {
-            let root = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+            let root = JSONText.read(text)
             guard let entry = (root?[cfg.serversKey] as? [String: Any])?["xdive"] as? [String: Any] else { return nil }
             let says = (entry["transport"] as? [String: Any]) ?? entry
             let whole = [says["command"] as? String].compactMap { $0 } + ((says["command"] as? [String]) ?? []) + ((says["args"] as? [String]) ?? [])
             // An old entry started Python with our module as an argument.
             return whole.contains { $0.contains("xdive.cli") } ? "xdive.cli" : whole.first ?? ""
         }
-        let lines = text.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-        guard let start = lines.firstIndex(of: format == "toml" ? "[\(cfg.serversKey).xdive]" : "xdive:"), !text.contains("xdive.cli") else { return nil }
-        let line = lines[(start + 1)...].first { $0.hasPrefix("command") || $0.hasPrefix("[") }
-        return line.map { $0.split(separator: "\"", omittingEmptySubsequences: false).dropFirst().first.map(String.init) ?? "" } ?? ""
+        guard !text.contains("xdive.cli") else { return nil }
+        let lines = split(text).lines, says: Substring?
+        if format == "toml" {
+            guard let own = try? tomlTable(in: lines, serversKey: cfg.serversKey) else { return nil }
+            says = own.parts.first { $0.key == ["command"] }.flatMap { try? tomlNames(lines[$0.at.lowerBound][...]).rest.dropFirst() }
+        } else {
+            guard let own = try? yamlServers(in: lines, serversKey: cfg.serversKey)?.own,
+                  let head = try? yamlKey(lines[own.lowerBound]), yamlValue(head.rest).value.isEmpty else { return nil }
+            says = own.dropFirst().lazy.compactMap { try? yamlKey(lines[$0]) }.first { $0.name == "command" }?.rest
+        }
+        guard let says = says?.drop(while: isBlank) else { return "" }
+        return (try? quoted(says)?.text) ?? yamlValue(says).value
     }
 
     /// Atomically installs the native pure-Rust `xdive-daemon mcp` server into every target config
@@ -257,7 +265,8 @@ public enum HarnessMCPInstaller {
         }
         do {
             for path in paths {
-                let url = URL(fileURLWithPath: path)
+                // Some people keep their settings elsewhere and have only a link here: the link stays.
+                let url = URL(fileURLWithPath: path).resolvingSymlinksInPath()
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 switch cfg.format.lowercased() {
                 case "toml":
@@ -287,157 +296,232 @@ public enum HarnessMCPInstaller {
         }
     }
 
-    /// Connects every supported harness in `harnessIDs` in one pass and returns all verified outcomes.
-    @discardableResult
-    public static func connectAll(
-        harnessIDs: [String],
-        home: String = NSHomeDirectory(),
-        commandOverride: (command: String, args: [String])? = nil,
-        catalogPath: String? = nil
-    ) -> [InstallOutcome] {
-        harnessIDs.map { connect(harnessID: $0, home: home, commandOverride: commandOverride, catalogPath: catalogPath) }
-    }
-
     private static func installToml(at url: URL, serversKey: String, command: String, args: [String]) throws {
-        let existing = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
-        let header = "[\(serversKey).xdive]"
+        var (lines, cr) = try split(words(at: url))
         let escapedArgs = args.map { "\"\($0.replacingOccurrences(of: "\"", with: "\\\""))\"" }.joined(separator: ", ")
         let escapedCmd = command.replacingOccurrences(of: "\"", with: "\\\"")
         let cmdLine = "command = \"\(escapedCmd)\""
         let argsLine = "args = [\(escapedArgs)]"
 
-        var lines = existing.components(separatedBy: "\n")
-        if let hIdx = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == header }) {
-            var endIdx = lines.count
-            for i in (hIdx + 1)..<lines.count {
-                if lines[i].trimmingCharacters(in: .whitespaces).hasPrefix("[") {
-                    endIdx = i
-                    break
-                }
-            }
+        if let own = try tomlTable(in: lines, serversKey: serversKey) {
             var kept: [String] = []
             var replacedCmd = false
             var replacedArgs = false
-            for i in (hIdx + 1)..<endIdx {
-                let s = lines[i].trimmingCharacters(in: .whitespaces)
-                if s.hasPrefix("command") && s.dropFirst("command".count).trimmingCharacters(in: .whitespaces).hasPrefix("=") {
-                    if !replacedCmd { kept.append(cmdLine); replacedCmd = true }
-                    continue
+            for part in own.parts {
+                switch part.key {
+                case ["command"]:
+                    if !replacedCmd { kept.append(cmdLine + cr); replacedCmd = true }
+                case ["args"]:
+                    if !replacedArgs { kept.append(argsLine + cr); replacedArgs = true }
+                case ["enabled"] where lines[part.at.lowerBound].contains("false"):
+                    kept.append("enabled = true" + cr)
+                default:
+                    kept += lines[part.at]
                 }
-                if s.hasPrefix("args") && s.dropFirst("args".count).trimmingCharacters(in: .whitespaces).hasPrefix("=") {
-                    if !replacedArgs { kept.append(argsLine); replacedArgs = true }
-                    continue
-                }
-                if s.hasPrefix("enabled") && s.contains("false") {
-                    kept.append("enabled = true")
-                    continue
-                }
-                kept.append(lines[i])
             }
-            if !replacedCmd { kept.insert(cmdLine, at: 0) }
-            if !replacedArgs { kept.insert(argsLine, at: min(1, kept.count)) }
-            lines.replaceSubrange((hIdx + 1)..<endIdx, with: kept)
-            var out = lines.joined(separator: "\n")
-            if !out.hasSuffix("\n") { out.append("\n") }
-            try out.write(to: url, atomically: true, encoding: .utf8)
-            return
+            if !replacedCmd { kept.insert(cmdLine + cr, at: 0) }
+            if !replacedArgs { kept.insert(argsLine + cr, at: min(1, kept.count)) }
+            lines.replaceSubrange((own.header + 1)..<(own.parts.last?.at.upperBound ?? own.header + 1), with: kept)
+        } else {
+            if lines.last == "" { lines.removeLast() }
+            lines += ["", "[\(serversKey).xdive]", cmdLine, argsLine].map { $0 + cr }
         }
-
-        var text = existing
-        let block = "\n\(header)\n\(cmdLine)\n\(argsLine)\n"
-        if !text.isEmpty && !text.hasSuffix("\n") { text.append("\n") }
-        text.append(block)
-        try text.write(to: url, atomically: true, encoding: .utf8)
+        try write(lines, to: url)
     }
 
     private static func installYaml(at url: URL, serversKey: String, command: String, args: [String]) throws {
-        var text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
+        var (lines, cr) = try split(words(at: url))
+        let servers = try yamlServers(in: lines, serversKey: serversKey), pad = String(repeating: " ", count: servers?.indent ?? 2)
         let escapedArgs = args.map { "\"\($0.replacingOccurrences(of: "\"", with: "\\\""))\"" }.joined(separator: ", ")
         let escapedCmd = command.replacingOccurrences(of: "\"", with: "\\\"")
         let xdiveEntry = [
-            "  xdive:",
-            "    command: \"\(escapedCmd)\"",
-            "    args: [\(escapedArgs)]",
-        ]
+            "\(pad)xdive:",
+            "\(pad)\(pad)command: \"\(escapedCmd)\"",
+            "\(pad)\(pad)args: [\(escapedArgs)]",
+        ].map { $0 + cr }
 
-        var lines = text.isEmpty ? [] : text.components(separatedBy: "\n")
-        if let mIdx = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces).hasPrefix("\(serversKey):") }) {
-            var endIdx = lines.count
-            for i in (mIdx + 1)..<lines.count {
-                let l = lines[i]
-                if !l.isEmpty && !l.hasPrefix(" ") && l.contains(":") {
-                    endIdx = i
-                    break
-                }
-            }
-            if let xIdx = ((mIdx + 1)..<endIdx).first(where: { lines[$0].trimmingCharacters(in: .whitespaces).hasPrefix("xdive:") }) {
-                let xIndent = lines[xIdx].prefix { $0 == " " }.count
-                var xEnd = endIdx
-                for j in (xIdx + 1)..<endIdx {
-                    let s = lines[j].trimmingCharacters(in: .whitespaces)
-                    if s.isEmpty || s.hasPrefix("#") { continue }
-                    let jIndent = lines[j].prefix { $0 == " " }.count
-                    if jIndent <= xIndent {
-                        xEnd = j
-                        break
-                    }
-                }
-                lines.replaceSubrange(xIdx..<xEnd, with: xdiveEntry)
+        if let servers {
+            if let own = servers.own {
+                // A part with a name (&name) may be used again elsewhere in the file.
+                guard !lines[own].contains(where: { $0.contains(" &") }) else { throw JSONText.Unreadable() }
+                lines.replaceSubrange(own, with: xdiveEntry)
             } else {
-                lines.insert(contentsOf: xdiveEntry, at: endIdx)
+                if servers.end == lines.count, lines.last == "" { lines[servers.end - 1] = cr }
+                lines.insert(contentsOf: xdiveEntry, at: servers.end)
+                if let emptied = servers.emptied { lines[servers.header] = emptied + cr }
             }
-            var out = lines.joined(separator: "\n")
-            if !out.hasSuffix("\n") { out.append("\n") }
-            try out.write(to: url, atomically: true, encoding: .utf8)
-            return
+        } else {
+            if lines.last == "" { lines.removeLast() }
+            lines += ["\(serversKey):" + cr] + xdiveEntry
         }
+        try write(lines, to: url)
+    }
 
-        let block = "\(serversKey):\n" + xdiveEntry.joined(separator: "\n") + "\n"
-        if !text.isEmpty && !text.hasSuffix("\n") { text.append("\n") }
-        text.append(block)
-        try text.write(to: url, atomically: true, encoding: .utf8)
+    // MARK: Reading TOML and YAML
+    // Only headers and keys are read, line by line. What is not understood is an error, and then nothing is written.
+
+    /// The lines of a file, and what each has before its line break: nothing, or a return in a file with Windows line ends.
+    private static func split(_ text: String) -> (lines: [String], cr: String) {
+        var lines = text.utf8.split(separator: 10, omittingEmptySubsequences: false).map { String(decoding: $0, as: UTF8.self) }
+        let cr = lines[0].hasSuffix("\r") ? "\r" : ""
+        if lines[lines.count - 1] != "" { lines[lines.count - 1] += cr }
+        return (lines, cr)
+    }
+
+    private static func write(_ lines: [String], to url: URL) throws {
+        try (lines.last == "" ? lines : lines + [""]).joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    private static func isBlank(_ character: Character) -> Bool { character == " " || character == "\t" || character == "\r" }
+
+    /// Nothing or a comment.
+    private static func isDone(_ rest: Substring) -> Bool { rest.drop(while: isBlank).first.map { $0 == "#" } ?? true }
+
+    /// The text in the quotes `line` begins with, and what stands behind them. Nil when it begins with none.
+    private static func quoted(_ line: Substring) throws -> (text: String, rest: Substring)? {
+        guard let quote = line.first, quote == "\"" || quote == "'" else { return nil }
+        var end = line.index(after: line.startIndex)
+        while end < line.endIndex, line[end] != quote {
+            end = line.index(end, offsetBy: quote == "\"" && line[end] == "\\" ? 2 : 1, limitedBy: line.endIndex) ?? line.endIndex
+        }
+        guard end < line.endIndex else { throw JSONText.Unreadable() }
+        let rest = line[line.index(after: end)...], inside = line[..<end].dropFirst()
+        guard quote == "\"", inside.contains("\\") else { return (String(inside), rest) }
+        guard let text = try? JSONSerialization.jsonObject(with: Data("\"\(inside)\"".utf8), options: .fragmentsAllowed) as? String else { throw JSONText.Unreadable() }
+        return (text, rest)
+    }
+
+    /// The names in `mcp_servers."xdive"`, and what stands behind them.
+    private static func tomlNames(_ line: Substring) throws -> (names: [String], rest: Substring) {
+        var names: [String] = [], rest = line
+        repeat {
+            rest = (names.isEmpty ? rest : rest.dropFirst()).drop(while: isBlank)
+            let bare = rest.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_" || $0 == "-") }
+            let name = try quoted(rest) ?? (String(bare), rest[bare.endIndex...])
+            guard !bare.isEmpty || rest.startIndex < name.rest.startIndex else { throw JSONText.Unreadable() }
+            names.append(name.text)
+            rest = name.rest.drop(while: isBlank)
+        } while rest.first == "."
+        return (names, rest)
+    }
+
+    /// The lines that begin something. The others go on with a list or a long text from a line above.
+    private static func tomlStarts(in lines: [String]) throws -> [Int] {
+        var starts: [Int] = [], open = "", deep = 0
+        for (at, line) in lines.enumerated() {
+            if open.isEmpty && deep == 0 { starts.append(at) }
+            var rest = line[...]
+            while let now = rest.first, !(open.isEmpty && now == "#") {
+                if !open.isEmpty {
+                    guard rest.hasPrefix(open) else { rest = rest.dropFirst(now == "\\" && open.first == "\"" ? 2 : 1); continue }
+                    // A long text may end with quotes of its own.
+                    rest = open.count == 3 ? rest.drop { $0 == now } : rest.dropFirst()
+                    open = ""
+                    continue
+                }
+                switch now {
+                case "\"", "'": open = String(repeating: now, count: rest.hasPrefix(String(repeating: now, count: 3)) ? 3 : 1)
+                case "[", "{": deep += 1
+                case "]", "}": deep -= 1
+                default: break
+                }
+                rest = rest.dropFirst(max(1, open.count))
+            }
+            guard open.count != 1, deep >= 0 else { throw JSONText.Unreadable() }
+        }
+        guard open.isEmpty, deep == 0 else { throw JSONText.Unreadable() }
+        return starts
+    }
+
+    /// xdive's own table: the line of its header, and what stands below it with the lines each part takes. Nil when there is none.
+    private static func tomlTable(in lines: [String], serversKey: String) throws -> (header: Int, parts: [(key: [String], at: Range<Int>)])? {
+        let own = [serversKey, "xdive"], starts = try tomlStarts(in: lines)
+        var table: [String] = [], found: (header: Int, parts: [(key: [String], at: Range<Int>)])?
+        for (at, next) in zip(starts, starts.dropFirst() + [lines.count]) {
+            let line = lines[at].drop(while: isBlank)
+            if line.hasPrefix("[") {
+                let ends = line.hasPrefix("[[") ? "]]" : "]", header = try tomlNames(line.dropFirst(ends.count))
+                guard header.rest.hasPrefix(ends), isDone(header.rest.dropFirst(ends.count)), ends == "]" || !own.starts(with: header.names),
+                      header.names != own || found == nil else { throw JSONText.Unreadable() }
+                table = header.names
+                if table == own { found = (at, []) }
+                continue
+            }
+            var key: [String] = []
+            if !isDone(line) {
+                let entry = try tomlNames(line)
+                key = entry.names
+                // `mcp_servers = { … }`, `mcp_servers.xdive.command = …` and `xdive = { … }` leave no room for a table.
+                guard entry.rest.hasPrefix("="), !(table.isEmpty && key[0] == own[0]), !(table == [own[0]] && key[0] == own[1]) else { throw JSONText.Unreadable() }
+            }
+            if table == own { found?.parts.append((key, at..<next)) }
+        }
+        return found
+    }
+
+    /// The key a line begins with, and what stands behind its colon. Nil for a line of a list, or one that closes something.
+    private static func yamlKey(_ line: String) throws -> (name: String, rest: Substring)? {
+        let text = line.drop(while: isBlank)
+        if text.hasPrefix("}") || text.hasPrefix("]") || text.hasPrefix("-") && text.dropFirst().first.map(isBlank) ?? true { return nil }
+        let own = try quoted(text), from = own?.rest ?? text
+        let colon = from.indices.first { from[$0] == ":" && from[from.index(after: $0)...].first.map(isBlank) ?? true }
+        guard let colon, let first = text.first, own != nil || !"&*!?{[|>%@`,\u{FEFF}".contains(first) else { throw JSONText.Unreadable() }
+        let bare = from[..<colon].trimmingCharacters(in: .whitespaces)
+        guard own == nil || bare.isEmpty, !bare.contains(" #") else { throw JSONText.Unreadable() }
+        return (own?.text ?? bare, from[from.index(after: colon)...])
+    }
+
+    /// What stands behind a colon, and the comment behind that.
+    private static func yamlValue(_ rest: Substring) -> (value: String, comment: String) {
+        let sign = rest.indices.first { rest[$0] == "#" && (rest[..<$0].last.map(isBlank) ?? false) } ?? rest.endIndex
+        return (rest[..<sign].trimmingCharacters(in: .whitespacesAndNewlines), rest[sign...].trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// The servers' part of the file: the line it begins with, that line without its value when the value says there are none,
+    /// how far its entries are indented, xdive's own lines, and where a new entry goes. Nil when there is no such part.
+    private static func yamlServers(in lines: [String], serversKey: String) throws -> (header: Int, emptied: String?, indent: Int, own: Range<Int>?, end: Int)? {
+        func depth(_ at: Int) -> Int { lines[at].prefix { $0 == " " }.count }
+        let real = lines.indices.filter { !isDone(lines[$0][...]) }
+        var keys: [(at: Int, name: String, rest: Substring)] = []
+        for at in real where !(at == real[0] && lines[at].trimmingCharacters(in: .whitespacesAndNewlines) == "---") {
+            if depth(at) == 0, let key = try yamlKey(lines[at]) { keys.append((at, key.name, key.rest)) }
+            guard let last = keys.last, last.name != "<<", !lines[at].hasPrefix("\t") else { throw JSONText.Unreadable() }
+        }
+        guard let first = keys.firstIndex(where: { $0.name == serversKey }) else { return nil }
+        let (header, _, rest) = keys[first], stop = first + 1 < keys.count ? keys[first + 1].at : lines.count
+        let below = real.filter { $0 > header && $0 < stop }, indent = below.first.map(depth) ?? 2, (value, comment) = yamlValue(rest)
+        guard !keys[(first + 1)...].contains(where: { $0.name == serversKey }), indent > 0,
+              value.isEmpty || below.isEmpty && ["{}", "null", "~"].contains(value.filter { $0 != " " }),
+              below.allSatisfy({ depth($0) >= indent && lines[$0].dropFirst(depth($0)).first != "\t" }) else { throw JSONText.Unreadable() }
+        let entries = try below.filter { depth($0) == indent }.compactMap { at in try yamlKey(lines[at]).map { (at: at, name: $0.name) } }
+        let own = entries.indices.filter { entries[$0].name == "xdive" }
+        guard entries.first?.at == below.first, own.count < 2 else { throw JSONText.Unreadable() }
+        /// A comment at the edge that has a colon in it stays below what is written, unless an entry goes on after it.
+        func end(from: Int, to: Int) -> Int {
+            (from..<to).first { at in
+                guard !lines[at].isEmpty, depth(at) == 0, lines[at].contains(":") else { return false }
+                guard let next = below.first(where: { $0 > at && $0 < to }) else { return true }
+                return entries.contains { $0.at == next }
+            } ?? to
+        }
+        let mine = own.first.map { entries[$0].at..<end(from: entries[$0].at + 1, to: $0 + 1 < entries.count ? entries[$0 + 1].at : stop) }
+        let emptied = value.isEmpty ? nil : lines[header][..<rest.startIndex] + (comment.isEmpty ? "" : " " + comment)
+        return (header, emptied.map(String.init), indent, mine, end(from: header + 1, to: stop))
     }
 
     private static func installJSON(spec: MCPConfigSpec, at url: URL, command: String, args: [String]) throws {
-        var root: [String: Any] = [:]
-        if let data = try? Data(contentsOf: url), !data.isEmpty,
-           let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            root = parsed
+        let entry: [String: Any] = switch spec.entryStyle {
+        case "opencode_local": ["type": "local", "command": [command] + args, "enabled": true]
+        case "t3_transport": ["enabled": true, "transport": ["type": "stdio", "command": command, "args": args, "env": [Any]()] as [String: Any]]
+        case "stdio_type": ["type": "stdio", "command": command, "args": args]
+        default: ["command": command, "args": args]
         }
-        var servers = (root[spec.serversKey] as? [String: Any]) ?? [:]
-        switch spec.entryStyle {
-        case "opencode_local":
-            servers["xdive"] = [
-                "type": "local",
-                "command": [command] + args,
-                "enabled": true,
-            ] as [String: Any]
-        case "t3_transport":
-            servers["xdive"] = [
-                "enabled": true,
-                "transport": [
-                    "type": "stdio",
-                    "command": command,
-                    "args": args,
-                    "env": [] as [Any],
-                ] as [String: Any],
-            ] as [String: Any]
-        case "stdio_type":
-            servers["xdive"] = [
-                "type": "stdio",
-                "command": command,
-                "args": args,
-            ] as [String: Any]
-        default:
-            servers["xdive"] = [
-                "command": command,
-                "args": args,
-            ] as [String: Any]
-        }
-        root[spec.serversKey] = servers
-        let out = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
-        var str = String(decoding: out, as: UTF8.self)
-        if !str.hasSuffix("\n") { str.append("\n") }
-        try str.write(to: url, atomically: true, encoding: .utf8)
+        try JSONText.put(entry, as: "xdive", in: spec.serversKey, of: words(at: url)).write(to: url, atomically: true, encoding: .utf8)
+    }
+
+    /// What stands in a settings file: nothing when there is none. One that is there and cannot be read is never taken for empty,
+    /// or xdive's line would replace everything in it.
+    private static func words(at url: URL) throws -> String {
+        FileManager.default.fileExists(atPath: url.path) ? try String(contentsOf: url, encoding: .utf8) : ""
     }
 }

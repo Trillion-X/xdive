@@ -168,6 +168,14 @@ Target specific harnesses only:
 
 Undo it with `"$XDIVE" bootstrap --rollback`.
 
+A chat gets the tools when it starts. In one that runs already, use them at once as commands. Come to the person's screen, say hi, and hear what they answer:
+
+```bash
+"$XDIVE" say "Hi" --wait_s 60
+"$XDIVE" tools                  # everything you can do here
+"$XDIVE" mark --at "Send"       # xdive_mark, as a command
+```
+
 Run the MCP server directly over stdio (what each harness launches):
 
 ```bash
@@ -175,7 +183,7 @@ Run the MCP server directly over stdio (what each harness launches):
 ```
 
 **Verified MCP surface exposed to Steward AIs:**
-- **Tools:** `xdive_observe`, `xdive_run_task`, `xdive_task_status`, `xdive_tasks`, `xdive_act`, `xdive_point`, `xdive_decide`, `xdive_cancel`, `xdive_listen`, `xdive_mode`, `xdive_say` and more
+- **Tools:** `xdive_observe`, `xdive_act`, `xdive_mark`, `xdive_cursor`, `xdive_say`, `xdive_listen`, `xdive_decisions`, `xdive_steer`, `xdive_actors`, `xdive_cancel` and more. `"$XDIVE" tools` shows them all
 - **Resource:** `xdive://agent` (returns `{id, name, given, kind}`)
 
 ---

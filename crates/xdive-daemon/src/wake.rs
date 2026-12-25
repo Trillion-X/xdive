@@ -59,14 +59,15 @@ fn is_executable_file(path: &Path) -> bool {
     meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
 }
 
-/// Exact parity with `SAFE_ID = re.compile(r"^[A-Za-z0-9:._@/-]{1,200}$")`.
+/// The characters a chat's name may hold. `%` too: T3 Code's own thread ids have `%3A` in them. No value goes through a shell.
 pub fn is_safe_id(s: &str) -> bool {
     let len = s.len();
-    if len == 0 || len > 200 {
+    // One that began with a dash would be read as a setting of the program that gets it.
+    if len == 0 || len > 200 || s.starts_with('-') {
         return false;
     }
     s.bytes().all(|b| {
-        b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'@' | b'/' | b'-')
+        b.is_ascii_alphanumeric() || matches!(b, b':' | b'.' | b'_' | b'@' | b'/' | b'-' | b'%')
     })
 }
 
@@ -111,6 +112,8 @@ pub fn interpolate_template(template: &str, values: &HashMap<String, String>, ke
                 let key = &template[i + 1..j];
                 if let Some(val) = values.get(key) {
                     out.push_str(val);
+                } else if let Some(val) = of_xdive(key) {
+                    out.push_str(&val);
                 } else if keep_missing {
                     out.push_str(&template[i..=j]);
                 }
@@ -123,6 +126,30 @@ pub fn interpolate_template(template: &str, values: &HashMap<String, String>, ke
         i += ch.len_utf8();
     }
     out
+}
+
+/// What xDive itself puts into the command of an AI it wakes or starts.
+fn of_xdive(key: &str) -> Option<String> {
+    let unasked = |write: fn(&str) -> String| crate::mcp_stdio::manifest().tools.iter().filter(|tool| tool.unasked).map(|tool| write(&tool.id)).collect::<Vec<_>>().join(",");
+    match key {
+        // This program itself: the AI gets its tools from here.
+        "xdive" => Some(env::current_exe().map_or_else(|_| "xdive-daemon".to_string(), |path| path.display().to_string())),
+        // The tools it may use without its own program asking, as Claude Code writes them and as Codex does.
+        "mcp__xdive" => Some(unasked(|tool| format!("mcp__xdive__{tool}"))),
+        "xdive_tools" => Some(unasked(|tool| format!("'{tool}'"))),
+        _ => None,
+    }
+}
+
+/// The modality of words that another AI sends, and not the person.
+pub const FROM_AN_AI: &str = "ai";
+
+/// What another AI says, under its name: nobody may take it for the person's words.
+pub fn words_of_an_ai(name: &str, text: &str) -> String {
+    let (rules, _) = load_runtime_rules_and_catalog(None);
+    let template = rules["message_from_an_ai"].as_str().unwrap_or("[from {name}, an AI here, not from the person] {text}");
+    let name = name.replace(['[', ']', '\n'], " ").trim().to_string();
+    interpolate_template(template, &HashMap::from([("name".to_string(), name), ("text".to_string(), text.to_string())]), true)
 }
 
 pub fn interpolate_argv(
@@ -427,6 +454,9 @@ pub fn catalog_route_from_harness(row: &Value) -> Option<Value> {
     }
     if let Some(probe) = row.get("busy_probe").and_then(|v| v.as_object()) {
         route.insert("busy_probe".to_string(), Value::Object(probe.clone()));
+    }
+    if let Some(places) = row.get("answer_at").filter(|v| v.is_array()) {
+        route.insert("answer_at".to_string(), places.clone());
     }
     Some(Value::Object(route))
 }
@@ -827,8 +857,10 @@ pub fn needs_keys(rules: &Value, catalog: &[Value]) -> Vec<String> {
     seen
 }
 
+/// What a program's environment says about the chat it runs in: every word that a route needs or that an AI's row names.
 pub fn where_of(env_map: &Map<String, Value>, rules: &Value, catalog: &[Value]) -> Map<String, Value> {
     let mut names = needs_keys(rules, catalog);
+    names.extend(catalog.iter().flat_map(|row| string_list(row.get("session_env_keys"), false)));
     names.sort();
     names.dedup();
     let mut out = Map::new();
@@ -837,6 +869,13 @@ pub fn where_of(env_map: &Map<String, Value>, rules: &Value, catalog: &[Value]) 
             if is_safe_id(val) {
                 out.insert(n, Value::String(val.to_string()));
             }
+        }
+    }
+    // A program can call its chat by more than one word. The first in its row is the one it goes by here.
+    for words in catalog.iter().filter_map(|row| row["session_env_keys"].as_array()) {
+        let said = words.iter().find_map(|word| out.get(word.as_str()?).cloned());
+        if let (Some(first), Some(said)) = (words.first().and_then(Value::as_str), said) {
+            out.insert(first.to_string(), said);
         }
     }
     out
@@ -1353,7 +1392,10 @@ pub fn format_wake_message(
         .trim();
     let heard_at_short = short_heard_at(heard_at);
     let with_meta = include_metadata(env_include_metadata, profile, rules);
-    let template = if with_meta && !heard_at_short.is_empty() {
+    let template = if heard["modality"] == FROM_AN_AI {
+        // It says already who it is from (`words_of_an_ai`), and nobody spoke it.
+        "{text}"
+    } else if with_meta && !heard_at_short.is_empty() {
         rules
             .get("message_with_metadata")
             .and_then(|v| v.as_str())
@@ -1618,16 +1660,6 @@ pub fn probe_cache_put(key: String, now_s: f64, verdict: bool) {
     if let Ok(mut guard) = cache.lock() {
         guard.insert(key, (now_s, verdict));
     }
-}
-
-pub fn format_short_error(kind: &str, stderr: Option<&str>, stdout: Option<&str>) -> String {
-    for stream in [stderr, stdout].into_iter().flatten() {
-        if let Some(last) = stream.lines().map(str::trim).filter(|l| !l.is_empty()).last() {
-            let truncated: String = last.chars().take(140).collect();
-            return format!("{kind}: {truncated}");
-        }
-    }
-    kind.to_string()
 }
 
 pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
@@ -1949,12 +1981,6 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
             probe_cache_put(key, now_s, verdict);
             Some(json!({ "ok": true }))
         }
-        "wake_short_error" => {
-            let kind = req.get("kind").and_then(|v| v.as_str()).unwrap_or("Error");
-            let stderr = req.get("stderr").and_then(|v| v.as_str());
-            let stdout = req.get("stdout").and_then(|v| v.as_str());
-            Some(json!({ "ok": true, "text": format_short_error(kind, stderr, stdout) }))
-        }
         "wake_candidate_bins" => {
             let rules = req_rules(req);
             let catalog = req_catalog(req, &rules, &tools_roots, project_root);
@@ -2004,14 +2030,6 @@ pub fn dispatch_wake_op(op: &str, req: &Value) -> Option<Value> {
                 Ok(block) => Some(json!({ "ok": true, "block": block })),
                 Err(e) => Some(json!({ "ok": false, "error": e })),
             }
-        }
-        "wake_direct_seeds_config" => {
-            let seeds = req.get("seeds").unwrap_or(&Value::Null);
-            let limit = req.get("limit").and_then(|v| v.as_u64()).map(|n| n as usize);
-            Some(json!({
-                "ok": true,
-                "config": resolve_direct_seeds_config(seeds, limit),
-            }))
         }
         _ => None,
     }
@@ -2153,47 +2171,6 @@ pub fn extract_seeds_block(
     }
 }
 
-pub fn resolve_direct_seeds_config(seeds: &Value, limit: Option<usize>) -> Value {
-    let Some(fb) = seeds.get("direct_fallback").and_then(|v| v.as_object()) else {
-        return Value::Null;
-    };
-    let database = fb
-        .get("database")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .unwrap_or("")
-        .to_string();
-    if database.is_empty() {
-        return Value::Null;
-    }
-    let vault_reader = expand_tilde_path(fb.get("vault_reader").and_then(|v| v.as_str()).unwrap_or(""));
-    let password_wrapper = expand_tilde_path(fb.get("password_wrapper").and_then(|v| v.as_str()).unwrap_or(""));
-    let connection_secret = fb
-        .get("connection_secret")
-        .and_then(|v| v.as_str())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .unwrap_or_else(|| format!("{database}-connection"));
-    let citations_rel = fb
-        .get("citations_module")
-        .and_then(|v| v.as_str())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("tools/read-the-newest-seeds-about-a-subject/read-data/seed_citations.py")
-        .to_string();
-    let timeout_s = seeds.get("timeout_s").and_then(|v| v.as_f64()).unwrap_or(120.0);
-    let effective_limit = limit.unwrap_or_else(|| seeds.get("limit").and_then(|v| v.as_u64()).unwrap_or(5) as usize);
-    json!({
-        "vault_reader": vault_reader,
-        "password_wrapper": password_wrapper,
-        "database": database,
-        "connection_secret": connection_secret,
-        "citations_rel": citations_rel,
-        "timeout_s": timeout_s,
-        "effective_limit": effective_limit,
-    })
-}
-
 // ------------------------------------------------------------------ Live Subprocess Execution (B-39)
 
 use std::io::{Read, Write};
@@ -2212,12 +2189,126 @@ pub struct SubprocessResult {
     pub spawn_error: Option<String>,
 }
 
-/// Execute `argv` with `stdin_text` on stdin, enforcing `timeout` without shell interpolation.
+impl SubprocessResult {
+    /// What it answered: all it wrote or, when it writes JSON, the words at the places its row names (`answer_at`).
+    pub fn answer(&self, route: &Value) -> Option<String> {
+        let places = string_list(route.get("answer_at"), true);
+        let words = if places.is_empty() { self.stdout.trim().to_string() } else { words_at(&json_in(&self.stdout), &places)? };
+        Some(words).filter(|words| !words.is_empty())
+    }
+
+    /// Why it didn't work, in words a person can read (`failures` in `wake.json`). Nothing when it did.
+    pub fn why_not(&self, ok_codes: &[i32], rules: &Value) -> Option<String> {
+        let said = json_in(&self.stdout);
+        let says_so_itself = said.first().is_some_and(|last| last["is_error"] == true);
+        if self.exit_code.is_some_and(|code| ok_codes.contains(&code)) && !says_so_itself {
+            return None;
+        }
+        let rows = |key: &str| string_list(rules["failures"].get(key), false);
+        let (places, says_nothing) = (rows("at"), rows("says_nothing"));
+        let told = |why: String| Some(first_sentences(&without_json(&why, &places), 240).to_string()).filter(|why| !why.is_empty());
+        let why = self
+            .spawn_error
+            .clone()
+            .or_else(|| self.timed_out.then(|| "It took too long, so it was stopped.".to_string()))
+            .or_else(|| words_at(&said, &places).and_then(told))
+            .or_else(|| [&self.stdout, &self.stderr].into_iter().find_map(|out| last_line(out, &says_nothing).and_then(told)));
+        Some(why.unwrap_or_else(|| "It stopped and said nothing.".to_string()))
+    }
+}
+
+/// What a program wrote as JSON, the newest first: one thing on each line, or all of it as one.
+fn json_in(stdout: &str) -> Vec<Value> {
+    let mut said: Vec<Value> = match serde_json::from_str(stdout.trim()) {
+        Ok(Value::Array(all)) => all.into_iter().rev().collect(),
+        Ok(one) => vec![one],
+        Err(_) => stdout.lines().rev().filter_map(|line| serde_json::from_str(line.trim()).ok()).collect(),
+    };
+    said.retain(Value::is_object);
+    said
+}
+
+/// The newest words that stand at one of these places, such as "error.message".
+fn words_at(said: &[Value], places: &[String]) -> Option<String> {
+    let words = |one: &Value, place: &String| Some(one.pointer(&format!("/{}", place.replace('.', "/")))?.as_str()?.trim().to_string());
+    said.iter().find_map(|one| places.iter().filter_map(|place| words(one, place)).find(|words| !words.is_empty()))
+}
+
+/// "API Error: 401 {…}" with what the JSON in it says instead of the JSON.
+fn without_json(words: &str, places: &[String]) -> String {
+    let (from, to) = (words.find('{').unwrap_or(0), words.rfind('}').unwrap_or(0));
+    match words.get(from..=to).and_then(|json| serde_json::from_str::<Value>(json).ok()).filter(Value::is_object) {
+        Some(json) => format!("{}{}{}", &words[..from], words_at(&[json], places).unwrap_or_default(), &words[to + 1..]),
+        None => words.to_string(),
+    }
+}
+
+/// The last line that says something to a person. One that is set in belongs to a line above it, as in a stack trace.
+fn last_line(out: &str, says_nothing: &[String]) -> Option<String> {
+    let says = |line: &str| line.chars().any(char::is_alphabetic) && !line.starts_with(['{', '"']) && !line.starts_with("[{") && !says_nothing.iter().any(|start| line.starts_with(start.as_str()));
+    let lines: Vec<&str> = out.lines().rev().filter(|line| says(line.trim_start())).collect();
+    lines.iter().find(|line| !line.starts_with(char::is_whitespace)).or(lines.first()).map(|line| line.trim().to_string())
+}
+
+/// The first sentences of a text, as many as fit into `most` letters. A line ends one too, and the dot of a number does not. A
+/// longer first one ends after a word.
+pub fn first_sentences(text: &str, most: usize) -> &str {
+    let text = text.trim();
+    let Some((end, _)) = text.char_indices().nth(most) else { return text };
+    let ends_at = |(at, letter): (usize, char)| {
+        let rest = text[at + letter.len_utf8()..].trim_start_matches(['"', '\'', ')', ']', '*', '_', '`', '”', '’', '»']);
+        let cut = match letter {
+            '\n' => at,
+            '。' | '！' | '？' => text.len() - rest.len(),
+            '.' if text[..at].ends_with(|before: char| before.is_ascii_digit()) => return None,
+            '.' | '!' | '?' | '…' if rest.is_empty() || rest.starts_with(char::is_whitespace) => text.len() - rest.len(),
+            _ => return None,
+        };
+        (cut <= end).then_some(cut)
+    };
+    let cut = text[..end].char_indices().rev().find_map(ends_at).or_else(|| text[..end].rfind(char::is_whitespace)).unwrap_or(end);
+    text[..cut].trim_end()
+}
+
+/// How long a program may run. Somebody who waits for its end waits no longer than `waited_for_at_most_s`.
+pub fn run_limit(rules: &Value, somebody_waits: bool) -> Duration {
+    let seconds = |key: &str, usual: u64| rules.get(key).and_then(Value::as_u64).unwrap_or(usual);
+    let limit = seconds("run_limit_s", 600).clamp(5, 1800);
+    Duration::from_secs(if somebody_waits { limit.min(seconds("waited_for_at_most_s", 120)) } else { limit })
+}
+
+/// The programs that xdive has started and that still run.
+static STARTED: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// Held for as long as a program that xdive started runs.
+pub(crate) struct Runs(u32);
+
+impl Runs {
+    pub(crate) fn now(pid: u32) -> Self {
+        STARTED.lock().unwrap_or_else(|e| e.into_inner()).push(pid);
+        Self(pid)
+    }
+}
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        STARTED.lock().unwrap_or_else(|e| e.into_inner()).retain(|pid| *pid != self.0);
+    }
+}
+
+/// Did xdive start this program, and does it still run?
+pub(crate) fn is_started_here(pid: u32) -> bool {
+    STARTED.lock().unwrap_or_else(|e| e.into_inner()).contains(&pid)
+}
+
+/// Execute `argv` with `stdin_text` on stdin, enforcing `timeout` without shell interpolation. It works in `folder`, when there
+/// is such a folder: not every program can be told in its words.
 pub fn run_subprocess_once(
     argv: &[String],
     stdin_text: Option<&str>,
     timeout: Duration,
     extra_path: Option<&str>,
+    folder: Option<&Path>,
 ) -> SubprocessResult {
     if argv.is_empty() || argv[0].trim().is_empty() {
         return SubprocessResult {
@@ -2240,6 +2331,9 @@ pub fn run_subprocess_once(
     if let Some(p) = extra_path.filter(|s| !s.is_empty()) {
         cmd.env("PATH", p);
     }
+    if let Some(folder) = folder.filter(|folder| folder.is_absolute() && folder.is_dir()) {
+        cmd.current_dir(folder);
+    }
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
@@ -2252,6 +2346,7 @@ pub fn run_subprocess_once(
             };
         }
     };
+    let _runs = Runs::now(child.id());
 
     if let Some(input) = stdin_text {
         if let Some(mut stdin) = child.stdin.take() {
@@ -2312,36 +2407,9 @@ pub fn run_subprocess_once(
 
 /// Extract thread/session ID from spawn stdout JSON or bare final line (exact parity with `wake.py::_parse_spawn_output`).
 pub fn parse_spawn_output(stdout: &str) -> Option<String> {
-    let trimmed = stdout.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Ok(val) = serde_json::from_str::<Value>(trimmed) {
-        for key in ["thread_id", "session_id", "conversation_id", "id"] {
-            if let Some(s) = val.get(key).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
-                return Some(s.trim().to_string());
-            }
-        }
-    }
-    for line in trimmed.lines().rev() {
-        let l = line.trim();
-        if l.starts_with('{') {
-            if let Ok(val) = serde_json::from_str::<Value>(l) {
-                for key in ["thread_id", "session_id", "conversation_id", "id"] {
-                    if let Some(s) = val.get(key).and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
-                        return Some(s.trim().to_string());
-                    }
-                }
-            }
-        }
-    }
-    trimmed
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty())
-        .last()
-        .filter(|l| is_safe_id(l))
-        .map(String::from)
+    let names = ["thread_id", "session_id", "conversation_id", "id"].map(String::from);
+    let last = || stdout.trim().lines().next_back().map(str::trim).filter(|line| is_safe_id(line)).map(String::from);
+    words_at(&json_in(stdout), &names).or_else(last)
 }
 
 /// Live busy probe: checks active spawns + optional DATA `busy_probe` command (with 1s cache).
@@ -2364,7 +2432,7 @@ pub fn probe_busy_live(
         return cached;
     }
     let sp = search_path(None, rules);
-    let res = run_subprocess_once(&argv, None, Duration::from_secs_f64(timeout_s.clamp(0.1, 3.0)), Some(&sp));
+    let res = run_subprocess_once(&argv, None, Duration::from_secs_f64(timeout_s.clamp(0.1, 3.0)), Some(&sp), None);
     let mut busy = false;
     if !res.timed_out && res.exit_code == Some(0) {
         if let Ok(val) = serde_json::from_str::<Value>(res.stdout.trim()) {
@@ -2484,6 +2552,7 @@ mod tests {
     #[test]
     fn safe_id_and_clean_where_enforce_strict_charset() {
         assert!(is_safe_id("import:claudeAgent:x-1_2.3@a/b"));
+        assert!(is_safe_id("thread:delegated-task:command%3Amcp%3Af39acd65%3Adelegate-task%3A53aaef06"));
         assert!(!is_safe_id(""));
         assert!(!is_safe_id("abc; rm -rf ~"));
         let cleaned = clean_where(Some(&json!({
@@ -2492,6 +2561,15 @@ mod tests {
         })));
         assert_eq!(cleaned.len(), 1);
         assert_eq!(cleaned["CLAUDE_CODE_SESSION_ID"], "ca36-1");
+    }
+
+    #[test]
+    fn a_chat_goes_by_the_first_word_of_its_program() {
+        let (rules, rows) = load_runtime_rules_and_catalog(None);
+        let says = |said: Value| Value::Object(where_of(said.as_object().unwrap(), &rules, &rows));
+        assert_eq!(says(json!({ "CODEX_THREAD_ID": "a" }))["CODEX_SESSION_ID"], "a");
+        assert_eq!(says(json!({ "CODEX_THREAD_ID": "a", "CODEX_SESSION_ID": "b" }))["CODEX_SESSION_ID"], "b");
+        assert_eq!(says(json!({ "OTHER": "a" })), json!({}));
     }
 
     #[test]
@@ -2584,6 +2662,7 @@ mod tests {
             Some("hello wake"),
             Duration::from_secs(2),
             None,
+            None,
         );
         assert!(res.spawn_error.is_none());
         assert!(!res.timed_out);
@@ -2595,8 +2674,10 @@ mod tests {
             None,
             Duration::from_millis(80),
             None,
+            None,
         );
         assert!(to_res.timed_out);
+        assert_eq!(to_res.why_not(&[0], &json!({})).as_deref(), Some("It took too long, so it was stopped."));
 
         assert_eq!(
             parse_spawn_output(r#"{"thread_id":"th-abc-123"}"#).as_deref(),
@@ -2607,6 +2688,148 @@ mod tests {
             Some("sess_99")
         );
         assert_eq!(parse_spawn_output("worker-42\n").as_deref(), Some("worker-42"));
+        let codex = "{\"type\":\"thread.started\",\"thread_id\":\"th-7\"}\n{\"type\":\"item.completed\",\"item\":{\"id\":\"item_0\"}}\n";
+        assert_eq!(parse_spawn_output(codex).as_deref(), Some("th-7"));
+        assert_eq!(parse_spawn_output("Something else was said.\n"), None);
+    }
+
+    #[test]
+    fn a_program_works_in_the_folder_it_is_given() {
+        let folder = env::temp_dir().join(format!("xdive-works-in-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        let works_in = |folder: Option<&Path>| {
+            let ran = run_subprocess_once(&["/bin/sh", "-c", "pwd -P"].map(String::from), None, Duration::from_secs(20), None, folder);
+            PathBuf::from(ran.stdout.trim())
+        };
+        assert_eq!(works_in(Some(&folder)), folder);
+        // Without one, or when it is gone, it works where xdive does.
+        fs::remove_dir_all(&folder).unwrap();
+        let here = env::current_dir().unwrap().canonicalize().unwrap();
+        for none in [None, Some(folder.as_path()), Some(Path::new("src"))] {
+            assert_eq!(works_in(none), here, "{none:?}");
+        }
+    }
+
+    fn ended(exit_code: i32, stdout: &str, stderr: &str) -> SubprocessResult {
+        SubprocessResult { exit_code: Some(exit_code), stdout: stdout.into(), stderr: stderr.into(), timed_out: false, spawn_error: None }
+    }
+
+    #[test]
+    fn a_failure_is_told_in_the_programs_own_words() {
+        let (rules, _) = load_runtime_rules_and_catalog(None);
+        let warns = "Warning: Code Mode (experimental) isn't available: for now it only works in the terminal.\n";
+        let not_in = "Not logged in · Please run /login";
+        let claude = |is_error: bool| json!({ "type": "result", "is_error": is_error, "result": not_in, "session_id": "s1" });
+        let node = "/x/run.js:10\n    throw new Error('no');\n    ^\n\nError: Cannot find the model\n    at Object.<anonymous> (/x/run.js:10:11)\n    at node:internal/main/run_main_module:28:49 {\n  code: 'NO_MODEL',\n  tried: []\n}\n\nNode.js v25.3.0\n";
+        let python = "Traceback (most recent call last):\n  File \"/x/run.py\", line 3, in <module>\n    go()\nRuntimeError: Nobody is signed in\n";
+        let rust = "thread 'main' panicked at src/main.rs:2:5:\nno key was found\nnote: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n";
+        let api = json!({ "type": "error", "status": 400, "error": { "type": "invalid_request_error", "message": "This model needs a newer Codex." } }).to_string();
+        let codex = [
+            json!({ "type": "thread.started", "thread_id": "th-1" }),
+            json!({ "type": "item.completed", "item": { "type": "error", "message": "A setting is out of date." } }),
+            json!({ "type": "item.completed", "item": { "type": "agent_message", "text": "I'll say hello." } }),
+            json!({ "type": "turn.failed", "error": { "message": api } }),
+        ];
+        let codex = codex.map(|line| line.to_string()).join("\n");
+        for (ran, why) in [
+            (ended(1, &claude(true).to_string(), warns), not_in),
+            // It can also end as if all was well, or list all that happened.
+            (ended(0, &claude(true).to_string(), ""), not_in),
+            (ended(0, &json!([{ "type": "system", "session_id": "s1" }, claude(true)]).to_string(), ""), not_in),
+            (ended(1, &format!("{not_in}\n"), warns), not_in),
+            (ended(1, "", node), "Error: Cannot find the model"),
+            (ended(1, "", python), "RuntimeError: Nobody is signed in"),
+            (ended(101, "", rust), "no key was found"),
+            (ended(1, &codex, "2026-12-24T23:09:24Z ERROR worker: quit\n"), "This model needs a newer Codex."),
+            (ended(1, &format!("API Error: 400 {api}"), ""), "API Error: 400 This model needs a newer Codex."),
+            (ended(1, "{\n  \"type\": \"turn.completed\"\n}\n", "Error: no answer came\n"), "Error: no answer came"),
+            (ended(3, "{\"type\":\"turn.completed\"}\n", "\n"), "It stopped and said nothing."),
+            (ended(1, &json!({ "message": "{\"status\":500}" }).to_string(), "Error: no answer came\n"), "Error: no answer came"),
+        ] {
+            assert_eq!(ran.why_not(&[0], &rules).as_deref(), Some(why), "{ran:?}");
+        }
+        assert_eq!(ended(0, &claude(false).to_string(), warns).why_not(&[0], &rules), None);
+        assert_eq!(ended(2, "Which one do you mean?", "").why_not(&[0, 2], &rules), None);
+    }
+
+    #[test]
+    fn each_programs_row_says_where_its_answer_is() {
+        let (rules, catalog) = load_runtime_rules_and_catalog(None);
+        let routes = all_routes(&rules, &catalog);
+        let of = |id: &str| routes.iter().find(|route| route["harness_id"] == id).unwrap();
+        let agy = json!({ "conversation_id": "c1", "status": "SUCCESS", "response": "It is 42.\n", "num_turns": 1 }).to_string();
+        for (id, wrote) in [("claude-code", "It is 42.\n"), ("codex", "It is 42."), ("t3-code", "\nIt is 42.\n"), ("pi", "It is 42."), ("antigravity", &agy)] {
+            assert_eq!(ended(0, wrote, "tokens used: 9").answer(of(id)).as_deref(), Some("It is 42."), "{id}");
+        }
+        assert_eq!(ended(0, " \n", "").answer(of("claude-code")), None);
+        assert_eq!(ended(0, "{\"status\":\"SUCCESS\"}", "").answer(of("antigravity")), None, "never the JSON itself");
+        let own = catalog_route_from_harness(&json!({ "id": "new", "session_env_keys": ["NEW_ID"], "send_cmd": ["new"], "answer_at": ["reply.text"] })).unwrap();
+        assert_eq!(ended(0, "{\"reply\":{\"text\":\"Hi\"}}", "").answer(&own).as_deref(), Some("Hi"));
+    }
+
+    #[test]
+    fn who_xdive_starts_may_use_its_tools_and_both_catalogs_say_the_same() {
+        let (rules, catalog) = load_runtime_rules_and_catalog(None);
+        for (list, command) in [("routes", "send_cmd"), ("spawn_routes", "spawn_cmd")] {
+            for route in rules[list].as_array().unwrap() {
+                let row = catalog.iter().find(|row| row["id"] == route["harness_id"]).unwrap();
+                assert_eq!(route["run"], row[command], "{list} {}", route["id"]);
+            }
+        }
+        // What it may use without asking: to see the screen, to use it, to show and to say something. Nothing that changes a setting, lets
+        // somebody in, or reaches another AI.
+        let tools = ["xdive_observe", "xdive_act", "xdive_mark", "xdive_elements", "xdive_cancel", "xdive_say", "xdive_listen", "xdive_actors", "xdive_decisions", "xdive_tour"];
+        let exposed = crate::mcp_stdio::tool_definitions();
+        assert!(tools.iter().all(|tool| exposed.iter().any(|row| row["name"] == *tool)));
+        let allowed = format!("--allowedTools={}", tools.map(|tool| format!("mcp__xdive__{tool}")).join(","));
+        // As one word it can't take the next one for a second tool.
+        let which = json!({ "claude": "/bin/claude" });
+        let chat = json!({ "CLAUDE_CODE_SESSION_ID": "s1" });
+        let goes_on = resolve_command(chat.as_object().unwrap(), &rules, &catalog, true, None, which.as_object()).unwrap();
+        assert_eq!(goes_on, ["/bin/claude", "--resume", "s1", &allowed, "--print"]);
+        let starts = resolve_spawn_command(&rules, &catalog, None, None, Some("claude-code"), None, None, None, None, which.as_object()).unwrap();
+        assert_eq!(starts, ["/bin/claude", &allowed, "--print", "--output-format", "json"]);
+        // Codex asks before it uses a tool, and one that xDive starts has nobody to ask. A setting for a server it doesn't know ends it,
+        // so it hears the whole server. It also starts where nothing is under git, like in ~/.xdive/hello.
+        let which = json!({ "codex": "/bin/codex" });
+        let here = format!("mcp_servers.xdive.command='{}'", env::current_exe().unwrap().display());
+        let only = format!("mcp_servers.xdive.enabled_tools=[{}]", tools.map(|tool| format!("'{tool}'")).join(","));
+        let with_tools = ["--skip-git-repo-check", "-c", &here, "-c", "mcp_servers.xdive.args=['mcp']", "-c", "mcp_servers.xdive.default_tools_approval_mode='approve'", "-c", &only];
+        let starts = resolve_spawn_command(&rules, &catalog, Some("/tmp/a b"), None, Some("codex"), None, None, None, None, which.as_object()).unwrap();
+        assert_eq!(starts, [&["/bin/codex", "exec"][..], &with_tools, &["--cd", "/tmp/a b", "--json", "-"]].concat());
+        let chat = json!({ "CODEX_SESSION_ID": "s2" });
+        let goes_on = resolve_command(chat.as_object().unwrap(), &rules, &catalog, true, None, which.as_object()).unwrap();
+        assert_eq!(goes_on, [&["/bin/codex", "exec", "resume"][..], &with_tools, &["s2", "-"]].concat());
+    }
+
+    #[test]
+    fn no_name_of_a_chat_is_read_as_a_setting_of_a_program() {
+        assert!(is_safe_id("chat-1") && is_safe_id("a%3Ab"));
+        assert!(!is_safe_id("-p") && !is_safe_id("--dangerously-skip-permissions"));
+    }
+
+    #[test]
+    fn only_the_first_sentences_of_a_page_are_spoken() {
+        assert_eq!(first_sentences(" It is 42. ", 240), "It is 42.");
+        assert_eq!(first_sentences("One is here. Two is here. Three is here.", 30), "One is here. Two is here.");
+        assert_eq!(first_sentences("One is here. Two is here.", 12), "One is here.");
+        assert_eq!(first_sentences("It costs 3.5 million in all, they say. More follows.", 40), "It costs 3.5 million in all, they say.");
+        assert_eq!(first_sentences("**All tests pass.** The next step is yours to choose.", 30), "**All tests pass.**");
+        assert_eq!(first_sentences("What I found\n\n* a first thing\n* a second thing", 20), "What I found");
+        assert_eq!(first_sentences("First do this.\n2. Then do that.", 18), "First do this.");
+        assert_eq!(first_sentences("これは答えです。次の文はもう少し長いです。", 12), "これは答えです。");
+        assert_eq!(first_sentences("A sentence that never seems to come to its end", 20), "A sentence that");
+        let page = "This line has forty letters in it, or so. ".repeat(40);
+        let spoken = first_sentences(&page, 240);
+        assert!(spoken.ends_with("or so.") && (200..=240).contains(&spoken.chars().count()), "{spoken}");
+    }
+
+    #[test]
+    fn somebody_who_waits_for_a_program_waits_two_minutes_at_most() {
+        let (rules, _) = load_runtime_rules_and_catalog(None);
+        assert_eq!([true, false].map(|waits| run_limit(&rules, waits).as_secs()), [120, 600]);
+        assert_eq!([true, false].map(|waits| run_limit(&json!({ "run_limit_s": 30 }), waits).as_secs()), [30, 30]);
     }
 
     #[test]

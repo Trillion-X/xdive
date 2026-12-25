@@ -1,0 +1,14 @@
+# Checks the order of the writer's and the reader's steps against every way a processor may reorder them.
+#   cargo test --release
+# It is apart from the crate it checks, so nothing that uses that crate ever downloads this checker.
+[package]
+name = "memory-order"
+publish = false
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[dependencies]
+loom = "0.7"
+
+[workspace]

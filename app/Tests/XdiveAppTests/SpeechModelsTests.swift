@@ -3,7 +3,7 @@ import XdiveCore
 import Testing
 @testable import XdiveApp
 
-/// The installer onboarding and Settings share, driven by a fake
+/// The installer in Settings, driven by a fake
 /// `speech-model` tool that prints fixed lines. No brain, no model, no download.
 @MainActor
 @Suite(.serialized) struct SpeechModelsTests {

@@ -295,7 +295,7 @@ public enum BrainLaunch {
 
     /// What to run once before the Local model works: the exact `ollama pull`
     /// for the model that will be used (the default when the field is empty).
-    /// xdive never downloads it, so the onboarding names the command.
+    /// xdive never downloads it, so Settings names the command.
     public static func localPullHint(model: String) -> String {
         let m = model.trimmingCharacters(in: .whitespacesAndNewlines)
         let local = provider(named: "Local")

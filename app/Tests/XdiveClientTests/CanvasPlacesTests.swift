@@ -20,22 +20,11 @@ struct CanvasPlacesTests {
         let drawn = StickerOverlayHitTest.displayPoint(forWorldPoint: sticker.origin, on: rightDisplay)
         #expect(drawn == CGPoint(x: 72, y: 300))
 
-        let local = StickerOverlayHitTest.localStickers([sticker], on: rightDisplay)
-        let onTheSticker = CGPoint(x: drawn.x + 84, y: drawn.y + 84)
-        #expect(StickerOverlayHitTest.hitStickerID(at: onTheSticker, stickers: local) == "sticker:offset")
-        #expect(StickerOverlayHitTest.shouldCaptureMouseEvents(
-            pointer: onTheSticker,
-            stickers: local,
-            isDraggingOrResizing: false,
-            isDrawModeActive: false
-        ))
+        let local = StickerOverlayHitTest.localStickers([sticker], on: rightDisplay)[0]
+        let frame = StickerPicture(nil)
+        #expect(frame.covers(CGPoint(x: drawn.x + 84, y: drawn.y + 84), of: local))
         // Empty desktop beside it stays click-through.
-        #expect(!StickerOverlayHitTest.shouldCaptureMouseEvents(
-            pointer: CGPoint(x: 400, y: 20),
-            stickers: local,
-            isDraggingOrResizing: false,
-            isDrawModeActive: false
-        ))
+        #expect(!frame.covers(CGPoint(x: 400, y: 20), of: local))
     }
 
     @MainActor

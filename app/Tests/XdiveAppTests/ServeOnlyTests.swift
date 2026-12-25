@@ -1,0 +1,256 @@
+import AppKit
+import Testing
+@testable import XdiveApp
+@testable import XdiveClient
+@testable import XdiveCore
+
+/// Before a new person agreed to what is sent, only the service runs, without a key, so that everybody at work has a cursor. Everything else waits for their yes.
+@MainActor @Suite struct ServeOnlyTests {
+    private func newPerson(loginItem: LaunchAtLogin = LaunchAtLogin()) -> (state: AppState, started: () -> [String]) {
+        let state = onboardingState(loginItem: loginItem)
+        state.consent = Disclosure.Consent()  // nothing agreed to yet
+        state.autoStartBrain = true
+        state.brainURL = "ws://127.0.0.1:8765/v1/session"
+        var started: [String] = []
+        state.ensureBrain = { [unowned state] _, _ in started.append(state.brainProviderSpec) }  // never answers: no real service
+        return (state, { started })
+    }
+
+    @Test func beforeTheConsentTheServiceRunsWithoutAKeyAndNoSessionOpens() {
+        let (state, started) = newPerson()
+        var asked = 0
+        state.showDisclosure = { asked += 1 }
+        state.serveOnly()
+        #expect(started() == ["fake:demo"])
+        #expect(state.brainAccounts.isEmpty, "no key is read for it")
+        #expect(state.session == nil && state.status == .off)
+        // Another model picked meanwhile starts nothing and asks nothing.
+        state.brainIsRunning = { true }
+        state.chooseModel("Anthropic")
+        #expect(state.provider == "Anthropic")
+        #expect(started() == ["fake:demo"])
+        #expect(state.session == nil && !state.needsDisclosure && asked == 0)
+    }
+
+    @Test func everythingElseAsksFirst() {
+        let (state, started) = newPerson()
+        var asked = 0
+        state.showDisclosure = { asked += 1 }
+        state.serveOnly()
+        // What you write goes to your AIs as words, and opens nothing.
+        state.ask("What is on my screen?")
+        #expect(asked == 0 && state.session == nil)
+        state.startListening()
+        #expect(asked == 1 && state.needsDisclosure && state.session == nil && !state.listening)
+        #expect(started() == ["fake:demo"])
+    }
+
+    /// Somebody who has used xdive before updates it: their Mac stays silent and bright, and xdive goes straight to work.
+    @Test func afterAnUpdateNothingPlaysByItself() {
+        let new = newPerson().state
+        #expect(new.start == .firstMinute(from: nil))
+        new.firstMinuteBeat = "eyes"
+        #expect(new.start == .firstMinute(from: "eyes"), "it goes on where macOS closed xdive")
+        // What every version so far left behind when somebody was through with its setup.
+        let suite = "ai.xdive.app.after-an-update", store = UserDefaults(suiteName: suite)!
+        store.removePersistentDomain(forName: suite)
+        store.set(true, forKey: "onboarded")
+        store.set("OpenAI", forKey: "provider")
+        store.set("gpt-6-luna", forKey: "model")
+        let state = AppState(store: store)
+        state.keyIsSaved = { _ in false }
+        #expect(state.start == .work)
+        state.firstMinuteBeat = "eyes"  // also when they ended it in the middle after asking for it
+        #expect(state.start == .work)
+        // What they agreed to still counts, and only another company brings a question.
+        state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: false)))
+        state.ensureBrain = { _, _ in }
+        var asked = 0
+        state.showDisclosure = { asked += 1 }
+        state.connect()
+        #expect(asked == 0 && !state.needsDisclosure)
+        state.consent = Disclosure.Consent(accepted: ["somebody else"])
+        state.connect()
+        #expect(asked == 1 && state.needsDisclosure && state.session == nil)
+    }
+
+    /// An AI's pictures, lists, clicks and marks all go through a session (`without_the_persons_yes…` in computer_rpc/tests.rs), and every picture xdive takes
+    /// itself through `ScreenCapturer.screenContent`. Until the yes there is no session, and that is shut.
+    @Test func nothingOnTheScreenIsSeenOrGivenAwayBeforeTheYes() {
+        let (state, started) = newPerson()
+        var told: [Bool] = []
+        state.letScreenBeSeen = { told.append($0) }
+        state.serveOnly()
+        state.connect()
+        state.chooseModel("Anthropic")
+        state.captureMode = .app
+        state.privateApp = "Safari"
+        state.ask("What is on my screen?")
+        state.startListening()
+        #expect(state.session == nil && !told.contains(true))
+        #expect(Set(started()) == ["fake:demo"] && state.brainAccounts.isEmpty, "nobody is there to send it to")
+        state.acceptDisclosure()
+        #expect(told == [true])
+        // Who had agreed before is seen from the start on. A new company alone shuts nothing on this Mac, but it gets no session.
+        state.consent = Disclosure.Consent()
+        #expect(told == [true, false])
+    }
+
+    /// The next start of the app, a closed window, a changed setting: xdive connects by itself, and nobody asked for anything.
+    @Test func whoSaidLaterIsLeftInPeaceAndStillSeesTheirAIs() {
+        let (state, started) = newPerson()
+        var asked = 0
+        state.showDisclosure = { asked += 1 }
+        state.connect()
+        #expect(asked == 0 && !state.needsDisclosure && state.session == nil && state.status == .off)
+        #expect(started() == ["fake:demo"] && state.brainAccounts.isEmpty, "everybody at work has a cursor")
+    }
+
+    @Test func afterItTheServiceGetsWhatThePersonChose() {
+        let (state, started) = newPerson()
+        state.serveOnly()
+        state.acceptDisclosure()
+        #expect(started() == ["fake:demo"], "a yes alone starts nothing")
+        state.serveOnly(false)
+        state.connect()
+        #expect(started() == ["fake:demo", "openai:gpt-6-luna"])
+        #expect(!state.brainAccounts.isEmpty)
+    }
+
+    @Test func aServiceThePersonRunsThemselvesIsLeftAlone() {
+        let (state, started) = newPerson()
+        state.autoStartBrain = false
+        state.serveOnly()
+        #expect(started().isEmpty)
+        let (other, begun) = newPerson()
+        other.brainURL = "wss://brain.example.com/v1/session"
+        other.serveOnly()
+        #expect(begun().isEmpty, "never one on another computer")
+    }
+
+    /// The self-test's session.
+    @Test func aSessionWithoutCaptureCapturesNothing() {
+        var base = SessionConfig()
+        (base.captureEnabled, base.inputTap, base.flyToTargets, base.speakLive) = (true, true, true, true)
+        base.speechKey = { "not-a-key" }
+        let quiet = AppState.withoutCapture(base)
+        #expect(!quiet.captureEnabled && quiet.blankFrames, "plain gray frames, and no Screen Recording")
+        #expect(!quiet.inputTap && !quiet.flyToTargets && !quiet.speakLive)
+        #expect(quiet.speech == nil && quiet.speechKey() == nil)
+    }
+
+    // MARK: The first minute on this computer
+
+    @Test func itOnlyGoesLiveWhenTheEyesAreOverAndThePersonAgreed() {
+        let (state, started) = newPerson()
+        let world = FirstMinuteInApp(state: state)
+        #expect(started() == ["fake:demo"] && state.servesOnly)
+        #expect(world.sent == state.disclosureText && !world.facts.agreed)
+        world.remember(.ears)
+        #expect(started().count == 1, "nobody agreed yet")
+        world.agree()
+        #expect(world.facts.agreed)
+        world.remember(.eyes)
+        #expect(started().count == 1, "macOS may still close it")
+        world.remember(.ears)
+        #expect(started() == ["fake:demo", "openai:gpt-6-luna"] && !state.servesOnly)
+        #expect(state.firstMinuteBeat == "ears")
+        world.remember(nil)
+        #expect(started().count == 2 && state.firstMinuteBeat == nil)
+    }
+
+    @Test func theSwitchOnTheLastCardSaysWhatIsSo() {
+        final class LoginItems: LoginItemService {
+            var state = LoginItemState.off, calls: [String] = []
+            func register() throws { calls.append("on"); state = .on }
+            func unregister() throws { calls.append("off"); state = .off }
+        }
+        let items = LoginItems(), (state, _) = newPerson(loginItem: LaunchAtLogin(service: items)), world = FirstMinuteInApp(state: state)
+        #expect(!world.opensAtLogin)
+        world.opensAtLogin = false
+        #expect(items.calls.isEmpty, "it was off already")
+        world.opensAtLogin = true
+        #expect(items.calls == ["on"] && state.launchAtLoginEnabled && world.opensAtLogin)
+        world.opensAtLogin = false
+        #expect(items.calls == ["on", "off"] && !world.opensAtLogin)
+    }
+
+    @Test func whoHasJustComeIsHeardOnlyWhileTheyHoldTheKeys() throws {
+        let rows = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Resources/talk-modes.json"), modes = TalkModes.load(shipped: rows, user: URL(fileURLWithPath: "/nonexistent/talk-modes.json"))
+        let (state, _) = newPerson(), hold = try #require(modes.first { $0.stops.contains(.keyUp) })
+        state.talkModes = modes
+        _ = FirstMinuteInApp(state: state)
+        #expect(state.talkMode.id == hold.id && state.talkMode.keeps_listening != true)
+        // What somebody chose stays.
+        let (old, _) = newPerson(), other = try #require(modes.first { $0.id != hold.id })
+        old.talkModes = modes
+        old.companion.talkMode = other.id
+        _ = FirstMinuteInApp(state: old)
+        #expect(old.talkMode.id == other.id)
+    }
+
+    @Test func itCallsYouByYourName() {
+        #expect(FirstMinuteInApp.name(saved: "Maya Lin", account: "Jordan Rivera") == "Maya Lin")
+        #expect(FirstMinuteInApp.name(saved: "Primary Profile", account: " Jordan Rivera ") == "Jordan Rivera")
+        for nobody in ["System Administrator", "root", "admin", "Guest User", "  "] {
+            #expect(FirstMinuteInApp.name(saved: "", account: nobody).isEmpty, "\(nobody) is nobody's name")
+        }
+        let (state, _) = newPerson()
+        state.activeProfileName = "Maya R. Lin"
+        #expect(FirstMinuteInApp(state: state).person == "Maya")
+    }
+
+    /// Its own cursor, big and in the light, waiting for a click though it is done. Nobody else walks about there, and then all are back.
+    @Test func whoeverIsHereStandsBigOnTheStageAndNobodyElse() throws {
+        let (state, _) = newPerson(), world = FirstMinuteInApp(state: state), cursors = state.overlay.cursors
+        var now = BuddyModel.now
+        func pass(_ seconds: Double) {
+            let end = now + seconds
+            while now < end {
+                now += 1 / 60
+                cursors.step(pointer: CGPoint(x: 20, y: 900), now: now)
+            }
+        }
+        func row(_ name: String, _ state: String) -> AIAtWork { AIAtWork(id: "chat-\(name)", state: state, say: state == "working" ? "Editing code" : "Done", since_ms: Date().timeIntervalSince1970 * 1000, windows: ["Chat"]) }
+        cursors.know(["Juno", "Neon"].map { ActorSeen(id: "present:\($0)", name: $0, voice: nil, working_on: nil, speaking: false, provider: "claude", on_call: true, lifecycle: "active", sessionId: "chat-\($0)") }, connected: [])
+        let screen = CGRect(x: 0, y: 0, width: 1470, height: 956)
+        cursors.saw(CursorDesk(screens: [.init(bounds: screen, free: screen)], windows: [.init(id: 1, pid: 10, owner: "Chat", frame: CGRect(x: 100, y: 100, width: 900, height: 700))]), now: now)
+        #expect(!world.facts.somebodyIsHere)
+        cursors.hear([row("Juno", "working"), row("Neon", "working")], now: now)
+        pass(1)
+        let name = try #require(world.somebody?.name), other = name == "Juno" ? "Neon" : "Juno"
+        cursors.hear([row(name, "finished"), row(other, "working")], now: now)
+        for _ in 0..<100 {
+            world.stand(.them(at: CGPoint(x: 735, y: 370), size: 2.3))
+            pass(0.4)
+        }
+        let at = try #require(world.somebody?.at)
+        #expect(cursors.shown.map(\.name) == [name] && cursors.shown[0].size == 2.3 && abs(at.midX - 735) <= 2 && abs(at.midY - 370) <= 2, "\(at)")
+        #expect(state.overlay.appearance?.name == .darkAqua, "the stage is dark, whatever this Mac is")
+        world.stand(.nobody)
+        pass(1)
+        #expect(cursors.shown.isEmpty && world.facts.somebodyIsHere, "they are still in the room")
+        world.stand(nil)
+        pass(1)
+        #expect(cursors.shown.map(\.name) == [other] && cursors.shown[0].size == 1 && state.overlay.appearance == state.appearanceMode.nsAppearance)
+    }
+
+    /// The service starts nobody for a kind of trigger it doesn't know (the kinds stand in `flow_dispatch.rs`), and one more for each
+    /// name of somebody who is here.
+    @Test func oneAIIsStartedAndNobodyElse() throws {
+        let app = AIApp(try #require(HarnessCatalog.loadOrDefault().first)), ask = FirstMinuteInApp.toStart(app, in: "/tmp/hello", "Say hi to Ada.")
+        #expect(ask["op"] as? String == "trigger" && ask["harness"] as? String == app.id && ask["text"] as? String == "Say hi to Ada.")
+        #expect(ask["modality"] == nil && (ask["target_actors"] as? [String])?.count == 1)
+    }
+
+    @Test func theLineThatCallsAnAICanBeRunAsItIs() throws {
+        final class Kept: PasteboardWriting {
+            var text = ""
+            func write(_ text: String) -> Bool { self.text = text; return true }
+        }
+        let (state, _) = newPerson(), kept = Kept()
+        state.pasteboard = kept
+        FirstMinuteInApp(state: state).copyTheCall()
+        #expect(kept.text.hasSuffix("/Contents/MacOS/xdive-daemon say \"Hi\" --wait_s 60") && !kept.text.contains("{"), "\(kept.text)")
+    }
+}

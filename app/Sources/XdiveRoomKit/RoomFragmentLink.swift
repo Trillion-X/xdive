@@ -41,7 +41,7 @@ public enum RoomFragmentError: Error, Equatable, LocalizedError, Sendable {
 }
 
 /// Zero-knowledge room link keeping secrets exclusively in the URL fragment:
-/// `https://join.goxdive.com/r/<room_id>#t=<token>&k=<e2ee_key>&e=<origin>`
+/// `https://join.goxdive.com/r/<room_id>#t=<token>&k=<e2ee_key>&f=<host_fingerprint>&e=<origin>`
 /// Any `?token=`, `?t=`, `?k=`, or `?key=` query parameter is hard-rejected fail-closed.
 public struct RoomFragmentLink: Sendable, Equatable {
     private static let forbiddenQueryNames: Set<String> = [
@@ -51,6 +51,8 @@ public struct RoomFragmentLink: Sendable, Equatable {
     public let roomID: String
     public let token: String
     public let keyData: Data
+    /// Whose link this is: the host in the room must prove to hold this key. Older links do not say.
+    public let hostFingerprint: String?
     public let origin: URL
     public let scheme: String
     /// The web address this link was read from, exactly as it was given. nil for a link of the app's own scheme.
@@ -63,6 +65,7 @@ public struct RoomFragmentLink: Sendable, Equatable {
         roomID: String,
         token: String,
         keyData: Data,
+        hostFingerprint: String? = nil,
         origin: URL,
         scheme: String = "https"
     ) throws {
@@ -74,6 +77,7 @@ public struct RoomFragmentLink: Sendable, Equatable {
         self.roomID = trimmedRoom
         self.token = trimmedToken
         self.keyData = keyData
+        self.hostFingerprint = hostFingerprint
         self.origin = origin
         self.scheme = scheme
     }
@@ -163,6 +167,7 @@ public struct RoomFragmentLink: Sendable, Equatable {
             roomID: roomID,
             token: token,
             keyData: keyData,
+            hostFingerprint: fragMap["f"].flatMap { $0.isEmpty ? nil : $0 },
             origin: resolvedOrigin,
             scheme: components.scheme?.lowercased() ?? "https"
         )
@@ -178,7 +183,7 @@ public struct RoomFragmentLink: Sendable, Equatable {
         var parts = [
             "t=\(Self.percentEncodeComponent(token))",
             "k=\(keyBase64URL)",
-        ]
+        ] + hostPart
         if includeExplicitOrigin {
             parts.append("e=\(Self.percentEncodeComponent(origin.absoluteString))")
         }
@@ -193,13 +198,15 @@ public struct RoomFragmentLink: Sendable, Equatable {
         components.host = "room"
         components.path = "/\(Self.percentEncodeComponent(roomID))"
         components.query = nil
-        components.percentEncodedFragment = [
+        components.percentEncodedFragment = ([
             "t=\(Self.percentEncodeComponent(token))",
             "k=\(keyBase64URL)",
             "e=\(Self.percentEncodeComponent(origin.absoluteString))",
-        ].joined(separator: "&")
+        ] + hostPart).joined(separator: "&")
         return components.url ?? origin
     }
+
+    private var hostPart: [String] { hostFingerprint.map { ["f=\(Self.percentEncodeComponent($0))"] } ?? [] }
 
     private static func extractRoomID(from components: URLComponents, fragmentMap: [String: String]) -> String {
         if let fromFrag = fragmentMap["r"], !fromFrag.isEmpty {

@@ -1,7 +1,7 @@
 import Foundation
 
 extension LocalSpeechModel {
-    /// The model onboarding suggests (local_speech.DEFAULT in the brain).
+    /// The model xdive suggests (local_speech.DEFAULT in the brain).
     public static let defaultID = "parakeet:v3"
     public var isDefault: Bool { id == Self.defaultID }
 }

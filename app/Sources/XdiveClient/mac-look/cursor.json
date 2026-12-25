@@ -1,5 +1,5 @@
 {
-  "_about": "Family cursor: somebody else's pointer on your screen and the card that hangs from it. `colours` are what people are told apart by; everybody on screen gets another one. `pointer` is the arrow (its outline and shine are for a width of 28 and grow with it). `card` is closed (only the face) or open (name and word, and more lines while you rest on it); `x` and `y` are from the arrow's tip to the card's near corner. `motion` is how it moves. `place` is where cursors stand: how many at once, how far down a window's edge, how far from your own pointer. `seconds` is how long things stay. A colour is {light, dark} or one string: a key of screen-look-palette.json, or #RRGGBB, with an optional @opacity.",
+  "_about": "Family cursor: somebody else's pointer on your screen and the card that hangs from it. `colours` are what people are told apart by; everybody on screen gets another one. `pointer` is the arrow (its outline and shine are for a width of 28 and grow with it). `card` is closed (only the face, with no card around it) or open (name and word, or what they say instead of the word, in `saysLines` lines at most, and more lines while you rest on it); `x` and `y` are from the arrow's tip to the card's near corner, and its corners run around the face. `ask` is the bigger card of a pointer that says something and asks for one thing: `above` is the bit more room above what it shows and above its buttons. `motion` is how it comes, goes and opens. `moves` is what it does when something happens: a click, a new step (`step`, or the row of that kind of work), needing you, being done; `move` is a row of motions.json, `much` how far it goes, `when` what people read where they choose another one. `sizes` is how big people may make it. `place` is where cursors stand: how many at once, how far down a window's edge, how far from your own pointer. `seconds` is how long things stay; `says`: what somebody says, by its letters, so that it can be read. A colour is {light, dark} or one string: a key of screen-look-palette.json, or #RRGGBB, with an optional @opacity.",
   "colours": ["#2563EB", "canopy", "#7C4DFF", "#F59E0B", "#12A150", "#EC4899", "#0EA5E9"],
   "pointer": {
     "width": 28,
@@ -14,6 +14,7 @@
     "y": 16,
     "height": 30,
     "maxWidth": 264,
+    "widest": 900,
     "face": 22,
     "padding": 4,
     "wordsLeading": 7,
@@ -21,7 +22,7 @@
     "gap": 6,
     "lineGap": 1,
     "lineBottom": 7,
-    "cornerRadius": 9,
+    "cornerRadius": 15,
     "surface": { "light": "#FFFFFF", "dark": "#171719" },
     "border": { "light": "#000000@0.11", "dark": "#FFFFFF@0.14" },
     "borderWidth": 0.5,
@@ -30,22 +31,33 @@
       { "colour": { "light": "#000000@0.14", "dark": "#000000@0.42" }, "radius": 10, "y": 4 },
       { "colour": { "light": "#000000@0.06", "dark": "#000000@0.24" }, "radius": 2, "y": 1 }
     ],
+    "faceShadow": { "colour": "#000000@0.3", "radius": 4, "y": 1.5 },
     "name": { "size": 12, "weight": "semibold", "colour": "ink" },
     "word": { "size": 12, "weight": "medium", "colour": "ink_2" },
-    "line": { "size": 11, "weight": "medium", "colour": "ink_2" }
+    "says": { "size": 13, "weight": "regular", "colour": "ink" },
+    "saysLines": 4,
+    "line": { "size": 11, "weight": "medium", "colour": "ink_2" },
+    "past": { "size": 11, "weight": "regular", "colour": "ink_3" },
+    "more": { "size": 14, "weight": "bold", "colour": "#171719" }
+  },
+  "ask": {
+    "width": 300,
+    "padding": 16,
+    "gap": 6,
+    "above": 6,
+    "cornerRadius": 18,
+    "title": { "size": 15, "weight": "semibold", "colour": "ink" },
+    "text": { "size": 13, "weight": "regular", "colour": "ink_2" },
+    "note": { "size": 11, "weight": "regular", "colour": "ink_3" }
   },
   "motion": {
     "open": { "spring": { "response": 0.34, "damping": 0.78 } },
     "close": { "spring": { "response": 0.3, "damping": 1 } },
     "word": { "spring": { "response": 0.3, "damping": 0.9 } },
     "wordTravel": 9,
-    "pressScale": 0.82,
-    "press": { "easeOut": { "seconds": 0.07 } },
-    "release": { "spring": { "response": 0.3, "damping": 0.5 } },
     "appear": { "spring": { "response": 0.36, "damping": 0.68 } },
     "appearScale": 0.5,
-    "nodDegrees": 14,
-    "nod": { "spring": { "response": 0.26, "damping": 0.42 } },
+    "size": { "spring": { "response": 0.42, "damping": 0.62 } },
     "ring": { "from": 3, "to": 17, "width": 2, "seconds": 0.5 },
     "follow": { "window": 0.15, "hand": 0.06 }
   },
@@ -63,10 +75,59 @@
   "seconds": {
     "word": 3,
     "betweenWords": 1.2,
+    "says": { "least": 5, "letter": 0.09, "most": 14 },
     "rest": 0.2,
     "target": 8,
     "toYou": 6,
     "yield": 30,
-    "done": 2.4
+    "done": 2.4,
+    "betweenActs": 0.3,
+    "note": 6
+  },
+  "moves": {
+    "clicks": { "when": "When it clicks", "says": "Clicking", "of": "arrow", "move": "press", "ring": true },
+    "types": { "when": "When it types", "says": "Typing", "of": "arrow", "move": "strum", "much": 0.7 },
+    "scrolls": { "when": "When it scrolls", "says": "Scrolling", "of": "arrow", "move": "bounce", "much": 0.5 },
+    "drags": { "when": "When it drags something", "says": "Dragging", "of": "arrow", "move": "press", "ring": true },
+    "points": { "when": "When it shows you something", "says": "Pointing", "of": "arrow", "move": "pulse", "much": 0.6 },
+    "draws": { "says": "Showing you", "of": "arrow" },
+    "looks": { "when": "When it looks at your screen", "says": "Looking", "of": "face", "move": "look-around" },
+    "step": { "when": "When it starts something new", "of": "face", "move": "hop", "much": 0.7 },
+    "needs-you": { "when": "When it needs you", "of": "face", "move": "wave" },
+    "finished": { "when": "When it is done", "of": "face", "move": "cheer" },
+    "failed": { "when": "When it gets stuck", "of": "face", "move": "slump", "much": 0.75 },
+    "picked-up": { "of": "both", "move": "flinch", "much": 0.6 },
+    "put-down": { "says": "I’ll stay here", "of": "both", "move": "bounce", "much": 0.5 },
+    "screen": { "of": "face", "move": "look-around" },
+    "think": { "of": "face", "move": "tilt" },
+    "plan": { "of": "face", "move": "tilt" },
+    "ideas": { "of": "face", "move": "tilt" },
+    "read": { "of": "face", "move": "look-around" },
+    "search": { "of": "face", "move": "look-around" },
+    "web": { "of": "face", "move": "look-around" },
+    "lookup": { "of": "face", "move": "look-around" },
+    "compare": { "of": "face", "move": "look-around" },
+    "test": { "of": "face", "move": "run" },
+    "build": { "of": "face", "move": "jiggle" },
+    "install": { "of": "face", "move": "jiggle" },
+    "save": { "of": "face", "move": "salute" },
+    "live": { "of": "face", "move": "jump" },
+    "draw": { "of": "face", "move": "strum" },
+    "sound": { "of": "face", "move": "dance" },
+    "helper": { "of": "face", "move": "nod" },
+    "talk": { "of": "face", "move": "nod" },
+    "wait": { "of": "face", "move": "breathe" },
+    "speak": { "of": "face" }
+  },
+  "sizes": {
+    "least": 0.6,
+    "most": 8,
+    "choices": [
+      { "name": "Small", "size": 0.75 },
+      { "name": "Normal", "size": 1 },
+      { "name": "Big", "size": 1.6 },
+      { "name": "Huge", "size": 3 },
+      { "name": "Giant", "size": 6 }
+    ]
   }
 }

@@ -107,11 +107,12 @@ async function freePort() {
   });
 }
 
-async function startRelay() {
+async function startRelay(env = {}) {
   const port = await freePort();
   // A normal name, not 127.0.0.1: a room on a loopback address gets no invite link.
   const origin = `https://${RELAY_HOST}:${port}`;
-  const signal = createSignalServer({ publicUrl: origin });
+  const make = () => createSignalServer({ publicUrl: origin, ...(env.STATE_DIRECTORY && { env }) });
+  let signal = make();
   const tls = makeCert();
   const server = https.createServer({ key: tls.key, cert: tls.cert }, (req, res) => signal.server.emit('request', req, res));
   await new Promise((resolve, reject) => {
@@ -130,7 +131,12 @@ async function startRelay() {
   await new Promise((resolve) => { proxy.listen(0, '127.0.0.1', resolve); });
   return {
     origin,
-    signal,
+    get signal() { return signal; },
+    async restart() {
+      await signal.listen(); // it is asked to stop listening, as the real one is
+      await signal.close();
+      signal = make();
+    },
     proxy: `http://127.0.0.1:${proxy.address().port}`,
     async close() {
       proxy.close();
@@ -268,12 +274,9 @@ async function inviteByHost(host, guestName, acl = 'draw') {
   await host.page.evaluate(() => navigator.clipboard.writeText('').catch(() => {}));
   host.page.once('dialog', (d) => d.accept(guestName));
   await host.page.click(acl === 'view' ? '#btnCopyViewLink' : '#btnCopyDrawLink');
-  const copied = await until(
-    () => host.page.evaluate((name) => (document.getElementById('toast')?.textContent || '').includes(`Copied invite for ${name}`), guestName),
-    { timeout: 8000 },
-  );
-  assert.ok(copied, `host copied an invite for ${guestName}`);
-  const link = await host.page.evaluate(() => window.__clipLast || '');
+  // What was copied, not the message about it: another message can take its place at once.
+  const link = await until(() => host.page.evaluate(() => window.__clipLast), { timeout: 8000 });
+  assert.ok(link, `host copied an invite for ${guestName}`);
   assert.match(link, /#t=.+&k=/, 'the copied invite carries the join token and the room key');
   return link;
 }
@@ -360,7 +363,7 @@ async function shotB64(page, { hideVideo = true } = {}) {
 async function keepShot(page, name) {
   if (!SHOTS) return;
   fs.mkdirSync(SHOTS, { recursive: true });
-  await page.screenshot({ path: path.join(SHOTS, `${name}.png`) });
+  await page.screenshot({ path: path.join(SHOTS, `${name}.png`), animations: 'disabled' });  // how it looks once it stands still
 }
 
 // Ink = saturated pixels (any tool colour) inside the middle band of the picture that changed
@@ -466,8 +469,8 @@ async function anyInboundFramesGrowing(page, timeout = 12000) {
 // phone's microphone for an echo of another phone's speaker. The host has no microphone.
 const TONES = [440, 660, 880, 990];
 
-async function setupEnv() {
-  const relay = await startRelay();
+async function setupEnv(serverEnv = {}) {
+  const relay = await startRelay(serverEnv);
   const browser = await chromium.launch({ headless: true, args: LAUNCH_ARGS });
   const micBrowsers = new Map();
   return {
@@ -620,9 +623,10 @@ test('2. a drawing lands at the same place on the picture on a phone, a tablet a
     people.push(late);
     await late.page.goto(await inviteByHost(host, 'Late Joiner'));
     const lateOk = await until(async () => {
-      const got = await redInkNow(late.page, dims);
-      if (got.n >= 20) seen['late'] = got;
-      return got.n >= 20;
+      // Both lines, on a picture whose shape is known, and only then the measured picture.
+      if (!await late.page.evaluate(() => document.querySelectorAll('[data-mark-ref]').length === 2 && document.getElementById('remoteVideo').videoWidth > 0)) return false;
+      seen['late'] = await redInkNow(late.page, dims);
+      return seen['late'].n >= 20;
     }, { timeout: 8000, every: 400 });
     assert.ok(lateOk, 'late joiner sees drawings that were made before it joined');
     const lateRect = await pictureRect(late.page, dims);
@@ -633,6 +637,53 @@ test('2. a drawing lands at the same place on the picture on a phone, a tablet a
     const lateD = Math.hypot(lateNorm.u - hostNorm.u, lateNorm.v - hostNorm.v);
     assert.ok(lateD <= TOLERANCE, `late joiner ink centre is ${lateD.toFixed(3)} of the picture away from the host's ink centre`);
     await keepShot(late.page, '2-late-joiner');
+    // The window gets another size: the lines stay on their place in the picture.
+    await late.page.setViewportSize({ width: 700, height: 900 });
+    await sleep(700);
+    const small = await redInkNow(late.page, dims);
+    const smallRect = await pictureRect(late.page, dims);
+    const smallD = Math.hypot((small.cx - smallRect.x) / smallRect.w - hostNorm.u, (small.cy - smallRect.y) / smallRect.h - hostNorm.v);
+    assert.ok(smallD <= TOLERANCE, `after a resize the ink centre is ${smallD.toFixed(3)} of the picture away from the host's`);
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// The bar with your pen: Done puts it away, and Draw brings it back.
+test('2b. Done puts the pen away and Draw brings it back, on a computer and on a phone', { timeout: 120000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    for (const [name, size, draw] of [['computer', DESKTOP, '#btnDrawDesktop'], ['phone', PHONE, '#btnDockDraw']]) {
+      const mobile = name === 'phone';
+      const p = await newPerson(env.browser, env.relay, name, size, { mobile });
+      people.push(p);
+      await p.page.goto(mobile ? await inviteByHost(people[0], 'Maya Phone') : room.hostUrl);
+      const now = () => p.page.evaluate((draw) => {
+        const bar = getComputedStyle(document.querySelector('[data-testid="mark-toolbar"]'));
+        return [window.xdiveLayerBridge.getInteractive(), bar.display !== 'none' && Number(bar.opacity) > 0.5, document.querySelector(draw).getAttribute('aria-pressed') === 'true'];
+      }, draw);
+      const is = async (what, pen, bar) => {
+        let seen;
+        assert.ok(await until(async () => JSON.stringify(seen = await now()) === JSON.stringify([pen, bar, bar])), `${name}, ${what}: pen, bar and button are ${JSON.stringify(seen)}`);
+        await keepShot(p.page, `2b-${name}-${what}`);
+      };
+      await is('at the start', true, !mobile);
+      if (mobile) {
+        await p.page.click(draw);
+        await is('Draw', true, true);
+      }
+      await p.page.click('[data-testid="toolbar-done"]');
+      await is('Done', false, false);
+      await p.page.click(draw);
+      await is('Draw again', true, true);
+      await p.page.click(draw);
+      await is('Draw once more', false, false);
+    }
     assertNoPageErrors(people);
   } finally {
     for (const p of people) await p.context.close().catch(() => {});
@@ -730,8 +781,14 @@ test('3. a guest who reloads or loses the network for 20 s gets the picture back
         await phone.page.goto(await inviteByHost(host, 'Maya Phone'));
         assert.ok(await waitPeers(host.page, 2), 'host sees the phone');
         await Promise.all([shareScreen(host.page), phone.page.click('#btnShareSurface')]);
-        assert.ok(await anyInboundFramesGrowing(host.page), 'host receives frames from the phone');
-        assert.ok(await anyInboundFramesGrowing(phone.page), 'phone receives frames from the host');
+        // Each is sent the other's picture when they look at it.
+        for (const { page, name } of [host, phone]) {
+          await until(() => page.evaluate(() => document.querySelectorAll('#surfaceSwitcher .surface-btn').length === 2), { timeout: 8000 });
+          await page.evaluate(() => [...document.querySelectorAll('#surfaceSwitcher .surface-btn')].find((b) => !b.classList.contains('active')).click());
+          const other = await anyInboundFramesGrowing(page, 3000);
+          await page.evaluate(() => [...document.querySelectorAll('#surfaceSwitcher .surface-btn')].find((b) => !b.classList.contains('active')).click());
+          assert.ok(other || await anyInboundFramesGrowing(page), `${name} receives the other's picture`);
+        }
         assertNoPageErrors([host, phone]);
       } finally {
         await host.context.close();
@@ -796,6 +853,475 @@ test('4. stopping a share, sharing a second screen and ending the room are seen 
   }
 });
 
+// Each person looks at the screen they pick: its picture, and only the lines drawn on it.
+test('R5: with three screens from two people, each person sees the one they pick, with its own lines', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    const ben = await newPerson(env.browser, env.relay, 'ben', DESKTOP);
+    const tablet = await newPerson(env.browser, env.relay, 'tablet', TABLET, { mobile: true });
+    people.push(host, ben, tablet);
+    // Each share is one plain colour, so a picture says which screen it is.
+    for (const [person, colours] of [[host, ['#ff0000', '#00ff00']], [ben, ['#0000ff']]]) {
+      await person.context.addInitScript((list) => {
+        navigator.mediaDevices.getDisplayMedia = async () => {
+          const canvas = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 });
+          const pen = canvas.getContext('2d');
+          const colour = list.shift();
+          setInterval(() => { pen.fillStyle = colour; pen.fillRect(0, 0, 1280, 720); }, 50);
+          const stream = canvas.captureStream(20);
+          (window.__shares ||= []).push(stream);
+          return stream;
+        };
+      }, colours);
+    }
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await ben.page.goto(await inviteByHost(host, 'Ben'));
+    await tablet.page.goto(await inviteByHost(host, 'Owen Tablet'));
+    assert.ok(await waitPeers(host.page, 3), 'everybody is in');
+    await shareScreen(host.page);
+    await sleep(500);
+    await shareScreen(host.page);
+    await sleep(500);
+    await ben.page.click('#btnShareSurface');
+
+    const names = (page) => page.evaluate(() => document.querySelectorAll('#surfaceSwitcher .surface-btn').length);
+    for (const { page, name } of people) assert.ok(await until(async () => await names(page) === 3, { timeout: 8000 }), `${name} lists three screens`);
+    const colourOf = (page) => page.evaluate(() => {
+      const video = document.getElementById('remoteVideo');
+      const pen = Object.assign(document.createElement('canvas'), { width: 4, height: 4 }).getContext('2d');
+      pen.drawImage(video, 0, 0, 4, 4);
+      const [r, g, b] = pen.getImageData(1, 1, 1, 1).data;
+      return ['red', 'green', 'blue'][[r, g, b].indexOf(Math.max(r, g, b))];
+    });
+    const pick = (page, i) => page.evaluate((n) => document.querySelectorAll('#surfaceSwitcher .surface-btn')[n].click(), i);
+    for (const { page, name } of people) {
+      for (const [i, colour] of ['red', 'green', 'blue'].entries()) {
+        await pick(page, i);
+        assert.ok(await until(async () => await colourOf(page) === colour, { timeout: 8000, every: 100 }), `${name} picks ${colour} and sees ${await colourOf(page)}`);
+      }
+    }
+
+    // Each small picture is the screen it names, live.
+    const smallColours = (page) => page.evaluate(() => [...document.querySelectorAll('#surfaceSwitcher .surface-btn video')].map((video) => {
+      const pen = Object.assign(document.createElement('canvas'), { width: 4, height: 4 }).getContext('2d');
+      pen.drawImage(video, 0, 0, 4, 4);
+      const [r, g, b] = pen.getImageData(1, 1, 1, 1).data;
+      return ['red', 'green', 'blue'][[r, g, b].indexOf(Math.max(r, g, b))];
+    }).join());
+    for (const { page, name } of people) {
+      assert.ok(await until(async () => await smallColours(page) === 'red,green,blue', { timeout: 5000 }), `${name}'s small pictures: ${await smallColours(page)}`);
+    }
+
+    // Only the screen somebody looks at is sent in full. The tablet looks at one of three.
+    const arriving = (page) => page.evaluate(async () => {
+      const bytes = async () => {
+        const all = new Map();
+        for (const pc of window.__pcs) for (const s of (await pc.getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video') all.set(s.id + s.ssrc, s);
+        return all;
+      };
+      const before = await bytes();
+      await new Promise((done) => { setTimeout(done, 700); });
+      return [...await bytes()].filter(([id, s]) => s.framesDecoded > (before.get(id)?.framesDecoded ?? 0))
+        .map(([id, s]) => `${s.frameWidth} at ${s.framesDecoded - (before.get(id)?.framesDecoded ?? 0) > 5 ? 'full' : 'low'} rate`).sort().join();
+    });
+    const oneInFull = '1280 at full rate,320 at low rate,320 at low rate';
+    const only = async (page) => until(async () => await arriving(page) === oneInFull, { timeout: 6000, every: 50 });
+    assert.ok(await only(tablet.page), `the tablet is sent one picture in full: ${await arriving(tablet.page)}`);
+    const pictures = () => tablet.page.evaluate(() => document.getElementById('remoteVideo').getVideoPlaybackQuality().totalVideoFrames);
+    const pickedAt = Date.now();
+    await pick(tablet.page, 0);
+    const shownBefore = await pictures();
+    assert.ok(await until(async () => await pictures() > shownBefore + 1, { timeout: 3000, every: 10 }), 'its picture moves again');
+    console.log(`R5: a screen picked from the small ones moves ${Date.now() - pickedAt} ms after it is picked`);
+    assert.ok(await until(async () => await colourOf(tablet.page) === 'red', { timeout: 3000, every: 20 }), 'a screen it left comes back when picked');
+    assert.ok(await only(tablet.page), 'and the other one is small again');
+
+    assert.deepEqual(await tablet.page.evaluate(() => [...document.querySelectorAll('.surface-btn span')].map((e) => e.textContent)), ["Ana Host's screen", "Ana Host's screen 2", "Ben's screen"], 'each screen has a name a person can read');
+
+    // Side by side: all three big and in full, on this page only. Drawing goes to the chosen one, and a press chooses another.
+    const { page: wide } = tablet;
+    const inkRoom = () => wide.evaluate(() => { const at = (e) => { const r = e.getBoundingClientRect(); return [r.x, r.y, r.width, r.height].map(Math.round); }; return { stage: at(document.getElementById('stage')), chosen: at(document.querySelector('.surface-btn.active video')), wide: [...document.querySelectorAll('.surface-btn video')].map((v) => at(v)[2]) }; });
+    await wide.click('#btnSideBySide');
+    assert.ok(await until(async () => await arriving(wide) === Array(3).fill('1280 at full rate').join(), { timeout: 8000, every: 50 }), `all three in full: ${await arriving(wide)}`);
+    let laid = await inkRoom();
+    assert.deepEqual(laid.stage, laid.chosen, 'the stage lies over the chosen screen');
+    assert.ok(laid.wide.every((w) => w > 250) && new Set(laid.wide).size === 1, `all are big: ${laid.wide}`);
+    if (SHOTS) await wide.screenshot({ path: path.join(SHOTS, 'side-by-side-tablet.png') });
+    await wide.locator('.surface-btn').nth(1).click();
+    assert.ok(await until(async () => await colourOf(wide) === 'green', { timeout: 3000, every: 20 }), 'a press chooses another');
+    laid = await inkRoom();
+    assert.deepEqual(laid.stage, laid.chosen, 'and the stage goes there');
+    await waitBridgeReady(wide);
+    const [x, y, w, h] = laid.stage;
+    const under = await wide.evaluate(([px, py]) => Boolean(document.elementFromPoint(px, py)?.closest('#screen-layer-root')), [x + w / 2, y + h / 2]);
+    assert.ok(under, 'the chosen screen takes the pen, not the picture under it');
+    await pick(wide, 0);
+    await wide.click('#btnSideBySide');
+    assert.ok(await only(wide), 'back to one: the others are small again');
+    assert.ok((await inkRoom()).stage[2] > 500, 'and the big one has the room');
+
+    // Following a person: the tablet goes along with Ben, also to his own screen, until it picks one itself.
+    const benId = await ben.page.evaluate(() => document.querySelector('span.peer-avatar').dataset.peerId);
+    const face = `button.peer-avatar[data-peer-id="${benId}"]`;
+    await pick(ben.page, 1);
+    await tablet.page.click(face);
+    for (const [i, colour] of [[null, 'green'], [2, 'blue'], [0, 'red']]) {
+      if (i !== null) await pick(ben.page, i);
+      assert.ok(await until(async () => await colourOf(tablet.page) === colour, { timeout: 4000, every: 50 }), `the tablet follows Ben to ${colour}, and sees ${await colourOf(tablet.page)}`);
+    }
+    const isFollowing = () => tablet.page.evaluate((f) => document.querySelector(f).getAttribute('aria-pressed') === 'true', face);
+    assert.ok(await isFollowing(), 'Ben is marked');
+    await pick(tablet.page, 1);
+    assert.equal(await isFollowing(), false, 'a pick by hand stops it');
+    await pick(ben.page, 2);
+    await sleep(500);
+    assert.equal(await colourOf(tablet.page), 'green', 'and the tablet stays where it picked');
+
+    // A line on the green screen: seen there, and on no other.
+    await pick(host.page, 1);
+    await pick(tablet.page, 1);
+    await pick(ben.page, 0);
+    await waitBridgeReady(host.page);
+    const rect = await pictureRect(host.page);
+    await drawLine(host.page, { x: rect.x + rect.w * 0.3, y: rect.y + rect.h * 0.4 }, { x: rect.x + rect.w * 0.6, y: rect.y + rect.h * 0.6 });
+    const lines = (page) => page.evaluate(() => document.querySelectorAll('[data-mark-ref]').length);
+    assert.ok(await until(async () => await lines(tablet.page) === 1, { timeout: 8000 }), 'the tablet, on the green screen, sees the line');
+    assert.equal(await lines(ben.page), 0, 'Ben, on the red one, does not');
+    await pick(ben.page, 1);
+    assert.ok(await until(async () => await lines(ben.page) === 1, { timeout: 3000 }), 'and does on the green one');
+
+    // Somebody shares or stops: who picked a screen stays on it. When that one goes, there is still a picture.
+    await pick(tablet.page, 0);
+    const stop = (n) => host.page.evaluate((i) => {
+      const [track] = window.__shares[i].getVideoTracks();
+      track.stop();
+      track.dispatchEvent(new Event('ended'));
+    }, n);
+    await stop(1);
+    assert.ok(await until(async () => await names(tablet.page) === 2, { timeout: 5000 }), 'the green screen is gone');
+    assert.equal(await colourOf(tablet.page), 'red', 'the tablet stays on the screen it picked');
+    await stop(0);
+    assert.ok(await until(async () => await colourOf(tablet.page) === 'blue', { timeout: 5000 }), 'its screen is gone, so it sees the one that is left');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// Friends on a strict network: when no way through is found, the page asks once for the last way in, and uses what it gets.
+test('R27: a connection that cannot get through asks once for the last way in, and only then', { timeout: 180000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    for (const name of ['host', 'ben']) people.push(await newPerson(env.browser, env.relay, name, DESKTOP));
+    const [host, ben] = people;
+    const asked = [];
+    for (const { context, name } of people) {
+      // The other side's addresses lead nowhere until the page has the last way in.
+      await context.addInitScript(() => {
+        const Real = window.RTCPeerConnection;
+        const open = (pc) => (pc.getConfiguration().iceServers || []).some((s) => [s.urls].flat().includes('turns:last.example:443?transport=tcp'));
+        const lost = (text) => text.replace(/(candidate:\S+ \d+ \S+ \d+ )\S+( \d+ typ)/g, '$1192.0.2.1$2');
+        window.RTCPeerConnection = class extends Real {
+          addIceCandidate(c) { return super.addIceCandidate(c?.candidate && !open(this) ? { ...(c.toJSON?.() ?? c), candidate: lost(c.candidate) } : c); }
+          setRemoteDescription(d) { return super.setRemoteDescription(open(this) ? d : { type: d.type, sdp: lost(d.sdp) }); }
+        };
+      });
+      await context.route('**/ice-credentials?last_way=1', (route) => {
+        asked.push(name);
+        return route.fulfill({ json: { ok: true, ice_servers: [{ urls: ['turns:last.example:443?transport=tcp'], username: 'u', credential: 'c' }] } });
+      });
+    }
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    await ben.page.goto(await inviteByHost(host, 'Ben'));
+    await sleep(3000);
+    assert.deepEqual(asked, [], 'nobody asks while the usual ways are still being tried');
+    assert.ok(await waitLive(ben.page, 90000), 'the picture comes once the last way is there');
+    await sleep(2000);
+    assert.equal(new Set(asked).size, asked.length, `each side asks at most once: ${asked}`);
+    assert.ok(asked.length >= 1);
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+test('R27: when no way gets through, the page says what to do, and the picture comes once one does', { timeout: 180000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    for (const name of ['host', 'ben']) people.push(await newPerson(env.browser, env.relay, name, DESKTOP));
+    const [host, ben] = people;
+    for (const { context } of people) {
+      // The other side's addresses lead nowhere until the network opens.
+      await context.addInitScript(() => {
+        const Real = window.RTCPeerConnection;
+        const open = () => window.__networkIsOpen;
+        const lost = (text) => text.replace(/(candidate:\S+ \d+ \S+ \d+ )\S+( \d+ typ)/g, '$1192.0.2.1$2');
+        window.RTCPeerConnection = class extends Real {
+          addIceCandidate(c) { return super.addIceCandidate(c?.candidate && !open() ? { ...(c.toJSON?.() ?? c), candidate: lost(c.candidate) } : c); }
+          setRemoteDescription(d) { return super.setRemoteDescription(open() ? d : { type: d.type, sdp: lost(d.sdp) }); }
+        };
+      });
+      await context.route('**/ice-credentials?last_way=1', (route) => route.fulfill({ json: { ok: true, ice_servers: [] } }));
+    }
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    await ben.page.goto(await inviteByHost(host, 'Ben'));
+    const words = () => ben.page.evaluate(() => [document.getElementById('emptyTitle').textContent, document.getElementById('emptySub').textContent, getComputedStyle(document.getElementById('emptyState')).display]);
+    const before = await words();
+    assert.ok(await until(async () => /^Can't reach /.test((await words())[0]), { timeout: 90000 }), 'it says so');
+    const [title, sub, shown] = await words();
+    assert.ok(title === "Can't reach Ana Host" && /hotspot/.test(sub) && shown !== 'none', `${title} | ${sub} | ${shown}`);
+    if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await ben.page.screenshot({ path: path.join(SHOTS, 'no-way.png') }); await ben.page.setViewportSize({ width: 390, height: 844 }); await ben.page.screenshot({ path: path.join(SHOTS, 'no-way-phone.png') }); }
+    for (const { page } of people) await page.evaluate(() => { window.__networkIsOpen = true; });
+    assert.ok(await waitLive(ben.page, 90000), 'the picture comes once the network lets it through');
+    assert.deepEqual((await words()).slice(0, 2), before.slice(0, 2), 'the words are the usual ones again');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// A relay pass lasts ten minutes, a call lasts longer. Here one lasts two seconds.
+test('R16: somebody who comes in late, or loses the network late, gets a relay pass that is still good', { timeout: 120000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    for (const name of ['host', 'ben']) people.push(await newPerson(env.browser, env.relay, name, DESKTOP));
+    const [host, ben] = people;
+    let given = 0;
+    await host.context.addInitScript(() => {
+      const Real = window.RTCPeerConnection;
+      const pass = (pc) => Number(/pass-(\d+)/.exec(JSON.stringify(pc.getConfiguration().iceServers))?.[1]);
+      window.__passes = [];
+      window.RTCPeerConnection = class extends Real {
+        constructor(c) { super(c); window.__pc = this; window.__passes.push(['new', pass(this)]); }
+        restartIce() { window.__passes.push(['restart', pass(this)]); return super.restartIce(); }
+      };
+    });
+    await host.context.route(/ice-credentials$/, (route) => {
+      given += 1;
+      return route.fulfill({ json: { ok: true, ttl_seconds: 2, ice_servers: [{ urls: [`stun:pass-${given}.example:3478`] }] } });
+    });
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    const invite = await inviteByHost(host, 'Ben');
+    await sleep(1500);
+    const before = given;
+    await ben.page.goto(invite);
+    assert.ok(await waitLive(ben.page, 30000));
+    const [[how, number]] = await host.page.evaluate(() => window.__passes);
+    assert.ok(how === 'new' && number > before, `the connection to Ben was made with pass ${number}, and ${before} had run out`);
+    await sleep(1500);
+    const later = given;
+    await host.page.evaluate(() => {
+      Object.defineProperty(window.__pc, 'connectionState', { configurable: true, get: () => 'failed' });
+      window.__pc.dispatchEvent(new Event('connectionstatechange'));
+      delete window.__pc.connectionState;
+    });
+    assert.ok(await until(() => host.page.evaluate((n) => window.__passes.some(([w, p]) => w === 'restart' && p > n), later), { timeout: 10000 }), 'and so was the restart');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// A closed lid: nothing arrives any more, and nobody says that they left.
+test('R16: when the other computer falls asleep the page says so, and the picture comes back with it', { timeout: 120000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    for (const name of ['host', 'ben']) people.push(await newPerson(env.browser, env.relay, name, DESKTOP));
+    const [host, ben] = people;
+    await ben.context.addInitScript(() => {
+      const Real = window.RTCPeerConnection;
+      window.RTCPeerConnection = class extends Real {
+        constructor(c) { super(c); window.__pc = this; }
+        get connectionState() { return window.__asleep ? 'disconnected' : super.connectionState; }
+      };
+      window.__sleep = (on) => { window.__asleep = on; window.__pc.dispatchEvent(new Event('connectionstatechange')); };
+    });
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    await ben.page.goto(await inviteByHost(host, 'Ben'));
+    assert.ok(await waitLive(ben.page, 30000));
+    const says = () => ben.page.evaluate(() => (getComputedStyle(document.getElementById('emptyState')).display === 'none' ? '' : `${document.getElementById('emptyTitle').textContent} | ${document.getElementById('emptySub').textContent}`));
+    await ben.page.evaluate(() => window.__sleep(true));
+    await sleep(5000);
+    assert.equal(await says(), '', 'a short gap says nothing over the picture');
+    assert.ok(await until(async () => (await says()) !== '', { timeout: 15000 }), 'after a while it says something');
+    assert.equal(await says(), "Can't reach Ana Host | Their computer may be asleep or offline. The picture comes back by itself.");
+    if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await ben.page.screenshot({ path: path.join(SHOTS, 'asleep.png') }); await ben.page.setViewportSize({ width: 390, height: 844 }); await ben.page.screenshot({ path: path.join(SHOTS, 'asleep-phone.png') }); }
+    await ben.page.evaluate(() => window.__sleep(false));
+    assert.ok(await waitLive(ben.page, 20000), 'the picture is back');
+    assert.equal(await says(), '');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// On a phone the faces are too small to press one by one: together they open everybody's names, big enough for a finger.
+test('R5: on a phone a press on the faces lists everybody, and one on a name goes along with them', { timeout: 120000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    const phone = await newPerson(env.browser, env.relay, 'phone', PHONE, { mobile: true });
+    people.push(host, phone);
+    for (let i = 0; i < 9; i += 1) env.relay.signal.rooms.get(room.roomId).peers.set(`p${i}`, { actor_id: `p${i}`, actor_kind: 'person', display_name: `Person ${i + 1}`, acl_mode: 'draw', session_id: null });
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    for (let i = 0; i < 2; i += 1) { await shareScreen(host.page); await sleep(400); }
+    await phone.page.goto(await inviteByHost(host, 'Maya Phone'));
+    assert.ok(await until(async () => await phone.page.locator('.people-btn').count() === 1, { timeout: 8000 }));
+    const area = await phone.page.locator('.people-btn').boundingBox();
+    assert.ok(area.width >= 44 && area.height >= 44, `the faces are ${area.width} by ${area.height}`);
+    const hits = await phone.page.evaluate(({ x, y, width, height }) => [[x + 2, y + height / 2], [x + width - 2, y + height / 2], [x + width / 2, y + 2], [x + width / 2, y + height - 2]].map(([a, b]) => document.elementFromPoint(a, b)?.className), area);
+    assert.deepEqual(hits, Array(4).fill('people-btn'), 'all of it presses');
+    await phone.page.tap('.people-btn');
+    const ana = phone.page.locator('button.person-row', { hasText: 'Ana Host' });
+    assert.ok((await ana.boundingBox()).height >= 44);
+    assert.equal(await phone.page.locator('.person-row').count(), 11, 'everybody is there, not only the first three');
+    if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await phone.page.screenshot({ path: path.join(SHOTS, 'people-phone.png') }); }
+    await ana.tap();
+    assert.equal(await phone.page.evaluate(() => document.getElementById('peopleSheet').open), false, 'the list closes');
+    const seen = () => phone.page.evaluate(() => [...document.querySelectorAll('.surface-btn')].findIndex((b) => b.classList.contains('active')));
+    for (const i of [0, 1, 0]) {
+      await host.page.locator('.surface-btn').nth(i).click();
+      assert.ok(await until(async () => await seen() === i, { timeout: 4000, every: 50 }), `the phone goes along to screen ${i + 1}`);
+    }
+    await phone.page.tap('.people-btn');
+    assert.match(await ana.textContent(), /Following/);
+    await phone.page.keyboard.press('Escape');
+    assert.equal(await phone.page.evaluate(() => document.getElementById('peopleSheet').open), false, 'Escape closes it');
+    // On a computer the ones who don't fit are behind "+3".
+    await host.page.getByRole('button', { name: /more active peers/ }).click();
+    assert.equal(await host.page.locator('.person-row').count(), 11);
+    if (SHOTS) await host.page.screenshot({ path: path.join(SHOTS, 'people-computer.png') });
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// A camera is a view in the room like a screen: everybody can point and draw on it, and it takes no screen's place.
+test('R12: a phone shows its camera, a friend draws on it, it turns around, and one tap stops it', { timeout: 120000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    const phone = await newPerson(env.browser, env.relay, 'phone', PHONE, { mobile: true });
+    const watcher = await newPerson(env.browser, env.relay, 'watcher', PHONE, { mobile: true });
+    people.push(host, phone, watcher);
+    await phone.context.addInitScript(() => {
+      navigator.mediaDevices.getDisplayMedia = undefined; // as on a real phone
+      const open = navigator.mediaDevices.getUserMedia.bind(navigator.mediaDevices);
+      navigator.mediaDevices.getUserMedia = async (asked) => { const stream = await open(asked); (window.__cameras ||= []).push([asked.video?.facingMode?.ideal, stream.getVideoTracks()[0]]); return stream; };
+    });
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    await phone.page.goto(await inviteByHost(host, 'Maya'));
+    await watcher.page.goto(await inviteByHost(host, 'Watcher', 'view'));
+    assert.ok(await waitLive(phone.page, 15000), 'the phone sees the screen');
+    assert.equal(await phone.page.locator('#btnShareSurface').isVisible(), false, 'no Share where the browser cannot share a screen');
+    assert.equal(await watcher.page.locator('#btnDockCamera').isDisabled(), true, 'who may only watch has no camera here');
+
+    await phone.page.tap('#btnDockCamera');
+    const names = (page) => page.evaluate(() => [...document.querySelectorAll('.surface-btn')].map((b) => `${b.textContent}${b.classList.contains('active') ? ' *' : ''}`));
+    assert.ok(await until(async () => (await names(host.page)).length === 2, { timeout: 8000 }), 'the camera is in the room');
+    assert.deepEqual(await names(host.page), ["Ana Host's screen *", "Maya's camera"], 'and the screen stays the one shown');
+    const cameras = () => phone.page.evaluate(() => (window.__cameras || []).map(([side, track]) => `${side} ${track.readyState}`));
+    assert.deepEqual(await cameras(), ['environment live'], 'a phone starts with what is in front of it');
+    const arriving = () => host.page.evaluate(async () => {
+      const read = async () => { for (const pc of window.__pcs) for (const s of (await pc.getStats()).values()) if (s.type === 'inbound-rtp' && s.kind === 'video' && s.framesDecoded) return s; return {}; };
+      const before = await read(); await new Promise((done) => { setTimeout(done, 1500); }); const after = await read();
+      return { perSecond: ((after.framesDecoded ?? 0) - (before.framesDecoded ?? 0)) / 1.5, wide: after.frameWidth };
+    });
+    assert.ok(await until(async () => { const a = await arriving(); return a.wide <= 320 && a.perSecond >= 8; }, { timeout: 10000 }), `small it is still smooth: ${JSON.stringify(await arriving())}`);
+
+    await host.page.locator('.surface-btn').nth(1).click();
+    assert.ok(await until(async () => (await arriving()).wide >= 640, { timeout: 8000 }), 'chosen, it comes in full');
+    await phone.page.locator('.surface-btn').nth(1).tap();
+    await Promise.all([waitBridgeReady(host.page), waitBridgeReady(phone.page)]);
+    const rect = await pictureRect(host.page);
+    await drawLine(host.page, { x: rect.x + rect.w * 0.3, y: rect.y + rect.h * 0.4 }, { x: rect.x + rect.w * 0.6, y: rect.y + rect.h * 0.6 });
+    const lines = () => phone.page.evaluate(() => document.querySelectorAll('[data-mark-ref]').length);
+    assert.ok(await until(async () => await lines() === 1, { timeout: 5000 }), 'the line shows on the phone');
+    if (SHOTS) { fs.mkdirSync(SHOTS, { recursive: true }); await phone.page.screenshot({ path: path.join(SHOTS, 'camera-phone.png') }); await host.page.screenshot({ path: path.join(SHOTS, 'camera-computer.png') }); }
+
+    await phone.page.tap('#btnFlipCamera');
+    assert.ok(await until(async () => (await cameras()).join() === 'environment ended,user live', { timeout: 5000 }), `the other one: ${await cameras()}`);
+    assert.ok(await until(async () => (await arriving()).perSecond >= 8, { timeout: 8000 }), 'its picture goes on for the friend');
+    assert.equal(await lines(), 1, 'the line stays');
+
+    await phone.page.tap('#btnDockCamera');
+    assert.ok(await until(async () => (await names(host.page)).length === 0, { timeout: 5000 }), 'it is gone for everybody');
+    assert.equal((await cameras()).at(-1), 'user ended', 'and the camera is off');
+    assert.equal(await phone.page.locator('#btnFlipCamera').isVisible(), false);
+
+    // Not taken by the server: the camera does not go on running for nobody.
+    await phone.context.route('**/surfaces', (route) => route.fulfill({ status: 500, json: { error: 'no' } }));
+    await phone.page.tap('#btnDockCamera');
+    assert.ok(await until(async () => (await cameras()).length === 3 && (await cameras()).at(-1).endsWith('ended'), { timeout: 5000 }), 'a refused camera is switched off');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// A restart of the room server while people talk: they notice nothing, and a link nobody had opened yet still works.
+test('a restart of the server keeps the call going, and a friend with an older link comes in', { timeout: 120000, skip: SKIP }, async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdive-state-'));
+  const env = await setupEnv({ STATE_DIRECTORY: dir });
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    for (const name of ['host', 'ben', 'late']) people.push(await newPerson(env.browser, env.relay, name, DESKTOP));
+    const [host, ben, late] = people;
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    await ben.page.goto(await inviteByHost(host, 'Ben'));
+    const lateLink = await inviteByHost(host, 'Late');
+    assert.ok(await waitLive(ben.page, 15000), 'Ben sees the screen');
+    await env.relay.restart();
+    assert.ok(await anyInboundFramesGrowing(ben.page), 'the picture goes on meanwhile');
+    await late.page.goto(lateLink);
+    assert.ok(await waitLive(late.page, 20000), 'the older link brings the picture');
+    assert.ok(await waitPeers(ben.page, 3), 'and Ben sees who came');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+    fs.rmSync(dir, { recursive: true });
+  }
+});
+
 // ---------------------------------------------------------------------------------------------
 // 5. The name of the person is shown beside their cursor, never the actor id.
 // ---------------------------------------------------------------------------------------------
@@ -831,6 +1357,10 @@ test('5. the cursor label shows the person\'s display name, not the actor id', {
     assert.ok(label, 'host shows the cursor label "Maya Phone"');
     const shown = await host.page.evaluate(() => [...document.querySelectorAll('[data-actor-cursor]')].map((g) => g.textContent || ''));
     assert.equal(shown.some((t) => t.includes(phoneId)), false, 'the actor id is never shown as the label');
+    // The pointer leaves the shared picture: it leaves the host's screen too.
+    await phone.page.mouse.move(box.w * 0.5, 2);
+    const left = await until(() => host.page.evaluate(() => !document.querySelector('[data-actor-cursor]')), { timeout: 5000, every: 100 });
+    assert.ok(left, 'a pointer that left the picture is not left standing on the host\'s screen');
     assertNoPageErrors(people);
   } finally {
     for (const p of people) await p.context.close().catch(() => {});
@@ -901,8 +1431,10 @@ async function audioCounters(page) {
       const stats = await pc.getStats();
       let row = null;
       stats.forEach((s) => {
-        if (s.type === 'inbound-rtp' && s.kind === 'audio') {
+        // The voice comes first in these tests; a shared screen's own sound is a later line of the call.
+        if (s.type === 'inbound-rtp' && s.kind === 'audio' && !(row?.mid < Number(s.mid))) {
           row = {
+            mid: Number(s.mid),
             energy: s.totalAudioEnergy || 0,
             dur: s.totalSamplesDuration || 0,
             lost: s.packetsLost || 0,
@@ -1207,6 +1739,90 @@ test('voice 6. voice still works after 5 minutes', { timeout: 600000, skip: SKIP
 });
 
 // ---------------------------------------------------------------------------------------------
+// voice 8. A shared tab brings its sound, beside the voice, and it goes when the screen goes.
+// ---------------------------------------------------------------------------------------------
+test('voice 8. the sound of a shared screen is heard beside the voice, and stops with the screen', { timeout: 240000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(await env.micBrowser(3), env.relay, 'host', COMPUTER);
+    people.push(host);
+    // A share with a steady tone, or without any sound the second time, as when the browser gives none.
+    await host.context.addInitScript(() => {
+      navigator.mediaDevices.getDisplayMedia = async (asked) => {
+        (window.__asked ||= []).push(asked);
+        const canvas = Object.assign(document.createElement('canvas'), { width: 1280, height: 720 });
+        const pen = canvas.getContext('2d');
+        setInterval(() => { pen.fillStyle = `hsl(${Date.now() % 360} 90% 50%)`; pen.fillRect(0, 0, 1280, 720); }, 50);
+        const stream = canvas.captureStream(20);
+        if (window.__asked.length === 1) {
+          const sound = new AudioContext();
+          const tone = new OscillatorNode(sound, { frequency: 880 });
+          const out = sound.createMediaStreamDestination();
+          tone.connect(new GainNode(sound, { gain: 0.5 })).connect(out);
+          tone.start();
+          stream.addTrack(out.stream.getAudioTracks()[0]);
+        }
+        (window.__shares ||= []).push(stream);
+        return stream;
+      };
+    });
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnVoiceDesktop', { state: 'visible', timeout: 10000 });
+    const phone = await newPerson(await env.micBrowser(0), env.relay, 'phone', PHONE, { mobile: true });
+    people.push(phone);
+    await phone.page.goto(await inviteByHost(host, 'Ana Phone'));
+    assert.ok(await waitPeers(host.page, 2), 'the phone is in');
+
+    // Every sound the phone receives, one level each, loudest first.
+    const sounds = async () => {
+      const read = () => phone.page.evaluate(async () => {
+        const rows = {};
+        for (const pc of window.__pcs) {
+          if (pc.connectionState === 'closed') continue;
+          (await pc.getStats()).forEach((s) => {
+            if (s.type === 'inbound-rtp' && s.kind === 'audio') rows[s.id] = [s.totalAudioEnergy || 0, s.totalSamplesDuration || 0];
+          });
+        }
+        return rows;
+      });
+      const before = await read();
+      await sleep(700);
+      return Object.entries(await read())
+        .map(([id, [energy, time]]) => Math.sqrt((energy - (before[id]?.[0] ?? 0)) / Math.max(0.01, time - (before[id]?.[1] ?? 0))))
+        .filter((level) => level > LOUD).length;
+    };
+    await shareScreen(host.page);
+    assert.ok(await until(async () => await sounds() === 1, { timeout: 12000 }), 'the phone hears the shared screen');
+    assert.match(await toastText(host.page), /^Sharing /);
+    assert.doesNotMatch(await toastText(host.page), /without sound/);
+    const [asked] = await host.page.evaluate(() => window.__asked);
+    assert.equal(asked.systemAudio === 'include', asked.audio.restrictOwnAudio === true, 'the whole computer is only heard without this page');
+
+    await host.page.click('#btnVoiceDesktop');
+    assert.ok(await until(async () => await sounds() === 2, { timeout: 12000 }), 'the phone hears the voice and the screen');
+    const playing = await playingVoices(phone.page);
+    assert.equal(playing.filter((v) => !v.paused && v.t > 0).length, 2, 'both are played');
+
+    await host.page.evaluate(() => {
+      const [track] = window.__shares.at(-1).getVideoTracks();
+      track.stop();
+      track.dispatchEvent(new Event('ended'));
+    });
+    assert.ok(await until(async () => await sounds() === 1, { timeout: 8000 }), 'only the voice is left');
+    assert.equal(await host.page.evaluate(() => window.__shares[0].getAudioTracks()[0].readyState), 'ended', 'the sound is no longer taken');
+
+    await shareScreen(host.page);
+    assert.ok(await until(async () => /, without sound$/.test(await toastText(host.page)), { timeout: 5000 }), 'it says when there is no sound');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
 // voice 7. A computer can talk too: its Voice button in the bar, the same state as the phone's.
 // ---------------------------------------------------------------------------------------------
 
@@ -1330,6 +1946,43 @@ function setAccess(relay, roomId, hostToken, change) {
     req.end(body);
   });
 }
+
+test('R6: a link that names its host connects to that host only, also after a reload', { timeout: 300000, skip: SKIP }, async () => {
+  const env = await setupEnv();
+  const people = [];
+  try {
+    const room = await openRoom(env.relay);
+    const host = await newPerson(env.browser, env.relay, 'host', DESKTOP);
+    people.push(host);
+    await host.page.goto(room.hostUrl);
+    await host.page.waitForSelector('#btnShareSurface', { state: 'visible', timeout: 10000 });
+    await shareScreen(host.page);
+    const [hosts, another] = await host.page.evaluate(async (roomId) => {
+      const { myKeyFor, newPersonKey } = await import('/assets/person_key.mjs');
+      return [(await myKeyFor(`room:${roomId}`)).fingerprint, (await newPersonKey()).fingerprint];
+    }, room.roomId);
+
+    const friend = await newPerson(env.browser, env.relay, 'friend', PHONE, { mobile: true });
+    people.push(friend);
+    await friend.page.goto(`${await inviteByHost(host, 'Maya Friend')}&f=${hosts}`);
+    assert.ok(await waitLive(friend.page, 20000), 'the picture from the host the link names');
+    await friend.page.reload();
+    assert.ok(await waitLive(friend.page, 20000), 'and after a reload');
+
+    // For this friend, whoever answers as the host is not who made the link.
+    const fooled = await newPerson(env.browser, env.relay, 'fooled', TABLET, { mobile: true });
+    people.push(fooled);
+    await fooled.page.goto(`${await inviteByHost(host, 'Owen Tablet')}&f=${another}`);
+    assert.ok(await until(() => fooled.page.evaluate(() => document.getElementById('emptyTitle').textContent.includes('your link came from')), { timeout: 20000 }), 'they are told');
+    await sleep(3000);
+    assert.equal((await videoNow(fooled.page)).w, 0, 'and get no picture');
+    assert.ok(await isLive(friend.page), 'the other friend is not disturbed');
+    assertNoPageErrors(people);
+  } finally {
+    for (const p of people) await p.context.close().catch(() => {});
+    await env.close();
+  }
+});
 
 test('R2: a room without a key sends no picture and no sound', { timeout: 300000, skip: SKIP }, async () => {
   const env = await setupEnv();
@@ -1819,7 +2472,9 @@ function syntheticMedia() {
   };
   try {
     // Replaces the device object itself: in WebKit, assigning to the method on the real object does not hold.
-    const fake = Object.create(navigator.mediaDevices);
+    const real = navigator.mediaDevices;
+    const fake = Object.create(real);
+    fake.getSupportedConstraints = () => real.getSupportedConstraints();
     fake.getUserMedia = async (c = {}) => {
       const s = new MediaStream();
       if (c.video) picture().getVideoTracks().forEach((t) => s.addTrack(t));
@@ -2036,7 +2691,7 @@ test('R2: two people connect at the same moment, 20 times, and both get the pict
   }
 });
 
-test("R22: a removed person's stickers leave the board, checked on a real board item", { timeout: 300000, skip: SKIP }, async () => {
+test("R22: a removed person's stickers and lines leave the board, checked on what is shown", { timeout: 300000, skip: SKIP }, async () => {
   const env = await setupEnv();
   const people = [];
   try {
@@ -2076,8 +2731,13 @@ test("R22: a removed person's stickers leave the board, checked on a real board 
     assert.equal(real.kind, 'sticker');
     assert.equal(typeof real.layer_path, 'string', 'a real item carries its layer');
     assert.ok(await until(async () => (await boardOf(tablet.page)).some((i) => i.made_by === phoneId), { timeout: 12000 }), 'the tablet board has it too');
+    const rect = await pictureRect(phone.page);
+    await drawLine(phone.page, { x: rect.x + rect.w * 0.2, y: rect.y + rect.h * 0.6 }, { x: rect.x + rect.w * 0.6, y: rect.y + rect.h * 0.8 });
+    const linesOf = (page) => page.evaluate((id) => document.querySelectorAll(`[data-mark-ref][data-made-by="${id}"]`).length, phoneId);
+    for (const { page, name } of [host, tablet]) assert.ok(await until(async () => await linesOf(page) === 1, { timeout: 8000 }), `${name} shows the phone's line`);
 
     assert.equal(await removePerson(env.relay, room.roomId, room.hostToken, phoneId), 200);
+    for (const { page, name } of [host, tablet]) assert.ok(await until(async () => await linesOf(page) === 0, { timeout: 3000 }), `${name} drops the line within 3 s`);
     assert.ok(await until(async () => !(await boardOf(host.page)).some((i) => i.made_by === phoneId), { timeout: 3000 }), 'the host board drops the sticker within 3 s');
     assert.ok(await until(async () => !(await boardOf(tablet.page)).some((i) => i.made_by === phoneId), { timeout: 3000 }), 'the tablet board drops it within 3 s');
     assertNoPageErrors(people);

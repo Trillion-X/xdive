@@ -51,7 +51,7 @@
     {
       "id": "window",
       "surface_kind": "window",
-      "label": "Specific app",
+      "label": "One window",
       "short_label": "App",
       "needs_target": true
     }

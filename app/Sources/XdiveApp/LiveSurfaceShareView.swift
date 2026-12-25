@@ -1,9 +1,14 @@
 import AppKit
+import AVFoundation
+import Combine
 import ScreenLookMacChrome
 import SwiftUI
 import TrillionScreens
 import XdiveClient
 import XdiveCore
+import struct XdiveRoomKit.RoomFragmentLink
+import class XdiveRoomKit.RoomItemReporter
+import struct XdiveRoomKit.SharedSurface
 
 // MARK: - Universal Actor Access Rule (Aligned with `tools/share-live-screens-and-surfaces` + `surface-policies.json`)
 
@@ -37,6 +42,23 @@ struct ActorShareGrant: Identifiable, Equatable, Sendable {
 
 // MARK: - Live Controller (Global Live Share + `tools/share-live-screens-and-surfaces` Universal Access Model)
 
+/// A screen or window of this Mac that can be shown in a room beside the first one.
+struct MoreToShare: Identifiable, Hashable, Sendable {
+    let scopeID: String
+    let target: String
+    /// What the owner sees, "App: title" for a window. Shown on this Mac only.
+    let name: String
+    /// What friends see: never a window's own title.
+    let title: String
+    var id: String { "\(scopeID):\(target)" }
+}
+
+struct AlsoShared: Identifiable, Hashable, Sendable {
+    let surfaceID: String
+    let what: MoreToShare
+    var id: String { surfaceID }
+}
+
 @MainActor
 final class LiveSurfaceShareController: ObservableObject {
     typealias Transport = (_ payload: [String: Any]) async throws -> [String: Any]
@@ -49,7 +71,7 @@ final class LiveSurfaceShareController: ObservableObject {
     static let lanOnlyCopy = "Same Wi-Fi only — teammates outside your network cannot open this link"
 
     let policyRegistry: SharingPolicyRegistry
-    let frameProducer: LiveShareFrameProducer
+    let videoSender: RoomVideoSender
 
     @Published var isSharing: Bool = false
     /// The room's link is ready and nobody has it yet, so nothing is sent.
@@ -79,15 +101,32 @@ final class LiveSurfaceShareController: ObservableObject {
     @Published var isAdvancedRouteExpanded: Bool = false
     @Published var routeTestStatus: String?
     @Published var isStreamingMedia: Bool = false
-    @Published var publishedFramesCount: Int = 0
+    /// Apps kept out of a whole-screen share, by bundle id, with their names. Remembered on this Mac.
+    @Published var keptOutApps: [String: String] = ScreenKeepOutStore.load() {
+        didSet { ScreenKeepOutStore.save(keptOutApps) }
+    }
+    /// Single windows kept out of this share only: their ids do not survive a restart.
+    @Published var keptOutWindowIDs: Set<UInt32> = []
+    /// Password managers stay out by themselves. These the owner wants shown, by bundle id. Remembered on this Mac.
+    @Published var shownManagers = ScreenKeepOutStore.loadShownManagers() {
+        didSet { ScreenKeepOutStore.saveShownManagers(shownManagers) }
+    }
+    /// The open apps and their windows, as the screen reported them when the picker last looked.
+    @Published private var openKeepOut = ScreenKeepOutSnapshot(apps: [], windows: [])
+    /// The keep-out list: open apps by bundle id, and remembered apps that are closed now, by their saved name.
+    var keepOutRows: [ScreenKeepOutAppRow] {
+        ScreenKeepOut.rows(openKeepOut, ownProcessID: ProcessInfo.processInfo.processIdentifier, remembered: keptOutApps)
+    }
     /// Default permissions for everyone with a link: open set of capability IDs loaded from `sharing-grants-schema.json`.
     @Published var masterCapabilities: Set<String>
     /// What you share (`entire_screen`, `display`, or `window`).
     @Published var selectedScopeID: String {
         didSet { if selectedScopeID != oldValue { selectedScopeTarget = "" } }
     }
-    /// The display or app, when one is shared.
+    /// The display, app or window id, when one is shared.
     @Published var selectedScopeTarget: String = ""
+    /// The windows the owner can pick for a window share (see refreshWindowChoices).
+    @Published var windowChoices: [ActorSurfaceWindowCandidate] = []
     /// When it ends (`never`, `1h`, `8h`).
     @Published var selectedEndRuleID: String
     /// Custom per-person, per-group, or everyone rules.
@@ -106,6 +145,17 @@ final class LiveSurfaceShareController: ObservableObject {
     }
     @Published var statusNote: String?
     @Published var joinError: String?
+    /// This Mac is in somebody else's room.
+    @Published private(set) var isInFriendsRoom = false
+    /// Where joining stands, beside the box the link was pasted in.
+    @Published private(set) var joinNote: String?
+    private let guestRoom: RoomVideoSender
+    /// The friend's room hears this Mac's microphone.
+    @Published private(set) var isTalking = false
+    /// This Mac's own screen in a friend's room, by surface id.
+    @Published private(set) var sharedInRoom: String?
+    private let mayHearMe: @MainActor () async -> Bool
+    private let openWindows: @MainActor () async -> [ActorSurfaceWindowCandidate]
 
     func clearJoinError() {
         if joinError != nil {
@@ -120,6 +170,15 @@ final class LiveSurfaceShareController: ObservableObject {
     private var activeHostToken: String?
     private var activeE2EEKey: String?
     private var activeSurfaceID: String = "surf-main-display"
+    /// The surface as it was published, so the sender can re-send its bounds when the window or display moves.
+    private var activeSurfaceSpec: [String: Any] = [:]
+    /// While a share is on: this computer's cursors reach the room (`itemReporter`), and friends' cursors show here.
+    private var cursorPort: LiveCursorRoomPort?
+    private var itemReporter: RoomItemReporter?
+    /// What this Mac shows in its own room beside the first screen, and what it could add.
+    @Published private(set) var alsoShared: [AlsoShared] = []
+    @Published private(set) var moreToShare: [MoreToShare] = []
+    @Published private(set) var alsoShareNote: String?
     private var endTimer: Task<Void, Never>?
     /// What the waiting link was made for.
     private var linkChoices: [String] = []
@@ -130,19 +189,51 @@ final class LiveSurfaceShareController: ObservableObject {
     init(
         appState: AppState? = nil,
         policyRegistry: SharingPolicyRegistry = .shared,
-        frameProducer: LiveShareFrameProducer = LiveShareFrameProducer(),
+        videoSender: RoomVideoSender? = nil,
+        guestRoom: RoomVideoSender? = nil,
+        mayHearMe: @escaping @MainActor () async -> Bool = { await AVCaptureDevice.requestAccess(for: .audio) },
+        openWindows: @escaping @MainActor () async -> [ActorSurfaceWindowCandidate] = { await ScreenCaptureKitSurfaceBackend.shared.listWindowCandidates() },
         transport: Transport? = nil,
         openURL: @escaping URLOpener = { NSWorkspace.shared.open($0) }
     ) {
         self.appState = appState
         self.policyRegistry = policyRegistry
-        self.frameProducer = frameProducer
+        self.guestRoom = guestRoom ?? RoomVideoSender(
+            guestKeys: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/room-guest-keys"))
+        self.mayHearMe = mayHearMe
+        self.openWindows = openWindows
+        self.videoSender = videoSender ?? RoomVideoSender(
+            personKeyFile: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".xdive/room-person-key.json"))
+        // Every sender gets the room's bitrate ceiling, so nothing runs at WebRTC's default.
+        self.videoSender.maxBitrateBps = policyRegistry.videoMaxBitrateBps
         self.customTransport = transport
         self.openURL = openURL
         self.masterCapabilities = policyRegistry.defaultCapabilityIDs
         self.selectedScopeID = policyRegistry.scopes.first?.id ?? "entire_screen"
         self.selectedEndRuleID = policyRegistry.endRules.first?.id ?? "never"
         self.availableRoutes = policyRegistry.transportRoutes
+        // Room messages and surface updates go to the daemon through the same call as every other operation.
+        self.videoSender.daemon = { [weak self] payload in
+            _ = try? await self?.send(payload)
+        }
+        // Room frames go on the owner's web socket, not the control socket (room-messages.md).
+        self.videoSender.frameSink = { frame in ClientSession.current?.sendRoomFrame(frame) }
+        ClientSession.roomMessageOut = { [weak self] message in
+            // Only the room being shared. A message for any other room is ignored.
+            guard RoomFrames.isForShare(message, roomID: self?.roomID) else { return }
+            self?.videoSender.deliverRoomMessage(
+                toActor: message.to_actor, fromActor: message.from_actor, lane: message.lane, payload: message.payload
+            )
+        }
+        // Friends' cursors come in only for the room being shared (room.cursor.show / room.cursor.forget).
+        ClientSession.roomCursorShow = { [weak self] frame in
+            guard let self, frame.roomID == self.roomID else { return }
+            self.cursorPort?.showFriendCursor(frame)
+        }
+        ClientSession.roomCursorForget = { [weak self] room, whose in
+            guard let self, room == self.roomID else { return }
+            self.cursorPort?.forgetFriend(whose)
+        }
     }
 
     /// True when the active session is blocked by Gate H1 (loopback-only or `allowDefaultCopyLink == false`).
@@ -241,6 +332,38 @@ final class LiveSurfaceShareController: ObservableObject {
         policyRegistry.wireACLMode(for: masterCapabilities)
     }
 
+    /// The windows the owner can pick (window shares only). A saved choice whose window is gone is cleared, so it goes back
+    /// to "Pick a window" and shares nothing. Returns true when the picked window is still there (or no window is needed).
+    @discardableResult
+    func refreshWindowChoices() async -> Bool {
+        guard selectedScopeID == "window" else {
+            windowChoices = []
+            return true
+        }
+        let chosen = selectedScopeTarget
+        let own = Bundle.main.bundleIdentifier
+        let all = await openWindows()
+        // The scope may have changed while the list was read.
+        guard selectedScopeID == "window" else { return true }
+        windowChoices = all.filter { RoomWindowChoice.isShareable($0, ownBundleID: own) }
+        selectedScopeTarget = RoomWindowChoice.choiceAfterRefresh(scopeID: selectedScopeID, chosen: chosen, windows: windowChoices)
+        return !chosen.isEmpty && selectedScopeTarget == chosen
+    }
+
+    /// The name friends see: a window's app name, never its title or its id.
+    var friendFacingTarget: String? {
+        guard selectedScopeID == "window" else { return selectedScopeTarget.isEmpty ? nil : selectedScopeTarget }
+        return windowChoices.first(where: { String($0.windowID) == selectedScopeTarget })?.appName
+    }
+
+    /// What the owner sees for the share: "App: title" for a window. Shown on this Mac only.
+    var ownerShareLabel: String {
+        if selectedScopeID == "window", let window = windowChoices.first(where: { String($0.windowID) == selectedScopeTarget }) {
+            return window.title.isEmpty ? window.appName : "\(window.appName): \(window.title)"
+        }
+        return selectedScopeTarget.isEmpty ? "The screen" : selectedScopeTarget
+    }
+
     var availableDisplayNames: [String] {
         let names = NSScreen.screens.map(\.localizedName).filter { !$0.isEmpty }
         return names.isEmpty ? ["Main Display"] : names
@@ -271,6 +394,45 @@ final class LiveSurfaceShareController: ObservableObject {
     }
 
     // MARK: - Default & Custom Access Mutations
+
+    /// Keeping apps out applies to a whole screen (a display surface), before the share and during it.
+    var keepsOutOfWholeScreen: Bool {
+        activeScopeDefinition.surfaceKind == "display" || alsoShared.contains { $0.what.scopeID == "display" }
+    }
+
+    var keepOutInputs: ScreenKeepOutInputs {
+        ScreenKeepOutInputs(bundleIDs: Set(keptOutApps.keys), windowIDs: keptOutWindowIDs, shownManagers: shownManagers)
+    }
+
+    func isKeptOut(_ row: ScreenKeepOutAppRow) -> Bool {
+        guard let bundleID = row.bundleID else { return false }
+        return keptOutApps[bundleID] != nil || row.isPasswordManager && !shownManagers.contains(bundleID)
+    }
+
+    func setKeptOutApp(_ row: ScreenKeepOutAppRow, _ on: Bool) {
+        guard let bundleID = row.bundleID else { return }
+        keptOutApps[bundleID] = on && !row.isPasswordManager ? row.name : nil
+        if row.isPasswordManager {
+            if on { shownManagers.remove(bundleID) } else { shownManagers.insert(bundleID) }
+        }
+        applyKeepOut()
+    }
+
+    func setKeptOutWindow(_ windowID: UInt32, _ on: Bool) {
+        if on { keptOutWindowIDs.insert(windowID) } else { keptOutWindowIDs.remove(windowID) }
+        applyKeepOut()
+    }
+
+    /// The running whole-screen share gets the new choice now. Nothing is kept out of a window share.
+    private func applyKeepOut() {
+        guestRoom.setKeepOut(keepOutInputs)
+        guard isSharing, keepsOutOfWholeScreen else { return }
+        videoSender.setKeepOut(keepOutInputs)
+    }
+
+    func refreshKeepOutRows() async {
+        openKeepOut = await ScreenCaptureKitSurfaceBackend.shared.keepOutCatalog()
+    }
 
     func toggleMasterCapability(_ capabilityID: String) async {
         let before = masterCapabilities
@@ -382,6 +544,8 @@ final class LiveSurfaceShareController: ObservableObject {
         if let idx = actorGrants.firstIndex(where: { $0.principal == rule.principal }) {
             actorGrants[idx].joinURL = link
         }
+        // The owner invited them again here, so they may connect again. Only this path lifts a removal.
+        videoSender.allowAgain(rule.principal)
         return link
     }
 
@@ -447,14 +611,23 @@ final class LiveSurfaceShareController: ObservableObject {
         if isLinkOnly, let roomID {
             _ = try? await send(["op": "surface_stop", "room_id": roomID])
         }
+        if selectedScopeID == "window" {
+            // Checked again now: the window may have closed since it was picked.
+            guard await refreshWindowChoices() else {
+                statusNote = "That window is closed now. Pick a window again."
+                return false
+            }
+        }
         let aclMode = defaultACLMode
         let madeFor = choices
         let surfaceSpec = Self.surfaceSpec(
             scope: activeScopeDefinition,
             target: selectedScopeTarget.isEmpty ? nil : selectedScopeTarget,
+            titleOverride: friendFacingTarget,
             aclMode: aclMode
         )
         activeSurfaceID = (surfaceSpec["surface_id"] as? String) ?? "surf-main-display"
+        activeSurfaceSpec = surfaceSpec
 
         var payload: [String: Any] = [
             "op": "surface_share",
@@ -547,10 +720,19 @@ final class LiveSurfaceShareController: ObservableObject {
         defer { isBusy = false }
 
         endTimer?.cancel()
+        // Nothing more leaves from this computer's cursors, and friends' cursors go from this screen.
+        cursorPort?.disconnectShare()
+        cursorPort?.forgetFriend(nil)
+        videoSender.onSurfaceMoved = nil
+        itemReporter?.stopSharing()
+        cursorPort = nil
+        itemReporter = nil
+        // Single windows kept out were for this share only.
+        keptOutWindowIDs = []
         // Immediately halt live ScreenCaptureKit / fallback capture and wipe E2EE key in memory (<5 ms)
-        frameProducer.stop()
+        videoSender.stop()
+        (alsoShared, moreToShare, alsoShareNote) = ([], [], nil)
         isStreamingMedia = false
-        publishedFramesCount = 0
         activeSignalOrigin = nil
         activeHostToken = nil
         activeE2EEKey = nil
@@ -586,40 +768,111 @@ final class LiveSurfaceShareController: ObservableObject {
               let scheme = signalOrigin.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
               let hostToken = activeHostToken, !hostToken.isEmpty else {
-            frameProducer.stop()
+            videoSender.stop()
             isStreamingMedia = false
             return
         }
-        let rootKey = (activeE2EEKey?.isEmpty == false) ? activeE2EEKey! : LiveShareE2EECrypto.generateRootKey()
-        let target = LiveShareFrameProducer.PublishTarget(
+        // Without the room's key nothing is sent, since nobody could check what arrived.
+        guard let rootKey = activeE2EEKey, !rootKey.isEmpty else {
+            videoSender.stop()
+            isStreamingMedia = false
+            await endSharing("Nothing was shared. The link has no key.")
+            return
+        }
+        let shared = selectedScopeTarget
+        let name = ownerShareLabel
+        let target = RoomVideoSender.Target(
             signalOrigin: signalOrigin,
             roomID: roomID,
             surfaceID: activeSurfaceID,
             actorID: hostActorID,
             hostToken: hostToken,
-            e2eeRootKey: rootKey,
+            e2eeKey: rootKey,
             scopeID: selectedScopeID,
-            scopeTarget: selectedScopeTarget.isEmpty ? nil : selectedScopeTarget
+            scopeTarget: shared.isEmpty ? nil : shared,
+            surface: activeSurfaceSpec,
+            keepOut: keepsOutOfWholeScreen ? keepOutInputs : ScreenKeepOutInputs()
         )
-        let shared = selectedScopeTarget
-        let started = await frameProducer.start(target: target, onStopped: { [weak self] why in
+        let started = await videoSender.start(target: target) { [weak self] why in
             let because = switch why {
-            case LiveShareFrameProducer.roomClosed: "the room closed. Start again for a new link"
-            case LiveShareFrameProducer.noPicture: "macOS gives no picture of your screen"
+            case RoomVideoSender.roomClosed: "the room closed. Start again for a new link"
+            case RoomVideoSender.noPicture: "macOS gives no picture of your screen. Check that it's on, then start again"
             case ScreenCaptureKitSurfaceBackend.stoppedInMacOS: "you stopped it in macOS"
-            default: "\(shared)'s window closed"
+            default: "\(name) closed"
             }
             Task { @MainActor [weak self] in await self?.endSharing("Sharing stopped because \(because).") }
-        }, onFramePublished: { [weak self] count in
-            Task { @MainActor [weak self] in
-                self?.publishedFramesCount = count
-            }
-        })
-        isStreamingMedia = started
-        if !started, isSharing, self.roomID == roomID {
-            let missing = appState.flatMap { InputReadiness.blocking($0.currentPermissions(), for: .typed) }
-            await endSharing("Nothing was shared. " + (missing?.full ?? (shared.isEmpty ? "macOS gives no picture of your screen." : "\(shared) isn't open.")))
         }
+        isStreamingMedia = started
+        if started { connectCursors(roomID: roomID) }
+        if !started, isSharing, self.roomID == roomID {
+            await endSharing(whyNothing(name))
+        }
+    }
+
+    private func whyNothing(_ name: String) -> String {
+        "Nothing was shared. " + (missing ?? (selectedScopeID == "window" ? "\(name) isn't open." : "macOS gives no picture of your screen. Check that it's on, then try again."))
+    }
+
+    /// macOS doesn't let xDive see the screen, or find the passwords on it: what to switch on. Nil: it does.
+    private var missing: String? { appState.flatMap { InputReadiness.blocking($0.currentPermissions(), for: .typed) }?.full }
+
+    /// Sharing started: this computer's cursors go to the room through `itemReporter`, and friends' cursors show here.
+    private func connectCursors(roomID: String) {
+        guard let cursors = appState?.overlay.cursors else { return }
+        cursorPort?.disconnectShare()
+        let reporter = RoomItemReporter(roomID: roomID) { body in ClientSession.current?.sendRoomItem(body) }
+        // The video knows where the window is, now and when it moves; until it says so, no cursor is on it.
+        reporter.startSharing(SharedSurface(surfaceID: activeSurfaceID, origin: .zero, size: .zero))
+        videoSender.onSurfaceMoved = { [weak reporter] frame in reporter?.surfaceMoved(to: frame.origin, size: frame.size) }
+        let port = LiveCursorRoomPort(cursors: cursors, peerName: { [weak self] id in self?.videoSender.displayName(of: id) })
+        port.connectShare(reporter)
+        itemReporter = reporter
+        cursorPort = port
+    }
+
+    // MARK: - More than one screen
+
+    /// The displays and windows that are open now and not shown in the room yet.
+    func refreshMoreToShare() async {
+        let first = selectedScopeID == "entire_screen" ? NSScreen.screens.first?.localizedName ?? "" : selectedScopeTarget
+        let shown = Set(alsoShared.map(\.what.id) + [(selectedScopeID == "window" ? "window:" : "display:") + first])
+        let displays = availableDisplayNames.map { MoreToShare(scopeID: "display", target: $0, name: $0, title: $0) }
+        let windows = await openWindows()
+            .filter { RoomWindowChoice.isShareable($0, ownBundleID: Bundle.main.bundleIdentifier) }
+            .map { window in
+                MoreToShare(scopeID: "window", target: String(window.windowID),
+                            name: window.title.isEmpty ? window.appName : "\(window.appName): \(window.title)", title: window.appName)
+            }
+        guard isLive else { return }
+        moreToShare = (displays + windows).filter { !shown.contains($0.id) }
+    }
+
+    func alsoShare(_ what: MoreToShare) async {
+        guard isLive, !alsoShared.contains(where: { $0.what == what }) else { return }
+        let id = await videoSender.share(
+            scopeID: what.scopeID, scopeTarget: what.target, title: what.title,
+            keepOut: what.scopeID == "display" ? keepOutInputs : ScreenKeepOutInputs()
+        ) { [weak self] why in
+            guard let self else { return }
+            alsoShared.removeAll { $0.what == what }
+            alsoShareNote = switch why {
+            case RoomVideoSender.noPicture: "macOS gives no picture of \(what.name), so it isn't shared any more. Check that it's on, then add it again."
+            case ScreenCaptureKitSurfaceBackend.stoppedInMacOS: "\(what.name) isn't shared any more, because you stopped it in macOS."
+            default: "\(what.name) closed, so it isn't shared any more."
+            }
+        }
+        // Stopped while it was starting: the engine has let go of it already.
+        guard isLive else { return }
+        if let id { alsoShared.append(AlsoShared(surfaceID: id, what: what)) }
+        alsoShareNote = id == nil ? missing ?? "\(what.name) couldn't be shared. Is it still open?" : nil
+        await refreshMoreToShare()
+    }
+
+    func stopAlsoSharing(_ shared: AlsoShared) async {
+        videoSender.stopSharing(shared.surfaceID)
+        alsoShared.removeAll { $0 == shared }
+        alsoShareNote = nil
+        await refreshMoreToShare()
     }
 
     /// Stops a share the person did not stop, and says why.
@@ -678,6 +931,11 @@ final class LiveSurfaceShareController: ObservableObject {
             return false
         }
         joinError = nil
+        // A room opens right here. Any other link opens where links open.
+        if let link = try? RoomFragmentLink.parse(url) {
+            joinRoom(link)
+            return true
+        }
         let opened = openURL(url)
         if opened {
             statusNote = "Opened shared screen in your browser."
@@ -685,6 +943,84 @@ final class LiveSurfaceShareController: ObservableObject {
             joinError = "Could not open that link."
         }
         return opened
+    }
+
+    private func joinRoom(_ link: RoomFragmentLink) {
+        var hasShown = false
+        guestRoom.onScreens = { [weak self] screens in
+            guard let self, let appState else { return }
+            appState.actorSurfaceHub.shared = screens.map { screen in
+                let name = screen.name ?? "Your friend"
+                let view = { [guestRoom = self.guestRoom] in
+                    RoomPointerView(RoomScreenView(screen), others: guestRoom.others, surfaceID: screen.surfaceID,
+                                    mayPoint: { guestRoom.mayPoint }, show: { guestRoom.show($0, on: screen) })
+                }
+                guard let size = screen.size else { return SharedScreen(id: screen.id, name: name, view: view) }
+                return SharedScreen(id: screen.id, name: name, size: size, view: view)
+            }
+            guard !hasShown, !screens.isEmpty else { return }
+            hasShown = true
+            joinNote = "You're in the room."
+            appState.onOpenSurfaceViewer?([])
+        }
+        guestRoom.onWrongHost = { [weak self] in
+            self?.leaveRoom()
+            self?.joinError = "This isn't the person your link came from. Ask them for a new link."
+        }
+        guestRoom.join(link) { [weak self] _ in
+            Task { @MainActor in
+                self?.leaveRoom()
+                self?.joinError = "That room is closed. Ask for a new link."
+            }
+        }
+        isInFriendsRoom = true
+        joinLinkDraft = ""
+        joinNote = "Joining. The screen opens as soon as somebody shares one."
+    }
+
+    /// Talk, or stop talking. macOS asks for the microphone the first time.
+    func toggleTalking() async {
+        let wanted = !isTalking
+        guard isInFriendsRoom else { return }
+        if wanted, await !mayHearMe() {
+            joinError = "xDive can't use your microphone. Turn it on in System Settings > Privacy & Security > Microphone."
+            return
+        }
+        guestRoom.setTalking(wanted)
+        isTalking = guestRoom.isTalking
+        joinError = wanted && !isTalking ? "Your link only lets you watch and listen. Ask for one that lets you join in." : nil
+    }
+
+    /// Shares what is chosen above in the friend's room too, or stops it. The friend's screen stays.
+    func toggleSharingInRoom() async {
+        guard isInFriendsRoom else { return }
+        if let id = sharedInRoom {
+            guestRoom.stopSharing(id)
+            sharedInRoom = nil
+            return
+        }
+        let name = ownerShareLabel
+        let id = await guestRoom.share(
+            scopeID: selectedScopeID, scopeTarget: selectedScopeTarget.isEmpty ? nil : selectedScopeTarget,
+            title: friendFacingTarget ?? "Screen", // never the window's own title
+            keepOut: keepsOutOfWholeScreen ? keepOutInputs : ScreenKeepOutInputs()
+        ) { [weak self] _ in
+            self?.sharedInRoom = nil
+            self?.joinError = "\(name) closed, so it isn't shared any more."
+        }
+        guard isInFriendsRoom else { return }
+        sharedInRoom = id
+        joinError = id != nil ? nil : guestRoom.mayPoint ? whyNothing(name)
+            : "Your link only lets you watch and listen. Ask for one that lets you join in."
+    }
+
+    func leaveRoom() {
+        guestRoom.stop()
+        isTalking = false
+        sharedInRoom = nil
+        appState?.actorSurfaceHub.shared = []
+        isInFriendsRoom = false
+        joinNote = nil
     }
 
     static func validatedShareURL(from raw: String) -> URL? {
@@ -852,6 +1188,7 @@ final class LiveSurfaceShareController: ObservableObject {
     private static func surfaceSpec(
         scope: SharingScopeDefinition,
         target: String?,
+        titleOverride: String?,
         aclMode: String
     ) -> [String: Any] {
         let screen = NSScreen.main ?? NSScreen.screens.first
@@ -859,8 +1196,11 @@ final class LiveSurfaceShareController: ObservableObject {
         let scale = screen?.backingScaleFactor ?? 2.0
         let widthPt = Int(frame.width.rounded())
         let heightPt = Int(frame.height.rounded())
-        let title = target ?? screen?.localizedName ?? "Main Display"
-        let surfaceID = target.map { "surf-\($0.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression))" } ?? "surf-main-display"
+        // Friends see the title: a window's app name, never its id. A window's surface id is fixed, so no id reaches friends.
+        let title = titleOverride ?? target ?? screen?.localizedName ?? "Main Display"
+        let surfaceID = scope.id == "window"
+            ? "surf-window"
+            : target.map { "surf-\($0.lowercased().replacingOccurrences(of: "[^a-z0-9]+", with: "-", options: .regularExpression))" } ?? "surf-main-display"
         return [
             "surface_id": surfaceID,
             "kind": scope.surfaceKind,
@@ -921,6 +1261,7 @@ final class LiveSurfaceShareController: ObservableObject {
         ]
         if active {
             ctrl.roomID = "room-4821-live"
+            ctrl.alsoShared = [AlsoShared(surfaceID: "surf-notes", what: MoreToShare(scopeID: "window", target: "7", name: "Notes: Plan for the week", title: "Notes"))]
             ctrl.hostURL = "https://join.goxdive.com/r/room-4821-live#t=host-cap&k=preview-e2ee-key&m=host"
             ctrl.shareLink = "https://join.goxdive.com/r/room-4821-live#t=default-cap&k=preview-e2ee-key"
         }
@@ -951,6 +1292,11 @@ private enum LiveShareHelp {
         title: "What you share",
         summary: "Pick your whole screen, one display, or one app. With one app, nothing else is sent, and sharing stops when its window closes."
     )
+    static let keepOut = SettingHelpContent(
+        id: "sharing.keep-out",
+        title: "Keep out of the picture",
+        summary: "Password managers stay out by themselves. While you keep anything else out, friends don't see your menu bar."
+    )
     static let whenItEnds = SettingHelpContent(
         id: "sharing.when-it-ends",
         title: "When it ends",
@@ -969,7 +1315,7 @@ private enum LiveShareHelp {
     static let joinShared = SettingHelpContent(
         id: "sharing.join-shared",
         title: "Join a shared screen",
-        summary: "Paste any live share link to open that shared screen in your default browser."
+        summary: "Paste a link somebody sent you. Their screen opens here, in xDive."
     )
 }
 
@@ -1100,10 +1446,12 @@ struct LiveSurfaceShareView: View {
 
             if controller.isLive {
                 liveReachStatusBanner
+            } else if let note = controller.statusNote {
+                noteText(note) // why it stopped, or why it didn't start
             }
 
             SettingsRow(title: "What you share", help: LiveShareHelp.whatYouShare) {
-                SettingsSegmentedControl(
+                ScreenLookSegmentedControl(
                     selection: $controller.selectedScopeID,
                     options: controller.availableScopes.map { ($0.id, $0.shortLabel) },
                     accessibilityLabel: "What you share"
@@ -1116,8 +1464,15 @@ struct LiveSurfaceShareView: View {
                 targetPickerRow.disabled(controller.isLive)
             }
 
+            if controller.isLive { alsoShareRows }
+
+            // Only for a whole screen. It can change while the share runs, so it is not disabled when live.
+            if controller.keepsOutOfWholeScreen {
+                keepOutSection
+            }
+
             SettingsRow(title: "When it ends", help: LiveShareHelp.whenItEnds) {
-                SettingsSegmentedControl(
+                ScreenLookSegmentedControl(
                     selection: $controller.selectedEndRuleID,
                     options: controller.availableEndRules.map {
                         ($0.id, $0.shortLabel)
@@ -1130,17 +1485,96 @@ struct LiveSurfaceShareView: View {
         }
     }
 
-    private var targetPickerRow: some View {
-        let scope = controller.activeScopeDefinition
-        let isDisplay = scope.id == "display"
-        let names = isDisplay ? controller.availableDisplayNames : apps.keeping(controller.selectedScopeTarget)
-        return SettingsRow(title: scope.label) {
-            Picker("", selection: $controller.selectedScopeTarget) {
-                Text(isDisplay ? "Pick a display" : "Pick an app").tag("")
-                ForEach(names, id: \.self) { Text($0).tag($0) }
+    private func noteText(_ note: String) -> some View {
+        Text(note)
+            .font(T.caption)
+            .foregroundStyle(P.ink2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
+            .padding(.bottom, 10)
+    }
+
+    /// More screens and windows in the same room, each with its own Stop.
+    @ViewBuilder
+    private var alsoShareRows: some View {
+        ForEach(controller.alsoShared) { shared in
+            SettingsRow(title: shared.what.name) {
+                ScreenLookTactileButton(title: "Stop", variant: .secondary, accessibilityLabelText: "Stop sharing \(shared.what.name)") {
+                    Task { await controller.stopAlsoSharing(shared) }
+                }
+            }
+        }
+        SettingsRow(title: "Also share") {
+            Picker("", selection: Binding<MoreToShare?>(
+                get: { nil },
+                set: { what in if let what { Task { await controller.alsoShare(what) } } }
+            )) {
+                Text("Pick a screen or window").tag(MoreToShare?.none)
+                ForEach(controller.moreToShare) { what in Text(what.name).tag(MoreToShare?.some(what)) }
             }
             .labelsHidden()
             .frame(width: 216)
+            .accessibilityLabel("Also share")
+        }
+        .task { await controller.refreshMoreToShare() }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didActivateApplicationNotification)) { _ in
+            Task { await controller.refreshMoreToShare() }
+        }
+        if let note = controller.alsoShareNote { noteText(note) }
+    }
+
+    /// "Keep out of the picture": the open apps and their windows, each with a switch.
+    private var keepOutSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SettingsRow(title: "Keep out of the picture", help: LiveShareHelp.keepOut) { EmptyView() }
+            ForEach(controller.keepOutRows) { app in
+                if app.bundleID != nil {
+                    SettingsToggleRow(title: app.name, isOn: Binding(
+                        get: { controller.isKeptOut(app) },
+                        set: { controller.setKeptOutApp(app, $0) }
+                    ))
+                }
+                ForEach(app.windows) { window in
+                    SettingsToggleRow(title: window.title.isEmpty ? app.name : window.title, isOn: Binding(
+                        get: { controller.keptOutWindowIDs.contains(window.windowID) },
+                        set: { controller.setKeptOutWindow(window.windowID, $0) }
+                    ))
+                }
+            }
+        }
+        .task { await controller.refreshKeepOutRows() }
+        // Apps that open or close while the picker is showing: the list is read again.
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didLaunchApplicationNotification)) { _ in
+            Task { await controller.refreshKeepOutRows() }
+        }
+        .onReceive(NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didTerminateApplicationNotification)) { _ in
+            Task { await controller.refreshKeepOutRows() }
+        }
+    }
+
+    private var targetPickerRow: some View {
+        let scope = controller.activeScopeDefinition
+        let isDisplay = scope.id == "display"
+        let isWindow = scope.id == "window"
+        let names = isDisplay ? controller.availableDisplayNames : apps.keeping(controller.selectedScopeTarget)
+        return SettingsRow(title: scope.label) {
+            Picker("", selection: $controller.selectedScopeTarget) {
+                if isWindow {
+                    // Tagged by window id: the share is of this window, never of another one from the same app.
+                    Text("Pick a window").tag("")
+                    ForEach(controller.windowChoices, id: \.windowID) { window in
+                        Text(window.title.isEmpty ? window.appName : "\(window.appName): \(window.title)")
+                            .tag(String(window.windowID))
+                    }
+                } else {
+                    Text(isDisplay ? "Pick a display" : "Pick an app").tag("")
+                    ForEach(names, id: \.self) { Text($0).tag($0) }
+                }
+            }
+            .labelsHidden()
+            .frame(width: 216)
+            // Reloads when the scope changes too, since the row itself stays in place when going from display to window.
+            .task(id: controller.selectedScopeID) { await controller.refreshWindowChoices() }
             .refreshesWhenSeen { apps = await RunningApps.names() }
         }
     }
@@ -1241,7 +1675,7 @@ struct LiveSurfaceShareView: View {
 
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                SettingsSegmentedControl(
+                ScreenLookSegmentedControl(
                     selection: Binding(
                         get: { controller.draftAudienceKind.rawValue },
                         set: { controller.draftAudienceKind = ShareAudienceKind(rawValue: $0) ?? .actor }
@@ -1295,7 +1729,7 @@ struct LiveSurfaceShareView: View {
                 title: "Active device",
                 subtitle: "Replies and synced layers follow whichever device has your attention."
             ) {
-                SettingsSegmentedControl(
+                ScreenLookSegmentedControl(
                     selection: Binding(
                         get: { state.activeAttentionDevice },
                         set: { device in
@@ -1321,25 +1755,49 @@ struct LiveSurfaceShareView: View {
         return SettingsSection(title: "Join a shared screen") {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    styledInputField(
-                        placeholder: "Paste a share link",
-                        text: $controller.joinLinkDraft,
-                        isDark: isDark,
-                        onSubmit: { controller.joinSharedScreen() }
-                    )
+                    if controller.isInFriendsRoom {
+                        let isShared = controller.sharedInRoom != nil
+                        ScreenLookTactileButton(
+                            title: isShared ? "Stop sharing" : "Share", variant: .secondary,
+                            accessibilityLabelText: isShared ? "Stop sharing your screen in the room" : "Share your screen in the room"
+                        ) {
+                            Task { await controller.toggleSharingInRoom() }
+                        }
+                        ScreenLookTactileButton(
+                            title: controller.isTalking ? "Mute" : "Talk", variant: .secondary,
+                            accessibilityLabelText: controller.isTalking ? "Turn your microphone off" : "Talk to the room"
+                        ) {
+                            Task { await controller.toggleTalking() }
+                        }
+                        ScreenLookTactileButton(title: "Leave", variant: .secondary, accessibilityLabelText: "Leave the room") {
+                            controller.leaveRoom()
+                        }
+                    } else {
+                        styledInputField(
+                            placeholder: "Paste a share link",
+                            text: $controller.joinLinkDraft,
+                            isDark: isDark,
+                            onSubmit: { controller.joinSharedScreen() }
+                        )
 
-                    SettingHelpButton(LiveShareHelp.joinShared)
+                        SettingHelpButton(LiveShareHelp.joinShared)
 
-                    ScreenLookTactileButton(
-                        title: "Join",
-                        variant: .secondary,
-                        accessibilityLabelText: "Join shared screen"
-                    ) {
-                        controller.joinSharedScreen()
+                        ScreenLookTactileButton(
+                            title: "Join",
+                            variant: .secondary,
+                            accessibilityLabelText: "Join shared screen"
+                        ) {
+                            controller.joinSharedScreen()
+                        }
+                        .disabled(controller.joinLinkDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
-                    .disabled(controller.joinLinkDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
 
+                if let note = controller.joinNote {
+                    Text(note)
+                        .font(T.caption)
+                        .foregroundStyle(P.ink2)
+                }
                 if let err = controller.joinError {
                     Text(err)
                         .font(T.caption)
@@ -1682,7 +2140,7 @@ struct DisclosureView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                DropMark(size: 28)
+                XdiveMark(size: 28)
                 Text("Before xdive starts").font(T.title).foregroundStyle(P.ink)
             }
             .padding(.bottom, 14)

@@ -18,7 +18,7 @@ Cursor rows for a person and for the AIs: one row per pointer. A pointer is a fi
 | `read-data/settings.json` | The gesture model (by its BLAKE3 name), camera, pinch thresholds, and the person label as data (`person.name` null until a person row supplies it, then `name_missing_label`: "you"). |
 | `read-data/default-gestures.json` | Pure DATA default gesture-to-action bindings overridable per actor profile. |
 | `read-data/sync-policies.json` | Pure DATA hybrid transport & local heavy-compute policy (`stt`, `tts`, `vision`, `local_llm` strictly `execution: "local_device"`). |
-| `show/embed-sdk/` | Drop-in B2B embeddable `@trillion/xdive-embed` SDK (`xdive-embed.mjs`, `xdive-embed.d.ts`, `package.json`, `README.md`, and `examples/ethos-live-coaching.mjs`) with non-blocking `pointer-events: none` canvas, 60fps cubic Bézier cursors, floating cards, $N \times N$ actor visibility filtering, inline `Allow / Stop` approval gate, and voice/gesture event bus. |
+| `show/embed-sdk/` | Drop-in B2B embeddable `@trillion/xdive-embed` SDK (`xdive-embed.mjs`, `xdive-embed.d.ts`, `package.json`, `README.md`, and `examples/tennis-lesson.mjs`) with non-blocking `pointer-events: none` canvas, 60fps cubic Bézier cursors, floating cards, $N \times N$ actor visibility filtering, inline `Allow / Stop` approval gate, and voice/gesture event bus. |
 | `what-this-tool-does-and-how-to-run-it.json` | The tool rows. |
 
 ## Hybrid Sync & Local Heavy Compute (V80-19)
@@ -27,7 +27,7 @@ Cursor rows for a person and for the AIs: one row per pointer. A pointer is a fi
 - **Transport A (`tailscale_p2p`)**: Zero-relay, zero-COGS peer mesh over Tailscale (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`, `*.ts.net`), RFC1918 LAN, or loopback with HMAC-SHA256 room capability tokens and per-peer RTT tracking.
 - **Transport B (`cloud_sync`)**: Optional provider-agnostic signed snapshot & delta relay (`InMemoryCloudStoreAdapter`, `HttpRelayStoreAdapter`, `PostgresRelayStoreAdapter` for Elestio Postgres or any self-hosted Postgres).
 - **Hybrid Failover (`hybrid_failover`)**: Runs on zero-COGS `tailscale_p2p` by default, fails over seamlessly to `cloud_sync` if local mesh peers drop, and auto-recovers when P2P peers return.
-- **Drop-In B2B Embed SDK (`show/embed-sdk/xdive-embed.mjs`)**: Embeds `xdive` into any web/desktop/mobile-webview app (see `show/embed-sdk/examples/ethos-live-coaching.mjs` for the Ethos School of Tennis live swing-plane coaching integration).
+- **Drop-In B2B Embed SDK (`show/embed-sdk/xdive-embed.mjs`)**: Embeds `xdive` into any web/desktop/mobile-webview app (see `show/embed-sdk/examples/tennis-lesson.mjs` for a tennis lesson with live swing planes).
 
 ## Transport: what is built and what is not
 

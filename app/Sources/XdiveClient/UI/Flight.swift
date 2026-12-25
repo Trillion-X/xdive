@@ -101,6 +101,7 @@ public struct CursorGlideState: Equatable, Sendable {
     }
 
     public var isMoving: Bool { flight != nil || current != target }
+    public func secondsLeft(at time: Double) -> Double { flight.map { max(0, $0.startTime + $0.duration - time) } ?? 0 }
 
     /// Flies to `destination`. With reduced motion it is there at once.
     public mutating func glide(to destination: CGPoint, at time: Double, reduceMotion: Bool = Theme.Motion.reduce) {

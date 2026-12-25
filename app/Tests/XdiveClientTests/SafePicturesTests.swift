@@ -84,6 +84,23 @@ import Testing
         }
     }
 
+    /// What leaves this Mac goes through the check, or nowhere. What the person sees of their own screens doesn't need it.
+    @Test func whatFriendsGetIsChecked() {
+        final class Got: @unchecked Sendable { var friends = 0, own = 0 }
+        let got = Got(), road = Road(), picture = Self.sample(Self.picture())
+        func adapter(_ output: ActorSurfaceOutput, _ safe: SafePictures? = nil) -> IsolatedSCStreamAdapter {
+            IsolatedSCStreamAdapter(actorID: "a", providerID: "virtual_display", appName: "", windowTitle: nil, windowID: 0, displayID: 1,
+                                    isIsolatedSurface: true, output: output, safe: safe, onEnded: { _ in })
+        }
+        adapter(.own { _ in got.own += 1 }).take(picture)
+        adapter(.buffers { _ in got.friends += 1 }).take(picture)
+        #expect(got.own == 1 && got.friends == 0, "nobody checked it")
+        road.found = .mask([Self.field])
+        adapter(.buffers { _ in got.friends += 1 }, road.safe).take(picture)
+        for _ in 0..<3 { road.queue.sync {}; road.beside.sync {}; road.queue.sync {} }
+        #expect(got.friends == 0 && road.got.count == 1 && road.asked.count == 1, "only what the check hands on")
+    }
+
     @Test func aPictureWithNothingToHideIsHandedOnAsItIs() {
         let road = Road(), picture = Self.picture()
         #expect(road.take(picture) === picture)
@@ -151,6 +168,11 @@ import Testing
         #expect(SafePictures.unknown(.focusedUnknown, now, in: .app(42), windows) == [CGRect(x: 1, y: 2, width: 3, height: 4)])
         #expect(SafePictures.unknown(.focusedUnknown, .init(front: 42, isSecret: false), in: .app(42), windows).isEmpty)
         #expect(SafePictures.unknown(.appUnknown, .init(front: 42, isSecret: false), in: .app(7), windows).count == 1, "nobody knows that app yet")
+        for scope in [SecureFieldMask.Scope.screen(front: 42), .app(7)] {
+            let all = SafePictures.unknown(.noAccess, .init(front: 42, isSecret: false), in: scope, windows)
+            let black = PictureGate.covers(fields: all, width: 3456, height: 2234, area: DisplayGeometry(id: 1, x: -1728, y: 200, widthPt: 1728, heightPt: 1117, scale: 2))
+            #expect(black?.map(\.rect) == [CGRect(x: 0, y: 0, width: 3456, height: 2234)], "without Accessibility nobody can say where a password is")
+        }
         #expect(SafePictures.unknown(.appUnknown, .init(front: 42, isSecret: false), in: .screen(front: 42), windows).isEmpty, "the ones nobody knows are named")
     }
 

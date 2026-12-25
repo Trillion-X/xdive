@@ -34,7 +34,6 @@ for item in \
   talk-to-my-ais-by-voice/read-data/peer-presets.json \
   share-cursors-between-people-and-computers/read-data/default-gestures.json \
   operate-a-computer-screen/read-data/escalation-policy.json \
-  let-an-ai-write-a-guided-tour-for-the-moment/read-data/tutor-preset.json \
   tell-our-own-voice-from-what-was-heard/read-data/echo-suppression.json \
   tell-our-own-voice-from-what-was-heard/read-data/heard-echo.mjs \
   place-stickers-and-gifs-on-a-layer/read-data \
@@ -46,6 +45,7 @@ for item in \
   agent-cursor/read-data/cursor-collection.json \
   bootstrap-a-workspace-in-one-step/read-data/bootstrap-manifest.json \
   keep-a-space-board/read-data/item-kinds.json \
+  keep-lists-of-rows/read-data/ready-made-groups-for-ais.json \
   screens/read-data/screen-layer-kinds.json \
   say-which-device-has-attention/read-data/{remote-computer-reach-policy,reply-follow-policy}.json \
   share-cursors-between-people-and-computers/read-data/space-layer-policy.json \

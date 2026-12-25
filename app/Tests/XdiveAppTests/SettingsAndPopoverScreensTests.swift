@@ -86,12 +86,18 @@ extension OpenedScreensTests {
     }
 }
 
-/// SwiftUI describes its views only while something like a screen reader asks.
+/// SwiftUI describes its views only while something like a screen reader asks. It is one switch for the whole run and
+/// tests run side by side, so the last one still looking is the one that turns it off.
+@MainActor private var looking = 0
 @MainActor func withAScreenReader(_ look: () async throws -> Void) async rethrows {
     let reading = NSAccessibility.Attribute(rawValue: "AXEnhancedUserInterface")
     _ = NSApplication.shared
+    looking += 1
     NSApp.accessibilitySetValue(true, forAttribute: reading)
-    defer { NSApp.accessibilitySetValue(false, forAttribute: reading) }
+    defer {
+        looking -= 1
+        if looking == 0 { NSApp.accessibilitySetValue(false, forAttribute: reading) }
+    }
     try await look()
 }
 

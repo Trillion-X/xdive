@@ -38,7 +38,7 @@ import Testing
             for more in [#"{"clear_target_app":true,"capture_mode":"screen"}"#, #"{"target_app":"Mail","capture_mode":"app"}"#, #"{"target_app":"Notes","capture_mode":"screen"}"#,
                          #"{"capture_mode":"screen"}"#, #"{"surface":"virtual_display","actor_id":"a","place_app_on_virtual":"Mail"}"#, #"{"detach_virtual":true,"actor_id":"a"}"#] {
                 try ask(session, more)
-                #expect(session.config.captureMode == .app && session.config.targetApp == picked && session.executor.targetApp == picked, "\(more)")
+                #expect(session.config.captureMode == .app && session.config.targetApp == picked && session.executor.targetApp == picked ?? "", "\(more)")
                 let capture = session.configCapture()
                 #expect(capture.mode == .app && capture.targetApp == picked, "\(more)")
             }
@@ -158,14 +158,12 @@ import Testing
         #expect(state.confirmRisky, "risky steps still ask")
     }
 
-    @Test func theDemoAndTheFirstLookStillOnlyPlan() {
-        for start in [{ (s: AppState) in s.runDemo() }, { $0.runInstantDemo() }, { $0.runFirstLook() }] {
-            let (state, _) = app(.background)
-            state.useDemoModel()
-            state.consent = Disclosure.Consent()
-            start(state)
-            #expect(state.effectiveMode == .dryRun && state.mode == .background)
-        }
+    @Test func theDemoStillOnlyPlans() {
+        let (state, _) = app(.background)
+        state.useDemoModel()
+        state.consent = Disclosure.Consent()
+        state.runDemo()
+        #expect(state.effectiveMode == .dryRun && state.mode == .background)
     }
 
     /// Who had 2 saved, when it was how long a question flashed up, gets the 20 seconds too.

@@ -66,34 +66,6 @@ import XdiveCore
     }
 
     @Test func sharedControlsSatisfyConcentricInvariants() {
-        // CanopySwitch: 7pt track - 2pt inset == 5pt thumb.
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: CanopySwitch.trackCornerRadius,
-                inner: CanopySwitch.thumbCornerRadius,
-                insetX: CanopySwitch.trackInset,
-                insetY: CanopySwitch.trackInset
-            )
-        )
-
-        // ScreenLookTactileSlider: 4pt track - 1pt inset == 3pt active fill (normal), 3pt - 1pt == 2pt (compact).
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: ScreenLookTactileSliderMetrics.trackCornerRadius,
-                inner: ScreenLookTactileSliderMetrics.fillCornerRadius,
-                insetX: ScreenLookTactileSliderMetrics.trackFillInset,
-                insetY: ScreenLookTactileSliderMetrics.trackFillInset
-            )
-        )
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: ScreenLookTactileSliderMetrics.compactTrackCornerRadius,
-                inner: ScreenLookTactileSliderMetrics.compactFillCornerRadius,
-                insetX: ScreenLookTactileSliderMetrics.compactTrackFillInset,
-                insetY: ScreenLookTactileSliderMetrics.compactTrackFillInset
-            )
-        )
-
         // ScreenLookMetrics: 10pt control - 2pt inset == 8pt nested control.
         #expect(
             Theme.Radius.isConcentric(
@@ -104,7 +76,7 @@ import XdiveCore
             )
         )
 
-        // Onboarding / Settings segmented tracks: field (12) - 3 == segment (9), button (8) - 2 == 6.
+        // Segmented tracks: field (12) - 3 == segment (9), button (8) - 2 == 6.
         #expect(Theme.Radius.isConcentric(outer: Theme.Radius.field, inner: Theme.Radius.segment, insetX: 3, insetY: 3))
         #expect(
             Theme.Radius.isConcentric(
@@ -112,16 +84,6 @@ import XdiveCore
                 inner: Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 2),
                 insetX: 2,
                 insetY: 2
-            )
-        )
-
-        // UnifiedActionCard (12pt) -> 4pt inset -> UnifiedActionRow (8pt).
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: Theme.Radius.card,
-                inner: Theme.Radius.concentricInner(outer: Theme.Radius.card, inset: UnifiedActionCard<EmptyView>.contentInset),
-                insetX: UnifiedActionCard<EmptyView>.contentInset,
-                insetY: UnifiedActionCard<EmptyView>.contentInset
             )
         )
 
@@ -163,25 +125,6 @@ import XdiveCore
                 inner: PopoverRoomMetrics.decisionButtonRadius,
                 insetX: PopoverRoomMetrics.decisionInset,
                 insetY: PopoverRoomMetrics.decisionInset
-            )
-        )
-
-        // Express Onboarding card (12pt) -> 4pt inset -> pointer/harness row (8pt); 12pt -> 6pt inset -> badge (6pt)
-        #expect(ExpressOnboardingMetrics.cardRadius == Theme.Radius.card)
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: ExpressOnboardingMetrics.cardRadius,
-                inner: ExpressOnboardingMetrics.rowRadius,
-                insetX: ExpressOnboardingMetrics.cardInset,
-                insetY: ExpressOnboardingMetrics.cardInset
-            )
-        )
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: ExpressOnboardingMetrics.cardRadius,
-                inner: ExpressOnboardingMetrics.badgeRadius,
-                insetX: ExpressOnboardingMetrics.badgeInset,
-                insetY: ExpressOnboardingMetrics.badgeInset
             )
         )
     }

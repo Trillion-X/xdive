@@ -401,11 +401,20 @@ public enum AXPermission {
 public enum Apps {
     public static func find(_ nameOrBundle: String) -> NSRunningApplication? {
         let q = nameOrBundle.lowercased()
+        guard !q.isEmpty else { return nil }
         let apps = NSWorkspace.shared.runningApplications
         return apps.first { $0.bundleIdentifier?.lowercased() == q }
-            ?? apps.first { $0.localizedName?.lowercased() == q }
-            ?? apps.first { $0.executableURL?.lastPathComponent.lowercased() == q }
+            ?? apps.first { sameName($0.localizedName, q) }
+            ?? apps.first { sameName($0.executableURL?.lastPathComponent, q) }
     }
+
+    /// Program names match in any letter case, with or without spaces: "control center" is "ControlCenter".
+    static func sameName(_ name: String?, _ query: String) -> Bool {
+        guard let name else { return false }
+        return squash(name) == squash(query)
+    }
+
+    private static func squash(_ s: String) -> String { s.lowercased().filter { !$0.isWhitespace } }
 
     public static var frontmost: NSRunningApplication? { NSWorkspace.shared.frontmostApplication }
 

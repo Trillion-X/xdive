@@ -1,0 +1,28 @@
+Speech models
+
+xdive downloads these models on first use. They are not part of the app itself. Thank you to the people who made them.
+
+Parakeet TDT 0.6B v3, hears what you say
+  By NVIDIA: https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3
+  Changed to the ONNX format by istupakov: https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx
+  Licence: Creative Commons Attribution 4.0 (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
+  xdive uses the ONNX files as they are.
+
+WeSpeaker VoxCeleb ResNet34-LM, knows whose voice it is
+  By the WeSpeaker project: https://huggingface.co/Wespeaker/wespeaker-voxceleb-resnet34-LM
+  Licence: Creative Commons Attribution 4.0 (CC BY 4.0), https://creativecommons.org/licenses/by/4.0/
+  xdive uses the file as it is.
+
+Kokoro 82M, speaks
+  By hexgrad: https://huggingface.co/hexgrad/Kokoro-82M
+  Changed to the Core ML format by FluidInference: https://huggingface.co/FluidInference/kokoro-82m-coreml
+  Licence: Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0
+
+Silero VAD, notices when somebody speaks
+  By the Silero Team: https://github.com/snakers4/silero-vad
+  In the ONNX format from https://huggingface.co/onnx-community/silero-vad
+  Licence: MIT
+
+Smart Turn v3, notices when you have finished
+  By Daily and the Pipecat project: https://huggingface.co/pipecat-ai/smart-turn-v3
+  Licence: BSD 2-Clause

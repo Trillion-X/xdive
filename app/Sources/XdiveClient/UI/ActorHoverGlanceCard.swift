@@ -718,16 +718,6 @@ public enum ActorSurfaceWindowMatcher {
         }
     }
 
-    /// The window a person means by an app's name: one they see, and one of real size before a thin strip.
-    /// With none on the screen, the largest. macOS lists hidden helper windows too, sometimes first.
-    static func window(of app: String, in candidates: [ActorSurfaceWindowCandidate]) -> ActorSurfaceWindowCandidate? {
-        guard !app.isEmpty else { return nil }
-        let own = candidates.filter { $0.appName.localizedCaseInsensitiveCompare(app) == .orderedSame }
-        let seen = own.filter(\.isOnScreen)
-        return seen.first { $0.bounds.width >= minimumWidth && $0.bounds.height >= minimumHeight } ?? seen.first
-            ?? own.max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
-    }
-
     /// Computes a deterministic match score between `actor` and an already-eligible `candidate` (`>= 30` qualifies).
     public static func matchScore(for actor: ActorSeen, candidate: ActorSurfaceWindowCandidate) -> Int {
         let context = contextLabel(for: actor).lowercased()
@@ -878,9 +868,9 @@ public enum ActorSurfaceGlanceCapturer {
         maxEdgePx: Int = ActorSurfaceProviderRegistry.shared.glanceMaxEdgePx
     ) async -> ActorGlanceSnapshot? {
         // 1. Reuse fresh frame from an already-running Phase S2 stream (0 extra GPU/CPU work).
-        let cachedAndAttachment: (ActorGlanceSnapshot?, ActorSurfaceAttachment?) = await MainActor.run {
+        let cachedAndAttachment: (ActorGlanceSnapshot?, ActorSurfaceAttachment?, CGDirectDisplayID?) = await MainActor.run {
             let hub = ActorSurfaceStreamHub.shared
-            return (hub.latestSnapshot(for: actor.id), hub.attachments[actor.id])
+            return (hub.latestSnapshot(for: actor.id), hub.attachments[actor.id], hub.desktops.desktop(ownedBy: actor.id)?.displayID)
         }
         if let fresh = cachedAndAttachment.0, !isMostlyBlankOrBlack(fresh.image) {
             return fresh
@@ -891,10 +881,8 @@ public enum ActorSurfaceGlanceCapturer {
 
         do {
             // 2. If the actor owns an attached off-screen Virtual Display, capture that isolated display directly.
-            if let attachment = cachedAndAttachment.1,
-               attachment.providerID == "virtual_display",
-               let displayID = attachment.displayID {
-                let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            if let displayID = cachedAndAttachment.2 {
+                let content = try await ScreenCapturer.screenContent()
                 guard !Task.isCancelled,
                       let scDisplay = content.displays.first(where: { $0.displayID == displayID }) else {
                     return nil
@@ -916,41 +904,18 @@ public enum ActorSurfaceGlanceCapturer {
                 guard !Task.isCancelled else { return nil }
                 return ActorGlanceSnapshot(
                     image: cgImage,
-                    appName: "Virtual Display",
-                    windowTitle: attachment.label,
+                    appName: "Desktop",
+                    windowTitle: "",
                     windowID: 0,
                     providerID: "virtual_display",
                     displayID: displayID
                 )
             }
 
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            let content = try await ScreenCapturer.screenContent(desktop: false)
             guard !Task.isCancelled else { return nil }
 
-            let candidates: [ActorSurfaceWindowCandidate] = content.windows.compactMap { win in
-                guard let app = win.owningApplication else { return nil }
-                // Exclude tiny status/dot helper windows (e.g. ChatGPT Dot) that produce stale black boxes.
-                guard win.frame.width >= 120, win.frame.height >= 80 else { return nil }
-                return ActorSurfaceWindowCandidate(
-                    windowID: win.windowID,
-                    appName: app.applicationName,
-                    bundleIdentifier: app.bundleIdentifier,
-                    title: win.title ?? "",
-                    bounds: win.frame,
-                    isOnScreen: win.isOnScreen
-                )
-            }
-
-            let matched: ActorSurfaceWindowCandidate?
-            if let attachment = cachedAndAttachment.1,
-               attachment.providerID == "desktop_independent_window",
-               let pinnedID = attachment.windowID {
-                matched = candidates.first(where: { $0.windowID == pinnedID })
-            } else {
-                matched = ActorSurfaceWindowMatcher.bestMatch(for: actor, in: candidates)
-            }
-
-            guard let matched,
+            guard let matched = window(of: actor, pinned: cachedAndAttachment.1, in: windows(of: content)),
                   let scWindow = content.windows.first(where: { $0.windowID == matched.windowID }) else {
                 return nil
             }
@@ -983,6 +948,38 @@ public enum ActorSurfaceGlanceCapturer {
         } catch {
             return nil
         }
+    }
+
+    /// The windows AIs could be working in, without a picture of any.
+    public static func windows() async -> [ActorSurfaceWindowCandidate] {
+        guard CGPreflightScreenCaptureAccess(),
+              let content = try? await ScreenCapturer.screenContent(desktop: false) else { return [] }
+        return windows(of: content)
+    }
+
+    private static func windows(of content: SCShareableContent) -> [ActorSurfaceWindowCandidate] {
+        content.windows.compactMap { win in
+            guard let app = win.owningApplication else { return nil }
+            // Exclude tiny status/dot helper windows (e.g. ChatGPT Dot) that produce stale black boxes.
+            guard win.frame.width >= 120, win.frame.height >= 80 else { return nil }
+            return ActorSurfaceWindowCandidate(
+                windowID: win.windowID,
+                appName: app.applicationName,
+                bundleIdentifier: app.bundleIdentifier,
+                title: win.title ?? "",
+                bounds: win.frame,
+                isOnScreen: win.isOnScreen
+            )
+        }
+    }
+
+    /// The window that shows an AI's work: the one it was given, else the one that fits it best.
+    static func window(of actor: ActorSeen, pinned: ActorSurfaceAttachment?,
+                       in windows: [ActorSurfaceWindowCandidate]) -> ActorSurfaceWindowCandidate? {
+        if let pinned, pinned.providerID == "desktop_independent_window", let id = pinned.windowID {
+            return windows.first { $0.windowID == id }
+        }
+        return ActorSurfaceWindowMatcher.bestMatch(for: actor, in: windows)
     }
 
     /// Rejects flat black / empty off-screen captures (e.g., occluded Electron or ChatGPT Dot windows)
@@ -1044,12 +1041,8 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
     public let surfaceProviderID: String
     public let surfaceProviderLabel: String
     public let surfaceProviderIcon: String
-    public let contextLabel: String
-    public let contextIcon: String
-    public let activitySummary: String
     public let windowCaption: String?
     public let hasLiveThumbnail: Bool
-    public let hintText: String
 
     public static func make(
         for actor: ActorSeen,
@@ -1092,37 +1085,6 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
             screenRecordingGranted: hasLiveThumbnail || hasVirtualDisplay
         )
 
-        let context = ActorSurfaceWindowMatcher.contextLabel(
-            for: actor,
-            windowAppName: trimmedApp.isEmpty ? nil : trimmedApp
-        )
-
-        let contextIcon: String = {
-            if hasVirtualDisplay { return "display" }
-            if hasLiveThumbnail { return "macwindow" }
-            if status == .speaking { return "waveform" }
-            let combined = "\(context) \(trimmedWork)".lowercased()
-            if combined.contains("http") || combined.contains(".com") || combined.contains(".ai")
-                || combined.contains("browser") || combined.contains("dia") || combined.contains("safari")
-                || combined.contains("arc") || combined.contains("chrome") {
-                return "globe"
-            }
-            if combined.contains("test") || combined.contains("build") || combined.contains("swift")
-                || combined.contains("cargo") || combined.contains("git") || combined.contains("cli")
-                || combined.contains("terminal") || combined.contains("script") {
-                return "terminal"
-            }
-            return selectedProvider.icon
-        }()
-
-        let activitySummary: String = {
-            if !trimmedWork.isEmpty { return trimmedWork }
-            if !trimmedTitle.isEmpty { return trimmedTitle }
-            if status == .needsYou { return "Waiting for your input before continuing" }
-            if status == .speaking { return "Speaking on the live call" }
-            return onCall ? "Connected on the live call" : "Ready on their own workspace"
-        }()
-
         let windowCaption: String? = {
             guard hasLiveThumbnail else { return nil }
             if !trimmedApp.isEmpty && !trimmedTitle.isEmpty {
@@ -1144,365 +1106,9 @@ public struct ActorHoverGlanceProjection: Equatable, Sendable {
             surfaceProviderID: selectedProvider.id,
             surfaceProviderLabel: selectedProvider.label,
             surfaceProviderIcon: selectedProvider.icon,
-            contextLabel: context,
-            contextIcon: contextIcon,
-            activitySummary: activitySummary,
             windowCaption: windowCaption,
-            hasLiveThumbnail: hasLiveThumbnail,
-            hintText: registry.hintText
+            hasLiveThumbnail: hasLiveThumbnail
         )
-    }
-}
-
-// MARK: - Canonical Screen Look Tactile Slider (`ScreenLookTactileSlider`)
-
-/// Concentric geometry and pure pointer/keyboard math for `ScreenLookTactileSlider`,
-/// matching `tools/ui/show/slider/Slider.tsx` 1:1 (concentric recessed tonal track,
-/// primary-button-colored active fill, and raised rounded-square tactile handle).
-public enum ScreenLookTactileSliderMetrics {
-    public static let trackHeight: CGFloat = 8
-    public static let trackCornerRadius: CGFloat = 4
-    public static let trackFillInset: CGFloat = 1
-    public static let fillCornerRadius: CGFloat = Theme.Radius.concentricInner(outer: trackCornerRadius, inset: trackFillInset)
-    public static let thumbWidth: CGFloat = 16
-    public static let thumbHeight: CGFloat = 18
-    public static let thumbCornerRadius: CGFloat = 5
-    public static let controlHeight: CGFloat = 22
-
-    public static let compactTrackHeight: CGFloat = 6
-    public static let compactTrackCornerRadius: CGFloat = 3
-    public static let compactTrackFillInset: CGFloat = 1
-    public static let compactFillCornerRadius: CGFloat = Theme.Radius.concentricInner(outer: compactTrackCornerRadius, inset: compactTrackFillInset)
-    public static let compactThumbWidth: CGFloat = 14
-    public static let compactThumbHeight: CGFloat = 16
-    public static let compactThumbCornerRadius: CGFloat = 4
-    public static let compactControlHeight: CGFloat = 20
-
-    public static func normalized(value: Double, in range: ClosedRange<Double>) -> Double {
-        let span = range.upperBound - range.lowerBound
-        guard span.isFinite, span > 0, value.isFinite else { return 0 }
-        return min(1.0, max(0.0, (value - range.lowerBound) / span))
-    }
-
-    public static func clamped(_ value: Double, in range: ClosedRange<Double>) -> Double {
-        guard value.isFinite else { return range.lowerBound }
-        return min(range.upperBound, max(range.lowerBound, value))
-    }
-
-    public static func value(
-        forLocationX x: CGFloat,
-        inWidth width: CGFloat,
-        range: ClosedRange<Double>,
-        thumbWidth: CGFloat,
-        step: Double? = nil
-    ) -> Double {
-        let travel = max(1, width - thumbWidth)
-        let fraction = min(1.0, max(0.0, Double((x - thumbWidth * 0.5) / travel)))
-        let raw = range.lowerBound + fraction * (range.upperBound - range.lowerBound)
-        if let step, step > 0 {
-            let snapped = range.lowerBound + ((raw - range.lowerBound) / step).rounded() * step
-            return clamped(snapped, in: range)
-        }
-        return clamped(raw, in: range)
-    }
-
-    public static func thumbOffsetX(normalized: Double, inWidth width: CGFloat, thumbWidth: CGFloat) -> CGFloat {
-        let travel = max(0, width - thumbWidth)
-        return CGFloat(min(1.0, max(0.0, normalized))) * travel
-    }
-
-    public static func fillWidth(normalized: Double, inWidth width: CGFloat, thumbWidth: CGFloat) -> CGFloat {
-        let clampedNorm = min(1.0, max(0.0, normalized))
-        guard clampedNorm > 0 else { return 0 }
-        let thumbCenter = thumbOffsetX(normalized: clampedNorm, inWidth: width, thumbWidth: thumbWidth) + thumbWidth * 0.5
-        return min(width, max(0, thumbCenter))
-    }
-
-    public static func stepped(value: Double, in range: ClosedRange<Double>, delta: Double) -> Double {
-        clamped(value + delta, in: range)
-    }
-}
-
-/// AppKit pointer-capture view layered over `ScreenLookTactileSlider` so dragging the slider
-/// NEVER triggers `NSWindow.isMovableByWindowBackground` window drags and NEVER steals/traps
-/// macOS keyboard focus rings.
-public final class ScreenLookSliderInteractionNSView: NSView {
-    public var isSliderEnabled: Bool = true
-    public var onDragBegan: ((CGFloat, CGFloat) -> Void)?
-    public var onDragChanged: ((CGFloat, CGFloat) -> Void)?
-    public var onDragEnded: ((CGFloat, CGFloat) -> Void)?
-    public var onHoverChanged: ((Bool) -> Void)?
-
-    private var isTrackingDrag = false
-    private var trackingAreaRef: NSTrackingArea?
-
-    public override var mouseDownCanMoveWindow: Bool { false }
-    public override var acceptsFirstResponder: Bool { false }
-    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    public override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        if let existing = trackingAreaRef {
-            removeTrackingArea(existing)
-        }
-        let area = NSTrackingArea(
-            rect: bounds,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-            owner: self,
-            userInfo: nil
-        )
-        addTrackingArea(area)
-        trackingAreaRef = area
-    }
-
-    public override func mouseEntered(with event: NSEvent) {
-        onHoverChanged?(true)
-    }
-
-    public override func mouseExited(with event: NSEvent) {
-        onHoverChanged?(false)
-    }
-
-    public override func mouseDown(with event: NSEvent) {
-        guard isSliderEnabled else { return }
-        isTrackingDrag = true
-        let localX = convert(event.locationInWindow, from: nil).x
-        onDragBegan?(localX, bounds.width)
-    }
-
-    public override func mouseDragged(with event: NSEvent) {
-        guard isSliderEnabled, isTrackingDrag else { return }
-        let localX = convert(event.locationInWindow, from: nil).x
-        onDragChanged?(localX, bounds.width)
-    }
-
-    public override func mouseUp(with event: NSEvent) {
-        guard isTrackingDrag else { return }
-        isTrackingDrag = false
-        let localX = convert(event.locationInWindow, from: nil).x
-        onDragEnded?(localX, bounds.width)
-    }
-}
-
-private struct ScreenLookSliderInteractionOverlay: NSViewRepresentable {
-    let isEnabled: Bool
-    let onDragBegan: (CGFloat, CGFloat) -> Void
-    let onDragChanged: (CGFloat, CGFloat) -> Void
-    let onDragEnded: (CGFloat, CGFloat) -> Void
-    let onHoverChanged: (Bool) -> Void
-
-    func makeNSView(context: Context) -> ScreenLookSliderInteractionNSView {
-        let view = ScreenLookSliderInteractionNSView(frame: .zero)
-        configure(view)
-        return view
-    }
-
-    func updateNSView(_ nsView: ScreenLookSliderInteractionNSView, context: Context) {
-        configure(nsView)
-    }
-
-    private func configure(_ view: ScreenLookSliderInteractionNSView) {
-        view.isSliderEnabled = isEnabled
-        view.onDragBegan = onDragBegan
-        view.onDragChanged = onDragChanged
-        view.onDragEnded = onDragEnded
-        view.onHoverChanged = onHoverChanged
-    }
-}
-
-/// Canonical native SwiftUI Screen Look Tactile Slider (`tools/ui/show/slider/Slider.tsx` parity):
-/// - Recessed tonal track with concentric continuous corner radius
-/// - Active filled track tinted in primary button color (`Theme.Palette.canopy`) with button sheen
-/// - Crisp rounded-square tactile handle built on `TactileButtonFace` (NEVER a generic stock circle)
-/// - AppKit `mouseDownCanMoveWindow == false` capture so dragging NEVER drags the host window
-/// - Zero stuck macOS accessibility focus ring (`.focusEffectDisabled()` + `acceptsFirstResponder == false`)
-/// - Instant click-to-seek, smooth continuous drag, and VoiceOver adjustable support.
-public struct ScreenLookTactileSlider: View {
-    @Binding public var value: Double
-    public var range: ClosedRange<Double>
-    public var step: Double?
-    public var compact: Bool
-    public var muted: Bool
-    public var accessibilityLabel: String
-    public var onEditingChanged: ((Bool) -> Void)?
-
-    @ViewState private var isDragging = false
-    @ViewState private var isHovered = false
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.isEnabled) private var isEnabled
-
-    public init(
-        value: Binding<Double>,
-        in range: ClosedRange<Double> = 0...1,
-        step: Double? = nil,
-        compact: Bool = false,
-        muted: Bool = false,
-        accessibilityLabel: String = "Slider",
-        onEditingChanged: ((Bool) -> Void)? = nil
-    ) {
-        self._value = value
-        self.range = range
-        self.step = step
-        self.compact = compact
-        self.muted = muted
-        self.accessibilityLabel = accessibilityLabel
-        self.onEditingChanged = onEditingChanged
-    }
-
-    private var trackHeight: CGFloat {
-        compact ? ScreenLookTactileSliderMetrics.compactTrackHeight : ScreenLookTactileSliderMetrics.trackHeight
-    }
-
-    private var trackCornerRadius: CGFloat {
-        compact ? ScreenLookTactileSliderMetrics.compactTrackCornerRadius : ScreenLookTactileSliderMetrics.trackCornerRadius
-    }
-
-    private var fillInset: CGFloat {
-        compact ? ScreenLookTactileSliderMetrics.compactTrackFillInset : ScreenLookTactileSliderMetrics.trackFillInset
-    }
-
-    private var fillCornerRadius: CGFloat {
-        compact ? ScreenLookTactileSliderMetrics.compactFillCornerRadius : ScreenLookTactileSliderMetrics.fillCornerRadius
-    }
-
-    private var thumbWidth: CGFloat {
-        compact ? ScreenLookTactileSliderMetrics.compactThumbWidth : ScreenLookTactileSliderMetrics.thumbWidth
-    }
-
-    private var thumbHeight: CGFloat {
-        compact ? ScreenLookTactileSliderMetrics.compactThumbHeight : ScreenLookTactileSliderMetrics.thumbHeight
-    }
-
-    private var thumbCornerRadius: CGFloat {
-        compact ? ScreenLookTactileSliderMetrics.compactThumbCornerRadius : ScreenLookTactileSliderMetrics.thumbCornerRadius
-    }
-
-    private var controlHeight: CGFloat {
-        compact ? ScreenLookTactileSliderMetrics.compactControlHeight : ScreenLookTactileSliderMetrics.controlHeight
-    }
-
-    private var keyboardIncrement: Double {
-        if let step, step > 0 { return step }
-        return max(0.01, (range.upperBound - range.lowerBound) * 0.05)
-    }
-
-    private func applyLocationX(_ locationX: CGFloat, inWidth width: CGFloat) {
-        let effectiveWidth = max(thumbWidth + 4, width)
-        let next = ScreenLookTactileSliderMetrics.value(
-            forLocationX: locationX,
-            inWidth: effectiveWidth,
-            range: range,
-            thumbWidth: thumbWidth,
-            step: step
-        )
-        if abs(next - value) > 0.0001 {
-            value = next
-        }
-    }
-
-    public var body: some View {
-        let isDark = colorScheme == .dark
-        let norm = ScreenLookTactileSliderMetrics.normalized(value: value, in: range)
-        let trackShape = RoundedRectangle(cornerRadius: trackCornerRadius, style: .continuous)
-        let fillShape = RoundedRectangle(cornerRadius: fillCornerRadius, style: .continuous)
-        let trackBg: Color = isDark ? Color.white.opacity(0.11) : Color.black.opacity(0.085)
-        let trackBorder: Color = isDark ? Color.white.opacity(0.10) : Color.black.opacity(0.09)
-        let activeFillColor: Color = (muted || !isEnabled) ? Theme.Palette.ink3.opacity(0.38) : Theme.Palette.canopy
-
-        GeometryReader { geo in
-            let width = max(thumbWidth + 4, geo.size.width)
-            let thumbX = ScreenLookTactileSliderMetrics.thumbOffsetX(normalized: norm, inWidth: width, thumbWidth: thumbWidth)
-            let activeWidth = ScreenLookTactileSliderMetrics.fillWidth(normalized: norm, inWidth: width, thumbWidth: thumbWidth)
-            let innerFillWidth = max(0, activeWidth - fillInset * 2)
-
-            ZStack(alignment: .leading) {
-                // Recessed tonal track with concentric primary-button-colored active fill
-                ZStack(alignment: .leading) {
-                    trackShape.fill(trackBg)
-
-                    if innerFillWidth > 0 {
-                        ZStack {
-                            fillShape.fill(activeFillColor)
-                            if !muted && isEnabled {
-                                fillShape.fill(
-                                    LinearGradient(
-                                        colors: [Theme.Palette.buttonSheenTop, Theme.Palette.buttonSheenBottom],
-                                        startPoint: .top,
-                                        endPoint: .bottom
-                                    )
-                                )
-                            }
-                        }
-                        .frame(width: innerFillWidth, height: max(2, trackHeight - fillInset * 2))
-                        .padding(.leading, fillInset)
-                    }
-
-                    trackShape.strokeBorder(trackBorder, lineWidth: 0.5)
-                }
-                .frame(width: width, height: trackHeight)
-                .clipShape(trackShape)
-
-                // Crisp rounded-square tactile handle matching Screen Look Button face
-                TactileButtonFace(
-                    primary: false,
-                    pressed: isDragging,
-                    cornerRadius: thumbCornerRadius
-                )
-                .frame(width: thumbWidth, height: thumbHeight)
-                .scaleEffect(isDragging ? 0.96 : (isHovered ? 1.03 : 1.0))
-                .animation(.easeOut(duration: 0.12), value: isDragging)
-                .animation(.easeOut(duration: 0.12), value: isHovered)
-                .offset(x: thumbX)
-            }
-            .frame(width: width, height: controlHeight, alignment: .leading)
-            .contentShape(Rectangle())
-            .overlay {
-                ScreenLookSliderInteractionOverlay(
-                    isEnabled: isEnabled,
-                    onDragBegan: { x, viewWidth in
-                        guard isEnabled else { return }
-                        if !isDragging {
-                            isDragging = true
-                            onEditingChanged?(true)
-                        }
-                        applyLocationX(x, inWidth: viewWidth > 0 ? viewWidth : width)
-                    },
-                    onDragChanged: { x, viewWidth in
-                        guard isEnabled else { return }
-                        applyLocationX(x, inWidth: viewWidth > 0 ? viewWidth : width)
-                    },
-                    onDragEnded: { x, viewWidth in
-                        guard isEnabled else { return }
-                        applyLocationX(x, inWidth: viewWidth > 0 ? viewWidth : width)
-                        if isDragging {
-                            isDragging = false
-                            onEditingChanged?(false)
-                        }
-                    },
-                    onHoverChanged: { over in
-                        isHovered = over
-                    }
-                )
-                .opacity(0.001)
-            }
-        }
-        .frame(height: controlHeight)
-        .opacity(isEnabled ? 1.0 : 0.48)
-        .focusEffectDisabled()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(accessibilityLabel)
-        .accessibilityValue("\(Int((norm * 100).rounded()))%")
-        .accessibilityAdjustableAction { direction in
-            guard isEnabled else { return }
-            switch direction {
-            case .increment:
-                value = ScreenLookTactileSliderMetrics.stepped(value: value, in: range, delta: keyboardIncrement)
-            case .decrement:
-                value = ScreenLookTactileSliderMetrics.stepped(value: value, in: range, delta: -keyboardIncrement)
-            @unknown default:
-                break
-            }
-        }
     }
 }
 
@@ -1645,6 +1251,8 @@ public struct ActorHoverGlanceCard: View {
     public var needsAttention: Bool
     public var speechLevel: Double
     public var thumbnail: CGImage?
+    /// A live picture is on its way: its place is there already, so the card opens at its full size.
+    public var awaitsPicture: Bool
     public var windowAppName: String?
     public var windowTitle: String?
     public var hasVirtualDisplay: Bool
@@ -1667,10 +1275,17 @@ public struct ActorHoverGlanceCard: View {
     public var onRename: ((ActorSeen) -> Void)?
     public var onRenameInline: ((ActorSeen, String) -> Void)?
     public var onViewSurface: ((ActorSeen) -> Void)?
+    /// Given only for a card that stays until you close it or leave it.
+    public var onClose: (() -> Void)?
     public var renamingExpanded: Binding<Bool>?
+    /// The hover group of the "Open in" list, when whoever shows the card also has to close that list.
+    public var openInGroup: ScreenLookHoverPopoverGroup?
+    /// The sets of faces are unfolded under this AI's face.
+    public var characterExpanded: Binding<Bool>?
 
+    @StateObject private var ownOpenInGroup = ScreenLookHoverPopoverGroup.xdive()
     @ObservedObject private var audioStore: ActorAudioPreferencesStore
-    @ObservedObject private var cursorVisibilityStore: AgentCursorVisibilityStore
+    @ObservedObject private var cursorVisibilityStore: CursorSettings
     @StateObject private var voiceDictation = LosslessVoiceDictationController()
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.livingAvatarStatic) private var avatarStatic
@@ -1680,10 +1295,15 @@ public struct ActorHoverGlanceCard: View {
     @ViewState private var fallbackAudioMixer = false
     @ViewState private var fallbackDraggingSlider = false
     @ViewState private var fallbackRenaming = false
+    @ViewState private var fallbackCharacter = false
     @ViewState private var renameDraft = ""
     @ViewState private var messageDraft = ""
     /// What you had begun to write to each AI, so a card that closes loses none of it.
     @MainActor static var drafts: [String: String] = [:]
+    /// What you circled on the screen, when the card is open to ask about it.
+    @MainActor static var about: String?
+    /// Who has a cursor because of what they do now. Their card never says the opposite.
+    @MainActor static var isAtWork: (ActorSeen) -> Bool = { _ in false }
     /// The AI you are saying a message to, and what ends that. What you said is kept.
     @MainActor static var hearing: (id: String, stop: () -> String)?
 
@@ -1706,6 +1326,7 @@ public struct ActorHoverGlanceCard: View {
         needsAttention: Bool = false,
         speechLevel: Double = 0,
         thumbnail: CGImage? = nil,
+        awaitsPicture: Bool = false,
         windowAppName: String? = nil,
         windowTitle: String? = nil,
         hasVirtualDisplay: Bool = false,
@@ -1719,8 +1340,10 @@ public struct ActorHoverGlanceCard: View {
         audioMixerExpanded: Binding<Bool>? = nil,
         isDraggingAudioSlider: Binding<Bool>? = nil,
         renamingExpanded: Binding<Bool>? = nil,
+        openInGroup: ScreenLookHoverPopoverGroup? = nil,
+        characterExpanded: Binding<Bool>? = nil,
         audioStore: ActorAudioPreferencesStore = .shared,
-        cursorVisibilityStore: AgentCursorVisibilityStore = .shared,
+        cursorVisibilityStore: CursorSettings = .shared,
         onLoadHarnesses: (() -> Void)? = nil,
         onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)? = nil,
         onSendMessage: ((ActorSeen, String) async -> Bool)? = nil,
@@ -1730,7 +1353,8 @@ public struct ActorHoverGlanceCard: View {
         onLeave: ((ActorSeen) -> Void)? = nil,
         onRename: ((ActorSeen) -> Void)? = nil,
         onRenameInline: ((ActorSeen, String) -> Void)? = nil,
-        onViewSurface: ((ActorSeen) -> Void)? = nil
+        onViewSurface: ((ActorSeen) -> Void)? = nil,
+        onClose: (() -> Void)? = nil
     ) {
         self.actor = actor
         self.avatarKey = avatarKey
@@ -1738,6 +1362,7 @@ public struct ActorHoverGlanceCard: View {
         self.needsAttention = needsAttention
         self.speechLevel = speechLevel
         self.thumbnail = thumbnail
+        self.awaitsPicture = awaitsPicture
         self.windowAppName = windowAppName
         self.windowTitle = windowTitle
         self.hasVirtualDisplay = hasVirtualDisplay
@@ -1751,6 +1376,8 @@ public struct ActorHoverGlanceCard: View {
         self.audioMixerExpanded = audioMixerExpanded
         self.isDraggingAudioSlider = isDraggingAudioSlider
         self.renamingExpanded = renamingExpanded
+        self.openInGroup = openInGroup
+        self.characterExpanded = characterExpanded
         self._audioStore = ObservedObject(wrappedValue: audioStore)
         self._cursorVisibilityStore = ObservedObject(wrappedValue: cursorVisibilityStore)
         self.onLoadHarnesses = onLoadHarnesses
@@ -1763,6 +1390,7 @@ public struct ActorHoverGlanceCard: View {
         self.onRename = onRename
         self.onRenameInline = onRenameInline
         self.onViewSurface = onViewSurface
+        self.onClose = onClose
     }
 
     private var hasInteractiveActions: Bool {
@@ -1782,36 +1410,31 @@ public struct ActorHoverGlanceCard: View {
         )
     }
 
-    private var meaningfulWorkLine: String? {
-        let raw = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard !raw.isEmpty else { return nil }
-        let lower = raw.lowercased()
-        if lower == "connected live" || lower == "standing by" || lower == "on the call" || lower == "ready on their own workspace" {
-            return nil
+    /// What it does now, when neither its chat's name nor its picture says so.
+    nonisolated static func doing(_ work: String?, title: String?, hasPicture: Bool, isAtWork: Bool = false) -> String? {
+        let work = work?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !work.isEmpty, !["connected live", "standing by", "on the call", "ready on their own workspace"].contains(work.lowercased()) else {
+            return hasPicture || isAtWork ? nil : "Not working"
         }
-        return raw
-    }
-
-    private func statusAccentColor(for status: ActorAvatarStatus, isOnCall: Bool) -> Color {
-        switch status {
-        case .speaking: return Theme.Palette.canopy
-        case .needsYou: return ActorAvatarStatus.needsYou.ringColor
-        case .working: return Theme.Palette.landed
-        case .idle: return isOnCall ? Theme.Palette.landed : Theme.Palette.ink3
-        }
+        return work.lowercased() == title?.lowercased() ? nil : work
     }
 
     public var body: some View {
         let model = projection
         let outerShape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
         let previewShape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-        let accent = statusAccentColor(for: model.status, isOnCall: model.isOnCall)
         let resolvedKey = avatarKey ?? model.spokenName
-        let workLine = meaningfulWorkLine
+        // The logos show what it runs on. This is the same in words, for whoever wants to know exactly.
+        let runsOn = [model.providerDisplayName, actor.model?.trimmingCharacters(in: .whitespacesAndNewlines)]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+        // With Reduce Motion nothing moves: a change of size happens at once.
+        let motion = reduceMotion || Theme.Motion.reduce ? nil : Theme.Motion.snappy
+        let hasPicture = thumbnail != nil || awaitsPicture
+        let wide = hasPicture || (messageExpanded ?? $fallbackMessage).wrappedValue
 
         VStack(alignment: .leading, spacing: 10) {
             // 1. Canonical 3-icon Screen Look identity header:
-            //    [Avatar] ⫘ [Harness] ⫘ [Model] + inline-renameable Agent Name + Session Thread Name
+            //    [Avatar] ⫘ [Harness] ⫘ [Model] + inline-renameable Agent Name + Session Thread Name + what it does now
             let hm = ActiveActors.harnessAndModel(for: actor)
             let sessionTitle = ActiveActors.cleanedSessionTitle(for: actor)
             let isRenamingBinding = renamingExpanded ?? $fallbackRenaming
@@ -1825,6 +1448,8 @@ public struct ActorHoverGlanceCard: View {
                     harness: hm.harness,
                     model: hm.model
                 )
+                .overlay(alignment: .leading) { faceButton(name: model.spokenName) }
+                .xdiveTooltip(runsOn.isEmpty ? nil : runsOn)
 
                 VStack(alignment: .leading, spacing: 2) {
                     if isRenamingBinding.wrappedValue {
@@ -1897,36 +1522,17 @@ public struct ActorHoverGlanceCard: View {
                             .truncationMode(.tail)
                     }
 
-                    // Only show provider / non-redundant subtitle (never repeat "Working" above a live work/preview card)
-                    HStack(spacing: 5) {
-                        if let brand = model.providerDisplayName, !brand.isEmpty {
-                            Text(brand)
-                                .font(Theme.Typography.caption)
-                                .foregroundStyle(Theme.Palette.ink3)
-                                .lineLimit(1)
-                        }
-                        if let m = actor.model?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
-                            Text("· \(m)")
-                                .font(Theme.Typography.caption)
-                                .foregroundStyle(Theme.Palette.ink3)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        if thumbnail == nil && workLine == nil {
-                            if model.providerDisplayName != nil {
-                                Text("·")
-                                    .font(Theme.Typography.caption)
-                                    .foregroundStyle(Theme.Palette.ink3)
-                            }
-                            Text(model.isOnCall ? "On call" : "Not working")
-                                .font(Theme.Typography.caption)
-                                .foregroundStyle(Theme.Palette.ink3)
-                                .lineLimit(1)
-                        }
+                    if let doing = Self.doing(actor.working_on, title: sessionTitle, hasPicture: hasPicture, isAtWork: Self.isAtWork(actor)) {
+                        Text(doing)
+                            .font(Theme.Typography.caption)
+                            .foregroundStyle(Theme.Palette.ink3)
+                            .lineLimit(2)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .layoutPriority(1)
             }
+            .padding(.trailing, onClose == nil ? 0 : ScreenLookControlMetrics.height + ScreenLookControlMetrics.gap)
             .contentShape(Rectangle())
             .onTapGesture {
                 if !isRenamingBinding.wrappedValue {
@@ -1935,8 +1541,12 @@ public struct ActorHoverGlanceCard: View {
             }
 
             // 2. Adaptive visual surface: real live desktop/window frame scaled to FIT (never cropping off
-            //    browser edges), clickable to open the live surface; else clean activity / "Not working" card.
-            if let cgImage = thumbnail {
+            //    browser edges), clickable to open the live surface.
+            if (characterExpanded ?? $fallbackCharacter).wrappedValue {
+                AvatarCharacterPicker(actor: actor, width: Self.previewWidth) {
+                    (characterExpanded ?? $fallbackCharacter).wrappedValue = false
+                }
+            } else if let cgImage = thumbnail {
                 ZStack(alignment: .bottomLeading) {
                     Color.black.opacity(0.92)
                     Image(decorative: cgImage, scale: 1.0)
@@ -1968,28 +1578,14 @@ public struct ActorHoverGlanceCard: View {
                 .onTapGesture {
                     onViewSurface?(actor)
                 }
-            } else {
-                HStack(alignment: .top, spacing: 7) {
-                    Image(systemName: workLine != nil ? model.contextIcon : "moon.zzz")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(workLine != nil ? accent : Theme.Palette.ink3)
-                        .padding(.top, 1.5)
-                        .accessibilityHidden(true)
-
-                    Text(workLine ?? "Not working")
-                        .font(Theme.Typography.callout)
-                        .foregroundStyle(workLine != nil ? Theme.Palette.ink2 : Theme.Palette.ink3)
-                        .lineLimit(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(previewShape.fill(Theme.Palette.glassWell))
-                .contentShape(previewShape)
-                .onTapGesture {
-                    onViewSurface?(actor)
-                }
+            } else if awaitsPicture {
+                previewShape.fill(Theme.Palette.glassWell)
+                    .overlay {
+                        if let app = hm.harness ?? hm.model {
+                            ProviderLogoView(provider: app, size: 32).opacity(0.5)
+                        }
+                    }
+                    .frame(width: Self.previewWidth, height: Self.previewHeight)
             }
 
             // 3. 0-click canonical action row (Open in / Surface / Message / Voice+SFX Mixer / Kick)
@@ -1998,18 +1594,47 @@ public struct ActorHoverGlanceCard: View {
             }
         }
         .padding(Self.horizontalPadding)
-        .frame(minWidth: Self.minWidth, maxWidth: Self.maxWidth, alignment: .leading)
-        .fixedSize(horizontal: thumbnail == nil && !(messageExpanded ?? $fallbackMessage).wrappedValue, vertical: true)
-        .animation(Theme.Motion.snappy, value: thumbnail != nil)
-        .animation(Theme.Motion.snappy, value: (messageExpanded ?? $fallbackMessage).wrappedValue)
-        .animation(Theme.Motion.snappy, value: (audioMixerExpanded ?? $fallbackAudioMixer).wrappedValue)
+        // A picture or a message box takes the full width. The panel is sized from the card, so the card never takes its
+        // width from the panel: one that did would stay narrow and cut its picture off at the sides.
+        .frame(minWidth: wide ? Self.maxWidth : Self.minWidth, maxWidth: Self.maxWidth, alignment: .leading)
+        .fixedSize(horizontal: !wide, vertical: true)
+        .overlay(alignment: .topTrailing) {
+            if let onClose {
+                ScreenLookTactileButton(symbol: "xmark", variant: .subtle, tooltip: "Close", tooltipShortcut: "esc", accessibilityLabelText: "Close", action: onClose)
+                    .padding(Self.horizontalPadding)
+            }
+        }
+        .animation(motion, value: thumbnail != nil)
+        .animation(motion, value: hasPicture)
+        .animation(motion, value: (messageExpanded ?? $fallbackMessage).wrappedValue)
+        .animation(motion, value: (audioMixerExpanded ?? $fallbackAudioMixer).wrappedValue)
         .background(cardBackground(outerShape: outerShape))
         .clipShape(outerShape)
         .overlay(outerShape.strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.75))
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.44 : 0.14), radius: 18, y: 8)
         .shadow(color: Color.black.opacity(colorScheme == .dark ? 0.24 : 0.06), radius: 3, y: 1)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("\(model.spokenName), \(model.statusLabel)")
+        .accessibilityLabel([model.spokenName, runsOn, model.statusLabel].filter { !$0.isEmpty }.joined(separator: ", "))
+    }
+
+    /// A click on the face itself (not on the logos beside it) unfolds the sets of faces, where a choice can be kept.
+    @ViewBuilder
+    private func faceButton(name: String) -> some View {
+        if AvatarStyleStore.shared.keepCharacter != nil {
+            let open = characterExpanded ?? $fallbackCharacter
+            Button {
+                if !open.wrappedValue {
+                    (messageExpanded ?? $fallbackMessage).wrappedValue = false
+                    (audioMixerExpanded ?? $fallbackAudioMixer).wrappedValue = false
+                    (openInPresented ?? $fallbackOpenIn).wrappedValue = false
+                }
+                open.wrappedValue.toggle()
+            } label: {
+                Color.clear.frame(width: 28, height: 28).contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Change \(name)'s face")
+        }
     }
 
     @ViewBuilder
@@ -2026,30 +1651,16 @@ public struct ActorHoverGlanceCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 if onOpenIn != nil {
-                    ScreenLookTactileButton(
-                        title: "Open in",
-                        variant: .subtle,
-                        isOpen: openInBinding.wrappedValue,
-                        opensMenu: true,
-                        tooltip: "Open \(shortName) in an installed app or terminal",
-                        accessibilityLabelText: "Open \(shortName) in",
-                        action: {
-                            onLoadHarnesses?()
-                            openInBinding.wrappedValue.toggle()
-                        }
-                    )
-                    .popover(isPresented: openInBinding, arrowEdge: .bottom) {
-                        ScreenOpener.open("screen:xdive/actor-open-in-popover") {
-                            AgentOpenInPopover(
-                                actorName: actor.name,
-                                harnesses: installedHarnesses,
-                                loading: loadingHarnesses,
-                                showArrow: false
-                            ) { chosen in
-                                openInBinding.wrappedValue = false
-                                onOpenIn?(actor, chosen)
-                            }
-                        }
+                    OpenInButton(
+                        actorName: actor.name,
+                        shortName: shortName,
+                        harnesses: installedHarnesses,
+                        loading: loadingHarnesses,
+                        isPresented: openInBinding,
+                        group: openInGroup ?? ownOpenInGroup,
+                        onLoad: onLoadHarnesses
+                    ) { chosen in
+                        onOpenIn?(actor, chosen)
                     }
                 }
 
@@ -2065,11 +1676,9 @@ public struct ActorHoverGlanceCard: View {
 
                 if onSendMessage != nil {
                     ScreenLookTactileButton(
-                        title: sentNotice ? "Sent" : nil,
-                        symbol: sentNotice ? "checkmark" : "bubble.left",
+                        symbol: "bubble.left",
                         variant: .subtle,
                         isOpen: messageBinding.wrappedValue,
-                        tint: sentNotice ? Theme.Palette.landed : nil,
                         tooltip: "Message \(shortName)",
                         accessibilityLabelText: "Message \(shortName)",
                         action: {
@@ -2094,7 +1703,7 @@ public struct ActorHoverGlanceCard: View {
                         action: {
                             let next = !audioBinding.wrappedValue
                             if next {
-                                XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
+                                TooltipController.shared.dismiss()
                             }
                             withAnimation(Theme.Motion.snappy) {
                                 audioBinding.wrappedValue = next
@@ -2105,12 +1714,12 @@ public struct ActorHoverGlanceCard: View {
                 }
 
                 // Per-agent on-screen cursor visibility toggle (`eye` / `eye.slash`, persisted per actor ID).
-                let cursorVisible = cursorVisibilityStore.isCursorVisible(for: actor.id)
-                let actorHidden = cursorVisibilityStore.isActorHidden(actor.id)
+                let cursorVisible = cursorVisibilityStore.isShown(actor.lastingKey)
+                let actorHidden = !cursorVisible
                 let eyeTooltip = ActorCursorVisibilityCopy.eyeTooltip(
                     shortName: shortName,
                     isActorHidden: actorHidden,
-                    showAllCursors: cursorVisibilityStore.showAllCursors
+                    showAllCursors: cursorVisibilityStore.showsEverybody
                 )
                 ScreenLookTactileButton(
                     symbol: cursorVisible ? "eye" : "eye.slash",
@@ -2120,7 +1729,7 @@ public struct ActorHoverGlanceCard: View {
                     tooltip: eyeTooltip,
                     accessibilityLabelText: cursorVisible ? "Hide \(shortName) cursor" : "Show \(shortName) cursor",
                     action: {
-                        cursorVisibilityStore.toggleCursorVisibility(for: actor.id)
+                        cursorVisibilityStore.toggle(actor.lastingKey)
                         onToggleCursorVisibility?(actor)
                     }
                 )
@@ -2321,7 +1930,9 @@ public struct ActorHoverGlanceCard: View {
     private func hoverMessageComposer(shortName: String, messageBinding: Binding<Bool>) -> some View {
         let trayRadius: CGFloat = 16
         let railInset: CGFloat = 8 // same rail as PopoverView peerComposerTray (16 tray - 8 inset = 8 button corner)
-        let placeholder = "Message \(shortName)…"
+        let ask = Self.about.map { "Ask \(shortName) about \($0)…" } ?? "Message \(shortName)…"
+        // The box itself says that the message went.
+        let placeholder = sentNotice ? "Sent." : ask
         let canSend = !messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !sending
 
         let submitText: (String) -> Void = { raw in
@@ -2337,6 +1948,7 @@ public struct ActorHoverGlanceCard: View {
                     messageDraft = ""
                     Self.drafts[target.id] = nil
                     sentNotice = true
+                    AccessibilityNotification.Announcement("Sent.").post()
                     try? await Task.sleep(for: .milliseconds(900))
                     sentNotice = false
                     withAnimation(Theme.Motion.snappy) {
@@ -2412,7 +2024,7 @@ public struct ActorHoverGlanceCard: View {
                             if messageDraft.isEmpty {
                                 Text(placeholder)
                                     .font(.system(size: 13.5, weight: .regular))
-                                    .foregroundStyle(Theme.Palette.ink3)
+                                    .foregroundStyle(sentNotice ? Theme.Palette.ink2 : Theme.Palette.ink3)
                                     .allowsHitTesting(false)
                             }
                             TextField("", text: $messageDraft, axis: .vertical)
@@ -2587,9 +2199,10 @@ public struct ActorHoverGlanceCard: View {
 /// Prefers placing cleanly below the hovered chip (directly under the menu-bar popover footer),
 /// flipping cleanly above near the bottom screen edge, and clamping strictly inside `visibleFrameQuartz`.
 public struct ActorHoverGlancePlacement: Equatable, Sendable {
-    public static let shadowHorizontal: CGFloat = 20
-    public static let shadowTop: CGFloat = 10
-    public static let shadowBottom: CGFloat = 26
+    /// Room for the whole shadow (18 wide, 8 down). With less the window cuts it off, and you see a box around the card.
+    public static let shadowHorizontal: CGFloat = 44
+    public static let shadowTop: CGFloat = 36
+    public static let shadowBottom: CGFloat = 52
     public static let anchorGap: CGFloat = 4
     public static let screenEdgeMargin: CGFloat = 10
 
@@ -2646,25 +2259,6 @@ public struct ActorHoverGlancePlacement: Equatable, Sendable {
             flippedAbove: flipped
         )
     }
-
-    /// Resizes an already-visible hover `NSPanel` cleanly anchored to its TOP edge (`maxY`)
-    /// when placed below the chip (so expanding the audio mixer grows downward with zero jump
-    /// or clipping), or anchored to its bottom edge (`minY`) when flipped above.
-    public static func anchoredFrame(
-        existingPanelFrame: CGRect,
-        newPanelSize: CGSize,
-        flippedAbove: Bool
-    ) -> CGRect {
-        let newY: CGFloat = flippedAbove
-            ? existingPanelFrame.minY
-            : (existingPanelFrame.maxY - newPanelSize.height)
-        return CGRect(
-            x: existingPanelFrame.minX,
-            y: newY,
-            width: newPanelSize.width,
-            height: newPanelSize.height
-        )
-    }
 }
 
 /// Observable state backing `ActorHoverGlanceController`.
@@ -2675,6 +2269,7 @@ public final class ActorHoverGlanceState: ObservableObject {
     @Published public var needsAttention: Bool = false
     @Published public var speechLevel: Double = 0
     @Published public var thumbnail: CGImage?
+    @Published var awaitsPicture = false
     @Published public var windowAppName: String?
     @Published public var windowTitle: String?
     @Published public var hasVirtualDisplay: Bool = false
@@ -2688,10 +2283,15 @@ public final class ActorHoverGlanceState: ObservableObject {
     @Published public var audioMixerExpanded: Bool = false
     @Published public var isDraggingAudioSlider: Bool = false
     @Published public var renamingExpanded: Bool = false
+    /// The card sits above its AI and grows upward; otherwise below it, growing downward.
+    @Published public var flippedAbove: Bool = false
+    @Published public var characterExpanded: Bool = false
+    /// You opened it with a click, so it stays for a while and has a close button. A card that came by hovering goes by itself.
+    @Published var openedByClick = false
 
     public var isInteracting: Bool { messageExpanded || isChoosing }
 
-    var isChoosing: Bool { openInPresented || audioMixerExpanded || isDraggingAudioSlider || renamingExpanded }
+    var isChoosing: Bool { openInPresented || audioMixerExpanded || isDraggingAudioSlider || renamingExpanded || characterExpanded }
 
     /// You have begun something here. A click on a cursor opens the message box by itself, so an empty one is not that.
     @MainActor var isInUse: Bool {
@@ -2706,6 +2306,7 @@ public final class ActorHoverGlanceState: ObservableObject {
         actor = nil
         avatarKey = nil
         thumbnail = nil
+        awaitsPicture = false
         windowAppName = nil
         windowTitle = nil
         hasVirtualDisplay = false
@@ -2716,6 +2317,8 @@ public final class ActorHoverGlanceState: ObservableObject {
         audioMixerExpanded = false
         isDraggingAudioSlider = false
         renamingExpanded = false
+        characterExpanded = false
+        openedByClick = false
     }
 }
 
@@ -2751,7 +2354,7 @@ final class ActorHoverGlancePanel: NSPanel {
 private struct ActorHoverGlanceHostView: View {
     @ObservedObject var state: ActorHoverGlanceState
     let registry: ActorSurfaceProviderRegistry
-    let cursorVisibilityStore: AgentCursorVisibilityStore
+    let cursorVisibilityStore: CursorSettings
     let onCardSizeChange: (CGSize) -> Void
     let onCardHoverChanged: (Bool) -> Void
     let onInteractionChanged: (Bool) -> Void
@@ -2765,6 +2368,8 @@ private struct ActorHoverGlanceHostView: View {
     let onRename: ((ActorSeen) -> Void)?
     let onRenameInline: ((ActorSeen, String) -> Void)?
     let onViewSurface: ((ActorSeen) -> Void)?
+    let onClose: () -> Void
+    let openInGroup: ScreenLookHoverPopoverGroup
 
     var body: some View {
         Group {
@@ -2776,6 +2381,7 @@ private struct ActorHoverGlanceHostView: View {
                     needsAttention: state.needsAttention,
                     speechLevel: state.speechLevel,
                     thumbnail: state.thumbnail,
+                    awaitsPicture: state.awaitsPicture,
                     windowAppName: state.windowAppName,
                     windowTitle: state.windowTitle,
                     hasVirtualDisplay: state.hasVirtualDisplay,
@@ -2789,6 +2395,8 @@ private struct ActorHoverGlanceHostView: View {
                     audioMixerExpanded: $state.audioMixerExpanded,
                     isDraggingAudioSlider: $state.isDraggingAudioSlider,
                     renamingExpanded: $state.renamingExpanded,
+                    openInGroup: openInGroup,
+                    characterExpanded: $state.characterExpanded,
                     cursorVisibilityStore: cursorVisibilityStore,
                     onLoadHarnesses: { onLoadHarnesses?(actor) },
                     onOpenIn: onOpenIn,
@@ -2799,7 +2407,8 @@ private struct ActorHoverGlanceHostView: View {
                     onLeave: onLeave,
                     onRename: onRename,
                     onRenameInline: onRenameInline,
-                    onViewSurface: onViewSurface
+                    onViewSurface: onViewSurface,
+                    onClose: state.openedByClick ? onClose : nil
                 )
                 .onHover { hovering in
                     onCardHoverChanged(hovering)
@@ -2819,6 +2428,13 @@ private struct ActorHoverGlanceHostView: View {
                 .onChange(of: state.renamingExpanded) { _, _ in
                     onInteractionChanged(state.isInteracting)
                 }
+                .onChange(of: state.characterExpanded) { _, _ in
+                    onInteractionChanged(state.isInteracting)
+                }
+                // A message box or the sound mixer takes the place of the faces.
+                .onChange(of: state.messageExpanded || state.audioMixerExpanded) { _, other in
+                    if other { state.characterExpanded = false }
+                }
                 .background(GeometryReader { g in
                     Color.clear.preference(key: HoverGlanceCardSizeKey.self, value: g.size)
                 })
@@ -2827,6 +2443,8 @@ private struct ActorHoverGlanceHostView: View {
                 .padding(.horizontal, ActorHoverGlancePlacement.shadowHorizontal)
             }
         }
+        // While the card grows or shrinks, the edge next to its AI stays still.
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: state.flippedAbove ? .bottom : .top)
         .onPreferenceChange(HoverGlanceCardSizeKey.self) { size in
             guard size.width > 10, size.height > 10 else { return }
             onCardSizeChange(size)
@@ -2848,8 +2466,10 @@ private struct HoverGlanceCardSizeKey: PreferenceKey {
 public final class ActorHoverGlanceController: ObservableObject {
     public let state = ActorHoverGlanceState()
     public let registry: ActorSurfaceProviderRegistry
-    public let cursorVisibilityStore: AgentCursorVisibilityStore
+    public let cursorVisibilityStore: CursorSettings
     public var panelLevel: NSWindow.Level
+    /// Light or dark. Nil: as this Mac is.
+    public var appearance: NSAppearance?
     public var hoverDelayMs: Int
     public var dismissGraceMs: Int
     /// Injectable thumbnail capturer (defaults to `ActorSurfaceGlanceCapturer.captureThumbnail`).
@@ -2870,7 +2490,16 @@ public final class ActorHoverGlanceController: ObservableObject {
     private weak var hostingViewRef: NSHostingView<AnyView>?
     private var anchorRect: CGRect?
     private var lastCardSize = CGSize(width: ActorHoverGlanceCard.minWidth, height: 100)
-    private var lastFlippedAbove: Bool = false
+    /// The hover group of the open card's "Open in" list, so the list closes with its card.
+    private var openInGroup: ScreenLookHoverPopoverGroup?
+    /// The last live picture of each AI, so its card opens at full size the next time instead of growing again.
+    private var pictures: [String: ActorGlanceSnapshot] = [:]
+    /// The AIs whose window had nothing to show.
+    private var blank: Set<String> = []
+    /// The windows of the last look, taken while the pointer comes to rest: they tell whether a picture will come.
+    private var windows: [ActorSurfaceWindowCandidate] = []
+    private var lastLook: ContinuousClock.Instant?
+    var listWindows: @Sendable () async -> [ActorSurfaceWindowCandidate] = { await ActorSurfaceGlanceCapturer.windows() }
     private var pendingHoverActorID: String?
     private var isPointerInsideCard: Bool = false
     private var dwellTask: Task<Void, Never>?
@@ -2895,7 +2524,7 @@ public final class ActorHoverGlanceController: ObservableObject {
 
     public init(
         registry: ActorSurfaceProviderRegistry = .shared,
-        cursorVisibilityStore: AgentCursorVisibilityStore = .shared,
+        cursorVisibilityStore: CursorSettings = .shared,
         panelLevel: NSWindow.Level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2),
         hoverDelayMs: Int? = nil,
         dismissGraceMs: Int? = nil,
@@ -2935,6 +2564,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         dwellTask?.cancel()
         dwellTask = nil
         pendingHoverActorID = actor.id
+        state.openedByClick = true
 
         presentNow(
             actor: actor,
@@ -2943,17 +2573,22 @@ public final class ActorHoverGlanceController: ObservableObject {
             connectedNames: connectedNames,
             needsAttention: needsAttention,
             speechLevel: speechLevel,
+            expandMessage: expandMessage,
             openPanelWindow: openPanelWindow
         )
         if expandMessage {
-            state.audioMixerExpanded = false
-            state.openInPresented = false
-            state.messageExpanded = true
             interactionChanged(true)
         }
         // It was a click, not a hover: nobody will call `endHover`.
         pendingHoverActorID = nil
         watchForClose()
+    }
+
+    /// Unfolds every character there is, as a click on the face does.
+    func chooseCharacter() {
+        state.messageExpanded = false
+        state.characterExpanded = true
+        interactionChanged(true)
     }
 
     // MARK: Closing a card you opened with a click
@@ -3043,8 +2678,10 @@ public final class ActorHoverGlanceController: ObservableObject {
         dwellTask?.cancel()
         dwellTask = nil
         pendingHoverActorID = actor.id
+        lookForWindows()
 
         if state.isPresented {
+            if state.actor?.id != actor.id { state.openedByClick = false }
             presentNow(
                 actor: actor,
                 avatarKey: avatarKey,
@@ -3114,12 +2751,12 @@ public final class ActorHoverGlanceController: ObservableObject {
     }
 
     public func interactionChanged(_ interacting: Bool) {
-        let needsKeyboard = state.messageExpanded || state.renamingExpanded
+        let needsKeyboard = state.messageExpanded || state.renamingExpanded || state.characterExpanded
         panel?.allowKeyWindow = needsKeyboard
         if state.audioMixerExpanded {
-            XdiveTooltipController.shared.dismiss(recordWarmTimestamp: false)
+            TooltipController.shared.dismiss()
         }
-        if needsKeyboard {
+        if needsKeyboard, ordersPanelFront {
             panel?.makeKeyAndOrderFront(nil)
         }
         if interacting {
@@ -3134,28 +2771,14 @@ public final class ActorHoverGlanceController: ObservableObject {
     }
 
     private func refreshPanelFittingSize() {
-        guard let p = panel, let hosting = hostingViewRef else { return }
+        guard let hosting = hostingViewRef else { return }
         hosting.layoutSubtreeIfNeeded()
         let fitted = hosting.fittingSize
         guard fitted.width > 10, fitted.height > 10 else { return }
-        let measuredCard = CGSize(
+        reposition(cardSize: CGSize(
             width: max(ActorHoverGlanceCard.minWidth, ceil(fitted.width - ActorHoverGlancePlacement.shadowHorizontal * 2)),
             height: max(60, ceil(fitted.height - (ActorHoverGlancePlacement.shadowTop + ActorHoverGlancePlacement.shadowBottom)))
-        )
-        let dw = abs(measuredCard.width - lastCardSize.width)
-        let dh = abs(measuredCard.height - lastCardSize.height)
-        guard dw > 1.0 || dh > 1.0 else { return }
-        lastCardSize = measuredCard
-        let panelSize = CGSize(
-            width: measuredCard.width + ActorHoverGlancePlacement.shadowHorizontal * 2,
-            height: measuredCard.height + ActorHoverGlancePlacement.shadowTop + ActorHoverGlancePlacement.shadowBottom
-        )
-        let anchored = ActorHoverGlancePlacement.anchoredFrame(
-            existingPanelFrame: p.frame,
-            newPanelSize: panelSize,
-            flippedAbove: lastFlippedAbove
-        )
-        p.setFrame(anchored, display: true)
+        ))
     }
 
     private func startPointerWatchdog() {
@@ -3221,10 +2844,13 @@ public final class ActorHoverGlanceController: ObservableObject {
 
     /// A card belongs to one agent: its panel never outlives a move to another agent.
     private func closePanel() {
+        openInGroup?.dismissAll(recordWarmTimestamp: false)
+        openInGroup = nil
         panel?.orderOut(nil)
+        // Let go of the old card at once: it watches the same state, and would report its own size for the next AI.
+        panel?.contentView = nil
         panel = nil
         hostingViewRef = nil
-        lastFlippedAbove = false
         isPointerInsideCard = false
     }
 
@@ -3235,6 +2861,7 @@ public final class ActorHoverGlanceController: ObservableObject {
         connectedNames: Set<String>,
         needsAttention: Bool,
         speechLevel: Double,
+        expandMessage: Bool = false,
         openPanelWindow: Bool
     ) {
         let switchedActor = state.actor?.id != actor.id
@@ -3246,16 +2873,22 @@ public final class ActorHoverGlanceController: ObservableObject {
         state.needsAttention = needsAttention
         state.speechLevel = speechLevel
         if switchedActor {
-            state.thumbnail = nil
-            state.windowAppName = nil
-            state.windowTitle = nil
-            state.hasVirtualDisplay = false
+            show(pictures[actor.id])
+            state.awaitsPicture = state.thumbnail == nil && !blank.contains(actor.id) && willShowAPicture(of: actor)
             state.openInPresented = false
             state.messageExpanded = false
             state.audioMixerExpanded = false
             state.isDraggingAudioSlider = false
             state.renamingExpanded = false
+            state.characterExpanded = false
             onLoadHarnesses?(actor)
+        }
+        // Before the card is measured, so a box that opens with it is part of its first picture.
+        if expandMessage {
+            state.audioMixerExpanded = false
+            state.openInPresented = false
+            state.characterExpanded = false
+            state.messageExpanded = true
         }
         state.isPresented = true
 
@@ -3280,13 +2913,34 @@ public final class ActorHoverGlanceController: ObservableObject {
             guard let self, !Task.isCancelled, self.state.isPresented, self.state.actor?.id == actorID else {
                 return
             }
-            if let snapshot {
-                self.state.thumbnail = snapshot.image
-                self.state.windowAppName = snapshot.appName
-                self.state.windowTitle = snapshot.windowTitle
-                self.state.hasVirtualDisplay = snapshot.providerID == "virtual_display"
-            }
+            self.pictures[actorID] = snapshot
+            if snapshot == nil { self.blank.insert(actorID) } else { self.blank.remove(actorID) }
+            self.show(snapshot)
         }
+    }
+
+    private func lookForWindows() {
+        if let lastLook, lastLook.duration(to: .now) < .seconds(2) { return }
+        lastLook = .now
+        let list = listWindows
+        Task { @MainActor [weak self] in
+            let now = await Task.detached(priority: .userInitiated) { await list() }.value
+            self?.windows = now
+        }
+    }
+
+    private func willShowAPicture(of actor: ActorSeen) -> Bool {
+        let hub = ActorSurfaceStreamHub.shared
+        return hub.desktops.desktop(ownedBy: actor.id) != nil
+            || ActorSurfaceGlanceCapturer.window(of: actor, pinned: hub.attachments[actor.id], in: windows) != nil
+    }
+
+    private func show(_ picture: ActorGlanceSnapshot?) {
+        state.thumbnail = picture?.image
+        state.awaitsPicture = false
+        state.windowAppName = picture?.appName
+        state.windowTitle = picture?.windowTitle
+        state.hasVirtualDisplay = picture?.providerID == "virtual_display"
     }
 
     private func showOrUpdatePanel(anchorRect: CGRect) {
@@ -3313,26 +2967,19 @@ public final class ActorHoverGlanceController: ObservableObject {
             )
         }
 
-        // Same agent, card grew or shrank: keep its near edge still.
+        // Same agent, card grew or shrank: placed again from the same anchor, so the edge next to the AI stays still
+        // and a wider card stays centred on it.
         if let existing = panel {
             let placement = place()
-            let panelSize = placement.panelFrameAppKit.size
-            let targetFrame: CGRect
-            if placement.flippedAbove == lastFlippedAbove {
-                targetFrame = ActorHoverGlancePlacement.anchoredFrame(
-                    existingPanelFrame: existing.frame,
-                    newPanelSize: panelSize,
-                    flippedAbove: lastFlippedAbove
-                )
-            } else {
-                lastFlippedAbove = placement.flippedAbove
-                targetFrame = placement.panelFrameAppKit
-            }
-            existing.setFrame(targetFrame, display: true)
+            if state.flippedAbove != placement.flippedAbove { state.flippedAbove = placement.flippedAbove }
+            existing.setFrame(placement.panelFrameAppKit, display: true)
             if ordersPanelFront { existing.orderFront(nil) }
             return
         }
 
+        let group = ScreenLookHoverPopoverGroup.xdive()
+        group.ordersPanelFront = ordersPanelFront
+        openInGroup = group
         let hostView = ActorHoverGlanceHostView(
             state: state,
             registry: registry,
@@ -3377,10 +3024,12 @@ public final class ActorHoverGlanceController: ObservableObject {
             onRenameInline: { [weak self] actor, nextName in
                 self?.onRenameInline?(actor, nextName)
             },
-            onViewSurface: { [weak self] actor in
+            onViewSurface: onViewSurface == nil ? nil : { [weak self] actor in
                 self?.onViewSurface?(actor)
                 self?.dismissImmediately()
-            }
+            },
+            onClose: { [weak self] in self?.dismissImmediately() },
+            openInGroup: group
         )
         let hosting = NSHostingView(rootView: ScreenOpener.open("screen:xdive/actor-hover-card") { hostView })
         // Measured before it is placed, so the card opens centred on its agent at its own size.
@@ -3392,8 +3041,9 @@ public final class ActorHoverGlanceController: ObservableObject {
             )
         }
         let placement = place()
-        lastFlippedAbove = placement.flippedAbove
+        state.flippedAbove = placement.flippedAbove
         let p = ActorHoverGlancePanel(contentRect: placement.panelFrameAppKit, panelLevel: panelLevel)
+        p.appearance = appearance
         hosting.frame = CGRect(origin: .zero, size: placement.panelFrameAppKit.size)
         hosting.autoresizingMask = [.width, .height]
         p.contentView = hosting

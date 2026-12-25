@@ -5,6 +5,12 @@
     "payments": ["pay", "buy", "purchase", "checkout", "check out", "place order", "place your order", "order now", "complete order", "confirm order", "subscribe", "start subscription", "donate", "add funds", "top up", "send money", "transfer money"],
     "message_send": ["send", "post", "reply all", "publish", "tweet"]
   },
+  "return_sends": {
+    "_what": "Fields where Return sends what stands in them, by the words they are called. `with_cmd`: only cmd or control and Return sends there, alone it is a new line. `never`: whatever else it is called, nothing is sent from there.",
+    "alone": ["message", "imessage", "reply", "chat", "write a comment"],
+    "with_cmd": ["body", "post", "tweet", "add a comment", "leave a comment", "what s happening", "what s on your mind"],
+    "never": ["search", "find", "filter", "subject", "recipients", "address"]
+  },
   "starter": {
     "rules": [
       { "id": "gate-payments", "actor_scope": "*", "tool_id": "payments", "label": "Purchases & billing", "decision": "ask" },

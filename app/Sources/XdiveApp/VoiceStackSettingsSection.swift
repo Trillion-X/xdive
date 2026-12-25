@@ -1,4 +1,5 @@
 import Foundation
+import ScreenLookMacChrome
 import SwiftUI
 import XdiveClient
 import XdiveCore
@@ -480,7 +481,7 @@ struct VoiceStackSettingsSection: View {
                 }
 
                 if !voiceEngineOptions.isEmpty {
-                    ScreenLookSettingsRow(title: "Live voice engine") {
+                    SettingsRow(title: "Live voice engine") {
                         ScreenLookDropdown(
                             selection: Binding(
                                 get: { snap.active.voiceEngineId ?? snap.voiceEngines.first?.id ?? "" },
@@ -498,7 +499,7 @@ struct VoiceStackSettingsSection: View {
                     }
                 }
 
-                ScreenLookSettingsRow(title: "Ears (speech recognition)") {
+                SettingsRow(title: "Ears (speech recognition)") {
                     ScreenLookDropdown(
                         selection: Binding(
                             get: { snap.active.sttEngineId ?? snap.sttEngines.first?.id ?? "" },
@@ -515,7 +516,7 @@ struct VoiceStackSettingsSection: View {
                     )
                 }
 
-                ScreenLookSettingsRow(title: "Voice (speech engine)") {
+                SettingsRow(title: "Voice (speech engine)") {
                     ScreenLookDropdown(
                         selection: Binding(
                             get: { snap.active.ttsEngineId ?? snap.ttsEngines.first?.id ?? "" },
@@ -537,7 +538,7 @@ struct VoiceStackSettingsSection: View {
                     )
                 }
 
-                ScreenLookSettingsRow(title: "Speaker voice") {
+                SettingsRow(title: "Speaker voice") {
                     ScreenLookDropdown(
                         selection: Binding(
                             get: {
@@ -560,7 +561,7 @@ struct VoiceStackSettingsSection: View {
                     )
                 }
 
-                ScreenLookSettingsRow(title: "Language") {
+                SettingsRow(title: "Language") {
                     ScreenLookDropdown(
                         selection: Binding(
                             get: {
@@ -582,7 +583,7 @@ struct VoiceStackSettingsSection: View {
                     )
                 }
 
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: "When AI can interrupt you",
                     subtitle: selectedInterruptionMode?.description
                 ) {
@@ -602,7 +603,7 @@ struct VoiceStackSettingsSection: View {
                     )
                 }
 
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: "Custom engine",
                     subtitle: "Add any local or OpenAI-compatible voice, TTS, or STT engine into JSON"
                 ) {
@@ -668,7 +669,7 @@ struct VoiceStackSettingsSection: View {
                     .padding(.vertical, 6)
                 }
             } else {
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: store.errorMessage ?? "Loading voice options…",
                     subtitle: store.errorMessage == nil ? nil : "Make sure xdive is running to change ears, voice, or interruption mode."
                 ) {

@@ -12,7 +12,7 @@ import XdiveCore
 @Suite("Stickers & Stretchy Pointing Arm")
 struct StickersAndStretchyArmTests {
 
-    @Test("Open-DATA viral sticker packs load 48 crisp alpha=0 PNGs with zero corporate slop")
+    @Test("Open-DATA viral sticker packs load 48 crisp see-through pictures with zero corporate slop")
     func starterCatalogLoadsTransparentPNGs() throws {
         let entries = StickerCatalog.entries
         #expect(entries.count == 48)
@@ -132,10 +132,17 @@ struct StickersAndStretchyArmTests {
         #expect(tiny.height >= StickerPlacement.minEdge)
     }
 
+    /// Ours were PNGs once. A sticker placed then, here or on a friend's Mac, still asks for that name.
+    @Test func anOldLinkFindsItsPicture() throws {
+        let now = try #require(StickerCatalog.rawImageData(for: "/api/stickers/asset/y2k-chrome-3d/y2k-soap-bubble.webp"))
+        #expect(StickerCatalog.rawImageData(for: "http://127.0.0.1:4777/api/stickers/asset/y2k-chrome-3d/y2k-soap-bubble.png") == now)
+    }
+
     @Test("Drag-drop file extraction and Cmd+V pasteboard PNG extraction")
     func dragDropAndPasteboardExtraction() throws {
         let bubble = try #require(StickerCatalog.entry(idOrSlug: "y2k-chrome-3d:y2k-soap-bubble"))
-        let pngData = try #require(StickerCatalog.rawImageData(for: bubble.id))
+        let picture = try #require(StickerCatalog.image(for: bubble)?.tiffRepresentation)
+        let pngData = try #require(NSBitmapImageRep(data: picture)?.representation(using: .png, properties: [:]))
 
         // 1. File URL extraction (.png)
         let tmp = FileManager.default.temporaryDirectory
@@ -404,6 +411,11 @@ struct StickersAndStretchyArmTests {
                     onResize: { _ in },
                     onDelete: {}
                 )
+                .background {
+                    if let image = StickerCatalog.image(for: s.src) {
+                        Image(nsImage: image).resizable().aspectRatio(contentMode: .fit).rotationEffect(.degrees(s.rotationDegrees))
+                    }
+                }
                 .position(x: s.origin.x + s.size.width * 0.5, y: s.origin.y + s.size.height * 0.5)
             }
 
@@ -488,22 +500,11 @@ struct StickersAndStretchyArmTests {
 
     // MARK: - Phase 2.6: Canonical Screen Look Media Picker Tabs + Direct Sticker Manipulation Without Draw Mode
 
-    @Test("Media picker tab bar matches canonical Screen Look segmented control metrics with zero red fill")
+    @Test("The sticker picker has its four tabs, in light and dark")
     @MainActor
-    func mediaPickerTabBarUsesCanonicalScreenLookSegmentedControl() throws {
-        typealias M = StickerGifMemePickerView.MediaPickerTabBarMetrics
-        #expect(M.trackInset == 2)
-        #expect(M.segmentSpacing == 2)
-        #expect(M.trackHeight == 28)
-        #expect(M.thumbHeight == 24)
-        #expect(M.trackCornerRadius == Theme.Radius.button)
-        #expect(M.thumbCornerRadius == Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 2))
-        #expect(M.usesRedAccentFill == false)
-
-        // All 4 tabs stay intact in canonical order
+    func thePickerHasItsFourTabs() throws {
         #expect(StickerMediaPickerTab.allCases.map(\.title) == ["GIFs", "Memes", "Y2K 3D", "Unhinged"])
 
-        // Verify light & dark rendering completes cleanly with TactileButtonFace selected thumb
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let picker = StickerGifMemePickerView(
                 daemonBaseURL: "http://127.0.0.1:8765",
@@ -520,9 +521,9 @@ struct StickersAndStretchyArmTests {
         }
     }
 
-    @Test("StickerOverlayWindow stays 100% click-through on empty screen while enabling direct hover/drag/delete over placed stickers without Draw Mode")
+    @Test("StickerOverlayWindow rests click-through between the screen layer's two levels and takes the pointer only when told")
     @MainActor
-    func directStickerHitTestingAndClickThroughWithoutDrawMode() throws {
+    func stickerWindowRestsClickThrough() throws {
         let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1440, heightPt: 900, scale: 2)
         let win = StickerOverlayWindow(display: display, mainHeight: 900)
         #expect(win.ignoresMouseEvents == true)
@@ -532,84 +533,7 @@ struct StickersAndStretchyArmTests {
         #expect(win.level.rawValue > ScreenLayerPanel.restingLevel.rawValue)
         #expect(win.level.rawValue < ScreenLayerPanel.interactiveLevel.rawValue)
 
-        let bottomSticker = StickerPlacement(
-            id: "sticker:bottom",
-            title: "Let Him Cook",
-            src: "unhinged-meme-stickers:meme-let-him-cook",
-            origin: CGPoint(x: 200, y: 200),
-            size: CGSize(width: 168, height: 168)
-        )
-        let topMeme = StickerPlacement(
-            id: "meme:agent-1",
-            title: "Agent Meme",
-            src: "http://127.0.0.1:8765/api/stickers/cache/agent-meme.gif",
-            madeBy: "actor:claude",
-            origin: CGPoint(x: 280, y: 240),
-            size: CGSize(width: 180, height: 160),
-            mime: "image/gif"
-        )
-        let placed = [bottomSticker, topMeme]
-
-        // 1. Empty desktop pixels remain 100% click-through
-        let hitsEmpty = StickerOverlayHitTest.shouldCaptureMouseEvents(
-            pointer: CGPoint(x: 40, y: 40),
-            stickers: placed,
-            isDraggingOrResizing: false,
-            isDrawModeActive: false
-        )
-        #expect(hitsEmpty == false)
-
-        // 2. Empty sticker list is always 100% click-through
-        let hitsWhenNone = StickerOverlayHitTest.shouldCaptureMouseEvents(
-            pointer: CGPoint(x: 250, y: 250),
-            stickers: [],
-            isDraggingOrResizing: false,
-            isDrawModeActive: false
-        )
-        #expect(hitsWhenNone == false)
-
-        // 3. Hovering directly over an agent-placed meme captures mouse WITHOUT Draw Mode
-        let hitsMemeBody = StickerOverlayHitTest.shouldCaptureMouseEvents(
-            pointer: CGPoint(x: 340, y: 300),
-            stickers: placed,
-            isDraggingOrResizing: false,
-            isDrawModeActive: false
-        )
-        #expect(hitsMemeBody == true)
-        #expect(StickerOverlayHitTest.hitStickerID(at: CGPoint(x: 340, y: 300), stickers: placed) == "meme:agent-1")
-
-        // 4. Hovering onto the top-right corner ✕ delete pill (slightly outside image bounds) keeps capture alive
-        let cornerDeletePoint = CGPoint(x: topMeme.origin.x + topMeme.size.width + 8, y: topMeme.origin.y - 8)
-        #expect(
-            StickerOverlayHitTest.shouldCaptureMouseEvents(
-                pointer: cornerDeletePoint,
-                stickers: placed,
-                isDraggingOrResizing: false,
-                isDrawModeActive: false
-            ) == true
-        )
-
-        // 5. Active drag never drops capture even if pointer briefly races ahead of frame
-        #expect(
-            StickerOverlayHitTest.shouldCaptureMouseEvents(
-                pointer: CGPoint(x: 900, y: 700),
-                stickers: placed,
-                isDraggingOrResizing: true,
-                isDrawModeActive: false
-            ) == true
-        )
-
-        // 6. Full Draw Mode active yields cleanly to ScreenLayerPanel.interactiveLevel
-        #expect(
-            StickerOverlayHitTest.shouldCaptureMouseEvents(
-                pointer: CGPoint(x: 340, y: 300),
-                stickers: placed,
-                isDraggingOrResizing: false,
-                isDrawModeActive: true
-            ) == false
-        )
-
-        // 7. Pointer capture toggles window ignoresMouseEvents cleanly
+        // Pointer capture toggles window ignoresMouseEvents cleanly
         win.applyPointerCapture(true)
         #expect(win.ignoresMouseEvents == false)
         #expect(win.canBecomeKey == true)
@@ -620,14 +544,12 @@ struct StickersAndStretchyArmTests {
         #expect(win.canBecomeKey == false)
     }
 
-    @Test("Direct sticker/meme removal, drag-move, resize, and agent-item sync hit canonical daemon REST endpoints")
+    @Test("A pushed sticker row is taken, and removing, moving and resizing it hit the service's REST endpoints")
     @MainActor
     func directStickerDeleteMoveResizeAndDaemonSync() async throws {
         var recordedRequests: [(method: String, url: String, body: [String: Any]?)] = []
 
-        let daemonItemsPayload: [String: Any] = [
-            "ok": true,
-            "items": [
+        let pushed: [[String: Any]] = [
                 [
                     "id": "meme:agent/42",
                     "kind": "meme",
@@ -651,9 +573,7 @@ struct StickersAndStretchyArmTests {
                     "y": 50.0,
                     "data": ["text": "hello"],
                 ],
-            ],
         ]
-        let daemonItemsJSON = try JSONSerialization.data(withJSONObject: daemonItemsPayload)
 
         let controller = StickerDirectOverlayController(
             daemonBaseURL: "http://127.0.0.1:8765",
@@ -664,9 +584,6 @@ struct StickersAndStretchyArmTests {
                     url: req.url?.absoluteString ?? "",
                     body: parsedBody
                 ))
-                if req.httpMethod == "GET" {
-                    return (daemonItemsJSON, 200)
-                }
                 return (Data("{\"ok\":true}".utf8), 200)
             }
         )
@@ -674,8 +591,9 @@ struct StickersAndStretchyArmTests {
         var locallyRemoved: [String] = []
         controller.onLocalRemove = { locallyRemoved.append($0) }
 
-        // 1. Daemon sync picks up agent-placed meme items (and ignores non-media text notes)
-        await controller.refreshFromDaemon()
+        // 1. A pushed row becomes a sticker (a text note does not). No display here, so no window opens.
+        controller.displays = { [] }
+        for row in pushed { controller.show(row) }
         #expect(controller.stickers.count == 1)
         let synced = try #require(controller.stickers.first)
         #expect(synced.id == "meme:agent/42")

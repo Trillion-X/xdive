@@ -5,12 +5,17 @@ import Testing
 import XdiveCore
 @testable import XdiveClient
 
-private final class MockVirtualDisplayBackend: VirtualDisplayBackend, @unchecked Sendable {
+final class MockVirtualDisplayBackend: VirtualDisplayBackend, @unchecked Sendable {
     private let lock = NSLock()
     var available: Bool
     var nextDisplayID: CGDirectDisplayID = 9001
     var createdSpecs: [String: VirtualDisplaySpec] = [:]
     var destroyedIDs: [CGDirectDisplayID] = []
+    /// How often macOS still ignores where it should stand.
+    var ignores = 0
+    private(set) var asks = 0
+    func standAside(_ handles: [VirtualDisplayHandle]) -> Bool { lock.withLock { ignores == 0 } }
+    func putAside(_ handles: [VirtualDisplayHandle]) { lock.withLock { (ignores, asks) = (max(0, ignores - 1), asks + 1) } }
     var terminationHandlers: [String: @Sendable () -> Void] = [:]
 
     init(available: Bool = true) {
@@ -45,6 +50,10 @@ private final class MockVirtualDisplayBackend: VirtualDisplayBackend, @unchecked
         lock.lock()
         destroyedIDs.append(handle.displayID)
         lock.unlock()
+    }
+
+    func resize(_ handle: VirtualDisplayHandle, width: UInt32, height: UInt32) -> VirtualDisplayHandle? {
+        VirtualDisplayHandle(actorID: handle.actorID, displayID: handle.displayID, spec: VirtualDisplaySpec(name: handle.spec.name, width: width, height: height, serialNumber: handle.spec.serialNumber))
     }
 
     func simulateTermination(actorID: String) {
@@ -191,54 +200,6 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
         #expect(CoreGraphicsVirtualDisplayBackend.shared.isAvailable == AIDesktops.areOn)
     }
 
-    /// Too many screens that come and go hold up the whole Mac (Dec 24 2026). When they are ready, `ai-desktops.json` says so and
-    /// this test goes.
-    @Test func noReleaseMakesAScreenBeforeDesktopsAreReady() {
-        let mac = CoreGraphicsVirtualDisplayBackend()
-        #expect(!AIDesktops.areOn && !mac.isAvailable)
-        #expect(mac.createDisplay(actorID: "nova", spec: VirtualDisplaySpec(name: "x", width: 1280, height: 800, serialNumber: 1)) == nil)
-    }
-
-    @MainActor
-    @Test func virtualDisplayPoolEnforcesCapacityIdempotencyAndFullCleanup() throws {
-        let backend = MockVirtualDisplayBackend(available: true)
-        let pool = ActorVirtualDisplayPool(backend: backend, maxDisplays: 2)
-
-        let a1 = ActorSeen(id: "present:builder", name: "Builder", voice: "af_heart", working_on: "SwiftUI", speaking: false, provider: "claude", on_call: true)
-        let a2 = ActorSeen(id: "present:qa", name: "QA", voice: "am_adam", working_on: "Tests", speaking: false, provider: "openai", on_call: true)
-        let a3 = ActorSeen(id: "present:ops", name: "Ops", voice: nil, working_on: "Deploy", speaking: false, provider: "antigravity", on_call: true)
-
-        let h1 = try #require(pool.attach(for: a1))
-        let h1Again = try #require(pool.attach(for: a1))
-        #expect(h1.displayID == h1Again.displayID, "Re-attaching the same actor must be idempotent")
-        #expect(h1.spec.serialNumber == VirtualDisplaySpec.deterministicSerial(for: a1.id))
-        #expect(h1.spec.name == "xdive · Builder")
-
-        let h2 = try #require(pool.attach(for: a2))
-        #expect(h2.displayID != h1.displayID)
-        #expect(pool.activeCount == 2)
-
-        // Cap reached (maxDisplays == 2)
-        #expect(pool.attach(for: a3) == nil)
-
-        // Detach frees slot and invalidates handle
-        pool.detach(actorID: a1.id)
-        #expect(h1.isActive == false)
-        #expect(pool.activeCount == 1)
-        #expect(backend.destroyedIDs == [h1.displayID])
-
-        // Now a3 can attach cleanly
-        let h3 = try #require(pool.attach(for: a3))
-        #expect(pool.activeCount == 2)
-
-        // detachAll releases every remaining display cleanly
-        pool.detachAll()
-        #expect(pool.activeCount == 0)
-        #expect(h2.isActive == false)
-        #expect(h3.isActive == false)
-        #expect(Set(backend.destroyedIDs) == Set([h1.displayID, h2.displayID, h3.displayID]))
-    }
-
     @Test func windowMatcherBatchDisambiguatesMultipleActorsAndHonorsPinsWithoutStealingWindows() {
         let xdiveActor = ActorSeen(id: "a1", name: "Claude Code in xdive", voice: nil, working_on: "Editing SwiftUI", speaking: false, provider: "claude", on_call: true)
         let rustActor = ActorSeen(id: "a2", name: "Codex in trillion-rust", voice: nil, working_on: "Cargo test", speaking: false, provider: "openai", on_call: true)
@@ -267,7 +228,7 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
     @MainActor
     @Test func streamHubStreamsVirtualDisplaysAndIsolatedWindowsAndFallsBackHonestlyWithZeroFakeFrames() async throws {
         let vdBackend = MockVirtualDisplayBackend(available: true)
-        let pool = ActorVirtualDisplayPool(backend: vdBackend, maxDisplays: 4)
+        let desktops = AIDesktops(backend: vdBackend, places: FakePlaces(anyScreen: CGRect(x: -1280, y: 0, width: 1280, height: 800)), mover: FakeMover())
         let windowCand = ActorSurfaceWindowCandidate(
             windowID: 101,
             appName: "Ghostty",
@@ -276,30 +237,27 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
             bounds: CGRect(x: 0, y: 0, width: 1100, height: 740)
         )
         let capBackend = MockCaptureBackend(screenRecordingGranted: true, candidates: [windowCand])
-        let hub = ActorSurfaceStreamHub(virtualDisplays: pool, captureBackend: capBackend)
+        let hub = ActorSurfaceStreamHub(desktops: desktops, captureBackend: capBackend)
 
         let virtualActor = ActorSeen(id: "present:v1", name: "Isolated Builder", voice: nil, working_on: "Testing isolated display", speaking: false, provider: "claude", on_call: true)
         let windowActor = ActorSeen(id: "present:w1", name: "Codex in trillion-rust", voice: nil, working_on: "Running cargo test", speaking: false, provider: "openai", on_call: true)
         let unattachedActor = ActorSeen(id: "present:u1", name: "Voice Helper", voice: "af_heart", working_on: "Drafting summary", speaking: true, provider: nil, on_call: true)
 
-        // Attach an isolated off-screen virtual display to `virtualActor`
-        let att = try #require(hub.attachVirtualDisplay(for: virtualActor))
-        #expect(att.providerID == "virtual_display")
-        #expect(att.isolatesUserDesktop == true)
-        #expect(hub.hasVirtualDisplay(for: virtualActor.id) == true)
+        let desk = desktops.open(name: "Builder", ownerID: virtualActor.id)
+        #expect(await desktops.ready(desk) != nil)
 
         // Before viewer opens: strictly 0 Hz (0 active streams)
         #expect(hub.activeStreamCount == 0)
 
         // Open multi-actor live view
-        hub.setActiveTargets([virtualActor, windowActor, unattachedActor], tierID: "live", maxEdgePx: 640, targetFPS: 8)
+        hub.setActiveTargets([windowActor, unattachedActor], desktops: [desk], tierID: "live", maxEdgePx: 640, targetFPS: 8)
         for _ in 0..<40 where hub.activeStreamCount < 2 || hub.feedStates[unattachedActor.id] == nil {
             try await Task.sleep(for: .milliseconds(15))
         }
 
         #expect(hub.activeStreamCount == 2)
-        #expect(hub.feedStates[virtualActor.id]?.providerID == "virtual_display")
-        #expect(hub.feedStates[virtualActor.id]?.isIsolatedDesktop == true)
+        #expect(hub.feedStates[desk]?.providerID == "virtual_display")
+        #expect(hub.feedStates[desk]?.isIsolatedDesktop == true)
         #expect(hub.feedStates[windowActor.id]?.providerID == "desktop_independent_window")
         #expect(hub.feedStates[unattachedActor.id]?.providerID == "activity_canvas")
         #expect(hub.feedStates[unattachedActor.id]?.fallbackReason != nil)
@@ -309,13 +267,13 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
         let vdImg = try makeSyntheticImage(width: 640, height: 400)
         let winImg = try makeSyntheticImage(width: 600, height: 380)
         capBackend.emitFrame(ActorSurfaceFrame(
-            actorID: virtualActor.id,
+            actorID: desk,
             providerID: "virtual_display",
             image: vdImg,
             appName: "Virtual Display",
-            windowTitle: att.label,
+            windowTitle: "Builder",
             windowID: 0,
-            displayID: att.displayID,
+            displayID: desktops[desk]?.displayID,
             isIsolatedSurface: true
         ))
         capBackend.emitFrame(ActorSurfaceFrame(
@@ -329,14 +287,12 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
             isIsolatedSurface: true
         ))
 
-        for _ in 0..<40 where hub.frames[virtualActor.id] == nil || hub.frames[windowActor.id] == nil {
+        for _ in 0..<40 where hub.frames[desk] == nil || hub.frames[windowActor.id] == nil {
             try await Task.sleep(for: .milliseconds(15))
         }
 
-        #expect(hub.feedStates[virtualActor.id]?.isLiveStreaming == true)
-        #expect(hub.feedStates[virtualActor.id]?.badgeText == "Isolated Display")
+        #expect(hub.feedStates[desk]?.isLiveStreaming == true)
         #expect(hub.feedStates[windowActor.id]?.isLiveStreaming == true)
-        #expect(hub.feedStates[windowActor.id]?.badgeText == "Live Window")
         // Not about freshness: on a busy Mac more than the usual two seconds can pass since the picture.
         #expect(hub.latestSnapshot(for: virtualActor.id, maxAgeSeconds: 600)?.providerID == "virtual_display")
         #expect(hub.latestSnapshot(for: virtualActor.id, maxAgeSeconds: -1) == nil, "An old picture is not handed out")
@@ -346,13 +302,12 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
             for: virtualActor,
             connectedNames: [virtualActor.name],
             windowAppName: "Virtual Display",
-            windowTitle: att.label,
+            windowTitle: "Builder",
             hasLiveThumbnail: true,
             hasVirtualDisplay: true
         )
         #expect(proj.surfaceProviderID == "virtual_display")
         #expect(proj.surfaceProviderLabel == "Virtual Display")
-        #expect(proj.contextIcon == "display")
 
         // Window disconnect clears stale frame honestly
         capBackend.emitEnded(actorID: windowActor.id, reason: "Attached window closed or unavailable")
@@ -363,30 +318,31 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
         #expect(hub.feedStates[windowActor.id]?.providerID == "activity_canvas")
 
         // Switching to single focused PiP upgrades resolution & FPS
-        hub.setActiveTargets([virtualActor], tierID: "live", maxEdgePx: 1280, targetFPS: 30)
-        for _ in 0..<40 where !capBackend.hasStart(actorID: virtualActor.id, maxEdgePx: 1280, maxFPS: 30) {
+        hub.setActiveTargets([], desktops: [desk], tierID: "live", maxEdgePx: 1280, targetFPS: 30)
+        for _ in 0..<40 where !capBackend.hasStart(actorID: desk, maxEdgePx: 1280, maxFPS: 30) {
             try await Task.sleep(for: .milliseconds(15))
         }
-        let upgraded = capBackend.hasStart(actorID: virtualActor.id, maxEdgePx: 1280, maxFPS: 30)
+        let upgraded = capBackend.hasStart(actorID: desk, maxEdgePx: 1280, maxFPS: 30)
         #expect(upgraded == true)
 
         // Closing viewer stops all streams (strictly 0 Hz dormant)
         hub.stopAll()
         #expect(hub.activeStreamCount == 0)
-        #expect(hub.feedStates[virtualActor.id]?.status == .dormant)
+        #expect(hub.feedStates[desk]?.status == .dormant)
 
         // Shutdown destroys all allocated virtual displays cleanly
         hub.shutdown()
-        #expect(pool.activeCount == 0)
+        #expect(desktops.all.isEmpty)
+        #expect(hub.frames[desk] != nil, "The last picture stays until the desktop is gone")
         #expect(vdBackend.destroyedIDs.count == 1)
     }
 
     @MainActor
     @Test func streamHubHonorsMissingScreenRecordingPermissionWithoutStartingStreams() async throws {
         let vdBackend = MockVirtualDisplayBackend(available: true)
-        let pool = ActorVirtualDisplayPool(backend: vdBackend, maxDisplays: 2)
+        let desktops = AIDesktops(backend: vdBackend, places: FakePlaces(), mover: FakeMover())
         let capBackend = MockCaptureBackend(screenRecordingGranted: false, candidates: [])
-        let hub = ActorSurfaceStreamHub(virtualDisplays: pool, captureBackend: capBackend)
+        let hub = ActorSurfaceStreamHub(desktops: desktops, captureBackend: capBackend)
 
         let actor = ActorSeen(id: "present:a1", name: "Builder", voice: nil, working_on: "Coding", speaking: false, provider: "claude", on_call: true)
         hub.setActiveTargets([actor], tierID: "live", maxEdgePx: 720, targetFPS: 12)
@@ -401,70 +357,38 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
         #expect(hub.feedStates[actor.id]?.fallbackReason?.contains("Screen Recording") == true)
     }
 
-    @Test func virtualDisplayBoundsWaitPollsUntilCoreGraphicsReportsNonZeroBounds() {
-        var polls = 0
-        let resolved = ClientSession.waitForDisplayBounds(
-            displayID: 4242,
-            maxWaitSeconds: 0.2,
-            pollIntervalUs: 1_000,
-            boundsProvider: { _ in
-                polls += 1
-                if polls < 4 {
-                    return .zero
-                }
-                return CGRect(x: 1512, y: 0, width: 1280, height: 800)
-            }
-        )
-        #expect(polls == 4)
-        #expect(resolved == CGRect(x: 1512, y: 0, width: 1280, height: 800))
-    }
-
-    @Test func virtualDisplayWindowFrameInsetsBelowMenuBarAndEnforcesMinSize() {
-        let standard = ClientSession.virtualDisplayWindowFrame(
-            for: CGRect(x: 1512, y: 0, width: 1280, height: 800)
-        )
-        #expect(standard.origin == CGPoint(x: 1512, y: 32))
-        #expect(standard.size == CGSize(width: 1280, height: 768))
-
-        let compact = ClientSession.virtualDisplayWindowFrame(
-            for: CGRect(x: 2000, y: 100, width: 600, height: 490)
-        )
-        #expect(compact.origin == CGPoint(x: 2000, y: 132))
-        #expect(compact.size == CGSize(width: 640, height: 480))
-    }
-
     @Test func newWindowMenuItemPriorityMatchesFileNewWindowAndExcludesPrivateOrTabItems() {
-        let exactFile = ClientSession.newWindowMenuItemPriority(
+        let exactFile = AXWindowMover.newWindowMenuItemPriority(
             title: "New Window",
             cmdChar: "N",
             cmdModifiers: 0,
             topMenuTitle: "File"
         )
-        let finderWin = ClientSession.newWindowMenuItemPriority(
+        let finderWin = AXWindowMover.newWindowMenuItemPriority(
             title: "New Finder Window",
             cmdChar: "N",
             cmdModifiers: 0,
             topMenuTitle: "File"
         )
-        let cmdNFallback = ClientSession.newWindowMenuItemPriority(
+        let cmdNFallback = AXWindowMover.newWindowMenuItemPriority(
             title: "New Document…",
             cmdChar: "N",
             cmdModifiers: 0,
             topMenuTitle: "File"
         )
-        let privateWin = ClientSession.newWindowMenuItemPriority(
+        let privateWin = AXWindowMover.newWindowMenuItemPriority(
             title: "New Private Window",
             cmdChar: "N",
             cmdModifiers: 1,
             topMenuTitle: "File"
         )
-        let incognitoWin = ClientSession.newWindowMenuItemPriority(
+        let incognitoWin = AXWindowMover.newWindowMenuItemPriority(
             title: "New Incognito Window",
             cmdChar: "N",
             cmdModifiers: 1,
             topMenuTitle: "File"
         )
-        let newTab = ClientSession.newWindowMenuItemPriority(
+        let newTab = AXWindowMover.newWindowMenuItemPriority(
             title: "New Tab",
             cmdChar: "T",
             cmdModifiers: 0,

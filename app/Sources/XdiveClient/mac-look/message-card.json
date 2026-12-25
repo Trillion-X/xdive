@@ -1,0 +1,267 @@
+{
+  "width": 356,
+  "cornerRadius": 14,
+  "padding": {
+    "leading": 9,
+    "trailing": 11,
+    "vertical": 10
+  },
+  "accent": {
+    "width": 3,
+    "leading": 7,
+    "vertical": 10,
+    "tones": {
+      "info": "sky",
+      "good": "landed",
+      "bad": "cutaway",
+      "attention": "hold",
+      "quiet": "ink_3"
+    }
+  },
+  "surface": {
+    "glass": "popover_glass_backing",
+    "glassOpacity": 0.92,
+    "sheen": {
+      "light": "#FFFFFF@0.45",
+      "dark": "#FFFFFF@0.055"
+    },
+    "material": false,
+    "shadowsOnBackground": false,
+    "clipsFill": true
+  },
+  "shadows": [
+    {
+      "radius": 16,
+      "y": 8,
+      "colour": {
+        "light": "#000000@0.16",
+        "dark": "#000000@0.46"
+      }
+    },
+    {
+      "radius": 2,
+      "y": 1,
+      "colour": {
+        "light": "#000000@0.09",
+        "dark": "#000000@0.34"
+      }
+    }
+  ],
+  "backCardShadowFactor": 0.25,
+  "peek": {
+    "maxVisible": 3,
+    "offset": 14,
+    "scaleStep": 0.05,
+    "minScale": 0.9,
+    "opacities": [
+      1,
+      0.88,
+      0.72
+    ]
+  },
+  "stackSpacing": 10,
+  "stackMotion": {
+    "spring": {
+      "response": 0.44,
+      "damping": 1
+    }
+  },
+  "foldMotion": {
+    "spring": {
+      "response": 0.44,
+      "damping": 1
+    }
+  },
+  "enter": {
+    "offsetX": 0,
+    "scale": 0.96,
+    "motion": {
+      "spring": {
+        "response": 0.44,
+        "damping": 1
+      }
+    }
+  },
+  "swipe": {
+    "enabled": true,
+    "minimumDistance": 6,
+    "axisRatio": 1.15,
+    "commitFraction": 0.35,
+    "commitCap": 80,
+    "projectedCommit": 110,
+    "exitExtra": 40,
+    "exitSeconds": 0.19,
+    "exitMotion": {
+      "curve": {
+        "x1": 0.4,
+        "y1": 0,
+        "x2": 0.2,
+        "y2": 1,
+        "seconds": 0.24
+      }
+    },
+    "rubberCap": 24,
+    "rubberScale": 36,
+    "springBack": {
+      "spring": {
+        "response": 0.32,
+        "damping": 1
+      }
+    },
+    "fadeStart": 12,
+    "fadeTravel": 140,
+    "fadeFloor": 0.35
+  },
+  "header": {
+    "size": 12,
+    "weight": "semibold",
+    "colour": "ink"
+  },
+  "titleLine": {
+    "size": 11,
+    "weight": "semibold",
+    "colour": "ink_2"
+  },
+  "body": {
+    "size": 12.5,
+    "weight": "regular",
+    "colour": "ink"
+  },
+  "bodyLines": {
+    "collapsed": 2,
+    "expanded": 3
+  },
+  "chip": {
+    "text": {
+      "size": 10,
+      "weight": "semibold",
+      "colour": "ink_2"
+    },
+    "height": 17,
+    "horizontalPadding": 5.5,
+    "cornerRadius": 6,
+    "fillOpacity": 0.16
+  },
+  "picture": {
+    "size": 20
+  },
+  "button": {
+    "height": 24,
+    "horizontalPadding": 9,
+    "cornerRadius": 8,
+    "spacing": 6,
+    "topInset": 0,
+    "label": {
+      "size": 11,
+      "weight": "semibold",
+      "colour": "ink"
+    },
+    "ink": {
+      "primary": "#FFFFFF",
+      "secondary": "ink",
+      "danger": "cutaway"
+    }
+  },
+  "iconButton": {
+    "size": 22,
+    "symbolSize": 10,
+    "symbolWeight": "semibold",
+    "cornerRadius": 6,
+    "rest": "glass_well",
+    "hover": "glass_hover",
+    "ink": "ink_2",
+    "inkHover": "ink",
+    "danger": "cutaway"
+  },
+  "reply": {
+    "wellCornerRadius": 8,
+    "wellFill": "glass_well",
+    "wellPadding": 7,
+    "wellSpacing": 5,
+    "fieldSpacing": 6,
+    "fieldHeight": 26,
+    "fieldCornerRadius": 6,
+    "fieldFill": "glass_hover",
+    "fieldPadding": 8,
+    "text": {
+      "size": 12,
+      "weight": "regular",
+      "colour": "ink"
+    },
+    "placeholder": {
+      "size": 12,
+      "weight": "regular",
+      "colour": "ink_3"
+    },
+    "name": {
+      "size": 10.5,
+      "weight": "semibold",
+      "colour": "ink_2"
+    },
+    "hint": {
+      "size": 10,
+      "weight": "medium",
+      "colour": "ink_3"
+    },
+    "statusHeight": 32,
+    "sending": {
+      "spacing": 5,
+      "padding": 7,
+      "symbolSize": 11,
+      "text": { "size": 11, "weight": "medium", "colour": "ink_2" }
+    },
+    "sent": {
+      "spacing": 5,
+      "padding": 7,
+      "symbol": "checkmark.circle.fill",
+      "symbolSize": 12,
+      "text": { "size": 11, "weight": "medium", "colour": "landed" }
+    },
+    "failed": {
+      "spacing": 5,
+      "padding": 7,
+      "symbol": "exclamationmark.triangle.fill",
+      "symbolSize": 11,
+      "text": { "size": 11, "weight": "medium", "colour": "cutaway" }
+    },
+    "sentFill": "landed_soft",
+    "failedFill": "cutaway@0.14",
+    "focusDelaySeconds": 0.04,
+    "fadesIn": false
+  },
+  "ring": {
+    "size": 24,
+    "inset": 2,
+    "lineWidth": 2.2,
+    "track": {
+      "light": "#000000@0.14",
+      "dark": "#FFFFFF@0.14"
+    },
+    "tint": "hold",
+    "number": {
+      "size": 9.5,
+      "weight": "semibold",
+      "colour": "ink_2"
+    }
+  },
+  "words": {
+    "dismiss": "Dismiss alert",
+    "dismissTimed": "Dismiss alert",
+    "send": "Send",
+    "retry": "Retry",
+    "cancelReply": "Cancel reply",
+    "escapeHint": "Esc to cancel",
+    "sending": "Sending…",
+    "sent": "Sent ✓",
+    "repeatMark": "×"
+  },
+  "gap": 6,
+  "nameSpacing": 4,
+  "compact": {
+    "spacing": 10,
+    "gap": 2,
+    "buttonSpacing": 5,
+    "title": { "size": 12.5, "weight": "semibold", "colour": "ink" },
+    "detail": { "size": 11.5, "weight": "regular", "colour": "ink_2" }
+  }
+}

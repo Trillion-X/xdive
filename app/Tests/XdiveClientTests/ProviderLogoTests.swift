@@ -82,31 +82,31 @@ import Testing
 
     @MainActor
     @Test func openDataDrivenProviderBrandHandlesUnseenProvidersWithoutClosedEnum() throws {
-        // Any provider added to byo-providers.json (or future provider) resolves cleanly to an open ID,
-        // never collapsed to .custom, with deterministic display name, monogram, and rendered badge pixels.
-        let unseen: [(raw: String, expectedId: String, expectedMonogram: String)] = [
-            ("mistral", "mistral", "MI"),
-            ("together", "together", "TA"),
-            ("fireworks", "fireworks", "FA"),
-            ("xai", "xai", "XA"),
-            ("holo4-local", "holo4-local", "HL"),
-            ("hcompany-api", "hcompany-api", "HA"),
-            ("Perplexity Labs", "perplexity-labs", "PL"),
+        // Any provider added to byo-providers.json (or future provider) keeps its own id, never `.custom`, and with no
+        // logo of it anywhere gets the plain symbol, never letters.
+        let unseen: [(raw: String, expectedId: String)] = [
+            ("mistral", "mistral"),
+            ("together", "together"),
+            ("fireworks", "fireworks"),
+            ("xai", "xai"),
+            ("holo4-local", "holo4-local"),
+            ("hcompany-api", "hcompany-api"),
+            ("Perplexity Labs", "perplexity-labs"),
         ]
         for item in unseen {
             let brand = try #require(ProviderBrand.resolve(item.raw))
             #expect(brand.rawValue == item.expectedId)
             #expect(brand != .custom)
-            #expect(brand.monogram == item.expectedMonogram)
             #expect(brand.assetName(isDark: true) == nil)
             #expect(ProviderBrand.infer(actorId: "actor:any:1", explicitProvider: item.raw) == brand)
+            #expect(AppIcons.shared.source(of: item.raw) == .symbol)
 
             for scheme in [ColorScheme.dark, ColorScheme.light] {
                 let view = ProviderLogoView(provider: item.raw, size: 22)
                     .environment(\.colorScheme, scheme)
                 let renderer = ImageRenderer(content: view)
                 renderer.scale = 2
-                let cg = try #require(renderer.cgImage, "failed rendering monogram badge for \(item.raw) in \(scheme)")
+                let cg = try #require(renderer.cgImage, "failed rendering \(item.raw) in \(scheme)")
                 #expect(cg.width >= 44 && cg.height >= 44)
             }
         }

@@ -164,24 +164,8 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
     }
 
     @MainActor
-    @Test func canopySwitchMatchesConcentricRoundedSquareGeometry() {
+    @Test func canopySwitchTrackRendersInBothSchemes() {
         _ = NSApplication.shared
-        #expect(CanopySwitch.trackWidth == 44)
-        #expect(CanopySwitch.trackHeight == 22)
-        #expect(CanopySwitch.trackCornerRadius == 7)
-        #expect(CanopySwitch.thumbWidth == 22)
-        #expect(CanopySwitch.thumbHeight == 18)
-        #expect(CanopySwitch.thumbCornerRadius == 5)
-        #expect(CanopySwitch.trackInset == 2)
-        #expect(CanopySwitch.trackCornerRadius - CanopySwitch.thumbCornerRadius == CanopySwitch.trackInset)
-        #expect(CanopySwitch.trackHeight - CanopySwitch.thumbHeight == CanopySwitch.trackInset * 2)
-        #expect(CanopySwitch.thumbTravel == 18)
-        #expect(CanopySwitch.gradientScale == 2.8)
-        #expect(CanopySwitch.offBorderWidth == 0.5)
-        #expect(CanopySwitch.onDuration == 0.25)
-        #expect(CanopySwitch.offDuration == 0.125)
-        #expect(CanopySwitch.motion(isOn: true, reduceMotion: true) == nil)
-        #expect(CanopySwitch.motion(isOn: true, reduceMotion: false) != nil)
 
         for scheme in [ColorScheme.dark, ColorScheme.light] {
             for isOn in [false, true] {
@@ -257,10 +241,10 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
     }
 
     @MainActor
-    @Test func unifiedActionCardAndRowRenderCleanly() {
+    @Test func unifiedActionRowsRenderCleanly() {
         _ = NSApplication.shared
         for scheme in [ColorScheme.dark, ColorScheme.light] {
-            let view = UnifiedActionCard(spacing: 4) {
+            let view = VStack(spacing: 4) {
                 UnifiedActionRow(
                     symbol: "waveform",
                     title: "Voice",
@@ -280,7 +264,7 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
             .environment(\.colorScheme, scheme)
             let renderer = ImageRenderer(content: view)
             renderer.scale = 2
-            #expect(renderer.cgImage != nil, "UnifiedActionCard failed to render in \(scheme)")
+            #expect(renderer.cgImage != nil, "UnifiedActionRow failed to render in \(scheme)")
         }
     }
 
@@ -473,100 +457,6 @@ private func sampleProfilesReply(activeID: String = "human:alex-mercer", samples
         #expect(controller.voiceGateEnabled == false)
         #expect(state.voiceGateEnabled == false)
         #expect(controller.errorMessage != nil)
-    }
-
-    @MainActor
-    @Test func onboardingPersonalizeStepIncludesAllFourEqualPillars() async {
-        let state = onboardingState()
-        // Step 4 no longer holds the lonely "Set up voice" row
-        let voiceEntries = await spoken(.voice, state)
-        #expect(!voiceEntries.contains { $0.control && $0.label == "Set up voice" })
-
-        // Step 5 holds all four equal-weight personalization pillars + First/Last name capture
-        let entries = await spoken(.personalize, state)
-        #expect(entries.contains { $0.control && $0.label == "First name" })
-        #expect(entries.contains { $0.control && $0.label == "Last name" })
-        for kind in ProfileSetupKind.allCases {
-            let row = entries.first { $0.control && $0.label.hasPrefix("\(kind.title):") }
-            #expect(row != nil, "Onboarding Step 5 must expose \(kind.title)")
-        }
-        let voiceRow = entries.first { $0.control && $0.label.hasPrefix("Voice:") }
-        let voiceHint = voiceRow?.hint ?? ""
-        #expect(voiceHint.localizedCaseInsensitiveContains("any mic"))
-    }
-
-    @MainActor
-    @Test func personalizeNameCaptureParsesSkipsPlaceholdersAndSavesAutomatically() async {
-        // Parsing splits First and Last cleanly while treating generic placeholders as empty
-        #expect(PersonalizeNameParts.parse(from: "Maya Lin") == PersonalizeNameParts(firstName: "Maya", lastName: "Lin"))
-        #expect(PersonalizeNameParts.parse(from: "Maya") == PersonalizeNameParts(firstName: "Maya", lastName: ""))
-        #expect(PersonalizeNameParts.parse(from: "Maya R. Lin") == PersonalizeNameParts(firstName: "Maya", lastName: "R. Lin"))
-        #expect(PersonalizeNameParts.parse(from: "Primary Profile").isEmpty)
-        #expect(PersonalizeNameParts.parse(from: "Your profile").isEmpty)
-        #expect(PersonalizeNameParts.parse(from: "   ").isEmpty)
-        #expect(PersonalizeNameParts(firstName: "  Nadia ", lastName: " Patel ").combinedName == "Nadia Patel")
-
-        // Saving updates AppState and renames the active profile automatically
-        let state = makeTestAppState()
-        let recorded = RecordedOps()
-        let controller = ProfileSetupController(
-            appState: state,
-            transport: { payload in
-                recorded.append(payload)
-                let op = payload["op"] as? String ?? ""
-                if op == "profile_rename" {
-                    return ["ok": true, "name": payload["name"] as? String ?? ""]
-                }
-                if op == "profile_create" {
-                    return ["ok": true, "id": "human:new", "name": payload["name"] as? String ?? ""]
-                }
-                return sampleProfilesReply()
-            }
-        )
-        controller.applyProfilesListReply(sampleProfilesReply())
-
-        await OnboardingView.persistPersonalizeName(
-            firstName: "Maya",
-            lastName: "Lin",
-            state: state,
-            profileSetup: controller
-        )
-        #expect(state.activeProfileName == "Maya Lin")
-        #expect(controller.activeProfile?.name == "Maya Lin")
-        #expect(recorded.ops.contains {
-            ($0["op"] as? String) == "profile_rename" && ($0["name"] as? String) == "Maya Lin"
-        })
-    }
-
-    @MainActor
-    @Test func personalizeMotionGraphicsRenderInPendingAndEmeraldCompletedStates() {
-        _ = NSApplication.shared
-        #expect(ProfileSetupKind.personalizeButtonTitle(completed: false) == "Set up")
-        #expect(ProfileSetupKind.personalizeButtonTitle(completed: true) == "Update")
-
-        // Every pillar resolves to a verified real Apple-native SF Symbol on macOS (zero missing blank glyphs)
-        for kind in ProfileSetupKind.allCases {
-            let symbolName = kind.personalizeMediaSpec.resolvedSymbolName()
-            #expect(NSImage(systemSymbolName: symbolName, accessibilityDescription: nil) != nil,
-                    "Resolved SF Symbol '\(symbolName)' must exist in macOS catalog for \(kind)")
-        }
-
-        // All 4 SF Symbol motion graphics render cleanly in static mode across dark/light & pending/completed
-        for kind in ProfileSetupKind.allCases {
-            for completed in [false, true] {
-                for scheme in [ColorScheme.dark, ColorScheme.light] {
-                    let view = PersonalizePillarGraphic(kind: kind, completed: completed, size: 92)
-                        .environment(\.onboardingStatic, true)
-                        .environment(\.colorScheme, scheme)
-                    let renderer = ImageRenderer(content: view)
-                    renderer.scale = 2
-                    let image = renderer.cgImage
-                    #expect(image != nil, "PersonalizePillarGraphic failed (\(kind), completed=\(completed), \(scheme))")
-                    #expect((image?.width ?? 0) >= 180)
-                    #expect((image?.height ?? 0) >= 180)
-                }
-            }
-        }
     }
 
     @MainActor

@@ -1,0 +1,13 @@
+{
+  "format": "ready-made-folder/1",
+  "slug": "groups-for-ais",
+  "title": "Groups for your AIs",
+  "description": "Three groups to begin with. Drop an AI into one and it is yours.",
+  "folders": {
+    "root": { "name": "Your AIs", "holds": [{ "folder": "favorites" }, { "folder": "working" }, { "folder": "resting" }] },
+    "favorites": { "name": "Favorites", "icon": "heart.fill", "colour": "#EC4899", "says": "Drop an AI you love here", "holds": [] },
+    "working": { "name": "Working on it", "icon": "hammer.fill", "colour": "#F97316", "says": "Drop a busy AI here", "holds": [] },
+    "resting": { "name": "Resting", "icon": "moon.zzz.fill", "colour": "#7C4DFF", "says": "Drop a resting AI here", "holds": [] }
+  },
+  "things": {}
+}

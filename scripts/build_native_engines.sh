@@ -1,11 +1,11 @@
 #!/bin/sh
-# Build all native arm64 Rust engines (9 tool dylibs + xdive-daemon binary & dylib)
+# Build the native arm64 Rust engines: xdive-daemon, and the tool dylibs that the app or the service loads (only those)
 # with reproducible --remap-path-prefix flags (zero $HOME / build-root string leaks)
 # and @rpath install names, then optionally stage them into an .app bundle's
 # Contents/Frameworks/ and Contents/MacOS/.
 #
 # Usage:
-#   scripts/build_native_engines.sh                   build all 9 dylibs + xdive-daemon in place
+#   scripts/build_native_engines.sh                   build the dylibs + xdive-daemon in place
 #   scripts/build_native_engines.sh --stage APP       build and stage into APP/Contents/{Frameworks,MacOS}
 #   scripts/build_native_engines.sh --verify-only     verify existing release artifacts have @rpath & 0 leaks
 set -eu
@@ -42,8 +42,9 @@ step() { printf '==> %s\n' "$1"; }
 fail() { printf 'error: %s\n' "$1" >&2; exit 1; }
 
 # Remap both logical and realpath $HOME and $ROOT so panic/registry paths never leak
-# build-machine paths into release Mach-O binaries or dylibs.
-REMAP_FLAGS="--remap-path-prefix=${ROOT}=/src --remap-path-prefix=${ROOT_P}=/src --remap-path-prefix=${HOME}=/src --remap-path-prefix=${HOME_P}=/src -C strip=debuginfo"
+# build-machine paths into release Mach-O binaries or dylibs. Debug symbols are taken out below, by Apple's strip:
+# Rust's own strip step leaves some libraries in a shape that macOS 27 refuses to load when Xcode 27 built them.
+REMAP_FLAGS="--remap-path-prefix=${ROOT}=/src --remap-path-prefix=${ROOT_P}=/src --remap-path-prefix=${HOME}=/src --remap-path-prefix=${HOME_P}=/src -C strip=none"
 
 ENGINES="
 tools/check-an-action-before-an-ai-takes-it/do-work/rust:libaction_gate.dylib
@@ -51,26 +52,13 @@ tools/talk-to-my-ais-by-voice/do-work/rust:libturn_router.dylib
 tools/share-cursors-between-people-and-computers/do-work/rust:libspace_layer_engine.dylib
 tools/keep-and-wake-ai-sessions-on-this-computer/do-work/rust:libwake_hearing_engine.dylib
 tools/addressed-marks/do-work/rust:libmarks_engine.dylib
+tools/share-live-data-between-programs/do-work/rust:libshare_live_data.dylib
 tools/capture-and-play-live-audio/do-work/rust:liblive_audio_dsp.dylib
 tools/know-who-is-in-this/do-work/rust:libspeaker_attribution.dylib
 tools/give-each-ai-a-name-and-voice/do-work/rust:libseat_assigner.dylib
 tools/actor-rows-from-ai-sessions/do-work/rust:libactor_discovery.dylib
-tools/act-on-what-any-device-sees/do-work/rust:libdevice_vision_engine.dylib
-tools/capture-the-screen/do-work/rust:libframe_diff_engine.dylib
 tools/decide-when-a-person-finished-talking/do-work/rust:libturn_detector.dylib
-tools/gate-telemetry-by-privacy/do-work/rust:libprivacy_telemetry_gate.dylib
-tools/keep-a-space-board/do-work/rust:libspace_board_engine.dylib
-tools/keep-a-step-log/do-work/rust:libstep_log_engine.dylib
-tools/operate-a-computer-screen/do-work/rust:libscreen_ops_gate.dylib
 tools/person-profile/do-work/rust:libperson_profile.dylib
-tools/read-silently-mouthed-words-from-headphone-motion/do-work/rust:libsilent_speech_engine.dylib
-tools/read-what-is-on-screen/do-work/rust:libread_what_is_on_screen.dylib
-tools/route-model-calls/do-work/rust:libmodel_router.dylib
-tools/serve-a-page-on-this-computer-with-a-token/do-work/rust:libtoken_gated_room.dylib
-tools/share-live-screens-and-surfaces/do-work/rust:libsurface_bridge_engine.dylib
-tools/show-an-ai-as-a-living-face/do-work/rust:libliving_face_catalog.dylib
-tools/stop-everything-an-ai-is-doing/do-work/rust:libstop_ai_engine.dylib
-tools/voice-local-server/do-work/rust:libvoice_local_client.dylib
 "
 
 build_one_dylib() {
@@ -103,6 +91,12 @@ verify_macho() {
     if [ "$actual_id" != "@rpath/$expected_rpath_name" ]; then
       fail "$bin_path install name is '$actual_id', expected '@rpath/$expected_rpath_name'"
     fi
+    # Built with Xcode 27, a library whose names begin off a multiple of 8 does not load ("mis-aligned LINKEDIT string pool").
+    otool -l "$bin_path" | awk '$1 == "sdk" { sdk = $2 + 0 } $1 == "stroff" { off = $2 % 8 } END { exit (sdk >= 27 && off) }' ||
+      fail "$bin_path would not load on macOS 27: its string pool is mis-aligned"
+    # Loaded once, it shows whatever else macOS has against it. The line above is for a newer macOS than the one that builds.
+    said="$(python3 -I -c 'import ctypes, sys; ctypes.CDLL(sys.argv[1])' "$bin_path" 2>&1)" ||
+      fail "macOS does not load $bin_path: $(printf '%s\n' "$said" | tail -n 1)"
   fi
 
   leaks_home="$(strings "$bin_path" | grep -F -c "$HOME" || true)"
@@ -125,25 +119,17 @@ done
 DAEMON_DIR="$ROOT/crates/xdive-daemon"
 DAEMON_TARGET="$DAEMON_DIR/target"
 DAEMON_BIN="$DAEMON_TARGET/release/xdive-daemon"
-DAEMON_DYLIB="$DAEMON_TARGET/release/libxdive_daemon.dylib"
 
 if [ "$VERIFY_ONLY" = 0 ]; then
-  step "Building xdive-daemon (bin + libxdive_daemon.dylib)"
+  step "Building xdive-daemon"
   RUSTFLAGS="$REMAP_FLAGS" cargo build --release \
     --manifest-path "$DAEMON_DIR/Cargo.toml" \
     --target-dir "$DAEMON_TARGET"
   [ -f "$DAEMON_BIN" ] || fail "missing built binary: $DAEMON_BIN"
   strip -S "$DAEMON_BIN" 2>/dev/null || true
-  if [ -f "$DAEMON_DYLIB" ]; then
-    install_name_tool -id "@rpath/libxdive_daemon.dylib" "$DAEMON_DYLIB"
-    strip -x "$DAEMON_DYLIB" 2>/dev/null || true
-  fi
 fi
 
 verify_macho "$DAEMON_BIN" ""
-if [ -f "$DAEMON_DYLIB" ]; then
-  verify_macho "$DAEMON_DYLIB" "libxdive_daemon.dylib"
-fi
 
 if [ -n "$STAGE_APP" ]; then
   step "Staging native engines into $STAGE_APP/Contents/{Frameworks,MacOS}"
@@ -155,10 +141,6 @@ if [ -n "$STAGE_APP" ]; then
     cp -f "$src" "$STAGE_APP/Contents/Frameworks/$dylib_name"
     install_name_tool -id "@rpath/$dylib_name" "$STAGE_APP/Contents/Frameworks/$dylib_name"
   done
-  if [ -f "$DAEMON_DYLIB" ]; then
-    cp -f "$DAEMON_DYLIB" "$STAGE_APP/Contents/Frameworks/libxdive_daemon.dylib"
-    install_name_tool -id "@rpath/libxdive_daemon.dylib" "$STAGE_APP/Contents/Frameworks/libxdive_daemon.dylib"
-  fi
   ORT_SRC="${ORT_DYLIB_PATH:-}"
   if [ -z "$ORT_SRC" ] || [ ! -f "$ORT_SRC" ]; then
     for cand in \
@@ -194,5 +176,5 @@ if [ -n "$STAGE_APP" ]; then
     set -- "$@" "$ROOT/${entry%%:*}/Cargo.toml"
   done
   python3 -I "$ROOT/scripts/collect-licences.py" "$STAGE_APP/Contents/Resources/licences/rust/LICENSES.txt" "$@"
-  step "Staged 9 native engine dylibs (+ libxdive_daemon.dylib) and xdive-daemon into $STAGE_APP"
+  step "Staged the native engine dylibs and xdive-daemon into $STAGE_APP"
 fi

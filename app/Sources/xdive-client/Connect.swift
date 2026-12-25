@@ -30,6 +30,7 @@ enum Connect {
         cfg.capture.maxFPS = Double(args.options["fps"] ?? "4") ?? 4
         cfg.capture.cropToTarget = !args.flags.contains("full-display")
         cfg.captureEnabled = !args.flags.contains("no-capture")
+        ScreenConsent.set(cfg.captureEnabled)  // whoever runs this says so in the command
         if let c = args.options["confirm"] { cfg.autoConfirm = (c == "yes") }
         cfg.flyToTargets = args.flags.contains("overlay")
         if let i = args.options["interrupt-on-input"] { cfg.interruptOnUserInput = (i == "yes") }

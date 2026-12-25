@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import Foundation
 import SwiftUI
+import ScreenLookMacChrome
 import Testing
 import XdiveCore
 @testable import XdiveClient
@@ -179,10 +180,6 @@ import XdiveCore
         #expect(cliProj.status == .working)
         #expect(cliProj.statusLabel == "Working")
         #expect(cliProj.surfaceProviderID == "activity_canvas")
-        #expect(cliProj.contextLabel == "xdive")
-        #expect(cliProj.contextIcon == "terminal")
-        #expect(cliProj.activitySummary == "Running swift test for Phase S1 ambient rings")
-        #expect(cliProj.hintText == "Click to focus · ⌘-click to multi-select")
 
         // 2. Actor waiting for user approval -> "Waiting for you".
         let waitingActor = ActorSeen(
@@ -204,7 +201,6 @@ import XdiveCore
         #expect(waitingProj.spokenName == "Neon")
         #expect(waitingProj.status == .needsYou)
         #expect(waitingProj.statusLabel == "Waiting for you")
-        #expect(waitingProj.contextIcon == "globe")
 
         // 3. Actor on call with no working_on text -> "On the call" + graceful non-empty summary.
         let onCallQuiet = ActorSeen(
@@ -223,7 +219,6 @@ import XdiveCore
             registry: registry
         )
         #expect(onCallProj.statusLabel == "On the call")
-        #expect(!onCallProj.activitySummary.isEmpty)
 
         // 4. Actor with live window thumbnail -> desktop_independent_window + caption.
         let thumbProj = ActorHoverGlanceProjection.make(
@@ -238,7 +233,6 @@ import XdiveCore
         #expect(thumbProj.hasLiveThumbnail == true)
         #expect(thumbProj.surfaceProviderID == "desktop_independent_window")
         #expect(thumbProj.windowCaption == "Dia · goxdive.com — Live Demo")
-        #expect(thumbProj.contextLabel == "Dia")
 
         // 5. Window matcher excludes xdive's own windows and tiny chrome windows, picks matching host window.
         let candidates: [ActorSurfaceWindowCandidate] = [
@@ -387,24 +381,15 @@ import XdiveCore
         #expect(flipped.flippedAbove == true)
         #expect(flipped.cardFrameQuartz.maxY <= bottomAnchor.minY)
 
-        // Expanding audio mixer anchors TOP edge (`maxY`) when placed below chip (grows cleanly downward).
-        let expandedSize = CGSize(width: below.panelFrameAppKit.width, height: below.panelFrameAppKit.height + 76)
-        let anchoredDown = ActorHoverGlancePlacement.anchoredFrame(
-            existingPanelFrame: below.panelFrameAppKit,
-            newPanelSize: expandedSize,
-            flippedAbove: false
-        )
-        #expect(anchoredDown.maxY == below.panelFrameAppKit.maxY)
-        #expect(anchoredDown.minY == below.panelFrameAppKit.minY - 76)
+        // A taller card keeps the edge next to its chip: its top below the chip, its bottom above it.
+        let taller = CGSize(width: cardSize.width, height: cardSize.height + 76)
+        let grownDown = ActorHoverGlancePlacement.compute(cardSize: taller, anchorQuartzRect: topAnchor, visibleFrameQuartz: visible, mainDisplayHeight: 900)
+        #expect(grownDown.panelFrameAppKit.maxY == below.panelFrameAppKit.maxY)
+        #expect(grownDown.panelFrameAppKit.minY == below.panelFrameAppKit.minY - 76)
 
-        // When flipped above chip, expansion anchors bottom edge (`minY`) and grows upward.
-        let anchoredUp = ActorHoverGlancePlacement.anchoredFrame(
-            existingPanelFrame: flipped.panelFrameAppKit,
-            newPanelSize: expandedSize,
-            flippedAbove: true
-        )
-        #expect(anchoredUp.minY == flipped.panelFrameAppKit.minY)
-        #expect(anchoredUp.maxY == flipped.panelFrameAppKit.maxY + 76)
+        let grownUp = ActorHoverGlancePlacement.compute(cardSize: taller, anchorQuartzRect: bottomAnchor, visibleFrameQuartz: visible, mainDisplayHeight: 900)
+        #expect(grownUp.panelFrameAppKit.minY == flipped.panelFrameAppKit.minY)
+        #expect(grownUp.panelFrameAppKit.maxY == flipped.panelFrameAppKit.maxY + 76)
     }
 
     @MainActor
@@ -501,37 +486,24 @@ import XdiveCore
 
     @MainActor
     @Test func screenLookTactileSliderGeometryMathAndRenderingWorkInLightAndDarkModes() throws {
-        // Concentric track/fill math for normal and compact sizes.
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: ScreenLookTactileSliderMetrics.trackCornerRadius,
-                inner: ScreenLookTactileSliderMetrics.fillCornerRadius,
-                insetX: ScreenLookTactileSliderMetrics.trackFillInset,
-                insetY: ScreenLookTactileSliderMetrics.trackFillInset
-            )
-        )
-        #expect(
-            Theme.Radius.isConcentric(
-                outer: ScreenLookTactileSliderMetrics.compactTrackCornerRadius,
-                inner: ScreenLookTactileSliderMetrics.compactFillCornerRadius,
-                insetX: ScreenLookTactileSliderMetrics.compactTrackFillInset,
-                insetY: ScreenLookTactileSliderMetrics.compactTrackFillInset
-            )
-        )
+        // The fill lies concentric in its track, in both sizes.
+        let rows = MacLook.current.rows(SliderRows.self)
+        for size in [rows.regular, rows.compact] {
+            #expect(Theme.Radius.isConcentric(outer: size.trackCornerRadius, inner: size.fillCornerRadius, insetX: size.fillInset, insetY: size.fillInset))
+        }
 
         // Click-to-seek and drag value computation across arbitrary ranges.
-        let vStart = ScreenLookTactileSliderMetrics.value(forLocationX: 0, inWidth: 160, range: 0...1, thumbWidth: 16)
-        let vMid = ScreenLookTactileSliderMetrics.value(forLocationX: 80, inWidth: 160, range: 0...1, thumbWidth: 16)
-        let vEnd = ScreenLookTactileSliderMetrics.value(forLocationX: 160, inWidth: 160, range: 0...1, thumbWidth: 16)
+        let vStart = SliderMath.value(forLocationX: 0, inWidth: 160, range: 0...1, thumbWidth: 16)
+        let vMid = SliderMath.value(forLocationX: 80, inWidth: 160, range: 0...1, thumbWidth: 16)
+        let vEnd = SliderMath.value(forLocationX: 160, inWidth: 160, range: 0...1, thumbWidth: 16)
         #expect(abs(vStart - 0.0) < 0.001)
         #expect(abs(vMid - 0.5) < 0.01)
         #expect(abs(vEnd - 1.0) < 0.001)
 
         // Stepped snapping and clamping.
-        let snapped = ScreenLookTactileSliderMetrics.value(forLocationX: 110, inWidth: 160, range: 0...100, thumbWidth: 16, step: 10)
+        let snapped = SliderMath.value(forLocationX: 110, inWidth: 160, range: 0...100, thumbWidth: 16, step: 10)
         #expect(snapped.truncatingRemainder(dividingBy: 10) == 0)
-        #expect(ScreenLookTactileSliderMetrics.stepped(value: 0.98, in: 0...1, delta: 0.05) == 1.0)
-        #expect(ScreenLookTactileSliderMetrics.stepped(value: 0.02, in: 0...1, delta: -0.05) == 0.0)
+        #expect(SliderMath.clamped(1.03, in: 0...1) == 1 && SliderMath.clamped(-0.03, in: 0...1) == 0)
 
         // Render normal & compact ScreenLookTactileSlider in light & dark modes.
         for scheme in [ColorScheme.light, ColorScheme.dark] {
@@ -625,6 +597,15 @@ import XdiveCore
             #expect(img.width >= Int(ActorHoverGlanceCard.minWidth * 2))
             #expect(img.height >= 260)
         }
+    }
+
+    @Test func theCardSaysNothingTwice() {
+        func doing(_ work: String?, _ title: String? = nil, picture: Bool = false) -> String? { ActorHoverGlanceCard.doing(work, title: title, hasPicture: picture) }
+        #expect(doing("Running the tests", "Launch film") == "Running the tests")
+        #expect(doing("launch film ", "Launch film") == nil, "its chat is called that")
+        #expect(doing(nil, "Launch film") == "Not working" && doing("Standing by") == "Not working")
+        #expect(doing(" ", picture: true) == nil, "you see it")
+        #expect(ActorHoverGlanceCard.doing("Standing by", title: nil, hasPicture: false, isAtWork: true) == nil, "its cursor says what it does")
     }
 
     @Test("ActorHoverGlanceCard expanded message composer renders borderless multi-line + voice tray in light & dark modes")

@@ -31,6 +31,7 @@ import {
   signSdpMessage,
   verifySdpMessage,
 } from '/assets/e2ee_crypto.mjs';
+import { checkConnectionProof, connectionProof, myKeyFor } from '/assets/person_key.mjs';
 
 // The kind this page opens every connection as. Direct links (a TURN relay included) are "p2p".
 const LOCAL_CONNECTION_KIND = 'p2p';
@@ -163,9 +164,9 @@ function readRoomSession(roomId) {
   }
 }
 
-function writeRoomSession(roomId, t, k) {
+function writeRoomSession(roomId, t, k, f) {
   try {
-    globalThis.sessionStorage.setItem(`xdive:room:${roomId}`, JSON.stringify({ t, k: k || '' }));
+    globalThis.sessionStorage.setItem(`xdive:room:${roomId}`, JSON.stringify({ t, k: k || '', f: f || '' }));
   } catch {}
 }
 
@@ -189,6 +190,7 @@ export function extractRoomAndFragmentSecrets(loc = globalThis.location, hist = 
     roomId,
     token: frag.token,
     e2eeKey: frag.e2ee_key,
+    hostFingerprint: frag.host_fingerprint,
     mode: frag.mode,
   };
 }
@@ -201,6 +203,11 @@ function initViewer() {
   const cleanPathname = window.location.pathname;
   let token = secrets.token;
   let e2eeKey = secrets.e2eeKey;
+  // The host's key as the link names it: whoever is the host here must sign with it.
+  let hostFingerprint = secrets.hostFingerprint;
+  let hostId = null;
+  // This person's own key. A browser that cannot make one still gets in, unproved.
+  let myKey = null;
   const mode = secrets.mode;
   const origin = window.location.origin;
   if (!token && roomId) {
@@ -208,6 +215,7 @@ function initViewer() {
     if (saved) {
       token = saved.t;
       e2eeKey = saved.k || '';
+      hostFingerprint = saved.f || '';
     }
   }
 
@@ -242,6 +250,8 @@ function initViewer() {
   // Both Voice buttons (phone dock and computer bar) show the same state.
   const voiceButtons = [btnDockVoice, btnVoiceDesktop].filter(Boolean);
   const btnDockDraw = document.getElementById('btnDockDraw');
+  const drawButtons = [document.getElementById('btnDrawDesktop'), btnDockDraw].filter(Boolean);
+  const onPhone = window.matchMedia('(max-width: 640px)');
   const btnDockPullCursor = document.getElementById('btnDockPullCursor');
   const btnDockMore = document.getElementById('btnDockMore');
   const handoffPortal = document.getElementById('handoffPortal');
@@ -284,8 +294,12 @@ function initViewer() {
   let ended = false;
   let surfaces = new Map();
   let activeSurfaceId = null;
+  let followed = null; // the person this page goes along with
+  let pickedByHand = false;
   let iceServers = [];
   let iceTransportPolicy = 'all';
+  let waysGoodUntil = 0;
+  let askingForWays = null;
   let dataChannelCfg = {
     cursors: { label: 'xdive-cursors', ordered: false, maxRetransmits: 0 },
     control: { label: 'xdive-control', ordered: true },
@@ -304,7 +318,7 @@ function initViewer() {
   const VOICE_KEY = 'voice';
   let voiceOn = false;
   let micOpening = false;
-  let mobileDrawOpen = false;
+  let penBarOpen = false;
   let activeHandoffAnimations = [];
   const seenHandoffIds = new Set();
   const roomPeers = new Map();
@@ -314,6 +328,9 @@ function initViewer() {
   const peerConnections = new Map();
   const localStreams = new Map();
   const remoteVoice = new Map();
+  // Each picture that arrives, and the id its stream came with.
+  const pictures = new WeakMap();
+  const seenSurfaces = new Set();
   const pendingRemote = [];
   const appliedOpIds = new Set();
   let selfId = tokenActorId(token);
@@ -322,6 +339,41 @@ function initViewer() {
     resolveIceReady = resolve;
   });
   let camCache = { at: 0, value: null };
+
+  const narrow = matchMedia('(max-width: 640px)'); // a phone: no room for two screens, or for faces a finger can tell apart
+  const peopleSheet = document.getElementById('peopleSheet');
+  const peopleList = document.getElementById('peopleList');
+  peopleSheet.onclick = (e) => { if (e.target === peopleSheet) peopleSheet.close(); };
+  document.getElementById('btnClosePeople').onclick = () => peopleSheet.close();
+
+  function openPeople() {
+    renderPeople();
+    if (!peopleSheet.open) peopleSheet.showModal();
+  }
+  // Everybody in the room. A press goes along with that person, and a second one stops it.
+  function renderPeople() {
+    const at = document.activeElement?.dataset?.person;
+    peopleList.replaceChildren(...[...roomPeers.values()].map((peer) => {
+      const isMe = peer.actor_id === selfId;
+      const isFollowed = peer.actor_id === followed;
+      const row = document.createElement(isMe ? 'div' : 'button');
+      row.className = 'person-row';
+      row.dataset.person = peer.actor_id;
+      const part = (className, words) => Object.assign(document.createElement('span'), { className, textContent: words });
+      const face = part(`peer-avatar ${peerToneClass(peer)}`, peerInitials(peer));
+      face.setAttribute('aria-hidden', 'true');
+      row.append(face, part('person-name', peer.display_name || peer.actor_id), part('person-does', isMe ? 'You' : isFollowed ? 'Following' : 'Follow'));
+      if (!isMe) {
+        row.type = 'button';
+        row.onclick = () => {
+          peopleSheet.close();
+          follow(isFollowed ? null : peer.actor_id);
+        };
+      }
+      return row;
+    }));
+    if (at) peopleList.querySelector(`[data-person="${CSS.escape(at)}"]`)?.focus();
+  }
 
   function peerInitials(peer) {
     const raw = String(peer?.display_name || peer?.actor_id || '?').trim();
@@ -338,33 +390,48 @@ function initViewer() {
 
   function renderPeerPresenceStrip() {
     if (!peerPresenceStrip) return;
+    if (peopleSheet.open) renderPeople();
+    const hadFocus = document.activeElement?.classList.contains('people-btn');
     peerPresenceStrip.innerHTML = '';
     const list = [...roomPeers.values()];
     if (list.length === 0) {
       peerPresenceStrip.setAttribute('aria-label', 'No active peers');
       return;
     }
-    const maxVisible = 3;
+    const maxVisible = window.innerWidth >= 1000 ? 8 : 3;
     const visible = list.slice(0, maxVisible);
     for (const peer of visible) {
-      const av = document.createElement('span');
+      const isOther = peer.actor_id !== selfId && !narrow.matches;
+      const av = document.createElement(isOther ? 'button' : 'span');
       av.className = `peer-avatar ${peerToneClass(peer)}`.trim();
+      if (isOther) {
+        av.type = 'button';
+        av.onclick = () => follow(peer.actor_id === followed ? null : peer.actor_id);
+      }
+      if (peer.actor_id !== selfId) av.setAttribute('aria-pressed', String(peer.actor_id === followed));
       av.textContent = peerInitials(peer);
       const label = peer.display_name || peer.actor_id;
       const role = peer.actor_kind || 'participant';
       av.title = `${label} (${role})`;
-      av.setAttribute('aria-label', `${label}, ${role}`);
+      av.setAttribute('aria-label', isOther ? `Follow ${label}` : `${label}, ${role}`);
       av.dataset.peerId = peer.actor_id;
       peerPresenceStrip.appendChild(av);
     }
     const overflow = list.length - maxVisible;
     if (overflow > 0) {
-      const more = document.createElement('span');
+      const more = document.createElement(narrow.matches ? 'span' : 'button');
+      if (!narrow.matches) Object.assign(more, { type: 'button', onclick: openPeople });
       more.className = 'peer-avatar is-overflow';
       more.textContent = `+${overflow}`;
       more.title = `${overflow} more in room`;
       more.setAttribute('aria-label', `${overflow} more active peers`);
       peerPresenceStrip.appendChild(more);
+    }
+    if (narrow.matches) {
+      const all = Object.assign(document.createElement('button'), { type: 'button', className: 'people-btn', onclick: openPeople });
+      all.setAttribute('aria-label', `People, ${list.length}`);
+      peerPresenceStrip.appendChild(all);
+      if (hadFocus) all.focus();
     }
     peerPresenceStrip.setAttribute('aria-label', `${list.length} active room peers`);
   }
@@ -867,11 +934,9 @@ function initViewer() {
   }
 
   function viewportToNormalized(vx, vy) {
-    const rect = stage.getBoundingClientRect();
-    const { w: sw, h: sh } = currentStreamDims();
-    const fit = computeContainedRect(rect.width, rect.height, sw, sh);
-    const rawU = (vx - fit.offsetX) / fit.renderW;
-    const rawV = (vy - fit.offsetY) / fit.renderH;
+    const fit = stageFit();
+    const rawU = (vx - fit.left - fit.offsetX) / fit.renderW;
+    const rawV = (vy - fit.top - fit.offsetY) / fit.renderH;
     return {
       u: Math.max(0, Math.min(1, rawU)),
       v: Math.max(0, Math.min(1, rawV)),
@@ -960,6 +1025,27 @@ function initViewer() {
     });
   }
 
+  // The board keeps every line in pixels of this page. When the picture moves or gets another shape (its first frame, a
+  // resized window, another screen), the lines move with it, so each stays on its place in the picture.
+  let inkFit = null;
+  function settleInk() {
+    if (!bridge) return;
+    const was = inkFit;
+    const now = stageFit();
+    inkFit = now;
+    if (!was || !['left', 'top', 'offsetX', 'offsetY', 'renderW', 'renderH'].some((side) => was[side] !== now[side])) return;
+    const { operations = [] } = bridge.getState();
+    if (!operations.length || !(was.renderW > 0 && was.renderH > 0)) return;
+    const cam = cameraOf();
+    bridge.setState({ operations: operations.map((op) => mapOpCoordinates(op.raw ?? op, (x, y) => {
+      const { u, v } = worldToPicture(x, y, cam, was);
+      const place = pictureToWorld(u, v, cam, now);
+      return [place.x, place.y];
+    })) });
+  }
+  for (const what of ['loadedmetadata', 'resize']) videoEl.addEventListener(what, settleInk);
+  new ResizeObserver(settleInk).observe(stage);
+
   // Strokes that arrived before the bridge was attached are applied as soon as it is.
   function flushPendingRemote() {
     while (bridge && pendingRemote.length) {
@@ -977,6 +1063,7 @@ function initViewer() {
     }
     if (bridge) {
       try { bridge.setInteractive(false); } catch {}
+      showPenBar(false);
     }
     if (sseAbort) {
       try { sseAbort.abort(); } catch {}
@@ -1010,10 +1097,7 @@ function initViewer() {
     seenHandoffIds.clear();
     cancelHandoffAnimations();
     renderPeerPresenceStrip();
-    if (surfaceSwitcher) {
-      surfaceSwitcher.innerHTML = '';
-      surfaceSwitcher.dataset.single = 'true';
-    }
+    renderSurfaceSwitcher();
     if (btnDockPullCursor) btnDockPullCursor.disabled = true;
     if (btnPullCursorDesktop) btnPullCursorDesktop.disabled = true;
     clearRoomSession(roomId);
@@ -1143,6 +1227,7 @@ function initViewer() {
     const { event_type: type } = msg;
     let payload = msg.payload || {};
     if (type === 'mark:operation' && payload.operation) {
+      settleInk();
       const op = payload.coord_space === PICTURE_SPACE ? mapOpFromPicture(payload.operation) : payload.operation;
       // The same stroke can arrive over the DataChannel and the relay, and again after a reconnect.
       if (op.id) {
@@ -1150,7 +1235,7 @@ function initViewer() {
         appliedOpIds.add(op.id);
       }
       // A stroke is credited to the checked sender, whatever maker the message names.
-      payload = { ...payload, operation: { ...op, made_by: msg.actor_id } };
+      payload = { ...payload, operation: { ...op, made_by: msg.actor_id, target: markTargetOf(msg.surface_id) } };
     }
     withRemoteGuard(() => {
       if (type === 'mark:operation' && payload.operation) {
@@ -1200,9 +1285,15 @@ function initViewer() {
     const m = ev.mapped || ev;
     const kind = String(ev.kind || '').toLowerCase();
 
+    settleInk();
     withRemoteGuard(() => {
       if (kind === 'cursor' || kind === 'pointer') {
         if (selfId && ev.actor_id === selfId && ev.source !== 'handoff') return;
+        // A cursor on another screen than the one looked at here is not on this picture.
+        if (ev.gone || (surfaces.has(ev.surface_id) && ev.surface_id !== activeSurfaceId)) {
+          takeCursorAway(ev.actor_id);
+          return;
+        }
         const pt = pictureToWorld(m.u ?? 0.5, m.v ?? 0.5);
         bridge.pushCursor({
           actor_id: ev.actor_id,
@@ -1215,10 +1306,9 @@ function initViewer() {
       }
 
       const layerPath = `/actors/${ev.actor_id}`;
-      const currentTarget = bridge.getState()?.target || { address: 'screen:primary' };
       const baseOp = {
         id: ev.item_id || `remote:${ev.actor_id}:${Date.now()}`,
-        target: currentTarget,
+        target: markTargetOf(ev.surface_id),
         made_by: ev.actor_id,
         layer_path: layerPath,
         created_at: new Date().toISOString(),
@@ -1226,9 +1316,7 @@ function initViewer() {
 
       if (kind === 'clear') {
         const st = bridge.getState();
-        const refs = (st.operations || [])
-          .filter((op) => op.made_by === ev.actor_id)
-          .map((op) => op.id);
+        const refs = marksOf(st, ev.actor_id).map((op) => op.id);
         if (refs.length > 0) {
           bridge.pushOperation({
             ...baseOp,
@@ -1324,12 +1412,22 @@ function initViewer() {
     applyStandardOverlayToBridge(ev);
   }
 
+  // Whether the bar with your pen is there. Your pen is on from the start. On a phone its bar waits until you press Draw.
+  function showPenBar(on) {
+    penBarOpen = on;
+    document.body.classList.toggle('mobile-draw-open', on);
+    for (const button of drawButtons) {
+      button.classList.toggle('is-active', on);
+      button.setAttribute('aria-pressed', String(on));
+    }
+  }
+
   function attachScreenLayerBridge() {
     if (bridge) return true;
     if (!window.xdiveLayerBridge) return false;
     bridge = window.xdiveLayerBridge;
     // The bridge may attach after the join: then its items carry this person's id from here on.
-    if (selfPeer) bridge.setState({ actor: selfPeer.actor_id });
+    bridge.setState({ target: markTargetOf(activeSurfaceId), ...(selfPeer && { actor: selfPeer.actor_id }) });
 
     // Restore clean URL once screen-layer-host has consumed ?offline=1
     if (injectedOfflineFlag) {
@@ -1346,50 +1444,140 @@ function initViewer() {
           kind: 'action',
           payload: ev.payload || {},
         }).catch(() => {});
-      } else if (ev.type === 'toolbar:done') {
-        toast('Overlay paused');
+      } else if (ev.type === 'mode:interactive') {
+        const on = ev.payload?.interactive === true;
+        if (!on || !onPhone.matches) showPenBar(on);
       }
     });
 
-    if (selfPeer) {
-      bridge.setInteractive(selfPeer.acl_mode !== 'view');
-    } else {
-      bridge.setInteractive(true);
-    }
+    bridge.setInteractive(selfPeer?.acl_mode !== 'view');
+    settleInk();
     flushPendingRemote();
     return true;
   }
 
-  function renderSurfaceSwitcher() {
-    surfaceSwitcher.innerHTML = '';
-    const hasMultiple = surfaces.size > 1;
-    surfaceSwitcher.dataset.single = hasMultiple ? 'false' : 'true';
-    if (!hasMultiple) return;
-    for (const s of surfaces.values()) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'surface-btn' + (s.surface_id === activeSurfaceId ? ' active' : '');
-      btn.textContent = s.title;
-      btn.onclick = async () => {
-        activeSurfaceId = s.surface_id;
-        renderSurfaceSwitcher();
-        if (aiModal && !aiModal.hidden) renderAiPanel();
-        if (localStreams.has(s.surface_id)) {
-          videoEl.srcObject = localStreams.get(s.surface_id);
-          fallbackImg.style.display = 'none';
-          emptyState.style.display = 'none';
-          ensureVideoPlaying();
-        } else if (!videoEl.srcObject) {
-          loadFallbackFrame(s.surface_id).catch(() => {});
-        }
-        try {
-          await api(`/rooms/${encodeURIComponent(roomId)}/switch`, { surface_id: s.surface_id });
-        } catch (err) {
-          toast(err.message);
-        }
-      };
-      surfaceSwitcher.appendChild(btn);
+  // Lines belong to the screen they were drawn on.
+  const markTargetOf = (surfaceId) => ({ address: `screen:${surfaceId || 'primary'}` });
+
+  // The one screen this page looks at: its picture, its lines and its cursors. The cursors come back with their next move.
+  function lookAt(surfaceId) {
+    const isOther = surfaceId !== activeSurfaceId;
+    if (isOther) cursorLeftPicture();
+    activeSurfaceId = surfaceId;
+    if (isOther) bridge?.setState({ target: markTargetOf(surfaceId), cursors: {} });
+    renderSurfaceSwitcher();
+    refreshPicture();
+    settleInk();
+    paintCamera();
+    tellWhatIsSmall().catch(() => {});
+    if (aiModal && !aiModal.hidden) renderAiPanel();
+  }
+
+  // A camera that somebody turns on never takes the place of a screen that is being shown.
+  const worthLookingAt = ({ surface_id: id, kind }) => (kind === 'camera' && surfaces.has(activeSurfaceId) ? null : id);
+
+  // Following a person: this page looks at what they look at, until a screen is picked by hand here.
+  function follow(actorId) {
+    followed = actorId;
+    const hadFocus = document.activeElement?.dataset?.peerId;
+    renderPeerPresenceStrip();
+    if (hadFocus) peerPresenceStrip.querySelector(`[data-peer-id="${CSS.escape(hadFocus)}"]`)?.focus();
+    goWithFollowed();
+  }
+
+  // What somebody looks at is the one screen they neither hide nor show small. Older pages do not say, so nobody goes along.
+  function goWithFollowed() {
+    const entry = followed && peerConnections.get(followed);
+    if (!entry) return;
+    const big = [...surfaces.keys()].filter((id) => !entry.notWatching.has(id) && !entry.small.has(id));
+    if (big.length !== 1 || big[0] === activeSurfaceId) return;
+    pickedByHand = true;
+    lookAt(big[0]);
+    smallPictures.get(big[0])?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+
+  // Screens come and go. Who picked one by hand stays on it for as long as it is there.
+  function surfacesChanged(newest = null) {
+    for (const id of surfaces.keys()) seenSurfaces.add(id);
+    if (pickedByHand && surfaces.has(activeSurfaceId)) lookAt(activeSurfaceId);
+    else {
+      pickedByHand = false;
+      lookAt(newest ?? (surfaces.has(activeSurfaceId) ? activeSurfaceId : surfaces.keys().next().value ?? null));
     }
+    goWithFollowed();
+  }
+
+  // With more than one screen shared, each is here small and live. The one shown big has the outline.
+  const smallPictures = new Map();
+  let isSideBySide = false; // all of them big, on this page only
+  const IN_FULL_SIDE_BY_SIDE = 4; // with more, only the chosen one is sent in full: nobody's line carries more
+  const btnSideBySide = document.getElementById('btnSideBySide');
+  btnSideBySide.onclick = () => {
+    isSideBySide = !isSideBySide;
+    layOut();
+    tellWhatIsSmall().catch(() => {});
+  };
+  for (const [what, told] of [[window, 'resize'], [narrow, 'change']]) what.addEventListener(told, () => layOut());
+  narrow.addEventListener('change', renderPeerPresenceStrip);
+
+  // As many columns as make the pictures biggest in this window.
+  function columnsFor(count) {
+    const width = (columns) => Math.min(innerWidth / columns, (innerHeight / Math.ceil(count / columns)) * (16 / 9));
+    return Array.from({ length: count }, (_, i) => i + 1).reduce((best, columns) => (width(columns) > width(best) ? columns : best), 1);
+  }
+
+  // Where the big picture is: beside the small ones, or over its own place among them.
+  function layOut() {
+    const all = isSideBySide && surfaces.size > 1 && !narrow.matches;
+    document.body.classList.toggle('side-by-side', all);
+    btnSideBySide.classList.toggle('is-active', isSideBySide);
+    btnSideBySide.setAttribute('aria-pressed', String(isSideBySide));
+    surfaceSwitcher.style.setProperty('--columns', String(columnsFor(surfaces.size)));
+    const place = all ? smallPictures.get(activeSurfaceId)?.querySelector('video').getBoundingClientRect() : null;
+    for (const side of ['left', 'top', 'width', 'height']) stage.style[side] = place ? `${place[side]}px` : '';
+    settleInk();
+  }
+
+  function renderSurfaceSwitcher() {
+    const several = surfaces.size > 1;
+    document.body.classList.toggle('several-screens', several);
+    for (const [id, btn] of smallPictures) {
+      if (several && surfaces.has(id)) continue;
+      btn.querySelector('video').srcObject = null;
+      btn.remove();
+      smallPictures.delete(id);
+    }
+    if (!several) isSideBySide = false;
+    for (const { surface_id: id, title } of several ? surfaces.values() : []) {
+      const btn = smallPictures.get(id) ?? addSmallPicture(id);
+      btn.querySelector('span').textContent = title;
+      btn.classList.toggle('active', id === activeSurfaceId);
+      btn.setAttribute('aria-pressed', String(id === activeSurfaceId));
+    }
+    layOut();
+  }
+
+  function addSmallPicture(id) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'surface-btn';
+    const video = Object.assign(document.createElement('video'), { muted: true, autoplay: true, playsInline: true });
+    btn.append(video, document.createElement('span'));
+    btn.onclick = async () => {
+      pickedByHand = true;
+      if (followed) follow(null);
+      lookAt(id);
+      btn.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      if (!videoEl.srcObject) loadFallbackFrame(id).catch(() => {});
+      try {
+        await api(`/rooms/${encodeURIComponent(roomId)}/switch`, { surface_id: id });
+      } catch (err) {
+        toast(err.message);
+      }
+    };
+    smallPictures.set(id, btn);
+    surfaceSwitcher.appendChild(btn);
+    return btn;
   }
 
   function ensureMediaWorker() {
@@ -1459,9 +1647,8 @@ function initViewer() {
   }
 
   function reportNotSent(track) {
-    toast(track?.kind === 'audio'
-      ? 'Your voice was not sent. This browser cannot lock it for the room.'
-      : 'Your screen was not sent. This browser cannot lock it for the room.');
+    const what = track?.kind !== 'audio' ? 'screen' : track === micTrack() ? 'voice' : 'sound';
+    toast(`Your ${what} was not sent. This browser cannot lock it for the room.`);
   }
 
   // Our own board events, kept so that a channel which opens later, or a person who joins later, gets
@@ -1496,8 +1683,65 @@ function initViewer() {
       sendOn(dc, await sealChannelMessage({ channel: 'sl', event_type: 'item:put', payload: { item }, actor_id: selfPeer.actor_id, surface_id: activeSurfaceId, ts: Date.now() }));
     }
   }
+  // Everybody hears which screens this page shows small, so nobody sends it those in full (JOIN-A-ROOM.md). A screen it has
+  // not named is sent in full.
+  async function tellWhatIsSmall(channels = [...peerConnections.values()].map((entry) => entry.controlDc)) {
+    if (!roomKeys || !selfPeer || ended) return;
+    const allBig = isSideBySide && !narrow.matches && surfaces.size <= IN_FULL_SIDE_BY_SIDE;
+    const small = [...surfaces.keys()].filter((id) => id !== activeSurfaceId && !allBig);
+    const wire = await sealChannelMessage({ type: 'not_watching', surfaces: [], small });
+    for (const dc of channels) if (dc) sendOn(dc, wire);
+  }
+
+  // How one of our screens goes to one person: in full, small, or not at all. On that person's connection only.
+  // Left alone, a browser gives every picture an equal part of the line, and the big one goes blurry. It also stops at
+  // 2.5 Mbit/s, too little for a large screen. The line itself still decides how much goes out.
+  const SMALL_SIDE = 320;
+  const SMALL = { maxFramerate: 5, maxBitrate: 100_000 };
+  const FULL = { maxFramerate: undefined, maxBitrate: 20_000_000 };
+  // Faces and hands move: smooth goes before sharp, also when small.
+  const CAMERA = { maxFramerate: 30, maxBitrate: 2_500_000 };
+  const SMALL_CAMERA = { maxFramerate: 15, maxBitrate: 200_000 };
+  const isCamera = (id) => surfaces.get(id)?.kind === 'camera';
+  const SOUND = { maxFramerate: undefined, maxBitrate: 128_000 }; // music, not only a voice
+  function howItIsSent(entry, id, track) {
+    if (track.kind === 'audio') return { active: !entry.notWatching.has(id), ...SOUND };
+    const { width = 0, height = 0 } = track.getSettings();
+    const isSmall = entry.small.has(id);
+    return {
+      active: !entry.notWatching.has(id),
+      scaleResolutionDownBy: isSmall ? Math.max(1, Math.max(width, height) / SMALL_SIDE) : 1,
+      ...(isCamera(id) ? (isSmall ? SMALL_CAMERA : CAMERA) : isSmall ? SMALL : FULL),
+    };
+  }
+  async function sendWhatIsWatched(entry) {
+    entry.watchedChanged = true;
+    if (entry.settingWatched) return; // the run that is busy takes this change along
+    entry.settingWatched = true;
+    while (entry.watchedChanged) {
+      entry.watchedChanged = false;
+      for (const sender of entry.pc.getSenders()) {
+        const [id] = [...localStreams].find(([, stream]) => stream.getTracks().includes(sender.track)) ?? [VOICE_KEY];
+        const settings = sender.getParameters();
+        if (id === VOICE_KEY || !settings.encodings?.length) continue;
+        const want = howItIsSent(entry, id, sender.track);
+        const isSo = (e) => (e.active ?? true) === want.active && e.maxFramerate === want.maxFramerate && e.maxBitrate === want.maxBitrate
+          && Math.abs((e.scaleResolutionDownBy ?? 1) - (want.scaleResolutionDownBy ?? 1)) < 0.01;
+        if (settings.encodings.every(isSo)) continue;
+        for (const encoding of settings.encodings) {
+          Object.assign(encoding, want);
+          if (!want.maxFramerate) delete encoding.maxFramerate;
+        }
+        if (sender.track?.kind === 'video') settings.degradationPreference = isCamera(id) ? 'maintain-framerate' : 'maintain-resolution'; // on a slow line, words stay sharp
+        await sender.setParameters(settings).catch(() => {});
+      }
+    }
+    entry.settingWatched = false;
+  }
+
   function onControlOpen(dc) {
     replayOwnSl(dc);
+    tellWhatIsSmall([dc]).catch(() => {});
     if (selfPeer?.is_host) replayOthersItems(dc).catch(() => {});
   }
 
@@ -1510,6 +1754,17 @@ function initViewer() {
       openChannelMessage(whole).then((parsed) => {
         // These messages never pass the server, so each page checks the sender itself. Someone who may only watch, or
         // who is not in the room, puts nothing on this screen, whatever their own page lets them send.
+        // What they do not look at is theirs to say, also when they may only watch.
+        if (parsed?.type === 'not_watching' && Array.isArray(parsed.surfaces)) {
+          const entry = peerConnections.get(peerId);
+          if (entry) {
+            entry.notWatching = new Set(parsed.surfaces);
+            entry.small = new Set(Array.isArray(parsed.small) ? parsed.small : []);
+            sendWhatIsWatched(entry);
+            if (peerId === followed) goWithFollowed();
+          }
+          return;
+        }
         if ((roomPeers.get(peerId)?.acl_mode || 'view') === 'view') return;
         if (parsed?.channel === 'sl') {
           // Who said it is the person this connection was checked for, never a name in the message.
@@ -1557,6 +1812,11 @@ function initViewer() {
       offerWatch: null,
       unheard: false,
       leftRoom: false,
+      notWatching: new Set(),
+      small: new Set(),
+      askedLastWay: false,
+      failedBefore: false,
+      noWay: false,
     };
     const early = earlyIce.get(remoteId);
     if (early?.session === session) {
@@ -1594,6 +1854,7 @@ function initViewer() {
   function closeEntry(entry) {
     clearTimeout(entry.disconnectTimer);
     clearTimeout(entry.failedTimer);
+    clearTimeout(entry.goneTimer);
     clearTimeout(entry.offerWatch);
     offerLedger.closeConnection(entry.connId);
     try { entry.cursorDc?.close(); } catch {}
@@ -1660,6 +1921,7 @@ function initViewer() {
         } catch {}
       }
     }
+    sendWhatIsWatched(entry);
   }
 
   function syncTracksAll() {
@@ -1673,7 +1935,8 @@ function initViewer() {
     try {
       entry.makingOffer = true;
       await entry.pc.setLocalDescription();
-      const desc = entry.pc.localDescription;
+      const { type, sdp } = entry.pc.localDescription;
+      const desc = { type, sdp: nameStreams(sdp) };
       const signed = roomKeys
         ? await signSdpMessage({ keys: roomKeys, direction: 'offer', fromActor: selfId, toActor: entry.remoteId, kind: entry.kind, connId: entry.connId, sdp: desc.sdp })
         : null;
@@ -1683,6 +1946,7 @@ function initViewer() {
         surface_id: activeSurfaceId,
         sdp: desc,
         sdp_sig: entry.pendingOfferSig,
+        ...(await connectionProof(myKey, roomId, entry.pendingOfferSig)),
         conn_id: entry.connId,
         conn_kind: entry.kind,
         offer_sig: null,
@@ -1705,6 +1969,13 @@ function initViewer() {
     clearTimeout(entry.offerWatch);
     entry.offerWatch = setTimeout(() => {
       if (ended || peerConnections.get(entry.remoteId) !== entry) return;
+      // While a computer slept, the others closed their side of the connection, and nothing brings that one back. It worked
+      // once, is down, and a call on it gets no answer: whoever opens the pair starts a new one.
+      if (entry.initiator && entry.worked && entry.pc.connectionState !== 'connected' && entry.pc.signalingState === 'have-local-offer') {
+        closeEntry(entry);
+        freshWays().then(() => { if (!ended && roomPeers.has(entry.remoteId)) entryFor(entry.remoteId, entry.session); });
+        return;
+      }
       if (entry.pc.signalingState === 'have-local-offer' || entry.pc.signalingState === 'stable') negotiate(entry);
     }, ms);
   }
@@ -1712,6 +1983,18 @@ function initViewer() {
   async function flushIce(entry) {
     while (entry.pendingIce.length) {
       await entry.pc.addIceCandidate(entry.pendingIce.shift()).catch(() => {});
+    }
+  }
+
+  async function checkWhoSigned(message) {
+    try {
+      await checkConnectionProof({ roomId, message, hostId, hostFingerprint });
+    } catch (err) {
+      if (err.code === 'HOST_NOT_PROVED') {
+        emptyTitle.textContent = 'This isn\'t the person your link came from';
+        emptySub.textContent = 'You weren\'t connected. Ask them for a new link.';
+      }
+      throw err;
     }
   }
 
@@ -1733,6 +2016,7 @@ function initViewer() {
         sdp: data.sdp?.sdp,
         sdpSig: data.sdp_sig,
       });
+      await checkWhoSigned(data);
     }
     // An offer from another connection of the same page session never ends a working one (a replayed
     // offer from an earlier session has no place here). See offerConnectionAction.
@@ -1765,7 +2049,8 @@ function initViewer() {
       await entry.pc.setRemoteDescription(new RTCSessionDescription(data.sdp));
       await flushIce(entry);
       await entry.pc.setLocalDescription();
-      const desc = entry.pc.localDescription;
+      const { type, sdp } = entry.pc.localDescription;
+      const desc = { type, sdp: nameStreams(sdp) };
       const signed = roomKeys
         ? await signSdpMessage({ keys: roomKeys, direction: 'answer', fromActor: selfId, toActor: remoteId, kind: entry.kind, connId: entry.connId, offerSig: data.sdp_sig, sdp: desc.sdp })
         : null;
@@ -1773,6 +2058,7 @@ function initViewer() {
         to_actor: remoteId,
         sdp: desc,
         sdp_sig: signed?.sdp_sig ?? null,
+        ...(await connectionProof(myKey, roomId, signed?.sdp_sig)),
         conn_id: entry.connId,
         conn_kind: entry.kind,
         offer_sig: data.sdp_sig ?? null,
@@ -1833,6 +2119,7 @@ function initViewer() {
         sdp: data.sdp?.sdp,
         sdpSig: data.sdp_sig,
       });
+      await checkWhoSigned(data);
       agreeKind(entry, verified.kind);
     }
     entry.pendingOfferSig = null;
@@ -1865,6 +2152,46 @@ function initViewer() {
     await entry.pc.addIceCandidate(candidate).catch(() => {});
   }
 
+  // The pass for the relay lasts ten minutes. One past half its life is replaced before the next connection is made or
+  // mended, so a person who comes in late, or whose network drops, still gets through. If that fails, the old one stays.
+  function freshWays() {
+    if (Date.now() >= waysGoodUntil) {
+      waysGoodUntil = Date.now() + 10_000;
+      askingForWays = api(`/rooms/${encodeURIComponent(roomId)}/ice-credentials`, null, 'GET').then((given) => {
+        iceServers = given.ice_servers || iceServers;
+        iceTransportPolicy = given.ice_transport_policy || 'all';
+        waysGoodUntil = Date.now() + (Number(given.ttl_seconds) || 600) * 500;
+      }).catch(() => {});
+    }
+    return askingForWays;
+  }
+
+  // No way through was found. Once per connection this asks for the last way in, which only a network that leaves one port
+  // open needs; the server often has none to give.
+  async function tryAnotherWay(entry) {
+    if (!entry.askedLastWay) {
+      entry.askedLastWay = true;
+      const { ice_servers: more = [] } = await api(`/rooms/${encodeURIComponent(roomId)}/ice-credentials?last_way=1`, null, 'GET').catch(() => ({}));
+      entry.lastWays = more;
+    }
+    await restartConnection(entry);
+  }
+
+  async function restartConnection(entry) {
+    await freshWays();
+    try {
+      entry.pc.setConfiguration({ iceServers: [...iceServers, ...(entry.lastWays || [])], iceTransportPolicy });
+      entry.pc.restartIce();
+    } catch {}
+  }
+
+  function cannotReach(entry) {
+    if (ended || entry.noWay || peerConnections.get(entry.remoteId) !== entry) return;
+    entry.noWay = true;
+    refreshPicture();
+    if (!saidNoWay) toast(`Can't reach ${nameOfPeer(entry.remoteId)}`);
+  }
+
   function onConnectionState(entry) {
     if (ended) return;
     const st = entry.pc.connectionState;
@@ -1872,21 +2199,30 @@ function initViewer() {
       forgetPerson(entry.remoteId);
       return;
     }
+    // A computer that fell asleep never answers, so its connection fails only once, or not at all.
+    if (entry.worked && (st === 'disconnected' || st === 'failed')) entry.goneTimer ??= setTimeout(() => cannotReach(entry), 12000);
     if (st === 'connected') {
       clearTimeout(entry.disconnectTimer);
       clearTimeout(entry.failedTimer);
+      clearTimeout(entry.goneTimer);
+      entry.goneTimer = null;
+      entry.worked = true;
+      entry.failedBefore = false;
+      entry.noWay = false;
+      entry.askedLastWay = false; // a way that worked and stopped is worth asking for again
       setStatus('live', 'Live');
+      refreshPicture();
     } else if (st === 'disconnected') {
       setStatus('warn', 'Reconnecting');
       clearTimeout(entry.disconnectTimer);
       entry.disconnectTimer = setTimeout(() => {
-        if (entry.pc.connectionState === 'disconnected') {
-          try { entry.pc.restartIce(); } catch {}
-        }
+        if (entry.pc.connectionState === 'disconnected') restartConnection(entry);
       }, 3000);
     } else if (st === 'failed') {
       setStatus('warn', 'Reconnecting');
-      try { entry.pc.restartIce(); } catch {}
+      if (entry.failedBefore) cannotReach(entry);
+      entry.failedBefore = true;
+      tryAnotherWay(entry);
       // The connection closed for good if it has not come back: that person's cursor and drawings go.
       // A restart that works in time keeps them.
       clearTimeout(entry.failedTimer);
@@ -2036,38 +2372,79 @@ function initViewer() {
       playRemoteVoice(e.track);
       return;
     }
-    const stream = (e.streams && e.streams[0]) || new MediaStream([e.track]);
-    showPicture(stream);
-    stream.addEventListener('removetrack', refreshPicture);
-    e.track.addEventListener('ended', refreshPicture);
+    const named = e.streams?.[0];
+    pictures.set(e.track, named?.id);
+    named?.addEventListener('removetrack', refreshPicture);
+    for (const what of ['ended', 'mute', 'unmute']) e.track.addEventListener(what, refreshPicture);
+    refreshPicture();
+  }
+
+  // Which picture is which screen: its stream carries the screen's id in what goes to the others (JOIN-A-ROOM.md). A browser
+  // cannot give a stream an id itself, so it is written in just before the offer or answer is signed.
+  function nameStreams(sdp) {
+    let named = sdp;
+    for (const [id, stream] of localStreams) named = named.split(stream.id).join(id);
+    return named;
+  }
+
+  const sends = (track) => track.readyState === 'live' && !track.muted;
+
+  // The picture of one screen, from here or from whoever shares it. Older pages do not name theirs: when somebody sends one
+  // picture and shares one screen, that is it.
+  function pictureOf(surfaceId) {
+    const own = localStreams.get(surfaceId);
+    if (own) return own;
+    let unnamed = null;
+    for (const entry of peerConnections.values()) {
+      const sent = entry.pc.getReceivers().map((r) => r.track).filter((t) => t?.kind === 'video' && sends(t));
+      const track = sent.find((t) => pictures.get(t) === surfaceId);
+      if (track) return new MediaStream([track]);
+      const isTheirs = surfaces.get(surfaceId)?.owner_actor === entry.remoteId;
+      if (isTheirs || !unnamed) unnamed = sent.find((t) => !surfaces.has(pictures.get(t))) ?? unnamed;
+    }
+    return unnamed && new MediaStream([unnamed]);
   }
 
   function showPicture(stream) {
+    const [track] = stream.getVideoTracks();
+    if (videoEl.srcObject?.getVideoTracks()[0] === track) return;
     videoEl.srcObject = stream;
     fallbackImg.style.display = 'none';
     emptyState.style.display = 'none';
     ensureVideoPlaying();
   }
 
-  // Keep the picture on a live stream: this side's own share, else any remote track still sending.
+  const nameOfPeer = (actorId) => roomPeers.get(actorId)?.display_name || actorId;
+  // Nothing gets through to whoever shares this screen. The page keeps trying, but a picture that stands still
+  // helps nobody: it says what the person can do.
+  let saidNoWay = null; // the words that were there before
+  function sayNoWay(actorId) {
+    saidNoWay ??= [emptyTitle.textContent, emptySub.textContent];
+    emptyTitle.textContent = `Can't reach ${nameOfPeer(actorId)}`;
+    emptySub.textContent = peerConnections.get(actorId)?.worked
+      ? 'Their computer may be asleep or offline. The picture comes back by itself.'
+      : "One of your networks blocks the call. Try another one, like a phone's hotspot.";
+    videoEl.srcObject = null;
+    emptyState.style.display = '';
+  }
+
+  // The picture is the screen this page looks at. While that one is still on its way, the one before it stays, unless it is
+  // no longer shared.
   function refreshPicture() {
-    const cur = videoEl.srcObject;
-    if (cur && cur.getVideoTracks().some((t) => t.readyState === 'live')) return;
-    for (const stream of localStreams.values()) {
-      if (stream.getVideoTracks().some((t) => t.readyState === 'live')) {
-        showPicture(stream);
-        return;
-      }
+    for (const [id, btn] of smallPictures) {
+      const small = pictureOf(id);
+      const video = btn.querySelector('video');
+      if (small && video.srcObject?.getVideoTracks()[0] !== small.getVideoTracks()[0]) video.srcObject = small;
     }
-    for (const entry of peerConnections.values()) {
-      for (const receiver of entry.pc.getReceivers()) {
-        const t = receiver.track;
-        if (t && t.kind === 'video' && t.readyState === 'live' && !t.muted) {
-          showPicture(new MediaStream([t]));
-          return;
-        }
-      }
-    }
+    const owner = surfaces.get(activeSurfaceId)?.owner_actor;
+    if (peerConnections.get(owner)?.noWay) return sayNoWay(owner);
+    if (saidNoWay) [emptyTitle.textContent, emptySub.textContent] = saidNoWay;
+    saidNoWay = null;
+    const stream = pictureOf(activeSurfaceId);
+    if (stream) return showPicture(stream);
+    const [now] = videoEl.srcObject?.getVideoTracks() ?? [];
+    const isGone = seenSurfaces.has(pictures.get(now)) && !surfaces.has(pictures.get(now));
+    if (now?.readyState === 'live' && activeSurfaceId && !isGone) return;
     videoEl.srcObject = null;
     emptyState.style.display = '';
   }
@@ -2082,7 +2459,7 @@ function initViewer() {
     if (cur && cur.session === sid && cur.pc.connectionState !== 'closed') {
       cur.leftRoom = false;
       if (cur.pc.connectionState === 'failed' || cur.pc.connectionState === 'disconnected') {
-        try { cur.pc.restartIce(); } catch {}
+        restartConnection(cur);
       } else if (cur.unheard || (cur.initiator && cur.pc.signalingState === 'have-local-offer')) {
         // The other page announced itself again, so it may have missed our offer: offer again now.
         armOfferWatch(cur, 300);
@@ -2233,15 +2610,10 @@ function initViewer() {
   for (const type of ['pointerdown', 'touchend', 'click', 'keydown']) {
     document.addEventListener(type, () => resumeRemoteVoice(), true);
   }
-  if (btnDockDraw) {
-    btnDockDraw.onclick = () => {
-      mobileDrawOpen = !mobileDrawOpen;
-      document.body.classList.toggle('mobile-draw-open', mobileDrawOpen);
-      btnDockDraw.classList.toggle('is-active', mobileDrawOpen);
-      btnDockDraw.setAttribute('aria-pressed', mobileDrawOpen ? 'true' : 'false');
-      if (bridge && selfPeer?.acl_mode !== 'view') {
-        bridge.setInteractive(mobileDrawOpen);
-      }
+  for (const button of drawButtons) {
+    button.onclick = () => {
+      showPenBar(!penBarOpen);
+      bridge?.setInteractive(penBarOpen);
     };
   }
   if (aiModal) {
@@ -2291,48 +2663,154 @@ function initViewer() {
       copyText(buildAiData().bridgeJson).then(() => toast('Copied config')).catch((e) => toast(e.message));
   }
 
+  // "Ana's screen", and the next one "Ana's screen 2". A browser's own name for it is a code, like "screen:-3:0".
+  function nameOfShare(what) {
+    const name = `${selfPeer.display_name || selfPeer.actor_id}'s ${{ window: 'window', browser: 'tab', camera: 'camera' }[what] ?? 'screen'}`;
+    const taken = new Set([...surfaces.values()].map(({ title }) => title));
+    let number = 1;
+    while (taken.has(number > 1 ? `${name} ${number}` : name)) number += 1;
+    return number > 1 ? `${name} ${number}` : name;
+  }
+
+  // The sound comes with a shared tab or screen where the browser can give it, as it is and not cleaned up like a voice.
+  // This page plays the friends' voices, and a whole computer's sound has them in it: it is only asked for where the browser
+  // can leave this page out, or everybody would hear themselves.
+  function soundOfAShare() {
+    const canLeaveUsOut = Boolean(navigator.mediaDevices.getSupportedConstraints?.().restrictOwnAudio);
+    return {
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, ...(canLeaveUsOut && { restrictOwnAudio: true }) },
+      systemAudio: canLeaveUsOut ? 'include' : 'exclude',
+    };
+  }
+
   // Anyone who may share (not view-only) presses Share. The room key exists before the first
   // track is added, so the picture and the offer are encrypted and signed from the start.
+  const canShareScreen = typeof navigator.mediaDevices?.getDisplayMedia === 'function'; // phones cannot: they have Camera
   btnShareSurface.onclick = async () => {
     try {
-      if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
-        throw new Error('Screen sharing is not supported in this browser');
-      }
       await ensureRoomKeys();
       const stream = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: { ideal: 60, max: 60 } },
-        audio: false,
+        ...soundOfAShare(),
       });
       const track = stream.getVideoTracks()[0];
-      const settings = track.getSettings();
-      const surfaceId = `surf-${Math.random().toString(16).slice(2, 8)}`;
-      const pub = await api(`/rooms/${encodeURIComponent(roomId)}/surfaces`, {
-        surface_id: surfaceId,
-        kind: settings.displaySurface === 'window' ? 'window' : 'display',
-        title: track.label || `Shared Screen ${surfaces.size + 1}`,
-        width: settings.width || 1920,
-        height: settings.height || 1080,
-        fps: settings.frameRate || 30,
-        acl_mode: 'draw',
-      });
-      localStreams.set(surfaceId, stream);
-      track.addEventListener('ended', () => {
-        stopLocalSurface(surfaceId);
-      });
-      surfaces.set(pub.surface.surface_id, pub.surface);
-      activeSurfaceId = pub.surface.surface_id;
-      showPicture(stream);
-      renderSurfaceSwitcher();
-      if (aiModal && !aiModal.hidden) renderAiPanel();
-      // The share message goes first: a track that could not be sent reports itself during the sync, and
-      // that message must be the one left on screen.
-      toast(`Sharing ${pub.surface.title}`);
-      syncTracksAll();
-      for (const peer of roomPeers.values()) announcePeer(peer);
+      const [sound] = stream.getAudioTracks();
+      if (sound) sound.contentHint = 'music';
+      const what = track.getSettings().displaySurface;
+      const { title } = await share(stream, what === 'window' ? 'window' : 'display', what);
+      toast(`Sharing ${title}${sound ? '' : ', without sound'}`);
     } catch (err) {
-      toast(err.message);
+      if (err.name !== 'NotAllowedError') toast(err.message); // closing the browser's picker needs no answer
     }
   };
+
+  // A screen, a window, a tab or a camera: one way for all, so pointing, drawing and following work on each.
+  async function share(stream, kind, what) {
+    const [track] = stream.getVideoTracks();
+    const settings = track.getSettings();
+    const surfaceId = `surf-${Math.random().toString(16).slice(2, 8)}`;
+    const pub = await api(`/rooms/${encodeURIComponent(roomId)}/surfaces`, {
+      surface_id: surfaceId,
+      kind,
+      title: nameOfShare(what),
+      width: settings.width || 1920,
+      height: settings.height || 1080,
+      fps: settings.frameRate || 30,
+      acl_mode: 'draw',
+    }).catch((err) => {
+      for (const each of stream.getTracks()) each.stop(); // nobody gets it, so nothing goes on being taken
+      throw err;
+    });
+    localStreams.set(surfaceId, stream);
+    track.addEventListener('ended', () => {
+      stopLocalSurface(surfaceId);
+    });
+    surfaces.set(pub.surface.surface_id, pub.surface);
+    surfacesChanged(worthLookingAt(pub.surface));
+    // After the caller's own message: a track that could not be sent says so, and that must be the one left on screen.
+    setTimeout(() => {
+      syncTracksAll();
+      for (const peer of roomPeers.values()) announcePeer(peer);
+    });
+    return pub.surface;
+  }
+
+  // The camera. A phone starts with the one at the back, to show what is in front of the person; a computer has one.
+  const cameraButtons = [document.getElementById('btnDockCamera'), document.getElementById('btnCameraDesktop')];
+  const btnFlipCamera = document.getElementById('btnFlipCamera');
+  const isHandheld = matchMedia('(pointer: coarse)').matches;
+  const myCamera = () => [...localStreams.keys()].find(isCamera);
+  let cameraFacing = isHandheld ? 'environment' : 'user';
+  let cameraIsOpening = false;
+  for (const button of cameraButtons) button.onclick = () => useCamera(async () => (myCamera() ? stopLocalSurface(myCamera()) : share(await openCamera(), 'camera', 'camera')));
+  btnFlipCamera.onclick = () => useCamera(turnCameraAround);
+
+  async function useCamera(act) {
+    if (cameraIsOpening) return;
+    cameraIsOpening = true;
+    try {
+      await ensureRoomKeys();
+      await act();
+    } catch (err) {
+      toast(cameraErrorText(err));
+    } finally {
+      cameraIsOpening = false;
+      paintCamera();
+    }
+  }
+
+  async function openCamera() {
+    if (typeof navigator.mediaDevices?.getUserMedia !== 'function') throw Object.assign(new Error('no camera API'), { name: 'NotSupportedError' });
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: cameraFacing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
+    if (ended) {
+      for (const track of stream.getTracks()) track.stop();
+      throw new Error('This share has ended');
+    }
+    return stream;
+  }
+
+  // The other camera takes the place of this one: the same view for everybody, with its lines. A phone opens one at a time.
+  async function turnCameraAround() {
+    const id = myCamera();
+    const stream = localStreams.get(id);
+    if (!stream) return;
+    const [before] = stream.getVideoTracks();
+    before.stop();
+    cameraFacing = cameraFacing === 'user' ? 'environment' : 'user';
+    let after;
+    try {
+      [after] = (await openCamera()).getVideoTracks();
+    } catch (err) {
+      await stopLocalSurface(id);
+      throw err;
+    }
+    if (localStreams.get(id) !== stream) return after.stop(); // turned off meanwhile
+    stream.removeTrack(before);
+    stream.addTrack(after);
+    after.addEventListener('ended', () => stopLocalSurface(id));
+    for (const { pc } of peerConnections.values()) {
+      for (const sender of pc.getSenders()) if (sender.track === before) await sender.replaceTrack(after).catch(() => {});
+    }
+    syncTracksAll();
+    refreshPicture();
+  }
+
+  function paintCamera() {
+    const isOn = Boolean(myCamera());
+    for (const button of cameraButtons) {
+      button.classList.toggle('is-active', isOn);
+      button.setAttribute('aria-pressed', String(isOn));
+    }
+    btnFlipCamera.hidden = !(isOn && isHandheld && activeSurfaceId === myCamera());
+  }
+
+  function cameraErrorText(err) {
+    if (err?.name === 'NotAllowedError' || err?.name === 'SecurityError') return 'Camera is blocked. Allow it for this page to show it.';
+    if (err?.name === 'NotFoundError' || err?.name === 'OverconstrainedError') return 'No camera found.';
+    if (err?.name === 'NotSupportedError') return "This browser can't open a camera.";
+    if (err?.name === 'NotReadableError') return 'Another app is using the camera.';
+    return err?.message || 'The camera could not start.';
+  }
 
   async function copyInvite(aclMode) {
     const rawName = prompt('Participant name:', 'guest');
@@ -2383,7 +2861,7 @@ function initViewer() {
     if (roomKeys) return roomKeys;
     if (!e2eeKey) e2eeKey = generateE2eeRootKey();
     roomKeys = await deriveRoomKeys(e2eeKey, roomId);
-    writeRoomSession(roomId, token, e2eeKey);
+    writeRoomSession(roomId, token, e2eeKey, hostFingerprint);
     if (securityBadge) securityBadge.textContent = 'End-to-end encrypted';
     return roomKeys;
   }
@@ -2391,10 +2869,7 @@ function initViewer() {
   function removeRemoteSurface(surfaceId) {
     surfaces.delete(surfaceId);
     if (localStreams.has(surfaceId)) stopLocalTracks(surfaceId);
-    if (activeSurfaceId === surfaceId) activeSurfaceId = surfaces.keys().next().value ?? null;
-    renderSurfaceSwitcher();
-    if (aiModal && !aiModal.hidden) renderAiPanel();
-    refreshPicture();
+    surfacesChanged();
   }
 
   function stopLocalTracks(surfaceId) {
@@ -2413,9 +2888,7 @@ function initViewer() {
     if (!localStreams.has(surfaceId)) return;
     stopLocalTracks(surfaceId);
     surfaces.delete(surfaceId);
-    if (activeSurfaceId === surfaceId) activeSurfaceId = surfaces.keys().next().value ?? null;
-    renderSurfaceSwitcher();
-    refreshPicture();
+    surfacesChanged();
     try {
       await api(`/rooms/${encodeURIComponent(roomId)}/surfaces/${encodeURIComponent(surfaceId)}`, null, 'DELETE');
     } catch {}
@@ -2440,10 +2913,7 @@ function initViewer() {
     renderPeerPresenceStrip();
     surfaces.clear();
     for (const s of snap.surfaces || []) surfaces.set(s.surface_id, s);
-    if (!activeSurfaceId || !surfaces.has(activeSurfaceId)) {
-      activeSurfaceId = surfaces.has(snap.active_surface_id) ? snap.active_surface_id : (surfaces.keys().next().value ?? null);
-    }
-    renderSurfaceSwitcher();
+    surfacesChanged(!surfaces.has(activeSurfaceId) && surfaces.has(snap.active_surface_id) ? snap.active_surface_id : null);
     for (const layers of Object.values(snap.layers || {})) {
       for (const layer of layers || []) {
         for (const item of layer.items || []) {
@@ -2469,6 +2939,7 @@ function initViewer() {
     earlyIce.delete(actorId);
     const entry = peerConnections.get(actorId);
     if (entry) closeEntry(entry);
+    if (actorId === followed) followed = null;
     dropPersonInk(actorId);
     refreshPicture();
     renderPeerPresenceStrip();
@@ -2481,21 +2952,28 @@ function initViewer() {
     forgetPerson(actorId);
   }
 
+  const marksOf = (state, actorId) => (state.operations || []).filter((op) => op.madeBy === actorId);
+
+  function takeCursorAway(actorId) {
+    const cursors = { ...(bridge.getState().cursors || {}) };
+    delete cursors[actorId];
+    bridge.setState({ cursors });
+  }
+
   // Cursor, drawings, and the stickers and items they placed on the board.
   function dropPersonInk(actorId) {
     if (!bridge) return;
     const st = bridge.getState();
-    const cursors = { ...(st.cursors || {}) };
-    delete cursors[actorId];
-    const refs = (st.operations || []).filter((op) => op.made_by === actorId).map((op) => op.id);
+    const marks = marksOf(st, actorId);
     const items = itemsMadeBy(st.items, actorId);
     withRemoteGuard(() => {
       for (const item of items) bridge.removeItem(item.id);
-      bridge.setState({ cursors });
-      if (refs.length > 0) {
+      takeCursorAway(actorId);
+      for (const address of new Set(marks.map((op) => op.target.address))) {
+        const refs = marks.filter((op) => op.target.address === address).map((op) => op.id);
         bridge.pushOperation({
-          id: `removed:${actorId}:${Date.now()}`,
-          target: st.target || { address: 'screen:primary' },
+          id: `removed:${actorId}:${address}:${Date.now()}`,
+          target: { address },
           made_by: actorId,
           layer_path: `/actors/${actorId}`,
           created_at: new Date().toISOString(),
@@ -2519,8 +2997,9 @@ function initViewer() {
   function showWhatIMayDo() {
     const mayDraw = selfPeer.acl_mode !== 'view';
     bridge?.setInteractive(mayDraw);
-    for (const button of [btnDockDraw, btnDockPullCursor, btnPullCursorDesktop]) if (button) button.disabled = !mayDraw;
-    btnShareSurface.style.display = mayDraw ? '' : 'none';
+    for (const button of [...drawButtons, btnDockPullCursor, btnPullCursorDesktop]) if (button) button.disabled = !mayDraw;
+    btnShareSurface.style.display = mayDraw && canShareScreen ? '' : 'none';
+    for (const button of cameraButtons) button.disabled = !mayDraw;
     aclBadge.textContent = `${selfPeer.display_name || selfPeer.actor_id} · ${selfPeer.acl_mode}`;
   }
 
@@ -2531,16 +3010,16 @@ function initViewer() {
     }
     if (eventName === 'room.snapshot') {
       await iceReady;
+      await freshWays();
       applySnapshot(data);
       return;
     }
     await iceReady;
+    await freshWays();
     if (eventName === 'surface.published') {
       const { surface } = data;
       surfaces.set(surface.surface_id, surface);
-      activeSurfaceId = surface.surface_id;
-      renderSurfaceSwitcher();
-      if (aiModal && !aiModal.hidden) renderAiPanel();
+      surfacesChanged(worthLookingAt(surface));
     } else if (eventName === 'surface.removed') {
       removeRemoteSurface(data.surface_id);
     } else if (eventName === 'peer.joined') {
@@ -2613,7 +3092,8 @@ function initViewer() {
     } else if (securityBadge) {
       securityBadge.textContent = 'Encrypted in transit';
     }
-    writeRoomSession(roomId, token, e2eeKey);
+    writeRoomSession(roomId, token, e2eeKey, hostFingerprint);
+    myKey = await myKeyFor(hostFingerprint || `room:${roomId}`).catch(() => null);
 
     // The event stream opens before the join, so nothing announced during the join is missed.
     runRoomEvents();
@@ -2621,15 +3101,10 @@ function initViewer() {
     const joined = await api(`/rooms/${encodeURIComponent(roomId)}/join`, {});
     selfPeer = joined.peer;
     selfId = selfPeer.actor_id || selfId;
+    hostId = joined.snapshot.host_actor;
     dataChannelCfg = joined.snapshot.transport?.data_channels || dataChannelCfg;
-    try {
-      const creds = await api(`/rooms/${encodeURIComponent(roomId)}/ice-credentials`, null, 'GET');
-      iceServers = creds.ice_servers || joined.snapshot.transport?.ice_servers || [];
-      iceTransportPolicy = creds.ice_transport_policy || 'all';
-    } catch {
-      iceServers = joined.snapshot.transport?.ice_servers || [];
-      iceTransportPolicy = 'all';
-    }
+    iceServers = joined.snapshot.transport?.ice_servers || [];
+    await freshWays();
     resolveIceReady();
 
     bridge?.setState({ actor: selfPeer.actor_id });
@@ -2637,6 +3112,7 @@ function initViewer() {
     showWhatIMayDo();
     const isHost = Boolean(selfPeer.is_host || mode === 'host');
     if (btnVoiceDesktop) btnVoiceDesktop.style.display = '';
+    document.getElementById('btnCameraDesktop').style.display = '';
     if (isHost) {
       btnCopyDrawLink.style.display = '';
       btnCopyViewLink.style.display = '';

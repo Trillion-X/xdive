@@ -32,7 +32,7 @@
     "live": {
       "id": "live",
       "max_fps": 60,
-      "max_edge_px": 1920,
+      "max_edge_px": 2560,
       "capture_enabled": true,
       "dirty_frame_cache": false,
       "zero_copy_surface": true,

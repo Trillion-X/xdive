@@ -45,6 +45,13 @@ public enum CommandBox {
         return .popover
     }
 
+    /// macOS shows the icon in the menu bar of every screen and says only where one of them is. It's as far from the right edge on each,
+    /// and in the middle of the bar. `visible`: `NSScreen.visibleFrame`.
+    public static func button(_ frame: CGRect, on screen: CGRect, also other: CGRect, visible: CGRect) -> CGRect {
+        let bar = max(other.maxY - visible.maxY, 24)
+        return CGRect(x: other.maxX - (screen.maxX - frame.minX), y: other.maxY - (bar + frame.height) / 2, width: frame.width, height: frame.height)
+    }
+
     /// The notch: the strip at the top between the two areas beside it
     /// (`NSScreen.auxiliaryTopLeftArea` and `auxiliaryTopRightArea`); nil on
     /// a screen without one.

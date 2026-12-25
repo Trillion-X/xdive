@@ -1,0 +1,72 @@
+{
+  "sizes": {
+    "regular": {
+      "height": 28,
+      "minWidth": 28,
+      "cornerRadius": 8,
+      "horizontalPadding": 10,
+      "gap": 5,
+      "fontSize": 12,
+      "fontWeight": "medium",
+      "iconSize": 12,
+      "iconWeight": "medium"
+    },
+    "small": {
+      "height": 20,
+      "minWidth": 20,
+      "cornerRadius": 6,
+      "horizontalPadding": 0,
+      "gap": 5,
+      "fontSize": 9.5,
+      "fontWeight": "semibold",
+      "iconSize": 9,
+      "iconWeight": "semibold"
+    },
+    "large": {
+      "height": 24,
+      "minWidth": 24,
+      "cornerRadius": 8,
+      "horizontalPadding": 0,
+      "gap": 5,
+      "fontSize": 10.5,
+      "fontWeight": "semibold",
+      "iconSize": 10,
+      "iconWeight": "semibold"
+    },
+    "compact": {
+      "height": 22,
+      "minWidth": 22,
+      "cornerRadius": 6,
+      "horizontalPadding": 0,
+      "gap": 5,
+      "fontSize": 9.5,
+      "fontWeight": "semibold",
+      "iconSize": 9.5,
+      "iconWeight": "semibold"
+    }
+  },
+  "disabledOpacity": 0.48,
+  "hoverScale": null,
+  "symbolsMove": false,
+  "hoverMotion": {
+    "spring": {
+      "response": 0.28,
+      "damping": 0.82
+    }
+  },
+  "shortcutFontSize": 11,
+  "ink": {
+    "rest": "ink_2",
+    "hover": "ink",
+    "active": "canopy",
+    "primary": "#FFFFFF",
+    "destructiveHover": "cutaway",
+    "shortcut": "ink_3"
+  },
+  "well": {
+    "rest": "glass_well",
+    "hover": "glass_hover"
+  },
+  "chevronSize": 8.5,
+  "chevronWeight": "semibold"
+}

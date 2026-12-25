@@ -1,0 +1,343 @@
+import CoreGraphics
+import Foundation
+import ScreenLookMacChrome
+import Testing
+import XdiveCore
+@testable import XdiveClient
+
+/// Marks, with time that only passes when a test says so. The hand, the looks and the colours are the test's own.
+@MainActor
+final class MarkDay {
+    static let look = MacLook.current.rows(MarkLook.self)
+    static let card = MacLook.current.rows(CursorLook.self).card
+    static let screen = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+
+    let marks: LiveMarks
+    var now = 100.0
+    var led: [(by: String, to: CGPoint)] = []
+    var pens: [(by: String, at: CGPoint?)] = []
+
+    init() {
+        marks = LiveMarks(look: MarkDay.look, card: MarkDay.card)
+        marks.runLook = { work, back in back(work()) }
+        marks.screens = [MarkDay.screen]
+        marks.lead = { [self] by, to in
+            led.append((by, to))
+            return 0.5
+        }
+        marks.pen = { [self] by, at in pens.append((by, at)) }
+    }
+
+    /// Lets time pass a frame at a time.
+    func pass(_ seconds: Double) {
+        let end = now + seconds
+        while now < end {
+            now = min(end, now + 1.0 / 60)
+            marks.step(now: now)
+        }
+    }
+
+    static func spot(_ x: Double, _ y: Double, _ w: Double = 120, _ h: Double = 40) -> MarkSpot {
+        MarkSpot(rect: CGRect(x: x, y: y, width: w, height: h))
+    }
+
+    static func circle(_ id: String, by: String = "chat-Ada", at: MarkSpot, seconds: Double? = nil) -> NewMark {
+        NewMark(id: id, by: by, kind: .circle, at: [at], seconds: seconds, says: "Circled \(id)")
+    }
+}
+
+/// A place that a test changes while the marks look at it.
+final class MarkPlaceBox: @unchecked Sendable {
+    var place: MarkPlace
+
+    init(_ place: MarkPlace) {
+        self.place = place
+    }
+}
+
+/// How many times a look was asked.
+final class MarkCount: @unchecked Sendable {
+    private(set) var count = 0
+
+    func add() {
+        count += 1
+    }
+}
+
+@MainActor
+@Suite(.motion(reduced: false)) struct LiveMarksTests {
+    @Test func marksOfOneAIAreDrawnOneAfterAnother() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        day.marks.show([MarkDay.circle("m1", at: MarkDay.spot(100, 100)), MarkDay.circle("m2", at: MarkDay.spot(400, 100))], now: day.now)
+        day.pass(0.05)
+        let first = day.marks.shown[0], second = day.marks.shown[1]
+        #expect(first.drawn > 0 && first.drawn < 1)
+        #expect(second.drawn == 0, "the second mark waits for the first")
+        day.pass(3)
+        #expect(first.drawn == 1 && second.drawn == 1)
+    }
+
+    @Test func marksOfTwoAIsAreDrawnAtTheSameTime() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        day.marks.show([MarkDay.circle("a", by: "chat-Ada", at: MarkDay.spot(100, 100)),
+                        MarkDay.circle("b", by: "chat-Neon", at: MarkDay.spot(400, 100))], now: day.now)
+        day.pass(0.05)
+        #expect(day.marks.shown.allSatisfy { $0.drawn > 0 })
+    }
+
+    @Test func theHandIsLedToTheMarkFirstAndThePenFollowsItsInk() {
+        let day = MarkDay()
+        day.marks.show([MarkDay.circle("m1", at: MarkDay.spot(100, 100))], now: day.now)
+        let mark = day.marks.shown[0]
+        let start = mark.shape.pen(at: 0)
+        day.pass(0.3)
+        #expect(mark.drawn == 0, "the hand is still on its way")
+        #expect(day.pens.isEmpty)
+        #expect(day.led.first?.to == start, "the hand is led to the start of the ink")
+        day.pass(0.4)
+        #expect(mark.drawn > 0)
+        #expect(day.pens.last?.at == mark.shape.pen(at: mark.drawn))
+        day.pass(5)
+        #expect(day.pens.last?.at == nil, "the pen is put away once its last mark is done")
+    }
+
+    @Test func withoutACursorTheInkDrawsItselfAtOnce() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        day.marks.show([MarkDay.circle("m1", at: MarkDay.spot(100, 100))], now: day.now)
+        day.pass(0.05)
+        #expect(day.marks.shown[0].drawn > 0)
+        #expect(day.pens.isEmpty, "nothing is there to hold the pen")
+    }
+
+    @Test func aCoverIsOpaqueFromItsFirstMoment() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        day.marks.show([NewMark(id: "c", by: "chat-Ada", kind: .cover, at: [MarkDay.spot(100, 100)], says: "Hidden")], now: day.now)
+        day.pass(0.01)
+        #expect(day.marks.shown[0].drawn == 1 && day.marks.shown[0].opacity == 1)
+    }
+
+    @Test func aMarkMovesAlongWithItsThing() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        let box = MarkPlaceBox(.at(CGRect(x: 100, y: 100, width: 120, height: 40)))
+        let spot = MarkSpot(rect: CGRect(x: 100, y: 100, width: 120, height: 40), look: { box.place })
+        day.marks.show([NewMark(id: "m1", by: "chat-Ada", kind: .circle, at: [spot], says: "Moves")], now: day.now)
+        let mark = day.marks.shown[0]
+        let before = mark.shape.bounds
+        box.place = .at(CGRect(x: 150, y: 130, width: 120, height: 40))
+        day.pass(0.3)
+        #expect(mark.thing == CGRect(x: 150, y: 130, width: 120, height: 40))
+        #expect(abs(mark.shape.bounds.minX - before.minX - 50) < 0.001)
+        #expect(abs(mark.shape.bounds.minY - before.minY - 30) < 0.001)
+    }
+
+    @Test func aMarkHidesWhileSomethingLiesOverItAndComesBack() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        let rect = CGRect(x: 100, y: 100, width: 120, height: 40)
+        let box = MarkPlaceBox(.at(rect))
+        let spot = MarkSpot(rect: rect, look: { box.place })
+        day.marks.show([NewMark(id: "m1", by: "chat-Ada", kind: .circle, at: [spot], says: "Hides")], now: day.now)
+        day.pass(0.5)
+        box.place = .hidden
+        day.pass(0.5)
+        #expect(day.marks.shown[0].opacity == 0)
+        box.place = .at(rect)
+        day.pass(0.5)
+        #expect(day.marks.shown[0].opacity == 1, "it comes back when its thing does")
+        #expect(day.marks.shown.count == 1)
+    }
+
+    @Test func aMarkLeavesWhenItsThingIsGone() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        let rect = CGRect(x: 100, y: 100, width: 120, height: 40)
+        let box = MarkPlaceBox(.at(rect))
+        let spot = MarkSpot(rect: rect, look: { box.place })
+        day.marks.show([NewMark(id: "m1", by: "chat-Ada", kind: .circle, at: [spot], says: "Goes")], now: day.now)
+        day.pass(0.5)
+        box.place = .gone
+        day.pass(0.5)
+        #expect(day.marks.shown.isEmpty)
+    }
+
+    @Test func aMarkLeavesAfterItsSecondsAndStaysWithoutThem() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        day.marks.show([MarkDay.circle("a", at: MarkDay.spot(100, 100), seconds: 1), MarkDay.circle("b", at: MarkDay.spot(400, 100))], now: day.now)
+        day.pass(6)
+        #expect(day.marks.shown.map { $0.id } == ["b"])
+    }
+
+    @Test func theThirteenthMarkOfAnAIPushesOutTheFirst() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        day.marks.show((1...13).map { MarkDay.circle("m\($0)", at: MarkDay.spot(100, 100)) }, now: day.now)
+        day.pass(0.5)
+        #expect(day.marks.shown.count == 12)
+        #expect(day.marks.shown.first?.id == "m2")
+    }
+
+    @Test func clearTakesOnlyThisAIsMarks() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        day.marks.show([MarkDay.circle("a", by: "chat-Ada", at: MarkDay.spot(100, 100)),
+                        MarkDay.circle("b", by: "chat-Neon", at: MarkDay.spot(400, 100))], now: day.now)
+        #expect(day.marks.clear(by: "chat-Ada", ids: []) == 1)
+        day.pass(0.5)
+        #expect(day.marks.shown.map { $0.id } == ["b"])
+    }
+
+    @Test func withoutMarksNothingIsAsked() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        let asked = MarkCount()
+        let spot = MarkSpot(rect: CGRect(x: 100, y: 100, width: 120, height: 40), look: {
+            asked.add()
+            return .at(CGRect(x: 100, y: 100, width: 120, height: 40))
+        })
+        day.marks.show([NewMark(id: "m1", by: "chat-Ada", kind: .circle, at: [spot], says: "Asked")], now: day.now)
+        day.pass(1)
+        #expect(asked.count > 0)
+        day.marks.clearAll()
+        day.pass(1)
+        let after = asked.count
+        day.pass(3)
+        #expect(asked.count == after, "once the marks are gone, nothing is asked")
+        #expect(day.marks.shown.isEmpty)
+    }
+
+    @Test func aNoteWithoutAThingStandsInTheUpperThirdOfTheScreen() {
+        let day = MarkDay()
+        day.marks.lead = nil
+        day.marks.show([NewMark(id: "n", by: "chat-Ada", kind: .label, text: "Hello", says: "A note")], now: day.now)
+        day.pass(0.05)
+        let note = day.marks.shown[0]
+        #expect(note.labelAt != nil)
+        #expect(note.labelAt?.y == MarkDay.screen.minY + MarkDay.screen.height * CGFloat(MarkDay.look.live.noteFromTop))
+    }
+}
+
+@MainActor
+@Suite(.motion(reduced: true)) struct LiveMarksReducedMotionTests {
+    @Test func underReduceMotionTheWholeMarkFadesInAndThereIsNoPen() {
+        let day = MarkDay()
+        day.marks.show([MarkDay.circle("m1", at: MarkDay.spot(100, 100))], now: day.now)
+        day.pass(0.05)
+        let mark = day.marks.shown[0]
+        #expect(mark.drawn == 1, "the pen does not travel")
+        #expect(mark.opacity > 0 && mark.opacity < 1, "the mark is fading in")
+        #expect(day.pens.allSatisfy { $0.at == nil })
+    }
+}
+
+/// The words of a mark: right of its ink first, then left, under and above, never over its ink or another label.
+@MainActor
+@Suite struct MarkWordsPlacementTests {
+    static let thing = CGRect(x: 500, y: 400, width: 100, height: 50)
+    static let size = CGSize(width: 80, height: 20)
+    static let screen = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+
+    @Test func wordsGoRightOfTheInkFirst() {
+        let at = MarkWords.place(size: Self.size, beside: Self.thing, avoiding: [], within: Self.screen, gap: 8)
+        #expect(at == CGPoint(x: 608, y: 415))
+    }
+
+    @Test func wordsGoLeftWhenRightIsOffTheScreen() {
+        let narrow = CGRect(x: 0, y: 0, width: 590, height: 1000)
+        let at = MarkWords.place(size: Self.size, beside: Self.thing, avoiding: [], within: narrow, gap: 8)
+        #expect(at == CGPoint(x: 412, y: 415))
+    }
+
+    @Test func wordsGoUnderWhenBothSidesAreTaken() {
+        let right = CGRect(x: 608, y: 415, width: 80, height: 20)
+        let left = CGRect(x: 412, y: 415, width: 80, height: 20)
+        let at = MarkWords.place(size: Self.size, beside: Self.thing, avoiding: [right, left], within: Self.screen, gap: 8)
+        #expect(at == CGPoint(x: 510, y: 458))
+    }
+
+    @Test func wordsGoAboveWhenUnderIsTaken() {
+        let right = CGRect(x: 608, y: 415, width: 80, height: 20)
+        let left = CGRect(x: 412, y: 415, width: 80, height: 20)
+        let under = CGRect(x: 510, y: 458, width: 80, height: 20)
+        let at = MarkWords.place(size: Self.size, beside: Self.thing, avoiding: [right, left, under], within: Self.screen, gap: 8)
+        #expect(at == CGPoint(x: 510, y: 372))
+    }
+
+    @Test func wordsGoLeftWhenAnotherLabelIsRight() {
+        let other = CGRect(x: 600, y: 400, width: 200, height: 60)
+        let at = MarkWords.place(size: Self.size, beside: Self.thing, avoiding: [other], within: Self.screen, gap: 8)
+        #expect(at == CGPoint(x: 412, y: 415))
+    }
+
+    @Test func wordsHideTheLeastOfWhatIsThere() {
+        let button = CGRect(x: 610, y: 400, width: 100, height: 50), list = CGRect(x: 300, y: 400, width: 195, height: 50)
+        let page = CGRect(x: 0, y: 455, width: 1600, height: 500), title = CGRect(x: 480, y: 360, width: 140, height: 36)
+        let row = CGRect(x: 0, y: 390, width: 1600, height: 65)
+        func at(_ things: CGRect...) -> CGPoint { MarkWords.place(size: Self.size, beside: Self.thing, avoiding: [], hiding: things, within: Self.screen, gap: 8) }
+        #expect(at(row) == CGPoint(x: 608, y: 415), "what it lies in itself doesn't count")
+        #expect(at(row, button) == CGPoint(x: 412, y: 415))
+        #expect(at(row, button, list) == CGPoint(x: 510, y: 458))
+        #expect(at(row, button, list, page) == CGPoint(x: 510, y: 372))
+        #expect(at(row, button, list, page, title) == CGPoint(x: 510, y: 458), "rather on a page than on a small thing")
+    }
+
+    @Test func whatIsAroundAMarkComesAlongWithIt() throws {
+        let day = MarkDay(), box = MarkPlaceBox(.at(CGRect(x: 500, y: 400, width: 100, height: 40)))
+        var circle = MarkDay.circle("m1", at: MarkSpot(rect: CGRect(x: 500, y: 400, width: 100, height: 40), look: { box.place }))
+        circle.text = "Click here"
+        day.marks.show([circle], around: [CGRect(x: 620, y: 400, width: 100, height: 40)], now: day.now)
+        let mark = day.marks.shown[0], left = try #require(mark.labelAt)
+        #expect(left.x < 500, "a button is on the right")
+        box.place = .at(CGRect(x: 500, y: 700, width: 100, height: 40))
+        day.pass(3)
+        let now = try #require(mark.labelAt)
+        #expect(abs(now.x - left.x) < 0.01 && abs(now.y - left.y - 300) < 0.01, "the page was scrolled")
+    }
+}
+
+/// The messages as the contract writes them.
+@Suite struct MarkMessagesTests {
+    @Test func theMarkShowExampleOfTheContractDecodes() throws {
+        let text = #"""
+        { "cmd_id": "c_000000000031", "by": "chat-Ada", "marks": [
+          { "id": "m12", "kind": "circle", "at": [{ "x": 1, "y": 1, "w": 1, "h": 1, "table": "e7", "n": 3, "words": "five days" }],
+            "to": null, "text": "Click here", "number": 2, "draw": "M 0 0 L 100 50", "seconds": 6, "says": "Circled" } ] }
+        """#
+        let show = try JSONDecoder().decode(MarkShow.self, from: Data(text.utf8))
+        #expect(show.cmd_id == "c_000000000031" && show.by == "chat-Ada")
+        let mark = try #require(show.marks.first)
+        #expect(mark.id == "m12" && mark.kind == .circle && mark.to == nil)
+        #expect(mark.at?.first?.table == "e7" && mark.at?.first?.n == 3 && mark.at?.first?.words == "five days")
+        #expect(mark.seconds == 6 && mark.number == 2)
+    }
+
+    @Test func theMarkClearExampleOfTheContractDecodes() throws {
+        let text = #"{ "cmd_id": "c_1", "by": "chat-Ada", "ids": ["m12"] }"#
+        let clear = try JSONDecoder().decode(MarkClear.self, from: Data(text.utf8))
+        #expect(clear.ids == ["m12"])
+    }
+
+    @Test func anUnknownKindIsNotAMark() {
+        let text = #"{ "cmd_id": "c_1", "by": "chat-Ada", "marks": [{ "id": "m1", "kind": "scribble", "says": "x" }] }"#
+        #expect(throws: DecodingError.self) { try JSONDecoder().decode(MarkShow.self, from: Data(text.utf8)) }
+    }
+
+    @Test func theAnswerToAShowEncodesAsTheContractWritesIt() throws {
+        let result = MarkResult(marks: [MarkOutcome(id: "m12", ok: true), MarkOutcome(id: "m13", ok: false, why: "gone", spot: 0)], cleared: nil)
+        let expected = #"{ "marks": [ { "id": "m12", "ok": true }, { "id": "m13", "ok": false, "why": "gone", "spot": 0 } ] }"#
+        let encoded = try JSONValue.from(result)
+        let wanted = try JSONDecoder().decode(JSONValue.self, from: Data(expected.utf8))
+        #expect(encoded == wanted)
+    }
+
+    @Test func theAnswerToAClearEncodesAsTheContractWritesIt() throws {
+        let encoded = try JSONValue.from(MarkResult(marks: nil, cleared: 2))
+        let wanted = try JSONDecoder().decode(JSONValue.self, from: Data(#"{ "cleared": 2 }"#.utf8))
+        #expect(encoded == wanted)
+    }
+}

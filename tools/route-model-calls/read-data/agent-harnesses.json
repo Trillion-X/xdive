@@ -224,7 +224,7 @@
       "db_path": "{home}/.t3/userdata/statev2.sqlite",
       "priority": 100,
       "harness_id": "t3-code",
-      "query": "WITH named AS MATERIALIZED (SELECT t.thread_id AS thread_id, t.title AS title, t.updated_at AS updated_at, COALESCE(json_extract(t.payload_json, '$.modelSelection.model'), t.default_provider) AS model FROM orchestration_v2_projection_threads t WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND EXISTS (SELECT 1 FROM orchestration_v2_projection_run_attempts r WHERE r.thread_id = t.thread_id AND json_extract(r.payload_json, '$.nativeThreadId') IS NOT NULL) ORDER BY t.updated_at DESC LIMIT 250), chats AS MATERIALIZED (SELECT a.rowid AS nth, json_extract(a.payload_json, '$.nativeThreadId') AS provider_thread_id, n.thread_id AS thread_id, n.title AS title, n.updated_at AS updated_at, a.status AS status, n.model AS model FROM named n CROSS JOIN orchestration_v2_projection_run_attempts a ON a.thread_id = n.thread_id) SELECT provider_thread_id, thread_id, title, updated_at, status, 't3-code' AS harness_id, model, MAX(nth) AS newest_run FROM chats WHERE provider_thread_id IS NOT NULL GROUP BY provider_thread_id ORDER BY updated_at DESC LIMIT 250"
+      "query": "WITH named AS MATERIALIZED (SELECT t.thread_id AS thread_id, t.title AS title, t.updated_at AS updated_at, COALESCE(json_extract(t.payload_json, '$.modelSelection.model'), t.default_provider) AS model, json_extract(t.payload_json, '$.lineage.parentThreadId') AS parent_id FROM orchestration_v2_projection_threads t WHERE t.deleted_at IS NULL AND t.archived_at IS NULL AND EXISTS (SELECT 1 FROM orchestration_v2_projection_run_attempts r WHERE r.thread_id = t.thread_id AND json_extract(r.payload_json, '$.nativeThreadId') IS NOT NULL) ORDER BY t.updated_at DESC LIMIT 250), chats AS MATERIALIZED (SELECT a.rowid AS nth, json_extract(a.payload_json, '$.nativeThreadId') AS provider_thread_id, n.thread_id AS thread_id, n.title AS title, n.updated_at AS updated_at, a.status AS status, n.model AS model, n.parent_id AS parent_id FROM named n CROSS JOIN orchestration_v2_projection_run_attempts a ON a.thread_id = n.thread_id) SELECT provider_thread_id, thread_id, title, updated_at, status, 't3-code' AS harness_id, model, parent_id, MAX(nth) AS newest_run FROM chats WHERE provider_thread_id IS NOT NULL GROUP BY provider_thread_id ORDER BY updated_at DESC LIMIT 250"
     },
     {
       "id": "antigravity-summaries-sqlite",
@@ -232,7 +232,7 @@
       "db_glob": "{home}/.t3/userdata/providers/antigravity/*/antigravity-acp/conversation_summaries.db",
       "fallback_glob": "{home}/.gemini/antigravity/conversation_summaries.db",
       "priority": 80,
-      "query": "SELECT conversation_id, title, status, not_fully_idle, killed, parent_conversation_id, last_modified_time FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT 200"
+      "query": "SELECT conversation_id, title, status, not_fully_idle, killed, parent_conversation_id, parent_conversation_id AS parent_id, last_modified_time FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT 200"
     },
     {
       "id": "claude-jsonl-tail",
@@ -330,10 +330,12 @@
         "claude",
         "--resume",
         "{CLAUDE_CODE_SESSION_ID}",
+        "--allowedTools={mcp__xdive}",
         "--print"
       ],
       "spawn_cmd": [
         "claude",
+        "--allowedTools={mcp__xdive}",
         "--print",
         "--output-format",
         "json"
@@ -541,18 +543,40 @@
       "connect_hint": "Connect via MCP or Codex CLI session.",
       "default_socket_env": "CODEX_SOCKET",
       "session_env_keys": [
-        "CODEX_SESSION_ID"
+        "CODEX_SESSION_ID",
+        "CODEX_THREAD_ID"
       ],
+      "session_call_keys": {
+        "CODEX_SESSION_ID": "threadId"
+      },
       "send_cmd": [
         "codex",
         "exec",
         "resume",
+        "--skip-git-repo-check",
+        "-c",
+        "mcp_servers.xdive.command='{xdive}'",
+        "-c",
+        "mcp_servers.xdive.args=['mcp']",
+        "-c",
+        "mcp_servers.xdive.default_tools_approval_mode='approve'",
+        "-c",
+        "mcp_servers.xdive.enabled_tools=[{xdive_tools}]",
         "{CODEX_SESSION_ID}",
         "-"
       ],
       "spawn_cmd": [
         "codex",
         "exec",
+        "--skip-git-repo-check",
+        "-c",
+        "mcp_servers.xdive.command='{xdive}'",
+        "-c",
+        "mcp_servers.xdive.args=['mcp']",
+        "-c",
+        "mcp_servers.xdive.default_tools_approval_mode='approve'",
+        "-c",
+        "mcp_servers.xdive.enabled_tools=[{xdive_tools}]",
         "--cd",
         "{project}",
         "--json",
@@ -955,6 +979,8 @@
       "session_env_keys": [
         "T3CODE_THREAD_ID"
       ],
+      "chat_key": "t3",
+      "keeps_chats_of_other_programs": true,
       "send_cmd": [
         "t3",
         "thread",
@@ -1063,7 +1089,7 @@
               "thread_id"
             ],
             "scheme": "t3code",
-            "url_template": "t3code://app/threads/{environment_id}/{thread_id}"
+            "url_template": "t3code://threads/{environment_id}/{thread_id}"
           },
           {
             "kind": "cli_exec",
@@ -1905,6 +1931,9 @@
       "session_env_keys": [
         "CLAUDE_DESKTOP_SESSION_ID"
       ],
+      "calls_itself": [
+        "claude-ai"
+      ],
       "send_cmd": null,
       "spawn_cmd": null,
       "steer_cmd": null,
@@ -1933,19 +1962,18 @@
       },
       "open_session": {
         "clipboard_fallback": {
-          "var": "session_id",
+          "var": "CLAUDE_CODE_SESSION_ID",
           "label": "session ID"
         },
         "steps": [
           {
             "kind": "url_open",
             "precision": "exact_thread",
-            "require_same_host": true,
             "requires": [
-              "session_id"
+              "CLAUDE_CODE_SESSION_ID"
             ],
             "scheme": "claude",
-            "url_template": "claude://code/{session_id}"
+            "url_template": "claude://resume?session={CLAUDE_CODE_SESSION_ID}"
           },
           {
             "kind": "url_open",

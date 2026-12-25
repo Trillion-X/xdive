@@ -1,0 +1,43 @@
+{
+  "id": "pastel-vinyl-toys",
+  "name": "Pastel Vinyl Toys",
+  "description": "24 original straight-on soft matte pastel vinyl designer-toy critter bust portraits on transparent backgrounds",
+  "subtitle": "24 pastel vinyl designer toys",
+  "kind": "image-pack",
+  "avatars": [
+    "avatars/cheerful-bunny.webp",
+    "avatars/floppy-pup.webp",
+    "avatars/space-axolotl.webp",
+    "avatars/rosy-bear.webp",
+    "avatars/cheeky-duckling.webp",
+    "avatars/tabby-kitten.webp",
+    "avatars/red-panda.webp",
+    "avatars/pastel-dragon.webp",
+    "avatars/bashful-frog.webp",
+    "avatars/sleepy-koala.webp",
+    "avatars/happy-otter.webp",
+    "avatars/curly-lamb.webp",
+    "avatars/chubby-penguin.webp",
+    "avatars/smiling-fox.webp",
+    "avatars/baby-hippo.webp",
+    "avatars/playful-raccoon.webp",
+    "avatars/fluffy-alpaca.webp",
+    "avatars/mint-dinosaur.webp",
+    "avatars/sunny-lion.webp",
+    "avatars/lavender-elephant.webp",
+    "avatars/coral-crab.webp",
+    "avatars/butterscotch-corgi.webp",
+    "avatars/sky-seal.webp",
+    "avatars/peach-squirrel.webp"
+  ],
+  "blink_overlay": "eye-blink-overlay.json",
+  "default_emotion": "neutral",
+  "licence": {
+    "name": "No licence written; Google's terms for its image tool",
+    "url": "https://policies.google.com/terms",
+    "made_by": "Google's image tool, run for Trillion-X",
+    "made": "2026-12-20",
+    "may_pass_on": true,
+    "credit_line": "Pastel Vinyl Toys, made with Google's image tool for Trillion-X"
+  }
+}

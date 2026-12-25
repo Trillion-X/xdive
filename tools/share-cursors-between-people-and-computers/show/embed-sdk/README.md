@@ -1,6 +1,6 @@
 # `@trillion/xdive-embed`
 
-Drop-in, zero-dependency B2B embeddable `xdive` live overlay SDK for web, desktop, and mobile WebView products (starting with **Ethos School of Tennis** and external B2B SaaS apps).
+Drop-in, zero-dependency B2B embeddable `xdive` live overlay SDK for web, desktop, and mobile WebView products (starting with a **tennis school** and external B2B SaaS apps).
 
 ## 5-Line Quickstart
 
@@ -10,10 +10,10 @@ import { mountXdiveLayer } from '@trillion/xdive-embed';
 const layer = mountXdiveLayer({
   container: document.body,
   transport: 'tailscale_p2p', // 'local_only' | 'tailscale_p2p' | 'cloud_sync' | 'hybrid_failover'
-  roomId: 'room:ethos-court-1',
+  roomId: 'room:court-1',
   secret: process.env.ROOM_HMAC_SECRET,
   actors: [
-    { actorId: 'coach:jibran', actorKind: 'person', label: 'Coach Jibran', color: '#22c55e' },
+    { actorId: 'coach:ana', actorKind: 'person', label: 'Coach Ana', color: '#22c55e' },
     { actorId: 'ai:biomech', actorKind: 'ai', label: 'Swing AI', color: '#f59e0b' },
   ],
 });
@@ -37,6 +37,6 @@ const layer = mountXdiveLayer({
 | `cloud_sync` | Optional | Tiny delta rows only | Async Locket-style live layers & remote teams without Tailscale. Provider-agnostic: plug in `HttpRelayStoreAdapter`, `PostgresRelayStoreAdapter` (Elestio or self-hosted Postgres), or `InMemoryCloudStoreAdapter`. |
 | `hybrid_failover` | Only on P2P outage | $0 on P2P primary | Prefers `tailscale_p2p`, fails over seamlessly to `cloud_sync` when P2P peers drop, and auto-recovers when local mesh returns. |
 
-## Ethos School of Tennis Example
+## A Tennis Lesson
 
-See [`examples/ethos-live-coaching.mjs`](./examples/ethos-live-coaching.mjs) for a full working session where a coach and a local biomechanics AI drop live swing-plane annotations, contact-point markers, approval-gated drill changes, and voice cues onto a student's screen over Tailscale P2P (with optional cloud failover).
+See [`examples/tennis-lesson.mjs`](./examples/tennis-lesson.mjs) for a full working session where a coach and a local biomechanics AI drop live swing-plane annotations, contact-point markers, approval-gated drill changes, and voice cues onto a student's screen over Tailscale P2P (with optional cloud failover).

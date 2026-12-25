@@ -1,4 +1,5 @@
 import Foundation
+import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
 import SwiftUI
@@ -10,7 +11,7 @@ struct CodexLaunch: Equatable {
     var home: String
 }
 
-/// "Use my ChatGPT plan" for Settings and onboarding. Off by default: it is
+/// "Use my ChatGPT plan" for Settings. Off by default: it is
 /// on only while the provider is ChatGPT plan, which the user picks.
 extension AppState {
     var useChatGPTPlan: Bool { provider == ChatGPTPlan.providerName }
@@ -149,7 +150,6 @@ extension AppState {
     /// The sign-in worked: select the plan, or restart a brain already on it
     /// so the Codex app-server it keeps reads the new sign-in (public #1533).
     func useNewChatGPTSignIn() {
-        if !agentAccounts.isEmpty { agentAccounts[.codex] = .signedIn }  // onboarding's list shows it at once
         if !useChatGPTPlan {
             setUseChatGPTPlan(true)
         } else if brainIsRunning() {
@@ -236,32 +236,6 @@ extension AppState {
         return data
     }
 
-    /// Onboarding's agent page: run every agent CLI's own status command at
-    /// once (`codex login status`, `claude auth status`, `agy login --status`),
-    /// each with its own deadline. Only categories are kept; no credential
-    /// file of any of them is opened. Codex's answer also updates the ChatGPT plan state.
-    func checkAgentAccounts() {
-        let env = ProcessInfo.processInfo.environment
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        agentAccounts = Dictionary(uniqueKeysWithValues: AgentCLI.allCases.map { ($0, AgentAccount.checking) })
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            let nvm = (try? FileManager.default.contentsOfDirectory(atPath: home + "/.nvm/versions/node"))?
-                .map { "\(home)/.nvm/versions/node/\($0)/bin" } ?? []
-            let found = AgentAccounts.detect(env: env, home: home, nvmBins: nvm)
-            DispatchQueue.main.async {
-                guard let self else { return }
-                self.agentAccounts = found
-                switch found[.codex] {
-                case .signedIn?: self.chatgptSignIn = .chatgpt
-                case .apiKeyOnly?: self.chatgptSignIn = .apiKey
-                case .signedOut?: self.chatgptSignIn = .signedOut
-                case .missing?: self.chatgptSignIn = .missing
-                default: self.chatgptSignIn = .unknown
-                }
-            }
-        }
-    }
-
     private static func loginStatus(_ codex: String, env: [String: String], home: String) -> ChatGPTPlan.SignIn {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: codex)
@@ -310,12 +284,10 @@ struct ChatGPTPlanRow: View {
                 ) {
                     HStack(spacing: 8) {
                         if case .idle = state.chatgptSigningIn, state.chatgptSignIn.canSignIn {
-                            Button("Sign in") { state.signInToChatGPT() }
-                                .buttonStyle(SecondaryButton())
+                            ScreenLookTactileButton(title: "Sign in", variant: .secondary) { state.signInToChatGPT() }
                                 .help("Runs codex login for you, then switches xdive to your ChatGPT plan.")
                         }
-                        Button("Check again") { state.checkChatGPTPlan() }
-                            .buttonStyle(SecondaryButton())
+                        ScreenLookTactileButton(title: "Check again", variant: .secondary) { state.checkChatGPTPlan() }
                     }
                 }
             }
@@ -334,7 +306,7 @@ struct ChatGPTPlanRow: View {
     }
 }
 
-/// "Sign in with ChatGPT" and what happens next, for Settings and onboarding.
+/// "Sign in with ChatGPT" and what happens next.
 /// Shown only while Codex is installed and not signed in with ChatGPT, or
 /// while a sign-in runs or just failed.
 struct ChatGPTSignInControls: View {
@@ -364,8 +336,7 @@ struct ChatGPTSignInControls: View {
             }
         case .idle:
             if state.chatgptSignIn.canSignIn {
-                Button("Sign in with ChatGPT") { state.signInToChatGPT() }
-                    .buttonStyle(SecondaryButton())
+                ScreenLookTactileButton(title: "Sign in with ChatGPT", variant: .secondary) { state.signInToChatGPT() }
                     .help("Runs codex login for you, then switches xdive to your ChatGPT plan. Codex opens its sign-in page and keeps its own sign-in; xdive never sees it.")
             }
         }

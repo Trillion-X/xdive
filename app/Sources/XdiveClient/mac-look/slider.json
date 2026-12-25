@@ -1,0 +1,79 @@
+{
+  "_about": "Rows of the shared slider (ScreenLookMacChrome/Parts/Slider.swift). This file holds the values every app shares; an app's folder overrides only what it draws differently. Colours: {light, dark}, a palette key, or #RRGGBB(AA) / gray:x, each with an optional @opacity. Font: size, weight (regular, medium, semibold), digits (monospaced figures). Fill alpha is written out: a palette key's alpha times 0.38 is 0.228 light and 0.2432 dark.",
+  "regular": {
+    "trackHeight": 8,
+    "trackCornerRadius": 4,
+    "fillInset": 1,
+    "fillCornerRadius": 3,
+    "fillMinWidth": 0,
+    "thumbWidth": 16,
+    "thumbHeight": 18,
+    "thumbCornerRadius": 5,
+    "controlHeight": 22
+  },
+  "compact": {
+    "trackHeight": 6,
+    "trackCornerRadius": 3,
+    "fillInset": 1,
+    "fillCornerRadius": 2,
+    "fillMinWidth": 0,
+    "thumbWidth": 14,
+    "thumbHeight": 16,
+    "thumbCornerRadius": 4,
+    "controlHeight": 20
+  },
+  "track": {
+    "light": "#000000@0.085",
+    "dark": "#FFFFFF@0.11"
+  },
+  "trackBorder": {
+    "light": "#000000@0.09",
+    "dark": "#FFFFFF@0.10"
+  },
+  "trackBorderWidth": 0.5,
+  "clipsTrack": true,
+  "fill": "canopy",
+  "mutedFill": {
+    "light": "ink_3@0.228",
+    "dark": "ink_3@0.2432"
+  },
+  "disabledFill": {
+    "light": "ink_3@0.228",
+    "dark": "ink_3@0.2432"
+  },
+  "fillSheen": {
+    "top": "#FFFFFF@0.16",
+    "bottom": "#000000@0.10"
+  },
+  "fillEndInset": 2,
+  "fillShowsAbove": 2,
+  "gradientHandle": null,
+  "scale": {
+    "rest": 1,
+    "hover": 1.03,
+    "pressed": 0.96
+  },
+  "motion": {
+    "easeOut": {
+      "seconds": 0.12
+    }
+  },
+  "disabledOpacity": 0.48,
+  "keyboardStepFraction": 0.05,
+  "row": {
+    "spacing": 8,
+    "sliderWidth": 140,
+    "caption": {
+      "size": 11,
+      "weight": "medium",
+      "digits": false
+    },
+    "captionColour": "ink_3",
+    "value": {
+      "size": 11,
+      "weight": "regular",
+      "digits": true
+    },
+    "valueColour": "ink_2"
+  }
+}

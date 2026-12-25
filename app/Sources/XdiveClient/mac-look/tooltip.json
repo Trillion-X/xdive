@@ -1,0 +1,102 @@
+{
+  "_about": "Family tooltip: the hover card. Base rows are the voice app's look (a flat card that opens above its control, no arrow). The livestream app's differences are in tools/stream-operator-cockpit/read-data/mac-look/tooltip.json (a glass bubble with an arrow, its own delays and motion). A colour is {light, dark} or one string: a key of screen-look-palette.json, or #RRGGBB, #RRGGBBAA, with an optional @opacity. A null arrow or bubble means a flat card.",
+  "initialDelayMs": 450,
+  "warmWindowMs": 400,
+  "hideDelayMs": 0,
+  "removeAfterMs": 0,
+  "startsFromCentre": false,
+  "windowLevelOffset": 3,
+  "followsWindowSharing": false,
+  "maxWidth": 320,
+  "fixedWidth": null,
+  "fixedWidthWithPicture": null,
+  "title": {
+    "fontSize": 12,
+    "fontWeight": "semibold",
+    "ink": "ink",
+    "lineLimit": 1
+  },
+  "body": {
+    "fontSize": 11.5,
+    "fontWeight": "medium",
+    "ink": "ink",
+    "lineLimit": 10
+  },
+  "lineSpacing": 2,
+  "horizontalPadding": 10,
+  "verticalPadding": 6,
+  "gap": 8,
+  "keySpacing": 8,
+  "cornerRadius": 8,
+  "surface": {
+    "light": "#FFFFFF",
+    "dark": "#171719"
+  },
+  "border": {
+    "light": "#000000@0.11",
+    "dark": "#FFFFFF@0.14"
+  },
+  "borderWidth": 0.5,
+  "topHighlight": {
+    "colour": {
+      "light": "#FFFFFF@0.9",
+      "dark": "#FFFFFF@0.15"
+    },
+    "height": 0.75,
+    "inset": 10
+  },
+  "shadowNear": {
+    "color": {
+      "light": "#000000@0.14",
+      "dark": "#000000@0.42"
+    },
+    "radius": 10,
+    "y": 4
+  },
+  "shadowFar": {
+    "color": {
+      "light": "#000000@0.06",
+      "dark": "#000000@0.24"
+    },
+    "radius": 2,
+    "y": 1
+  },
+  "shortcut": {
+    "fontSize": 10,
+    "fontWeight": "semibold",
+    "horizontalPadding": 5,
+    "verticalPadding": 2,
+    "cornerRadius": 4,
+    "fill": {
+      "light": "#000000@0.055",
+      "dark": "#FFFFFF@0.09"
+    },
+    "border": {
+      "light": "#000000@0.12",
+      "dark": "#FFFFFF@0.16"
+    },
+    "borderWidth": 0.5,
+    "ink": "ink_2"
+  },
+  "arrow": null,
+  "bubble": null,
+  "placement": {
+    "offset": 6,
+    "collisionPadding": 8,
+    "shadowHorizontal": 14,
+    "shadowTop": 10,
+    "shadowBottom": 18,
+    "pointerX": -4,
+    "pointerY": -2,
+    "pointerWidth": 18,
+    "pointerHeight": 22,
+    "pointerSideGap": 6,
+    "pointerClearance": 4
+  },
+  "startScale": 0.98,
+  "startOffset": 3,
+  "enterCurve": [0, 0, 0.58, 1],
+  "enterSeconds": 0.15,
+  "exitCurve": [0, 0, 1, 1],
+  "exitSeconds": 0
+}

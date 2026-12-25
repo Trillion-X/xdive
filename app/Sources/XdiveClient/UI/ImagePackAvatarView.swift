@@ -130,6 +130,7 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
     private var imagesByPath: [String: NSImage] = [:]
     private var manifestsByPath: [String: AvatarBlinkOverlayManifest] = [:]
     private var missingManifestPaths = Set<String>()
+    private var unreadableImagePaths = Set<String>()
     /// When each file in the cache was last changed, as it was when the file was read.
     private var changedByPath: [String: Date] = [:]
 
@@ -147,6 +148,7 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
                 changedByPath[path] = nil
             }
             missingManifestPaths.removeAll()
+            unreadableImagePaths.removeAll()
         }
     }
 
@@ -161,9 +163,12 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
             lock.unlock()
             return cached
         }
+        let unreadable = unreadableImagePaths.contains(key)
         lock.unlock()
+        if unreadable { return nil }
 
         guard let changed = Self.lastChanged(key), let loaded = NSImage(contentsOf: url) else {
+            _ = lock.withLock { unreadableImagePaths.insert(key) }
             return nil
         }
 
@@ -205,12 +210,66 @@ public final class ImagePackAvatarCache: @unchecked Sendable {
     }
 }
 
+// MARK: - Every emoji
+
+/// Every emoji this computer has is a character, in a set whose `style.json` says `every_emoji`. The set's own pictures
+/// are named by code point ("1f98a"); any other emoji is drawn by the system.
+public enum AvatarEmoji {
+    /// One emoji and nothing else.
+    public static func isOne(_ text: String) -> Bool {
+        guard text.count == 1, let first = text.unicodeScalars.first else { return false }
+        return first.properties.isEmojiPresentation || (first.properties.isEmoji && text.unicodeScalars.count > 1)
+    }
+
+    /// The name of its picture.
+    public static func key(_ emoji: String) -> String {
+        emoji.unicodeScalars.filter { $0.value != 0xFE0F }.map { String(format: "%04x", $0.value) }.joined(separator: "-")
+    }
+
+    /// The emoji a picture's name stands for, or nil for a name that is not code points.
+    public static func named(_ key: String) -> String? {
+        var scalars = String.UnicodeScalarView()
+        for hex in key.split(separator: "-") {
+            guard let value = UInt32(hex, radix: 16), let scalar = Unicode.Scalar(value) else { return nil }
+            scalars.append(scalar)
+        }
+        var text = String(scalars)
+        // One that reads as text by itself needs the mark that makes it a picture.
+        if scalars.count == 1, scalars.first?.properties.isEmojiPresentation == false { text += "\u{FE0F}" }
+        return isOne(text) ? text : nil
+    }
+
+    /// Every one of a single code point, animals and faces first. The longer ones (flags, people with a job) are found by
+    /// typing or pasting them.
+    public static let all: [String] = {
+        let animals: [ClosedRange<Int>] = [0x1F400...0x1F43F, 0x1F980...0x1F9AE]
+        let faces: [ClosedRange<Int>] = [0x1F600...0x1F644, 0x1F910...0x1F92F, 0x1F970...0x1F97A]
+        let others: [ClosedRange<Int>] = [0x2300...0x23FF, 0x2600...0x27BF, 0x2B00...0x2BFF, 0x1F000...0x1FAFF]
+        var seen = Set<Int>()
+        let values: [ClosedRange<Int>] = animals + faces + others
+        return values.joined().compactMap { value -> String? in
+            guard seen.insert(value).inserted, let scalar = Unicode.Scalar(value) else { return nil }
+            let kind = scalar.properties
+            // Skin tones and the letters flags are made of are parts, not characters.
+            guard kind.isEmoji, !kind.isEmojiModifier, !(0x1F1E6...0x1F1FF).contains(value) else { return nil }
+            return kind.isEmojiPresentation ? String(scalar) : "\(scalar)\u{FE0F}"
+        }
+    }()
+
+    /// What it is called, for the search: "fox face".
+    public static func words(_ emoji: String) -> String {
+        emoji.unicodeScalars.filter { $0.value != 0xFE0F }.compactMap { $0.properties.name }.joined(separator: " ").lowercased()
+    }
+}
+
 // MARK: - Deterministic Portrait Resolution & SwiftUI Canvas Renderer
 
 public struct ResolvedImagePackAvatar: Sendable, Equatable {
     public let packId: String
     public let characterId: String
-    public let imageURL: URL
+    /// The picture's file. An emoji the set has no file for has none.
+    public let imageURL: URL?
+    public let emoji: String?
     public let blinkEntry: AvatarBlinkOverlayAvatar?
     public let overlayRendering: AvatarBlinkOverlayRendering?
 }
@@ -224,31 +283,33 @@ public enum ImagePackAvatarRenderer {
         definition: AvatarStyleDefinition,
         cache: ImagePackAvatarCache = .shared
     ) -> ResolvedImagePackAvatar? {
-        let urls = definition.packAvatarURLs
-        guard !urls.isEmpty else { return nil }
+        // Every frame of a moving face asks. It is worked out once.
+        definition.pictures.face(actorId) { workOut(actorId: actorId, definition: definition, cache: cache) }
+    }
 
+    private static func workOut(actorId: String, definition: AvatarStyleDefinition, cache: ImagePackAvatarCache) -> ResolvedImagePackAvatar? {
+        let urls = definition.packAvatarURLs
         let trimmed = actorId.trimmingCharacters(in: .whitespacesAndNewlines)
         let key = trimmed.isEmpty ? "xdive" : trimmed
-        let normalizedKey = key.lowercased()
+        // An emoji in an emoji set is itself, from the set's picture of it when there is one.
+        let emoji = definition.everyEmoji && AvatarEmoji.isOne(key) ? key : nil
+        let wanted = emoji.map { AvatarEmoji.key($0) } ?? key.lowercased()
 
-        let chosenURL: URL
-        if let exact = urls.first(where: {
-            $0.deletingPathExtension().lastPathComponent.lowercased() == normalizedKey
-        }) {
-            chosenURL = exact
-        } else {
+        var chosenURL = definition.pictures.byName[wanted]
+        if chosenURL == nil, emoji == nil, !urls.isEmpty {
             let h = LivingCharacterTraits.fnv1a32(key)
             chosenURL = urls[Int(h % UInt32(urls.count))]
         }
+        guard chosenURL != nil || emoji != nil else { return nil }
 
         let manifest = cache.blinkManifest(at: definition.blinkOverlayURL)
-        let blinkEntry = manifest?.entry(for: chosenURL.lastPathComponent)
-        let stem = chosenURL.deletingPathExtension().lastPathComponent
+        let blinkEntry = chosenURL.flatMap { manifest?.entry(for: $0.lastPathComponent) }
 
         return ResolvedImagePackAvatar(
             packId: definition.id,
-            characterId: stem,
+            characterId: chosenURL?.deletingPathExtension().lastPathComponent ?? wanted,
             imageURL: chosenURL,
+            emoji: emoji,
             blinkEntry: blinkEntry,
             overlayRendering: manifest?.overlayRendering
         )
@@ -260,24 +321,13 @@ public enum ImagePackAvatarRenderer {
         preferredStems: [String] = ["lisa", "coordinator", "alec"],
         count: Int = 3
     ) -> [String] {
-        let urls = definition.packAvatarURLs
-        guard !urls.isEmpty else { return [] }
-        let availableStems = urls.map { $0.deletingPathExtension().lastPathComponent }
-        var picked: [String] = []
-
-        for stem in preferredStems {
-            if let match = availableStems.first(where: { $0.lowercased() == stem.lowercased() }),
-               !picked.contains(match) {
-                picked.append(match)
-            }
-            if picked.count >= count { return picked }
-        }
-
-        for stem in availableStems where !picked.contains(stem) {
-            picked.append(stem)
+        func name(_ url: URL) -> String { url.deletingPathExtension().lastPathComponent }
+        var picked = preferredStems.compactMap { definition.pictures.byName[$0.lowercased()].map(name) }
+        for url in definition.packAvatarURLs {
             if picked.count >= count { break }
+            if !picked.contains(name(url)) { picked.append(name(url)) }
         }
-        return picked
+        return Array(picked.prefix(count))
     }
 
     /// Renders a circular portrait from an image pack with optional live code-driven eyelid blink overlay,
@@ -298,8 +348,9 @@ public enum ImagePackAvatarRenderer {
         let side = min(size.width, size.height)
         guard side > 1 else { return }
 
-        guard let resolved = resolve(actorId: actorId, definition: definition, cache: cache),
-              let nsImage = cache.image(at: resolved.imageURL) else {
+        let resolved = resolve(actorId: actorId, definition: definition, cache: cache)
+        let nsImage = resolved?.imageURL.flatMap { cache.image(at: $0) }
+        guard let resolved, nsImage != nil || resolved.emoji != nil else {
             // Graceful fallback if a custom pack folder was emptied on disk after discovery.
             let fallbackTraits = GeometricActorTraits.forActor(actorId)
             GeometricAvatarView.drawShape(
@@ -347,7 +398,7 @@ public enum ImagePackAvatarRenderer {
 
         // Subtle living micro-parallax (clamped to <= 1.8% so the bust never clips awkwardly)
         // plus tiny joyful breathing bounce while speaking.
-        let zoom: CGFloat = 1.04 + (speaking ? CGFloat(mouthOpen) * 0.018 : 0.0)
+        let zoom: CGFloat = definition.pictureScale + (speaking ? CGFloat(mouthOpen) * 0.018 : 0.0)
         let drawSide = circleRect.width * zoom
         let parallaxX = CGFloat(look.x) * circleRect.width * 0.016
         let parallaxY = CGFloat(look.y) * circleRect.height * 0.012
@@ -360,8 +411,11 @@ public enum ImagePackAvatarRenderer {
 
         context.drawLayer { layer in
             layer.clip(to: circlePath)
-            let resolvedImg = layer.resolve(Image(nsImage: nsImage))
-            layer.draw(resolvedImg, in: imageRect)
+            if let nsImage {
+                layer.draw(layer.resolve(Image(nsImage: nsImage)), in: imageRect)
+            } else if let emoji = resolved.emoji {
+                layer.draw(Text(emoji).font(.system(size: imageRect.width * 0.9)), at: CGPoint(x: imageRect.midX, y: imageRect.midY))
+            }
 
             // Code-driven natural eye-blink overlay from `eye-blink-overlay.json`
             let clampedBlink = LivingCharacterMotion.clamp(blink, min: 0, max: 1)

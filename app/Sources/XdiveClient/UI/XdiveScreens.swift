@@ -15,23 +15,24 @@ extension ScreenOpener {
         let built = screen()
         let screens = ScreenOpener()
         screens.finished(address) { built }
-        return screens.view(address)
+        return screens.marked(address)
     }
+
+    /// The screen at this address, which can be found while it is open (`OwnControls`).
+    public func marked(_ address: String) -> AnyView { AnyView(view(address).modifier(ScreenMark(address))) }
 
     /// Every address xdive opens.
     public static let xdiveAddresses = [
-        "menu-bar-popover", "floating-command-panel", "settings", "onboarding", "disclosure", "guide", "history", "default-window",
-        "invite-popover", "share-qr-popover", "screen-access-popover", "drops-inbox-popover", "quick-drop-popover",
+        "menu-bar-popover", "floating-command-panel", "settings", "first-minute", "disclosure", "history", "default-window",
+        "invite-popover", "share-qr-popover", "screen-access-popover", "drops-inbox-popover", "notifications-popover", "quick-drop-popover",
         "sound-mixer-popover", "room-switcher", "room-messages", "filter-popover", "add-peer", "peer-decision-card",
         "connection-notice", "talk-moved-notice", "update-notice", "problem-or-answer-card", "chat-composer", "task-card",
-        "surface-viewer", "spatial-canvas", "gifs-and-stickers", "sticker-overlay", "actor-hover-card", "actor-open-in-popover",
+        "step-back", "surface-viewer", "hand-over-shelf", "spatial-canvas", "gifs-and-stickers", "sticker-overlay", "actor-hover-card", "actor-open-in-popover",
         "screen-overlay", "room-message-toast", "setting-help",
-        "pane-general", "pane-layers", "pane-sharing", "pane-history", "pane-profiles", "pane-voice", "pane-harnesses",
+        "pane-general", "pane-on-your-screen", "pane-sharing", "pane-history", "pane-profiles", "pane-voice", "pane-harnesses",
         "pane-models", "pane-safety", "pane-shortcuts", "pane-privacy", "pane-about",
         "chime-sound-popover", "membership-card", "add-access-editor", "voice-signature-sheet", "face-recognition-sheet", "silent-speech-sheet",
         "custom-gestures-sheet",
-        "onboarding-express", "onboarding-express-customize", "onboarding-welcome", "onboarding-agent",
-        "onboarding-what-is-sent", "onboarding-permissions", "onboarding-voice", "onboarding-personalize", "onboarding-practice",
     ].map { "screen:xdive/\($0)" }
 
     private static let shippedList = xdiveList(from: Bundle.xdiveApp.url(forResource: "screens-in-this-project", withExtension: "json"))

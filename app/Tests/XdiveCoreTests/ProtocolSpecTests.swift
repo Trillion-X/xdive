@@ -30,7 +30,6 @@ import Testing
         "CommandResult": { _ = try JSONDecoder().decode(CommandResult.self, from: $0) },
         "InputNack": { _ = try JSONDecoder().decode(InputNack.self, from: $0) },
         "ConfirmReply": { _ = try JSONDecoder().decode(ConfirmReply.self, from: $0) },
-        "DrawEvent": { _ = try JSONDecoder().decode(DrawEvent.self, from: $0) },
         "InputTextAppend": { _ = try JSONDecoder().decode(InputTextAppend.self, from: $0) },
         "ClientState": { _ = try JSONDecoder().decode(ClientState.self, from: $0) },
         "FrameMeta": { _ = try JSONDecoder().decode(FrameMeta.self, from: $0) },
@@ -90,8 +89,9 @@ import Testing
         let create = SessionCreate(displays: [DisplayInfo(id: 1, widthPt: 10, heightPt: 10, scale: 2, originX: 0, originY: 0)],
                                    mode: .background, inputBackend: "ax+pid", targetApp: "FixtureApp")
         #expect(try keys(create).isSubset(of: known("SessionCreate")))
-        let state = ClientState(held: [], frontmostApp: nil, pointerX: 1, pointerY: 2, axFocus: (role: "AXButton", title: "Go"),
+        var state = ClientState(held: [], frontmostApp: nil, pointerX: 1, pointerY: 2, axFocus: (role: "AXButton", title: "Go"),
                                 focusContext: "Delete it?", focusAfterCmd: "c_000000000001")
+        state.closed_apps = ["Vault"]
         let stateProps = defs["ClientState"]?["properties"] as? [String: Any]
         let focusProps = (stateProps?["ax_focus"] as? [String: Any])?["properties"] as? [String: Any]
         #expect(try keys(state.ax_focus!) == Set(focusProps?.keys ?? [:].keys))

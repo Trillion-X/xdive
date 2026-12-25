@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ScreenLookMacChrome
 import SwiftUI
 import XdiveClient
 import XdiveCore
@@ -879,8 +880,8 @@ struct MembershipCardSheet: View {
 
                     ZStack {
                         if let feedbackNote {
-                            ScreenLookBadgePill(
-                                text: feedbackNote,
+                            StatusPill(
+                                feedbackNote,
                                 symbol: feedbackIsError ? "exclamationmark.triangle.fill" : "checkmark.circle.fill",
                                 tone: feedbackIsError ? P.cutaway : P.landed
                             )

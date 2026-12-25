@@ -5,7 +5,7 @@ import XdiveCore
 
 /// Transparent, borderless, non-activating `NSPanel` per display hosting the canonical Screen Layer `WKWebView`.
 /// Click-through at rest (`ignoresMouseEvents = true`); switches to interactive only when explicitly toggled
-/// (`⌘⇧D`, Settings > Layers button, or menu-bar item). Never activates xdive or steals focus from desktop apps.
+/// (`⌘⇧D`, Settings > On your screen, or the menu-bar item). Never activates xdive or steals focus from desktop apps.
 public final class ScreenLayerPanel: NSPanel {
     public static let restingLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue - 1)
     public static let interactiveLevel = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
@@ -160,8 +160,6 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     /// Posted whenever panels are created/rebuilt or model-capture visibility changes (observed by `Capture.swift`).
     public static let windowsChanged = Notification.Name("XdiveScreenLayerWindowsChanged")
-    /// Posted by Settings > Layers ("Drawing tools ⌘⇧D") or other UI surfaces to toggle interactive mode.
-    public static let toggleDrawingToolsNotification = Notification.Name("xdive.toggleDrawingTools")
     /// Default live screen-layer daemon URL serving WebSocket `/ws` + REST `/api/*`.
     public static let defaultDaemonURL = URL(string: "http://127.0.0.1:8765/")!
     /// Message handler name registered on `window.webkit.messageHandlers`.
@@ -172,59 +170,53 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         let webView: WKWebView
         var ready: Bool = false
         var loadedLiveDaemon: Bool = false
+        /// What was made on this screen before the service answered.
+        var unsaved: String?
     }
 
     private var hosts: [HostedPanel] = []
     private var displays: [DisplayGeometry] = []
-    private var toggleObserver: NSObjectProtocol?
     private var escapeMonitor: Any?
     /// The layer a placement lands on when none is named. The web host resolves it to the layer the person has active.
     public static let defaultLayerPath = "layer:default"
     private static let maxPendingQueued = 128
     /// Queued updates dropped because no panel was ready to take them. Counted, so none is lost in silence.
     public private(set) var droppedQueuedCount = 0
-    private var pendingScripts: [String] = []
-    private var pendingMarkOperations: [[String: Any]] = []
-    private var pendingItems: [[String: Any]] = []
+    private(set) var pendingScripts: [String] = []
     private var lastAppliedTheme: [String: Any]?
     private var lastAppliedPointerStyle: PointerStyleID = .standard
+    private(set) var makers: Makers?
+    private var leftAt = -Double.infinity
 
     /// True when the Screen Layer is accepting mouse/keyboard input for drawing, panning, zooming,
     /// managing layers, and interacting with placed items & A2UI widgets. False at rest (100% click-through).
-    public private(set) var isInteractive: Bool = false
-    /// True when the user paused on-screen marks in Settings.
-    public private(set) var isPaused: Bool = false
+    public private(set) var isInteractive: Bool = false { didSet { if !isInteractive { places = [:] } } }
+    private var places: [String: CGRect] = [:]
+    /// Nobody but the person draws: they turned it off for the AIs in Settings. What is there already stays.
+    public var isPaused = false
     /// Frames sent to the model include the Screen Layer (default on; Private mode always excludes it).
     public private(set) var visibleToModel: Bool = true
     /// Latest placed items synced from the brain (`placed.updated`).
     public private(set) var currentPlacedItems: [PlacedItem] = []
 
-    /// Legacy draw-event feedback callback for `ClientSession` (cleared / paused / resumed).
-    public var onEvent: ((DrawEvent) -> Void)?
     /// Live JS → Swift bridge callback for `mark:*`, `item:*`, `screen:*`, `layer:*`, `camera:*`, `mode:*` events.
     public var onBridgeEvent: ((_ type: String, _ payload: [String: Any]) -> Void)?
     /// Called whenever interactive mode flips (`true` = drawing/editing, `false` = click-through).
     public var onInteractiveChanged: ((Bool) -> Void)?
+    /// A face at the drawing bar was pressed: only this one's things, or everybody's again.
+    public var onOnly: ((_ id: String) -> Void)?
 
-    public override init() {
-        super.init()
-        toggleObserver = NotificationCenter.default.addObserver(
-            forName: Self.toggleDrawingToolsNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            self?.toggleInteractive()
-        }
-    }
-
-    deinit {
-        if let toggleObserver {
-            NotificationCenter.default.removeObserver(toggleObserver)
-        }
-        removeEscapeMonitor()
-    }
+    deinit { removeEscapeMonitor() }
 
     // MARK: - Asset & Daemon URL Resolution
+
+    /// What each page is told before it starts: the screen it lies on and all the others, in the points all screens share. So a
+    /// line shows where it was drawn and nowhere else, and what is yours on a screen that is gone comes to the main one.
+    static func scriptForScreen(_ display: DisplayGeometry, of all: [DisplayGeometry], main: UInt32) -> String {
+        func box(_ one: DisplayGeometry) -> [Double] { [one.x, one.y, one.widthPt, one.heightPt] }
+        let screen = encodeJSON(["here": box(display), "main": display.id == main, "all": all.map(box)])
+        return "window.__xdiveScreen = \(screen ?? "undefined");"
+    }
 
     /// The `screen-layer-host.html` that ships with the app, for when its service does not answer.
     public static func bundledFallbackURL(bundle: Bundle = .xdiveClient) -> URL? {
@@ -298,6 +290,12 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         OwnWindows.setTakingClicks([], source: "screen-layer")
     }
 
+    /// macOS says so for the Dock too: only for other screens the pages are made anew, and what you are writing stays.
+    public func screensChanged() {
+        let mainHeight = CGDisplayBounds(CGMainDisplayID()).height
+        if Displays.all() != displays || hosts.contains(where: { $0.panel.frame != OverlayGeometry.appKitFrame(of: $0.panel.display, mainHeight: mainHeight) }) { rebuild() }
+    }
+
     public func rebuild() {
         for host in hosts {
             host.webView.configuration.userContentController.removeScriptMessageHandler(forName: Self.messageHandlerName)
@@ -317,12 +315,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             panel.applyInteractiveMode(isInteractive)
             panel.onEscape = { [weak self] in self?.setInteractive(false) }
 
-            let isVirtual = Self.isVirtualDisplay(display)
-            let webView = makeTransparentWebView(
-                frame: CGRect(origin: .zero, size: panel.frame.size),
-                displayID: display.id,
-                isVirtual: isVirtual
-            )
+            let webView = makeTransparentWebView(on: display, size: panel.frame.size)
             webView.autoresizingMask = [.width, .height]
             panel.contentView = webView
             panel.orderFrontRegardless()
@@ -337,15 +330,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
         // Load bundled local fallback immediately so zero latency occurs, then upgrade to live daemon if reachable.
         if let fallback {
-            for host in hosts {
-                let display = host.panel.display
-                let scopedFallback = Self.urlWithDisplayID(
-                    fallback,
-                    displayID: display.id,
-                    isVirtual: Self.isVirtualDisplay(display)
-                )
-                host.webView.loadFileURL(scopedFallback, allowingReadAccessTo: fallback.deletingLastPathComponent())
-            }
+            for host in hosts { host.webView.loadFileURL(fallback, allowingReadAccessTo: fallback.deletingLastPathComponent()) }
         }
         probeAndUpgradeToLiveDaemon(targetDaemon)
         publishWindows()
@@ -373,54 +358,33 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             }
             DispatchQueue.main.async {
                 guard let self else { return }
-                for idx in self.hosts.indices where !self.hosts[idx].loadedLiveDaemon {
-                    let display = self.hosts[idx].panel.display
-                    let scopedURL = Self.urlWithDisplayID(
-                        url,
-                        displayID: display.id,
-                        isVirtual: Self.isVirtualDisplay(display)
-                    )
-                    self.hosts[idx].loadedLiveDaemon = true
-                    self.hosts[idx].ready = false
-                    self.hosts[idx].webView.load(URLRequest(url: scopedURL))
-                }
+                for host in self.hosts where !host.loadedLiveDaemon { self.open(url, in: host.webView) }
             }
         }
         task.resume()
     }
 
-    private func makeTransparentWebView(
-        frame: CGRect,
-        displayID: UInt32 = CGMainDisplayID(),
-        isVirtual: Bool = false
-    ) -> WKWebView {
+    /// The service's page in place of the one that ships with the app. What was made meanwhile comes along.
+    private func open(_ url: URL, in webView: WKWebView) {
+        guard let idx = hosts.firstIndex(where: { $0.webView === webView }) else { return }
+        hosts[idx].loadedLiveDaemon = true
+        webView.evaluateJavaScript("window.xdiveLayerBridge?.unsaved() ?? []") { [weak self] made, _ in
+            if let self, let idx = self.hosts.firstIndex(where: { $0.webView === webView }) {
+                self.hosts[idx].ready = false
+                self.hosts[idx].unsaved = (made as? [Any]).flatMap { $0.isEmpty ? nil : Self.encodeJSON($0) }
+            }
+            webView.load(URLRequest(url: url))
+        }
+    }
+
+    private func makeTransparentWebView(on display: DisplayGeometry, size: CGSize) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.userContentController.add(WeakScriptMessageHandler(delegate: self), name: Self.messageHandlerName)
-        let bootScriptSource = "window.__xdiveInitialInteractive = \(isInteractive ? "true" : "false");window.__xdiveDisplayId = \(displayID);window.__xdiveIsVirtual = \(isVirtual ? "true" : "false");"
+        let bootScriptSource = "window.__xdiveInitialInteractive = \(isInteractive);" + Self.scriptForScreen(display, of: displays, main: CGMainDisplayID())
         config.userContentController.addUserScript(
             WKUserScript(source: bootScriptSource, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         )
-        let scriptSource = """
-        (function() {
-          try {
-            document.documentElement.style.background = 'transparent';
-            document.body.style.background = 'transparent';
-            window.addEventListener('keydown', function(e) {
-              if (e.key !== 'Escape') return;
-              var t = e.target;
-              var editing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable);
-              if (!editing && window.xdiveLayerBridge && window.xdiveLayerBridge.getInteractive()) {
-                e.preventDefault();
-                window.xdiveLayerBridge.setInteractive(false);
-              }
-            }, true);
-          } catch (_) {}
-        })();
-        """
-        config.userContentController.addUserScript(
-            WKUserScript(source: scriptSource, injectionTime: .atDocumentEnd, forMainFrameOnly: true)
-        )
-        let webView = ScreenLayerWebView(frame: frame, configuration: config)
+        let webView = ScreenLayerWebView(frame: CGRect(origin: .zero, size: size), configuration: config)
         webView.isInteractiveMode = { [weak self] in self?.isInteractive ?? false }
         webView.onDropImageURLs = { [weak self] urls, dropPt in
             guard let self else { return }
@@ -430,8 +394,8 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
                     title: asset.title,
                     src: asset.dataURI,
                     origin: CGPoint(
-                        x: max(16, dropPt.x - asset.size.width * 0.5 + CGFloat(idx) * 24),
-                        y: max(16, dropPt.y - asset.size.height * 0.5 + CGFloat(idx) * 24)
+                        x: display.x + max(16, dropPt.x - asset.size.width * 0.5 + CGFloat(idx) * 24),
+                        y: display.y + max(16, dropPt.y - asset.size.height * 0.5 + CGFloat(idx) * 24)
                     ),
                     size: asset.size,
                     mime: asset.mime
@@ -499,8 +463,16 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             evaluateInAll(Self.scriptForSetInteractive(interactive))
         }
         if changed {
+            if !interactive { leftAt = CACurrentMediaTime() }
             onInteractiveChanged?(interactive)
         }
+    }
+
+    /// One Esc reaches both the panel and the input tap, in either order. True: this one was for the drawing.
+    func escapeLeaves() -> Bool {
+        guard isInteractive else { return CACurrentMediaTime() - leftAt < 0.3 }
+        setInteractive(false)
+        return true
     }
 
     private func installEscapeMonitor() {
@@ -522,44 +494,12 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         }
     }
 
-    // MARK: - Pause / Clear / Protocol Bridge Operations
+    // MARK: - What others put there
 
-    public func setPaused(_ on: Bool) {
-        guard on != isPaused else { return }
-        isPaused = on
-        if on { clear(byUser: false) }
-        onEvent?(DrawEvent(kind: on ? .paused : .resumed, byUser: true))
-    }
-
-    public func clear(byUser: Bool) {
-        evaluateInAll(Self.scriptForClearMarks())
-        if byUser {
-            onEvent?(DrawEvent(kind: .cleared, byUser: true))
-        }
-    }
-
+    /// Places are in the points all screens share; each page shows what is on its own screen.
     public func pushMarkOperation(_ operation: [String: Any]) {
-        guard !isPaused else { return }
-        guard !hosts.isEmpty else {
-            queueMarkOperation(operation)
-            return
-        }
-        var anyPending = false
-        for host in hosts {
-            let display = host.panel.display
-            guard Self.operationTargetsDisplay(operation, display: display) else { continue }
-            if host.ready {
-                let localized = Self.localizedMarkOperation(operation, for: display)
-                if let script = Self.scriptForPushOperation(localized) {
-                    host.webView.evaluateJavaScript(script, completionHandler: nil)
-                }
-            } else {
-                anyPending = true
-            }
-        }
-        if anyPending {
-            queueMarkOperation(operation)
-        }
+        guard !isPaused, let script = Self.scriptForPushOperation(operation) else { return }
+        evaluateInAll(script)
     }
 
     public func applyScreenLayerOp(_ op: ScreenLayerOp, mapping: Mapping?, elementFrame: CGRect?) {
@@ -579,50 +519,16 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
                 let g = m.toGlobal(op.nums[0], op.nums[1])
                 item["x"] = g.x
                 item["y"] = g.y
-                item["display_id"] = m.display.id
             }
-            putItemLocalized(item)
+            if let script = Self.scriptForPutItem(item) { evaluateInAll(script) }
             return
         }
-        var payload = op.bridgeOperationPayload(mapping: mapping, elementFrame: elementFrame)
-        if let m = mapping, op.kind != "erase", op.kind != "clear", payload["display_id"] == nil {
-            payload["display_id"] = m.display.id
-        }
-        pushMarkOperation(payload)
-    }
-
-    private func putItemLocalized(_ item: [String: Any]) {
-        guard !hosts.isEmpty else {
-            queueItem(item)
-            return
-        }
-        var anyPending = false
-        for host in hosts {
-            let display = host.panel.display
-            guard Self.operationTargetsDisplay(item, display: display) else { continue }
-            let localized = Self.localizedCoordinates(item, for: display)
-            if let script = Self.scriptForPutItem(localized) {
-                if host.ready {
-                    host.webView.evaluateJavaScript(script, completionHandler: nil)
-                } else {
-                    anyPending = true
-                }
-            }
-        }
-        if anyPending {
-            queueItem(item)
-        }
+        pushMarkOperation(op.bridgeOperationPayload(mapping: mapping, elementFrame: elementFrame))
     }
 
     public func syncPlacedItems(_ items: [PlacedItem]) {
         currentPlacedItems = items
         if let script = Self.scriptForPlacedItems(items) {
-            evaluateInAll(script)
-        }
-    }
-
-    public func putItem(_ item: [String: Any]) {
-        if let script = Self.scriptForPutItem(item) {
             evaluateInAll(script)
         }
     }
@@ -633,34 +539,14 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         }
     }
 
-    public func setLayers(_ layers: [[String: Any]]) {
-        if let script = Self.scriptForSetLayers(layers) {
-            evaluateInAll(script)
-        }
+    public func moveItem(id: String, to origin: CGPoint) {
+        guard let id = Self.encodeJSONString(id) else { return }
+        evaluateInAll("window.xdiveLayerBridge?.moveItem(\(id),\(origin.x),\(origin.y));")
     }
 
-    public func setActiveLayer(_ path: String) {
-        if let script = Self.scriptForSetActiveLayer(path) {
-            evaluateInAll(script)
-        }
-    }
-
-    public func toggleLayer(_ path: String) {
-        if let script = Self.scriptForToggleLayer(path) {
-            evaluateInAll(script)
-        }
-    }
-
-    public func patchScreenItem(itemId: String, ops: [[String: Any]], actor: String? = nil, note: String? = nil) {
-        if let script = Self.scriptForPatchScreen(itemId: itemId, ops: ops, actor: actor, note: note) {
-            evaluateInAll(script)
-        }
-    }
-
-    public func revertScreenItem(itemId: String, targetVersionId: String, actor: String? = nil) {
-        if let script = Self.scriptForRevertScreen(itemId: itemId, targetVersionId: targetVersionId, actor: actor) {
-            evaluateInAll(script)
-        }
+    public func resizeItem(id: String, to size: CGSize) {
+        guard let id = Self.encodeJSONString(id) else { return }
+        evaluateInAll("window.xdiveLayerBridge?.resizeItem(\(id),\(size.width),\(size.height));")
     }
 
     public func setTheme(_ theme: [String: Any]) {
@@ -679,6 +565,65 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     public func setPointerStyle(_ style: PointerStyleID) {
         lastAppliedPointerStyle = style
         evaluateInAll(Self.scriptForSetPointerStyle(style))
+    }
+
+    // MARK: - Whose things
+
+    /// One thing on the panels, and the name it was made under. `kind`: an item's kind, or `mark` for a line.
+    public struct MadeThing: Equatable, Sendable {
+        public var id: String, by: String, kind: String
+
+        public init(id: String, by: String, kind: String) {
+            (self.id, self.by, self.kind) = (id, by, kind)
+        }
+    }
+
+    /// Whose things show. `MakersShown` in the page's `types.ts`.
+    public struct Makers: Encodable, Equatable {
+        /// Everybody who is not in `by`.
+        public var others = true
+        /// By the names their things are made under, in small letters.
+        public var by: [String: Bool] = [:]
+        public var people: [Person] = []
+
+        /// Somebody whose things are there. `face`: a picture as a `data:` link, for the drawing bar.
+        public struct Person: Encodable, Equatable {
+            public var id: String, name: String, isYou: Bool, face: String, shown: Bool, makers: [String]
+        }
+    }
+
+    /// A panel that opens later is told too.
+    public func setMakers(_ next: Makers) {
+        guard next != makers else { return }
+        makers = next
+        evaluateInAll(Self.scriptForMakers(next))
+    }
+
+    /// Everything on the panels, also what is hidden. The same thing on two screens counts once.
+    @MainActor
+    public func whose() async -> [MadeThing] {
+        var things: [String: MadeThing] = [:]
+        for host in hosts where host.ready {
+            let rows = try? await host.webView.evaluateJavaScript("window.xdiveLayerBridge?.whose() ?? []") as? [[String: Any]]
+            for row in rows ?? [] {
+                guard let id = row["id"] as? String, let by = row["by"] as? String, let kind = row["kind"] as? String else { continue }
+                things[id] = MadeThing(id: id, by: by, kind: kind)
+            }
+        }
+        return things.values.sorted { $0.id < $1.id }
+    }
+
+    /// Takes everything off that was made under these names, for good.
+    public func takeAway(_ makers: [String]) {
+        if !makers.isEmpty, let script = Self.scriptForTakeAway(makers) { evaluateInAll(script) }
+    }
+
+    static func scriptForMakers(_ makers: Makers) -> String {
+        "window.xdiveLayerBridge?.setMakers(\((try? JSONEncoder().encode(makers)).map { String(decoding: $0, as: UTF8.self) } ?? "{others:true,by:{}}"));"
+    }
+
+    static func scriptForTakeAway(_ makers: [String]) -> String? {
+        encodeJSON(makers).map { "window.xdiveLayerBridge?.takeAway(\($0));" }
     }
 
     // MARK: - JS Evaluation & Queueing
@@ -704,23 +649,11 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
         }
     }
 
+    /// Keeps the newest `maxPendingQueued`, in the order they came. Each one dropped is counted and logged.
     private func queueScript(_ script: String) {
-        enqueue(script, into: &pendingScripts)
-    }
-
-    private func queueMarkOperation(_ operation: [String: Any]) {
-        enqueue(operation, into: &pendingMarkOperations)
-    }
-
-    private func queueItem(_ item: [String: Any]) {
-        enqueue(item, into: &pendingItems)
-    }
-
-    /// Keeps the newest `maxPendingQueued` entries. Each one dropped is counted and logged.
-    private func enqueue<T>(_ element: T, into queue: inout [T]) {
-        queue.append(element)
-        guard queue.count > Self.maxPendingQueued else { return }
-        queue.removeFirst()
+        pendingScripts.append(script)
+        guard pendingScripts.count > Self.maxPendingQueued else { return }
+        pendingScripts.removeFirst()
         droppedQueuedCount += 1
         NSLog("xdive: screen layer queue full, dropped the oldest update (%d dropped so far)", droppedQueuedCount)
     }
@@ -736,29 +669,19 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             webView.evaluateJavaScript(script, completionHandler: nil)
         }
         webView.evaluateJavaScript(Self.scriptForSetPointerStyle(lastAppliedPointerStyle), completionHandler: nil)
+        if let makers { webView.evaluateJavaScript(Self.scriptForMakers(makers), completionHandler: nil) }
         if !currentPlacedItems.isEmpty, let script = Self.scriptForPlacedItems(currentPlacedItems) {
             webView.evaluateJavaScript(script, completionHandler: nil)
         }
         for script in pendingScripts {
             webView.evaluateJavaScript(script, completionHandler: nil)
         }
-        let display = hosts[idx].panel.display
-        for op in pendingMarkOperations where Self.operationTargetsDisplay(op, display: display) {
-            let localized = Self.localizedMarkOperation(op, for: display)
-            if let script = Self.scriptForPushOperation(localized) {
-                webView.evaluateJavaScript(script, completionHandler: nil)
-            }
-        }
-        for item in pendingItems where Self.operationTargetsDisplay(item, display: display) {
-            let localized = Self.localizedCoordinates(item, for: display)
-            if let script = Self.scriptForPutItem(localized) {
-                webView.evaluateJavaScript(script, completionHandler: nil)
-            }
+        if let unsaved = hosts[idx].unsaved {
+            hosts[idx].unsaved = nil
+            webView.evaluateJavaScript("window.xdiveLayerBridge?.save(\(unsaved));", completionHandler: nil)
         }
         if hosts.allSatisfy(\.ready) {
             pendingScripts.removeAll()
-            pendingMarkOperations.removeAll()
-            pendingItems.removeAll()
         }
     }
 
@@ -776,15 +699,16 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
               let fallback = Self.bundledFallbackURL() else {
             return
         }
-        let display = hosts[idx].panel.display
-        let scopedFallback = Self.urlWithDisplayID(
-            fallback,
-            displayID: display.id,
-            isVirtual: Self.isVirtualDisplay(display)
-        )
         hosts[idx].loadedLiveDaemon = false
         hosts[idx].ready = false
-        webView.loadFileURL(scopedFallback, allowingReadAccessTo: fallback.deletingLastPathComponent())
+        webView.loadFileURL(fallback, allowingReadAccessTo: fallback.deletingLastPathComponent())
+    }
+
+    /// macOS ended the page's process. The service still has everything that was on it.
+    public func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard let idx = hosts.firstIndex(where: { $0.webView === webView }) else { return }
+        hosts[idx].ready = false
+        webView.reload()
     }
 
     // MARK: - Incoming JS → Swift Messages
@@ -820,252 +744,35 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             if isInteractive {
                 setInteractive(false, notifyWebView: true)
             }
+        case "people:only":
+            if let id = payload["id"] as? String { onOnly?(id) }
         default:
             break
         }
         onBridgeEvent?(type, payload)
     }
 
-    // MARK: - Pure JS Bridge Payload Encoders & Display Coordinate Localization (Tested Directly)
-
-    /// Determines whether `display` is an off-screen virtual display rather than the primary physical Display 1.
-    public static func isVirtualDisplay(
-        _ display: DisplayGeometry,
-        mainDisplayID: UInt32 = CGMainDisplayID()
-    ) -> Bool {
-        if display.id == mainDisplayID {
-            return false
+    /// Where something of the drawing bar is, by its name, in the points all screens share. The page is asked again each time, and until
+    /// it answers the place before counts.
+    public func place(of name: String) -> CGRect? {
+        guard isInteractive, let text = Self.encodeJSONString(name) else { return nil }
+        let script = """
+        (() => { for (const one of document.querySelectorAll('[aria-label], button')) {
+          if ((one.getAttribute('aria-label') ?? one.textContent.trim()) !== \(text)) continue;
+          const at = one.getBoundingClientRect(); if (at.width > 4 && at.height > 4) return [at.x, at.y, at.width, at.height];
+        } return null })()
+        """
+        for host in hosts {
+            let corner = OwnControls.shared(host.panel.frame).origin
+            host.webView.evaluateJavaScript(script) { [weak self] found, _ in
+                guard let at = found as? [Double], at.count == 4 else { return }
+                self?.places[name] = CGRect(x: corner.x + at[0], y: corner.y + at[1], width: at[2], height: at[3])
+            }
         }
-        if display.x < 0 && display.x + display.widthPt <= 0 {
-            return true
-        }
-        return CGDisplayVendorNumber(display.id) == 0x5844
+        return places[name]
     }
 
-    /// Appends or replaces `?display_id=<id>&is_virtual=<bool>` on the screen-layer-host URL so each display's
-    /// WebView (Display 1 vs. off-screen virtual displays) stays scoped cleanly without cross-display bleed.
-    public static func urlWithDisplayID(_ url: URL, displayID: UInt32, isVirtual: Bool = false) -> URL {
-        guard var comps = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return url
-        }
-        var items = comps.queryItems ?? []
-        items.removeAll { $0.name == "display_id" || $0.name == "is_virtual" }
-        items.append(URLQueryItem(name: "display_id", value: String(displayID)))
-        items.append(URLQueryItem(name: "is_virtual", value: isVirtual ? "true" : "false"))
-        comps.queryItems = items
-        return comps.url ?? url
-    }
-
-    /// Returns `true` when `operation` should be dispatched to `display`:
-    /// - If an explicit `display_id` is present on `operation`, matches strictly by ID.
-    /// - Otherwise, if spatial coordinates are present (`center`, `points`, `coordinates`, `rect`, `x`/`y`, `from`/`to`,
-    ///   `x1`/`y1`/`x2`/`y2`, `body.coordinate_sets`), dispatches ONLY to displays whose Quartz bounds contain/intersect it.
-    /// - Non-spatial operations (e.g. `clear`, `erase`, `undo`) target all displays.
-    public static func operationTargetsDisplay(_ operation: [String: Any], display: DisplayGeometry) -> Bool {
-        func toDouble(_ value: Any) -> Double? {
-            if let d = value as? Double { return d }
-            if let i = value as? Int { return Double(i) }
-            if let u = value as? UInt32 { return Double(u) }
-            if let n = value as? NSNumber { return n.doubleValue }
-            return nil
-        }
-
-        func toUInt32(_ value: Any) -> UInt32? {
-            if let u = value as? UInt32 { return u }
-            if let i = value as? Int, i >= 0 { return UInt32(i) }
-            if let n = value as? NSNumber, n.int64Value >= 0 { return UInt32(n.uint64Value) }
-            if let s = value as? String, let parsed = UInt32(s.trimmingCharacters(in: .whitespacesAndNewlines)) {
-                return parsed
-            }
-            return nil
-        }
-
-        if let explicitID = operation["display_id"].flatMap(toUInt32), explicitID != 0 {
-            return explicitID == display.id
-        }
-
-        let displayRect = CGRect(x: display.x, y: display.y, width: display.widthPt, height: display.heightPt)
-        var foundSpatial = false
-        var points: [CGPoint] = []
-
-        func extractPair(_ raw: Any) -> CGPoint? {
-            guard let arr = raw as? [Any], arr.count >= 2,
-                  let px = toDouble(arr[0]), let py = toDouble(arr[1]) else {
-                return nil
-            }
-            return CGPoint(x: px, y: py)
-        }
-
-        if let center = operation["center"].flatMap(extractPair) {
-            foundSpatial = true
-            let r = operation["radius"].flatMap(toDouble) ?? 0
-            if r > 0 {
-                let circleRect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
-                if displayRect.intersects(circleRect) { return true }
-            }
-            points.append(center)
-        }
-        if let rect = operation["rect"] as? [Any], rect.count >= 4,
-           let rx = toDouble(rect[0]), let ry = toDouble(rect[1]),
-           let rw = toDouble(rect[2]), let rh = toDouble(rect[3]) {
-            foundSpatial = true
-            let opRect = CGRect(x: rx, y: ry, width: max(1, rw), height: max(1, rh))
-            if displayRect.intersects(opRect) { return true }
-            points.append(CGPoint(x: rx, y: ry))
-        }
-        if let pts = operation["points"] as? [Any] {
-            for raw in pts {
-                if let p = extractPair(raw) {
-                    foundSpatial = true
-                    points.append(p)
-                }
-            }
-        }
-        if let coords = operation["coordinates"] as? [[String: Any]] {
-            for entry in coords {
-                if let vals = entry["values"], let p = extractPair(vals) {
-                    foundSpatial = true
-                    points.append(p)
-                }
-            }
-        }
-        if let fromPt = operation["from"].flatMap(extractPair) {
-            foundSpatial = true
-            points.append(fromPt)
-        }
-        if let toPt = operation["to"].flatMap(extractPair) {
-            foundSpatial = true
-            points.append(toPt)
-        }
-        if let x1 = operation["x1"].flatMap(toDouble), let y1 = operation["y1"].flatMap(toDouble) {
-            foundSpatial = true
-            points.append(CGPoint(x: x1, y: y1))
-        }
-        if let x2 = operation["x2"].flatMap(toDouble), let y2 = operation["y2"].flatMap(toDouble) {
-            foundSpatial = true
-            points.append(CGPoint(x: x2, y: y2))
-        }
-        if let x = operation["x"].flatMap(toDouble), let y = operation["y"].flatMap(toDouble) {
-            foundSpatial = true
-            points.append(CGPoint(x: x, y: y))
-        }
-        if let body = operation["body"] as? [String: Any],
-           let sets = body["coordinate_sets"] as? [Any] {
-            for rawSet in sets {
-                guard let setArr = rawSet as? [Any] else { continue }
-                for pt in setArr {
-                    if let obj = pt as? [String: Any], let vals = obj["values"], let p = extractPair(vals) {
-                        foundSpatial = true
-                        points.append(p)
-                    } else if let p = extractPair(pt) {
-                        foundSpatial = true
-                        points.append(p)
-                    }
-                }
-            }
-        }
-
-        if !foundSpatial {
-            return true
-        }
-        return points.contains { display.contains(Double($0.x), Double($0.y)) }
-    }
-
-    /// Converts global Quartz mark coordinates into display-local viewport coordinates by subtracting
-    /// `display.x` and `display.y` so marks (`circle`, `arrow`, `point`, `box`, `text`, `stroke`)
-    /// render visibly inside off-screen virtual displays (`x < 0`) and secondary monitors.
-    public static func localizedMarkOperation(_ operation: [String: Any], for display: DisplayGeometry) -> [String: Any] {
-        localizedCoordinates(operation, for: display)
-    }
-
-    private static func localizedCoordinates(_ dict: [String: Any], for display: DisplayGeometry) -> [String: Any] {
-        let ox = display.x
-        let oy = display.y
-        guard ox != 0 || oy != 0 else { return dict }
-        var out = dict
-
-        func toDouble(_ value: Any) -> Double? {
-            if let d = value as? Double { return d }
-            if let i = value as? Int { return Double(i) }
-            if let n = value as? NSNumber { return n.doubleValue }
-            return nil
-        }
-
-        func shiftPair(_ raw: Any) -> [Double]? {
-            guard let arr = raw as? [Any], arr.count >= 2,
-                  let x = toDouble(arr[0]), let y = toDouble(arr[1]) else {
-                return nil
-            }
-            var shifted = [x - ox, y - oy]
-            for extra in arr.dropFirst(2) {
-                if let v = toDouble(extra) { shifted.append(v) }
-            }
-            return shifted
-        }
-
-        if let pts = out["points"] as? [Any] {
-            out["points"] = pts.map { shiftPair($0) ?? $0 }
-        }
-        if let coords = out["coordinates"] as? [[String: Any]] {
-            out["coordinates"] = coords.map { entry -> [String: Any] in
-                var copy = entry
-                if let vals = entry["values"], let shifted = shiftPair(vals) {
-                    copy["values"] = shifted
-                }
-                return copy
-            }
-        }
-        if let center = out["center"], let shifted = shiftPair(center) {
-            out["center"] = shifted
-        }
-        if let fromPt = out["from"], let shifted = shiftPair(fromPt) {
-            out["from"] = shifted
-        }
-        if let toPt = out["to"], let shifted = shiftPair(toPt) {
-            out["to"] = shifted
-        }
-        if let rect = out["rect"] as? [Any], rect.count >= 4,
-           let rx = toDouble(rect[0]), let ry = toDouble(rect[1]),
-           let rw = toDouble(rect[2]), let rh = toDouble(rect[3]) {
-            out["rect"] = [rx - ox, ry - oy, rw, rh]
-        }
-        if let x = out["x"].flatMap(toDouble) {
-            out["x"] = x - ox
-        }
-        if let y = out["y"].flatMap(toDouble) {
-            out["y"] = y - oy
-        }
-        if let x1 = out["x1"].flatMap(toDouble) {
-            out["x1"] = x1 - ox
-        }
-        if let y1 = out["y1"].flatMap(toDouble) {
-            out["y1"] = y1 - oy
-        }
-        if let x2 = out["x2"].flatMap(toDouble) {
-            out["x2"] = x2 - ox
-        }
-        if let y2 = out["y2"].flatMap(toDouble) {
-            out["y2"] = y2 - oy
-        }
-        if var body = out["body"] as? [String: Any],
-           let sets = body["coordinate_sets"] as? [Any] {
-            body["coordinate_sets"] = sets.map { rawSet -> Any in
-                guard let setArr = rawSet as? [Any] else { return rawSet }
-                return setArr.map { pt -> Any in
-                    if var obj = pt as? [String: Any], let vals = obj["values"], let shifted = shiftPair(vals) {
-                        obj["values"] = shifted
-                        return obj
-                    }
-                    if let shifted = shiftPair(pt) {
-                        return shifted
-                    }
-                    return pt
-                }
-            }
-            out["body"] = body
-        }
-        return out
-    }
+    // MARK: - What the pages are told
 
     public static func encodeJSON(_ object: Any) -> String? {
         guard JSONSerialization.isValidJSONObject(object),
@@ -1085,10 +792,7 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     }
 
     public static func scriptForSetInteractive(_ interactive: Bool) -> String {
-        if interactive {
-            return "window.xdiveLayerBridge?.setState({toolbarVisible:true});window.xdiveLayerBridge?.setInteractive(true);"
-        }
-        return "window.xdiveLayerBridge?.setState({toolbarVisible:false,layersHudOpen:false});window.xdiveLayerBridge?.setInteractive(false);"
+        "window.xdiveLayerBridge?.setInteractive(\(interactive));"
     }
 
     public static func scriptForPushOperation(_ operation: [String: Any]) -> String? {
@@ -1130,53 +834,6 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
     public static func scriptForRemoveItem(id: String) -> String? {
         guard let encoded = encodeJSONString(id) else { return nil }
         return "window.xdiveLayerBridge?.removeItem(\(encoded));"
-    }
-
-    public static func scriptForSetLayers(_ layers: [[String: Any]]) -> String? {
-        guard let json = encodeJSON(layers) else { return nil }
-        return "window.xdiveLayerBridge?.setLayers(\(json));"
-    }
-
-    public static func scriptForSetActiveLayer(_ path: String) -> String? {
-        guard let encoded = encodeJSONString(path) else { return nil }
-        return "window.xdiveLayerBridge?.setActiveLayer(\(encoded));"
-    }
-
-    public static func scriptForToggleLayer(_ path: String) -> String? {
-        guard let encoded = encodeJSONString(path) else { return nil }
-        return "window.xdiveLayerBridge?.toggleLayer(\(encoded));"
-    }
-
-    public static func scriptForPatchScreen(
-        itemId: String,
-        ops: [[String: Any]],
-        actor: String?,
-        note: String?
-    ) -> String? {
-        guard let idJSON = encodeJSONString(itemId),
-              let opsJSON = encodeJSON(ops) else {
-            return nil
-        }
-        let actorJSON = actor.flatMap(encodeJSONString) ?? "undefined"
-        let noteJSON = note.flatMap(encodeJSONString) ?? "undefined"
-        return "window.xdiveLayerBridge?.patchScreenItem(\(idJSON),\(opsJSON),\(actorJSON),\(noteJSON));"
-    }
-
-    public static func scriptForRevertScreen(
-        itemId: String,
-        targetVersionId: String,
-        actor: String?
-    ) -> String? {
-        guard let idJSON = encodeJSONString(itemId),
-              let targetJSON = encodeJSONString(targetVersionId) else {
-            return nil
-        }
-        let actorJSON = actor.flatMap(encodeJSONString) ?? "undefined"
-        return "window.xdiveLayerBridge?.revertScreenItem(\(idJSON),\(targetJSON),\(actorJSON));"
-    }
-
-    public static func scriptForClearMarks() -> String {
-        "window.xdiveLayerBridge?.setState({operations:[]});"
     }
 
     public static func scriptForSetTheme(_ theme: [String: Any]) -> String? {

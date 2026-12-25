@@ -1,0 +1,247 @@
+import AppKit
+import ScreenLookMacChrome
+import SwiftUI
+import XdiveClient
+import XdiveCore
+
+/// The person's tours, and the one that runs now. A tour is a row the service keeps: some come with xdive, and any of their AIs can add
+/// one (`xdive_tour`).
+@MainActor final class Tours: ObservableObject {
+    @Published private(set) var all: [Tour] = []
+    /// Why one is missing from the list, or didn't begin.
+    @Published private(set) var problem: String?
+    /// The one that runs.
+    @Published private(set) var running: Tour?
+
+    /// What a tour sees and does here. The app gives it.
+    var world: (() -> any TourWorld)?
+    private let ask: ([String: Any]) async -> [String: Any]?
+    private var run: (guide: TourGuide, stage: TourStage, window: GuideWindow, looks: Looks, esc: Hotkey, then: () -> Void)?
+
+    init(ask: @escaping ([String: Any]) async -> [String: Any]?) { self.ask = ask }
+
+    // MARK: The list
+
+    /// The one that shows somebody round who has just come.
+    var first: Tour? { all.first(where: \.followsTheFirstMinute) }
+
+    func refresh() async { hear(await ask(["op": "tour"])) }
+
+    /// The whole list, also when somebody has changed it (`tours:changed`).
+    func hear(_ said: [String: Any]?) {
+        guard let rows = said?["tours"] as? [Any] else { return }
+        (all, problem) = (rows.compactMap { Tour.read($0) }, said?["problem"] as? String)
+    }
+
+    // MARK: One of them
+
+    /// `window`: somebody else's cursor shows it, and is theirs again when it is over.
+    func start(_ tour: Tour, with pointer: GuideCursor? = nil, in window: GuideWindow? = nil, then: @escaping @MainActor () -> Void = {}) async {
+        guard run == nil, let world = world?() else { return then() }
+        let isOwn = pointer == nil, pointer = pointer ?? GuideCursor(on: world), window = window ?? GuideWindow(pointer), guide = TourGuide(world: world, pointer: pointer), stage = TourStage(guide)
+        // Out of its icon, also when it was only on the stage until now.
+        if !pointer.isHere { pointer.begin(now: BuddyModel.now) }
+        // Esc ends it wherever the person is. It is theirs again in the same moment.
+        let esc = Hotkey(id: 5, keyCode: 53, modifiers: 0, down: { [weak self] in MainActor.assumeIsolated { self?.stop() } }, up: {})
+        run = (guide, stage, window, Looks(), esc, then)
+        running = tour
+        guide.onEnd = { [weak self] in self?.ended(isOwn) }
+        if let why = await guide.start(tour) {
+            problem = why
+            return ended(isOwn)
+        }
+        guard run != nil else { return }  // all of it was true already
+        problem = nil
+        window.allowsBecomingKey = false
+        if isOwn { window.begin() }
+        stage.begin()
+        run?.looks.begin { [weak self] in self?.look() ?? 1 }
+    }
+
+    func stop() { run?.guide.stop() }
+
+    private func look() -> Double {
+        guard let run else { return 1 }
+        let next = run.guide.look()
+        run.stage.wake()
+        // The drawing layer lies over everything while the pens are out.
+        run.window.lie(run.guide.isDrawing ? .overThePens : run.stage.isDark ? .overTheDark : .byDay)
+        return next
+    }
+
+    private func ended(_ isOwn: Bool) {
+        guard let run else { return }
+        (self.run, running) = (nil, nil)
+        run.looks.end()
+        run.stage.end()
+        run.window.allowsBecomingKey = true
+        run.window.lie(.byDay)
+        if isOwn { run.window.goHome() }
+        run.then()
+    }
+}
+
+/// The person's tours in Settings: also the ones their AIs have made for them, the moment they are there.
+struct ToursSection: View {
+    @ObservedObject var tours: Tours
+    let start: (Tour) -> Void
+
+    var body: some View {
+        SettingsSection(title: "Tours") {
+            ForEach(tours.all) { tour in
+                SettingsRow(title: tour.title, subtitle: tour.by.map { "Made by \($0)" }) {
+                    ScreenLookTactileButton(title: "Start", variant: .secondary) { start(tour) }.accessibilityLabel("Start “\(tour.title)”")
+                }
+            }
+            if let problem = tours.problem { SettingsRow(title: problem) { EmptyView() } }
+        }
+        .task { await tours.refresh() }
+    }
+}
+
+/// Where things are on this computer.
+@MainActor class GroundInApp: GuideGround {
+    private let shownIcon: () -> CGRect?
+    private let shownPopover: () -> NSWindow?
+
+    init(icon: @escaping () -> CGRect? = { nil }, popover: @escaping () -> NSWindow? = { nil }) { (shownIcon, shownPopover) = (icon, popover) }
+
+    var icon: CGRect? { shownIcon().map(OwnControls.shared) }
+    var popover: CGRect? { shownPopover().map { OwnControls.shared($0.frame) } }
+    var screens: [GuideScreen] { NSScreen.screens.map { GuideScreen(all: OwnControls.shared($0.frame), free: OwnControls.shared($0.visibleFrame)) } }
+}
+
+/// A tour on this computer: where the things of `tour-words.json` are, what presses them, and what is true now.
+@MainActor final class TourInApp: GroundInApp, TourWorld {
+    private let state: AppState
+    private let click: () -> Void, opens: (String) -> Void
+    private let room: () -> StepBack?
+    private let controls = OwnControls()
+    private let cursorLook: CursorLook = MacLook.current.rows()
+    private var found: (target: Tour.Target, control: OwnControls.Control)?
+    /// What was there when the step began, for what counts since then.
+    private var before = (wrote: 0, drew: 0, circled: 0, rooms: 0, says: [String: String]())
+    private var circled = 0, hadRings = false, rooms = 0, wasInRoom = false, front: pid_t?
+
+    /// `click`: on the icon. `opens`: opens the popover or a pane of Settings, by the address of the screen.
+    init(state: AppState, icon: @escaping () -> CGRect?, click: @escaping () -> Void, popover: @escaping () -> NSWindow?, room: @escaping () -> StepBack?, opens: @escaping (String) -> Void) {
+        (self.state, self.click, self.room, self.opens) = (state, click, room, opens)
+        super.init(icon: icon, popover: popover)
+        controls.read(true)
+    }
+
+    deinit {
+        let controls = controls, cursors = state.overlay.cursors
+        Task { @MainActor in
+            controls.read(false)
+            cursors.keep(nil)
+        }
+    }
+
+    // MARK: What is true
+
+    private var cursors: [LiveCursor] { state.overlay.cursors.shown.filter(\.here) }
+    /// The AIs that are in the room. One that waits for you has no cursor to be seen, and hears you all the same.
+    private var inTheRoom: [ActorSeen] {
+        let connected = state.connectedActorNames
+        return ActiveActors.strip(from: state.actors, connectedNames: connected).visible.filter { ActiveActors.isOnCall($0, connectedNames: connected) }
+    }
+
+    var facts: [String: TourFact] {
+        let isCircled = !state.overlay.hand.rings.isEmpty, isInRoom = room()?.isOpen == true
+        if hadRings, !isCircled { circled += 1 }  // it was answered, and the ring went
+        if wasInRoom, !isInRoom { rooms += 1 }
+        (hadRings, wasInRoom) = (isCircled, isInRoom)
+        let ais = cursors.filter { $0.whose == nil }, share = state.surfaceShare
+        return [
+            "open": .screens(OwnControls.open.sorted()),
+            "ais_here": .number(Set(ais.map(\.actor.id) + inTheRoom.map(\.id)).count),
+            "friends_here": .number(cursors.count - ais.count),
+            "link_handed_out": .yes(share.isLive),
+            "drawing": .yes(state.overlay.screenLayer.isInteractive),
+            "hands": .yes(AXIsProcessTrusted()),
+            "eyes": .yes(CGPreflightScreenCaptureAccess() && state.disclosureAccepted),
+            "ears": .yes(MicStreamer.permission == .authorized),
+            "wrote_to": .number(state.written.times > before.wrote ? state.written.to : 0),
+            "answers": .number(ais.filter { one in one.says.map { $0 != before.says[one.id] } ?? false }.count),
+            "drew": .number(state.itemsDrawn - before.drew),
+            "circled": .number(circled - before.circled),
+            "was_in_the_room": .number(rooms - before.rooms),
+        ]
+    }
+
+    func begins() {
+        before = (state.written.times, state.itemsDrawn, circled, rooms, Dictionary(cursors.compactMap { one in one.says.map { (one.id, $0) } }) { $1 })
+        (found, front) = (nil, NSWorkspace.shared.frontmostApplication?.processIdentifier)
+        state.overlay.cursors.keep(nil)
+    }
+
+    var isCovered: Bool {
+        NSApp.windows.contains { $0.isVisible && $0.className.contains("Menu") && !$0.className.contains("Bar") } || state.overlay.screenLayer.isInteractive || room()?.isOpen == true
+            || NSWorkspace.shared.frontmostApplication.map { $0.processIdentifier != front && $0.processIdentifier != getpid() } ?? false
+    }
+    var isListening: Bool { NSWorkspace.shared.isVoiceOverEnabled }
+
+    // MARK: Where things are
+
+    func place(of target: Tour.Target) -> CGRect? {
+        switch (target.from, target.screen, target.query) {
+        case (.cursor, _, let who): return cursor(who ?? "anyone")
+        case (_, "menu-bar", _): return icon
+        case (_, "drawing-bar", let name?): return state.overlay.screenLayer.place(of: name)
+        case (_, let screen?, nil): return OwnControls.frame(of: screen)
+        case (_, let screen?, let name?):
+            // Its words may change when it is pressed: it stays the same one while it is there.
+            if let found, found.target == target, let frame = found.control.frame { return frame }
+            found = controls.find(name, isField: TourWords.isField(name, on: screen), on: screen).map { (target, $0) }
+            return found?.control.frame
+        default: return nil
+        }
+    }
+
+    /// Somebody's cursor with its card: an AI's, a friend's, or that of one by name. An AI that waits comes out for it.
+    private func cursor(_ who: String) -> CGRect? {
+        if who == "friend" { return cursors.first { $0.whose != nil }?.touchFrame(cursorLook) }
+        func isMeant(_ name: String) -> Bool { who == "anyone" || name.localizedCaseInsensitiveCompare(who) == .orderedSame }
+        let ais = cursors.filter { isMeant($0.name) && (who != "anyone" || $0.whose == nil) }, one = ais.first { $0.says != nil } ?? ais.first
+        state.overlay.cursors.keep(one?.actor.id ?? inTheRoom.first { isMeant(ActiveActors.shortName(for: $0.name)) }?.id)
+        return one?.touchFrame(cursorLook)
+    }
+
+    func open(_ screen: String) { opens(screen) }
+
+    /// Only what `tour-words.json` lets xdive's cursor do. The service has checked that too, when the tour was saved.
+    func press(_ target: Tour.Target) {
+        guard TourWords.cursorMay(target) == .press else { return }
+        if target.screen == "menu-bar" { click() } else if found?.target == target { found?.control.press() }
+    }
+
+    func write(_ text: String, into target: Tour.Target) async {
+        guard TourWords.cursorMay(target) == .type, let found, found.target == target else { return }
+        await controls.write(text, into: found.control)
+    }
+
+    var held: NSEvent.ModifierFlags { NSEvent.modifierFlags }
+    func keys(_ shortcut: String) -> [String] {
+        switch shortcut {
+        case "talk": state.companion.talk.keyCaps
+        case "room": StepBack.keys.keyCaps
+        case "draw": Shortcut("cmd+shift+d")?.keyCaps ?? []
+        default: []
+        }
+    }
+
+    func ask(_ request: [String: Any]) async -> [String: Any]? { await state.askService(request) }
+}
+
+/// What a tour may point at and press: `tour-words.json`, the same file the service checks a tour against.
+enum TourWords {
+    private struct Thing: Decodable { var `in`: String, query, `is`, cursor_may: String? }
+    private struct File: Decodable { var things: [Thing] }
+    private static let things: [Thing] = Bundle.xdiveClient.file("tour-words.json", in: "Tokens").flatMap { try? Data(contentsOf: $0) }.flatMap { try? JSONDecoder().decode(File.self, from: $0) }?.things ?? []
+
+    static func isField(_ name: String, on screen: String) -> Bool { things.contains { $0.in == screen && $0.query == name && $0.is == "field" } }
+    static func cursorMay(_ target: Tour.Target) -> Tour.Act.Does? {
+        things.first { $0.in == target.screen && $0.query == target.query }?.cursor_may.flatMap(Tour.Act.Does.init)
+    }
+}

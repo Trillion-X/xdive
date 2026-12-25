@@ -30,8 +30,6 @@ const ASYNC_HANDLER_OPS: &[&str] = &[
     "proactive_suggest",
     "proactive_decide",
     "tour",
-    "moment_tour_brief",
-    "moment_tour_publish",
     "profile_get",
     "profiles_list",
     "profile_select",
@@ -469,7 +467,7 @@ pub fn classify_control_op(
                     "route".to_string(),
                     Value::String("session_forward".to_string()),
                 );
-                let enrich = matches!(other, "act" | "run_task");
+                let enrich = other == "act";
                 out.insert("enrich_actor".to_string(), Value::Bool(enrich));
                 let draw_lines = if other == "act" && has_bridge {
                     lines_arr
@@ -731,36 +729,6 @@ pub fn normalize_handler_args(handler: &str, req: &Value, extra: Option<&Value>)
                     "failed_rungs": failed_rungs,
                     "extra_rungs": extra_rungs,
                     "config": config,
-                }
-            })
-        }
-        "moment_tour_brief" => {
-            let active_profile_id = extra
-                .and_then(|e| e.get("active_profile_id"))
-                .and_then(|v| v.as_str());
-            let actor_id = obj
-                .and_then(|m| m.get("actor_id"))
-                .and_then(|v| v.as_str())
-                .or(active_profile_id)
-                .map(String::from);
-            let current_context = obj
-                .and_then(|m| m.get("current_context"))
-                .filter(|v| v.is_object())
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let capabilities = obj
-                .and_then(|m| m.get("capabilities"))
-                .filter(|v| v.is_array())
-                .cloned();
-            json!({
-                "ok": true,
-                "args": {
-                    "has_inline_profile": obj.and_then(|m| m.get("person_profile")).map(|v| !v.is_null()).unwrap_or(false),
-                    "actor_id": actor_id,
-                    "current_context": current_context,
-                    "tools_dir": obj.and_then(|m| m.get("tools_dir")).cloned().unwrap_or(Value::Null),
-                    "capabilities": capabilities,
-                    "max_demos": obj.and_then(|m| m.get("max_demos")).cloned().unwrap_or(Value::Null),
                 }
             })
         }

@@ -6,6 +6,8 @@ struct KeyOnButton {
     var buttons: [(node: AXNode, was: ElementSnapshot)] = []
     /// Role, names and dialog, as the service judges them. Never a value.
     var says: [String: String] = [:]
+    /// Its title can change by itself, so it isn't compared here.
+    var window: String?
 
     /// Whether the key would still press the same.
     func isStill(_ before: KeyOnButton) -> Bool {
@@ -53,5 +55,6 @@ struct KeyOnButton {
         says["presses"] = buttons.map { ElementContext.name(title: $0.title, label: $0.label, placeholder: "", help: $0.string(kAXHelpAttribute) ?? "") }
             .joined(separator: "\u{1F}")
         says["dialog"] = ElementContext.inheritedDialogText(first)
+        window = first.node(kAXWindowAttribute)?.title
     }
 }

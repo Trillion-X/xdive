@@ -22,7 +22,7 @@ extension OpenedScreensTests {
         // Nothing waits between the click and the look: the pane is there, the one before it is gone, and none was built.
         for pane in SettingsView.Pane.allCases {
             navigation.open(pane)
-            window.contentView?.layoutSubtreeIfNeeded()
+            if #available(macOS 26, *) { window.contentView?.layoutSubtreeIfNeeded() } else { try await settle(window, 1) }  // macOS 15 takes a click in one turn later
             #expect(openPages(in: window) == first[pane], "\(pane)")
             try await settle(window, 1)
         }
@@ -113,6 +113,27 @@ extension OpenedScreensTests {
         #expect(model.drawn[.general] == model.value)
     }
 
+    /// While a change waits for the window's next turn, SwiftUI draws it on whatever thread changes something next. It only warns
+    /// about that, so a part that rests has to take it, too.
+    @Test func aChangeOnAnotherThreadIsDrawnAndEndsNothing() async throws {
+        let plain = ChangesAnywhere(), watched = ChangesAnywhere()
+        let window = hidden(DrawsBoth(plain: plain, watched: watched), size: CGSize(width: 60, height: 60))
+        try await settle(window)
+        for value in 1...5 {
+            watched.value = value
+            let changed = DispatchSemaphore(value: 0)
+            Thread.detachNewThread {
+                plain.value = value
+                watched.value = -value
+                changed.signal()
+            }
+            _ = changed.wait(timeout: .now() + 0.1)
+            try await settle(window)
+            #expect(plain.drawn == value && watched.drawn == -value)
+        }
+        #expect(plain.wasDrawnElsewhere, "or this test shows nothing")
+    }
+
     @Test func aKeptPaneComesBackInTheNewLook() async throws {
         let navigation = SettingsNavigationState(selectedPane: .general)
         let model = Watched()
@@ -177,6 +198,16 @@ extension OpenedScreensTests {
             try await settle(window, 1)
         }
         #expect(asked.count == 1 && !asked.onMain)
+    }
+
+    /// Which sounds play is the person's choice. Looking at a pane doesn't change it.
+    @Test func lookingAtYourScreenLeavesTheStickerSoundAlone() async throws {
+        let sounds = SoundFeedbackEngine.shared, before = sounds.ruleSelection(for: .stickerPlaced)
+        defer { sounds.setRuleSelection(before, for: .stickerPlaced) }
+        sounds.setRuleSelection(.explicit(.always), for: .stickerPlaced)
+        let window = hidden(SettingsView(state: try sampleState(), initialPane: .screen), size: CGSize(width: 820, height: 600))
+        try await settle(window)
+        #expect(sounds.ruleSelection(for: .stickerPlaced) == .explicit(.always))
     }
 
     /// A border, a rim or a shadow would be a third colour between the background and the card.
@@ -256,6 +287,25 @@ private struct WatchedPane: View {
             Watched.colour
         }
     }
+}
+
+/// Not tied to the main thread, like much of the app's own state.
+private final class ChangesAnywhere: ObservableObject, @unchecked Sendable {
+    @Published var value = 0
+    private let lock = NSLock()
+    private var last = 0, elsewhere = false
+    var drawn: Int { lock.withLock { last } }
+    var wasDrawnElsewhere: Bool { lock.withLock { elsewhere } }
+    func draw() -> Int {
+        lock.withLock { (last, elsewhere) = (value, elsewhere || !Thread.isMainThread) }
+        return value
+    }
+}
+
+private struct DrawsBoth: View {
+    @ObservedObject var plain: ChangesAnywhere
+    @ObservedWhileSeen var watched: ChangesAnywhere
+    var body: some View { Color.red.animation(.linear(duration: 0.1), value: plain.draw() + watched.draw()) }
 }
 
 private final class Asked: @unchecked Sendable {

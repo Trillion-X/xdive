@@ -82,8 +82,13 @@ jobs:
         run: |
           sw_vers
           swift --version
+      # GitHub switches motion off on its Macs. The tests about what moves need it on, as it is on a person's Mac.
+      - name: Motion on
+        run: defaults write com.apple.universalaccess reduceMotion -bool false
       - name: swift build and swift test
         run: make ci-swift
+        env:
+          STUCK_AFTER: 300
 
   # A clean Mac, the way a user starts: one command, then the app's own service answers.
   install:

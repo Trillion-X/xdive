@@ -52,29 +52,12 @@ import Testing
             .contains("to Anthropic and Google"))
     }
 
-    @Test func localVoiceAndMemoryBothShow() {
-        let both = Disclosure.firstRun(recipients: ["OpenAI"], voiceLocal: true, memoryOn: true)
-        #expect(both == "xdive sends your screen and the text of the app you are using to OpenAI, while it is running. Your voice stays on this Mac. "
-            + Disclosure.memorySent)
-        #expect(!both.contains("your voice and"))
-        // The setup-level overload passes both through.
-        #expect(Disclosure.firstRun(provider: "Anthropic", model: nil, liveProvider: "gemini-live:x", liveOn: true,
-                                    openAIKey: false, voiceLocal: true, memoryOn: true)
-            == "xdive sends your screen and the text of the app you are using to Anthropic, while it is running. Your voice stays on this Mac. "
-            + Disclosure.memorySent)
-    }
-
-    @Test func firstRunMentionsMemoryOnlyWhenOn() {
-        let off = Disclosure.firstRun(recipients: ["OpenAI"], memoryOn: false)
-        let on = Disclosure.firstRun(recipients: ["OpenAI"], memoryOn: true)
-        #expect(off == Disclosure.firstRun(recipients: ["OpenAI"]))  // unchanged when off
-        #expect(!off.contains("Memory"))
-        #expect(on == off + " " + Disclosure.memorySent)
-        #expect(on.contains("recent tasks and stated preferences") && on.contains("~/.xdive"))
-        // A model on this Mac: memory stays there too.
-        let local = Disclosure.firstRun(recipients: [], memoryOn: true)
-        #expect(local.hasSuffix(Disclosure.memoryLocal))
-        #expect(local.contains("stay on this Mac"))
+    /// The person agrees to these words, so they say where what an AI sees goes, and nothing that isn't so.
+    @Test func youAgreeToWhereAnAIsPicturesGo() {
+        let ais = "An AI sees your screen only when it looks, and what it sees goes to the company behind it."
+        #expect(Disclosure.toAgree(recipients: [], voiceLocal: true) == "\(ais) Your voice stays on this Mac.")
+        #expect(Disclosure.toAgree(recipients: ["OpenAI"], voiceLocal: true) == "\(ais) \(Disclosure.firstRun(recipients: ["OpenAI"], voiceLocal: true))")
+        #expect(!Disclosure.toAgree(recipients: ["OpenAI"], voiceLocal: false).contains("stays on this Mac"))
     }
 
     @Test func recipientsAreEveryCompanyThatGetsData() {

@@ -1,0 +1,191 @@
+{
+  "cornerRatio": 0.27,
+  "minimumCorner": 5,
+  "symbolRatio": 0.48,
+  "symbolWeight": "semibold",
+  "letters": {
+    "fontSize": 9,
+    "fontWeight": "bold"
+  },
+  "tones": {
+    "graphite": {
+      "top": {
+        "light": "#8F949E",
+        "dark": "#8F949E"
+      },
+      "mid": {
+        "light": "#6B707A",
+        "dark": "#6B707A"
+      },
+      "bottom": {
+        "light": "#4C525C",
+        "dark": "#4C525C"
+      }
+    },
+    "cobalt": {
+      "top": {
+        "light": "#599EFF",
+        "dark": "#599EFF"
+      },
+      "mid": {
+        "light": "#2E75F5",
+        "dark": "#2E75F5"
+      },
+      "bottom": {
+        "light": "#1C54CC",
+        "dark": "#1C54CC"
+      }
+    },
+    "crimson": {
+      "top": {
+        "light": "#FF5952",
+        "dark": "#FF5952"
+      },
+      "mid": {
+        "light": "#F52929",
+        "dark": "#F52929"
+      },
+      "bottom": {
+        "light": "#C2141A",
+        "dark": "#C2141A"
+      }
+    },
+    "emerald": {
+      "top": {
+        "light": "#47CC8C",
+        "dark": "#47CC8C"
+      },
+      "mid": {
+        "light": "#1FA369",
+        "dark": "#1FA369"
+      },
+      "bottom": {
+        "light": "#12784C",
+        "dark": "#12784C"
+      }
+    },
+    "amber": {
+      "top": {
+        "light": "#FCB538",
+        "dark": "#FCB538"
+      },
+      "mid": {
+        "light": "#E08014",
+        "dark": "#E08014"
+      },
+      "bottom": {
+        "light": "#AD590A",
+        "dark": "#AD590A"
+      }
+    },
+    "slate": {
+      "top": {
+        "light": "#758094",
+        "dark": "#758094"
+      },
+      "mid": {
+        "light": "#545E70",
+        "dark": "#545E70"
+      },
+      "bottom": {
+        "light": "#3B4252",
+        "dark": "#3B4252"
+      }
+    },
+    "indigo": {
+      "top": {
+        "light": "#857AFA",
+        "dark": "#857AFA"
+      },
+      "mid": {
+        "light": "#5C52E0",
+        "dark": "#5C52E0"
+      },
+      "bottom": {
+        "light": "#3D36B2",
+        "dark": "#3D36B2"
+      }
+    },
+    "paper": {
+      "top": {
+        "light": "#FFFFFF",
+        "dark": "#FBF8F2"
+      },
+      "mid": {
+        "light": "#FCFBF8",
+        "dark": "#F3EEE5"
+      },
+      "bottom": {
+        "light": "#F4F1EB",
+        "dark": "#E9E4DA"
+      }
+    },
+    "teal": {
+      "top": {
+        "light": "#38C2DB",
+        "dark": "#38C2DB"
+      },
+      "mid": {
+        "light": "#1794B8",
+        "dark": "#1794B8"
+      },
+      "bottom": {
+        "light": "#0D6B8F",
+        "dark": "#0D6B8F"
+      }
+    }
+  },
+  "fromHex": {
+    "topLift": 0.16,
+    "bottomFactor": 0.72,
+    "darkLuminance": 0.16,
+    "darkLift": 0.24
+  },
+  "contact": {
+    "color": {
+      "light": "gray:0@0.16",
+      "dark": "gray:0@0.42"
+    },
+    "radius": 1.5,
+    "y": 1
+  },
+  "sheenTop": {
+    "light": "gray:1@0.28",
+    "dark": "gray:1@0.28"
+  },
+  "sheenMiddle": {
+    "light": "gray:1@0.04",
+    "dark": "gray:1@0.04"
+  },
+  "sheenMiddleAt": 0.45,
+  "sheenBottom": {
+    "light": "gray:0@0.14",
+    "dark": "gray:0@0.14"
+  },
+  "bevel": {
+    "light": "gray:1@0.42",
+    "dark": "gray:1@0.34"
+  },
+  "bevelOffset": 0.75,
+  "rim": {
+    "light": "gray:0@0.16",
+    "dark": "gray:0@0.45"
+  },
+  "rimWidth": 0.75,
+  "glyphTop": {
+    "light": "gray:1",
+    "dark": "gray:1"
+  },
+  "glyphBottom": {
+    "light": "gray:1@0.88",
+    "dark": "gray:1@0.88"
+  },
+  "glyphShadow": {
+    "light": "gray:0@0.24",
+    "dark": "gray:0@0.24"
+  },
+  "glyphShadowRadius": 0.8,
+  "glyphShadowY": 0.75,
+  "bevelWidth": 1,
+  "fallbackFill": "#545B68"
+}

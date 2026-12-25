@@ -47,7 +47,7 @@
   "ice_server_profiles": {
     "managed_goxdive_ice": {
       "id": "managed_goxdive_ice",
-      "label": "Managed STUN + TURN/TLS-443",
+      "label": "Managed STUN + TURN/TLS",
       "stun_urls": [
         "stun:stun.l.google.com:19302",
         "stun:stun1.l.google.com:19302",
@@ -55,7 +55,7 @@
         "stun:turn.goxdive.com:3478"
       ],
       "turn_urls": [
-        "turns:turn.goxdive.com:443?transport=tcp",
+        "turns:turn.goxdive.com:5349?transport=tcp",
         "turn:turn.goxdive.com:3478?transport=udp",
         "turn:turn.goxdive.com:3478?transport=tcp"
       ],
@@ -80,20 +80,6 @@
       "secret_env": "TURN_SHARED_SECRET",
       "ice_transport_policy": "all"
     },
-    "cloudflare_realtime_turn_optional": {
-      "id": "cloudflare_realtime_turn_optional",
-      "label": "Optional Cloudflare Realtime anycast TURN",
-      "enabled": false,
-      "stun_urls": [
-        "stun:stun.cloudflare.com:3478"
-      ],
-      "turn_urls": [],
-      "credential_mode": "cloudflare_realtime_api",
-      "credential_ttl_seconds": 600,
-      "key_id_env": "CF_TURN_KEY_ID",
-      "api_token_env": "CF_TURN_API_TOKEN",
-      "ice_transport_policy": "all"
-    },
     "lan_host_only_ice": {
       "id": "lan_host_only_ice",
       "label": "Local network host candidates only",
@@ -102,6 +88,27 @@
       "credential_mode": "none",
       "ice_transport_policy": "all"
     }
+  },
+  "meeting_networks": {
+    "_what": "Public Nostr relays where two people with the same link find each other (do-work/meeting_notes.mjs). Several are used at once. Each one let anybody pass on short notes that are not stored, and none names a rule against it in its own description (read Dec 24, 2026). Public MQTT brokers are left out on purpose: they say they are for testing only. Add or remove a row freely.",
+    "at_once": 5,
+    "urls": [
+      "wss://bucket.coracle.social",
+      "wss://relay.snort.social",
+      "wss://relay.ditto.pub",
+      "wss://relay.primal.net",
+      "wss://relay.nostr.net",
+      "wss://relay.nostr.com",
+      "wss://nostr.hifish.org",
+      "wss://nostr.overmind.lol",
+      "wss://nostrelay.circum.space",
+      "wss://relay.nostrhub.fr",
+      "wss://no.str.cr",
+      "wss://nostr.data.haus",
+      "wss://nostr.sathoarder.com",
+      "wss://soloco.nl",
+      "wss://nostr.azzamo.net"
+    ]
   },
   "routes": [
     {

@@ -1,0 +1,19 @@
+[package]
+name = "xdive-real-hand"
+publish = false
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Asks the owner for a yes in the system's own box, one that needs their own password, finger, face or PIN"
+
+# Linux needs no library: polkit's own programs are called.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Security_Credentials_UI",
+    "Win32_Foundation",
+    "Win32_System_WinRT",
+] }
+# The same project's part for calls that answer later.
+windows-future = "0.3"
+
+[workspace]

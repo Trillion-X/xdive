@@ -186,6 +186,22 @@ struct CoordinatorActivityAndSoundCuesTests {
         #expect(!popoverSource.contains("to talk\")"), "PopoverView must never show 'Hold <shortcut> to talk' regression")
     }
 
+    /// What an AI says stands beside its cursor. Only what you wouldn't see there comes in the corner, and once.
+    @MainActor
+    @Test func aLineIsShownInOnePlace() async throws {
+        let state = makeIsolatedState()
+        state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }  // no service is asked who is here
+        state.actors = [ActorSeen(id: "mcp_rust_1_2", name: "Juno", voice: nil, working_on: nil, speaking: false, provider: "codex", on_call: true, lifecycle: "active")]
+        var corner: [String] = []
+        state.onPeerMessageToast = { _, name, _, _, _, _, words in corner.append("\(name): \(words)") }
+        for (id, name, words) in [("mcp_rust_1_2", "Juno", "Hi Sam!"), ("person:kai", "Kai", "Hello")] {
+            let line: [String: Any] = ["id": "say:\(name)", "mine": false, "actor_id": id, "speaker_id": id, "speaker_name": name, "text": words, "modality": "voice", "partial": false]
+            state.handleCoordinatorActivityEvent(type: "desk:event", payload: ["event": line])
+        }
+        for _ in 0 ..< 400 where corner.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(corner == ["Kai: Hello"])
+    }
+
     // MARK: - 3. Sound Context Gating, Drop-In Files & Custom Pack Discovery (answered by the shared player, no sound made)
 
     @MainActor

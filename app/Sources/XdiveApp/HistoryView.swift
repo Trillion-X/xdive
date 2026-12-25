@@ -1,3 +1,4 @@
+import ScreenLookMacChrome
 import XdiveClient
 import SwiftUI
 
@@ -147,10 +148,9 @@ struct SettingsHistoryPane: View {
                         .foregroundStyle(P.ink2)
                         .multilineTextAlignment(.center)
                 }
-                ScreenLookTactileButton(title: "Start interactive tour", variant: .secondary) {
-                    state.openInteractiveGuide()
+                if let tour = state.tours.first {
+                    ScreenLookTactileButton(title: tour.title, variant: .secondary) { state.startTour(tour) }.padding(.top, 2)
                 }
-                .padding(.top, 2)
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
@@ -216,7 +216,7 @@ struct SettingsHistoryPane: View {
                 Spacer(minLength: 10)
 
                 HStack(spacing: 8) {
-                    ScreenLookBadgePill(text: badge.text, tone: badge.tone)
+                    StatusPill(badge.text, tone: badge.tone)
 
                     Text(formatDuration(task.duration))
                         .font(T.mono.monospacedDigit())

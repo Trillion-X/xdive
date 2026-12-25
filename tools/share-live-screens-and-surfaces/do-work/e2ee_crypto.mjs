@@ -598,7 +598,7 @@ export async function sframeDecryptFrame({ keys, frameBytes }) {
 }
 
 /**
- * Parse fragment-only join secrets (`#t=<cap_token>&k=<e2ee_key>[&m=host]`).
+ * Parse fragment-only join secrets (`#t=<cap_token>&k=<e2ee_key>[&f=<fingerprint of the host's key>][&m=host]`).
  */
 export function parseJoinFragment(hashStr) {
   const clean = String(hashStr || '').replace(/^#/, '');
@@ -606,6 +606,7 @@ export function parseJoinFragment(hashStr) {
   return {
     token: params.get('t') || '',
     e2ee_key: params.get('k') || '',
+    host_fingerprint: params.get('f') || '',
     mode: params.get('m') || 'viewer',
   };
 }

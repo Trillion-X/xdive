@@ -56,6 +56,24 @@ public enum PasswordManagers {
     nonisolated(unsafe) private static var seen: [URL: Bool] = [:]
 }
 
+/// The ones that are open now, by name, so that an AI that asks for one hears why it doesn't get it. Only on the main thread.
+final class OpenManagers {
+    static let shared = OpenManagers()
+    private(set) var names: [String] = []
+    private var watch: [NSObjectProtocol] = []
+
+    private init() {
+        look()
+        watch = [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification].map { name in
+            NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.look() }
+        }
+    }
+
+    private func look() {
+        names = PasswordManagers.running().compactMap(NSRunningApplication.init(processIdentifier:)).flatMap { [$0.localizedName, $0.bundleIdentifier].compactMap { $0 } }.sorted()
+    }
+}
+
 /// Looks out for password managers while a screen is shared. macOS leaves an app out of the pictures only when it has a window already.
 /// So when one opens its first window during a share, it is in them until the filter follows. None of these may go out.
 ///

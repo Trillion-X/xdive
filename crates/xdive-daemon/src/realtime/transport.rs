@@ -69,9 +69,9 @@ pub struct VideoFrame {
 }
 
 impl VideoFrame {
-    pub fn from_jpeg(jpeg_bytes: Vec<u8>, width: u32, height: u32, seq: u32) -> Self {
+    pub fn from_jpeg(jpeg_bytes: impl Into<Arc<[u8]>>, width: u32, height: u32, seq: u32) -> Self {
         Self {
-            jpeg_bytes: Arc::from(jpeg_bytes),
+            jpeg_bytes: jpeg_bytes.into(),
             width,
             height,
             seq,

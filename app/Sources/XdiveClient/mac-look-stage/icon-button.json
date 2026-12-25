@@ -1,0 +1,21 @@
+{
+  "_about": "The app's buttons in the size of a stage: the first minute lies over the whole screen and is read from further away (ShowDesktop.swift loads this folder over the other two).",
+  "sizes": {
+    "regular": {
+      "height": 48,
+      "minWidth": 48,
+      "cornerRadius": 14,
+      "horizontalPadding": 22,
+      "gap": 10,
+      "fontSize": 19,
+      "fontWeight": "semibold",
+      "iconSize": 18,
+      "iconWeight": "medium"
+    }
+  },
+  "ink": {
+    "rest": "#FFFFFF@0.86",
+    "hover": "#FFFFFF"
+  },
+  "shortcutFontSize": 14
+}

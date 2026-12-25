@@ -525,7 +525,6 @@ final class AppState: ObservableObject {
                 active.close()
                 session = nil
                 status = .off
-                cancelFirstLook("Stopped: the mode changed.")
                 // Connected AIs and an open Live mic can't open the new session themselves.
                 connect()
             }
@@ -584,7 +583,7 @@ final class AppState: ObservableObject {
         }
     }
     /// Selected canonical Screen Look preset ID (persisted in UserDefaults; decoded from
-    /// bundled `screen-look-presets.json`). Switching updates Popover, Settings, Onboarding,
+    /// bundled `screen-look-presets.json`). Switching updates Popover, Settings,
     /// and embedded Screen Layer / Desk WebViews instantaneously.
     @Published var screenLookID: String {
         didSet {
@@ -659,6 +658,8 @@ final class AppState: ObservableObject {
         get { showFloatingVoiceOrb }
         set { showFloatingVoiceOrb = newValue }
     }
+    /// A small card says who joined. The bell lists them either way.
+    @Published var showsWhoJoins: Bool { didSet { defaults.set(showsWhoJoins, forKey: "showsWhoJoins") } }
     @Published var followCursor: Bool { didSet { defaults.set(followCursor, forKey: "followCursor"); overlay.model.followPointer = followCursor } }
     @Published var speed: Double {
         didSet {
@@ -672,7 +673,11 @@ final class AppState: ObservableObject {
     /// Screen Layer (Settings > General): the model may draw marks on screen, sees
     /// the Screen Layer in full-screen frames (on by default), and the companion glides at this speed.
     @Published var drawingOn: Bool {
-        didSet { defaults.set(drawingOn, forKey: "drawingOn"); overlay.screenLayer.setPaused(!drawingOn) }
+        didSet {
+            defaults.set(drawingOn, forKey: "drawingOn")
+            overlay.screenLayer.isPaused = !drawingOn
+            if !drawingOn { MainActor.assumeIsolated { overlay.marks.clearAll() } }
+        }
     }
     @Published var drawingsVisible: Bool {
         didSet {
@@ -692,6 +697,10 @@ final class AppState: ObservableObject {
         }
     }
     @Published var onboarded: Bool { didSet { defaults.set(onboarded, forKey: "onboarded") } }
+    /// What happens by itself when xdive opens. Whoever set it up before, in any version, goes straight to work after an update: no film, no sound, no dark.
+    /// They see it when they ask for it (`showMeRound`).
+    enum Start: Equatable { case firstMinute(from: String?), work }
+    var start: Start { onboarded ? .work : .firstMinute(from: firstMinuteBeat) }
     /// `screen` (default): the whole display goes to the model. `app`: Private
     /// mode, only `privateApp`'s windows.
     @Published var captureMode: CaptureMode { didSet { defaults.set(captureMode.rawValue, forKey: "captureMode"); captureChanged(oldValue != captureMode) } }
@@ -701,8 +710,13 @@ final class AppState: ObservableObject {
     /// the model to a company not in it asks again before any frame or audio
     /// goes there.
     @Published var consent: Disclosure.Consent {
-        didSet { defaults.set(consent.stored, forKey: "disclosureRecipients") }
+        didSet {
+            defaults.set(consent.stored, forKey: "disclosureRecipients")
+            letScreenBeSeen(consent.accepted != nil)
+        }
     }
+    /// Told whenever the person says yes, and at the start whether they had. The app's own state opens the eyes of every part with it.
+    var letScreenBeSeen: (Bool) -> Void
     /// Live was asked for, but its company is not accepted yet: the
     /// disclosure names it, and accepting turns Live on.
     @Published var wantsLive = false
@@ -795,7 +809,7 @@ final class AppState: ObservableObject {
         session?.setSpeech(speechSettings, key: { KeychainStore.read(account: "OPENAI_API_KEY") })
     }
 
-    /// "Play a test reply" (onboarding and Settings > Voice): one fixed line in
+    /// "Play a test reply" (Settings > Voice): one fixed line in
     /// the picked voice. No microphone, no brain. The cloud voice sends only
     /// this line to OpenAI, and only with its key saved; otherwise it plays on this Mac.
     static let testReplyText = "Hi, I'm xdive. Hold the talk keys and tell me what to do."
@@ -809,11 +823,9 @@ final class AppState: ObservableObject {
         testVoice?.speak(text)
     }
 
-    /// Opens onboarding again (Settings > General). Set by the app delegate.
-    var runOnboarding: () -> Void = {}
-
-    /// Opens the interactive guided tour (Settings > General). Set by the app delegate.
-    var openInteractiveGuide: () -> Void = {}
+    /// The first minute once more, and one of their tours (Settings > General). Set by the app delegate.
+    var showMeRound: () -> Void = {}
+    var startTour: (Tour) -> Void = { _ in }
 
     /// Opens the Drawing & Layers toolbar (⌘⇧D). Set by the app delegate.
     var openDrawingAndLayersToolbar: () -> Void = {}
@@ -824,6 +836,8 @@ final class AppState: ObservableObject {
     /// Opens the `1 / K / All` live actor surface viewer window for the given actors (empty = All).
     var onOpenSurfaceViewer: (([ActorSeen]) -> Void)?
     var onPeerMessageToast: ((String, String, String?, String?, String?, String?, String) -> Void)?
+    /// Somebody came, for the first time ever or once more.
+    var onJoined: ((ActorSeen, Bool) -> Void)?
 
     /// Strict 3-state modality separation: `.idle`, `.liveDuplex` (streaming peers only), `.turnDictate` (lossless single-turn dictation).
     @Published var voiceCaptureMode: VoiceCaptureMode = .idle
@@ -879,6 +893,20 @@ final class AppState: ObservableObject {
     @Published var peerCatalog: PeerCatalogPayload? = nil
     /// Multi-room state fetched from `GET /api/rooms`.
     @Published var rooms: [RoomSummary] = []
+    /// The menu shows the AIs of all rooms, not only of the one it is in.
+    @Published var showsAllRooms = false
+    /// The whole list of AIs is open, or something is dressed up in its place: the menu may be taller.
+    @Published private(set) var aiListIsTall = false
+    /// The person's order, pins and groups of AIs.
+    @MainActor private(set) lazy var aiList: AIList = {
+        let list = AIList(store: defaults) { [weak self] request in
+            guard let self else { throw CancellationError() }
+            return try await controlSocketSend(controlSocketPath, request, 4.0)
+        }
+        list.onRefused = { [weak self] in self?.showOpenInToast($0) }
+        list.onTall = { [weak self] in self?.aiListIsTall = $0 }
+        return list
+    }()
     @Published var activeRoomID: String = "main"
     private var silentAckResetTask: Task<Void, Never>?
     private var turnEmittedAssistantOutput: Bool = false
@@ -918,9 +946,6 @@ final class AppState: ObservableObject {
     var decisionPollIntervalSeconds: TimeInterval = 5.0
     var coordinatorDecisionPollTask: Task<Void, Never>?
 
-    /// Active layer selected in the Space Layers switcher (V80-2).
-    @Published var activeSpaceLayerID: String?
-
     /// Brief, non-intrusive 2.5 s notice shown when `Only my voice` filters an unmatched utterance.
     @Published var voiceGateNotice: String?
     private var voiceGateNoticeTask: Task<Void, Never>?
@@ -934,12 +959,16 @@ final class AppState: ObservableObject {
     @Published var activeAttentionSeq: Int = 0
 
     /// Live AI-conjured moment tour launch status (V80-3).
-    @Published var isStartingMomentTour: Bool = false
-    @Published var momentTourNote: String?
+    /// The tours that show the person round.
+    @MainActor private(set) lazy var tours = Tours { [weak self] in await self?.askService($0) }
+    /// How many AIs the person's last message went to and how many went out, and how many things they put on the drawing layer.
+    private(set) var written = (to: 0, times: 0), itemsDrawn = 0
 
-    /// Shared Space Layers (V80-2), Live Screen Sharing (V80-22), and Phase S2 Isolated Actor Surface Streaming Hub.
     lazy var gazeClicks: EventPoster = reachesDaemon ? CGEventPoster() : RecordingPoster()
-    @MainActor lazy var spaceLayers: SpaceLayersController = SpaceLayersController(appState: self)
+    /// The stickers you picked yourself: they make no sound, you know that they are there.
+    var pickedStickers: Set<String> = []
+
+    /// Live Screen Sharing (V80-22) and Phase S2 Isolated Actor Surface Streaming Hub.
     @MainActor lazy var surfaceShare: LiveSurfaceShareController = LiveSurfaceShareController(appState: self)
     @MainActor lazy var actorSurfaceHub: ActorSurfaceStreamHub = .shared
 
@@ -991,6 +1020,19 @@ final class AppState: ObservableObject {
 
     /// The talk shortcut or the connection did something: open or close the microphone as the talk mode says.
     func talk(_ event: TalkMode.Event) {
+        var event = event
+        if event == .keyDown {
+            question = Question(number: question.number + 1, wasListening: listening, wasOff: listeningOff)
+            MainActor.assumeIsolated { overlay.hand.hold() }
+            if question.isRecorded { return }  // something is still circled, and you say it now
+            // An open microphone closes when you let go: what you say until then may be about something you circle.
+            question.closes = listening && talkMode.stops.contains(.keyDown)
+            if question.closes { return }
+        } else if event == .keyUp {
+            if MainActor.assumeIsolated({ overlay.hand.letGo() }) { return askAboutCircled() }
+            if question.closes { event = .keyDown }
+            question.closes = false
+        }
         switch TalkModes.action(event, mode: talkMode, listening: listening) {
         case .start: startListening()
         case .stop:
@@ -999,6 +1041,78 @@ final class AppState: ObservableObject {
         case .none: if event == .keyDown { session?.stopSpeaking() }  // the talk shortcut still silences xdive
         }
     }
+
+    /// The talk key was the beginning of a longer one, like the one that steps back. Then letting go of it switches nothing.
+    func talkKeyWasForMore() { question.closes = false }
+
+    /// What you say while you circle something, and how you were heard before the key went down.
+    private struct Question {
+        var number = 0
+        var wasListening = false, wasOff = false
+        /// Letting go closes the microphone, unless you circled something.
+        var closes = false
+        /// It is recorded, and the service was asked for its words.
+        var isRecorded = false, waits = false
+        /// So long the service may take for the words, in seconds. After that you type them.
+        static let answersWithin = 8.0
+    }
+    private var question = Question()
+
+    /// Something is circled while you hold the key: you are heard until you let go, whatever your way to talk is. What you had
+    /// begun to say belongs to it.
+    private func hearQuestion() {
+        guard !live, voiceCaptureMode != .turnDictate, checkReadiness(for: .spoken) == nil else { return }
+        question.isRecorded = true
+        guard listening else { return startTurnDictation() }
+        voiceCaptureMode = .turnDictate
+        sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("turn_dictate")]))
+    }
+
+    /// You let go. What you said comes back in words (`dictation.final`), and those go out with what you circled. If nobody could
+    /// hear you, you type it.
+    private func askAboutCircled() {
+        let isHeard = question.isRecorded && listening && session != nil && status == .connected
+        if question.isRecorded, listening {
+            closeMicrophone()
+            (voiceCaptureMode, dictationAutoSendRequested) = (.idle, false)
+            if isHeard { endDictationAudio() } else { recovery.finish() }
+        }
+        listenAsBefore()
+        guard isHeard else { return MainActor.assumeIsolated { overlay.askAboutCircled() } }
+        let number = question.number
+        question.waits = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + Question.answersWithin) { [weak self] in
+            if self?.question.number == number { self?.heardQuestion("") }
+        }
+    }
+
+    private func heardQuestion(_ words: String) {
+        guard question.waits else { return }
+        question.waits = false
+        if !listening { overlay.model.set(state: .idle) }
+        MainActor.assumeIsolated { overlay.askAboutCircled(words) }
+    }
+
+    /// The key that means a question also switches always-listening. That was not what you wanted then.
+    private func listenAsBefore() {
+        (question.isRecorded, question.closes) = (false, false)
+        guard handsFree else { return }
+        listeningOff = question.wasOff
+        if question.wasListening { startIfAlwaysListening() }
+    }
+
+    /// Who gets what you ask about something you circled: whom you name first, else whom you last wrote to, else xdive itself when
+    /// nobody is here. Somebody you never wrote to is only proposed (`isSure` is false).
+    private func whoIsAsked(_ words: String) -> (actor: ActorSeen, isSure: Bool) {
+        let here = ActiveActors.strip(from: actors, connectedNames: connectedActorNames).visible, last = defaults.string(forKey: Self.lastWrittenTo)
+        let named = here.first { actor in
+            let rest = words.range(of: ActiveActors.shortName(for: actor.name), options: [.anchored, .caseInsensitive]).map { words[$0.upperBound...] }
+            return rest.map { $0.first?.isLetter != true } ?? false
+        }
+        if let sure = named ?? here.first(where: { $0.id == last }) { return (sure, true) }
+        return here.first.map { ($0, false) } ?? (ActorSeen(id: Self.ownAgentName, name: Self.ownAgentName, voice: nil, working_on: nil, speaking: false), true)
+    }
+    private static let lastWrittenTo = "lastWrittenTo"
 
     /// The voices the brain's voice server speaks in (session.created `voices`); empty when the brain speaks nothing.
     @Published var voices: [VoiceChoice] = []
@@ -1012,7 +1126,10 @@ final class AppState: ObservableObject {
     }
     /// Every actor row the brain reports (actors.updated), in the order sent: the Teammates list.
     @Published var actors: [ActorSeen] = [] {
-        didSet { syncOverlayActors() }
+        didSet {
+            AvatarStyleStore.shared.know(actors)
+            syncOverlayActors()
+        }
     }
     /// How the app talks to its daemon. Only the app's own state may: one built on other settings
     /// (a test) must never change the person's real rooms, voices or volume.
@@ -1055,6 +1172,11 @@ final class AppState: ObservableObject {
         picks[agent] = voice
         companion.agentVoices = picks
     }
+    /// The voice the person chose for the one who is here. The service keeps it, also for what they say while no session is open.
+    func setVoice(_ voice: String, of actor: ActorSeen) {
+        setVoice(voice, of: actor.name)
+        Task { @MainActor [weak self] in _ = await self?.postPeerIdentity(actor.canonicalKey ?? actor.id, ["voice": voice]) }
+    }
     func sendAgentVoices() { session?.setVoices(companion.agentVoices ?? [:]) }
 
     private func startIfAlwaysListening() {
@@ -1071,7 +1193,7 @@ final class AppState: ObservableObject {
     /// A shortcut another app or macOS already holds, in plain words.
     @Published var shortcutNote: String?
     /// Why the open shortcut does not work on this Mac (set when shortcuts
-    /// are registered); nil when it works. Settings and onboarding show it.
+    /// are registered); nil when it works. Settings shows it.
     @Published var openShortcutNote: String?
     /// The open shortcut, only when it works on this Mac.
     var workingOpenShortcut: Shortcut? { openShortcutNote == nil ? companion.open : nil }
@@ -1129,25 +1251,15 @@ final class AppState: ObservableObject {
     @Published var brainNote: String?
     /// "Use my ChatGPT plan": is the user's Codex CLI there and signed in (category only).
     @Published var chatgptSignIn: ChatGPTPlan.SignIn = .unchecked
-    /// Onboarding's "Signed in on this Mac": each agent CLI's own status check (category only).
-    @Published var agentAccounts: [AgentCLI: AgentAccount] = [:]
-    /// The onboarding page a first run left off on (`OnboardingStep.key`), so a
-    /// relaunch (macOS asks to quit and reopen after Screen Recording) resumes there.
-    var onboardingResumeStep: String? {
+    /// The beat the first minute stopped at (`FirstMinute.Beat`), so it goes on there: macOS closes the app for Screen Recording.
+    var firstMinuteBeat: String? {
         get { defaults.string(forKey: "onboardingStep") }
         set { defaults.set(newValue, forKey: "onboardingStep") }
     }
     /// The first-run dry run: nil = not run, else what happened.
     @Published var demo: DemoState = .idle
-    /// The first look (onboarding's agent page): running now. While it is,
-    /// sessions capture nothing and the brain runs the Demo model with no key.
-    var firstLook = false
-    /// What the first look did, for the agent page.
-    @Published var firstLookState: DemoState = .idle
-    /// Milliseconds from the button to the task's end, shown on the agent page.
-    @Published var firstLookMS: Int?
-    var firstLookTaskID: String?
-    var firstLookStarted: TimeInterval?
+    /// The first minute, until the person agreed to what is sent: only the service runs (`serveOnly`).
+    private(set) var servesOnly = false
 
     enum DemoState: Equatable { case idle, running, done(planned: Int, said: String), failed(String) }
 
@@ -1310,6 +1422,7 @@ final class AppState: ObservableObject {
         screenLookID = Theme.preset(id: storedLook)?.id ?? ScreenLookCatalog.defaultLookID
         showFloatingVoiceOrb = d.object(forKey: "showFloatingVoiceOrb") as? Bool ?? false
         listeningOff = d.bool(forKey: "listeningOff")
+        showsWhoJoins = d.object(forKey: "showsWhoJoins") as? Bool ?? true
         followCursor = d.object(forKey: "followCursor") as? Bool ?? false
         speed = d.object(forKey: "speed") as? Double ?? 0.5
         letModelSeeXdive = d.object(forKey: "seeXdive") as? Bool ?? d.bool(forKey: "seeOwnWindows")
@@ -1323,6 +1436,7 @@ final class AppState: ObservableObject {
         captureMode = CaptureMode(rawValue: d.string(forKey: "captureMode") ?? "") ?? .defaultMode
         privateApp = d.string(forKey: "privateApp") ?? ""
         consent = Disclosure.Consent()
+        letScreenBeSeen = d === AppState.store ? ScreenConsent.set : { _ in }
         speechModel = LocalSpeechModel.named(d.string(forKey: "speechModel"))?.id ?? ""
         liveProvider = LiveProviders.forApp(d.string(forKey: "liveProvider"))
         autoStartBrain = d.object(forKey: "autoStartBrain") as? Bool ?? true
@@ -1351,6 +1465,7 @@ final class AppState: ObservableObject {
             d.set(consent.stored, forKey: "disclosureRecipients")
             d.removeObject(forKey: "disclosureAccepted")
         }
+        letScreenBeSeen(consent.accepted != nil)
         if d === AppState.store {
             Task { @MainActor [weak self] in
                 self?.wireMultimodalBridges()
@@ -1364,7 +1479,12 @@ final class AppState: ObservableObject {
         let initialPreset = Theme.selectLook(screenLookID, notify: false)
         overlay.screenLayer.setTheme(Theme.webThemePayload(for: initialPreset.id, isDark: effectiveIsDark))
         overlay.screenLayer.setVisibleToModel(drawingsVisible)
-        if !drawingOn { overlay.screenLayer.setPaused(true) }
+        overlay.screenLayer.isPaused = !drawingOn
+        if reachesDaemon {
+            AvatarStyleStore.shared.keepCharacter = { [weak self] actor, character in
+                Task { @MainActor [weak self] in self?.setCharacter(of: actor, to: character) }
+            }
+        }
         ActorAudioPreferencesStore.shared.onActorAudioChanged = { [weak self] actor, levels in
             Task { @MainActor [weak self] in
                 self?.applyActorAudioLevels(levels, for: actor)
@@ -1372,6 +1492,7 @@ final class AppState: ObservableObject {
         }
         overlay.screenLayer.onBridgeEvent = { [weak self] type, payload in
             guard let self else { return }
+            if type == "item:put" { itemsDrawn += 1 }
             if type == "decision:respond" {
                 if (payload["choice_kind"] as? String) == "jump_to_worker",
                    let workerID = payload["worker_id"] as? String,
@@ -1400,12 +1521,11 @@ final class AppState: ObservableObject {
                     guard let self, self.pointerStyle != parsed else { return }
                     self.pointerStyle = parsed
                 }
-            } else if type == "sticker:placed" {
-                self.triggerSoundCue(.stickerPlaced)
-            } else if type == "item:put",
+            } else if type == "sticker:placed" || type == "item:put",
                       let item = payload["item"] as? [String: Any],
                       let kind = (item["kind"] as? String)?.lowercased(),
-                      kind == "sticker" || kind == "gif" || kind == "meme" {
+                      kind == "sticker" || kind == "gif" || kind == "meme",
+                      !self.pickedStickers.contains(item["id"] as? String ?? "") {
                 self.triggerSoundCue(.stickerPlaced)
             }
         }
@@ -1423,6 +1543,10 @@ final class AppState: ObservableObject {
         }
         MainActor.assumeIsolated {
             overlay.cursors.ask = { [weak self] id in await self?.exactWork(of: id) ?? [] }
+            overlay.things.yours = { [weak self] in self.map { ($0.activeProfileName, $0.yourID) } }
+            overlay.hand.onAsk = { [weak self] in self?.hearQuestion() }
+            overlay.hand.keep = { [weak self] in self?.saveDroppedPhoto($0, mimeType: "image/jpeg") }
+            overlay.whoIsAsked = { [weak self] in self?.whoIsAsked($0) }
         }
         overlay.actorActions = FloatingActorActionHandlers(
             onLoadHarnesses: { [weak self] actor in
@@ -1459,35 +1583,6 @@ final class AppState: ObservableObject {
             return "http://\(host):\(port)"
         }
         return "http://127.0.0.1:8765"
-    }
-
-    /// Reads an image from the system clipboard (`Cmd+V`) and places it as a transparent sticker on the active layer.
-    @MainActor
-    @discardableResult
-    func pasteStickerFromClipboard(from pb: NSPasteboard = .general) -> StickerPlacement? {
-        guard let asset = StickerPasteAndDropHelper.extractStickerPayload(from: pb) else {
-            return nil
-        }
-        let layer = activeSpaceLayerID ?? ScreenLayerHostController.defaultLayerPath
-        let actorID = spaceLayers.localActorID
-        let placement = StickerPlacement(
-            title: asset.title,
-            src: asset.dataURI,
-            layer: layer,
-            madeBy: actorID,
-            origin: CGPoint(x: 240, y: 180),
-            size: asset.size,
-            mime: asset.mime
-        )
-        overlay.screenLayer.placeSticker(placement.toBridgePayload())
-        triggerSoundCue(.stickerPlaced)
-        let socketPayload = placement.toSocketPlacePayload()
-        let path = controlSocketPath
-        Task { [weak self] in
-            guard let self else { return }
-            _ = try? await self.controlSocketSend(path, socketPayload, 4.0)
-        }
-        return placement
     }
 
     /// Resumes talking when the user clicks the waveform Talk icon on the Paused floating pill.
@@ -1585,8 +1680,8 @@ final class AppState: ObservableObject {
     }
 
     /// A vendor's custom base URL as the brain will read it (environment, then
-    /// its config file); nil for the company's own API. The onboarding key
-    /// check sends the key there, as the brain will.
+    /// its config file); nil for the company's own API. The key check sends
+    /// the key there, as the brain will.
     func brainBaseURL(vendor: String) -> String? {
         Disclosure.baseURL(vendor: vendor, env: ProcessInfo.processInfo.environment, configText: brainConfigText)
     }
@@ -1597,7 +1692,7 @@ final class AppState: ObservableObject {
     }
 
     var disclosureText: String {
-        Disclosure.firstRun(recipients: shownRecipients, voiceLocal: voiceStaysLocal, memoryOn: companion.memoryEnabled)
+        Disclosure.toAgree(recipients: shownRecipients, voiceLocal: voiceStaysLocal)
     }
 
     /// The app Private mode shares, nil when none is picked.
@@ -1668,7 +1763,7 @@ final class AppState: ObservableObject {
                                 active: menuBarActivity.isActive)
     }
 
-    /// What the session gets: the picked mode, or Preview for the demo and the first look.
+    /// What the session gets: the picked mode, or Preview for the demo.
     var effectiveMode: InputMode {
         BrainLaunch.effectiveMode(requested: forcedMode ?? mode, driveConsent: driveConsent)
     }
@@ -1794,10 +1889,11 @@ final class AppState: ObservableObject {
         brainReportsSpecs = []
         brainReportsDecider = nil
         // Nothing is captured or sent before the user accepted the disclosure.
-        // The first look is the one exception: it captures nothing, its brain
-        // runs the Demo model with no keys on this Mac (OnboardingFlow.firstLookAllowed).
-        guard disclosureAccepted || firstLook else {
+        guard disclosureAccepted else {
             status = .off
+            // Whoever said "Later" in the first minute is asked when they want something that needs it. Until then the service runs alone.
+            let isWanted = live || wantsLive || demo == .running || !pendingText.isEmpty
+            guard isWanted || consent.accepted != nil else { return serveOnly() }
             needsDisclosure = true
             showDisclosure()
             return
@@ -1810,12 +1906,7 @@ final class AppState: ObservableObject {
             endLiveWithoutSession()
             return
         }
-        if firstLook, !OnboardingFlow.firstLookAllowed(autoStartBrain: autoStartBrain, brainURL: url.absoluteString,
-                                                       sessionOpen: false) {
-            status = .off
-            failPending("The first look needs xdive to start its own brain on this Mac (Settings > Brain).")
-            return
-        }
+        servesOnly = false  // from now on the service has the chosen model and its keys
         status = .connecting
         guard autoStartBrain, BrainLaunch.localEndpoint(url.absoluteString) != nil else {
             brainNote = brain.running ? nil : externalBrainNote  // keys are never pushed to a brain we did not start
@@ -1877,14 +1968,8 @@ final class AppState: ObservableObject {
 
     /// A key or the model changed: restart the brain we started so it picks them up.
     func brainSettingsChanged() {
-        // Before the consent (a brain left from the first look), never connect:
-        // connect() would ask for the disclosure, and accepting it would start
-        // a capturing session before the permissions page. Stop the brain; the
-        // first connect after the consent starts it with the chosen model.
-        if !disclosureAccepted && !firstLook {
-            if brainIsRunning() { stopOwnBrain() }
-            return
-        }
+        // The first connect after the consent starts it with what is chosen by then.
+        guard disclosureAccepted, !servesOnly else { return }
         switch BrainLaunch.settingsChange(brainRunning: brainIsRunning(), sessionOpen: session != nil) {
         case .nothing:
             return
@@ -1900,19 +1985,14 @@ final class AppState: ObservableObject {
 
     /// Is the brain this app started running; replaced in tests.
     lazy var brainIsRunning: () -> Bool = { [unowned self] in self.brain.running }
-    /// Stops the brain this app started, off the main thread; replaced in tests.
-    lazy var stopOwnBrain: () -> Void = { [unowned self] in
-        DispatchQueue.global().async { self.brain.stop() }
-    }
 
     /// Applies a provider or model change; replaced in tests to count calls.
     lazy var applyBrainSettings: () -> Void = { [unowned self] in self.brainSettingsChanged() }
 
-    /// Onboarding's model cards. On Run onboarding again while connected, the
-    /// running brain and session switch to the new model at once, so frames
-    /// never keep going to the old company while the menu bar names the new
-    /// one; on a first run nothing is connected yet and nothing else happens.
-    /// ChatGPT plan restarts through `setUseChatGPTPlan`.
+    /// The person picks who thinks. The running brain and session switch at
+    /// once, so frames never keep going to the old company while the menu bar
+    /// names the new one; before the consent nothing is connected and nothing
+    /// else happens. ChatGPT plan restarts through `setUseChatGPTPlan`.
     func chooseModel(_ name: String) {
         providerPickedForMe = false  // the user chose, even the card the app had picked
         if name == ChatGPTPlan.providerName { setUseChatGPTPlan(true); return }
@@ -1928,11 +2008,6 @@ final class AppState: ObservableObject {
 
     func failPending(_ why: String) {
         pendingText.removeAll()
-        if firstLook {
-            firstLookState = .failed(why)
-            endFirstLook()
-            return
-        }
         if demo == .running {
             demo = .failed(why)
             forcedMode = nil  // the next session uses the mode the user picked
@@ -1984,9 +2059,7 @@ final class AppState: ObservableObject {
         // Push to talk's last path: Apple's speech, on this Mac only.
         cfg.onDeviceSpeech = AppleOnDeviceSpeech()
         cfg.speechLocale = SpeechFallback.locale(voiceLanguage: voiceLanguage)
-        if quietSessions || firstLook {
-            cfg = Self.withoutCapture(cfg, drawOnScreen: !quietSessions)
-        }
+        if quietSessions { cfg = Self.withoutCapture(cfg) }
         let s = ClientSession(config: cfg, overlay: overlay)
         wire(s)
         status = .connecting
@@ -2041,6 +2114,10 @@ final class AppState: ObservableObject {
         case "dictation.final":
             if case .object(let obj) = env.data {
                 let text = (obj["text"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if question.waits {
+                    heardQuestion(text)
+                    return true
+                }
                 let serverAutoSend = obj["auto_send"]?.bool ?? false
                 let shouldAutoSend = serverAutoSend || dictationAutoSendRequested
                 dictationAutoSendRequested = false
@@ -2107,7 +2184,7 @@ final class AppState: ObservableObject {
             }
             self.rememberedTaskIDs.removeAll()
             self.watchLinks.removeAll()  // task ids restart with each brain session
-            if !self.firstLook { self.sendMemory() }  // before any queued request, so its plan gets it
+            self.sendMemory()  // before any queued request, so its plan gets it
             self.voices = created.speaks == true ? created.voices ?? [] : []
             self.sendAgentVoices()
             if self.listeningOff { s.setMicPaused(true) }
@@ -2129,7 +2206,7 @@ final class AppState: ObservableObject {
                 await self?.refreshPendingDecisions()
                 await self?.refreshActors()
                 await self?.partyPresence.refresh()
-                await self?.spaceLayers.refresh()  // the service forgets hidden layers when it restarts
+                self?.holdStickers()
                 _ = await self?.refreshDropsInbox()
             }
             self.startDaemonActivityWebSocketIfNeeded()
@@ -2354,12 +2431,12 @@ final class AppState: ObservableObject {
     func setPopoverOpen(_ open: Bool) {
         if popoverIsOpen != open {
             popoverIsOpen = open
+            MainActor.assumeIsolated { open ? aiList.open() : aiList.close() }
         }
         syncSoundCueContext()
         if open && decisionsTransport == nil {
-            startDaemonActivityWebSocketIfNeeded()
+            hearWhoIsHere()
             Task { @MainActor [weak self] in
-                await self?.refreshActors()
                 await self?.refreshPeerCatalog()
                 await self?.refreshRooms()
             }
@@ -2475,10 +2552,31 @@ final class AppState: ObservableObject {
                 applyHydratedActors(Self.parseActors(from: actorRows))
             }
 
+        case "lists:changed":
+            MainActor.assumeIsolated { aiList.heard(payload) }
+
+        case "tours:changed":
+            MainActor.assumeIsolated { tours.hear(payload) }
+
         case "ais:doing":
             let rows = AIAtWork.rows(in: payload)
-            MainActor.assumeIsolated { overlay.cursors.hear(rows, now: BuddyModel.now) }
+            MainActor.assumeIsolated {
+                overlay.cursors.hear(rows, now: BuddyModel.now)
+                NoticeFeed.shared.aisAtWork(rows)
+            }
             meetNewcomers(in: rows)
+
+        case "actor:joined":
+            // The service says so once for each, and not for those that are here when it starts. A helper stands with the AI that started it.
+            guard let row = payload["actor"] as? [String: Any], (row["parent"] as? String ?? "").isEmpty,
+                  let actor = Self.parseActors(from: [row]).first else { return }
+            Task { @MainActor in
+                AvatarStyleStore.shared.know(actor)
+                NoticeFeed.shared.joined(actor)
+            }
+            if showsWhoJoins, !mutedActorIDs.contains(actor.id), !mutedActorIDs.contains(actor.name.lowercased()) {
+                onJoined?(actor, payload["first_time"] as? Bool ?? false)
+            }
 
         case "actor:update":
             let actorDict = (payload["actor"] as? [String: Any]) ?? payload
@@ -2552,25 +2650,6 @@ final class AppState: ObservableObject {
                 }
             }
 
-        case "room:toast":
-            let text = (payload["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !text.isEmpty else { return }
-            if text.localizedCaseInsensitiveContains("Start a live voice model or add a key")
-                || text.localizedCaseInsensitiveContains("no live stream server is listening") {
-                return
-            }
-            let speakerId = (payload["speaker_id"] as? String) ?? ""
-            let rawName = (payload["speaker_name"] as? String) ?? ""
-            let matchedActor = actors.first {
-                (!speakerId.isEmpty && ($0.id == speakerId || $0.id.lowercased() == speakerId.lowercased()))
-                    || (!rawName.isEmpty && $0.name.lowercased() == rawName.lowercased())
-            }
-            let displayName = matchedActor?.name ?? (rawName.isEmpty ? "Peer" : rawName)
-            let provider = matchedActor?.provider
-            let hm = matchedActor.map { ActiveActors.harnessAndModel(for: $0) }
-            let sessionTitle = matchedActor.flatMap { ActiveActors.cleanedSessionTitle(for: $0) }
-            onPeerMessageToast?(speakerId, displayName, provider, hm?.harness, hm?.model, sessionTitle, text)
-
         case "chime:event":
             triggerSoundCue(SoundCueEvent((payload["event"] as? String) ?? ""), forActorID: payload["actor_id"] as? String)
 
@@ -2631,25 +2710,25 @@ final class AppState: ObservableObject {
             if !mine && !partial {
                 turnEmittedAssistantOutput = true
                 triggerCoordinatorReplySound(for: text, now: now)
-                let trimmedReply = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if !trimmedReply.hasPrefix("Sent to ") {
-                    let resolvedId = speakerId ?? (ev["actor_id"] as? String) ?? ""
-                    let matchedActor = actors.first {
-                        (!resolvedId.isEmpty && $0.id.lowercased() == resolvedId.lowercased())
-                            || (speakerName != nil && $0.name.lowercased() == speakerName!.lowercased())
-                    }
-                    let displayName = matchedActor?.name ?? speakerName ?? "Peer"
-                    let inferredProvider = matchedActor?.provider
-                        ?? ActiveActors.provider(for: ActorSeen(id: resolvedId, name: displayName, voice: nil, working_on: nil, speaking: false, provider: nil))
-                    let hm = matchedActor.map { ActiveActors.harnessAndModel(for: $0) }
-                    let sessionTitle = matchedActor.flatMap { ActiveActors.cleanedSessionTitle(for: $0) }
-                    onPeerMessageToast?(resolvedId, displayName, inferredProvider, hm?.harness, hm?.model, sessionTitle, trimmedReply)
-                }
+                let words = text.trimmingCharacters(in: .whitespacesAndNewlines), who = speakerId ?? (ev["actor_id"] as? String) ?? ""
+                if !words.hasPrefix("Sent to ") { Task { @MainActor [weak self] in await self?.somebodySaid(words, id: who, name: speakerName) } }
             }
 
         default:
             break
         }
+    }
+
+    /// Somebody said something. It stands beside their cursor, or in the corner where you wouldn't see it there.
+    @MainActor private func somebodySaid(_ words: String, id: String, name: String?) async {
+        func known() -> ActorSeen? { actors.first { $0.id.lowercased() == id.lowercased() } ?? actors.first { $0.name.lowercased() == name?.lowercased() } }
+        if known() == nil { await refreshActors() }  // they may have come this moment
+        let actor = known(), name = actor?.name ?? name ?? "Peer"
+        let provider = actor?.provider ?? ActiveActors.provider(for: ActorSeen(id: id, name: name, voice: nil, working_on: nil, speaking: false, provider: nil))
+        NoticeFeed.shared.heard(actor, id: id, name: name, provider: provider, text: words)
+        guard !overlay.cursors.say(words, by: actor?.id ?? id) else { return }
+        let runs = actor.map { ActiveActors.harnessAndModel(for: $0) }
+        onPeerMessageToast?(id, name, provider, runs?.harness, runs?.model, actor.flatMap { ActiveActors.cleanedSessionTitle(for: $0) }, words)
     }
 
     /// Somebody started work whom this app has not met: ask who they are. A few times at most, for one nobody can name.
@@ -2669,6 +2748,9 @@ final class AppState: ObservableObject {
     }
 
     private func observeActorWorkTransitions(_ nextActors: [ActorSeen]) {
+        let shownActors = ActiveActors.strip(from: nextActors, connectedNames: connectedActorNames).visible
+        let muted = mutedActorIDs
+        Task { @MainActor in NoticeFeed.shared.actorsSeen(shownActors, muted: muted) }
         var nextWork: [String: String] = [:]
         for actor in nextActors {
             let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
@@ -2791,6 +2873,7 @@ final class AppState: ObservableObject {
                 .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
                 .filter { !$0.isEmpty }
             let hasStreamSlot = (row["has_stream_slot"] as? Bool) ?? (row["hasStreamSlot"] as? Bool)
+            let character = row["character"] as? String
             out.append(
                 ActorSeen(
                     id: id,
@@ -2817,7 +2900,9 @@ final class AppState: ObservableObject {
                     harnessId: (harnessId?.isEmpty == false) ? harnessId : nil,
                     windowTitle: (windowTitle?.isEmpty == false) ? windowTitle : nil,
                     capabilities: (capabilities?.isEmpty == false) ? capabilities : nil,
-                    hasStreamSlot: hasStreamSlot
+                    hasStreamSlot: hasStreamSlot,
+                    character: character,
+                    parent: row["parent"] as? String
                 )
             )
         }
@@ -2836,7 +2921,10 @@ final class AppState: ObservableObject {
         }
         let enriched = ActiveActors.presentable(parsed, metadata: snapshot)
         observeActorWorkTransitions(enriched)
-        if self.actors != enriched {
+        // The service counts on every AI's quiet seconds with each list it sends, and nothing shows them. By themselves
+        // they are no change, or the whole popover would be drawn again for every list.
+        func shown(_ actors: [ActorSeen]) -> [ActorSeen] { actors.map { var actor = $0; actor.idleSeconds = nil; return actor } }
+        if shown(self.actors) != shown(enriched) {
             self.actors = enriched
         }
     }
@@ -3224,6 +3312,13 @@ final class AppState: ObservableObject {
         peerDispatchError = message
     }
 
+    /// "Speak replies" goes on for somebody who never said whether they want it. True when it did.
+    func hearsRepliesFromNowOn() -> Bool {
+        guard defaults.object(forKey: "voiceOn") == nil else { return false }
+        voiceOn = true
+        return true
+    }
+
     /// Syncs pure voice I/O settings to `POST /api/voice/settings` (`tts_voice`, `speech_rate`, `speak_replies`, `muted`).
     /// Zero `base_url`, zero `model`, zero `/api/coordinator`.
     func syncVoiceSettings(
@@ -3295,7 +3390,7 @@ final class AppState: ObservableObject {
     var demoSaid = ""
     var demoTaskID: String?
 
-    /// Onboarding's "Use the Demo model": the scripted model, no key, no network.
+    /// The scripted model: no key, no network.
     func useDemoModel() {
         provider = "Demo"
         model = BrainLaunch.provider(named: "Demo").defaultModel
@@ -3309,7 +3404,7 @@ final class AppState: ObservableObject {
             return
         }
         demo = .running
-        demoInstant = false
+
         demoSaid = ""
         demoTaskID = nil
         forcedMode = .dryRun
@@ -3317,46 +3412,36 @@ final class AppState: ObservableObject {
         connect()
     }
 
-    /// The first value moment, before any key: an instant command in a dry
-    /// run. The brain matches "scroll down" before any model call, so it
-    /// works with no model key and makes no network call.
-    var demoInstant = false
-    static let instantDemoText = "scroll down"
+    // MARK: - Only the service
 
-    func runInstantDemo() {
-        demo = .running
-        demoInstant = true
-        demoSaid = ""
-        demoTaskID = nil
-        forcedMode = .dryRun
-        pendingText = [PendingText(text: Self.instantDemoText)]
-        connect()
+    /// Before the person agreed to what is sent, only the service runs, with the Demo model and no keys, so that everybody at
+    /// work has a cursor. No session opens: nothing is captured and nothing is sent. False: from now on it is as chosen.
+    func serveOnly(_ only: Bool = true) {
+        servesOnly = only
+        guard only, autoStartBrain, BrainLaunch.localEndpoint(brainURL) != nil else { return }
+        ensureBrain(brainURL) { [weak self] _ in self?.hearWhoIsHere() }
     }
 
-    // MARK: - First look (agent page, before the disclosure)
-
-    /// Offered when the app can start its own brain on this Mac and nothing is connected.
-    var firstLookAvailable: Bool {
-        OnboardingFlow.firstLookAllowed(autoStartBrain: autoStartBrain, brainURL: brainURL, sessionOpen: session != nil)
+    /// Who is here and what they do, also without a session.
+    func hearWhoIsHere() {
+        guard decisionsTransport == nil else { return }
+        startDaemonActivityWebSocketIfNeeded()
+        Task { @MainActor [weak self] in await self?.refreshActors() }
     }
 
-    /// Keychain accounts read for the brain we start: none during the first look.
-    var brainAccounts: [String] { firstLook ? [] : keyAccountsForBrain }
-
-    /// The model spec the brain we start gets: the Demo model during the first look.
-    var brainProviderSpec: String {
-        firstLook ? BrainLaunch.spec(provider: OnboardingFlow.firstLookProvider, model: "") : providerSpec
-    }
+    /// Keychain accounts read for the service we start: none while it only serves.
+    var brainAccounts: [String] { servesOnly ? [] : keyAccountsForBrain }
+    /// The model the service we start gets.
+    var brainProviderSpec: String { servesOnly ? BrainLaunch.spec(provider: "Demo", model: "") : providerSpec }
 
     /// A session that captures nothing: plain gray frames, no input tap, no
-    /// voice and no Keychain read. `drawOnScreen`: the companion may still
-    /// show where it would act (the first look); the self-test draws nothing.
-    static func withoutCapture(_ base: SessionConfig, drawOnScreen: Bool) -> SessionConfig {
+    /// voice and no Keychain read, and nothing drawn on the screen (the self-test).
+    static func withoutCapture(_ base: SessionConfig) -> SessionConfig {
         var cfg = base
         cfg.captureEnabled = false
         cfg.blankFrames = true
         cfg.inputTap = false
-        cfg.flyToTargets = drawOnScreen && base.flyToTargets
+        cfg.flyToTargets = false
         cfg.speakLive = false
         cfg.speech = nil  // silent: no spoken `say`, no Keychain read for a cloud voice
         cfg.speechKey = { nil }
@@ -3364,47 +3449,8 @@ final class AppState: ObservableObject {
         return cfg
     }
 
-    /// "See it work first": "scroll down" as a dry run, before any key,
-    /// consent or permission. The brain matches it before any model call.
-    func runFirstLook() {
-        guard firstLookAvailable, !firstLook else { return }
-        firstLook = true
-        firstLookState = .running
-        firstLookMS = nil
-        firstLookTaskID = nil
-        firstLookStarted = audioClock()
-        forcedMode = .dryRun
-        pendingText = [PendingText(text: Self.instantDemoText)]
-        connect()
-    }
-
-    /// Closes the first look's session, and stops its brain while the consent
-    /// is not given. After the consent the next connect restarts the brain
-    /// with the chosen model and its keys (BrainProcess.ensure restarts on a
-    /// new model spec or new keys).
-    func endFirstLook() {
-        firstLook = false
-        forcedMode = nil
-        pendingText.removeAll()
-        session?.close()
-        session = nil
-        status = .off
-        // No Demo brain stays behind before the consent; after it, the next
-        // connect restarts the brain with the chosen model anyway.
-        if !disclosureAccepted && brainIsRunning() { stopOwnBrain() }
-    }
-
     /// Called from task updates; finishes the demo and returns to the chosen mode.
     func demoProgress(_ t: TaskUpdated) {
-        if firstLook {
-            if firstLookTaskID == nil { firstLookTaskID = t.task_id }
-            guard t.task_id == firstLookTaskID, t.state == "done" || t.state == "stopped" else { return }
-            firstLookMS = firstLookStarted.map { Int(((audioClock() - $0) * 1000).rounded()) }
-            firstLookState = t.state == "done" ? .done(planned: 0, said: "")
-                : .failed(t.notes?.last ?? "The first look stopped before it finished.")
-            endFirstLook()
-            return
-        }
         guard demo == .running else { return }
         if demoTaskID == nil { demoTaskID = t.task_id }
         guard t.task_id == demoTaskID, t.state == "done" || t.state == "stopped" else { return }
@@ -3493,7 +3539,6 @@ final class AppState: ObservableObject {
         heardVoiceActive = false
         liveVoicePartialText = ""
         session?.userStop()
-        cancelFirstLook("Stopped before it finished.")
     }
 
     /// Immediately silences both local Swift speech and Kokoro TTS on `:8179`.
@@ -3557,13 +3602,6 @@ final class AppState: ObservableObject {
             syncMute(wantsVoiceMuted, for: actor)
         }
         syncVoiceVolume()
-    }
-
-    /// Ends a first look that did not finish (Stop, a mode change).
-    func cancelFirstLook(_ why: String) {
-        guard firstLook else { return }
-        firstLookState = .failed(why)
-        endFirstLook()
     }
 
     // MARK: - Microphone audio arrival
@@ -4156,6 +4194,12 @@ final class AppState: ObservableObject {
     /// Aborts push-to-talk without sending audio (for example when a modifier
     /// chord like ⌃⌥ immediately turns into a window-snapping shortcut such as ⌃⌥←).
     func cancelListening() {
+        MainActor.assumeIsolated { overlay.hand.drop() }
+        if question.isRecorded {
+            cancelTurnDictation()
+            return listenAsBefore()
+        }
+        if question.closes { return question.closes = false }  // it is still open
         guard listening, !live else { return }
         audioTransitionGeneration &+= 1
         mic.stopAsync()
@@ -4548,6 +4592,13 @@ final class AppState: ObservableObject {
         return (reply["value"] as? [String: Any]) ?? reply
     }
 
+    /// Asks the service something. Nil: it doesn't answer. What it refuses has an `error`.
+    func askService(_ request: [String: Any]) async -> [String: Any]? {
+        do { return Self.unwrapSocketPayload(try await controlSocketSend(controlSocketPath, request, 4)) }
+        catch BrainControlSocketError.serverError(let why) { return ["ok": false, "error": why] }
+        catch { return nil }
+    }
+
     /// Sends an inline text steering message to `targetIDs` (empty = broadcast to all live peers)
     /// via `actor_steer` and returns the real delivery receipt from the daemon.
     func steerPeersWithReceipt(targetIDs: [String], text: String) async -> PeerSteerResult {
@@ -4573,6 +4624,7 @@ final class AppState: ObservableObject {
             ?? (inner?["dispatched_count"] as? Int)
             ?? 0
         let err = (reply["error"] as? String) ?? (inner?["error"] as? String)
+        if ok { written = (max(targets.count, dispatchedCount, 1), written.times + 1) }
         return PeerSteerResult(
             ok: ok,
             delivered: delivered,
@@ -4592,6 +4644,11 @@ final class AppState: ObservableObject {
     func steerActor(_ actor: ActorSeen, text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
+        if actor.id == Self.ownAgentName {
+            ask(trimmed)
+            return true
+        }
+        defaults.set(actor.id, forKey: Self.lastWrittenTo)  // at once: the next thing you ask may be quicker than their answer
         let socketPath = controlSocketPath
         let payload: [String: Any] = [
             "op": "actor_steer",
@@ -4602,8 +4659,9 @@ final class AppState: ObservableObject {
         guard let reply = try? await controlSocketSend(socketPath, payload, 5.0) else {
             return false
         }
-        let inner = Self.unwrapSocketPayload(reply)
-        return (reply["ok"] as? Bool) ?? (inner?["ok"] as? Bool) ?? false
+        let inner = Self.unwrapSocketPayload(reply), ok = (reply["ok"] as? Bool) ?? (inner?["ok"] as? Bool) ?? false
+        if ok { written = (1, written.times + 1) }
+        return ok
     }
 
     /// Where a photo dropped on an AI is kept so the AI can open it.
@@ -4735,6 +4793,7 @@ final class AppState: ObservableObject {
         let parsed = rawDrops.compactMap(LocketDropItem.from(dictionary:))
         dropsInbox = parsed
         unreadDropsCount = parsed.filter { !$0.acked }.count
+        NoticeFeed.shared.dropsInbox(parsed)
         return parsed
     }
 
@@ -4925,18 +4984,37 @@ final class AppState: ObservableObject {
     func persistPeerIdentityRename(canonicalKey: String, name: String, fallbackSeatKey: String? = nil) async {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed.count <= 40 else { return }
-        let encodedKey = canonicalKey.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? canonicalKey
-        let url = ScreenLayerHostController.daemonURL()
-            .appendingPathComponent("api/peers/\(encodedKey)/identity")
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 3.0
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try? JSONSerialization.data(withJSONObject: [
+        let kept = await postPeerIdentity(canonicalKey, [
             "call_name": trimmed,
             "name": trimmed,
             "name_locked": true,
         ])
+        if !kept {
+            session?.setSeat(fallbackSeatKey ?? canonicalKey, name: trimmed)
+        }
+    }
+
+    /// Gives an AI its picture, "set/name", or with no words takes it back. The same way as a rename.
+    @MainActor
+    func setCharacter(of actor: ActorSeen, to character: String) {
+        if let index = actors.firstIndex(where: { $0.id == actor.id }) {
+            actors[index].character = character.isEmpty ? nil : character
+        }
+        Task { @MainActor [weak self] in
+            _ = await self?.postPeerIdentity(actor.canonicalKey ?? actor.id, ["character": character])
+        }
+    }
+
+    /// Writes to who an AI is (`POST /api/peers/{canonicalKey}/identity`). False when the service didn't take it.
+    @MainActor
+    private func postPeerIdentity(_ canonicalKey: String, _ body: [String: Any]) async -> Bool {
+        // Appending encodes the key. Encoded here too, the service saved "t3:…" under "t3%3A…" and said yes.
+        let url = ScreenLayerHostController.daemonURL().appendingPathComponent("api/peers/\(canonicalKey)/identity")
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 3.0
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
         var succeeded = false
         if let customTransport = peerTransport {
@@ -4958,10 +5036,7 @@ final class AppState: ObservableObject {
                 succeeded = true
             }
         }
-
-        if !succeeded {
-            session?.setSeat(fallbackSeatKey ?? canonicalKey, name: trimmed)
-        }
+        return succeeded
     }
 
     /// Renames a peer seat (1 to 40 characters), routing through daemon `POST /api/peers/{canonicalKey}/identity`
@@ -4997,127 +5072,6 @@ final class AppState: ObservableObject {
         // Silently filter background voice without cluttering the popover waveform.
         voiceGateNoticeTask?.cancel()
         voiceGateNotice = nil
-    }
-
-    /// Invokes V80-3 AI-conjured live moment tour (`moment_tour_brief` → `moment_tour_publish` with `start_now: true`),
-    /// falling back cleanly to the quickstart tour if dynamic tour generation is unavailable.
-    @MainActor
-    @discardableResult
-    func startMomentTour(activeApp: String? = nil) async -> Bool {
-        guard !isStartingMomentTour else { return false }
-        isStartingMomentTour = true
-        momentTourNote = nil
-        defer { isStartingMomentTour = false }
-
-        let frontApp: String = {
-            if let activeApp, !activeApp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return activeApp.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if let front = NSWorkspace.shared.frontmostApplication?.localizedName,
-               !front.isEmpty,
-               front.lowercased() != "xdive" {
-                return front
-            }
-            return "your screen"
-        }()
-
-        let socketPath = controlSocketPath
-        let send = controlSocketSend
-
-        do {
-            let briefReply = try await send(
-                socketPath,
-                [
-                    "op": "moment_tour_brief",
-                    "current_context": [
-                        "active_app": frontApp,
-                        "goal": "Walk me through what I'm looking at right now",
-                    ],
-                    "max_demos": 3,
-                ],
-                8.0
-            )
-            let brief = briefReply["brief"] as? [String: Any]
-            let capabilities = brief?["installed_capabilities"] as? [[String: Any]] ?? []
-            let steps = Self.buildMomentTourSteps(activeApp: frontApp, capabilities: capabilities)
-            let publishPayload: [String: Any] = [
-                "op": "moment_tour_publish",
-                "authored_by": "xdive",
-                "start_now": true,
-                "demonstrate": true,
-                "spec": [
-                    "title": "Walkthrough for \(frontApp)",
-                    "summary": "Live guided steps tailored to \(frontApp).",
-                    "category": "onboarding",
-                    "steps": steps,
-                ],
-            ]
-            let pubReply = try await send(socketPath, publishPayload, 8.0)
-            if (pubReply["ok"] as? Bool) == true || pubReply["tour_id"] != nil {
-                momentTourNote = "Started walkthrough for \(frontApp)"
-                return true
-            }
-        } catch {
-            // Fall through to standard interactive tour fallback below.
-        }
-
-        if let fallback = try? await send(
-            socketPath,
-            [
-                "op": "tour",
-                "action": "start",
-                "tour_id": "xdive-quickstart",
-                "demonstrate": true,
-            ],
-            5.0
-        ), (fallback["ok"] as? Bool) == true {
-            momentTourNote = "Started guided walkthrough"
-            return true
-        }
-
-        momentTourNote = "Connect xdive first to start a live walkthrough."
-        return false
-    }
-
-    static func buildMomentTourSteps(activeApp: String, capabilities: [[String: Any]]) -> [[String: Any]] {
-        let picked = capabilities.prefix(2).compactMap { cap -> (title: String, body: String)? in
-            let name = (cap["name"] as? String ?? cap["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let summary = (cap["summary"] as? String ?? cap["description"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { return nil }
-            let cleanBody = summary.isEmpty
-                ? "Try \(name) right here in \(activeApp)."
-                : summary
-            return (title: name, body: cleanBody)
-        }
-
-        var steps: [[String: Any]] = [
-            [
-                "id": "moment-overview",
-                "title": "Look at \(activeApp) together",
-                "body": "Ask xdive about anything visible in \(activeApp), or tap Next to see what you can do right here.",
-                "advance_condition": ["op": "tap-next", "args": [:]],
-            ],
-        ]
-
-        if picked.isEmpty {
-            steps.append([
-                "id": "moment-try-voice",
-                "title": "Speak or point hands-free",
-                "body": "Hold your talk shortcut and ask xdive to highlight, explain, or help with \(activeApp).",
-                "advance_condition": ["op": "tap-next", "args": [:]],
-            ])
-        } else {
-            for (index, item) in picked.enumerated() {
-                steps.append([
-                    "id": "moment-cap-\(index + 1)",
-                    "title": item.title,
-                    "body": item.body,
-                    "advance_condition": ["op": "tap-next", "args": [:]],
-                ])
-            }
-        }
-
-        return steps
     }
 
     /// Presents a clean macOS prompt to rename any teammate chip directly from the popover.
@@ -5275,8 +5229,9 @@ final class PermissionsModel: ObservableObject {
             }
         default: break
         }
-        if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") { NSWorkspace.shared.open(u) }
+        if let u = link(to: pane) { NSWorkspace.shared.open(u) }
     }
+    static func link(to pane: String) -> URL? { URL(string: "x-apple.systempreferences:com.apple.preference.security?\(pane)") }
 }
 
 /// One Locket Drop envelope returned by `drop_list` (used by the Popover Drops Inbox).

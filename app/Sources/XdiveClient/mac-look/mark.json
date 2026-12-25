@@ -1,0 +1,48 @@
+{
+  "_about": "Family mark: ink drawn over a screen to show what is meant (a circle round a thing, a box, an underline, a cross through it, a highlight, an arrow, a cover that hides something private, a free line). Lengths are points. `ink` is the pen. `hand` is how a hand goes round something: it comes in from outside, passes its own start and leaves to the outside, so the ends cross. `room` is the air round the thing. `draw` is how fast the pen moves. `points` thins a person's own line. What each row means stands beside it in MarkLook.swift. A label uses the cursor's card (cursor.json). A colour is {light, dark} or one string: a key of screen-look-palette.json, or #RRGGBB, with an optional @opacity.",
+  "ink": {
+    "width": 3.4,
+    "pressure": 0.2,
+    "taper": 16,
+    "thinEnds": 0.55,
+    "casing": "#FFFFFF@0.92",
+    "casingWidth": 1.4,
+    "shadow": { "colour": "#000000@0.3", "radius": 3.5, "y": 1.25 }
+  },
+  "hand": { "startsAt": -70, "further": 0.1, "furtherMost": 34, "comesFrom": 5, "goesTo": 7, "wander": 1.1, "inner": 0.8 },
+  "room": { "circle": 10, "box": 7, "underline": 4, "highlight": 2, "cover": 2 },
+  "box": { "cornerRadius": 9 },
+  "underline": { "reach": 5, "bow": 1.4 },
+  "cross": { "reach": 6, "bow": 2, "rise": 1.5, "wide": 3 },
+  "highlight": { "opacity": 0.32, "lineHeight": 26, "between": 2, "cornerRadius": 4 },
+  "arrow": { "gap": 7, "bow": 0.12, "bowMost": 42, "head": 14, "headDegrees": 34 },
+  "label": { "lines": 4 },
+  "step": {
+    "size": 24,
+    "text": 0.54,
+    "onDark": "#FFFFFF",
+    "onLight": "#17171A",
+    "lightAbove": 0.3,
+    "outline": "#FFFFFF",
+    "outlineWidth": 2,
+    "shadow": { "colour": "#000000@0.3", "radius": 3.5, "y": 1.25 }
+  },
+  "cover": { "surface": { "light": "#DCDCE1", "dark": "#3A3A40" }, "cornerRadius": 6, "symbol": "eye.slash", "symbolSize": 13, "symbolColour": { "light": "#5B5B64", "dark": "#B5B5BE" } },
+  "draw": { "pointsPerSecond": 1150, "least": 0.32, "most": 1.1, "spacing": 3 },
+  "points": { "thinAbove": 1500, "thinBy": 0.5 },
+  "leaveSeconds": 0.3,
+  "live": {
+    "_about": "How marks are put on the screen and kept there. fadeSeconds: how long a fade takes, when a mark is hidden by something lying over it, when it comes back, and when it fades in under Reduce Motion. perAI: most marks one AI keeps; the oldest makes room. manyAbove: when more marks than this wait for one AI, each takes manyShare of its time. lookEverySeconds and lookWhileMovingSeconds: how soon the places of marks are asked again, when nothing moved and while something did, and movingSeconds: how long a move counts as moving. resizeMoreThan: a thing that changed size by more than this (points) is drawn again. wordGap: the air between a mark and its words. noteFromTop and noteSide: a note without a thing is a square of noteSide points, centred across the screen the pointer is on, its top at noteFromTop of the screen's height.",
+    "fadeSeconds": 0.15,
+    "perAI": 12,
+    "manyAbove": 4,
+    "manyShare": 0.5,
+    "lookEverySeconds": 0.25,
+    "lookWhileMovingSeconds": 0.05,
+    "movingSeconds": 1,
+    "resizeMoreThan": 1,
+    "wordGap": 8,
+    "noteFromTop": 0.33,
+    "noteSide": 240
+  }
+}

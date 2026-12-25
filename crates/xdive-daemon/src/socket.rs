@@ -18,7 +18,8 @@ use std::time::Duration;
 
 const MAX_CONTROL_LINE_BYTES: usize = 1024 * 1024;
 const READ_TIMEOUT: Duration = Duration::from_secs(5);
-const PRESENT_POLL_TIMEOUT: Duration = Duration::from_millis(50);
+/// An AI that goes, or that the person removes, ends its connection at once. This is only for when xDive itself stops.
+const PRESENT_POLL_TIMEOUT: Duration = Duration::from_secs(1);
 
 pub struct SocketServer {
     path: PathBuf,
@@ -140,10 +141,26 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
     let client = req
         .remove("client")
         .and_then(|v| v.as_str().map(String::from));
+    // The number of its program is in an AI's own name for its connection, and this computer knows who calls: that program, or a
+    // command that this AI runs in its shell.
+    let named = client.as_deref().and_then(crate::at_work::pid_of_client);
+    if let (Some(named), Some(caller)) = (named, crate::programs::at_the_other_end(&stream)) {
+        if named != caller && !crate::chats::ai_around(caller).is_some_and(|ai| ai.pid == named) {
+            write_json_line(&mut stream, &json!({ "error": "That is the connection of another AI." }));
+            return;
+        }
+    }
     let kind = req.remove("kind").and_then(|v| v.as_str().map(String::from));
-    let where_map = req
+    if let Some(asked) = req.remove("asked_kind") {
+        req.insert("kind".to_string(), asked);
+    }
+    let mut where_map = req
         .remove("where")
         .and_then(|v| v.as_object().cloned());
+    // Some programs name their chat around the connection, and some in their calls.
+    if let Some(chat) = req.get("chat").and_then(Value::as_object) {
+        where_map.get_or_insert_with(Map::new).extend(chat.clone());
+    }
 
     let op = req
         .get("op")
@@ -151,6 +168,15 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
         .unwrap_or("")
         .trim()
         .to_string();
+
+    if op == "live_picture" {
+        crate::live_pictures::take(stream, &state, &shutdown, client.as_deref(), &req);
+        return;
+    }
+    if op == "observe" {
+        crate::live_pictures::somebody_waits();
+        crate::live_pictures::give_room(&stream);
+    }
 
     if op == "present" {
         if let Some(ref k) = kind {
@@ -199,6 +225,9 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
     } else if let Some(ref c) = client {
         if !c.trim().is_empty() {
             state.touch_client(c, kind.as_deref(), where_map.as_ref());
+            if op == "say" && req.get("synthesize_only") != Some(&Value::Bool(true)) {
+                state.chats().spoke(c);
+            }
         }
     }
 
@@ -252,7 +281,7 @@ fn handle_present(
     let cloned_stream = stream.try_clone().ok();
     let (handle_id, kicked_flag) =
         state.register_present_handle(&client_id, req, cloned_stream);
-    let _guard = PresentGuard {
+    let guard = PresentGuard {
         state: Arc::clone(&state),
         client: client_id,
         handle_id,
@@ -276,6 +305,8 @@ fn handle_present(
     let mut buf = [0u8; 256];
     while !shutdown.load(Ordering::Acquire) && !kicked_flag.load(Ordering::Acquire) {
         match stream.read(&mut buf) {
+            // Its command is over. An AI that calls from its shell is here for as long as its own program runs.
+            Ok(0) if state.is_only_connection(&guard.client) && crate::chats::holds_itself(&guard.client) => thread::sleep(PRESENT_POLL_TIMEOUT),
             Ok(0) => break, // client closed its socket
             Ok(_) => continue,
             Err(ref e)
@@ -310,7 +341,16 @@ pub fn dispatch_op(
             };
             Ok(state.whoami(c))
         }
-        "actors" | "actors_live" => Ok(state.list_actors(Some(req))),
+        "actors" if req.get("in_words") == Some(&json!(true)) => Ok(Value::String(state.who_is_here(client))),
+        "change_ai" => crate::change_ai::change_ai(state, req, client),
+        "actors" | "actors_live" => {
+            let mut listed = state.list_actors(Some(req));
+            // An AI hears who is here, not which folders the others work in.
+            if crate::surfaces_party::is_an_ai(client) {
+                listed["actors"].as_array_mut().into_iter().flatten().filter_map(Value::as_object_mut).for_each(|row| drop(row.remove("cwd")));
+            }
+            Ok(listed)
+        }
         "peer_catalog" => Ok(state.peer_catalog_payload()),
         "peer_spawn" => state.spawn_peer(req),
         "peer_set_role" => {
@@ -330,6 +370,9 @@ pub fn dispatch_op(
                 .unwrap_or("");
             state.stop_peer(id)
         }
+        "lists_show" | "lists_add" | "lists_move" | "lists_name" | "lists_colour" | "lists_icon"
+        | "lists_fold" | "lists_pin" | "lists_group" | "lists_ungroup" | "lists_remove" | "lists_undo" => crate::lists::op(state, op, req, client),
+        "organize" => crate::lists::organize(state, req, client),
         "rooms_list" => Ok(state.list_rooms_payload()),
         "room_create" => state.create_or_activate_room(req),
         "worker_busy" => {
@@ -511,7 +554,7 @@ pub fn dispatch_op(
                     if let Some(found) = actors_payload
                         .get("actors")
                         .and_then(|v| v.as_array())
-                        .and_then(|arr| arr.iter().find(|a| a.get("id").and_then(|v| v.as_str()) == Some(aid)))
+                        .and_then(|arr| crate::chats::who_is(arr, aid))
                     {
                         enriched.insert("actor".to_string(), found.clone());
                     }
@@ -539,7 +582,7 @@ pub fn dispatch_op(
                     if let Some(found) = actors_payload
                         .get("actors")
                         .and_then(|v| v.as_array())
-                        .and_then(|arr| arr.iter().find(|a| a.get("id").and_then(|v| v.as_str()) == Some(aid)))
+                        .and_then(|arr| crate::chats::who_is(arr, aid))
                     {
                         enriched.insert("actor".to_string(), found.clone());
                     } else {
@@ -640,21 +683,6 @@ pub fn dispatch_op(
                 ))
             }
         }
-        "tours_load" => {
-            let val = Value::Object(req.clone());
-            let resp = crate::hub_ops::dispatch_hub_op("tours_load_file", &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": "tours_load failed" }));
-            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                Ok(resp)
-            } else {
-                Err(DaemonError::BadRequest(
-                    resp.get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("tours_load failed")
-                        .to_string(),
-                ))
-            }
-        }
         "set_actor_filter" => Ok(state.set_actor_filter(req)),
         "get_actor_filter" => Ok(state.get_actor_filter()),
         "decide_dispatch" => {
@@ -667,14 +695,9 @@ pub fn dispatch_op(
             Ok(crate::flow_dispatch::dispatch_flow_op("flow_filter_actor_surfaces", &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": "filter_actor_surfaces failed" })))
         }
-        "tours_step"
-        | "tours_may_advance"
-        | "tours_find"
-        | "tours_tutor_event"
-        | "tours_tutor_guard"
-        | "proactive_decide_suggestion" => {
+        "proactive_decide_suggestion" => {
             let val = Value::Object(req.clone());
-            let resp = crate::tours_engine::dispatch_tours_op(op, &val)
+            let resp = crate::hub_ops::dispatch_hub_op(op, &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
             if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
                 Ok(resp)
@@ -682,7 +705,7 @@ pub fn dispatch_op(
                 Err(DaemonError::BadRequest(
                     resp.get("error")
                         .and_then(|v| v.as_str())
-                        .unwrap_or("tours op failed")
+                        .unwrap_or("proactive op failed")
                         .to_string(),
                 ))
             }
@@ -699,32 +722,6 @@ pub fn dispatch_op(
         }
         "harnesses_list" => {
             Ok(state.harnesses_catalog_payload())
-        }
-        "capabilities_discover"
-        | "moment_tour_brief"
-        | "moment_tour_compile"
-        | "moment_tours_tutor_preset"
-        | "moment_tours_tutor_brief"
-        | "moment_tours_tutor_compile" => {
-            let mapped = match op {
-                "capabilities_discover" => "moment_tours_discover",
-                "moment_tour_brief" => "moment_tours_brief",
-                "moment_tour_compile" => "moment_tours_compile",
-                other => other,
-            };
-            let val = Value::Object(req.clone());
-            let resp = crate::moment_tours::dispatch_moment_tours_op(mapped, &val)
-                .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
-            if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-                Ok(resp)
-            } else {
-                Err(DaemonError::BadRequest(
-                    resp.get("error")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("moment_tours op failed")
-                        .to_string(),
-                ))
-            }
         }
         "sound_gesture_list"
         | "sound_gesture_record_start"
@@ -838,27 +835,45 @@ pub fn dispatch_op(
             .voice_runtime()
             .speaker_gate()
             .enroll_voice_sample(state, req),
-        "observe" => state.computer_rpc().op_observe(req),
-        "find" => state.computer_rpc().op_find(state, req),
-        "check" => state.computer_rpc().op_check(state, req),
-        "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
-        "act" => {
-            // A rule of the person's may be about this one AI, so what it does carries who it is.
+        "observe" | "find" | "elements" | "act" | "mark" | "cursor" => {
+            // Whom the person sent away neither sees the screen nor touches it.
+            if state.is_kicked_request(client, req) {
+                return Err(DaemonError::Forbidden(crate::hub_ops::KICKED_REFUSAL_ERROR.to_string()));
+            }
+            // What an AI is told and does is its own: its numbers, its marks, the person's rules about it.
             let mut asked = req.clone();
             asked.insert("client".to_string(), json!(client));
-            state.computer_rpc().op_act(state, &asked)
+            let screen = state.computer_rpc().screen_of(state, &asked)?;
+            match op {
+                "observe" => screen.op_observe(state, &asked),
+                "find" => screen.op_find(state, &asked),
+                "elements" => screen.op_elements(&asked),
+                "mark" => screen.op_mark(state, &asked),
+                // The cursors are on the person's own screen.
+                "cursor" => state.computer_rpc().op_cursor(state, &asked),
+                _ => screen.op_act(state, &asked),
+            }
         }
-        "elements" => state.computer_rpc().op_elements(req),
-        "tasks" => state.computer_rpc().op_tasks(),
-        "task_status" => state.computer_rpc().op_task_status(req),
-        "run_task" => state.computer_rpc().op_run_task(req),
-        "mode" | "set_mode" => state.computer_rpc().op_mode(req),
-        "cancel" | "stop" => state.computer_rpc().op_cancel(req),
-        "set_target" => state.computer_rpc().op_set_target(req),
         // Also for an AI whose list of tools is from before.
-        "virtual_display" if !crate::computer_rpc::desktops_are_on() => Err(DaemonError::BadRequest(crate::computer_rpc::NO_DESKTOPS.to_string())),
-        "virtual_display" => state.computer_rpc().op_virtual_display(req),
-        "decide" => state.computer_rpc().op_decide(state, req),
+        "virtual_display" if !crate::computer_rpc::desks::are_on() => Err(DaemonError::BadRequest(crate::computer_rpc::desks::NOT_IN_THIS_VERSION.to_string())),
+        "check" | "decide" | "virtual_display" => {
+            let mut asked = req.clone();
+            asked.insert("client".to_string(), json!(client));
+            let all = state.computer_rpc();
+            match op {
+                "virtual_display" => all.op_virtual_display(state, &asked),
+                "check" => all.screen_of(state, &asked)?.op_check(state, &asked),
+                _ => all.screen_of(state, &asked)?.op_decide(state, &asked),
+            }
+        }
+        "resolve_ladder" => state.computer_rpc().op_resolve_ladder(req),
+        "mode" | "set_mode" => state.computer_rpc().op_mode(req),
+        "cancel" | "stop" => {
+            let mut asked = req.clone();
+            asked.insert("client".to_string(), json!(client));
+            state.computer_rpc().op_cancel(&asked)
+        }
+        "set_target" => state.computer_rpc().op_set_target(req),
         "surface_share"
         | "surface_list"
         | "surface_stop"
@@ -920,12 +935,11 @@ pub fn dispatch_op(
                 .surfaces_party()
                 .dispatch_party_or_drop_op(state, op, &prepared, client)
         }
-        "moment_tour_publish" => state.moment_tour_publish_stateful(req),
         "byo_models_list" => state.byo_models_stateful_op("list", req),
         "byo_models_save" => state.byo_models_stateful_op("save", req),
         "byo_models_remove" => state.byo_models_stateful_op("remove", req),
-        "tour" => state.tour_stateful_op(req),
-        "mcp_validate_token" | "mcp_format_point" | "mcp_parse_http_bind" => {
+        "tour" => crate::tours::op(state, req, client),
+        "mcp_validate_token" | "mcp_parse_http_bind" => {
             let val = Value::Object(req.clone());
             let resp = crate::mcp_ops::dispatch_mcp_op(op, &val)
                 .unwrap_or_else(|| json!({ "ok": false, "error": format!("{op} failed") }));
@@ -1009,37 +1023,24 @@ pub fn dispatch_op(
                 .get("name")
                 .and_then(|v| v.as_str())
                 .or(client);
-            if state.is_kicked_request(actor, req) || state.is_kicked_request(client, req) {
-                return Ok(json!({
+            // Somebody who is removed while they listen hears nothing more.
+            let is_out = || state.is_kicked_request(actor, req) || state.is_kicked_request(client, req);
+            let heard = if is_out() { None } else { state.hear_line(actor, client, Duration::from_secs_f64(timeout_s), is_out) };
+            Ok(match heard {
+                Some(heard) => json!({
+                    "heard": true,
+                    "text": heard.text,
+                    "targets": heard.target_actors,
+                    "ts_ms": heard.ts_ms,
+                }),
+                None if is_out() => json!({
                     "ok": false,
                     "kicked": true,
                     "heard": false,
                     "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
-                }));
-            }
-            let deadline = std::time::Instant::now() + Duration::from_secs_f64(timeout_s);
-            loop {
-                if state.is_kicked_request(actor, req) || state.is_kicked_request(client, req) {
-                    return Ok(json!({
-                        "ok": false,
-                        "kicked": true,
-                        "heard": false,
-                        "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
-                    }));
-                }
-                if let Some(heard) = state.pop_heard_line_for_actor(actor, client) {
-                    return Ok(json!({
-                        "heard": true,
-                        "text": heard.text,
-                        "targets": heard.target_actors,
-                        "ts_ms": heard.ts_ms,
-                    }));
-                }
-                if std::time::Instant::now() >= deadline {
-                    return Ok(Value::Null);
-                }
-                thread::sleep(Duration::from_millis(25));
-            }
+                }),
+                None => Value::Null,
+            })
         }
         "say" => {
             let text = req
@@ -1057,6 +1058,7 @@ pub fn dispatch_op(
                     "spoken": false,
                     "kicked": true,
                     "error": crate::hub_ops::KICKED_REFUSAL_ERROR,
+                    "words": crate::hub_ops::KICKED_REFUSAL_ERROR,
                     "engine": "rust:kokoro",
                 }));
             }
@@ -1065,53 +1067,32 @@ pub fn dispatch_op(
                     "ok": true,
                     "spoken": false,
                     "muted": true,
+                    "words": "The person has muted you, so nobody heard that.",
                     "engine": "rust:kokoro",
                 }));
             }
+            // Who speaks is who is connected: nobody puts words beside somebody else's cursor.
+            let who = client.and_then(|client| state.who(client));
+            // The voice the person chose for it, else the one it asks for, else its own.
             let explicit_voice = req.get("voice").and_then(|v| v.as_str()).map(String::from);
-            let resolved_voice = explicit_voice.or_else(|| state.resolve_voice_for_client(client));
+            let its_voice = who.as_ref().map(|who| who.voice_id.clone()).filter(|voice| !voice.is_empty());
+            let person_chose = who.as_ref().is_some_and(|who| who.voice_locked);
+            let resolved_voice = explicit_voice.filter(|_| !person_chose).or(its_voice);
             let synthesize_only = req
                 .get("synthesize_only")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            let (ok, latency_ms, bytes) =
-                state
-                    .voice_runtime()
-                    .fast_reply()
-                    .speak_kokoro(text, resolved_voice.as_deref(), state.voice_volume(client), synthesize_only);
-            if ok && !synthesize_only {
-                let speaker_id = req
-                    .get("actor_id")
-                    .or_else(|| req.get("speaker_id"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .or(client)
-                    .unwrap_or("");
-                let speaker_name = req
-                    .get("speaker")
-                    .or_else(|| req.get("speaker_name"))
-                    .or_else(|| req.get("name"))
-                    .and_then(|v| v.as_str())
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(String::from)
-                    .unwrap_or_else(|| {
-                        if speaker_id.is_empty() || speaker_id == "client" {
-                            "Peer".to_string()
-                        } else {
-                            speaker_id.to_string()
-                        }
-                    });
-                let msg_id = format!(
-                    "say:{}",
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|d| d.as_millis())
-                        .unwrap_or(0)
-                );
-                let ev = json!({
-                    "id": msg_id,
+            let said = |keys: &[&str]| keys.iter().find_map(|key| req.get(*key)?.as_str()).map(str::trim).filter(|said| !said.is_empty());
+            let name = who.map(|who| who.call_name).or_else(|| said(&["speaker", "speaker_name", "name"]).map(String::from));
+            // What is spoken, when that is less than what is shown.
+            let aloud = req.get("aloud").and_then(|v| v.as_str()).unwrap_or(text);
+            // The words are there when the voice begins, and also when there is no voice.
+            if !synthesize_only {
+                let speaker_id = client.or_else(|| said(&["actor_id", "speaker_id"])).unwrap_or("");
+                let speaker_name = name.as_deref().unwrap_or(if matches!(speaker_id, "" | "client") { "Peer" } else { speaker_id });
+                let id = format!("say:{}", crate::state::now_epoch_ms());
+                state.broadcast_ws(&json!({ "type": "desk:event", "event": {
+                    "id": id,
                     "mine": false,
                     "actor_id": speaker_id,
                     "speaker_id": speaker_id,
@@ -1119,17 +1100,19 @@ pub fn dispatch_op(
                     "text": text,
                     "modality": "voice",
                     "partial": false,
-                });
-                state.broadcast_ws(&json!({ "type": "desk:event", "event": ev }));
-                state.broadcast_ws(&json!({
-                    "type": "room:toast",
-                    "id": msg_id,
-                    "speaker_id": speaker_id,
-                    "speaker_name": speaker_name,
-                    "text": text,
-                    "modality": "voice",
-                }));
+                } }));
             }
+            let (ok, latency_ms, bytes) =
+                state
+                    .voice_runtime()
+                    .fast_reply()
+                    .speak_kokoro(aloud, resolved_voice.as_deref(), state.voice_volume(client), synthesize_only);
+            let you = name.map(|name| format!(" You are {name} here.")).unwrap_or_default();
+            let words = match (synthesize_only, ok) {
+                (true, _) => json!({ "ok": ok, "bytes": bytes }).to_string(),
+                (_, true) => format!("They heard you, and saw your words beside your cursor.{you}"),
+                _ => format!("They see your words beside your cursor. Nobody heard them, because this computer has no voice yet.{you}"),
+            };
             Ok(json!({
                 "ok": ok,
                 "spoken": ok,
@@ -1137,6 +1120,7 @@ pub fn dispatch_op(
                 "latency_ms": latency_ms,
                 "bytes": bytes,
                 "engine": "rust:kokoro",
+                "words": words,
             }))
         }
         "voice_volume_set" => state.set_voice_volume(req).map_err(DaemonError::BadRequest),
@@ -1223,30 +1207,28 @@ pub fn dispatch_op(
                 .get("invoke_bridge")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(true);
-            if !allowed_targets.is_empty() {
-                state
-                    .enqueue_heard_line(text, &allowed_targets);
-            }
+            // What an AI sends stands under its name, and reaches the others as its words, not as the person's.
+            let from = client.filter(|_| crate::surfaces_party::is_an_ai(client)).map(|ai| state.who(ai).map_or_else(|| "Another AI".to_string(), |who| who.call_name));
+            let (words, modality) = match &from {
+                Some(name) => (crate::wake::words_of_an_ai(name, text), crate::wake::FROM_AN_AI),
+                None => (text.to_string(), modality),
+            };
             let mut ev = Map::new();
             ev.insert("actor_id".to_string(), Value::String(client.unwrap_or("actor:person").to_string()));
-            ev.insert("actor_name".to_string(), Value::String("You".to_string()));
-            ev.insert("mine".to_string(), Value::Bool(true));
+            ev.insert("actor_name".to_string(), Value::String(from.clone().unwrap_or_else(|| "You".to_string())));
+            ev.insert("mine".to_string(), Value::Bool(from.is_none()));
             ev.insert("modality".to_string(), Value::String(modality.to_string()));
             ev.insert("text".to_string(), Value::String(text.to_string()));
             ev.insert("partial".to_string(), Value::Bool(false));
             let _ = state.append_or_update_desk_event(&ev);
-            let dispatched = if invoke_bridge && !allowed_targets.is_empty() {
-                state.dispatch_wake_or_steer(&allowed_targets, text, modality)
-            } else {
-                Vec::new()
-            };
+            let dispatched = if allowed_targets.is_empty() { Vec::new() } else { state.tell(&words, &allowed_targets, invoke_bridge.then_some(modality)) };
             let unreachable: Vec<&Value> = dispatched.iter().filter(|r| r["mode"] == "setup_required").collect();
             let delivered = unreachable.len() < allowed_targets.len();
             let problem = unreachable.first().map(|r| {
                 let names = state.list_actors(None);
                 let who = names["actors"]
                     .as_array()
-                    .and_then(|rows| rows.iter().find(|a| a["id"] == r["actor_id"])?["name"].as_str())
+                    .and_then(|rows| crate::chats::who_is(rows, r["actor_id"].as_str().unwrap_or(""))?["name"].as_str())
                     .unwrap_or("This AI");
                 match r["reason"].as_str() {
                     Some("binary_not_found") => format!("{who} didn't get this: its command isn't on this computer."),
@@ -1650,7 +1632,7 @@ mod tests {
         assert_eq!(steer_only_bad["ok"], false);
         assert_eq!(steer_only_bad["kicked"], true);
         assert_eq!(steer_only_bad["delivered"], false);
-        assert!(state.voice_runtime().pop_heard_line(Some("bot-good")).is_none());
+        assert!(heard(&state, "bot-good").is_none());
 
         // actor_steer to BOTH delivers only to bot-good and skips bot-bad
         let steer_both = dispatch_op(
@@ -1726,7 +1708,7 @@ mod tests {
             .unwrap();
         assert_eq!(desk_only_bad["target_actor_ids"], json!([]));
         assert_eq!(desk_only_bad["skipped_kicked"], json!(["bot-bad"]));
-        assert!(state.voice_runtime().pop_heard_line(Some("bot-good")).is_none());
+        assert!(heard(&state, "bot-good").is_none());
 
         // dispatch_wake_or_steer skips kicked actor cleanly
         let receipts = state.dispatch_wake_or_steer(&["bot-bad".to_string()], "hi", "voice");
@@ -1813,24 +1795,50 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    fn heard(state: &DaemonState, client: &str) -> Option<String> {
+        state.hear_line(None, Some(client), Duration::ZERO, || false).map(|line| line.text)
+    }
+
+    #[test]
+    fn a_line_reaches_an_ai_once() {
+        let (state, dir) = temp_state("once");
+        state.register_present("bot-here", json!({ "name": "Here" }).as_object().unwrap()).unwrap();
+        // Written on its cursor, it waits there until the AI listens.
+        state.send_desk_message(json!({ "text": "hi", "target_actor_ids": ["bot-here"] }).as_object().unwrap()).unwrap();
+        assert_eq!((heard(&state, "bot-here").as_deref(), heard(&state, "bot-here")), (Some("hi"), None));
+        // While the AI listens it hears a line at once, and gets no message too.
+        let listens = {
+            let state = Arc::clone(&state);
+            thread::spawn(move || state.hear_line(None, Some("bot-here"), Duration::from_secs(20), || false).map(|line| line.text))
+        };
+        while !state.voice_runtime().somebody_listens() {
+            thread::sleep(Duration::from_millis(1));
+        }
+        let told = dispatch_op(&state, "actor_steer", json!({ "text": "now", "targeted_actor_ids": ["bot-here"] }).as_object().unwrap(), Some("person"), None).unwrap();
+        assert_eq!((&told["dispatched"], &told["delivered"]), (&json!([{ "actor_id": "bot-here", "mode": "heard" }]), &json!(true)));
+        assert_eq!((listens.join().unwrap().as_deref(), heard(&state, "bot-here")), (Some("now"), None));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn words_for_everybody_never_reach_an_ai_that_was_only_seen() {
         let (state, dir) = temp_state("only-seen");
         state.register_present("bot-here", json!({ "name": "Here" }).as_object().unwrap()).unwrap();
         state.see_actors(vec![json!({ "id": "session:chat-9", "client": "session:chat-9", "name": "Nova", "provider": "codex",
-            "session_id": "chat-9", "status": "working", "lifecycle": "active", "on_call": true, "where": { "CODEX_SESSION_ID": "chat-9" } })]);
+            "session_id": "chat-9", "cwd": "/workspace/site", "status": "working", "lifecycle": "active", "on_call": true, "where": { "CODEX_SESSION_ID": "chat-9" } })]);
         assert!(state.list_actors(None)["actors"].as_array().unwrap().iter().any(|a| a["id"] == "session:chat-9"), "it is there to be seen");
 
         let steer = |ask: Value| dispatch_op(&state, "actor_steer", ask.as_object().unwrap(), Some("person"), None).unwrap()["targets"].clone();
         assert_eq!(steer(json!({ "text": "hello", "invoke_bridge": false })), json!(["bot-here"]));
         assert_eq!(state.collect_broadcast_actor_targets(None), ["bot-here"]);
         assert_eq!(state.list_rooms_payload()["rooms"][0]["peer_count"], 1);
-        assert!(state.voice_runtime().pop_heard_line(Some("session:chat-9")).is_none());
+        assert!(heard(&state, "session:chat-9").is_none());
 
         // Picked by the person, by its name or its cursor, it does get the words.
-        assert_eq!(state.resolve_actor_where("Nova").0, "session:chat-9");
+        let (id, _, _, folder) = state.resolve_actor_where("Nova");
+        assert_eq!((id.as_str(), folder), ("session:chat-9", Some("/workspace/site".into())));
         assert_eq!(steer(json!({ "actor_id": "session:chat-9", "text": "hi", "invoke_bridge": false })), json!(["session:chat-9"]));
-        assert!(state.voice_runtime().pop_heard_line(Some("session:chat-9")).is_some());
+        assert!(heard(&state, "session:chat-9").is_some());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1911,9 +1919,10 @@ mod tests {
         assert!(!targets.contains(&json!("bot-kicked")));
         assert_eq!(res["target_count"], 2);
 
-        let heard_one = state.voice_runtime().pop_heard_line(Some("bot-one"));
+        let heard_one = heard(&state, "bot-one");
         assert!(heard_one.is_some(), "bot-one should receive broadcast line");
-        assert!(state.voice_runtime().pop_heard_line(Some("bot-kicked")).is_none());
+        assert!(heard(&state, "bot-two").is_some(), "and so does everybody else it was for");
+        assert!(heard(&state, "bot-kicked").is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

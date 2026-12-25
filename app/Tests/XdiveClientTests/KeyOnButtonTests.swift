@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 import XdiveCore
@@ -45,6 +46,18 @@ import XdiveCore
         #expect(executor.execute(.press(keys: ["return"]), mapping: nil).ok, "writing goes on as before")
     }
 
+    /// The way a command of an AI takes, with a thing it names and without: the yes counts for that one command.
+    @Test func aYesCountsForOneCommand() {
+        let (executor, poster) = hands(.background) { button("Pay now") }
+        let press = { (key: KeyOnButton?) in
+            executor.inItsWindow(.type(text: "\n"), mapping: nil, judged: key) { executor.execute(.type(text: "\n"), mapping: nil) }
+        }
+        let look = press(nil)
+        #expect(look.error == "needs_a_look" && poster.log.isEmpty)
+        #expect(press(look.heldBack).ok)
+        #expect(press(nil).error == "needs_a_look")
+    }
+
     /// A tab goes to the next thing, so the key after it would meet another one than was judged.
     @Test(arguments: [InputMode.background, .drive]) func noKeyMovesTheCursorBeforeOneThatPresses(mode: InputMode) {
         let (executor, poster) = hands(mode) { nil }
@@ -58,6 +71,54 @@ import XdiveCore
         _ = executor.execute(.release(key: "all"), mapping: nil)
         executor.writesInALargerText = { _ in true }
         #expect(executor.execute(.type(text: "one\ttwo\nthree\tfour"), mapping: nil).ok, "a table in a document")
+    }
+
+    /// `type #1 "Berlin\n"`: the yes for "Pay now" goes along with the text for a field the AI names too, and counts once.
+    @MainActor @Test func theYesArrivesWithATextForANamedField() async throws {
+        var config = SessionConfig()
+        (config.mode, config.captureEnabled) = (.background, false)
+        let session = ClientSession(config: config, overlay: OverlayController())
+        var arrived: [String?] = [], done = 0
+        // Asked right before the command runs. With no app picked it's refused after that, so nothing is typed.
+        session.executor.cursorsWindow = { _ in
+            arrived.append(session.executor.judged?.says["presses"])
+            return nil
+        }
+        session.events.commandDone = { _, _ in done += 1 }
+        var info = AXElementInfo(role: "AXTextField", title: "City", x: 880, y: 490, w: 40, h: 20)
+        info.n = 1
+        let field = ElementSnapshot(role: "AXTextField", name: "City", frame: [880, 490, 40, 20], enabled: true, pid: 1)
+        let table = session.tables.add([ElementEntry(info: info, actionable: true, snapshot: field, ref: AXNode.application(pid: 1))])
+        func command(_ id: String, judged: String?) -> WireCommand {
+            var command = WireCommand(cmdID: id, line: #"type #1 "Berlin\n""#, mode: "background", element: .init(table: table, n: 1))
+            command.judged = judged
+            return command
+        }
+        let first = command("c1", judged: nil)
+        var held = ExecOutcome(ok: false, error: "needs_a_look", via: "none")
+        held.heldBack = button("Pay now")
+        session.inFlight = first
+        session.finish(first, held)
+        session.queue = [command("c2", judged: "c1"), command("c3", judged: nil)]
+        session.pump()
+        let end = Date().addingTimeInterval(20)
+        while done < 3, Date() < end { try await Task.sleep(nanoseconds: 5_000_000) }
+        #expect(arrived == ["Pay now", nil] && session.executor.postedCount == 0)
+    }
+
+    /// Seen in the real app: "Berlin" stood in the field, the AI heard "ok", and the form was never sent.
+    @Test(arguments: [InputMode.background, .drive]) func aTextThatEndsWithReturnPressesIt(mode: InputMode) {
+        let (executor, poster) = hands(mode) { nil }
+        func sends(_ text: String) -> [String] {
+            let before = poster.log.count
+            #expect(executor.execute(.type(text: text), mapping: nil).ok)
+            return poster.log.dropFirst(before).map { $0.0.kind == .unicode ? $0.0.text ?? "" : "\($0.0.kind.rawValue) \($0.0.key ?? "")" }
+        }
+        #expect(sends("Berlin\n") == ["Berlin\n"], "in a larger text it only begins the next line, and nobody knows what else it is")
+        executor.writesInOneLine = { _ in true }
+        #expect(sends("Berlin\n") == ["Berlin", "key_down return", "key_up return"])
+        #expect(sends("\n") == ["key_down return", "key_up return"])
+        #expect(sends("Berlin") == ["Berlin"] && executor.held.isEmpty)
     }
 
     /// The service says which look it judged. A yes for an older one presses nothing.

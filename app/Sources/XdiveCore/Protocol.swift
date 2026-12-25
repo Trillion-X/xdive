@@ -29,13 +29,18 @@ public enum EventType {
     /// Type an answer into the focused field (safety gate and mode apply).
     public static let answerInsert = "answer.insert"
     /// The user cleared, dismissed or paused drawings, or one moved (docs/draw.md).
-    public static let drawEvent = "draw.event"
     /// The user names an agent from agents.updated ("": back to its own name).
     public static let agentName = "agent.name"
     /// The app's monotonic clock at send; the brain answers with clock.sync.reply (D11, brain side first).
     public static let clockSync = "clock.sync"
     /// Virtual display / surface status report (client -> brain).
     public static let sessionSurface = "session.surface"
+    /// The desktops the AIs have, and whose (client -> brain).
+    public static let desktops = "desktops"
+    /// A room this Mac shares (room-messages.md): a friend's sealed message, someone left, and what the owner's screen shows.
+    public static let roomMessageIn = "room.message.in"
+    public static let roomPersonLeft = "room.person.left"
+    public static let roomItemLocal = "room.item.local"
     // brain -> client
     public static let liveState = "live.state"
     public static let liveTranscript = "live.transcript"
@@ -56,6 +61,11 @@ public enum EventType {
     /// A person's mouse or key input is in use, so an act line was refused and nothing was posted (hands win).
     public static let pointerTaken = "pointer.taken"
     public static let commands = "computer.commands"
+    /// Marks an AI draws on the screen, and takes away (MarkMessages.swift).
+    public static let markShow = "mark.show"
+    public static let markClear = "mark.clear"
+    /// How an AI changes cursors when the person asks for it (CursorMessages.swift).
+    public static let cursorChange = "cursor.change"
     public static let safetyStarted = "computer.safety.started"
     public static let safetyFinished = "computer.safety.finished"
     public static let confirmRequest = "confirm.request"
@@ -77,6 +87,13 @@ public enum EventType {
     public static let surfacePlacement = "surface.placement"
     /// Live runtime update of mode, target app, capture mode, or drive consent (brain -> client).
     public static let sessionConfigure = "session.configure"
+    /// An AI looks at its own desktop, or has not for a while (brain -> client).
+    public static let desktopLook = "desktop.look"
+    public static let desktopRest = "desktop.rest"
+    /// For a room this Mac shares: a sealed message for the friends, and a friend's cursor to show here or take away.
+    public static let roomMessageOut = "room.message.out"
+    public static let roomCursorShow = "room.cursor.show"
+    public static let roomCursorForget = "room.cursor.forget"
     /// An AI was held back: the person has Preview or Guide picked.
     public static let modeHeld = "mode.held"
     public static let error = "error"
@@ -195,6 +212,9 @@ public struct SessionConfigure: Codable, Equatable, Sendable {
     public var drive_consent: Bool? = nil
     public var surface: String? = nil
     public var actor_id: String? = nil
+    public var actor_name: String? = nil
+    /// The chat it is: one chat can have several connections.
+    public var actor_session: String? = nil
     public var virtual_width: Int? = nil
     public var virtual_height: Int? = nil
     public var detach_virtual: Bool? = nil
@@ -371,9 +391,16 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     public var dialog: String?
     /// The open menu, popover, sheet or dialog it sits in (`ElementContext.layer`), on top of the app.
     public var layer: String?
+    /// The program the element is in (its name), on a whole-screen read.
+    public var app: String?
+    /// The nearest thing around it with a name, else its window's title.
+    public var inside: String?
     public init(role: String, title: String? = nil, label: String? = nil, placeholder: String? = nil, id: String? = nil, value: String? = nil,
                 x: Int, y: Int, w: Int, h: Int, n: Int? = nil, enabled: Bool? = nil,
-                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil) {
+                help: String? = nil, ancestor: String? = nil, dialog: String? = nil, layer: String? = nil,
+                app: String? = nil, inside: String? = nil) {
+        self.app = app
+        self.inside = inside
         self.n = n
         self.layer = layer
         self.enabled = enabled
@@ -393,26 +420,44 @@ public struct AXElementInfo: Codable, Equatable, Sendable {
     }
 }
 
+/// What a key would press: the thing that has the keyboard, and the button Return presses in its window.
+public struct AXKeyboard: Codable, Equatable, Sendable {
+    public var on: AXElementInfo?
+    public var `return`: AXElementInfo?
+    /// The title of its window.
+    public var window: String?
+    public init(on: AXElementInfo?, return: AXElementInfo?, window: String? = nil) { (self.on, self.return, self.window) = (on, `return`, window) }
+}
+
 public struct AXResult: Codable, Equatable, Sendable {
     public var query_id: String
     public var app: String?
     public var elements: [AXElementInfo]
-    /// The app's window rectangles [x, y, w, h] in frame pixels.
+    /// The app's window rectangles [x, y, w, h] in frame pixels, front first.
     public var windows: [[Int]]?
     /// [width, height] of the frame these pixel coordinates belong to.
     public var frame: [Int]?
-    /// The kept list these are the numbers of, as in `ax.elements`.
+    /// The id of the numbered table the elements' `n` belong to.
     public var table: String?
+    /// Where a press without a place would land, in frame pixels; absent when that is not on this display.
+    public var pointer: [Int]?
+    /// Absent when nothing has it, or it isn't on this display.
+    public var keyboard: AXKeyboard?
+    /// True only when something was left out.
     public var truncated: Bool?
+    /// Instead of a list, why none was read (`accessibility_off`).
+    public var error: String?
     public init(queryID: String, app: String?, elements: [AXElementInfo], windows: [[Int]]? = nil, frame: [Int]? = nil,
-                table: String? = nil, truncated: Bool? = nil) {
+                table: String? = nil, pointer: [Int]? = nil, truncated: Bool? = nil, error: String? = nil) {
         query_id = queryID
         self.app = app
         self.elements = elements
         self.windows = windows
         self.frame = frame
         self.table = table
+        self.pointer = pointer
         self.truncated = truncated
+        self.error = error
     }
 }
 
@@ -487,20 +532,6 @@ public struct InputTextAppend: Codable, Equatable, Sendable {
     }
 }
 
-/// The user (or the client) changed the model's drawings: cleared, dismissed,
-/// moved with a window, paused or resumed. One feedback line for the planner.
-public struct DrawEvent: Codable, Equatable, Sendable {
-    public enum Kind: String, Codable, Sendable { case cleared, dismissed, moved, paused, resumed }
-    public var kind: String
-    public var ids: [String]?
-    public var by: String?
-    public init(kind: Kind, ids: [String] = [], byUser: Bool = true) {
-        self.kind = kind.rawValue
-        self.ids = ids.isEmpty ? nil : Array(ids.prefix(32))
-        self.by = byUser ? "user" : "client"
-    }
-}
-
 public struct ConfirmReply: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var approved: Bool
@@ -540,6 +571,8 @@ public struct ClientState: Codable, Equatable, Sendable {
     /// or no Accessibility access): the reason, and since when (session clock).
     public var frames_held: String? = nil
     public var frames_held_since: Double? = nil
+    /// The open apps no AI sees or works in, because they keep the person's passwords: their names and bundle ids.
+    public var closed_apps: [String]? = nil
     public init(held: [String], frontmostApp: String?, pointerX: Double, pointerY: Double, axFocus: (role: String, title: String)? = nil,
                 focusContext: String? = nil, focusAfterCmd: String? = nil) {
         self.held = held
@@ -612,6 +645,8 @@ public struct SessionCreated: Codable, Equatable, Sendable {
     /// The brain's half of the owner proof (BrainLaunch.ownerProof), only
     /// to the app that started it. Absent from any other brain.
     public var owner_proof: String? = nil
+    /// The service runs on this computer: where it takes the screen from memory (LiveScreen.swift).
+    public var live_picture: String? = nil
 }
 
 public enum AgentLabel: String, Codable, CaseIterable, Sendable {
@@ -707,6 +742,10 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
     public var capabilities: [String]?
     /// True when the daemon currently holds an active streaming audio/data slot for this peer.
     public var hasStreamSlot: Bool?
+    /// The picture the person or the AI chose for it, "set/name". Without one it is drawn in the style everybody has.
+    public var character: String?
+    /// The lasting key of the AI that started it. Nobody else has one.
+    public var parent: String?
 
     enum CodingKeys: String, CodingKey {
         case id
@@ -734,6 +773,8 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         case windowTitle = "window_title"
         case capabilities
         case hasStreamSlot = "has_stream_slot"
+        case character
+        case parent
     }
 
     /// Resolved call status: explicit `on_call` when provided by the brain, else inferred from live socket id or speech.
@@ -767,7 +808,9 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         harnessId: String? = nil,
         windowTitle: String? = nil,
         capabilities: [String]? = nil,
-        hasStreamSlot: Bool? = nil
+        hasStreamSlot: Bool? = nil,
+        character: String? = nil,
+        parent: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -794,6 +837,8 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.windowTitle = windowTitle
         self.capabilities = capabilities
         self.hasStreamSlot = hasStreamSlot
+        self.character = character
+        self.parent = parent
     }
 
     public init(from decoder: Decoder) throws {
@@ -823,6 +868,8 @@ public struct ActorSeen: Codable, Equatable, Identifiable, Sendable {
         self.windowTitle = try c.decodeIfPresent(String.self, forKey: .windowTitle)
         self.capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities)
         self.hasStreamSlot = try c.decodeIfPresent(Bool.self, forKey: .hasStreamSlot)
+        self.character = try c.decodeIfPresent(String.self, forKey: .character)
+        self.parent = try c.decodeIfPresent(String.self, forKey: .parent)
     }
 }
 
@@ -1311,6 +1358,8 @@ public struct WireCommand: Codable, Equatable, Sendable {
     /// refuse with `ax_focus_failed` rather than click or type at the
     /// element's centre when AX focus fails.
     public var ax_only: Bool?
+    /// The id of the AI that wrote the command.
+    public var by: String?
     /// The command whose key was held back (`needs_a_look`): the button it would press is judged now.
     public var judged: String?
     public init(cmdID: String, line: String, frameSeq: UInt32? = nil, mode: String? = nil, element: ElementRef? = nil,

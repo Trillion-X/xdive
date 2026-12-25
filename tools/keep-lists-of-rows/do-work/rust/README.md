@@ -1,0 +1,16 @@
+# keep-lists-of-rows, in Rust
+
+A person's lists on one computer: the AIs in a room, favourite moments, packs, friends. Rows in an order and inside each
+other, with names, colours, icons, pins and folding, undo, and SQLite on the disk. The only dependency is `serde_json`.
+
+- A list is kept as a Trillion list record and a row as its `values`, with the same fractional `order` key, so
+  `as_trillion(list)` is what `POST /lists` and `POST /lists/<list>/rows` of `lists.mjs` take.
+- `change(verb, args, ask)` is one step: `add`, `move`, `name`, `colour`, `icon`, `fold`, `pin`, `group`, `ungroup`,
+  `remove`. `undo` takes a step back; the last 50 are kept. A call that changes nothing writes nothing.
+- The caller says who is there (`present`) and what a key goes by now (`same`, and `rekey`).
+- A file from a newer version or a damaged one is left as it is, and the lists are kept beside it (`problem`).
+
+xDive holds a copy of this folder at `tools/keep-lists-of-rows/do-work/rust`; its service's `lists_*` operations are the
+door to it (`crates/xdive-daemon/src/lists.rs`).
+
+Test: `cargo test`. `LISTS_AS_TRILLION=<file> cargo test trillion` also writes a list to read with `lists.mjs`.

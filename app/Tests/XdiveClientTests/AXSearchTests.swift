@@ -10,8 +10,17 @@ import Testing
         let missing = "freefall-no-such-app-\(UUID().uuidString)"
         #expect(AXSearch.app(target: missing) == nil)
         let m = Mapping(shotW: 1280, shotH: 831, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1512, heightPt: 982, scale: 2))
-        #expect(ElementReader.table(of: AXSearch.app(target: missing), mapping: m).entries.isEmpty)
+        let found = AXSearch.collect(of: AXSearch.app(target: missing), mapping: m, limit: 300, maxNodes: 4000)
+        #expect(found.elements.isEmpty && !found.truncated)
         #expect(AXSearch.windowRects(of: AXSearch.app(target: missing), mapping: m).isEmpty)
+    }
+
+    @Test func aProgramIsFoundByAnyLetterCaseOrWithOrWithoutSpaces() {
+        #expect(Apps.sameName("Control Center", "control center"))
+        #expect(Apps.sameName("Control Center", "controlcenter"))
+        #expect(Apps.sameName("Dock", "DOCK"))
+        #expect(!Apps.sameName("Notes", "Note"))
+        #expect(!Apps.sameName(nil, "Dock"))
     }
 
     @Test func boundTargetThatExitedReadsNoApp() throws {
@@ -37,6 +46,28 @@ import Testing
         let a = AXSearch.app(target: "Finder", bound: id)
         #expect(a == nil || a?.processIdentifier == me)
         #expect(a?.bundleIdentifier != "com.apple.finder")
+    }
+
+    /// "One app" in Settings: while that app is closed, and while none is picked yet, nothing of any other app gets out.
+    @Test(arguments: ["xdive-no-such-app", nil]) @MainActor func theOneAppThatIsNotThereTellsNothingOfAnother(picked: String?) async throws {
+        var config = SessionConfig()
+        (config.captureMode, config.targetApp, config.captureEnabled) = (.app, picked, false)
+        let session = ClientSession(config: config)
+        var sent = [Envelope]()
+        session.connection.sentTap = { sent.append($0) }
+        session.latest = Mapping(shotW: 1280, shotH: 831, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1512, heightPt: 982, scale: 2))
+        session.publishState(force: true)
+        let state = try #require(try sent.last { $0.type == EventType.clientState }?.payload(ClientState.self))
+        #expect(state.frontmost_app == nil && state.frontmost_bundle == nil && state.ax_focus == nil)
+        session.answerAX(AXQuery(query_id: "q", app: "Finder"))
+        while !sent.contains(where: { $0.type == EventType.axResult }) { try await Task.sleep(for: .milliseconds(5)) }
+        let list = try #require(try sent.last { $0.type == EventType.axResult }?.payload(AXResult.self))
+        #expect(list.app == session.config.onlyApp && list.elements.isEmpty && list.windows?.isEmpty != false)
+        // Nor does a click or a key reach one, or a check of what a step did.
+        let hands = session.executor
+        #expect(hands.targetPID(at: nil) == nil && hands.targetPID(at: CGPoint(x: 400, y: 300)) == nil && hands.restrictClicksToTarget)
+        #expect(hands.windowStack() == nil && hands.keyTarget() == nil && session.simulation.targetPID(at: nil) == nil)
+        #expect(ClientSession.checkedApp(session.config.onlyApp, nil) == nil)
     }
 
     @Test func stateReportsNoOtherFrontmostAppWhileATargetIsSet() {

@@ -19,6 +19,14 @@ struct RoomToastMessage: Equatable, Identifiable {
     let timestamp: Date
 }
 
+extension RoomToastMessage {
+    init(_ actor: ActorSeen, text: String) {
+        let (harness, model) = ActiveActors.harnessAndModel(for: actor)
+        self.init(id: UUID().uuidString, speakerID: actor.id, speakerName: ActiveActors.shortName(for: actor.name), provider: actor.provider,
+                  harness: harness, model: model, sessionTitle: ActiveActors.cleanedSessionTitle(for: actor), text: text, timestamp: Date())
+    }
+}
+
 /// The peer a toast's Reply is for. The popover takes it when it is on screen, then clears it.
 @MainActor
 final class PeerReplyRequest: ObservableObject {
@@ -34,6 +42,7 @@ final class PeerReplyRequest: ObservableObject {
 @MainActor
 final class RoomMessageToastModel: ObservableObject {
     @Published var current: RoomToastMessage?
+    @Published var arrivals = Arrivals()
     @Published var isPresented: Bool = false
     @Published var isHovered: Bool = false
 }
@@ -52,8 +61,35 @@ final class RoomMessageToastController {
     private var dismissTask: Task<Void, Never>?
     private var hideOrderOutTask: Task<Void, Never>?
     var onReply: ((RoomToastMessage) -> Void)?
+    /// To the one that joined, or with nobody: to see them all.
+    var onWriteTo: ((ActorSeen?) -> Void)?
+    var onQuiet: (() -> Void)?
+    /// Where xDive's icon is in the menu bar. The card hangs under it.
+    var icon: () -> CGRect? = { nil }
 
     private init() {}
+
+    /// The Mac's own notifications take this much of the upper right corner, and stand above everything.
+    private static let corner: CGFloat = 376
+
+    /// Under the icon, so it is clear who speaks, and never where a notification of the Mac would hide it.
+    static func place(_ size: CGSize, icon: CGRect?, on visible: CGRect) -> CGRect {
+        let free = visible.maxX - corner - size.width
+        let under = icon.flatMap { visible.minX...visible.maxX ~= $0.midX ? $0.midX - size.width / 2 : nil } ?? free
+        return CGRect(x: max(visible.minX, min(under, free)), y: visible.maxY - size.height, width: size.width, height: size.height)
+    }
+
+    /// Somebody came. Those that come while the card is up are in the same card. A message goes first: the bell lists them all.
+    func joined(_ actor: ActorSeen, isNew: Bool) {
+        guard model.current == nil else { return }
+        hideOrderOutTask?.cancel()
+        hideOrderOutTask = nil
+        withAnimation(Theme.Motion.snappy) { model.arrivals.add(actor, isNew: isNew) }
+        presentPanel()
+        withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) { model.isPresented = true }
+        scheduleDismiss()
+        AccessibilityNotification.Announcement("\(model.arrivals.title). \(model.arrivals.line)").post()
+    }
 
     func show(
         id: String,
@@ -88,6 +124,7 @@ final class RoomMessageToastController {
         hideOrderOutTask?.cancel()
         hideOrderOutTask = nil
         self.model.current = msg
+        self.model.arrivals = Arrivals()
         presentPanel()
         withAnimation(.spring(response: 0.34, dampingFraction: 0.86)) {
             self.model.isPresented = true
@@ -106,6 +143,7 @@ final class RoomMessageToastController {
             try? await Task.sleep(for: .milliseconds(240))
             guard let self, !Task.isCancelled, !self.model.isPresented else { return }
             self.model.current = nil
+            self.model.arrivals = Arrivals()
             self.panel?.orderOut(nil)
         }
     }
@@ -113,7 +151,9 @@ final class RoomMessageToastController {
     private func scheduleDismiss() {
         dismissTask?.cancel()
         dismissTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: .seconds(12))
+            // A message takes longer to read than a name.
+            guard let seconds = self.map({ $0.model.current == nil ? 6 : 12 }) else { return }
+            try? await Task.sleep(for: .seconds(seconds))
             guard let self, !Task.isCancelled else { return }
             if self.model.isHovered {
                 self.scheduleDismiss()
@@ -126,14 +166,7 @@ final class RoomMessageToastController {
     private func presentPanel() {
         let screen = NSScreen.main ?? NSScreen.screens.first
         let visible = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
-        let width: CGFloat = 368
-        let height: CGFloat = 128
-        let margin: CGFloat = 14
-        let origin = CGPoint(
-            x: visible.maxX - width - margin,
-            y: visible.maxY - height - margin
-        )
-        let frame = NSRect(origin: origin, size: NSSize(width: width, height: height))
+        let frame = Self.place(CGSize(width: 368, height: 128), icon: icon(), on: visible)
 
         if panel == nil {
             let p = RoomMessageToastPanel(
@@ -154,6 +187,14 @@ final class RoomMessageToastController {
                 onReply: { [weak self] msg in
                     self?.dismiss()
                     self?.onReply?(msg)
+                },
+                onWriteTo: { [weak self] actor in
+                    self?.dismiss()
+                    self?.onWriteTo?(actor)
+                },
+                onQuiet: { [weak self] in
+                    self?.dismiss()
+                    self?.onQuiet?()
                 },
                 onDismiss: { [weak self] in
                     self?.dismiss()
@@ -180,10 +221,10 @@ final class RoomMessageToastController {
 private struct RoomMessageToastView: View {
     @ObservedObject var model: RoomMessageToastModel
     let onReply: (RoomToastMessage) -> Void
+    let onWriteTo: (ActorSeen?) -> Void
+    let onQuiet: () -> Void
     let onDismiss: () -> Void
     let onHoverChanged: (Bool) -> Void
-
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         ZStack(alignment: .topTrailing) {
@@ -235,29 +276,52 @@ private struct RoomMessageToastView: View {
                         .lineLimit(3)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 11)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(.ultraThinMaterial)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                                .fill(colorScheme == .dark ? Color.black.opacity(0.46) : Color.white.opacity(0.72))
-                        )
-                        .shadow(
-                            color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.16),
-                            radius: 16,
-                            x: 0,
-                            y: 8
-                        )
-                }
-                .onHover(perform: onHoverChanged)
-                .offset(x: model.isPresented ? 0 : 28)
-                .opacity(model.isPresented ? 1 : 0)
-                .padding(10)
+                .modifier(ToastGlass())
+                .modifier(ComesIn(isHere: model.isPresented, onHoverChanged: onHoverChanged))
+            } else if !model.arrivals.actors.isEmpty {
+                JoinedCard(arrivals: model.arrivals, onWriteTo: onWriteTo, onQuiet: onQuiet, onDismiss: onDismiss)
+                    .modifier(ComesIn(isHere: model.isPresented, onHoverChanged: onHoverChanged))
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+    }
+
+    private struct ComesIn: ViewModifier {
+        let isHere: Bool
+        let onHoverChanged: (Bool) -> Void
+
+        func body(content: Content) -> some View {
+            content
+                .onHover(perform: onHoverChanged)
+                .offset(y: isHere || Theme.Motion.reduce ? 0 : -14)
+                .opacity(isHere ? 1 : 0)
+                .padding(10)
+        }
+    }
+}
+
+/// The glass a card at the edge of the screen stands on.
+struct ToastGlass: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 13)
+            .padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                            .fill(colorScheme == .dark ? Color.black.opacity(0.46) : Color.white.opacity(0.72))
+                    )
+                    .shadow(
+                        color: Color.black.opacity(colorScheme == .dark ? 0.45 : 0.16),
+                        radius: 16,
+                        x: 0,
+                        y: 8
+                    )
+            }
     }
 }

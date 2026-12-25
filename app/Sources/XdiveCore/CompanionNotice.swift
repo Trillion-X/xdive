@@ -63,6 +63,8 @@ public struct CompanionNotice: Equatable, Sendable {
             short = "I could not hear that"
         case "capture_start":
             short = "Screen capture stopped"
+        case "nobody_checks":
+            short = "I can't check what your AIs do"
         default:
             short = modelProblem(lower)?.short ?? "That did not work"
         }

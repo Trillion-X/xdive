@@ -724,40 +724,6 @@
       "module_requests": "relative",
       "tree_blake3": "4f6c49a9776eb729484391f761304bfeb5debfe89d517439a78d3027604e7f94"
     },
-    "guided-tours": {
-      "at": "tools/guided-tours",
-      "from": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools/guided-tours",
-        "commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5"
-      },
-      "synced": true,
-      "copied_at_commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5",
-      "copied_at_files_blake3": "7760deda0c18ef6119006996083500712772902880d02a1e8b859e03a00786a6",
-      "source_files_blake3": "7760deda0c18ef6119006996083500712772902880d02a1e8b859e03a00786a6",
-      "closure_blake3": "7760deda0c18ef6119006996083500712772902880d02a1e8b859e03a00786a6",
-      "needs_tools": [],
-      "files": {
-        "README.md": "b263b81b8d3fa84d9cbcab4d7d0e78ed9053b08b069c2c9b0d766d8178688619",
-        "do-work/define-a-tour-for-the-moment.mjs": "4449944f83b1e6883ddf4a2da94640a33f171e6d97cf5383752ced4062245267",
-        "do-work/pointing-problem.mjs": "45270c7ba64917cbcc6ef0512a6380211989c0acd79127c856213595061aae0b",
-        "do-work/tour.mjs": "130d83625c37c451225effb99f9cd7e6c777d7b1682349eda360826daa070c55",
-        "do-work/tours.mjs": "33793d8a76336bfca14bf832414e78f37e1f93366dd4eb3d584a0dd5cf2fc7e1",
-        "kits/check-if-a-tour-step-may-advance.json": "4cb542099c91c932ee1b8994db4e1ee0b58743d01085456c971694d6332929f4",
-        "kits/find-the-event-that-starts-one-tour.json": "bb85ebd85eaff22afeacab63d3a2bbea8ec96eb44cc004b87df237e0f0a985ee",
-        "kits/find-the-tour-an-event-starts.json": "bb9bf74e25c02151e7782fbf2bb04f97ee1eb12eb94346da1160f9efda4853e8",
-        "kits/step-through-a-guided-tour.json": "42971ea8499da8f6880209868aa7505a3010670c7ab57803ad309ab3a788d167",
-        "part.json": "a8b75880781e1eec0f90cebb94231f1cd75f06318e550c02aed08789f71131c6",
-        "what-this-tool-does-and-how-to-run-it.json": "497f1d12d37136fc54bd89556e6af7b4dea9834a44e8f1187274653412738e54"
-      },
-      "source": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools/guided-tours"
-      },
-      "executable_files": [],
-      "module_requests": "relative",
-      "tree_blake3": "147bd40574e460ed77c2956fb1a154cad922b3bd13c54e27271a279411732d77"
-    },
     "keep-a-space-board": {
       "at": "tools/keep-a-space-board",
       "from": {
@@ -1181,34 +1147,6 @@
       "executable_files": [],
       "module_requests": "relative",
       "tree_blake3": "687dbc4f34e1aea4035ca366f2e5e3f8acaeb5749054e7a0e49742632bcd967b"
-    },
-    "let-an-ai-write-a-guided-tour-for-the-moment": {
-      "at": "tools/let-an-ai-write-a-guided-tour-for-the-moment",
-      "from": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools/let-an-ai-write-a-guided-tour-for-the-moment",
-        "commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5"
-      },
-      "synced": true,
-      "copied_at_commit": "0e6eef663b0aed55ace2ee941532fcf29096c9f5",
-      "copied_at_files_blake3": "023ef0ad08cd1d2dc79099f0233053ad5e0adac2721be49fdf6bd4cad100ad15",
-      "source_files_blake3": "023ef0ad08cd1d2dc79099f0233053ad5e0adac2721be49fdf6bd4cad100ad15",
-      "closure_blake3": "023ef0ad08cd1d2dc79099f0233053ad5e0adac2721be49fdf6bd4cad100ad15",
-      "needs_tools": [],
-      "files": {
-        "README.md": "da2504a03bfdb0068eb4d4ffc2d328a893cbcf9f717cd83c6c1fb40db763f201",
-        "do-work/compose-moment-tour.mjs": "2e7fb56e38def859b4f6dd85115e36dadb30ca6d59b2d555aa16a22b09d68869",
-        "part.json": "9b796d5bd85b56c080cad8d74dc19746a60c6216573afb8e2daf44a075dd7e56",
-        "read-data/tour-authoring-prompt.json": "0a694a3bf2f7dc5097b2fe99d2464a7b14a63410ca4311a3a69ba2477d2a67c1",
-        "what-this-tool-does-and-how-to-run-it.json": "e34f4e5a74d130cc3089f11b8bffa649a71d9261a29c06d50cb5846e78736832"
-      },
-      "source": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools/let-an-ai-write-a-guided-tour-for-the-moment"
-      },
-      "executable_files": [],
-      "module_requests": "relative",
-      "tree_blake3": "3b980616f93f265a1c09b82d546c6068651eab39ba732e78121a14d757a64bcb"
     },
     "mount-system-context-by-pointer": {
       "at": "tools/mount-system-context-by-pointer",
@@ -1702,6 +1640,37 @@
       "module_requests": "relative",
       "tree_blake3": "82254f01f550db924a4987761c3fbdf7d367fc7cc84802a9c4cab555cab79c65"
     },
+    "screen-list-check": {
+      "at": "tools/screen-list-check",
+      "from": {
+        "repo": "https://github.com/Trillion-X/tool-registry.git",
+        "path": "tools",
+        "commit": "91f23cca27f283dc334345d89158c1192086b48a",
+        "paths": [
+          "screens/do-work/check-screen-list.mjs",
+          "screens/read-data/screen-list.schema.json",
+          "screens/show/a2ui-messages.mjs",
+          "screens/show/read-screen-list.mjs"
+        ]
+      },
+      "synced": true,
+      "copied_at_commit": "91f23cca27f283dc334345d89158c1192086b48a",
+      "copied_at_files_blake3": "3fe663be343e7282f27e40c9ac2d0fc1b1d3fee71fd384f2a9226007b3645aeb",
+      "closure_blake3": "c3f6b498863017dba00b2ad03c421afd22e99e7541fd515b46d23e081d31a694",
+      "needs_tools": [],
+      "files": {
+        "screens/do-work/check-screen-list.mjs": "2fab9f7f6a9c2a8908cb2682c99b52fb97a77a1b19d7a30429f07ee6a33ca023",
+        "screens/read-data/screen-list.schema.json": "49c430124710db67a5508bb0596a85d19bc228d3b96b2c0c77bdb4cdd2c198ef",
+        "screens/show/a2ui-messages.mjs": "760bcc3b80bd588b43c48bcacdbd40c7f5064865d9f0a4195318194430b3a9a0",
+        "screens/show/read-screen-list.mjs": "d3681e557b994f9c75ae811eed0d90df5eaff3be054f5f8ea57b2734e3f95851"
+      },
+      "source": {
+        "repo": "https://github.com/Trillion-X/tool-registry.git",
+        "path": "tools"
+      },
+      "executable_files": [],
+      "module_requests": "relative"
+    },
     "screen-look": {
       "at": "tools/screen-look",
       "from": {
@@ -2175,7 +2144,7 @@
         "read-data/sync-policies.json": "e817704641c23aef7e7a2ebe691e9d405a249f8b6178fa148b5834e9642c43a7",
         "read-data/workspace-cursor-policy.json": "22fcc3d47e2b7a5c0bcbfbab08ec4c6ff5fa4cebeb15d8307fe5229fd8b07989",
         "show/embed-sdk/README.md": "04ae8f0da673dff587edff99f2db70d5014c6df87d0dc9a3668a4cc66635dcd3",
-        "show/embed-sdk/examples/ethos-live-coaching.mjs": "fc3c2e2bdbdb1f53e174ba10a5a9d6c379b119fd3b6b6c7253369a2732d32d99",
+        "show/embed-sdk/examples/tennis-lesson.mjs": "fc3c2e2bdbdb1f53e174ba10a5a9d6c379b119fd3b6b6c7253369a2732d32d99",
         "show/embed-sdk/package.json": "fe697d1b5b1aafde70e7619e3c424be1d766faf1f75d723b191d9dae9eadd2e8",
         "show/embed-sdk/xdive-embed.d.ts": "576eefbf3b46b647be221bb97a236740a767e0288011b2cba401b74c9386e530",
         "show/embed-sdk/xdive-embed.mjs": "90213e6bbd543496c0ff3f4beedd9a13ceba861901fab8f7bb2c96f8ee01e141",
@@ -2185,6 +2154,58 @@
       "source": {
         "repo": "https://github.com/Trillion-X/tool-registry.git",
         "path": "tools/share-cursors-between-people-and-computers"
+      },
+      "executable_files": [],
+      "module_requests": "relative"
+    },
+    "share-live-data-between-programs": {
+      "at": "tools/share-live-data-between-programs",
+      "from": {
+        "repo": "https://github.com/Trillion-X/tool-registry.git",
+        "path": "tools/share-live-data-between-programs",
+        "commit": "f013b9876afb1cf82d5932cfa8402f9ced2dc192"
+      },
+      "synced": true,
+      "copied_at_commit": "f013b9876afb1cf82d5932cfa8402f9ced2dc192",
+      "copied_at_files_blake3": "81c2731bd506e9209385b340c664a78fb9bf61ef2f0d073bf264deead1d44fa0",
+      "closure_blake3": "992c8b694ab9edb6b6fb1a36eb8f839dfb109f6fb030bda81152f141920bdf8f",
+      "needs_tools": [],
+      "files": {
+        "README.md": "03a7a0b143228e04d0e6b537bc9bfb1165b38db29f17bcb61e3c70551e733628",
+        "do-work/rust/.gitignore": "b5c38918b832f4bf849a93878a46586fe9fd1cc4271011ef78c282bf0ed706d2",
+        "do-work/rust/Cargo.lock": "7af11099ec4d3913d3e34d6c381a52f9c7bd5d3f47da53d88e8dbd64bb870bb4",
+        "do-work/rust/Cargo.toml": "7a80eed435dda3f0ad064b37dd6853c26ed72826d92c64e63af7e421e2ddf0d1",
+        "do-work/rust/examples/watch.rs": "1c7da6ddc7a69e1c9b776e9f81f79fc80509786240d5f31a20668a33235221d3",
+        "do-work/rust/include/share_live_data.h": "8d4c85c1e177e0ba5e32970f2e74eb44712c24731ffbb6591029522680224fa1",
+        "do-work/rust/src/bell.rs": "5b07b92cde5e777b5d02a9f6ace997a8a7d875874c83f9dad6156643daad2443",
+        "do-work/rust/src/c.rs": "f336735e54d295cc5b0fa155080c7bdd1a7f4f80aa837c8fe9651d2b98ce213f",
+        "do-work/rust/src/colour.rs": "e0c9bf255ee4e2beba0b801a48daf867ee5fccc6d25309414a69ff7c6e5da090",
+        "do-work/rust/src/lib.rs": "b11ed3ceb91b53c9b6931202a6573053c809b0d97c543e3dc78864a04f3abedd",
+        "do-work/rust/src/memory.rs": "d1ad2d425a3aaaa040fe7e93ea970c789393132ee946505fb86d0ab14c6456e2",
+        "do-work/rust/src/moves.rs": "4274f258f19efefc56e51f4e48975e3357235a88cdc08653ab2fb8f173897b2b",
+        "do-work/rust/src/pass.rs": "d3f208149ae8693c2479a25c3a42e983a1434f6bbebba7adf7932da8a5235e6c",
+        "do-work/rust/src/picture.rs": "3a767343be0ce75bb2694546cfb731a13ffd60fa55a02ab30d8289910aed5e44",
+        "do-work/rust/src/reader.rs": "f544449aa3f8a96746745e23e01c7bab0cf724bd2ceefe70c0d9d0095abc1dc4",
+        "do-work/rust/src/shape.rs": "52aa0b8e1adb7c459368841773edd2338949365cefff319ed3c0e1bbce886cbf",
+        "do-work/rust/src/small.rs": "32751bd9707b1df97649b318135bc160a48d441fa457f9c6dd03ab10c4560cfa",
+        "do-work/rust/src/writer.rs": "c8de26473f904f4d40e9e92d862e95320b2c6a9f7416c573e0091292e8611ba1",
+        "do-work/rust/tests/board.rs": "576de5d854b6f0fca1fa5acbfca4bde276093dce14bfcc7e9140d36ac0f49104",
+        "do-work/rust/tests/pictures.rs": "0b3513f6b3814d2733cc1172b070754eae2f31db787f05c551171c4d0daf0438",
+        "do-work/share-live-data-swift/Package.swift": "164a7b08cd544b9464cca0123e150807061a531b3376ad4194d42687b2cc363b",
+        "do-work/share-live-data-swift/Sources/CShareLiveData/find_the_library.c": "a1b07cf42e3388fd1ff963e9eeae42f3fc2781a408db7415a5b274e8c69c9e56",
+        "do-work/share-live-data-swift/Sources/CShareLiveData/include/share_live_data.h": "8b98208e4a0f1a0056af9792c643de25970314448b30fca106aca8b7eda93b5b",
+        "do-work/share-live-data-swift/Sources/ShareLiveData/LiveBoard.swift": "a4a6ccef97072f588de35a80d920a74caf5f0005ebf6ddd28d2cb02082d11e21",
+        "do-work/share-live-data-swift/Tests/ShareLiveDataTests/LiveBoardTests.swift": "5e1058ee3889e52b0e44f242dfdde293645ae8bf7e01fcbbade9d0fbc1db93c6",
+        "part.json": "542b9882724ed76246d5d8fbd9a70e1d4bb4ffad8023e109ae91bbca28720244",
+        "test/memory-order/.gitignore": "b5c38918b832f4bf849a93878a46586fe9fd1cc4271011ef78c282bf0ed706d2",
+        "test/memory-order/Cargo.lock": "9f58b8f7c75c7ee9bc94833177cf15e8f08eee9c1c766bdec60301a5e02d80b5",
+        "test/memory-order/Cargo.toml": "97d50469cbebfaf04aaf4991d390409edbfdd9a89dd5a0819d3dccd98d51dfbc",
+        "test/memory-order/src/lib.rs": "28028134b049d7540867f6caf62533ed9d0d28ba9a2fa77596d84f11800130a2",
+        "what-this-tool-does-and-how-to-run-it.json": "e0e3dd7b6d5f6e8d68bedacbb456724d025c487197b57f795be107d06a740670"
+      },
+      "source": {
+        "repo": "https://github.com/Trillion-X/tool-registry.git",
+        "path": "tools/share-live-data-between-programs"
       },
       "executable_files": [],
       "module_requests": "relative"
@@ -2911,37 +2932,6 @@
       "executable_files": [],
       "module_requests": "relative",
       "tree_blake3": "3c5bf1a46bfc7836ad0eb1444347be69e020c434f662c616fdf11b95d9b153e8"
-    },
-    "screen-list-check": {
-      "at": "tools/screen-list-check",
-      "from": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools",
-        "commit": "91f23cca27f283dc334345d89158c1192086b48a",
-        "paths": [
-          "screens/do-work/check-screen-list.mjs",
-          "screens/read-data/screen-list.schema.json",
-          "screens/show/a2ui-messages.mjs",
-          "screens/show/read-screen-list.mjs"
-        ]
-      },
-      "synced": true,
-      "copied_at_commit": "91f23cca27f283dc334345d89158c1192086b48a",
-      "copied_at_files_blake3": "3fe663be343e7282f27e40c9ac2d0fc1b1d3fee71fd384f2a9226007b3645aeb",
-      "closure_blake3": "c3f6b498863017dba00b2ad03c421afd22e99e7541fd515b46d23e081d31a694",
-      "needs_tools": [],
-      "files": {
-        "screens/do-work/check-screen-list.mjs": "2fab9f7f6a9c2a8908cb2682c99b52fb97a77a1b19d7a30429f07ee6a33ca023",
-        "screens/read-data/screen-list.schema.json": "49c430124710db67a5508bb0596a85d19bc228d3b96b2c0c77bdb4cdd2c198ef",
-        "screens/show/a2ui-messages.mjs": "760bcc3b80bd588b43c48bcacdbd40c7f5064865d9f0a4195318194430b3a9a0",
-        "screens/show/read-screen-list.mjs": "d3681e557b994f9c75ae811eed0d90df5eaff3be054f5f8ea57b2734e3f95851"
-      },
-      "source": {
-        "repo": "https://github.com/Trillion-X/tool-registry.git",
-        "path": "tools"
-      },
-      "executable_files": [],
-      "module_requests": "relative"
     }
   },
   "module_requests": "relative",

@@ -162,9 +162,23 @@ public struct StickerSearchResult: Codable, Equatable, Identifiable, Sendable {
     }
 }
 
+/// Who found the GIFs: what its search field and its credit line must read.
+public struct StickerMediaSource: Codable, Equatable, Sendable {
+    public let searchWords: String?
+    public let credit: String?
+
+    enum CodingKeys: String, CodingKey {
+        case searchWords = "search_words"
+        case credit
+    }
+}
+
 private struct StickerSearchEnvelope: Codable {
     let ok: Bool?
     let items: [StickerSearchResult]?
+    /// Why there is nothing to show, in the service's own words.
+    let message: String?
+    let source: StickerMediaSource?
 }
 
 private struct StickerCatalogDocument: Codable {
@@ -342,17 +356,6 @@ public enum StickerCatalog {
                     return d
                 }
             }
-            // Match `~/.xdive/sticker-cache/<file>` when URL points to `/api/stickers/cache/<file>`
-            if let range = key.range(of: "/api/stickers/cache/") {
-                let fname = String(key[range.upperBound...])
-                if !fname.contains("..") && !fname.contains("/") {
-                    let cachePath = FileManager.default.homeDirectoryForCurrentUser
-                        .appendingPathComponent(".xdive/sticker-cache/\(fname)")
-                    if let d = try? Data(contentsOf: cachePath) {
-                        return d
-                    }
-                }
-            }
             if let d = bundledFileData(relFile: key, bundle: resolvedBundle) {
                 return d
             }
@@ -372,6 +375,9 @@ public enum StickerCatalog {
         dataCache[key] = data
     }
 
+    /// Keeps nothing on the disk: what a search finds is not ours to keep.
+    public static let web = URLSession(configuration: .ephemeral)
+
     /// Asynchronously resolves raw image bytes (bundle/local cache first, else HTTP fetch with in-memory cache).
     public static func fetchImageData(for src: String) async -> Data? {
         if let local = rawImageData(for: src) {
@@ -385,7 +391,7 @@ public enum StickerCatalog {
         }
         var req = URLRequest(url: url, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 12)
         req.setValue("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", forHTTPHeaderField: "User-Agent")
-        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+        guard let (data, resp) = try? await web.data(for: req),
               let http = resp as? HTTPURLResponse,
               (200..<300).contains(http.statusCode),
               !data.isEmpty else {
@@ -400,13 +406,10 @@ public enum StickerCatalog {
         guard !clean.isEmpty, !clean.contains("..") else { return nil }
 
         if let readDataDir = resolveReadDataDirectory(bundle: bundle) {
-            let directCandidates = [
-                readDataDir.appendingPathComponent("stickers").appendingPathComponent(clean),
-                readDataDir.appendingPathComponent(clean),
-            ]
-            for url in directCandidates {
-                if let d = try? Data(contentsOf: url) {
-                    return d
+            // Ours were PNGs once, and a sticker placed then still asks for that name.
+            for name in [clean, (clean as NSString).deletingPathExtension + ".webp"] {
+                for folder in [readDataDir.appendingPathComponent("stickers"), readDataDir] {
+                    if let d = try? Data(contentsOf: folder.appendingPathComponent(name)) { return d }
                 }
             }
         }
@@ -654,6 +657,14 @@ public struct StickerPlacement: Identifiable, Equatable, Sendable {
     public var stickerID: String?
     public var mime: String
 
+    public static func isLink(_ src: String) -> Bool {
+        let head = src.drop(while: \.isWhitespace).prefix(8).lowercased()
+        return head.hasPrefix("http:") || head.hasPrefix("https:") || head.hasPrefix("//")
+    }
+
+    /// It has no picture: it shows its words.
+    public var showsWords: Bool { src.isEmpty }
+
     public init(
         id: String = "sticker-\(UUID().uuidString.prefix(8).lowercased())",
         title: String = "Sticker",
@@ -683,8 +694,7 @@ public struct StickerPlacement: Identifiable, Equatable, Sendable {
 
     public static let directEditableKinds: Set<String> = ["sticker", "gif", "meme", "image"]
 
-    /// Parses a canonical board/placed item dictionary returned by daemon `GET /api/items`
-    /// (covering both user-placed and agent-placed stickers, GIFs, and memes).
+    /// Parses a stored board/placed item row, as `sticker.show` carries it.
     public init?(daemonItem dict: [String: Any]) {
         func doubleValue(_ raw: Any?) -> Double? {
             if let d = raw as? Double { return d }
@@ -701,13 +711,18 @@ public struct StickerPlacement: Identifiable, Equatable, Sendable {
         guard !id.isEmpty else { return nil }
 
         let dataObj = (dict["data"] as? [String: Any]) ?? (dict["payload"] as? [String: Any]) ?? [:]
-        let src = (dataObj["src"] as? String)
+        let given = (dataObj["src"] as? String)
             ?? (dataObj["data_uri"] as? String)
             ?? (dataObj["url"] as? String)
             ?? (dict["src"] as? String)
             ?? (dict["url"] as? String)
             ?? ""
-        guard !src.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        // A link is kept only when you or your AI put the sticker there (`own`, which only the service writes), or
+        // when it points at this Mac. Somebody else's is dropped here: asking for it would tell their server where you are.
+        let isKept = dataObj["own"] as? Bool == true || !Self.isLink(given) || URL(string: given)?.host == "127.0.0.1"
+        let src = isKept ? given : ""
+        // A sticker without its picture still stands, with its words.
+        guard kind != "image" || !src.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
 
         let atObj = dict["at"] as? [String: Any]
         let x = doubleValue(dict["x"]) ?? doubleValue(atObj?["x"]) ?? 180
@@ -929,18 +944,14 @@ public enum StickerPasteAndDropHelper {
 
 // MARK: - SwiftUI Frameless Transparent Sticker / Animated GIF View (Screen Look Tokenized)
 
-/// Transparent, draggable, resizable, deletable sticker or animated GIF rendered over a live spatial layer.
-/// Uses `AnimatedMediaLayerView` (`CAKeyframeAnimation` on `CALayer.contents`) for true multi-frame GIF playback.
+/// The hand on one sticker: drag it, resize it, remove it. Its picture is drawn by the screen layer below;
+/// only a sticker that shows its words is drawn here.
 public struct TransparentStickerView: View {
     public let sticker: StickerPlacement
     public var selected: Bool
+    public var hovered: Bool
     public var interactive: Bool
-    /// When `false`, renders a transparent hit-test & hover-chrome shell directly over a WebView-rendered
-    /// sticker so users can hover, drag-move, resize, right-click, or click `✕` without Draw Mode and
-    /// without duplicating drop shadows.
-    public var rendersMediaContent: Bool
     public var onSelect: (() -> Void)?
-    public var onHoverChanged: ((Bool) -> Void)?
     public var onMove: ((CGPoint) -> Void)?
     public var onMoveEnded: ((CGPoint) -> Void)?
     public var onResize: ((CGSize) -> Void)?
@@ -948,7 +959,6 @@ public struct TransparentStickerView: View {
     public var onDelete: (() -> Void)?
     public var onInteractionActiveChanged: ((Bool) -> Void)?
 
-    @ViewState private var hovered = false
     @ViewState private var deleteHovered = false
     @ViewState private var dragStartOrigin: CGPoint?
     @ViewState private var resizeStartSize: CGSize?
@@ -956,10 +966,9 @@ public struct TransparentStickerView: View {
     public init(
         sticker: StickerPlacement,
         selected: Bool = false,
+        hovered: Bool = false,
         interactive: Bool = true,
-        rendersMediaContent: Bool = true,
         onSelect: (() -> Void)? = nil,
-        onHoverChanged: ((Bool) -> Void)? = nil,
         onMove: ((CGPoint) -> Void)? = nil,
         onMoveEnded: ((CGPoint) -> Void)? = nil,
         onResize: ((CGSize) -> Void)? = nil,
@@ -969,10 +978,9 @@ public struct TransparentStickerView: View {
     ) {
         self.sticker = sticker
         self.selected = selected
+        self.hovered = hovered
         self.interactive = interactive
-        self.rendersMediaContent = rendersMediaContent
         self.onSelect = onSelect
-        self.onHoverChanged = onHoverChanged
         self.onMove = onMove
         self.onMoveEnded = onMoveEnded
         self.onResize = onResize
@@ -981,37 +989,19 @@ public struct TransparentStickerView: View {
         self.onInteractionActiveChanged = onInteractionActiveChanged
     }
 
-    private var isAnimatedMedia: Bool {
-        let lowerMime = sticker.mime.lowercased()
-        let lowerSrc = sticker.src.lowercased()
-        return lowerMime == "image/gif"
-            || lowerMime == "image/webp"
-            || lowerSrc.hasSuffix(".gif")
-            || lowerSrc.hasPrefix("data:image/gif")
-            || lowerSrc.hasPrefix("http://")
-            || lowerSrc.hasPrefix("https://")
-    }
-
     public var body: some View {
         let showChrome = interactive && (hovered || selected || dragStartOrigin != nil || resizeStartSize != nil)
 
-        ZStack {
-            if rendersMediaContent {
-                if isAnimatedMedia {
-                    AnimatedMediaLayerView(src: sticker.src, contentGravity: .resizeAspect)
-                        .shadow(color: Color.black.opacity(0.22), radius: 10, y: 5)
-                } else if let nsImage = StickerCatalog.image(for: sticker.src) {
-                    Image(nsImage: nsImage)
-                        .resizable()
-                        .interpolation(.high)
-                        .aspectRatio(contentMode: .fit)
-                        .shadow(color: Color.black.opacity(0.22), radius: 10, y: 5)
-                } else {
-                    AnimatedMediaLayerView(src: sticker.src, contentGravity: .resizeAspect)
-                }
+        Group {
+            if sticker.showsWords {
+                Text(sticker.title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Theme.Palette.ink)
+                    .multilineTextAlignment(.center)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous).fill(Theme.Palette.surface))
             } else {
-                // Micro-alpha hit backing ensures macOS delivers hover & pointer events across the sticker frame
-                // while remaining visually invisible over the underlying rendered sticker.
                 Color.black.opacity(0.001)
             }
         }
@@ -1097,11 +1087,6 @@ public struct TransparentStickerView: View {
             }
         }
         .contentShape(Rectangle())
-        .onHover { inside in
-            guard interactive else { return }
-            hovered = inside
-            onHoverChanged?(inside)
-        }
         .simultaneousGesture(
             TapGesture().onEnded {
                 guard interactive else { return }
@@ -1145,20 +1130,16 @@ public struct TransparentStickerView: View {
 
 // MARK: - Direct On-Screen Sticker Manipulation Without Entering Draw Mode (`StickerOverlayWindow`)
 
-/// Pure, deterministic hit-testing & API routing contract for direct manipulation of placed stickers/memes
-/// without entering Draw Mode. Empty screen areas ALWAYS remain 100% click-through (`ignoresMouseEvents = true`).
+/// Where a placed sticker takes the pointer, and the address that removes it.
 public enum StickerOverlayHitTest {
-    /// Generous margin around each sticker frame so hovering onto the corner `✕` delete pill or resize handle
-    /// never drops pointer capture.
-    public static let defaultChromeMargin: CGFloat = 14
+    /// How far past a sticker's frame its corner buttons stay while you go to them.
+    public static let chromeMargin: CGFloat = 14
 
-    /// Interactive hit rect for a placed sticker/meme in display-local top-left coordinates.
-    public static func interactiveRect(
-        for sticker: StickerPlacement,
-        chromeMargin: CGFloat = defaultChromeMargin
-    ) -> CGRect {
-        let m = max(0, chromeMargin)
-        return CGRect(origin: sticker.origin, size: sticker.size).insetBy(dx: -m, dy: -m)
+    /// The ✕ and the resize dot, where `TransparentStickerView` draws them.
+    public static func chromeButtons(of sticker: StickerPlacement) -> [CGRect] {
+        let frame = CGRect(origin: sticker.origin, size: sticker.size)
+        return [CGRect(x: frame.maxX - 14, y: frame.minY - 8, width: 22, height: 22),
+                CGRect(x: frame.maxX - 9, y: frame.maxY - 9, width: 14, height: 14)]
     }
 
     /// The one map from a desktop point (top-left, shared by every display) to a point on `display`.
@@ -1174,40 +1155,6 @@ public enum StickerOverlayHitTest {
             local.origin = displayPoint(forWorldPoint: sticker.origin, on: display)
             return local
         }
-    }
-
-    /// Topmost placed sticker/meme hit at `pointer` (reverse array order = highest z-order first), or `nil` on empty screen.
-    public static func hitStickerID(
-        at pointer: CGPoint,
-        stickers: [StickerPlacement],
-        chromeMargin: CGFloat = defaultChromeMargin
-    ) -> String? {
-        guard pointer.x.isFinite, pointer.y.isFinite else { return nil }
-        for sticker in stickers.reversed() {
-            if interactiveRect(for: sticker, chromeMargin: chromeMargin).contains(pointer) {
-                return sticker.id
-            }
-        }
-        return nil
-    }
-
-    /// True ONLY when `StickerOverlayWindow` should capture mouse events:
-    /// - Yields completely (`false`) while full Draw Mode is active.
-    /// - Returns `false` whenever there are no placed stickers or the pointer is over empty desktop pixels.
-    /// - Returns `true` when hovering over a placed sticker/meme (or its corner `✕`/resize chrome),
-    ///   actively dragging/resizing a sticker, or holding a sticker context menu open.
-    public static func shouldCaptureMouseEvents(
-        pointer: CGPoint,
-        stickers: [StickerPlacement],
-        isDraggingOrResizing: Bool,
-        isDrawModeActive: Bool,
-        hasContextMenuOpen: Bool = false,
-        chromeMargin: CGFloat = defaultChromeMargin
-    ) -> Bool {
-        if isDrawModeActive { return false }
-        guard !stickers.isEmpty else { return false }
-        if isDraggingOrResizing || hasContextMenuOpen { return true }
-        return hitStickerID(at: pointer, stickers: stickers, chromeMargin: chromeMargin) != nil
     }
 
     /// Converts AppKit global screen coordinates (bottom-left origin) into display-local top-left coordinates
@@ -1228,6 +1175,47 @@ public enum StickerOverlayHitTest {
         allowed.insert(charactersIn: "-._~")
         let encoded = trimmedID.addingPercentEncoding(withAllowedCharacters: allowed) ?? trimmedID
         return URL(string: "\(trimmedBase)/api/items/\(encoded)")
+    }
+}
+
+/// Where a sticker's picture has something in it, so that only that takes the pointer.
+struct StickerPicture {
+    private static let edge = 128.0
+    /// Nil: the whole frame (words, or a picture that could not be read).
+    private var grid: (width: Int, height: Int, alpha: [UInt8])?
+
+    init(_ data: Data?) {
+        guard let data else { return }
+        var frames = AnimatedImageFrames.extract(from: data)?.frames ?? []
+        if frames.isEmpty, let whole = NSImage(data: data)?.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            frames = [whole]  // a drawing (SVG) has no frames to read
+        }
+        guard let first = frames.first else { return }
+        let scale = Self.edge / Double(max(first.width, first.height))
+        let width = max(1, Int(Double(first.width) * scale)), height = max(1, Int(Double(first.height) * scale))
+        guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                                      space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return }
+        // Every frame of a moving picture counts, so it never slips out from under the pointer.
+        for frame in frames { context.draw(frame, in: CGRect(x: 0, y: 0, width: width, height: height)) }
+        guard let bytes = context.data?.assumingMemoryBound(to: UInt8.self) else { return }
+        grid = (width, height, (0 ..< width * height).map { bytes[$0 * 4 + 3] })
+    }
+
+    /// `point` is in the same space as `sticker.origin`. Undoes the sticker's turn, then the fit of the picture in its frame.
+    func covers(_ point: CGPoint, of sticker: StickerPlacement) -> Bool {
+        let size = sticker.size, angle = sticker.rotationDegrees * .pi / 180
+        let dx = point.x - sticker.origin.x - size.width / 2, dy = point.y - sticker.origin.y - size.height / 2
+        let x = dx * cos(angle) + dy * sin(angle), y = dy * cos(angle) - dx * sin(angle)
+        var fitted = size
+        if let grid {
+            let scale = min(size.width / CGFloat(grid.width), size.height / CGFloat(grid.height))
+            fitted = CGSize(width: CGFloat(grid.width) * scale, height: CGFloat(grid.height) * scale)
+        }
+        let u = x / fitted.width + 0.5, v = y / fitted.height + 0.5
+        guard u >= 0, u < 1, v >= 0, v < 1 else { return false }
+        guard let grid else { return true }
+        return grid.alpha[Int(v * CGFloat(grid.height)) * grid.width + Int(u * CGFloat(grid.width))] > 25
     }
 }
 
@@ -1300,22 +1288,22 @@ public final class StickerOverlayWindow: NSPanel {
     }
 }
 
-/// Manages direct on-screen sticker/meme manipulation (`StickerOverlayWindow`) across all displays,
-/// keeping empty desktop areas 100% click-through and synchronizing moves, resizes, and deletions
-/// (`DELETE /api/items/:id`) with `xdive-daemon` and `ScreenLayerHostController`.
+/// The stickers on the screen, as the service pushes them (`sticker.show`, `sticker.clear`), and the hand on them:
+/// move, resize and remove without Draw Mode. Everything it needs exists only while a sticker is there: a window on
+/// each display that has one, and the pointer monitors. With none there is no window, timer, monitor or question.
 @MainActor
 public final class StickerDirectOverlayController: ObservableObject {
     public typealias HTTPTransport = (_ request: URLRequest) async throws -> (Data, Int)
 
     public static let shared = StickerDirectOverlayController()
 
-    @Published public var stickers: [StickerPlacement] = []
-    /// Stickers on these layers aren't drawn, so they can't be clicked either.
-    @Published public var hiddenLayers: Set<String> = []
-    public var visibleStickers: [StickerPlacement] { stickers.filter { !hiddenLayers.contains($0.layer) } }
+    @Published public var stickers: [StickerPlacement] = [] { didSet { settle() } }
+    /// Whose stickers you want to see. The others aren't drawn, so they can't be clicked either.
+    @Published public var shows: (_ maker: String) -> Bool = { _ in true } { didSet { settle() } }
+    public var visibleStickers: [StickerPlacement] { stickers.filter { shows($0.madeBy) } }
     @Published public var selectedStickerID: String?
     @Published public var hoveredStickerID: String?
-    @Published public var isInteracting: Bool = false
+    @Published public var isInteracting: Bool = false { didSet { if !isInteracting { settle() } } }
 
     public var daemonBaseURL: String = "http://127.0.0.1:8765"
     public var actorID: String = "actor:me"
@@ -1325,11 +1313,25 @@ public final class StickerDirectOverlayController: ObservableObject {
     public var onLocalResize: ((String, CGSize) -> Void)?
 
     public private(set) var windows: [StickerOverlayWindow] = []
+    private(set) var monitors: [Any] = []
+    private(set) var screenObserver: NSObjectProtocol?
     private let transport: HTTPTransport
-    private var hitTestTimer: Timer?
-    private var syncTimer: Timer?
-    private var isStarted: Bool = false
-    private var screenObserver: NSObjectProtocol?
+
+    /// What this Mac is asked. Tests answer for it.
+    var displays: () -> [DisplayGeometry] = { Displays.all() }
+    var pointer: () -> CGPoint = { NSEvent.mouseLocation }
+    var isPressed: () -> Bool = { NSEvent.pressedMouseButtons != 0 }
+    var fetch: (String) async -> Data? = { await StickerCatalog.fetchImageData(for: $0) }
+    /// What a click would press in the app underneath, at a point in Quartz coordinates.
+    var controlBeneath: (CGPoint) async -> CGRect? = { point in
+        let screens = await CursorDesk.screensNow()
+        return await Task.detached(priority: .userInitiated) { CursorDesk.now(screens: screens, asking: [point]).controls.first }.value
+    }
+
+    private var pictures: [String: StickerPicture] = [:]
+    private var fetching: Set<String> = []
+    private var beneath: (at: CGPoint, control: CGRect?)?
+    private(set) var isAsking = false
 
     public init(
         daemonBaseURL: String = "http://127.0.0.1:8765",
@@ -1369,104 +1371,216 @@ public final class StickerDirectOverlayController: ObservableObject {
         }
     }
 
-    public func start() {
-        guard !isStarted else {
-            Task { [weak self] in await self?.refreshFromDaemon() }
+    // MARK: What the service says
+
+    /// `sticker.show`: one that is new or has changed, as its whole stored row.
+    public func show(_ row: [String: Any]) {
+        guard let sticker = StickerPlacement(daemonItem: row) else {
+            clear(id: row["item_id"] as? String ?? row["id"] as? String ?? "")
             return
         }
-        isStarted = true
-        rebuildWindows()
-
-        screenObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.rebuildWindows()
-            }
-        }
-
-        // 30Hz lightweight pointer hit-test; stays idle & 100% click-through whenever `stickers` is empty.
-        hitTestTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.updatePointerCapture()
-            }
-        }
-        if let hitTestTimer {
-            RunLoop.main.add(hitTestTimer, forMode: .common)
-        }
-
-        // Periodic sync picks up agent-placed stickers & memes automatically without requiring Draw Mode.
-        syncTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                await self?.refreshFromDaemon()
-            }
-        }
-        if let syncTimer {
-            RunLoop.main.add(syncTimer, forMode: .common)
-        }
-
-        Task { [weak self] in
-            await self?.refreshFromDaemon()
-        }
+        if isInteracting && sticker.id == selectedStickerID { return }  // it is under your hand
+        upsertLocalSticker(sticker)
     }
 
-    public func stop() {
-        isStarted = false
-        hitTestTimer?.invalidate()
-        hitTestTimer = nil
-        syncTimer?.invalidate()
-        syncTimer = nil
-        if let screenObserver {
-            NotificationCenter.default.removeObserver(screenObserver)
-            self.screenObserver = nil
-        }
-        for win in windows {
-            win.orderOut(nil)
-            OwnWindows.set(win.windowNumber, ignoresMouseEvents: false)
-        }
-        windows = []
+    /// `sticker.clear`.
+    public func clear(id: String) {
+        guard stickers.contains(where: { $0.id == id }) else { return }
+        if selectedStickerID == id { selectedStickerID = nil }
+        if hoveredStickerID == id { hoveredStickerID = nil }
+        stickers.removeAll { $0.id == id }
     }
 
-    public func rebuildWindows() {
-        for win in windows {
-            win.orderOut(nil)
-            OwnWindows.set(win.windowNumber, ignoresMouseEvents: false)
-        }
-        let displays = Displays.all()
-        let mainH = CGDisplayBounds(CGMainDisplayID()).height
-        windows = displays.map { display in
-            let win = StickerOverlayWindow(display: display, mainHeight: mainH)
-            win.onDeleteKey = { [weak self] in
-                Task { @MainActor [weak self] in
-                    _ = await self?.deleteSelectedSticker()
-                }
-            }
-            win.onEscapeKey = { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.selectedStickerID = nil
-                }
-            }
-            let root = StickerDirectOverlaySurfaceView(controller: self, display: display)
-            let hosting = NSHostingView(rootView: ScreenOpener.open("screen:xdive/sticker-overlay") { root })
-            hosting.autoresizingMask = [.width, .height]
-            hosting.frame = CGRect(origin: .zero, size: win.frame.size)
-            win.contentView = hosting
-            win.orderFrontRegardless()
-            OwnWindows.set(win.windowNumber, ignoresMouseEvents: win.ignoresMouseEvents)
-            return win
-        }
+    /// A session says all its stickers itself, so none from before it is kept.
+    public func clearAll() {
+        guard !stickers.isEmpty else { return }
+        (selectedStickerID, hoveredStickerID, isInteracting) = (nil, nil, false)
+        stickers = []
     }
 
     public func upsertLocalSticker(_ sticker: StickerPlacement) {
         if let idx = stickers.firstIndex(where: { $0.id == sticker.id }) {
-            stickers[idx] = sticker
+            if stickers[idx] != sticker { stickers[idx] = sticker }
         } else {
             stickers.append(sticker)
         }
+    }
+
+    // MARK: Windows and monitors, only while there is something to hold
+
+    private func settle() {
+        let shown = visibleStickers
+        func touches(_ display: DisplayGeometry) -> Bool {
+            let screen = CGRect(x: display.x, y: display.y, width: display.widthPt, height: display.heightPt)
+            return shown.contains { CGRect(origin: $0.origin, size: $0.size).intersects(screen) }
+        }
+        if !isInteracting {  // the window you are dragging in stays until you let go
+            for window in windows where !touches(window.display) { close(window) }
+        }
+        for display in shown.isEmpty ? [] : displays() where touches(display) && !windows.contains(where: { $0.display == display }) {
+            windows.append(open(display))
+        }
+        pictures = pictures.filter { src, _ in stickers.contains { $0.src == src } }
+        watch(!shown.isEmpty)
         updatePointerCapture()
     }
+
+    private func open(_ display: DisplayGeometry) -> StickerOverlayWindow {
+        let win = StickerOverlayWindow(display: display, mainHeight: CGDisplayBounds(CGMainDisplayID()).height)
+        win.onDeleteKey = { [weak self] in
+            Task { @MainActor [weak self] in
+                _ = await self?.deleteSelectedSticker()
+            }
+        }
+        win.onEscapeKey = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.selectedStickerID = nil
+            }
+        }
+        let root = StickerDirectOverlaySurfaceView(controller: self, display: display)
+        let hosting = NSHostingView(rootView: ScreenOpener.open("screen:xdive/sticker-overlay") { root })
+        hosting.autoresizingMask = [.width, .height]
+        hosting.frame = CGRect(origin: .zero, size: win.frame.size)
+        // While the window holds the pointer, its own moves must reach us to let it go again.
+        hosting.addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .activeAlways, .inVisibleRect], owner: hosting))
+        win.contentView = hosting
+        win.orderFrontRegardless()
+        OwnWindows.set(win.windowNumber, ignoresMouseEvents: win.ignoresMouseEvents)
+        return win
+    }
+
+    private func close(_ window: StickerOverlayWindow) {
+        window.orderOut(nil)
+        OwnWindows.set(window.windowNumber, ignoresMouseEvents: false)
+        window.contentView = nil
+        windows.removeAll { $0 === window }
+    }
+
+    private func watch(_ on: Bool) {
+        if on && monitors.isEmpty {
+            let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+            monitors = [
+                NSEvent.addGlobalMonitorForEvents(matching: moves.union(.leftMouseUp)) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.updatePointerCapture() }
+                },
+                NSEvent.addLocalMonitorForEvents(matching: moves) { [weak self] event in
+                    MainActor.assumeIsolated { self?.updatePointerCapture() }
+                    return event
+                },
+            ].compactMap { $0 }
+            screenObserver = NotificationCenter.default.addObserver(
+                forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+            ) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    for window in self.windows { self.close(window) }
+                    self.settle()
+                }
+            }
+        } else if !on {
+            monitors.forEach(NSEvent.removeMonitor)
+            monitors = []
+            if let screenObserver { NotificationCenter.default.removeObserver(screenObserver) }
+            screenObserver = nil
+        }
+    }
+
+    // MARK: The pointer
+
+    /// A window takes the pointer only on a sticker's own picture or its buttons, and lets it through everywhere else.
+    public func updatePointerCapture() {
+        let pressed = isPressed()
+        if isInteracting && !pressed {
+            isInteracting = false  // settles, which comes back here
+            return
+        }
+        let point = pointer(), drawing = isDrawModeActive()
+        var hovered: String?
+        var isOnOne = false
+        for window in windows {
+            var takes = false
+            if !drawing && window.frame.contains(point) {
+                let at = StickerOverlayHitTest.localPointer(appKitMouseLocation: point, windowFrame: window.frame)
+                let here = StickerOverlayHitTest.localStickers(visibleStickers, on: window.display)
+                if let on = here.last(where: { covers($0, at) }) {  // the last drawn is on top
+                    (hovered, takes) = (on.id, true)
+                } else if let near = here.last(where: { sticker in
+                    let reach = CGRect(origin: sticker.origin, size: sticker.size)
+                        .insetBy(dx: -StickerOverlayHitTest.chromeMargin, dy: -StickerOverlayHitTest.chromeMargin)
+                    return (sticker.id == hoveredStickerID || sticker.id == selectedStickerID) && reach.contains(at)
+                }) {
+                    // Its buttons stay while you go to them, and take only their own spot.
+                    hovered = near.id
+                    takes = StickerOverlayHitTest.chromeButtons(of: near).contains { $0.contains(at) }
+                }
+            }
+            if takes {
+                isOnOne = true
+                takes = mayTake(window, at: point, pressed: pressed)
+            }
+            window.applyPointerCapture(takes || (isInteracting && !drawing))
+            if !takes && window.isKeyWindow { window.resignKey() }
+        }
+        if !isOnOne { beneath = nil }
+        if hoveredStickerID != hovered { hoveredStickerID = hovered }
+    }
+
+    /// The app underneath comes first: a drag that began elsewhere passes over, and what can be pressed there stays its own.
+    private func mayTake(_ window: StickerOverlayWindow, at point: CGPoint, pressed: Bool) -> Bool {
+        if isInteracting { return true }
+        let isTaking = !window.ignoresMouseEvents
+        if pressed && !isTaking { return false }
+        let at = CGPoint(x: point.x, y: CGDisplayBounds(CGMainDisplayID()).height - point.y)
+        if beneath?.control?.contains(at) == true { return false }
+        if beneath.map({ hypot(at.x - $0.at.x, at.y - $0.at.y) > 4 }) ?? true { ask(at) }
+        // Where nothing was last found it is yours while the next answer comes; before the first one it is not.
+        return beneath != nil && beneath?.control == nil ? true : isTaking
+    }
+
+    private func ask(_ point: CGPoint) {
+        guard !isAsking else { return }
+        isAsking = true
+        Task { [weak self] in
+            guard let self else { return }
+            let control = await self.controlBeneath(point)
+            self.isAsking = false
+            self.beneath = (point, control)
+            self.updatePointerCapture()
+        }
+    }
+
+    private func covers(_ sticker: StickerPlacement, _ point: CGPoint) -> Bool {
+        let size = sticker.size
+        // Far from it, its picture is neither read nor asked for.
+        guard hypot(point.x - sticker.origin.x - size.width / 2, point.y - sticker.origin.y - size.height / 2)
+                <= hypot(size.width, size.height) / 2 else { return false }
+        return picture(of: sticker)?.covers(point, of: sticker) ?? false
+    }
+
+    /// Nil while a picture of your own is on its way from its link.
+    private func picture(of sticker: StickerPlacement) -> StickerPicture? {
+        if sticker.showsWords { return StickerPicture(nil) }
+        let src = sticker.src
+        if let known = pictures[src] { return known }
+        let data = StickerCatalog.rawImageData(for: src)
+        if data == nil && StickerPlacement.isLink(src) {
+            if fetching.insert(src).inserted {
+                Task { [weak self] in
+                    guard let self else { return }
+                    let data = await self.fetch(src)
+                    self.pictures[src] = StickerPicture(data)
+                    self.fetching.remove(src)
+                    self.updatePointerCapture()
+                }
+            }
+            return nil
+        }
+        let picture = StickerPicture(data)
+        pictures[src] = picture
+        return picture
+    }
+
+    // MARK: Moving, resizing and removing
 
     public func moveSticker(id: String, to origin: CGPoint, commitToDaemon: Bool = false) {
         guard let idx = stickers.firstIndex(where: { $0.id == id }) else { return }
@@ -1502,12 +1616,9 @@ public final class StickerDirectOverlayController: ObservableObject {
         let trimmed = id.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return false }
 
-        stickers.removeAll { $0.id == trimmed }
-        if selectedStickerID == trimmed { selectedStickerID = nil }
-        if hoveredStickerID == trimmed { hoveredStickerID = nil }
+        clear(id: trimmed)
         isInteracting = false
         onLocalRemove?(trimmed)
-        updatePointerCapture()
 
         guard let url = StickerOverlayHitTest.deleteItemURL(daemonBaseURL: daemonBaseURL, itemID: trimmed) else {
             return false
@@ -1528,33 +1639,6 @@ public final class StickerDirectOverlayController: ObservableObject {
     public func deleteSelectedSticker() async -> Bool {
         guard let target = selectedStickerID ?? hoveredStickerID else { return false }
         return await deleteSticker(id: target)
-    }
-
-    /// Syncs all placed stickers/memes (including agent-placed items) from daemon `GET /api/items`.
-    public func refreshFromDaemon() async {
-        guard !isInteracting else { return }
-        let base = daemonBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        guard let url = URL(string: "\(base)/api/items") else { return }
-        var req = URLRequest(url: url, timeoutInterval: 4)
-        req.httpMethod = "GET"
-        do {
-            let (data, status) = try await transport(req)
-            guard (200..<300).contains(status),
-                  let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let rawItems = json["items"] as? [[String: Any]] else {
-                return
-            }
-            let parsed = rawItems.compactMap(StickerPlacement.init(daemonItem:))
-            if !isInteracting && parsed != stickers {
-                stickers = parsed
-                if let sel = selectedStickerID, !parsed.contains(where: { $0.id == sel }) {
-                    selectedStickerID = nil
-                }
-                updatePointerCapture()
-            }
-        } catch {
-            // Daemon temporarily offline; preserve local state without disrupting user.
-        }
     }
 
     public func sendMoveToDaemon(id: String, origin: CGPoint) async {
@@ -1591,28 +1675,6 @@ public final class StickerDirectOverlayController: ObservableObject {
         _ = try? await transport(req)
     }
 
-    public func updatePointerCapture(appKitMouseLocation: CGPoint = NSEvent.mouseLocation) {
-        if isInteracting && NSEvent.pressedMouseButtons == 0 {
-            isInteracting = false
-        }
-        let drawActive = isDrawModeActive()
-        for win in windows {
-            let localPt = StickerOverlayHitTest.localPointer(
-                appKitMouseLocation: appKitMouseLocation,
-                windowFrame: win.frame
-            )
-            let capture = StickerOverlayHitTest.shouldCaptureMouseEvents(
-                pointer: localPt,
-                stickers: StickerOverlayHitTest.localStickers(visibleStickers, on: win.display),
-                isDraggingOrResizing: isInteracting,
-                isDrawModeActive: drawActive
-            )
-            win.applyPointerCapture(capture)
-            if !capture && win.isKeyWindow {
-                win.resignKey()
-            }
-        }
-    }
 }
 
 private struct StickerDirectOverlaySurfaceView: View {
@@ -1629,20 +1691,13 @@ private struct StickerDirectOverlaySurfaceView: View {
                 TransparentStickerView(
                     sticker: sticker,
                     selected: controller.selectedStickerID == sticker.id,
+                    hovered: controller.hoveredStickerID == sticker.id,
                     interactive: !controller.isDrawModeActive(),
-                    rendersMediaContent: false,
                     onSelect: {
                         controller.selectedStickerID = sticker.id
                         if let win = controller.windows.first(where: { $0.display.id == display.id }) {
                             win.applyPointerCapture(true)
                             win.makeKey()
-                        }
-                    },
-                    onHoverChanged: { inside in
-                        if inside {
-                            controller.hoveredStickerID = sticker.id
-                        } else if controller.hoveredStickerID == sticker.id {
-                            controller.hoveredStickerID = nil
                         }
                     },
                     onMove: { nextOrigin in
@@ -1709,6 +1764,8 @@ public final class StickerMediaPickerModel: ObservableObject {
     @Published public var remoteResults: [StickerSearchResult] = []
     @Published public var isLoading: Bool = false
     @Published public var errorMessage: String?
+    /// Who the GIFs shown now are from.
+    @Published public private(set) var source: StickerMediaSource?
 
     public let daemonBaseURL: String
     private let dataLoader: (URL) async throws -> (Data, URLResponse)
@@ -1718,7 +1775,7 @@ public final class StickerMediaPickerModel: ObservableObject {
     public init(
         daemonBaseURL: String = "http://127.0.0.1:8765",
         dataLoader: @escaping (URL) async throws -> (Data, URLResponse) = { url in
-            try await URLSession.shared.data(from: url)
+            try await StickerCatalog.web.data(from: url)
         }
     ) {
         self.daemonBaseURL = daemonBaseURL
@@ -1790,7 +1847,8 @@ public final class StickerMediaPickerModel: ObservableObject {
             }
             let decoded = try JSONDecoder().decode(StickerSearchEnvelope.self, from: data)
             remoteResults = decoded.items ?? []
-            errorMessage = nil
+            source = decoded.source ?? (kind == StickerMediaPickerTab.gifs.rawValue ? source : nil)
+            errorMessage = remoteResults.isEmpty ? decoded.message : nil
             isLoading = false
         } catch {
             if !Task.isCancelled, fetchGeneration == generation {
@@ -1814,30 +1872,11 @@ public final class StickerMediaPickerModel: ObservableObject {
     }
 }
 
-/// Native 4-tab GIF, Meme, Y2K 3D & Unhinged Sticker picker styled with canonical Screen Look segmented control
-/// (matching `SettingsSegmentedControl` in `Live share`: recessed neutral track + lifted `TactileButtonFace` thumb,
-/// exact concentric radii, zero bright-red accent fill, zero unexpected synthetic click sounds).
+/// Finds GIFs, memes and our own stickers, and puts the one you press on the layer.
 public struct StickerGifMemePickerView: View {
-    /// Canonical Screen Look segmented-control geometry matching `SettingsSegmentedControl` verbatim.
-    public enum MediaPickerTabBarMetrics {
-        public static let trackInset: CGFloat = 2
-        public static let segmentSpacing: CGFloat = 2
-        public static let trackHeight: CGFloat = 28
-        public static let thumbHeight: CGFloat = 24
-        public static var trackCornerRadius: CGFloat { Theme.Radius.button }
-        public static var thumbCornerRadius: CGFloat {
-            Theme.Radius.concentricInner(outer: trackCornerRadius, inset: trackInset)
-        }
-        public static let usesRedAccentFill: Bool = false
-    }
-
     @StateObject private var model: StickerMediaPickerModel
     public let onSelectSticker: (StickerCatalogEntry) -> Void
     public let onSelectRemoteMedia: (StickerSearchResult) -> Void
-
-    @ViewState private var hoveredTab: StickerMediaPickerTab?
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.isEnabled) private var isEnabled
 
     private let columns = [
         GridItem(.adaptive(minimum: 74, maximum: 92), spacing: 8),
@@ -1853,199 +1892,161 @@ public struct StickerGifMemePickerView: View {
         self.onSelectRemoteMedia = onSelectRemoteMedia
     }
 
-    private var tabs: some View {
-        let isDark = colorScheme == .dark
-        let trackInset = MediaPickerTabBarMetrics.trackInset
-        let trackShape = RoundedRectangle(cornerRadius: MediaPickerTabBarMetrics.trackCornerRadius, style: .continuous)
-        let thumbRadius = MediaPickerTabBarMetrics.thumbCornerRadius
-        return HStack(spacing: MediaPickerTabBarMetrics.segmentSpacing) {
-                ForEach(StickerMediaPickerTab.allCases) { tab in
-                    tabButton(tab)
-                }
-            }
-            .padding(trackInset)
-            .frame(height: MediaPickerTabBarMetrics.trackHeight)
-            .background(
-                trackShape.fill((isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055)) as Color)
-            )
-            .overlay(
-                trackShape.strokeBorder((isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.06)) as Color, lineWidth: 0.5)
-            )
-            .opacity(isEnabled ? 1.0 : 0.5)
-            .animation(Theme.Motion.snappy, value: model.selectedTab)
-
-    }
-    private var searching: some View {
-            // Live search input
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11.5, weight: .medium))
-                    .foregroundStyle(Theme.Palette.ink3)
-                TextField("Search GIFs, memes, stickers...", text: $model.searchQuery)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.Palette.ink)
-                    .onChange(of: model.searchQuery) { _, _ in
-                        model.scheduleFetch(immediate: false)
-                    }
-                if !model.searchQuery.isEmpty {
-                    ScreenLookTactileButton(
-                        symbol: "xmark",
-                        variant: .subtle,
-                        accessibilityLabelText: "Clear search",
-                        action: {
-                            model.searchQuery = ""
-                            model.scheduleFetch(immediate: true)
-                        }
-                    )
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                    .fill(Theme.Palette.glassWell)
-            )
-
-    }
-    private var grid: some View {
-        let tileMediaRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 5)
-        return ScrollView(.vertical, showsIndicators: true) {
-                if model.selectedTab.isRemoteTab {
-                    if model.isLoading {
-                        HStack(spacing: 8) {
-                            ProgressView().controlSize(.small)
-                            Text("Loading \(model.selectedTab == .gifs ? "animated GIFs" : "viral memes")...")
-                                .font(.system(size: 11.5))
-                                .foregroundStyle(Theme.Palette.ink3)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 120)
-                    } else if model.remoteResults.isEmpty {
-                        let q = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                        Text(model.errorMessage ?? (q.isEmpty ? "No results." : "No results for \"\(q)\"."))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(Theme.Palette.ink3)
-                            .frame(maxWidth: .infinity, minHeight: 120)
-                    } else {
-                        LazyVGrid(columns: columns, spacing: 8) {
-                            ForEach(model.remoteResults) { item in
-                                Button {
-                                    onSelectRemoteMedia(item)
-                                } label: {
-                                    VStack(spacing: 4) {
-                                        AnimatedMediaLayerView(
-                                            src: item.previewURL.isEmpty ? item.url : item.previewURL,
-                                            contentGravity: item.kind == "gif" ? .resizeAspectFill : .resizeAspect
-                                        )
-                                        .frame(height: 60)
-                                        .clipShape(RoundedRectangle(cornerRadius: tileMediaRadius, style: .continuous))
-                                        Text(item.title)
-                                            .font(.system(size: 10, weight: .medium))
-                                            .foregroundStyle(Theme.Palette.ink2)
-                                            .lineLimit(1)
-                                    }
-                                    .padding(5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                                            .fill(Theme.Palette.glassWell)
-                                    )
-                                }
-                                .buttonStyle(.plain)
-                                .xdiveTooltip("Drop \"\(item.title)\" onto active layer")
-                            }
-                        }
-                    }
-                } else {
-                    let items = model.filteredLocalEntries()
-                    LazyVGrid(columns: columns, spacing: 8) {
-                        ForEach(items) { entry in
-                            Button {
-                                onSelectSticker(entry)
-                            } label: {
-                                VStack(spacing: 4) {
-                                    if let img = StickerCatalog.image(for: entry) {
-                                        Image(nsImage: img)
-                                            .resizable()
-                                            .interpolation(.high)
-                                            .aspectRatio(contentMode: .fit)
-                                            .frame(width: 54, height: 54)
-                                    }
-                                    Text(entry.label)
-                                        .font(.system(size: 10, weight: .medium))
-                                        .foregroundStyle(Theme.Palette.ink2)
-                                        .lineLimit(1)
-                                }
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 6)
-                                .padding(.horizontal, 4)
-                                .background(
-                                    RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-                                        .fill(Theme.Palette.glassWell)
-                                )
-                            }
-                            .buttonStyle(.plain)
-                            .xdiveTooltip("Drop \"\(entry.label)\" onto active layer")
-                        }
-                    }
-                }
-            }
-            .frame(height: 236)
-
-    }
-
-    private func tabButton(_ tab: StickerMediaPickerTab) -> some View {
-        let isDark: Bool = colorScheme == .dark
-        let thumbRadius: CGFloat = MediaPickerTabBarMetrics.thumbCornerRadius
-        let quiet: Color = isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)
-        let ink: Color = model.selectedTab == tab ? Theme.Palette.ink : Theme.Palette.ink2
-                    let isSelected = model.selectedTab == tab
-                    let isHovered = hoveredTab == tab
-                    return Button {
-                        withAnimation(Theme.Motion.snappy) {
-                            model.selectTab(tab)
-                        }
-                    } label: {
-                        Text(tab.title)
-                            .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                            .foregroundStyle(ink)
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity)
-                            .frame(height: MediaPickerTabBarMetrics.thumbHeight)
-                            .background {
-                                if isSelected {
-                                    TactileButtonFace(primary: false, pressed: false, cornerRadius: thumbRadius)
-                                } else if isHovered && isEnabled {
-                                    RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
-                                        .fill(quiet)
-                                }
-                            }
-                            .contentShape(RoundedRectangle(cornerRadius: thumbRadius, style: .continuous))
-                    }
-                    .buttonStyle(TactilePressStyle())
-                    .onHover { over in
-                        hoveredTab = over ? tab : (hoveredTab == tab ? nil : hoveredTab)
-                    }
-                    .accessibilityLabel("Media picker: \(tab.title)")
-                    .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
     public var body: some View {
-        let isDark = colorScheme == .dark
-        let trackInset = MediaPickerTabBarMetrics.trackInset
-        let trackShape = RoundedRectangle(cornerRadius: MediaPickerTabBarMetrics.trackCornerRadius, style: .continuous)
-        let thumbRadius = MediaPickerTabBarMetrics.thumbCornerRadius
-        let tileMediaRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 5)
-
         VStack(alignment: .leading, spacing: 10) {
             tabs
-            searching
-            grid
-            Text("1-click drop onto live layer · Hover any sticker on screen to drag, resize, or click ✕ · Drag .gif/.png/.webp or ⌘V")
+            searchField
+            ScrollView(.vertical, showsIndicators: true) { results }
+                .frame(height: 236)
+
+            // The sources ask for their name wherever their pictures are.
+            if model.selectedTab == .gifs, !model.remoteResults.isEmpty, let credit = model.source?.credit {
+                Text(credit)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(Theme.Palette.ink3)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
+
+            Text("Click one and it's on your screen. Point at it there to move it, change its size or take it off.")
                 .font(.system(size: 10.5))
                 .foregroundStyle(Theme.Palette.ink3)
         }
         .onAppear {
             model.scheduleFetch(immediate: true)
         }
+    }
+
+    private var well: some View {
+        RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
+            .fill(Theme.Palette.glassWell)
+    }
+
+    private var tabs: some View {
+        ScreenLookSegmentedControl(selection: Binding(get: { model.selectedTab }, set: { model.selectTab($0) }),
+                                   options: StickerMediaPickerTab.allCases.map { (value: $0, label: $0.title) }, accessibilityLabel: "Media picker")
+    }
+
+    // MARK: The search
+
+    private var searchWords: String {
+        (model.selectedTab == .gifs ? model.source?.searchWords : nil) ?? "Search GIFs, memes, stickers..."
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11.5, weight: .medium))
+                .foregroundStyle(Theme.Palette.ink3)
+            TextField(searchWords, text: $model.searchQuery)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.Palette.ink)
+                .onChange(of: model.searchQuery) { _, _ in
+                    model.scheduleFetch(immediate: false)
+                }
+            if !model.searchQuery.isEmpty {
+                ScreenLookTactileButton(
+                    symbol: "xmark",
+                    variant: .subtle,
+                    accessibilityLabelText: "Clear search",
+                    action: {
+                        model.searchQuery = ""
+                        model.scheduleFetch(immediate: true)
+                    }
+                )
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(well)
+    }
+
+    // MARK: What was found
+
+    @ViewBuilder
+    private var results: some View {
+        if !model.selectedTab.isRemoteTab {
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(model.filteredLocalEntries()) { entry in
+                    ownTile(entry)
+                }
+            }
+        } else if model.isLoading {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text("Loading \(model.selectedTab == .gifs ? "animated GIFs" : "viral memes")...")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Theme.Palette.ink3)
+            }
+            .frame(maxWidth: .infinity, minHeight: 120)
+        } else if model.remoteResults.isEmpty {
+            Text(nothingFound)
+                .multilineTextAlignment(.center)
+                .font(.system(size: 11.5))
+                .foregroundStyle(Theme.Palette.ink3)
+                .frame(maxWidth: .infinity, minHeight: 120)
+        } else {
+            LazyVGrid(columns: columns, spacing: 8) {
+                ForEach(model.remoteResults) { item in
+                    foundTile(item)
+                }
+            }
+        }
+    }
+
+    private var nothingFound: String {
+        let q = model.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        return model.errorMessage ?? (q.isEmpty ? "No results." : "No results for \"\(q)\".")
+    }
+
+    private func name(_ words: String) -> some View {
+        Text(words)
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(Theme.Palette.ink2)
+            .lineLimit(1)
+    }
+
+    private func foundTile(_ item: StickerSearchResult) -> some View {
+        let mediaRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 5)
+        return Button {
+            onSelectRemoteMedia(item)
+        } label: {
+            VStack(spacing: 4) {
+                AnimatedMediaLayerView(
+                    src: item.previewURL.isEmpty ? item.url : item.previewURL,
+                    contentGravity: item.kind == "gif" ? .resizeAspectFill : .resizeAspect
+                )
+                .frame(height: 60)
+                .clipShape(RoundedRectangle(cornerRadius: mediaRadius, style: .continuous))
+                name(item.title)
+            }
+            .padding(5)
+            .background(well)
+        }
+        .buttonStyle(.plain)
+        .xdiveTooltip("Put \"\(item.title)\" on the screen")
+    }
+
+    private func ownTile(_ entry: StickerCatalogEntry) -> some View {
+        Button {
+            onSelectSticker(entry)
+        } label: {
+            VStack(spacing: 4) {
+                if let img = StickerCatalog.image(for: entry) {
+                    Image(nsImage: img)
+                        .resizable()
+                        .interpolation(.high)
+                        .aspectRatio(contentMode: .fit)
+                        .frame(width: 54, height: 54)
+                }
+                name(entry.label)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+            .padding(.horizontal, 4)
+            .background(well)
+        }
+        .buttonStyle(.plain)
+        .xdiveTooltip("Put \"\(entry.label)\" on the screen")
     }
 }

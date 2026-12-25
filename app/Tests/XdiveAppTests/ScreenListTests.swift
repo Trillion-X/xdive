@@ -86,11 +86,9 @@ import XdiveClient
         let plain: NSWindow.StyleMask = [.titled, .closable, .miniaturizable]
         let settings = plain.union([.resizable, .fullSizeContentView])
         let expected: [(name: String, title: String, style: NSWindow.StyleMask, size: CGSize?)] = [
-            ("onboarding", "xdive", plain.union(.fullSizeContentView), nil),
             ("settings", "", settings, CGSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)),
             ("history", "", settings, CGSize(width: SettingsMetrics.windowWidth, height: SettingsMetrics.windowHeight)),
             ("disclosure", "What xdive sends", plain, nil),
-            ("guide", "xdive Guided Tour", [.titled, .closable], nil),
             ("default-window", "xdive", plain, nil),
             ("no window has this name", "xdive", plain, nil),
         ]
@@ -126,19 +124,34 @@ import XdiveClient
         var widths = Set<CGFloat>()
         for width in [nil, 420, 560] as [CGFloat?] {
             anchor.customWidth = width
-            for host in [direct.view, opened.view] { host.layoutSubtreeIfNeeded() }
-            try await Task.sleep(for: .milliseconds(50))
+            // A busy Mac takes a moment to follow.
+            for _ in 0..<60 {
+                for host in [direct.view, opened.view] { host.layoutSubtreeIfNeeded() }
+                try await Task.sleep(for: .milliseconds(50))
+                let size = direct.sizeThatFits(in: limit).width
+                if !widths.contains(size), opened.sizeThatFits(in: limit).width == size { break }
+            }
             let size = direct.sizeThatFits(in: limit)
             #expect(opened.sizeThatFits(in: limit) == size)
             widths.insert(size.width)
         }
         #expect(widths.count == 3, "the popover did not follow its anchor")
-        func picture(_ view: some View) -> Data? {
-            let renderer = ImageRenderer(content: view)
-            return renderer.nsImage?.tiffRepresentation
+        func picture(_ view: some View) -> NSBitmapImageRep? {
+            // A still picture has no mark by which a screen is found: it is none.
+            let renderer = ImageRenderer(content: view.environment(\.livingAvatarStatic, true))
+            return renderer.nsImage?.tiffRepresentation.flatMap(NSBitmapImageRep.init(data:))
         }
-        let before = try #require(picture(direct.rootView))
-        #expect(picture(opened.rootView) == before)
+        /// How much two pictures differ: how many bytes, the first and the last row, and the most in one byte. Nothing when they are the same.
+        func difference(_ one: NSBitmapImageRep, _ other: NSBitmapImageRep) -> String {
+            guard one.size == other.size, one.bytesPerPlane == other.bytesPerPlane, let a = one.bitmapData, let b = other.bitmapData else { return "\(one.size) and \(other.size)" }
+            let off = (0..<one.bytesPerPlane).filter { a[$0] != b[$0] }
+            guard let first = off.first, let last = off.last else { return "" }
+            return "\(off.count) of \(one.bytesPerPlane) bytes, rows \(first / one.bytesPerRow) to \(last / one.bytesPerRow), at most \(off.map { abs(Int(a[$0]) - Int(b[$0])) }.max() ?? 0)"
+        }
+        _ = picture(direct.rootView)  // the first picture brings what the next ones find ready
+        let before = try #require(picture(direct.rootView)), again = try #require(picture(direct.rootView)), after = try #require(picture(opened.rootView))
+        #expect(difference(before, again) == "", "the popover alone is not the same twice")
+        #expect(difference(before, after) == "")
     }
 
     @MainActor private func sampleState() throws -> AppState {

@@ -1,0 +1,28 @@
+{
+  "_what": "A group as one tile and the ground its members stand on (ScreenLookMacChrome/Parts/GroupTile.swift). ground.opacity: how much of the group's colour, at rest, under the pointer, and lit because something is held over it. fresh: the colours new groups get, one after the other.",
+  "height": 44,
+  "inset": 8,
+  "gap": 8,
+  "faces": 3,
+  "faceSize": 26,
+  "faceOverlap": 10,
+  "faceRing": 1.5,
+  "ring": "popover_glass_backing",
+  "name": { "size": 11.5, "weight": "semibold", "colour": "ink" },
+  "count": { "size": 10.5, "weight": "medium", "colour": "ink_2" },
+  "lineGap": 3,
+  "icon": 13,
+  "iconGap": 4,
+  "minimumWords": 34,
+  "maximumWords": 130,
+  "dot": { "size": 8, "ring": 1.5, "colour": "canopy" },
+  "ground": {
+    "opacity": { "rest": 0.14, "hover": 0.20, "pressed": 0.30 },
+    "darkOpacity": { "rest": 0.24, "hover": 0.32, "pressed": 0.44 },
+    "edgeOpacity": 0.28,
+    "edgeWidth": 1,
+    "plain": { "rest": "glass_well", "hover": "glass_hover", "pressed": "glass_border" },
+    "cornerRadius": 12
+  },
+  "fresh": ["#7C4DFF", "#14A5A5", "#F97316", "#2563EB", "#EC4899", "#16A34A", "#D9A441", "#38BDF8"]
+}

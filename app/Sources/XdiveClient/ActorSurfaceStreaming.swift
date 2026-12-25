@@ -4,12 +4,9 @@ import CoreGraphics
 import CoreImage
 import CoreMedia
 import CoreVideo
-import CryptoKit
 import Foundation
-import ImageIO
 import ObjectiveC.runtime
 import ScreenCaptureKit
-import UniformTypeIdentifiers
 import XdiveCore
 
 // MARK: - Off-Screen Virtual Display Specification & Runtime Bridge (Phase S2)
@@ -26,6 +23,12 @@ public struct VirtualDisplaySpec: Equatable, Hashable, Codable, Sendable {
     public let serialNumber: UInt32
     public let vendorID: UInt32
     public let productID: UInt32
+    var size: CGSize { CGSize(width: CGFloat(width), height: CGFloat(height)) }
+    /// Nobody gets a bigger one.
+    static let biggest = VirtualDisplaySpec(name: "", width: 3840, height: 2160)
+    /// How big macOS thinks each one is: a laptop's screen. One as big as a TV it keeps off the desktop until the person says what to
+    /// show there, and it remembers that for every screen with the same `productID` (measured on macOS 15.7, Dec 24 2026).
+    static let millimeters = CGSize(width: 296, height: 185)
 
     public init(
         name: String,
@@ -35,7 +38,7 @@ public struct VirtualDisplaySpec: Equatable, Hashable, Codable, Sendable {
         hiDPI: Bool = false,
         serialNumber: UInt32 = 1,
         vendorID: UInt32 = 0x5844, // "XD"
-        productID: UInt32 = 0x5332 // "S2"
+        productID: UInt32 = 0x4431 // "D1"
     ) {
         self.name = name
         self.width = max(640, width)
@@ -45,31 +48,6 @@ public struct VirtualDisplaySpec: Equatable, Hashable, Codable, Sendable {
         self.serialNumber = max(1, serialNumber)
         self.vendorID = vendorID
         self.productID = productID
-    }
-
-    /// Deterministic per-actor virtual display specification so macOS preserves layout cleanly.
-    public static func forActor(_ actor: ActorSeen, width: UInt32 = 1280, height: UInt32 = 800) -> VirtualDisplaySpec {
-        let short = ActiveActors.shortName(for: actor.name)
-        let label = short.isEmpty ? "Actor" : short
-        let serial = deterministicSerial(for: actor.id)
-        return VirtualDisplaySpec(
-            name: "xdive · \(label)",
-            width: width,
-            height: height,
-            refreshRate: 60.0,
-            hiDPI: false,
-            serialNumber: serial
-        )
-    }
-
-    /// Stable FNV-1a 32-bit serial derived from `actorID` (non-zero).
-    public static func deterministicSerial(for actorID: String) -> UInt32 {
-        var hash: UInt32 = 2166136261
-        for byte in actorID.utf8 {
-            hash ^= UInt32(byte)
-            hash = hash &* 16777619
-        }
-        return hash == 0 ? 1 : hash
     }
 }
 
@@ -85,6 +63,8 @@ public final class VirtualDisplayHandle: @unchecked Sendable {
     private let lock = NSLock()
     private var retainedObject: AnyObject?
     private var _isActive: Bool = true
+
+    var screen: AnyObject? { lock.withLock { retainedObject } }
 
     public var isActive: Bool {
         lock.lock()
@@ -119,15 +99,20 @@ public protocol VirtualDisplayBackend: Sendable {
     var isAvailable: Bool { get }
     func createDisplay(actorID: String, spec: VirtualDisplaySpec, onTerminated: (@Sendable () -> Void)?) -> VirtualDisplayHandle?
     func destroyDisplay(_ handle: VirtualDisplayHandle)
+    /// The same screen in another size. It never goes away in between, and macOS notes nothing new.
+    func resize(_ handle: VirtualDisplayHandle, width: UInt32, height: UInt32) -> VirtualDisplayHandle?
+    /// True when each of them has its size, and touches the other screens at corners only, so the person's pointer can't slide off
+    /// their screen onto one.
+    func standAside(_ handles: [VirtualDisplayHandle]) -> Bool
+    /// Makes it so, all in one change: every change of the screens holds up every open app. macOS ignores it until they are really
+    /// there.
+    func putAside(_ handles: [VirtualDisplayHandle])
 }
 
-public enum AIDesktops {
-    /// Whether AIs get desktops in this version: the one line in `ai-desktops.json`, which the service reads too. While it says no,
-    /// no screen is ever made, whoever asks.
-    public static let areOn: Bool = {
-        struct Switch: Decodable { let are_on: Bool }
-        return ThemeTokens.loadBundledJSON(named: "ai-desktops").flatMap { try? JSONDecoder().decode(Switch.self, from: $0) }?.are_on == true
-    }()
+extension VirtualDisplayBackend {
+    public func standAside(_ handles: [VirtualDisplayHandle]) -> Bool { true }
+    public func putAside(_ handles: [VirtualDisplayHandle]) {}
+    public func resize(_ handle: VirtualDisplayHandle, width: UInt32, height: UInt32) -> VirtualDisplayHandle? { nil }
 }
 
 /// Safe dynamic Objective-C runtime bridge to macOS `CGVirtualDisplay` APIs.
@@ -166,13 +151,12 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
             Self.setUInt32(descriptor, selector: "setSerialNum:", value: spec.serialNumber)
         }
         Self.setObject(descriptor, selector: "setName:", value: spec.name as NSString)
-        Self.setUInt32(descriptor, selector: "setMaxPixelsWide:", value: spec.width)
-        Self.setUInt32(descriptor, selector: "setMaxPixelsHigh:", value: spec.height)
+        // As big as one can get, and the same for each, so another size is still the same screen to macOS.
+        let most = VirtualDisplaySpec.biggest
+        Self.setUInt32(descriptor, selector: "setMaxPixelsWide:", value: most.width)
+        Self.setUInt32(descriptor, selector: "setMaxPixelsHigh:", value: most.height)
 
-        // ~110 PPI virtual physical dimensions for natural macOS point sizing.
-        let widthMm = Double(spec.width) / 110.0 * 25.4
-        let heightMm = Double(spec.height) / 110.0 * 25.4
-        Self.setCGSize(descriptor, selector: "setSizeInMillimeters:", value: CGSize(width: widthMm, height: heightMm))
+        Self.setCGSize(descriptor, selector: "setSizeInMillimeters:", value: VirtualDisplaySpec.millimeters)
         Self.setCGPoint(descriptor, selector: "setRedPrimary:", value: CGPoint(x: 0.64, y: 0.33))
         Self.setCGPoint(descriptor, selector: "setGreenPrimary:", value: CGPoint(x: 0.30, y: 0.60))
         Self.setCGPoint(descriptor, selector: "setBluePrimary:", value: CGPoint(x: 0.15, y: 0.06))
@@ -186,37 +170,14 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
             Self.setBlock(descriptor, selector: "setTerminationHandler:", block: block as AnyObject)
         }
 
-        guard let mode = Self.createMode(
-            modeClass: modeClass,
-            width: spec.width,
-            height: spec.height,
-            refreshRate: spec.refreshRate
-        ) else {
-            return nil
-        }
-
-        guard let settings = Self.allocAndInit(settingsClass) else { return nil }
-        Self.setUInt32(settings, selector: "setHiDPI:", value: spec.hiDPI ? 1 : 0)
-        Self.setObject(settings, selector: "setModes:", value: [mode] as NSArray)
-
-        guard let display = Self.createVirtualDisplay(displayClass: displayClass, descriptor: descriptor) else {
-            return nil
-        }
-
-        guard Self.applySettings(display: display, settings: settings) else {
-            return nil
-        }
+        guard let settings = Self.settings(for: spec, settingsClass: settingsClass, modeClass: modeClass),
+              let display = Self.createVirtualDisplay(displayClass: displayClass, descriptor: descriptor),
+              Self.applySettings(display: display, settings: settings) else { return nil }
 
         let displayID = Self.getDisplayID(display: display)
         guard displayID != 0 else {
             return nil
         }
-
-        // Explicitly position the virtual display off-screen to the left of Display 1 (`right_edge <= 0`)
-        // without overlapping any existing virtual display so windows placed on it can NEVER touch Display 1.
-        let existingBounds = Self.onlineDisplayBounds(excluding: displayID)
-        let origin = Self.offscreenOrigin(for: spec, existingBounds: existingBounds)
-        _ = Self.positionDisplayOffscreen(displayID: displayID, originX: origin.x, originY: origin.y)
 
         return VirtualDisplayHandle(
             actorID: actorID,
@@ -226,53 +187,75 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
         )
     }
 
-    /// Deterministic off-screen origin placing a virtual display strictly to the left of Display 1
-    /// (`right_edge = originX + width <= 0`) so windows placed on it can never touch Display 1.
-    public static func offscreenOrigin(for spec: VirtualDisplaySpec) -> (x: Int32, y: Int32) {
-        offscreenOrigin(for: spec, existingBounds: [])
+    private static func settings(for spec: VirtualDisplaySpec, settingsClass: AnyClass, modeClass: AnyClass) -> AnyObject? {
+        guard let mode = createMode(modeClass: modeClass, width: spec.width, height: spec.height, refreshRate: spec.refreshRate),
+              let settings = allocAndInit(settingsClass) else { return nil }
+        setUInt32(settings, selector: "setHiDPI:", value: spec.hiDPI ? 1 : 0)
+        setObject(settings, selector: "setModes:", value: [mode] as NSArray)
+        return settings
     }
 
-    /// Deterministic off-screen origin stacking additional virtual displays strictly to the left of
-    /// both Display 1 (`x = 0`) and any existing negative-origin virtual displays (`right_edge <= 0`).
-    public static func offscreenOrigin(
-        for spec: VirtualDisplaySpec,
-        existingBounds: [CGRect]
-    ) -> (x: Int32, y: Int32) {
-        let leftmost = existingBounds.reduce(CGFloat(0)) { acc, rect in
-            min(acc, rect.minX)
+    public func resize(_ handle: VirtualDisplayHandle, width: UInt32, height: UInt32) -> VirtualDisplayHandle? {
+        let was = handle.spec
+        let spec = VirtualDisplaySpec(name: was.name, width: width, height: height, refreshRate: was.refreshRate, hiDPI: was.hiDPI, serialNumber: was.serialNumber, vendorID: was.vendorID, productID: was.productID)
+        guard isAvailable, let display = handle.screen, let settingsClass: AnyClass = NSClassFromString("CGVirtualDisplaySettings"),
+              let modeClass: AnyClass = NSClassFromString("CGVirtualDisplayMode"),
+              let settings = Self.settings(for: spec, settingsClass: settingsClass, modeClass: modeClass),
+              Self.applySettings(display: display, settings: settings) else { return nil }
+        return VirtualDisplayHandle(actorID: handle.actorID, displayID: handle.displayID, spec: spec, retainedObject: display, createdAt: handle.createdAt)
+    }
+
+    public func standAside(_ handles: [VirtualDisplayHandle]) -> Bool {
+        let screens = Self.onlineDisplays()
+        return handles.allSatisfy { handle in
+            guard let here = screens[handle.displayID], here.size == handle.spec.size else { return false }
+            return !screens.contains { $0.key != handle.displayID && Self.shareAnEdge(here, $0.value) }
         }
-        let anchorX = Int32(floor(leftmost))
-        return (anchorX - Int32(spec.width), 0)
     }
 
-    private static func onlineDisplayBounds(excluding displayID: CGDirectDisplayID) -> [CGRect] {
+    public func putAside(_ handles: [VirtualDisplayHandle]) {
+        let ours = Set(handles.map(\.displayID))
+        var there = Self.onlineDisplays().filter { !ours.contains($0.key) }.map(\.value)
+        var config: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&config) == .success, let config else { return }
+        // Always in the same order, so each one keeps its corner when another comes.
+        for handle in handles {
+            let origin = Self.offscreenOrigin(for: handle.spec, existingBounds: there)
+            guard CGConfigureDisplayOrigin(config, handle.displayID, origin.x, origin.y) == .success else {
+                CGCancelDisplayConfiguration(config)
+                return
+            }
+            // A screen macOS knows comes back in the size it had last (measured Dec 24 2026), so it is told the one it should have.
+            if CGDisplayBounds(handle.displayID).size != handle.spec.size, let mode = Self.mode(of: handle) {
+                CGConfigureDisplayWithDisplayMode(config, handle.displayID, mode, nil)
+            }
+            there.append(CGRect(origin: CGPoint(x: CGFloat(origin.x), y: CGFloat(origin.y)), size: handle.spec.size))
+        }
+        CGCompleteDisplayConfiguration(config, .forSession)
+    }
+
+    private static func mode(of handle: VirtualDisplayHandle) -> CGDisplayMode? {
+        let modes = CGDisplayCopyAllDisplayModes(handle.displayID, [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary) as? [CGDisplayMode]
+        return modes?.first { $0.width == Int(handle.spec.width) && $0.height == Int(handle.spec.height) && $0.pixelWidth == $0.width }
+    }
+
+    /// Side by side, or one over the other. Two that only touch at a corner don't.
+    static func shareAnEdge(_ a: CGRect, _ b: CGRect) -> Bool {
+        let both = a.insetBy(dx: -1, dy: -1).intersection(b)
+        return !both.isNull && max(both.width, both.height) > 2
+    }
+
+    /// Down and to the left of the leftmost screen, corner to corner. macOS keeps it there (measured Dec 24 2026 with three).
+    public static func offscreenOrigin(for spec: VirtualDisplaySpec, existingBounds: [CGRect]) -> (x: Int32, y: Int32) {
+        let next = existingBounds.min { ($0.minX, -$0.maxY) < ($1.minX, -$1.maxY) } ?? .zero
+        return (Int32(next.minX.rounded(.down)) - Int32(spec.width), Int32(next.maxY.rounded(.up)))
+    }
+
+    private static func onlineDisplays() -> [CGDirectDisplayID: CGRect] {
         var ids = [CGDirectDisplayID](repeating: 0, count: 32)
         var count: UInt32 = 0
-        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success else {
-            return []
-        }
-        return ids.prefix(Int(count))
-            .filter { $0 != displayID }
-            .map { CGDisplayBounds($0) }
-    }
-
-    /// Configures `displayID`'s Quartz origin via `CGConfigureDisplayOrigin` without stealing focus.
-    @discardableResult
-    public static func positionDisplayOffscreen(
-        displayID: CGDirectDisplayID,
-        originX: Int32,
-        originY: Int32 = 0
-    ) -> Bool {
-        var config: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&config) == .success, let cfg = config else {
-            return false
-        }
-        let err = CGConfigureDisplayOrigin(cfg, displayID, originX, originY)
-        guard err == .success else {
-            CGCancelDisplayConfiguration(cfg)
-            return false
-        }
-        return CGCompleteDisplayConfiguration(cfg, .forSession) == .success
+        guard CGGetOnlineDisplayList(UInt32(ids.count), &ids, &count) == .success else { return [:] }
+        return Dictionary(ids.prefix(Int(count)).map { ($0, CGDisplayBounds($0)) }, uniquingKeysWith: { first, _ in first })
     }
 
     public func destroyDisplay(_ handle: VirtualDisplayHandle) {
@@ -415,78 +398,6 @@ public final class CoreGraphicsVirtualDisplayBackend: VirtualDisplayBackend, @un
     }
 }
 
-/// Manages per-actor off-screen virtual display lifetimes with capacity bounds and guaranteed cleanup.
-@MainActor
-public final class ActorVirtualDisplayPool {
-    public let maxDisplays: Int
-    public let backend: any VirtualDisplayBackend
-    private var handles: [String: VirtualDisplayHandle] = [:]
-
-    public init(
-        backend: any VirtualDisplayBackend = CoreGraphicsVirtualDisplayBackend.shared,
-        maxDisplays: Int = 6
-    ) {
-        self.backend = backend
-        self.maxDisplays = max(1, maxDisplays)
-    }
-
-    public var isAvailable: Bool { backend.isAvailable }
-
-    public var activeCount: Int { handles.count }
-
-    public func handle(for actorID: String) -> VirtualDisplayHandle? {
-        guard let existing = handles[actorID], existing.isActive else {
-            handles.removeValue(forKey: actorID)
-            return nil
-        }
-        return existing
-    }
-
-    public func displayID(for actorID: String) -> CGDirectDisplayID? {
-        handle(for: actorID)?.displayID
-    }
-
-    /// Allocates (or returns the existing) isolated virtual display for `actor`.
-    public func attach(
-        for actor: ActorSeen,
-        spec: VirtualDisplaySpec? = nil,
-        onTerminated: (@Sendable () -> Void)? = nil
-    ) -> VirtualDisplayHandle? {
-        if let existing = handle(for: actor.id) {
-            return existing
-        }
-        guard backend.isAvailable else { return nil }
-        guard handles.count < maxDisplays else { return nil }
-        let resolvedSpec = spec ?? VirtualDisplaySpec.forActor(actor)
-        let actorID = actor.id
-        guard let created = backend.createDisplay(actorID: actorID, spec: resolvedSpec, onTerminated: { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.handles.removeValue(forKey: actorID)
-            }
-            onTerminated?()
-        }) else {
-            return nil
-        }
-        handles[actorID] = created
-        return created
-    }
-
-    /// Tears down and releases the actor's virtual display if attached.
-    public func detach(actorID: String) {
-        guard let existing = handles.removeValue(forKey: actorID) else { return }
-        backend.destroyDisplay(existing)
-    }
-
-    /// Releases every allocated virtual display cleanly (called on app quit).
-    public func detachAll() {
-        let all = Array(handles.values)
-        handles.removeAll()
-        for handle in all {
-            backend.destroyDisplay(handle)
-        }
-    }
-}
-
 // MARK: - Open-DATA Surface Attachment, Live Frame, and Honest Feed State
 
 /// Explicit binding between an actor and an isolated surface provider.
@@ -494,7 +405,6 @@ public final class ActorVirtualDisplayPool {
 public struct ActorSurfaceAttachment: Codable, Equatable, Sendable {
     public let actorID: String
     public let providerID: String
-    public let displayID: CGDirectDisplayID?
     public let windowID: CGWindowID?
     public let label: String
     public let isolatesUserDesktop: Bool
@@ -503,7 +413,6 @@ public struct ActorSurfaceAttachment: Codable, Equatable, Sendable {
     public init(
         actorID: String,
         providerID: String,
-        displayID: CGDirectDisplayID? = nil,
         windowID: CGWindowID? = nil,
         label: String,
         isolatesUserDesktop: Bool,
@@ -511,7 +420,6 @@ public struct ActorSurfaceAttachment: Codable, Equatable, Sendable {
     ) {
         self.actorID = actorID
         self.providerID = providerID
-        self.displayID = displayID
         self.windowID = windowID
         self.label = label
         self.isolatesUserDesktop = isolatesUserDesktop
@@ -612,30 +520,6 @@ public struct ActorSurfaceFeedState: Equatable, Sendable {
         return false
     }
 
-    public var badgeText: String {
-        switch status {
-        case .dormant:
-            return "Idle"
-        case .waitingForFirstFrame:
-            return providerID == "virtual_display" ? "Virtual Display…" : "Connecting…"
-        case .streaming:
-            return providerID == "virtual_display" ? "Isolated Display" : "Live Window"
-        case .noAttachedSurface:
-            return "Activity view"
-        }
-    }
-
-    public var badgeIcon: String {
-        switch status {
-        case .dormant:
-            return "moon.zzz"
-        case .waitingForFirstFrame, .streaming:
-            return providerID == "virtual_display" ? "display" : "macwindow"
-        case .noAttachedSurface:
-            return "terminal"
-        }
-    }
-
     public var fallbackReason: String? {
         if case .noAttachedSurface(let reason) = status { return reason }
         return nil
@@ -660,6 +544,33 @@ public final class ActorSurfaceStreamToken: @unchecked Sendable {
         self.stopHandler = stopHandler
     }
 
+    private var keepOutHandler: (@Sendable (ScreenKeepOutInputs) async -> String?)?
+    private var stillHandler: (@Sendable () async -> Void)?
+
+    /// For a whole-screen share: what it does when the owner's keep-out choice changes. Its result is nil, or why it failed.
+    /// `still` sends one picture of the screen as it is now, since a screen where nothing moves sends none by itself.
+    public func attachKeepOut(_ handler: @escaping @Sendable (ScreenKeepOutInputs) async -> String?, still: (@Sendable () async -> Void)? = nil) {
+        lock.lock()
+        keepOutHandler = handler
+        stillHandler = still
+        lock.unlock()
+    }
+
+    public func sendStill() async {
+        let handler = lock.withLock { _stopped ? nil : stillHandler }
+        await handler?()
+    }
+
+    /// Applies the owner's keep-out choice to the running share. A failure is returned, and the caller stops the share.
+    public func updateKeepOut(_ inputs: ScreenKeepOutInputs) async -> String? {
+        lock.lock()
+        let handler = keepOutHandler
+        let stopped = _stopped
+        lock.unlock()
+        guard let handler, !stopped else { return nil }
+        return await handler(inputs)
+    }
+
     public func stop() {
         lock.lock()
         let shouldRun = !_stopped
@@ -673,8 +584,6 @@ public final class ActorSurfaceStreamToken: @unchecked Sendable {
 
 /// Abstract capture backend enabling hermetic unit testing of `ActorSurfaceStreamHub`.
 public protocol ActorSurfaceCaptureBackend: Sendable {
-    /// Whether a password can be kept out of its pictures now. Without that nothing goes to friends.
-    var hidesPasswords: Bool { get }
     var hasScreenRecordingAccess: Bool { get }
     func listWindowCandidates() async -> [ActorSurfaceWindowCandidate]
     func startWindowStream(
@@ -696,13 +605,46 @@ public protocol ActorSurfaceCaptureBackend: Sendable {
     ) async -> ActorSurfaceStreamToken?
 }
 
-extension ActorSurfaceCaptureBackend {
-    public var hidesPasswords: Bool { true }
+/// Buffer capture for the room sender: the same ScreenCaptureKit streams, handing over the pixel buffer itself.
+public protocol ActorSurfaceBufferCaptureBackend: Sendable {
+    /// Whether the passwords on the screen can be found. If not, nothing is recorded for others.
+    var hidesPasswords: Bool { get }
+    func listWindowCandidates() async -> [ActorSurfaceWindowCandidate]
+    func startWindowBufferStream(
+        actorID: String,
+        candidate: ActorSurfaceWindowCandidate,
+        maxEdgePx: Int,
+        maxFPS: Int,
+        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onEnded: @escaping @Sendable (String) -> Void
+    ) async -> ActorSurfaceStreamToken?
+    func startDisplayBufferStream(
+        actorID: String,
+        displayID: CGDirectDisplayID,
+        label: String,
+        maxEdgePx: Int,
+        maxFPS: Int,
+        keepOut: ScreenKeepOutInputs,
+        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onEnded: @escaping @Sendable (String) -> Void
+    ) async -> ActorSurfaceStreamToken?
+}
+
+/// Where the adapter sends each complete frame.
+enum ActorSurfaceOutput {
+    /// For this person's own eyes: a CGImage for the hub, or the pixel buffer itself.
+    case images(@Sendable (ActorSurfaceFrame) -> Void)
+    case own(@Sendable (CVPixelBuffer) -> Void)
+    /// For others, black where they must not look.
+    case buffers(@Sendable (CVPixelBuffer) -> Void)
+
+    var isBuffers: Bool { onBuffer != nil }
+    var onBuffer: (@Sendable (CVPixelBuffer) -> Void)? { if case .buffers(let onBuffer) = self { onBuffer } else { nil } }
 }
 
 /// Dedicated `SCStream` output + delegate that converts only `.complete` dirty frames
 /// off-main-thread and never activates, raises, or focuses any target window.
-private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let actorID: String
     private let providerID: String
     private let appName: String
@@ -711,14 +653,13 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
     private let displayID: CGDirectDisplayID?
     private let isIsolatedSurface: Bool
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
-    private let onFrame: @Sendable (ActorSurfaceFrame) -> Void
+    private let output: ActorSurfaceOutput
+    private let safe: SafePictures?
     private let onEnded: @Sendable (String) -> Void
 
     private let lock = NSLock()
     private var stopped = false
     private var stream: SCStream?
-    /// Set before the stream starts: friends get only what this lets through.
-    var safe: SafePictures?
 
     init(
         actorID: String,
@@ -728,17 +669,19 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
         windowID: CGWindowID,
         displayID: CGDirectDisplayID?,
         isIsolatedSurface: Bool,
-        onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
+        output: ActorSurfaceOutput,
+        safe: SafePictures?,
         onEnded: @escaping @Sendable (String) -> Void
     ) {
         self.actorID = actorID
+        self.safe = safe
         self.providerID = providerID
         self.appName = appName
         self.windowTitle = windowTitle
         self.windowID = windowID
         self.displayID = displayID
         self.isIsolatedSurface = isIsolatedSurface
-        self.onFrame = onFrame
+        self.output = output
         self.onEnded = onEnded
     }
 
@@ -758,8 +701,8 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
         let s = stream
         stream = nil
         lock.unlock()
-        safe?.close()
 
+        safe?.close()
         if let s {
             Task.detached(priority: .utility) {
                 try? await s.stopCapture()
@@ -767,10 +710,12 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
         }
     }
 
-    /// A picture of how it looks now, for friends. By itself none comes while nothing changes.
+    /// A picture of how it looks now. By itself none comes while nothing changes.
     func getNewer(_ filter: SCContentFilter, _ config: SCStreamConfiguration) async {
         let asked = DispatchTime.now().uptimeNanoseconds
-        if let picture = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config) { safe?.take(picture, asked: asked) }
+        guard let still = try? await SCScreenshotManager.captureSampleBuffer(contentFilter: filter, configuration: config), !Task.isCancelled else { return }
+        if let safe { return safe.take(still, asked: asked) }
+        if case .own(let onBuffer) = output, let pixels = CMSampleBufferGetImageBuffer(still) { onBuffer(pixels) }
     }
 
     /// Nothing more goes out, and whoever shares hears why.
@@ -781,7 +726,11 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen else { return }
+        if type == .screen { take(sampleBuffer) }
+    }
+
+    /// One for others goes out only through the check for passwords (`safe`).
+    func take(_ sampleBuffer: CMSampleBuffer) {
         lock.lock()
         let isStopped = stopped
         lock.unlock()
@@ -798,14 +747,8 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
 
         if let safe { return safe.add(sampleBuffer) }
         guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
-        show(pixelBuffer)
-    }
-
-    func show(_ pixelBuffer: CVPixelBuffer) {
-        lock.lock()
-        let isStopped = stopped
-        lock.unlock()
-        guard !isStopped else { return }
+        if case .own(let onBuffer) = output { return onBuffer(pixelBuffer) }
+        guard case .images(let onFrame) = output else { return }
         let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
         let extent = ciImage.extent
         guard extent.width >= 2, extent.height >= 2,
@@ -833,6 +776,7 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
         stopped = true
         self.stream = nil
         lock.unlock()
+        safe?.close()
         guard !wasStopped else { return }
         let reason = providerID == "virtual_display"
             ? "Virtual display disconnected"
@@ -841,71 +785,14 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
     }
 }
 
-/// The filter a screen is shared with: everything but xDive itself and the apps that keep the person's passwords. When one of those
-/// opens its first window during the share, no picture goes out until the filter leaves it out too.
-private final class FriendsFilter: @unchecked Sendable {
-    private let displayID: CGDirectDisplayID, config: SCStreamConfiguration
-    private let lock = NSLock()
-    private var filter: SCContentFilter, without: Set<pid_t>
-    /// Pictures from before that were made with an older one. On the computer's own clock, in nanoseconds.
-    private var since: UInt64 = 0
-    private var isChanging = false
-    /// Only on the queue of the pictures.
-    private lazy var watch = ManagerWatch(isLeftOut: { [unowned self] in leavesOut($0) })
-    weak var stream: SCStream?
-    weak var adapter: IsolatedSCStreamAdapter?
-
-    init(_ display: SCDisplay, _ content: SCShareableContent, _ config: SCStreamConfiguration) {
-        (displayID, self.config, (filter, without)) = (display.displayID, config, Self.make(display, content))
-    }
-
-    private static func make(_ display: SCDisplay, _ content: SCShareableContent) -> (SCContentFilter, Set<pid_t>) {
-        let without = PasswordManagers.among(content.applications.map(\.processID)).union([getpid()])
-        return (SCContentFilter(display: display, excludingApplications: content.applications.filter { without.contains($0.processID) }, exceptingWindows: []), without)
-    }
-
-    var now: SCContentFilter { lock.withLock { filter } }
-    func leavesOut(_ app: pid_t) -> Bool { app == getpid() || lock.withLock { without.contains(app) } }
-
-    /// On the queue of the pictures: whether one that the screen showed then may have a password manager in it.
-    func mayShowOne(_ shown: UInt64) -> Bool {
-        guard watch.mayShowOne() else { return lock.withLock { shown < since } }
-        follow()
-        return true
-    }
-
-    private func follow() {
-        guard lock.withLock({ defer { isChanging = true }; return !isChanging }) else { return }
-        Task {
-            defer { lock.withLock { isChanging = false } }
-            guard let stream, let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false),
-                  let display = content.displays.first(where: { $0.displayID == displayID }) else { adapter?.end("The screen could not be checked again."); return }
-            let new = Self.make(display, content)
-            do { try await stream.updateContentFilter(new.0) } catch { adapter?.end("The screen's filter could not be changed."); return }
-            // One that was made with the old one may still be on its way, and a little newer than now.
-            let soon = 0.1
-            lock.withLock { (filter, without, since) = (new.0, new.1, DispatchTime.now().uptimeNanoseconds + UInt64(soon * 1e9)) }
-            try? await Task.sleep(for: .seconds(soon * 1.5))
-            await getNewer()
-        }
-    }
-
-    func getNewer() async { await adapter?.getNewer(now, config) }
-}
-
 /// Real macOS ScreenCaptureKit backend for isolated `virtual_display` and `desktop_independent_window` streams.
 /// Strictly zero focus stealing: never activates apps, never raises windows, never prompts OS permission dialogs.
-public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @unchecked Sendable {
+public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, ActorSurfaceBufferCaptureBackend, @unchecked Sendable {
     public static let shared = ScreenCaptureKitSurfaceBackend()
-    /// Its pictures leave this Mac, so a password is black in every one of them.
-    public static let forFriends = ScreenCaptureKitSurfaceBackend(isForFriends: true)
-
     /// Why a recording ended: the person stopped it with macOS's own button. It never begins again by itself then.
     public static let stoppedInMacOS = "You stopped it in macOS"
 
-    let isForFriends: Bool
-
-    public init(isForFriends: Bool = false) { self.isForFriends = isForFriends }
+    public init() {}
 
     /// Whether macOS says for sure that nobody stopped a recording: its own service fell over, there is nothing left to record, or the
     /// system ended it, as when the screen sleeps. Everything else counts as the person's own stop.
@@ -916,17 +803,17 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
         return error.domain == SCStreamErrorDomain && [-3804, -3805, -3811, -3813, -3814, -3815, -3821].contains(error.code)
     }
 
-    public var hidesPasswords: Bool { !isForFriends || AXIsProcessTrusted() }
-
     public var hasScreenRecordingAccess: Bool {
         CGPreflightScreenCaptureAccess()
     }
+
+    public var hidesPasswords: Bool { AXPermission.trusted }
 
     public func listWindowCandidates() async -> [ActorSurfaceWindowCandidate] {
         guard hasScreenRecordingAccess else { return [] }
         do {
             // `onScreenWindowsOnly: false` discovers occluded/background windows cleanly without raising them.
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            let content = try await ScreenCapturer.screenContent(desktop: false)
             return content.windows.compactMap { win in
                 guard let app = win.owningApplication else { return nil }
                 return ActorSurfaceWindowCandidate(
@@ -951,11 +838,36 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
         onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
-        guard hasScreenRecordingAccess else { return nil }
-        guard !Task.isCancelled else { return nil }
+        await startWindow(actorID: actorID, candidate: candidate, maxEdgePx: maxEdgePx, maxFPS: maxFPS, output: .images(onFrame), onEnded: onEnded)
+    }
+
+    public func startWindowBufferStream(
+        actorID: String,
+        candidate: ActorSurfaceWindowCandidate,
+        maxEdgePx: Int,
+        maxFPS: Int,
+        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onEnded: @escaping @Sendable (String) -> Void
+    ) async -> ActorSurfaceStreamToken? {
+        await startWindow(actorID: actorID, candidate: candidate, maxEdgePx: maxEdgePx, maxFPS: maxFPS, output: .buffers(onBuffer), onEnded: onEnded)
+    }
+
+    /// The owner's pointer goes into the room's video (buffers), so friends see where the owner points, as a display
+    /// share already does. The preview (images) keeps it hidden.
+    static func windowShowsCursor(buffers: Bool) -> Bool { buffers }
+
+    private func startWindow(
+        actorID: String,
+        candidate: ActorSurfaceWindowCandidate,
+        maxEdgePx: Int,
+        maxFPS: Int,
+        output: ActorSurfaceOutput,
+        onEnded: @escaping @Sendable (String) -> Void
+    ) async -> ActorSurfaceStreamToken? {
+        guard hasScreenRecordingAccess, !Task.isCancelled else { return nil }
 
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
+            let content = try await ScreenCapturer.screenContent(desktop: false)
             guard !Task.isCancelled,
                   let scWindow = content.windows.first(where: { $0.windowID == candidate.windowID }) else {
                 return nil
@@ -963,14 +875,17 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
 
             let filter = SCContentFilter(desktopIndependentWindow: scWindow)
             let config = Self.streamConfiguration(
-                sourceWidth: scWindow.frame.width,
-                sourceHeight: scWindow.frame.height,
+                points: scWindow.frame.size,
+                pixelsPerPoint: CGFloat(filter.pointPixelScale),
                 maxEdgePx: maxEdgePx,
                 maxFPS: maxFPS,
-                showsCursor: false
+                showsCursor: Self.windowShowsCursor(buffers: output.isBuffers),
+                isForOthers: output.isBuffers
             )
 
             let trimmedTitle = candidate.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let queue = DispatchQueue(label: "ai.xdive.surface.window.\(candidate.windowID)", qos: .userInitiated)
+            let safe = output.onBuffer.map { SafePictures(.window(candidate.windowID, of: scWindow.owningApplication?.processID ?? 0), queue: queue, onPicture: $0) }
             let adapter = IsolatedSCStreamAdapter(
                 actorID: actorID,
                 providerID: "desktop_independent_window",
@@ -979,35 +894,37 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
                 windowID: candidate.windowID,
                 displayID: nil,
                 isIsolatedSurface: true,
-                onFrame: onFrame,
+                output: output,
+                safe: safe,
                 onEnded: onEnded
             )
 
-            let queue = DispatchQueue(label: "ai.xdive.surface.window.\(candidate.windowID)", qos: .userInitiated)
+            safe?.gate.getNewer = { [weak adapter] in Task { await adapter?.getNewer(filter, config) } }
+
             let stream = SCStream(filter: filter, configuration: config, delegate: adapter)
-            if isForFriends {
-                let safe = SafePictures(.window(candidate.windowID, of: scWindow.owningApplication?.processID ?? 0), queue: queue) { [weak adapter] in adapter?.show($0) }
-                safe.gate.getNewer = { [weak adapter] in Task { await adapter?.getNewer(filter, config) } }
-                adapter.safe = safe
-            }
             try stream.addStreamOutput(adapter, type: .screen, sampleHandlerQueue: queue)
             adapter.attach(stream: stream)
 
             // Seed one immediate real frame via desktopIndependentWindow screenshot so static windows
             // appear right away even before the window next repaints (still zero focus stealing).
-            if isForFriends { await adapter.getNewer(filter, config) } else if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
-               !Task.isCancelled {
-                onFrame(ActorSurfaceFrame(
-                    actorID: actorID,
-                    providerID: "desktop_independent_window",
-                    image: initial,
-                    appName: candidate.appName,
-                    windowTitle: trimmedTitle.isEmpty ? nil : trimmedTitle,
-                    windowID: candidate.windowID,
-                    displayID: nil,
-                    capturedAt: Date(),
-                    isIsolatedSurface: true
-                ))
+            switch output {
+            case .images(let onFrame):
+                if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
+                   !Task.isCancelled {
+                    onFrame(ActorSurfaceFrame(
+                        actorID: actorID,
+                        providerID: "desktop_independent_window",
+                        image: initial,
+                        appName: candidate.appName,
+                        windowTitle: trimmedTitle.isEmpty ? nil : trimmedTitle,
+                        windowID: candidate.windowID,
+                        displayID: nil,
+                        capturedAt: Date(),
+                        isIsolatedSurface: true
+                    ))
+                }
+            case .own, .buffers:
+                await adapter.getNewer(filter, config)
             }
 
             guard !Task.isCancelled else {
@@ -1033,15 +950,128 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
         onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
-        guard hasScreenRecordingAccess else { return nil }
-        guard !Task.isCancelled else { return nil }
+        await startDisplay(actorID: actorID, displayID: displayID, label: label, maxEdgePx: maxEdgePx, maxFPS: maxFPS, keepOut: ScreenKeepOutInputs(), output: .images(onFrame), onEnded: onEnded)
+    }
+
+    public func startDisplayBufferStream(
+        actorID: String,
+        displayID: CGDirectDisplayID,
+        label: String,
+        maxEdgePx: Int,
+        maxFPS: Int,
+        keepOut: ScreenKeepOutInputs = ScreenKeepOutInputs(),
+        onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void,
+        onEnded: @escaping @Sendable (String) -> Void
+    ) async -> ActorSurfaceStreamToken? {
+        await startDisplay(actorID: actorID, displayID: displayID, label: label, maxEdgePx: maxEdgePx, maxFPS: maxFPS, keepOut: keepOut, output: .buffers(onBuffer), onEnded: onEnded)
+    }
+
+    /// One of your own screens, for your own eyes. Your pointer is not in it: it is over it already.
+    public func startOwnScreen(
+        _ displayID: CGDirectDisplayID, maxEdgePx: Int, maxFPS: Int, onBuffer: @escaping @Sendable (CVPixelBuffer) -> Void
+    ) async -> ActorSurfaceStreamToken? {
+        await startDisplay(actorID: "", displayID: displayID, label: "", maxEdgePx: maxEdgePx, maxFPS: maxFPS, keepOut: ScreenKeepOutInputs(),
+                           output: .own(onBuffer), showsPointer: false, onEnded: { _ in })
+    }
+
+    /// The filter a whole-screen share uses. Nothing kept out: everything but xDive's own windows and the apps that keep the
+    /// person's passwords. Something kept out: an including filter over what MAY be shown now, so an app that opens later is not
+    /// in the picture until a look has found it. Never the other way round.
+    static func shareFilter(
+        display: SCDisplay, content: SCShareableContent, keptOut: ScreenKeepOutInputs, ownProcessID: Int32, isForOthers: Bool = true
+    ) -> ShareFilter {
+        let managers = isForOthers ? PasswordManagers.among(content.applications.map(\.processID), but: keptOut.shownManagers) : []
+        if keptOut.isEmpty {
+            let out = managers.union([ownProcessID]), apps = content.applications.filter { out.contains($0.processID) }
+            return ShareFilter(filter: SCContentFilter(display: display, excludingApplications: apps, exceptingWindows: []), key: plainKey(managers)) { out.contains($0.pid) }
+        }
+        var keptOut = keptOut
+        keptOut.bundleIDs.formUnion(content.applications.filter { managers.contains($0.processID) }.map(\.bundleIdentifier))
+        let apps = content.applications.map {
+            ScreenKeepOutApp(processID: $0.processID, bundleID: $0.bundleIdentifier.isEmpty ? nil : $0.bundleIdentifier, name: $0.applicationName)
+        }
+        let windows = content.windows.compactMap { window -> ScreenKeepOutWindow? in
+            guard let pid = window.owningApplication?.processID else { return nil }
+            return ScreenKeepOutWindow(windowID: window.windowID, processID: pid, title: window.title ?? "")
+        }
+        let picture = ScreenKeepOut.picture(apps: apps, windows: windows, keptOut: keptOut, ownProcessID: ownProcessID)
+        let (may, out) = (Set(picture.shownProcessIDs), Set(picture.leftOutWindowIDs))
+        let shown = content.applications.filter { may.contains($0.processID) }
+        // A window in exceptingWindows is SHOWN when its app is not in the included list (SCStream.h), so only windows of
+        // shown apps are listed here. A kept-out window of a kept-out app is therefore never listed, and its app is not shown.
+        let left = content.windows.filter { out.contains($0.windowID) }
+        return ShareFilter(
+            filter: SCContentFilter(display: display, including: shown, exceptingWindows: left),
+            key: "shown:\(picture.shownProcessIDs)|left:\(picture.leftOutWindowIDs)"
+        ) { !may.contains($0.pid) || out.contains($0.id) }
+    }
+
+    /// What says that a filter shows everything but xDive and these.
+    private static func plainKey(_ managers: Set<pid_t>) -> String { "all but \(managers.sorted())" }
+
+    /// Re-builds the share's filter from what may be shown now, and updates the running stream when that changed. `keptOut`: the owner
+    /// chose something else. One such change at a time, so a late one never brings back what an earlier choice showed.
+    /// Returns why it failed; the share then stops, and never goes on with the old filter.
+    static func updateShareFilter(
+        stream: SCStream, displayID: CGDirectDisplayID, keptOut: ScreenKeepOutInputs? = nil, ownProcessID: Int32, last: ShareFilterState
+    ) async -> String? {
+        if let keptOut { last.keptOut = keptOut }
+        return await last.inTurn {
+            let keptOut = last.keptOut
+            // Nothing kept out, and the plain filter is what runs: no need to ask the system for every window.
+            if keptOut.isEmpty, last.current().key == plainKey(PasswordManagers.running(but: keptOut.shownManagers)) { return nil }
+            guard let content = try? await ScreenCapturer.screenContent(),
+                  let display = content.displays.first(where: { $0.displayID == displayID }) else {
+                return "The screen could not be checked again, so sharing stopped."
+            }
+            let built = shareFilter(display: display, content: content, keptOut: keptOut, ownProcessID: ownProcessID)
+            guard built.key != last.current().key else { return nil }
+            do {
+                try await stream.updateContentFilter(built.filter)
+                await last.set(built)
+                return nil
+            } catch {
+                return "The screen's filter could not be updated, so sharing stopped: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// The open apps and their windows, for the keep-out list. Empty when screen recording is not allowed.
+    public func keepOutCatalog() async -> ScreenKeepOutSnapshot {
+        guard hasScreenRecordingAccess,
+              let content = try? await ScreenCapturer.screenContent(desktop: false, onScreenOnly: true) else {
+            return ScreenKeepOutSnapshot(apps: [], windows: [])
+        }
+        return ScreenKeepOutSnapshot(
+            apps: content.applications.map {
+                ScreenKeepOutApp(processID: $0.processID, bundleID: $0.bundleIdentifier.isEmpty ? nil : $0.bundleIdentifier, name: $0.applicationName)
+            },
+            windows: content.windows.compactMap { window -> ScreenKeepOutWindow? in
+                guard let pid = window.owningApplication?.processID else { return nil }
+                return ScreenKeepOutWindow(windowID: window.windowID, processID: pid, title: window.title ?? "")
+            }
+        )
+    }
+
+    private func startDisplay(
+        actorID: String,
+        displayID: CGDirectDisplayID,
+        label: String,
+        maxEdgePx: Int,
+        maxFPS: Int,
+        keepOut: ScreenKeepOutInputs,
+        output: ActorSurfaceOutput,
+        showsPointer: Bool = true,
+        onEnded: @escaping @Sendable (String) -> Void
+    ) async -> ActorSurfaceStreamToken? {
+        guard hasScreenRecordingAccess, !Task.isCancelled else { return nil }
 
         // A freshly created CGVirtualDisplay can take ~50-150ms to surface in SCShareableContent.
         var matchedDisplay: SCDisplay?
         var latestContent: SCShareableContent?
         for attempt in 0..<6 {
             guard !Task.isCancelled else { return nil }
-            if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false) {
+            if let content = try? await ScreenCapturer.screenContent() {
                 latestContent = content
                 if let found = content.displays.first(where: { $0.displayID == displayID }) {
                     matchedDisplay = found
@@ -1058,16 +1088,21 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
         }
 
         let me = ProcessInfo.processInfo.processIdentifier
+        let built = Self.shareFilter(display: scDisplay, content: content, keptOut: keepOut, ownProcessID: me, isForOthers: output.isBuffers)
+        let filter = built.filter
+        let shareState = ShareFilterState(built, keptOut: keepOut)
         let config = Self.streamConfiguration(
-            sourceWidth: CGFloat(scDisplay.width),
-            sourceHeight: CGFloat(scDisplay.height),
+            points: CGSize(width: scDisplay.width, height: scDisplay.height),
+            pixelsPerPoint: CGFloat(filter.pointPixelScale),
             maxEdgePx: maxEdgePx,
             maxFPS: maxFPS,
-            showsCursor: true
+            showsCursor: showsPointer,
+            isForOthers: output.isBuffers
         )
-        let friends = isForFriends ? FriendsFilter(scDisplay, content, config) : nil
-        let filter = friends?.now ?? SCContentFilter(display: scDisplay, excludingWindows: content.windows.filter { $0.owningApplication?.processID == me })
 
+        let queue = DispatchQueue(label: "ai.xdive.surface.display.\(displayID)", qos: .userInitiated)
+        // Still on its way when the keep-out choice changed: such a picture may show what is now kept out.
+        let safe = output.onBuffer.map { SafePictures(.display(displayID), queue: queue, isLeftOut: shareState.isLeftOut, isFromBefore: shareState.isFromBefore, onPicture: $0) }
         let adapter = IsolatedSCStreamAdapter(
             actorID: actorID,
             providerID: "virtual_display",
@@ -1076,34 +1111,40 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
             windowID: 0,
             displayID: displayID,
             isIsolatedSurface: true,
-            onFrame: onFrame,
+            output: output,
+            safe: safe,
             onEnded: onEnded
         )
 
         do {
-            let queue = DispatchQueue(label: "ai.xdive.surface.display.\(displayID)", qos: .userInitiated)
             let stream = SCStream(filter: filter, configuration: config, delegate: adapter)
-            if let friends {
-                let safe = SafePictures(.display(displayID), queue: queue, isLeftOut: { friends.leavesOut($0.pid) }, isFromBefore: { friends.mayShowOne($0) }) { [weak adapter] in adapter?.show($0) }
-                safe.gate.getNewer = { Task { await friends.getNewer() } }
-                (friends.stream, friends.adapter, adapter.safe) = (stream, adapter, safe)
+            safe?.gate.getNewer = { [weak adapter] in Task { await adapter?.getNewer(shareState.current().filter, config) } }
+            shareState.follow = { [weak adapter, weak stream] in
+                guard let adapter, let stream else { return }
+                if let why = await Self.updateShareFilter(stream: stream, displayID: displayID, ownProcessID: me, last: shareState) { return adapter.end(why) }
+                await adapter.getNewer(shareState.current().filter, config)
             }
             try stream.addStreamOutput(adapter, type: .screen, sampleHandlerQueue: queue)
             adapter.attach(stream: stream)
 
-            if isForFriends { await adapter.getNewer(filter, config) } else if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
-               !Task.isCancelled {
-                onFrame(ActorSurfaceFrame(
-                    actorID: actorID,
-                    providerID: "virtual_display",
-                    image: initial,
-                    appName: "Virtual Display",
-                    windowTitle: label,
-                    windowID: 0,
-                    displayID: displayID,
-                    capturedAt: Date(),
-                    isIsolatedSurface: true
-                ))
+            switch output {
+            case .images(let onFrame):
+                if let initial = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
+                   !Task.isCancelled {
+                    onFrame(ActorSurfaceFrame(
+                        actorID: actorID,
+                        providerID: "virtual_display",
+                        image: initial,
+                        appName: "Virtual Display",
+                        windowTitle: label,
+                        windowID: 0,
+                        displayID: displayID,
+                        capturedAt: Date(),
+                        isIsolatedSurface: true
+                    ))
+                }
+            case .own, .buffers:
+                await adapter.getNewer(filter, config)
             }
 
             guard !Task.isCancelled else {
@@ -1112,49 +1153,68 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, @
             }
 
             try await stream.startCapture()
-            return ActorSurfaceStreamToken {
+            let token = ActorSurfaceStreamToken {
                 adapter.stop()
             }
+            // Only a share of a whole screen ever changes its filter; an AI's own display never does.
+            token.attachKeepOut({ inputs in
+                await Self.updateShareFilter(
+                    stream: stream, displayID: displayID, keptOut: inputs, ownProcessID: me, last: shareState
+                )
+            }, still: { await adapter.getNewer(shareState.current().filter, config) })
+            return token
         } catch {
             adapter.stop()
             return nil
         }
     }
 
+    /// The picture's size in the screen's real pixels, up to the limit. macOS gives sizes in points, and a sharp
+    /// screen has two pixels in each: sized by points, text goes out at half its sharpness.
+    static func pictureSize(points: CGSize, pixelsPerPoint: CGFloat, maxEdgePx: Int) -> (width: Int, height: Int) {
+        let width = max(1, points.width * max(1, pixelsPerPoint))
+        let height = max(1, points.height * max(1, pixelsPerPoint))
+        let scale = min(1, CGFloat(max(120, maxEdgePx)) / max(width, height))
+        return (max(2, Int((width * scale).rounded())), max(2, Int((height * scale).rounded())))
+    }
+
     private static func streamConfiguration(
-        sourceWidth: CGFloat,
-        sourceHeight: CGFloat,
+        points: CGSize,
+        pixelsPerPoint: CGFloat,
         maxEdgePx: Int,
         maxFPS: Int,
-        showsCursor: Bool
+        showsCursor: Bool,
+        isForOthers: Bool
     ) -> SCStreamConfiguration {
         let cfg = SCStreamConfiguration()
-        let srcW = max(1.0, sourceWidth)
-        let srcH = max(1.0, sourceHeight)
-        let cap = CGFloat(max(120, maxEdgePx))
-        let scale = min(1.0, cap / max(srcW, srcH))
-        cfg.width = max(2, Int((srcW * scale).rounded()))
-        cfg.height = max(2, Int((srcH * scale).rounded()))
+        let size = pictureSize(points: points, pixelsPerPoint: pixelsPerPoint, maxEdgePx: maxEdgePx)
+        cfg.width = size.width
+        cfg.height = size.height
         cfg.pixelFormat = kCVPixelFormatType_32BGRA
-        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, min(60, maxFPS))))
+        cfg.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(max(1, min(120, maxFPS))))
         cfg.scalesToFit = true
         cfg.showsCursor = showsCursor
         cfg.queueDepth = 3
+        if isForOthers {
+            // As the video chip takes it. A program that isn't told which colours these are takes them for the ones they are.
+            cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+            cfg.colorMatrix = CGDisplayStream.yCbCrMatrix_ITU_R_601_4
+            cfg.colorSpaceName = CGColorSpace.sRGB
+            cfg.queueDepth = 5  // up to three are held: one that is asked about, one at the chip, and the last one shown
+        }
         return cfg
     }
 }
 
-// MARK: - Unified Demand-Tiered Actor Surface Stream Hub (Phase S2)
+// MARK: - The live pictures
 
-/// Single demand-tiered live surface coordinator powering both `SurfaceViewerWindow` (`1 / K / All`)
-/// and `ActorHoverGlanceController` with strict `0 Hz` dormant idle, real `SCStream` isolated capture,
-/// per-actor `CGVirtualDisplay` allocation, and honest `activity_canvas` fallback (zero fake frames).
+/// Every live picture on this computer: the AIs' desktops, and the windows of the AIs that have none.
+/// Only what somebody looks at is captured. With nothing to show it captures nothing.
 @MainActor
 public final class ActorSurfaceStreamHub: ObservableObject {
     public static let shared = ActorSurfaceStreamHub()
 
     private struct ActiveStreamKey: Equatable {
-        let providerID: String
         let displayID: CGDirectDisplayID?
         let windowID: CGWindowID?
         let maxEdgePx: Int
@@ -1166,44 +1226,49 @@ public final class ActorSurfaceStreamHub: ObservableObject {
         let token: ActorSurfaceStreamToken
     }
 
+    /// Pictures and their state, by desktop id or, for an AI's window, by the AI's id.
     @Published public private(set) var frames: [String: ActorSurfaceFrame] = [:]
     @Published public private(set) var feedStates: [String: ActorSurfaceFeedState] = [:]
+    /// The windows a person chose to show for an AI.
     @Published public private(set) var attachments: [String: ActorSurfaceAttachment] = [:]
     @Published public private(set) var availableWindows: [ActorSurfaceWindowCandidate] = []
     @Published public private(set) var screenRecordingGranted: Bool
+    /// The screens friends share with this computer now. Whoever receives them says which.
+    @Published public var shared: [SharedScreen] = []
 
     public let registry: ActorSurfaceProviderRegistry
-    public let virtualDisplays: ActorVirtualDisplayPool
+    public let desktops: AIDesktops
     private let captureBackend: any ActorSurfaceCaptureBackend
 
     private var activeStreams: [String: ActiveStreamEntry] = [:]
     private var frameTimestamps: [String: [Date]] = [:]
     private var reconcileTask: Task<Void, Never>?
     private var currentTargets: [ActorSeen] = []
+    private var currentDesktops: [String] = []
     private var currentTierID: String = "dormant"
     private var currentMaxEdgePx: Int = 0
     private var currentTargetFPS: Int = 0
 
-    public var virtualDisplayAvailable: Bool { virtualDisplays.isAvailable }
     public var activeStreamCount: Int { activeStreams.count }
 
     public init(
         registry: ActorSurfaceProviderRegistry = .shared,
-        virtualDisplays: ActorVirtualDisplayPool? = nil,
+        desktops: AIDesktops? = nil,
         captureBackend: any ActorSurfaceCaptureBackend = ScreenCaptureKitSurfaceBackend.shared
     ) {
         self.registry = registry
-        self.virtualDisplays = virtualDisplays ?? ActorVirtualDisplayPool()
+        self.desktops = desktops ?? .shared
         self.captureBackend = captureBackend
         self.screenRecordingGranted = captureBackend.hasScreenRecordingAccess
     }
 
-    // MARK: - Demand-Tiered Streaming Control
+    // MARK: What is shown
 
-    /// Updates which actors are actively viewed and at what demand tier.
-    /// Passing `tierID == "dormant"` or empty `actors` immediately stops all capture streams (`0 Hz`).
+    /// Says which desktops and which AIs' windows somebody looks at now, how big, and how often.
+    /// `tierID == "dormant"`, or nothing to show, stops every capture at once.
     public func setActiveTargets(
         _ actors: [ActorSeen],
+        desktops desktopIDs: [String] = [],
         tierID: String = "live",
         maxEdgePx: Int = 720,
         targetFPS: Int = 15
@@ -1214,124 +1279,59 @@ public final class ActorSurfaceStreamHub: ObservableObject {
         let tierMaxEdge = tier.map { $0.maxEdgePx > 0 ? min(maxEdgePx, $0.maxEdgePx) : maxEdgePx } ?? maxEdgePx
 
         currentTargets = actors
+        currentDesktops = desktopIDs
         currentTierID = tierID
         currentMaxEdgePx = max(120, tierMaxEdge)
         currentTargetFPS = max(0, tierMaxFPS)
 
-        guard tierEnabled, !actors.isEmpty, currentTargetFPS > 0 else {
-            stopAllStreams(markDormant: true)
+        let shown = Set(actors.map(\.id) + desktopIDs)
+        guard tierEnabled, !shown.isEmpty, currentTargetFPS > 0 else {
+            stopAllStreams()
             return
         }
-
-        let targetIDs = Set(actors.map(\.id))
-        // Immediately stop streams for actors no longer visible.
-        for actorID in Array(activeStreams.keys) where !targetIDs.contains(actorID) {
-            stopStream(for: actorID)
-            feedStates.removeValue(forKey: actorID)
-            frames.removeValue(forKey: actorID)
-        }
+        for id in activeStreams.keys where !shown.contains(id) { stopStream(for: id) }
 
         reconcileTask?.cancel()
-        let snapshotActors = actors
-        let edge = currentMaxEdgePx
-        let fps = currentTargetFPS
-        let resolvedTier = tierID
-        reconcileTask = Task { @MainActor [weak self] in
-            await self?.reconcile(actors: snapshotActors, tierID: resolvedTier, maxEdgePx: edge, targetFPS: fps)
-        }
+        reconcileTask = Task { @MainActor [weak self] in await self?.reconcile() }
     }
 
-    /// Stops every active capture stream immediately (`0 Hz` dormant). Keeps explicit virtual display attachments alive.
+    /// Stops every capture at once. The desktops stay, and so does the last picture of each.
     public func stopAll() {
         currentTargets = []
+        currentDesktops = []
         currentTierID = "dormant"
         currentTargetFPS = 0
-        stopAllStreams(markDormant: true)
+        stopAllStreams()
     }
 
-    /// Stops every stream AND destroys every allocated virtual display (called on app quit).
+    /// For when the app quits: every capture stops and every desktop closes.
     public func shutdown() {
         stopAll()
         attachments.removeAll()
-        virtualDisplays.detachAll()
+        desktops.closeAll()
     }
 
-    // MARK: - Per-Actor Isolated Surface Attachments (Virtual Display / Pinned Background Window)
-
-    /// Allocates an isolated off-screen `CGVirtualDisplay` for `actor` (zero focus stealing)
-    /// and promotes that actor's live feed to `"virtual_display"`.
-    @discardableResult
-    public func attachVirtualDisplay(for actor: ActorSeen, spec: VirtualDisplaySpec? = nil) -> ActorSurfaceAttachment? {
-        let actorID = actor.id
-        guard let handle = virtualDisplays.attach(for: actor, spec: spec, onTerminated: { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                if self.attachments[actorID]?.providerID == "virtual_display" {
-                    self.attachments.removeValue(forKey: actorID)
-                    self.stopStream(for: actorID)
-                    self.frames.removeValue(forKey: actorID)
-                    self.feedStates[actorID] = ActorSurfaceFeedState(
-                        actorID: actorID,
-                        providerID: self.registry.fallbackProviderID,
-                        tierID: self.currentTierID,
-                        status: .noAttachedSurface(reason: "Virtual display closed"),
-                        isIsolatedDesktop: false
-                    )
-                }
-            }
-        }) else {
-            return nil
-        }
-
-        let attachment = ActorSurfaceAttachment(
-            actorID: actorID,
-            providerID: "virtual_display",
-            displayID: handle.displayID,
-            windowID: nil,
-            label: handle.spec.name,
-            isolatesUserDesktop: true
-        )
-        attachments[actorID] = attachment
-        reconcileCurrentTargetsIfActive()
-        return attachment
-    }
-
-    /// Pins a specific background window (`SCContentFilter.desktopIndependentWindow`) to `actor`
-    /// without activating or raising it.
+    /// Shows this window for an AI, without bringing it to the front.
     @discardableResult
     public func attachWindow(_ candidate: ActorSurfaceWindowCandidate, for actor: ActorSeen) -> ActorSurfaceAttachment {
-        // Release any previously owned virtual display for this actor cleanly.
-        if attachments[actor.id]?.providerID == "virtual_display" {
-            virtualDisplays.detach(actorID: actor.id)
-        }
-        let trimmedTitle = candidate.title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let label = trimmedTitle.isEmpty ? candidate.appName : "\(candidate.appName) · \(trimmedTitle)"
         let attachment = ActorSurfaceAttachment(
-            actorID: actor.id,
-            providerID: "desktop_independent_window",
-            displayID: nil,
-            windowID: candidate.windowID,
-            label: label,
-            isolatesUserDesktop: false
+            actorID: actor.id, providerID: "desktop_independent_window", windowID: candidate.windowID,
+            label: Self.label(candidate), isolatesUserDesktop: false
         )
         attachments[actor.id] = attachment
         reconcileCurrentTargetsIfActive()
         return attachment
     }
 
-    /// Detaches any explicit virtual display or pinned window from `actorID` and tears down owned virtual displays.
+    /// Goes back to the window xDive finds for this AI by itself.
     public func detachSurface(for actorID: String) {
-        let hadVirtual = attachments[actorID]?.providerID == "virtual_display"
         attachments.removeValue(forKey: actorID)
-        if hadVirtual {
-            virtualDisplays.detach(actorID: actorID)
-        }
         stopStream(for: actorID)
         frames.removeValue(forKey: actorID)
         reconcileCurrentTargetsIfActive()
     }
 
-    /// Refreshes the list of selectable open windows (excluding xdive's own chrome) without stealing focus.
+    /// The open windows a person can choose from, without xDive's own.
     public func refreshAvailableWindows() async {
         screenRecordingGranted = captureBackend.hasScreenRecordingAccess
         guard screenRecordingGranted else {
@@ -1342,832 +1342,140 @@ public final class ActorSurfaceStreamHub: ObservableObject {
         availableWindows = ActorSurfaceWindowMatcher.eligibleCandidates(from: all)
     }
 
-    /// Returns a fresh snapshot if the actor already has an active stream frame (zero capture overhead for hover glance).
+    /// What this AI's desktop, or its window, shows now, when a picture that new is already here. It captures nothing.
     public func latestSnapshot(for actorID: String, maxAgeSeconds: TimeInterval = 2.0) -> ActorGlanceSnapshot? {
-        guard let frame = frames[actorID],
+        let desktop = desktops.desktop(ownedBy: actorID).flatMap { frames[$0.id] }
+        guard let frame = desktop ?? frames[actorID],
               Date().timeIntervalSince(frame.capturedAt) <= maxAgeSeconds else {
             return nil
         }
         return frame.asGlanceSnapshot()
     }
 
-    public func hasVirtualDisplay(for actorID: String) -> Bool {
-        attachments[actorID]?.providerID == "virtual_display" && virtualDisplays.displayID(for: actorID) != nil
-    }
-
-    // MARK: - Internal Reconciliation
+    // MARK: Keeping the captures right
 
     private func reconcileCurrentTargetsIfActive() {
-        guard currentTierID != "dormant", !currentTargets.isEmpty, currentTargetFPS > 0 else { return }
-        setActiveTargets(
-            currentTargets,
-            tierID: currentTierID,
-            maxEdgePx: currentMaxEdgePx,
-            targetFPS: currentTargetFPS
+        guard currentTierID != "dormant", currentTargetFPS > 0 else { return }
+        setActiveTargets(currentTargets, desktops: currentDesktops, tierID: currentTierID, maxEdgePx: currentMaxEdgePx, targetFPS: currentTargetFPS)
+    }
+
+    private func stopAllStreams() {
+        reconcileTask?.cancel()
+        reconcileTask = nil
+        for id in Array(activeStreams.keys) { stopStream(for: id) }
+        for (id, was) in feedStates {
+            setState(id, was.providerID, .dormant, label: was.attachmentLabel, tierID: "dormant", lastFrameAt: was.lastFrameAt, frameCount: was.frameCount)
+        }
+    }
+
+    private func stopStream(for id: String) {
+        activeStreams.removeValue(forKey: id)?.token.stop()
+        frameTimestamps.removeValue(forKey: id)
+    }
+
+    private func setState(
+        _ id: String, _ providerID: String, _ status: ActorSurfaceFeedState.Status, label: String? = nil,
+        tierID: String? = nil, lastFrameAt: Date? = nil, frameCount: Int = 0
+    ) {
+        feedStates[id] = ActorSurfaceFeedState(
+            actorID: id, providerID: providerID, tierID: tierID ?? currentTierID, status: status, attachmentLabel: label,
+            isIsolatedDesktop: providerID == "virtual_display", lastFrameAt: lastFrameAt, frameCount: frameCount
         )
     }
 
-    private func stopAllStreams(markDormant: Bool) {
-        reconcileTask?.cancel()
-        reconcileTask = nil
-        let ids = Array(activeStreams.keys)
-        for id in ids {
-            stopStream(for: id)
-        }
-        if markDormant {
-            for actorID in Array(feedStates.keys) {
-                if let existing = feedStates[actorID] {
-                    feedStates[actorID] = ActorSurfaceFeedState(
-                        actorID: actorID,
-                        providerID: existing.providerID,
-                        tierID: "dormant",
-                        status: .dormant,
-                        attachmentLabel: existing.attachmentLabel,
-                        isIsolatedDesktop: existing.isIsolatedDesktop,
-                        lastFrameAt: existing.lastFrameAt,
-                        frameCount: existing.frameCount
-                    )
-                }
-            }
-        }
+    /// No picture, and why. An AI's desktop keeps its last picture; a window that is gone has none.
+    private func noPicture(_ id: String, _ reason: String, keepsLast: Bool = false) {
+        stopStream(for: id)
+        if !keepsLast { frames.removeValue(forKey: id) }
+        setState(id, registry.fallbackProviderID, .noAttachedSurface(reason: reason))
     }
 
-    private func stopStream(for actorID: String) {
-        if let entry = activeStreams.removeValue(forKey: actorID) {
-            entry.token.stop()
-        }
-        frameTimestamps.removeValue(forKey: actorID)
+    private static func label(_ window: ActorSurfaceWindowCandidate) -> String {
+        let title = window.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? window.appName : "\(window.appName) · \(title)"
     }
 
-    private func reconcile(actors: [ActorSeen], tierID: String, maxEdgePx: Int, targetFPS: Int) async {
+    private func reconcile() async {
+        let actors = currentTargets, desktopIDs = currentDesktops, edge = currentMaxEdgePx, fps = currentTargetFPS
         screenRecordingGranted = captureBackend.hasScreenRecordingAccess
-        guard !Task.isCancelled else { return }
-
         guard screenRecordingGranted else {
-            for actor in actors {
-                stopStream(for: actor.id)
-                frames.removeValue(forKey: actor.id)
-                feedStates[actor.id] = ActorSurfaceFeedState(
-                    actorID: actor.id,
-                    providerID: registry.fallbackProviderID,
-                    tierID: tierID,
-                    status: .noAttachedSurface(reason: "Screen Recording permission needed for live frames"),
-                    attachmentLabel: attachments[actor.id]?.label,
-                    isIsolatedDesktop: false
-                )
-            }
+            for id in desktopIDs { noPicture(id, "Allow Screen Recording to see this", keepsLast: true) }
+            for actor in actors { noPicture(actor.id, "Allow Screen Recording to see this") }
             return
         }
 
-        // Fetch window candidates once for the entire batch (excluding xdive's own windows).
-        let rawCandidates = await captureBackend.listWindowCandidates()
-        guard !Task.isCancelled else { return }
-        let eligible = ActorSurfaceWindowMatcher.eligibleCandidates(from: rawCandidates)
-        availableWindows = eligible
-
-        // Separate actors with virtual displays from actors that need window resolution.
-        var pinnedWindows: [String: CGWindowID] = [:]
-        var windowResolutionActors: [ActorSeen] = []
-        for actor in actors {
-            if let att = attachments[actor.id], att.providerID == "virtual_display", att.displayID != nil {
-                continue
+        for id in desktopIDs {
+            guard !Task.isCancelled else { return }
+            guard let desktop = desktops[id], let displayID = desktop.displayID else { continue }
+            let key = ActiveStreamKey(displayID: displayID, windowID: nil, maxEdgePx: edge, maxFPS: fps)
+            await run(id, key, provider: "virtual_display", label: desktop.name) { [captureBackend] onFrame, onEnded in
+                await captureBackend.startDisplayStream(
+                    actorID: id, displayID: displayID, label: desktop.name, maxEdgePx: edge, maxFPS: fps, onFrame: onFrame, onEnded: onEnded)
             }
-            if let att = attachments[actor.id], att.providerID == "desktop_independent_window", let wid = att.windowID {
-                pinnedWindows[actor.id] = wid
-            }
-            windowResolutionActors.append(actor)
         }
 
-        let matchedWindows = ActorSurfaceWindowMatcher.matchBatch(
-            for: windowResolutionActors,
-            in: eligible,
-            pinnedWindowIDs: pinnedWindows
-        )
+        guard !actors.isEmpty, !Task.isCancelled else { return }
+        let candidates = await captureBackend.listWindowCandidates()
+        guard !Task.isCancelled else { return }
+        availableWindows = ActorSurfaceWindowMatcher.eligibleCandidates(from: candidates)
+        let matched = ActorSurfaceWindowMatcher.matchBatch(
+            for: actors, in: availableWindows, pinnedWindowIDs: attachments.compactMapValues(\.windowID))
 
         for actor in actors {
             guard !Task.isCancelled else { return }
-
-            // 1. Priority 1: Explicit isolated off-screen Virtual Display.
-            if let att = attachments[actor.id],
-               att.providerID == "virtual_display",
-               let displayID = att.displayID,
-               virtualDisplays.displayID(for: actor.id) == displayID {
-                let desiredKey = ActiveStreamKey(
-                    providerID: "virtual_display",
-                    displayID: displayID,
-                    windowID: nil,
-                    maxEdgePx: maxEdgePx,
-                    maxFPS: targetFPS
-                )
-                if activeStreams[actor.id]?.key == desiredKey {
-                    continue
-                }
-                stopStream(for: actor.id)
-                feedStates[actor.id] = ActorSurfaceFeedState(
-                    actorID: actor.id,
-                    providerID: "virtual_display",
-                    tierID: tierID,
-                    status: .waitingForFirstFrame,
-                    attachmentLabel: att.label,
-                    isIsolatedDesktop: true
-                )
-                let actorID = actor.id
-                let token = await captureBackend.startDisplayStream(
-                    actorID: actorID,
-                    displayID: displayID,
-                    label: att.label,
-                    maxEdgePx: maxEdgePx,
-                    maxFPS: targetFPS,
-                    onFrame: { [weak self] frame in
-                        Task { @MainActor [weak self] in
-                            self?.handleIncomingFrame(frame, tierID: tierID)
-                        }
-                    },
-                    onEnded: { [weak self] reason in
-                        Task { @MainActor [weak self] in
-                            self?.handleStreamEnded(actorID: actorID, tierID: tierID, reason: reason)
-                        }
-                    }
-                )
-                guard !Task.isCancelled else {
-                    token?.stop()
-                    return
-                }
-                if let token {
-                    activeStreams[actorID] = ActiveStreamEntry(key: desiredKey, token: token)
-                } else {
-                    frames.removeValue(forKey: actorID)
-                    feedStates[actorID] = ActorSurfaceFeedState(
-                        actorID: actorID,
-                        providerID: registry.fallbackProviderID,
-                        tierID: tierID,
-                        status: .noAttachedSurface(reason: "Virtual display unavailable to ScreenCaptureKit"),
-                        attachmentLabel: att.label,
-                        isIsolatedDesktop: false
-                    )
-                }
+            let id = actor.id
+            guard let window = matched[id] else {
+                noPicture(id, attachments[id] == nil ? "No desktop yet" : "That window was closed")
                 continue
             }
-
-            // 2. Priority 2: Isolated Desktop-Independent Window (pinned or cleanly matched).
-            if let candidate = matchedWindows[actor.id] {
-                let desiredKey = ActiveStreamKey(
-                    providerID: "desktop_independent_window",
-                    displayID: nil,
-                    windowID: candidate.windowID,
-                    maxEdgePx: maxEdgePx,
-                    maxFPS: targetFPS
-                )
-                if activeStreams[actor.id]?.key == desiredKey {
-                    continue
-                }
-                stopStream(for: actor.id)
-                let trimmedTitle = candidate.title.trimmingCharacters(in: .whitespacesAndNewlines)
-                let label = trimmedTitle.isEmpty ? candidate.appName : "\(candidate.appName) · \(trimmedTitle)"
-                feedStates[actor.id] = ActorSurfaceFeedState(
-                    actorID: actor.id,
-                    providerID: "desktop_independent_window",
-                    tierID: tierID,
-                    status: .waitingForFirstFrame,
-                    attachmentLabel: label,
-                    isIsolatedDesktop: false
-                )
-                let actorID = actor.id
-                let token = await captureBackend.startWindowStream(
-                    actorID: actorID,
-                    candidate: candidate,
-                    maxEdgePx: maxEdgePx,
-                    maxFPS: targetFPS,
-                    onFrame: { [weak self] frame in
-                        Task { @MainActor [weak self] in
-                            self?.handleIncomingFrame(frame, tierID: tierID)
-                        }
-                    },
-                    onEnded: { [weak self] reason in
-                        Task { @MainActor [weak self] in
-                            self?.handleStreamEnded(actorID: actorID, tierID: tierID, reason: reason)
-                        }
-                    }
-                )
-                guard !Task.isCancelled else {
-                    token?.stop()
-                    return
-                }
-                if let token {
-                    activeStreams[actorID] = ActiveStreamEntry(key: desiredKey, token: token)
-                } else {
-                    frames.removeValue(forKey: actorID)
-                    feedStates[actorID] = ActorSurfaceFeedState(
-                        actorID: actorID,
-                        providerID: registry.fallbackProviderID,
-                        tierID: tierID,
-                        status: .noAttachedSurface(reason: "Window could not be captured"),
-                        attachmentLabel: label,
-                        isIsolatedDesktop: false
-                    )
-                }
-                continue
+            let key = ActiveStreamKey(displayID: nil, windowID: window.windowID, maxEdgePx: edge, maxFPS: fps)
+            await run(id, key, provider: "desktop_independent_window", label: Self.label(window)) { [captureBackend] onFrame, onEnded in
+                await captureBackend.startWindowStream(
+                    actorID: id, candidate: window, maxEdgePx: edge, maxFPS: fps, onFrame: onFrame, onEnded: onEnded)
             }
-
-            // 3. Honest fallback: no attached virtual display or matching window -> activity_canvas (zero fake frames).
-            stopStream(for: actor.id)
-            frames.removeValue(forKey: actor.id)
-            let reason: String
-            if let pinned = attachments[actor.id], pinned.providerID == "desktop_independent_window" {
-                reason = "Attached window closed — showing live activity"
-            } else {
-                reason = "No window or virtual display attached — live activity view"
-            }
-            feedStates[actor.id] = ActorSurfaceFeedState(
-                actorID: actor.id,
-                providerID: registry.fallbackProviderID,
-                tierID: tierID,
-                status: .noAttachedSurface(reason: reason),
-                attachmentLabel: nil,
-                isIsolatedDesktop: false
-            )
         }
     }
 
-    private func handleIncomingFrame(_ frame: ActorSurfaceFrame, tierID: String) {
+    /// Starts one capture, unless the same one runs already.
+    private func run(
+        _ id: String, _ key: ActiveStreamKey, provider: String, label: String,
+        start: (@escaping @Sendable (ActorSurfaceFrame) -> Void, @escaping @Sendable (String) -> Void) async -> ActorSurfaceStreamToken?
+    ) async {
+        guard activeStreams[id]?.key != key else { return }
+        stopStream(for: id)
+        setState(id, provider, .waitingForFirstFrame, label: label)
+        let isDesktop = key.displayID != nil
+        let token = await start({ [weak self] frame in
+            Task { @MainActor [weak self] in self?.handleIncomingFrame(frame) }
+        }, { [weak self] reason in
+            Task { @MainActor [weak self] in
+                guard self?.activeStreams[id]?.key == key else { return }
+                self?.noPicture(id, reason, keepsLast: isDesktop)
+            }
+        })
+        guard !Task.isCancelled else {
+            token?.stop()
+            return
+        }
+        guard let token else {
+            noPicture(id, isDesktop ? "This desktop can't be shown right now" : "This window can't be shown", keepsLast: isDesktop)
+            return
+        }
+        activeStreams[id] = ActiveStreamEntry(key: key, token: token)
+    }
+
+    private func handleIncomingFrame(_ frame: ActorSurfaceFrame) {
         guard currentTierID != "dormant" else { return }
         let now = frame.capturedAt
         var history = frameTimestamps[frame.actorID] ?? []
         history.append(now)
-        let cutoff = now.addingTimeInterval(-2.0)
-        history.removeAll { $0 < cutoff }
+        history.removeAll { $0 < now.addingTimeInterval(-2.0) }
         frameTimestamps[frame.actorID] = history
+        let fps = history.count >= 2 ? min(60.0, Double(history.count - 1) / max(0.05, now.timeIntervalSince(history[0]))) : 1.0
 
-        let measuredFPS: Double
-        if history.count >= 2, let first = history.first {
-            let dt = max(0.05, now.timeIntervalSince(first))
-            measuredFPS = min(60.0, Double(history.count - 1) / dt)
-        } else {
-            measuredFPS = 1.0
-        }
-
-        let prevCount = feedStates[frame.actorID]?.frameCount ?? 0
-        let label = attachments[frame.actorID]?.label ?? frame.windowTitle ?? frame.appName
+        let label = desktops[frame.actorID]?.name ?? attachments[frame.actorID]?.label ?? frame.windowTitle ?? frame.appName
         frames[frame.actorID] = frame
-        feedStates[frame.actorID] = ActorSurfaceFeedState(
-            actorID: frame.actorID,
-            providerID: frame.providerID,
-            tierID: tierID,
-            status: .streaming(fps: measuredFPS, width: frame.width, height: frame.height),
-            attachmentLabel: label,
-            isIsolatedDesktop: frame.providerID == "virtual_display",
-            lastFrameAt: now,
-            frameCount: prevCount + 1
-        )
-    }
-
-    private func handleStreamEnded(actorID: String, tierID: String, reason: String) {
-        activeStreams.removeValue(forKey: actorID)
-        frameTimestamps.removeValue(forKey: actorID)
-        frames.removeValue(forKey: actorID)
-        feedStates[actorID] = ActorSurfaceFeedState(
-            actorID: actorID,
-            providerID: registry.fallbackProviderID,
-            tierID: tierID,
-            status: .noAttachedSurface(reason: reason),
-            attachmentLabel: nil,
-            isIsolatedDesktop: false
-        )
-    }
-}
-
-// MARK: - Zero-Knowledge E2EE Frame Crypto (`k_data` AES-256-GCM, 100% Parity with `e2ee_crypto.mjs`)
-
-public enum LiveShareE2EEError: Error, Equatable, Sendable {
-    case invalidRootKey
-    case invalidRoomID
-    case malformedEnvelope
-    case decryptFailed
-}
-
-/// Zero-dependency Apple CryptoKit implementation matching `tools/share-live-screens-and-surfaces/do-work/e2ee_crypto.mjs`:
-/// - `k_data = HKDF-SHA256(ikm: rootKey, salt: UTF-8(room_id), info: "xdive-data-aead-v1", len: 32)`
-/// - 12-byte IV = 4 CSPRNG bytes + 8-byte big-endian monotonic `seq`
-/// - AAD = UTF-8(`"\(room_id)|\(surface_id)|\(actor_id)|\(seq)"`)
-/// - Ciphertext = `sealed.ciphertext + sealed.tag` (matches WebCrypto AES-GCM output byte-for-byte).
-public enum LiveShareE2EECrypto {
-    public static let infoData = "xdive-data-aead-v1"
-
-    public static func base64URLEncode(_ data: Data) -> String {
-        data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
-
-    public static func base64URLDecode(_ raw: String) throws -> Data {
-        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw LiveShareE2EEError.invalidRootKey }
-        var b64 = trimmed
-            .replacingOccurrences(of: "-", with: "+")
-            .replacingOccurrences(of: "_", with: "/")
-        let rem = b64.count % 4
-        if rem > 0 {
-            b64.append(String(repeating: "=", count: 4 - rem))
-        }
-        guard let decoded = Data(base64Encoded: b64) else {
-            throw LiveShareE2EEError.invalidRootKey
-        }
-        return decoded
-    }
-
-    public static func generateRootKey() -> String {
-        var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
-        return base64URLEncode(Data(bytes))
-    }
-
-    public static func deriveDataKey(rootKeyB64Url: String, roomID: String) throws -> SymmetricKey {
-        let trimmedRoom = roomID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmedRoom.isEmpty else { throw LiveShareE2EEError.invalidRoomID }
-        let rootBytes = try base64URLDecode(rootKeyB64Url)
-        guard rootBytes.count == 32 else { throw LiveShareE2EEError.invalidRootKey }
-        return HKDF<SHA256>.deriveKey(
-            inputKeyMaterial: SymmetricKey(data: rootBytes),
-            salt: Data(trimmedRoom.utf8),
-            info: Data(infoData.utf8),
-            outputByteCount: 32
-        )
-    }
-
-    public static func encryptFrameEnvelope(
-        rootKeyB64Url: String,
-        roomID: String,
-        surfaceID: String,
-        actorID: String,
-        seq: UInt64,
-        plaintext: Data,
-        contentType: String = "image/jpeg"
-    ) throws -> [String: Any] {
-        let key = try deriveDataKey(rootKeyB64Url: rootKeyB64Url, roomID: roomID)
-        var ivBytes = [UInt8](repeating: 0, count: 12)
-        _ = SecRandomCopyBytes(kSecRandomDefault, 4, &ivBytes)
-        var beSeq = seq.bigEndian
-        withUnsafeBytes(of: &beSeq) { seqBuf in
-            for i in 0..<8 {
-                ivBytes[4 + i] = seqBuf[i]
-            }
-        }
-        let ivData = Data(ivBytes)
-        let nonce = try AES.GCM.Nonce(data: ivData)
-        let aad = Data("\(roomID.trimmingCharacters(in: .whitespacesAndNewlines))|\(surfaceID)|\(actorID)|\(seq)".utf8)
-        let sealed = try AES.GCM.seal(plaintext, using: key, nonce: nonce, authenticating: aad)
-        var combined = Data(capacity: sealed.ciphertext.count + sealed.tag.count)
-        combined.append(sealed.ciphertext)
-        combined.append(sealed.tag)
-
-        return [
-            "v": 1,
-            "alg": "A256GCM",
-            "room_id": roomID.trimmingCharacters(in: .whitespacesAndNewlines),
-            "surface_id": surfaceID,
-            "actor_id": actorID,
-            "seq": seq,
-            "content_type": contentType,
-            "iv_b64": base64URLEncode(ivData),
-            "ct_b64": base64URLEncode(combined),
-        ]
-    }
-
-    public static func decryptFrameEnvelope(
-        rootKeyB64Url: String,
-        roomID: String,
-        envelope: [String: Any]
-    ) throws -> Data {
-        guard (envelope["v"] as? NSNumber)?.intValue == 1,
-              (envelope["alg"] as? String) == "A256GCM",
-              let envRoom = envelope["room_id"] as? String,
-              envRoom == roomID.trimmingCharacters(in: .whitespacesAndNewlines),
-              let surfaceID = envelope["surface_id"] as? String,
-              let actorID = envelope["actor_id"] as? String,
-              let seqNum = (envelope["seq"] as? NSNumber)?.uint64Value,
-              let ivStr = envelope["iv_b64"] as? String,
-              let ctStr = envelope["ct_b64"] as? String else {
-            throw LiveShareE2EEError.malformedEnvelope
-        }
-        let key = try deriveDataKey(rootKeyB64Url: rootKeyB64Url, roomID: roomID)
-        let ivData = try base64URLDecode(ivStr)
-        let combined = try base64URLDecode(ctStr)
-        guard ivData.count == 12, combined.count >= 16 else {
-            throw LiveShareE2EEError.malformedEnvelope
-        }
-        let ctLen = combined.count - 16
-        let ciphertext = combined.prefix(ctLen)
-        let tag = combined.suffix(16)
-        let nonce = try AES.GCM.Nonce(data: ivData)
-        let aad = Data("\(envRoom)|\(surfaceID)|\(actorID)|\(seqNum)".utf8)
-        let box = try AES.GCM.SealedBox(nonce: nonce, ciphertext: ciphertext, tag: tag)
-        do {
-            return try AES.GCM.open(box, using: key, authenticating: aad)
-        } catch {
-            throw LiveShareE2EEError.decryptFailed
-        }
-    }
-}
-
-// MARK: - Live Encrypted Frame Producer (`ScreenCaptureKitSurfaceBackend` + `CGDisplayCreateImage` Fallback)
-
-public protocol LiveShareFrameUploader: Sendable {
-    func uploadEncryptedFrame(
-        signalOrigin: URL,
-        roomID: String,
-        surfaceID: String,
-        hostToken: String,
-        payloadJSON: Data
-    ) async throws
-}
-
-/// The sharing server has no such room any more: it was closed, or the server restarted.
-public struct LiveShareRoomClosed: Error {
-    public init() {}
-}
-
-public final class URLSessionLiveShareFrameUploader: LiveShareFrameUploader, @unchecked Sendable {
-    private let session: URLSession
-
-    public init(session: URLSession = .shared) {
-        self.session = session
-    }
-
-    public func uploadEncryptedFrame(
-        signalOrigin: URL,
-        roomID: String,
-        surfaceID: String,
-        hostToken: String,
-        payloadJSON: Data
-    ) async throws {
-        let url = signalOrigin
-            .appendingPathComponent("rooms")
-            .appendingPathComponent(roomID)
-            .appendingPathComponent("frames")
-            .appendingPathComponent(surfaceID)
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 5.0
-        req.setValue("application/vnd.xdive.e2ee-frame+json", forHTTPHeaderField: "Content-Type")
-        req.setValue("Bearer \(hostToken)", forHTTPHeaderField: "Authorization")
-        req.setValue("A256GCM", forHTTPHeaderField: "X-Xdive-E2EE")
-        req.httpBody = payloadJSON
-        let (_, response) = try await session.data(for: req)
-        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            if http.statusCode == 404 || http.statusCode == 410 { throw LiveShareRoomClosed() }
-            throw NSError(
-                domain: "xdive.live-share.producer",
-                code: http.statusCode,
-                userInfo: [NSLocalizedDescriptionKey: "Frame upload rejected with HTTP \(http.statusCode)"]
-            )
-        }
-    }
-}
-
-/// Captures the user's selected screen, display or app via `ScreenCaptureKitSurfaceBackend`
-/// (with `CGDisplayCreateImage` fallback when headless/testing), encodes JPEG frames,
-/// encrypts each frame with `k_data` (AES-256-GCM), and publishes to `POST /rooms/:id/frames/:surfaceId`.
-public final class LiveShareFrameProducer: @unchecked Sendable {
-    public struct PublishTarget: Sendable {
-        public let signalOrigin: URL
-        public let roomID: String
-        public let surfaceID: String
-        public let actorID: String
-        public let hostToken: String
-        public let e2eeRootKey: String
-        public let scopeID: String
-        public let scopeTarget: String?
-        public let displayID: CGDirectDisplayID
-        public let maxEdgePx: Int
-        public let maxFPS: Int
-
-        public init(
-            signalOrigin: URL,
-            roomID: String,
-            surfaceID: String,
-            actorID: String,
-            hostToken: String,
-            e2eeRootKey: String,
-            scopeID: String = "entire_screen",
-            scopeTarget: String? = nil,
-            displayID: CGDirectDisplayID = CGMainDisplayID(),
-            maxEdgePx: Int = 1280,
-            maxFPS: Int = 4
-        ) {
-            self.signalOrigin = signalOrigin
-            self.roomID = roomID
-            self.surfaceID = surfaceID
-            self.actorID = actorID
-            self.hostToken = hostToken
-            self.e2eeRootKey = e2eeRootKey
-            self.scopeID = scopeID
-            self.scopeTarget = scopeTarget
-            self.displayID = displayID
-            self.maxEdgePx = max(320, maxEdgePx)
-            self.maxFPS = max(1, min(15, maxFPS))
-        }
-    }
-
-    private let captureBackend: any ActorSurfaceCaptureBackend
-    private let uploader: any LiveShareFrameUploader
-
-    private let lock = NSLock()
-    private var activeRun: UUID?
-    private var onRoomClosed: (@Sendable () -> Void)?
-    /// What `onStopped` hears when the sharing server has no such room.
-    public static let roomClosed = "room closed"
-    private var activeTarget: PublishTarget?
-    private var streamToken: ActorSurfaceStreamToken?
-    private var retry: Task<Void, Never>?
-    private var seqCounter: UInt64 = 0
-    private var uploadInFlight: Bool = false
-    private var _publishedFrameCount: Int = 0
-    private var _isRunning: Bool = false
-
-    public var isRunning: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return _isRunning
-    }
-
-    public var publishedFrameCount: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return _publishedFrameCount
-    }
-
-    public init(
-        captureBackend: any ActorSurfaceCaptureBackend = ScreenCaptureKitSurfaceBackend.forFriends,
-        uploader: any LiveShareFrameUploader = URLSessionLiveShareFrameUploader()
-    ) {
-        self.captureBackend = captureBackend
-        self.uploader = uploader
-    }
-
-    /// Starts live capture and encrypted frame publication for `target`.
-    /// Sends only what was chosen: when that app or display is not there it sends nothing and returns false,
-    /// and when the app's window or the room closes it stops and calls `onStopped`.
-    @discardableResult
-    public func start(
-        target: PublishTarget,
-        onStopped: (@Sendable (String) -> Void)? = nil,
-        onFramePublished: (@Sendable (Int) -> Void)? = nil
-    ) async -> Bool {
-        stop()
-        guard captureBackend.hidesPasswords else { return false }
-
-        let run = UUID()
-        lock.lock()
-        activeRun = run
-        activeTarget = target
-        seqCounter = 0
-        uploadInFlight = false
-        _publishedFrameCount = 0
-        _isRunning = true
-        lock.unlock()
-
-        let onFrame: @Sendable (ActorSurfaceFrame) -> Void = { [weak self] frame in
-            self?.handleCapturedImage(frame.image, onFramePublished: onFramePublished)
-        }
-        lock.lock()
-        onRoomClosed = { [weak self] in
-            if self?.stop(run) == true { onStopped?(Self.roomClosed) }
-        }
-        lock.unlock()
-        let chosen = target.scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        let token: ActorSurfaceStreamToken?
-        if target.scopeID == "window" {
-            let window = ActorSurfaceWindowMatcher.window(of: chosen, in: await captureBackend.listWindowCandidates())
-            if let window {
-                token = await captureBackend.startWindowStream(
-                    actorID: target.actorID,
-                    candidate: window,
-                    maxEdgePx: target.maxEdgePx,
-                    maxFPS: target.maxFPS,
-                    onFrame: onFrame,
-                    onEnded: { [weak self] why in
-                        if self?.stop(run) == true { onStopped?(why) }
-                    }
-                )
-            } else {
-                token = nil
-            }
-        } else {
-            token = await startDisplay(target, run, onFrame, onStopped)
-        }
-
-        // `stop()` may have been called while the stream was starting.
-        lock.lock()
-        let stillRunning = activeRun == run
-        if stillRunning { streamToken = token }
-        lock.unlock()
-        guard stillRunning else {
-            token?.stop()
-            return false
-        }
-        if token == nil { stop() }
-        return token != nil
-    }
-
-    /// What `onStopped` hears when macOS gives no pictures of the screen any more.
-    public static let noPicture = "no picture"
-    public var retryGap = 1.0
-
-    private func startDisplay(_ target: PublishTarget, _ run: UUID, _ onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
-                              _ onStopped: (@Sendable (String) -> Void)?) async -> ActorSurfaceStreamToken? {
-        guard let display = Self.displayID(for: target) else { return nil }
-        let chosen = target.scopeTarget?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return await captureBackend.startDisplayStream(
-            actorID: target.actorID, displayID: display, label: chosen.isEmpty ? "Shared Screen" : chosen,
-            maxEdgePx: target.maxEdgePx, maxFPS: target.maxFPS, onFrame: onFrame,
-            onEnded: { [weak self] why in
-                guard why == ScreenCaptureKitSurfaceBackend.stoppedInMacOS else { self?.startAgain(target, run, onFrame, onStopped); return }
-                if self?.stop(run) == true { onStopped?(why) }
-            }
-        )
-    }
-
-    /// macOS ended the pictures of the screen by itself, for example while it slept. They are asked for again for half a minute, the same
-    /// way: friends never get a picture that wasn't checked for passwords.
-    private func startAgain(_ target: PublishTarget, _ run: UUID, _ onFrame: @escaping @Sendable (ActorSurfaceFrame) -> Void,
-                            _ onStopped: (@Sendable (String) -> Void)?) {
-        let task = Task.detached { [weak self] in
-            for _ in 0..<30 {
-                guard let gap = self?.retryGap else { return }
-                try? await Task.sleep(for: .seconds(gap))
-                guard let self, !Task.isCancelled else { return }
-                guard let token = await self.startDisplay(target, run, onFrame, onStopped) else { continue }
-                if !self.keep(token, run) { token.stop() }
-                return
-            }
-            if self?.stop(run) == true { onStopped?(Self.noPicture) }
-        }
-        lock.lock()
-        defer { lock.unlock() }
-        guard activeRun == run else { return task.cancel() }
-        retry = task
-    }
-
-    private func keep(_ token: ActorSurfaceStreamToken, _ run: UUID) -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard activeRun == run else { return false }
-        streamToken = token
-        return true
-    }
-
-    /// Stops only if `run` is still the current one; an old stream can end after a new one started.
-    private func stop(_ run: UUID) -> Bool {
-        lock.lock()
-        let current = activeRun == run
-        lock.unlock()
-        if current { stop() }
-        return current
-    }
-
-    /// Immediately stops capture and wipes in-memory target secrets.
-    public func stop() {
-        lock.lock()
-        activeRun = nil
-        _isRunning = false
-        let token = streamToken
-        streamToken = nil
-        let task = retry
-        retry = nil
-        activeTarget = nil
-        uploadInFlight = false
-        lock.unlock()
-
-        task?.cancel()
-        token?.stop()
-    }
-
-    private func handleCapturedImage(
-        _ image: CGImage,
-        onFramePublished: (@Sendable (Int) -> Void)?
-    ) {
-        lock.lock()
-        guard _isRunning, let target = activeTarget, !uploadInFlight else {
-            lock.unlock()
-            return
-        }
-        uploadInFlight = true
-        seqCounter += 1
-        let seq = seqCounter
-        let closed = onRoomClosed
-        lock.unlock()
-
-        let uploaderRef = uploader
-        Task.detached(priority: .utility) { [weak self] in
-            defer {
-                if let self {
-                    self.lock.lock()
-                    self.uploadInFlight = false
-                    self.lock.unlock()
-                }
-            }
-            guard let jpeg = Self.encodeJPEG(image, maxEdgePx: target.maxEdgePx, quality: 0.72) else {
-                return
-            }
-            guard let envelope = try? LiveShareE2EECrypto.encryptFrameEnvelope(
-                rootKeyB64Url: target.e2eeRootKey,
-                roomID: target.roomID,
-                surfaceID: target.surfaceID,
-                actorID: target.actorID,
-                seq: seq,
-                plaintext: jpeg,
-                contentType: "image/jpeg"
-            ) else {
-                return
-            }
-            let body: [String: Any] = [
-                "encrypted": true,
-                "envelope": envelope,
-            ]
-            guard let jsonData = try? JSONSerialization.data(withJSONObject: body) else {
-                return
-            }
-            do {
-                try await uploaderRef.uploadEncryptedFrame(
-                    signalOrigin: target.signalOrigin,
-                    roomID: target.roomID,
-                    surfaceID: target.surfaceID,
-                    hostToken: target.hostToken,
-                    payloadJSON: jsonData
-                )
-                if let self {
-                    self.lock.lock()
-                    let stillActive = self._isRunning
-                    if stillActive {
-                        self._publishedFrameCount += 1
-                    }
-                    let count = self._publishedFrameCount
-                    self.lock.unlock()
-                    if stillActive {
-                        onFramePublished?(count)
-                    }
-                }
-            } catch is LiveShareRoomClosed {
-                closed?()
-            } catch {
-                // Transient upload failure; next captured frame retries cleanly.
-            }
-        }
-    }
-
-    public static func encodeJPEG(_ image: CGImage, maxEdgePx: Int = 1280, quality: CGFloat = 0.72) -> Data? {
-        let srcW = image.width
-        let srcH = image.height
-        guard srcW > 0, srcH > 0 else { return nil }
-
-        let targetImage: CGImage
-        let longest = max(srcW, srcH)
-        if longest > maxEdgePx {
-            let scale = CGFloat(maxEdgePx) / CGFloat(longest)
-            let dstW = max(2, Int((CGFloat(srcW) * scale).rounded()))
-            let dstH = max(2, Int((CGFloat(srcH) * scale).rounded()))
-            let colorSpace = CGColorSpaceCreateDeviceRGB()
-            if let ctx = CGContext(
-                data: nil,
-                width: dstW,
-                height: dstH,
-                bitsPerComponent: 8,
-                bytesPerRow: 0,
-                space: colorSpace,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) {
-                ctx.interpolationQuality = .medium
-                ctx.draw(image, in: CGRect(x: 0, y: 0, width: dstW, height: dstH))
-                targetImage = ctx.makeImage() ?? image
-            } else {
-                targetImage = image
-            }
-        } else {
-            targetImage = image
-        }
-
-        let mutableData = NSMutableData()
-        guard let dest = CGImageDestinationCreateWithData(mutableData, UTType.jpeg.identifier as CFString, 1, nil) else {
-            return nil
-        }
-        let options: [CFString: Any] = [
-            kCGImageDestinationLossyCompressionQuality: quality,
-        ]
-        CGImageDestinationAddImage(dest, targetImage, options as CFDictionary)
-        guard CGImageDestinationFinalize(dest) else { return nil }
-        return mutableData as Data
-    }
-
-    /// The display to send, or nil when the choice is not a display or that display is not connected.
-    private static func displayID(for target: PublishTarget) -> CGDirectDisplayID? {
-        guard target.scopeID == "display" else {
-            return target.scopeID == "entire_screen" ? target.displayID : nil
-        }
-        let screen = NSScreen.screens.first { screen in
-            target.scopeTarget.map { screen.localizedName.localizedCaseInsensitiveCompare($0) == .orderedSame } ?? false
-        }
-        let number = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
-        return number.map { CGDirectDisplayID($0.uint32Value) }
+        setState(frame.actorID, frame.providerID, .streaming(fps: fps, width: frame.width, height: frame.height), label: label,
+                 lastFrameAt: now, frameCount: (feedStates[frame.actorID]?.frameCount ?? 0) + 1)
     }
 }

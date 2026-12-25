@@ -1,7 +1,7 @@
 //! Core thread-safe state machines for `xdive-daemon`:
 //! - Native dynamic loader (`dlopen`/`dlsym`) for:
 //!   - `libwake_hearing_engine.dylib` (`wake_mailbox_op_json`, `hearing_roster_op_json`)
-//!   - `libturn_router.dylib` (`turn_router_route_json`, `placed_items_op_json`, fallback `policy_op_json`)
+//!   - `libturn_router.dylib` (`turn_router_route_json`, `placed_items_op_json`)
 //!   - `libaction_gate.dylib` (canonical Decide-Once `auto_approve_op_json` / `policy_op_json`)
 //!   with minimal fail-safe fallback only when a dylib path is absent.
 //! - Hearing listener presence & actor roster (`present`, `whoami`, `actors` / `actors_live`).
@@ -10,6 +10,7 @@
 //! - Unified modality-agnostic decisions, atomic idempotent `auto-approve-rules.json` persistence,
 //!   and Decide-Once policy evaluation delegated to `libaction_gate.dylib` `auto_approve_op_json`.
 
+use crate::on_your_screen::{Keep, Kept};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -26,6 +27,10 @@ pub const DAEMON_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_LISTENER_TTL_S: f64 = 600.0;
 pub const DEFAULT_ACTIVE_LAYER: &str = "/workspace/default";
 pub const DESK_EVENTS_MAX: usize = 256;
+
+/// For the person, when the library that checks the steps of AIs did not load.
+const NOBODY_CHECKS: &str = "xDive can't check what your AIs do right now, because a part of it did not load. So it asks you before every step, \
+    even if you turned that off. To fix it, download xDive again and replace the app.";
 
 const FORBIDDEN_SECRET_KEYS: &[&str] = &[
     "api_key",
@@ -304,7 +309,6 @@ struct TurnRouterDylib {
     path: PathBuf,
     route_json: JsonFfiFn,
     placed_items_op_json: Option<JsonFfiFn>,
-    policy_op_json: Option<JsonFfiFn>,
     free_string: FreeStringFn,
 }
 
@@ -348,7 +352,6 @@ impl TurnRouterDylib {
                     continue;
                 }
                 let s_placed = dlsym(handle, c"placed_items_op_json".as_ptr());
-                let s_policy = dlsym(handle, c"policy_op_json".as_ptr());
                 return Some(Self {
                     handle,
                     path: path.clone(),
@@ -357,11 +360,6 @@ impl TurnRouterDylib {
                         None
                     } else {
                         Some(std::mem::transmute::<*mut c_void, JsonFfiFn>(s_placed))
-                    },
-                    policy_op_json: if s_policy.is_null() {
-                        None
-                    } else {
-                        Some(std::mem::transmute::<*mut c_void, JsonFfiFn>(s_policy))
                     },
                     free_string: std::mem::transmute::<*mut c_void, FreeStringFn>(s_free),
                 });
@@ -394,10 +392,6 @@ impl TurnRouterDylib {
 
     fn placed_items_op(&self, req: &Value) -> Option<Result<Value, String>> {
         self.placed_items_op_json.map(|f| self.call_json(f, req))
-    }
-
-    fn policy_op(&self, req: &Value) -> Option<Result<Value, String>> {
-        self.policy_op_json.map(|f| self.call_json(f, req))
     }
 }
 
@@ -1473,6 +1467,11 @@ impl Listener {
         self.client.split('#').next().unwrap_or(&self.client)
     }
 
+    /// The chat this connection belongs to, by the id its program gives it.
+    fn session_id(&self) -> Option<&str> {
+        ["CLAUDE_CODE_SESSION_ID", "CODEX_SESSION_ID", "AGY_CONVERSATION_ID", "T3CODE_THREAD_ID"].iter().find_map(|name| self.where_map.get(*name)?.as_str())
+    }
+
     fn to_hearing_snapshot(&self, held: bool) -> Value {
         json!({
             "client": self.client,
@@ -1492,13 +1491,7 @@ impl Listener {
     fn to_actor_row(&self, held: bool, now_s: f64) -> Value {
         let on_call = self.present > 0 || held || self.waiting > 0;
         let idle_s = (now_s - self.active_s).max(0.0);
-        let session_id = self
-            .where_map
-            .get("CLAUDE_CODE_SESSION_ID")
-            .or_else(|| self.where_map.get("CODEX_SESSION_ID"))
-            .or_else(|| self.where_map.get("AGY_CONVERSATION_ID"))
-            .or_else(|| self.where_map.get("T3CODE_THREAD_ID"))
-            .cloned();
+        let session_id = self.session_id();
         let cwd = self.where_map.get("cwd").cloned();
         let provider = self
             .provider
@@ -2059,23 +2052,56 @@ impl SpawnedPeer {
     }
 }
 
+/// The placed kinds the app holds a sticker for.
+fn is_sticker(row: &Value) -> bool {
+    matches!(row["kind"].as_str(), Some("sticker" | "gif" | "meme" | "image"))
+}
+
+fn sticker_ids(rows: &[Value]) -> std::collections::BTreeSet<String> {
+    rows.iter()
+        .filter(|row| is_sticker(row))
+        .filter_map(|row| row["item_id"].as_str().or_else(|| row["id"].as_str()).map(String::from))
+        .collect()
+}
+
+/// The screen layer saves a sticker again after you place or move it. It stays yours while its picture is the same.
+fn keep_own(before: &Value, after: &mut Value) {
+    let held = |row: &Value| row.get("payload").or_else(|| row.get("data")).cloned().unwrap_or(Value::Null);
+    let was = held(before);
+    if was["own"] != true || was["src"] != held(after)["src"] {
+        return;
+    }
+    let key = if after.get("payload").is_some() { "payload" } else { "data" };
+    if let Some(map) = after.get_mut(key).and_then(Value::as_object_mut) {
+        map.insert("own".to_string(), Value::Bool(true));
+    }
+}
+
+/// An item somebody has to answer.
+fn is_question(item: &Value) -> bool {
+    let is = |key: &str, says: &dyn Fn(&str) -> bool| item[key].as_str().is_some_and(says);
+    is("kind", &|kind| kind.eq_ignore_ascii_case("decision") || kind.eq_ignore_ascii_case("proactive_suggestion"))
+        || is("item_id", &|id| id.starts_with("decision:") || id.starts_with("proactive:"))
+        || item["payload"]["choices"].is_array()
+}
+
 struct InnerState {
     listeners: BTreeMap<String, Listener>,
     spawned_peers: BTreeMap<String, SpawnedPeer>,
     actor_roles: BTreeMap<String, String>,
     kicked_actors: Vec<Value>,
     active_presents: Vec<ActivePresentHandle>,
-    placed_items: Vec<Value>,
+    placed_items: Kept<Vec<Value>>,
     decisions: BTreeMap<String, Decision>,
     desk_events: VecDeque<DeskEvent>,
     next_desk_seq: u64,
     fallback_mailbox: FallbackMailboxStore,
     known_chats: HashSet<String>,
     compiled_policy_id: Option<String>,
-    layers: Vec<Value>,
+    layers: Kept<Vec<Value>>,
     active_layer_path: String,
-    links: Vec<crate::screen_layer::BoardLink>,
-    comments_by_item: BTreeMap<String, Vec<crate::screen_layer::BoardComment>>,
+    links: Kept<Vec<crate::screen_layer::BoardLink>>,
+    comments_by_item: Kept<BTreeMap<String, Vec<crate::screen_layer::BoardComment>>>,
     clutter_budget: Value,
     speech_focus: Value,
     lead_mode: Value,
@@ -2084,9 +2110,7 @@ struct InnerState {
     profiles: Map<String, Value>,
     active_profile_id: Option<String>,
     voice_gate_enabled: bool,
-    dynamic_tours: Map<String, Value>,
     byo_models_store: Value,
-    tour_state: Option<Value>,
 }
 
 pub struct DaemonState {
@@ -2101,6 +2125,7 @@ pub struct DaemonState {
     voice_runtime: Arc<crate::voice::VoiceRuntime>,
     memory_store: Arc<crate::memory_store::MemoryStore>,
     identities: Arc<crate::identities::IdentityStore>,
+    chats: crate::chats::Chats,
     title_resolver: Arc<crate::title_resolver::TitleResolver>,
     computer_rpc: Arc<crate::computer_rpc::ComputerRpcHub>,
     surfaces_party: Arc<crate::surfaces_party::SurfacesPartyStore>,
@@ -2108,13 +2133,18 @@ pub struct DaemonState {
     device_sync: Arc<crate::device_sync::DeviceSyncStore>,
     peer_streams: crate::voice::session_ws::PeerStreamsMap,
     rules_io_lock: Mutex<()>,
+    pub(crate) lists: Mutex<Option<crate::lists::Open>>,
+    pub(crate) tours: Mutex<Option<crate::tours::Running>>,
+    web_ais: crate::mcp_web::WebAis,
     ws_subscribers: Mutex<Vec<(u64, mpsc::Sender<String>)>>,
     screen_items: RwLock<crate::screen_items_ops::ItemsMarksStore>,
     screen_drafts: RwLock<crate::screen_drafts::DraftsPatchesStore>,
     screen_safety: RwLock<crate::screen_safety_a11y::SafetyA11yStore>,
     screen_audio: RwLock<crate::screen_audio_share::AudioShareStore>,
+    /// Who was found on this computer, and until when that is good enough.
     discovered_actors_cache: Mutex<(Option<Instant>, Vec<Value>)>,
     voice_line_actor: Mutex<Option<String>>,
+    is_told_that_nobody_checks: AtomicBool,
 }
 
 impl Drop for DaemonState {
@@ -2148,6 +2178,9 @@ impl DaemonState {
             config.actor_discovery_dylib.as_deref(),
             config.enable_native_engines,
         );
+        if config.enable_native_engines && engines.action_gate.is_none() {
+            eprintln!("xdive-daemon: {NOBODY_CHECKS}");
+        }
         let initial_port = config.http_port;
         let roots = discovery_roots();
         let clutter_budget = crate::screen_layer::load_clutter_budget_from_roots(&roots);
@@ -2175,11 +2208,6 @@ impl DaemonState {
                 (p, a, vg)
             })
             .unwrap_or_else(|| (Map::new(), None, true));
-        let init_dynamic_tours = data_dir
-            .as_deref()
-            .and_then(|d| crate::profiles::load_dynamic_tours_file(&d.join("moment-tours.json")).ok())
-            .and_then(|v| v.get("tours").and_then(|t| t.as_object()).cloned())
-            .unwrap_or_default();
         let init_byo_store = data_dir
             .as_deref()
             .and_then(|d| crate::hub_ops::byo_models_load_file(&d.join("byo-models.json")).ok())
@@ -2236,17 +2264,17 @@ impl DaemonState {
                 actor_roles: BTreeMap::new(),
                 kicked_actors: init_kicked_actors,
                 active_presents: Vec::new(),
-                placed_items: Vec::new(),
+                placed_items: Kept::default(),
                 decisions: BTreeMap::new(),
                 desk_events: VecDeque::with_capacity(DESK_EVENTS_MAX),
                 next_desk_seq: 1,
                 fallback_mailbox: FallbackMailboxStore::default(),
                 known_chats: HashSet::new(),
                 compiled_policy_id: None,
-                layers: crate::screen_layer::default_layers_vec(),
+                layers: crate::screen_layer::default_layers_vec().into(),
                 active_layer_path: DEFAULT_ACTIVE_LAYER.to_string(),
-                links: Vec::new(),
-                comments_by_item: BTreeMap::new(),
+                links: Kept::default(),
+                comments_by_item: Kept::default(),
                 clutter_budget,
                 speech_focus: json!({
                     "utterance": "",
@@ -2264,9 +2292,7 @@ impl DaemonState {
                 profiles: init_profiles,
                 active_profile_id: init_active_profile,
                 voice_gate_enabled: init_voice_gate,
-                dynamic_tours: init_dynamic_tours,
                 byo_models_store: init_byo_store,
-                tour_state: None,
             }),
             litert_coreai: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             tts_echo: Arc::clone(&tts_echo),
@@ -2277,6 +2303,7 @@ impl DaemonState {
             )),
             memory_store,
             identities,
+            chats: crate::chats::Chats::new(),
             title_resolver,
             computer_rpc: Arc::new(crate::computer_rpc::ComputerRpcHub::new()),
             surfaces_party,
@@ -2284,6 +2311,9 @@ impl DaemonState {
             device_sync,
             peer_streams: Arc::new(Mutex::new(BTreeMap::new())),
             rules_io_lock: Mutex::new(()),
+            lists: Mutex::default(),
+            tours: Mutex::default(),
+            web_ais: Default::default(),
             ws_subscribers: Mutex::new(Vec::new()),
             screen_items: RwLock::new(crate::screen_items_ops::ItemsMarksStore::default()),
             screen_drafts: RwLock::new(crate::screen_drafts::DraftsPatchesStore::default()),
@@ -2291,6 +2321,7 @@ impl DaemonState {
             screen_audio: RwLock::new(crate::screen_audio_share::AudioShareStore::default()),
             discovered_actors_cache: Mutex::new((None, Vec::new())),
             voice_line_actor: Mutex::new(None),
+            is_told_that_nobody_checks: AtomicBool::new(false),
         };
         let initial_rules = state.list_auto_approve_rules();
         if !initial_rules.is_empty() {
@@ -2525,46 +2556,9 @@ impl DaemonState {
         json!({ "ok": true, "harnesses": [] })
     }
 
-    pub fn pop_heard_line_for_actor(
-        &self,
-        actor: Option<&str>,
-        client: Option<&str>,
-    ) -> Option<crate::voice::HeardUtterance> {
-        let mut seeds: Vec<String> = Vec::new();
-        for s in [actor, client].into_iter().flatten() {
-            let t = s.trim();
-            if !t.is_empty() && !seeds.iter().any(|x| x == t) {
-                seeds.push(t.to_string());
-            }
-        }
-        // Expand canonical aliases (`id`, `client`, `name`, `session_id`) from live actors
-        // so steering by `actor.id` ALWAYS delivers to MCP `xdive_listen(client_id)`.
-        let mut aliases = seeds.clone();
-        if !seeds.is_empty() {
-            if let Some(arr) = self.list_actors(None).get("actors").and_then(|v| v.as_array()) {
-                for row in arr {
-                    let mut row_keys: Vec<String> = Vec::new();
-                    for k in ["id", "client", "name", "session_id"] {
-                        if let Some(s) = row.get(k).and_then(|v| v.as_str()).map(str::trim) {
-                            if !s.is_empty() && !row_keys.iter().any(|x| x == s) {
-                                row_keys.push(s.to_string());
-                            }
-                        }
-                    }
-                    let matches = row_keys
-                        .iter()
-                        .any(|rk| seeds.iter().any(|sd| rk == sd || rk.eq_ignore_ascii_case(sd)));
-                    if matches {
-                        for rk in row_keys {
-                            if !aliases.iter().any(|a| a == &rk) {
-                                aliases.push(rk);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        self.voice_runtime.pop_heard_line_with_aliases(&aliases)
+    /// What was said for this AI, waiting up to `most` for it. `called` is what it calls itself, for one that xdive doesn't know.
+    pub fn hear_line(&self, called: Option<&str>, client: Option<&str>, most: std::time::Duration, stop: impl Fn() -> bool) -> Option<crate::voice::HeardUtterance> {
+        self.voice_runtime.hear(&self.chats().names_of_listener(called, client), most, stop)
     }
 
     pub fn configure_voice_stack(&self, patch: &Map<String, Value>) -> Result<Value, String> {
@@ -2751,7 +2745,7 @@ impl DaemonState {
 
     // ---------------------------------------------------------------- hearing / presence / actors
 
-    fn listener_kick_keys(l: &Listener) -> Vec<String> {
+    fn listener_kick_keys(&self, l: &Listener) -> Vec<String> {
         let mut set: HashSet<String> = HashSet::new();
         let mut add = |raw: &str| {
             for k in crate::hub_ops::normalize_kick_key(raw) {
@@ -2763,8 +2757,9 @@ impl DaemonState {
         if let Some(ref c) = l.chosen {
             add(c);
         }
-        if let Some(ref g) = l.given {
-            add(g);
+        // The chat stays out, however it connects. A seat isn't a chat: somebody else sits there next.
+        if let Some(chat) = self.chats.key_of(&l.client).filter(|key| !key.starts_with("seat:")) {
+            add(&chat);
         }
         for field in ["thread_id", "session_id", "client", "id"] {
             if let Some(s) = l.where_map.get(field).and_then(|v| v.as_str()) {
@@ -2783,7 +2778,7 @@ impl DaemonState {
                 set.insert(k);
             }
         };
-        for field in ["id", "client", "name", "thread_id", "session_id"] {
+        for field in ["id", "client", "canonical_key", "name", "thread_id", "session_id"] {
             if let Some(s) = row.get(field).and_then(|v| v.as_str()) {
                 add(s);
             }
@@ -2803,6 +2798,11 @@ impl DaemonState {
     fn kicked_actors_path(&self) -> PathBuf {
         self.data_dir_resolved()
             .join(crate::hub_ops::KICKED_ACTORS_FILENAME)
+    }
+
+    /// The chat a connection belongs to, when its program says which.
+    pub fn session_of(&self, client: &str) -> Option<String> {
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).listeners.get(client)?.session_id().map(String::from)
     }
 
     pub fn is_kicked_request(&self, client: Option<&str>, req: &Map<String, Value>) -> bool {
@@ -2877,7 +2877,7 @@ impl DaemonState {
         let base_norm = crate::hub_ops::normalize_kick_key(client);
         let base_set: HashSet<String> = base_norm.into_iter().collect();
         for l in guard.listeners.values() {
-            let lkeys = Self::listener_kick_keys(l);
+            let lkeys = self.listener_kick_keys(l);
             if lkeys.iter().any(|k| base_set.contains(k) || keys.contains(k)) {
                 keys.extend(lkeys);
             }
@@ -2961,6 +2961,20 @@ impl DaemonState {
                 }
             }
         }
+        let said = entry.where_map.clone();
+        drop(guard);
+        self.chats.calls(client);
+        if self.chats.key_of(client).is_some() {
+            self.seat_chat(client, kind, Some(&said), None);
+        }
+    }
+
+    /// Every connection goes by the lasting name of its chat.
+    pub(crate) fn call_them_by_name(&self) {
+        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        for l in guard.listeners.values_mut() {
+            l.given = self.chats.name_of(&l.client).or(l.given.take());
+        }
     }
 
     pub fn register_present(
@@ -2971,6 +2985,7 @@ impl DaemonState {
         let now_s = self.monotonic_s();
         let chosen_name = clean_name(req.get("name"))?;
         let candidate_keys = crate::hub_ops::kicked_req_keys(req, Some(client));
+        let coming = self.chats.coming(client);
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         if crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &candidate_keys) {
             return Err(DaemonError::Forbidden(
@@ -3018,6 +3033,7 @@ impl DaemonState {
             }
         }
         conn.present += 1;
+        let came = conn.present == 1;
         let conn_active = conn.active_s;
         let conn_kind = conn.kind.clone();
         let conn_where = conn.where_map.clone();
@@ -3067,14 +3083,45 @@ impl DaemonState {
                 }
             }
         }
+        drop(guard);
+        if came {
+            self.look_soon();
+        }
+        self.chats.came(client);
+        self.seat_chat(client, req.get("kind").and_then(Value::as_str), Some(&conn_where), chosen_name.as_deref());
+        // One that called before xdive started again, or just now, doesn't have to call once more to be in the list.
+        if req.get("called") == Some(&Value::Bool(true)) || coming.called() {
+            let said = self.inner.read().unwrap_or_else(|e| e.into_inner()).listeners.get(client).map(|l| l.where_map.clone());
+            self.seat_chat(client, None, said.as_ref(), None);
+        }
         Ok(())
+    }
+
+    pub(crate) fn is_only_connection(&self, client: &str) -> bool {
+        self.inner.read().unwrap_or_else(|e| e.into_inner()).listeners.get(client).is_some_and(|l| l.present == 1)
     }
 
     pub fn release_present(&self, client: &str) {
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        if let Some(conn) = guard.listeners.get_mut(client) {
+        let conn = guard.listeners.get_mut(client);
+        // One that was removed has no row any more, and is gone too.
+        let still_here = conn.map_or(0, |conn| {
             conn.present = conn.present.saturating_sub(1);
+            conn.present
+        });
+        if still_here == 0 {
+            self.chats.left(client);
+            // Reading titles can take a moment, and nobody else should wait for that.
+            drop(guard);
+            self.look_soon();
         }
+    }
+
+    /// One without an open connection goes out of the list at once. For the others a row stays a while, because their program may
+    /// just be starting again.
+    pub(crate) fn leave_the_list(&self, client: &str) {
+        self.inner.write().unwrap_or_else(|e| e.into_inner()).listeners.remove(client);
+        self.release_present(client);
     }
 
     pub fn whoami(&self, client: &str) -> Value {
@@ -3111,6 +3158,7 @@ impl DaemonState {
     }
 
     pub fn list_actors(&self, req: Option<&Map<String, Value>>) -> Value {
+        self.web_ais.tidy(self);
         let now_s = self.monotonic_s();
         let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
 
@@ -3127,8 +3175,8 @@ impl DaemonState {
             })
             .collect();
 
-        let alive_ids: Vec<String> = if snapshots.is_empty() {
-            Vec::new()
+        let mut can_hear: HashSet<String> = if snapshots.is_empty() {
+            HashSet::new()
         } else if let Some(wake) = &self.engines.wake_hearing {
             match wake.hearing_op(&json!({
                 "op": "active_listeners",
@@ -3150,6 +3198,7 @@ impl DaemonState {
         } else {
             self.pure_active_listener_ids(&guard.listeners, now_s)
         };
+        can_hear.extend(guard.listeners.keys().filter(|client| self.chats.is_here_between_turns(client)).cloned());
 
         let provider_filter = req
             .and_then(|r| r.get("provider"))
@@ -3164,59 +3213,27 @@ impl DaemonState {
             .map(String::from);
 
         let mut actors = Vec::new();
-        let mut providers = BTreeSet::new();
-        let mut on_call_count = 0usize;
-
         let mut seen_ids: HashSet<String> = HashSet::new();
-        for cid in alive_ids {
-            let Some(l) = guard.listeners.get(&cid) else {
-                continue;
-            };
-            if !guard.kicked_actors.is_empty() {
-                let lkeys = Self::listener_kick_keys(l);
-                if crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &lkeys) {
-                    continue;
-                }
-            }
-            let held = guard
-                .listeners
-                .get(l.base_client())
-                .map(|base| base.present > 0)
-                .unwrap_or(false);
-            let prov = l
-                .provider
-                .as_deref()
-                .or(l.kind.as_deref())
-                .unwrap_or("mcp")
-                .to_string();
-            let idle_s = (now_s - l.active_s).max(0.0);
-            // Hide anonymous unnamed `mcp_<hex>` internal bridge listeners (never show blank chips).
-            let has_name = l
-                .chosen
-                .as_deref()
-                .or(l.given.as_deref())
-                .map(|s| !s.trim().is_empty())
-                .unwrap_or(false);
-            if !has_name && prov == "mcp" && cid.starts_with("mcp_") {
+        for (cid, l) in &guard.listeners {
+            // An AI that is connected is here, even when nothing can wake it.
+            if l.present == 0 && !can_hear.contains(cid) {
                 continue;
             }
-            let _ = idle_s;
-            if let Some(ref pf) = provider_filter {
-                if prov.to_lowercase() != *pf {
-                    continue;
-                }
+            if !guard.kicked_actors.is_empty()
+                && crate::hub_ops::is_kicked_by_keys(&guard.kicked_actors, &self.listener_kick_keys(l))
+            {
+                continue;
             }
-            if let Some(ef) = ephemeral_filter {
-                if l.ephemeral != ef {
-                    continue;
-                }
-            }
-            providers.insert(prov);
-            if l.present > 0 || held || l.waiting > 0 {
-                on_call_count += 1;
+            let held = guard.listeners.get(l.base_client()).is_some_and(|base| base.present > 0);
+            // Our own passing calls are nobody.
+            let has_name = l.effective_name().is_some_and(|name| !name.trim().is_empty());
+            if !has_name && l.provider.as_deref().or(l.kind.as_deref()).unwrap_or("mcp") == "mcp" && cid.starts_with("mcp_") {
+                continue;
             }
             seen_ids.insert(cid.clone());
-            actors.push(l.to_actor_row(held, now_s));
+            let mut row = l.to_actor_row(held, now_s);
+            row["can_hear"] = Value::Bool(can_hear.contains(cid));
+            actors.push(row);
         }
         drop(guard);
 
@@ -3240,34 +3257,6 @@ impl DaemonState {
                 if crate::hub_ops::is_kicked_by_keys(&kicked_snapshot, &rkeys) {
                     continue;
                 }
-            }
-            let prov = row
-                .get("provider")
-                .and_then(|v| v.as_str())
-                .unwrap_or("antigravity")
-                .to_string();
-            let ephemeral = row.get("ephemeral").and_then(|v| v.as_bool()).unwrap_or(false);
-            if let Some(ref pf) = provider_filter {
-                if prov.to_lowercase() != *pf {
-                    continue;
-                }
-            }
-            if let Some(ef) = ephemeral_filter {
-                if ephemeral != ef {
-                    continue;
-                }
-            }
-            providers.insert(prov);
-            let lifecycle = row
-                .get("lifecycle")
-                .and_then(|v| v.as_str())
-                .unwrap_or("idle_ready");
-            let is_on_call = row
-                .get("on_call")
-                .and_then(|v| v.as_bool())
-                .unwrap_or(matches!(lifecycle, "active" | "idle_ready"));
-            if is_on_call {
-                on_call_count += 1;
             }
             seen_ids.insert(id);
             actors.push(row);
@@ -3348,60 +3337,32 @@ impl DaemonState {
             }
         }
 
-        // Apply optional room_id filter to existing rows before appending spawned peers.
-        if let Some(ref rf) = room_filter {
-            actors.retain(|row| row.get("room_id").and_then(|v| v.as_str()) == Some(rf.as_str()));
-            on_call_count = actors
-                .iter()
-                .filter(|r| r.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false))
-                .count();
-        }
-
         // Append all spawned equal peers (zero hardcoded harness_kind/vendor filtering).
         let stream_ids: HashSet<String> = self.peer_stream_ids().into_iter().collect();
         for peer in spawned_snapshot {
             if seen_ids.contains(&peer.id) {
                 continue;
             }
-            if let Some(ref pf) = provider_filter {
-                if peer.provider.to_lowercase() != *pf {
-                    continue;
-                }
-            }
-            if let Some(ef) = ephemeral_filter {
-                if peer.ephemeral_role.is_some() != ef {
-                    continue;
-                }
-            }
-            if let Some(ref rf) = room_filter {
-                if peer.room_id != *rf {
-                    continue;
-                }
-            }
-            providers.insert(peer.provider.clone());
-            on_call_count += 1;
             seen_ids.insert(peer.id.clone());
             let has_stream_slot = stream_ids.contains(&peer.id);
             actors.push(peer.to_actor_row(has_stream_slot));
         }
 
-        let count = actors.len();
+        let mut actors = self.one_row_for_each_chat(actors);
+        let provider = |row: &Value| row["provider"].as_str().unwrap_or("mcp").to_string();
+        actors.retain(|row| {
+            provider_filter.as_ref().is_none_or(|wanted| provider(row).to_lowercase() == *wanted)
+                && ephemeral_filter.is_none_or(|wanted| (row["ephemeral"] == true) == wanted)
+                && room_filter.as_ref().is_none_or(|wanted| row["room_id"] == wanted.as_str())
+        });
+        self.identities.give_characters(&mut actors);
         json!({
             "ok": true,
+            "count": actors.len(),
+            "on_call_count": actors.iter().filter(|row| row["on_call"] == true).count(),
+            "providers": actors.iter().map(provider).collect::<BTreeSet<_>>(),
             "actors": actors,
-            "count": count,
-            "on_call_count": on_call_count,
-            "providers": providers.into_iter().collect::<Vec<_>>(),
         })
-    }
-
-    /// One chat can hold several connections, because some hosts start this server twice. They are
-    /// one peer, so they are counted once and hear a room message once.
-    fn peer_key(row: &Value, id: &str) -> String {
-        match row.get("session_id").and_then(|v| v.as_str()).map(str::trim) {
-            Some(session) if !session.is_empty() && id.starts_with("mcp_rust_") => format!("session:{session}"),
-            _ => id.split('#').next().unwrap_or(id).to_string(),
-        }
     }
 
     /// Who hears words that name nobody: the AIs that connected to xdive, and the ones it started. One that was only seen
@@ -3409,13 +3370,12 @@ impl DaemonState {
     pub(crate) fn listening_actors(&self, req: Option<&Map<String, Value>>) -> Vec<Value> {
         let mut listed = self.list_actors(req);
         let Value::Array(mut rows) = listed["actors"].take() else { return Vec::new() };
-        rows.retain(|row| row["only_seen"] != true);
+        rows.retain(crate::chats::hears);
         rows
     }
 
     /// Resolve broadcast target actor IDs for the active (or specified) room,
     /// prioritizing `on_call == true` peers and falling back to all connected peers.
-    /// Deduplicates `base#alias` listener rows so each logical peer receives once.
     pub(crate) fn collect_broadcast_actor_targets(&self, room_id: Option<&str>) -> Vec<String> {
         let active_room = room_id
             .map(str::trim)
@@ -3429,53 +3389,9 @@ impl DaemonState {
             rows = self.listening_actors(None);
         }
 
-        fn push_unique_base(
-            out: &mut Vec<String>,
-            base_to_idx: &mut std::collections::HashMap<String, usize>,
-            key: &str,
-            id: &str,
-        ) {
-            if let Some(&idx) = base_to_idx.get(key) {
-                // Prefer a connection's own ID over its `#alias`, and a chat's newest connection over
-                // an older one: that is the one its host keeps using.
-                let same_connection = out[idx].split('#').next() == id.split('#').next();
-                if (same_connection && !id.contains('#')) || (!same_connection && key.starts_with("session:")) {
-                    out[idx] = id.to_string();
-                }
-            } else {
-                base_to_idx.insert(key.to_string(), out.len());
-                out.push(id.to_string());
-            }
-        }
-
-        let mut on_call_ids: Vec<String> = Vec::new();
-        let mut on_call_bases: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
-        let mut all_ids: Vec<String> = Vec::new();
-        let mut all_bases: std::collections::HashMap<String, usize> =
-            std::collections::HashMap::new();
-
-        for row in &rows {
-            let Some(id) = row
-                .get("id")
-                .or_else(|| row.get("client"))
-                .and_then(|v| v.as_str())
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                continue;
-            };
-            let key = Self::peer_key(row, id);
-            push_unique_base(&mut all_ids, &mut all_bases, &key, id);
-            if row.get("on_call").and_then(|v| v.as_bool()).unwrap_or(false) {
-                push_unique_base(&mut on_call_ids, &mut on_call_bases, &key, id);
-            }
-        }
-        if !on_call_ids.is_empty() {
-            on_call_ids
-        } else {
-            all_ids
-        }
+        let ids = |rows: &[Value]| rows.iter().filter_map(|row| Some(row["id"].as_str()?.to_string())).collect::<Vec<_>>();
+        let on_call: Vec<Value> = rows.iter().filter(|row| row["on_call"] == true).cloned().collect();
+        ids(if on_call.is_empty() { &rows } else { &on_call })
     }
 
     // ------------------------------------------------------------------ Open-DATA Equal Peers & Multi-Room
@@ -3555,6 +3471,14 @@ impl DaemonState {
 
     pub fn identities(&self) -> &Arc<crate::identities::IdentityStore> {
         &self.identities
+    }
+
+    pub(crate) fn chats(&self) -> &crate::chats::Chats {
+        &self.chats
+    }
+
+    pub(crate) fn web_ais(&self) -> &crate::mcp_web::WebAis {
+        &self.web_ais
     }
 
     pub fn title_resolver(&self) -> &Arc<crate::title_resolver::TitleResolver> {
@@ -3651,13 +3575,7 @@ impl DaemonState {
         }
         let actors = self.list_actors(None);
         if let Some(arr) = actors.get("actors").and_then(|v| v.as_array()) {
-            if let Some(found) = arr.iter().find(|a| {
-                a.get("id").and_then(|v| v.as_str()) == Some(trimmed)
-                    || a.get("name")
-                        .and_then(|v| v.as_str())
-                        .map(|n| n.eq_ignore_ascii_case(trimmed))
-                        .unwrap_or(false)
-            }) {
+            if let Some(found) = crate::chats::who_is(arr, trimmed) {
                 return matches_actor(found);
             }
         }
@@ -3785,13 +3703,22 @@ impl DaemonState {
             .and_then(|v| v.as_bool())
             .unwrap_or(true);
 
-        let ident = self
-            .identities
-            .rename_identity(trimmed, new_name, new_voice, pinned, provider, lock_as_user)
-            .map_err(DaemonError::BadRequest)?;
-
-        // Also update in-memory spawned_peers / listeners if matching
-        {
+        let chat = self.chats.key_of(trimmed);
+        let key = chat.as_deref().unwrap_or(trimmed);
+        let character = body.get("character").and_then(Value::as_str);
+        if let Some(character) = character {
+            self.identities.set_character(key, character, lock_as_user).map_err(DaemonError::BadRequest)?;
+        }
+        // A character alone names nobody, so nothing else about the AI is touched.
+        let ident = if character.is_some() && [new_name, new_voice, provider].iter().all(Option::is_none) && pinned.is_none() {
+            None
+        } else {
+            let ident = self
+                .identities
+                .rename_identity(key, new_name, new_voice, pinned, provider, lock_as_user)
+                .map_err(DaemonError::BadRequest)?;
+            self.chats.changed(&ident);
+            self.call_them_by_name();
             let mut g = self.inner.write().unwrap_or_else(|e| e.into_inner());
             if let Some(sp) = g.spawned_peers.get_mut(trimmed) {
                 sp.name = ident.call_name.clone();
@@ -3799,20 +3726,20 @@ impl DaemonState {
                     let _ = self.identities.save_spawned_peer(&sp.id, &val);
                 }
             }
-            if let Some(l) = g.listeners.get_mut(trimmed) {
-                l.chosen = Some(ident.call_name.clone());
-            }
-        }
+            Some(ident)
+        };
         self.invalidate_discovered_actors_cache();
         let actors_now = self.list_actors(None)["actors"].clone();
         self.broadcast_ws(&json!({
             "type": "actors:updated",
             "actors": actors_now,
         }));
+        let canonical_key = ident.as_ref().map_or(key, |ident| &ident.canonical_key);
         Ok(json!({
             "ok": true,
             "identity": ident,
-            "canonical_key": ident.canonical_key,
+            "canonical_key": canonical_key,
+            "character": self.identities.character_of(canonical_key),
         }))
     }
 
@@ -4814,7 +4741,7 @@ impl DaemonState {
 
     pub fn list_rooms_payload(&self) -> Value {
         let (active_room_id, mut rooms) = self.surfaces_party().list_rooms();
-        let mut peers: BTreeMap<String, HashSet<String>> = BTreeMap::new();
+        let mut peers: BTreeMap<String, usize> = BTreeMap::new();
         for a in &self.listening_actors(None) {
             let lifecycle = a.get("lifecycle").and_then(|v| v.as_str()).unwrap_or("");
             let is_archived = lifecycle == "archived" || lifecycle == "dormant";
@@ -4829,8 +4756,7 @@ impl DaemonState {
                 .and_then(|v| v.as_str())
                 .unwrap_or("main")
                 .to_string();
-            let id = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            peers.entry(rid).or_default().insert(Self::peer_key(a, id));
+            *peers.entry(rid).or_default() += 1;
         }
         for room in &mut rooms {
             if let Some(obj) = room.as_object_mut() {
@@ -4839,7 +4765,7 @@ impl DaemonState {
                     .and_then(|v| v.as_str())
                     .unwrap_or("")
                     .to_string();
-                let count = peers.get(&rid).map_or(0, HashSet::len);
+                let count = peers.get(&rid).copied().unwrap_or(0);
                 obj.insert("peer_count".to_string(), Value::Number(count.into()));
             }
         }
@@ -4872,6 +4798,15 @@ impl DaemonState {
     pub fn invalidate_discovered_actors_cache(&self) {
         if let Ok(mut cache) = self.discovered_actors_cache.lock() {
             *cache = (None, Vec::new());
+        }
+    }
+
+    /// A connection came or went.
+    fn look_soon(&self) {
+        self.title_resolver.look_soon();
+        // What a test put there stays.
+        if Self::may_look_at_this_computer() {
+            crate::title_resolver::look_soon(&mut self.discovered_actors_cache.lock().unwrap_or_else(|e| e.into_inner()).0);
         }
     }
 
@@ -4996,9 +4931,15 @@ impl DaemonState {
                     if evicted_listeners.contains(lid) {
                         continue;
                     }
-                    let lkeys = Self::listener_kick_keys(l);
-                    if lkeys.iter().any(|k| all_keys.contains(k)) {
+                    let lkeys = self.listener_kick_keys(l);
+                    let called = l.given.as_ref().is_some_and(|name| all_keys.contains(&name.to_ascii_lowercase()));
+                    let chat = self.chats.key_of(&l.client);
+                    if called || chat.as_ref().is_some_and(|key| all_keys.contains(key)) || lkeys.iter().any(|k| all_keys.contains(k)) {
                         evicted_listeners.push(lid.clone());
+                        // All its connections go, not only this one.
+                        if chat.is_some_and(|key| all_keys.insert(key)) {
+                            changed = true;
+                        }
                         for k in lkeys {
                             if all_keys.insert(k) {
                                 changed = true;
@@ -5055,10 +4996,11 @@ impl DaemonState {
                     retained_entries.push(existing);
                 }
             }
-            let mut sorted_keys: Vec<String> = all_keys.into_iter().collect();
+            let is_chat = |key: &String| !key.starts_with("seat:");
+            let mut sorted_keys: Vec<String> = all_keys.into_iter().filter(is_chat).collect();
             sorted_keys.sort();
             retained_entries.push(json!({
-                "actor_id": primary_id,
+                "actor_id": Some(&primary_id).filter(|id| is_chat(id)).or(evicted_listeners.first()),
                 "keys": sorted_keys,
                 "kicked_at": now_iso_utc(),
             }));
@@ -5164,50 +5106,6 @@ impl DaemonState {
         let mut req = Map::new();
         req.insert("actor_id".to_string(), Value::String(trimmed.to_string()));
         self.kick_actor(&req)
-    }
-
-    pub fn resolve_voice_for_client(&self, client: Option<&str>) -> Option<String> {
-        let data_dir = self.data_dir_resolved();
-        let target = client.map(str::trim).filter(|s| !s.is_empty())?;
-        // 1. Check ~/.xdive/voices.json (agents map or top-level)
-        if let Ok(raw) = fs::read_to_string(data_dir.join("voices.json")) {
-            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                if let Some(voice) = v
-                    .get("agents")
-                    .and_then(|a| a.get(target))
-                    .or_else(|| v.get(target))
-                    .and_then(|x| x.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    return Some(voice.to_string());
-                }
-            }
-        }
-        // 2. Check ~/.xdive/seats.json by key or name
-        if let Ok(raw) = fs::read_to_string(data_dir.join("seats.json")) {
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
-                for (k, row) in &map {
-                    let name_match = row
-                        .get("name")
-                        .and_then(|n| n.as_str())
-                        .map(|n| n.eq_ignore_ascii_case(target))
-                        .unwrap_or(false);
-                    if k.eq_ignore_ascii_case(target)
-                        || k.ends_with(target)
-                        || name_match
-                    {
-                        if let Some(v) = row
-                            .get("voice")
-                            .and_then(|x| x.as_str())
-                            .filter(|s| !s.trim().is_empty())
-                        {
-                            return Some(v.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        None
     }
 
     pub fn save_capabilities_preferences(&self, req: &Map<String, Value>) -> Value {
@@ -5318,201 +5216,13 @@ impl DaemonState {
         !cfg!(test) && std::env::var("XDIVE_DISABLE_HOST_DISCOVERY").as_deref() != Ok("1")
     }
 
-    fn discover_local_actors_cached(&self) -> Vec<Value> {
-        if let Ok(cache) = self.discovered_actors_cache.lock() {
-            if let Some(ts) = cache.0 {
-                if ts.elapsed() < std::time::Duration::from_millis(2000) {
-                    return cache.1.clone();
-                }
-            }
-        }
-        if !Self::may_look_at_this_computer() {
-            return Vec::new();
-        }
-        let Some(ref ad) = self.engines.actor_discovery else {
-            return Vec::new();
-        };
+    /// The names the person likes best for AIs (`~/.xdive/seat-names.json`), and the voices there are.
+    pub(crate) fn names_and_voices(&self) -> crate::chats::NamesAndVoices {
+        self.chats.names_and_voices(|| self.look_up_names_and_voices())
+    }
 
-        let mut roots: Vec<String> = Vec::new();
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            let agy_base = home
-                .join(".t3")
-                .join("userdata")
-                .join("providers")
-                .join("antigravity");
-            if let Ok(rd) = fs::read_dir(&agy_base) {
-                for entry in rd.flatten() {
-                    let brain = entry.path().join("antigravity-acp").join("brain");
-                    if brain.is_dir() {
-                        roots.push(brain.display().to_string());
-                    }
-                }
-            }
-            let gemini_brain = home.join(".gemini").join("antigravity").join("brain");
-            if gemini_brain.is_dir() {
-                roots.push(gemini_brain.display().to_string());
-            }
-        }
-        roots.sort();
-        roots.dedup();
-
-        let wall_now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs_f64())
-            .unwrap_or(0.0);
-        let mono_now = self.monotonic_s();
-
-        // Sync T3 <-> Antigravity alias pairs from read-only SQLite title resolver into identities.sqlite
-        for (t3_key, agy_key) in self.title_resolver.alias_pairs() {
-            let _ = self.identities.register_alias(&t3_key, &agy_key, "t3_agy_pair");
-        }
-
-        // Collect raw discovered rows from BOTH Antigravity brain dirs AND live host CLI/IDE processes
-        // (Claude Code, Codex, Cursor, OpenCode, Windsurf, T3 Code, Aider, Gemini) via State-2 libactor_discovery.dylib!
-        let mut raw_rows: Vec<Value> = Vec::new();
-        if !roots.is_empty() {
-            let req = json!({
-                "roots": roots,
-                "wall_now": wall_now,
-                "mono_now": mono_now,
-                "active_window_s": 14400.0,
-                "working_window_s": 180.0,
-                "idle_inline_window_s": 1800.0,
-                "idle_drawer_window_s": 14400.0,
-                "parent_tail_bytes": 1_048_576,
-            });
-            if let Ok(resp) = ad.discover_antigravity(&req) {
-                if let Some(arr) = resp.get("actors").and_then(|v| v.as_array()) {
-                    raw_rows.extend(arr.iter().cloned());
-                }
-            }
-        }
-
-        // State-2 B-37: Invoke libactor_discovery.dylib `filter_processes` across live `ps` output with etime & tty!
-        if let Ok(ps_out) = std::process::Command::new("ps")
-            .args(["-axo", "pid=,stat=,pcpu=,etime=,tty=,command="])
-            .output()
-        {
-            if ps_out.status.success() {
-                let text = String::from_utf8_lossy(&ps_out.stdout);
-                let mut procs: Vec<Value> = Vec::new();
-                for line in text.lines() {
-                    let trimmed = line.trim();
-                    if trimmed.is_empty() {
-                        continue;
-                    }
-                    let mut fields = trimmed.split_whitespace();
-                    let Some(pid_s) = fields.next() else { continue };
-                    let Some(stat) = fields.next() else { continue };
-                    let Some(pcpu_s) = fields.next() else { continue };
-                    let Some(etime_s) = fields.next() else { continue };
-                    let Some(tty) = fields.next() else { continue };
-                    let pid = pid_s.parse::<i64>().unwrap_or(0);
-                    let pcpu = pcpu_s.parse::<f64>().unwrap_or(0.0);
-                    // Locate command tail after the 5th whitespace-delimited token
-                    let mut rest = trimmed;
-                    for tok in [pid_s, stat, pcpu_s, etime_s, tty] {
-                        if let Some(idx) = rest.find(tok) {
-                            rest = rest[idx + tok.len()..].trim_start();
-                        }
-                    }
-                    let cmd = rest.trim();
-                    if pid > 0 && !cmd.is_empty() {
-                        procs.push(json!({
-                            "pid": pid,
-                            "stat": stat,
-                            "cpu_pct": pcpu,
-                            "etime": etime_s,
-                            "tty": tty,
-                            "command": cmd,
-                        }));
-                    }
-                }
-                // Load ALL harnesses dynamically from the open DATA registry (`agent-harnesses.json`)
-                // — ZERO hardcoded closed harness lists!
-                let harness_catalog: Value = self
-                    .harnesses_catalog_payload()
-                    .get("harnesses")
-                    .and_then(|h| h.as_array())
-                    .map(|arr| {
-                        let mapped: Vec<Value> = arr
-                            .iter()
-                            .filter_map(|h| {
-                                let id = h.get("id").and_then(|v| v.as_str())?;
-                                let binaries = h
-                                    .get("binaries")
-                                    .and_then(|v| v.as_array())
-                                    .cloned()
-                                    .or_else(|| {
-                                        h.get("binary")
-                                            .and_then(|v| v.as_str())
-                                            .map(|b| vec![Value::String(b.to_string())])
-                                    })
-                                    .unwrap_or_default();
-                                if binaries.is_empty() {
-                                    return None;
-                                }
-                                Some(json!({
-                                    "id": id,
-                                    "name": h.get("name").and_then(|v| v.as_str()).unwrap_or(id),
-                                    "provider": h.get("provider").and_then(|v| v.as_str()).unwrap_or(id),
-                                    "binaries": binaries,
-                                    "ephemeral_flags": h.get("ephemeral_flags").cloned().unwrap_or_else(|| json!([])),
-                                    "session_flags": h.get("session_flags").cloned().unwrap_or_else(|| json!([])),
-                                    "cwd_flags": h.get("cwd_flags").cloned().unwrap_or_else(|| json!([])),
-                                }))
-                            })
-                            .collect();
-                        Value::Array(mapped)
-                    })
-                    .unwrap_or_else(|| Value::Array(Vec::new()));
-                let proc_req = json!({
-                    "processes": procs,
-                    "harness_catalog": harness_catalog,
-                    "own_pid": std::process::id() as i64,
-                    "mono_now": mono_now,
-                    "working_window_s": 180.0,
-                    "idle_inline_window_s": 1800.0,
-                    "idle_drawer_window_s": 14400.0,
-                });
-                if let Ok(proc_resp) = ad.filter_processes(&proc_req) {
-                    if let Some(arr) = proc_resp.get("actors").and_then(|v| v.as_array()) {
-                        raw_rows.extend(arr.iter().cloned());
-                    }
-                }
-            }
-        }
-
-        // An AI at work in a chat program is here too, even when it never connected to xdive.
-        let known: HashSet<String> = self
-            .connected_chats()
-            .into_iter()
-            .flat_map(|(_, names)| names.into_values())
-            .chain(raw_rows.iter().filter_map(|r| r.get("session_id")?.as_str().map(String::from)))
-            .collect();
-        for row in self.ais_at_work() {
-            let text = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or("");
-            let (id, session) = (text("id"), text("session"));
-            if id.is_empty() || known.contains(id) || known.contains(session) || text("state") == "finished" {
-                continue;
-            }
-            raw_rows.push(json!({
-                "id": format!("session:{id}"),
-                "session_id": if session.is_empty() { id } else { session },
-                "provider": text("provider"),
-                "status": "working",
-                "lifecycle": "active",
-                "ephemeral": row.get("parent").is_some_and(Value::is_string),
-                "source": text("source"),
-                "where_map": row.get("known_as"),
-            }));
-        }
-
-        // Single canonical identity resolution via WAL `~/.xdive/identities.sqlite` (`identities.rs`)
-        // with user favorites from `~/.xdive/seat-names.json` and live Kokoro voices (sex-first parity).
-        let data_dir = self.data_dir_resolved();
-        let names_path = data_dir.join("seat-names.json");
-        let favorite_names: Vec<crate::identities::FavoriteName> = fs::read_to_string(&names_path)
+    fn look_up_names_and_voices(&self) -> (Vec<crate::identities::FavoriteName>, Vec<crate::identities::VoiceChoice>) {
+        let favorite_names: Vec<crate::identities::FavoriteName> = fs::read_to_string(self.data_dir_resolved().join("seat-names.json"))
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
             .and_then(|v| v.get("names").and_then(|n| n.as_array()).cloned())
@@ -5558,7 +5268,99 @@ impl DaemonState {
                 })
             })
             .collect();
+        (favorite_names, voice_choices)
+    }
 
+    fn discover_local_actors_cached(&self) -> Vec<Value> {
+        if let Ok(cache) = self.discovered_actors_cache.lock() {
+            if cache.0.is_some_and(|until| Instant::now() < until) {
+                return cache.1.clone();
+            }
+        }
+        if !Self::may_look_at_this_computer() {
+            return Vec::new();
+        }
+        let Some(ref ad) = self.engines.actor_discovery else {
+            return Vec::new();
+        };
+
+        let mut roots: Vec<String> = Vec::new();
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            let agy_base = home
+                .join(".t3")
+                .join("userdata")
+                .join("providers")
+                .join("antigravity");
+            if let Ok(rd) = fs::read_dir(&agy_base) {
+                for entry in rd.flatten() {
+                    let brain = entry.path().join("antigravity-acp").join("brain");
+                    if brain.is_dir() {
+                        roots.push(brain.display().to_string());
+                    }
+                }
+            }
+            let gemini_brain = home.join(".gemini").join("antigravity").join("brain");
+            if gemini_brain.is_dir() {
+                roots.push(gemini_brain.display().to_string());
+            }
+        }
+        roots.sort();
+        roots.dedup();
+
+        let wall_now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0);
+        let mono_now = self.monotonic_s();
+
+        self.find_the_apps_they_are_in();
+
+        // The AIs that Antigravity runs, from its folders.
+        let mut raw_rows: Vec<Value> = Vec::new();
+        if !roots.is_empty() {
+            let req = json!({
+                "roots": roots,
+                "wall_now": wall_now,
+                "mono_now": mono_now,
+                "active_window_s": 14400.0,
+                "working_window_s": 180.0,
+                "idle_inline_window_s": 1800.0,
+                "idle_drawer_window_s": 14400.0,
+                "parent_tail_bytes": 1_048_576,
+            });
+            if let Ok(resp) = ad.discover_antigravity(&req) {
+                if let Some(arr) = resp.get("actors").and_then(|v| v.as_array()) {
+                    raw_rows.extend(arr.iter().cloned());
+                }
+            }
+        }
+
+        // An AI at work in a chat program is here too, even when it never connected to xdive.
+        let known: HashSet<String> = self
+            .connected_chats()
+            .into_iter()
+            .flat_map(|(_, names)| names.into_values())
+            .chain(raw_rows.iter().filter_map(|r| r.get("session_id")?.as_str().map(String::from)))
+            .collect();
+        for row in self.ais_at_work() {
+            let text = |key: &str| row.get(key).and_then(Value::as_str).unwrap_or("");
+            let (id, session) = (text("id"), text("session"));
+            if id.is_empty() || known.contains(id) || known.contains(session) || text("state") == "finished" {
+                continue;
+            }
+            raw_rows.push(json!({
+                "id": format!("session:{id}"),
+                "session_id": if session.is_empty() { id } else { session },
+                "provider": text("provider"),
+                "status": "working",
+                "lifecycle": "active",
+                "ephemeral": row.get("parent").is_some_and(Value::is_string),
+                "source": text("source"),
+                "where_map": row.get("known_as"),
+            }));
+        }
+
+        let likes = self.names_and_voices();
         let live_keys: Vec<String> = raw_rows
             .iter()
             .filter_map(|r| {
@@ -5604,35 +5406,24 @@ impl DaemonState {
                 })
                 .unwrap_or_default();
 
-            let primary_key = if let Some(sid) = session_id_str {
-                if id.starts_with("agy:") || id.starts_with("t3:") || id.starts_with("claude:") || id.starts_with("codex:") {
-                    id.clone()
-                } else {
-                    format!("session:{sid}")
-                }
-            } else {
-                id.clone()
-            };
-            let mut aliases = vec![id.clone()];
-            if let Some(sid) = session_id_str {
-                aliases.push(format!("session:{sid}"));
-            }
+            let thread = [Some(id.as_str()), session_id_str].into_iter().flatten().find_map(|name| self.title_resolver.t3_thread_id_for(name));
+            let names = crate::chats::names_of_seen(&id, session_id_str, thread);
             let resolved_title = self
                 .title_resolver
                 .lookup_title(session_id_str, Some(id.as_str()), Some(&where_hash))
                 .map(|rt| rt.title);
 
-            let ident = self.identities.resolve_or_assign(
+            let ident = self.identities.identity_of_chat(
+                &names,
+                None,
                 crate::identities::ResolveIdentityReq {
-                    canonical_key: primary_key.clone(),
-                    aliases,
                     provider: Some(provider.clone()),
                     explicit_name: None,
                     session_title: resolved_title.clone(),
-                    favorites: favorite_names.clone(),
-                    voices: voice_choices.clone(),
+                    favorites: likes.0.clone(),
+                    voices: likes.1.clone(),
                     live_keys: live_keys.clone(),
-                    now_ms: None,
+                    ..Default::default()
                 },
             );
 
@@ -5645,7 +5436,7 @@ impl DaemonState {
                     i.pinned,
                 ),
                 Err(_) => (
-                    primary_key.clone(),
+                    names[0].clone(),
                     obj.get("name").and_then(|v| v.as_str()).unwrap_or(&provider).to_string(),
                     None,
                     None,
@@ -5736,7 +5527,7 @@ impl DaemonState {
         }
 
         if let Ok(mut cache) = self.discovered_actors_cache.lock() {
-            *cache = (Some(Instant::now()), discovered.clone());
+            *cache = (Some(Instant::now() + crate::title_resolver::SLOW_BEAT), discovered.clone());
         }
         discovered
     }
@@ -5744,8 +5535,8 @@ impl DaemonState {
 
 impl DaemonState {
 
-    fn pure_active_listener_ids(&self, listeners: &BTreeMap<String, Listener>, now_s: f64) -> Vec<String> {
-        let mut out = Vec::new();
+    fn pure_active_listener_ids(&self, listeners: &BTreeMap<String, Listener>, now_s: f64) -> HashSet<String> {
+        let mut out = HashSet::new();
         for l in listeners.values() {
             let held = listeners
                 .get(l.base_client())
@@ -5753,7 +5544,7 @@ impl DaemonState {
                 .unwrap_or(false);
             let alive = (now_s - l.active_s) <= self.config.listener_ttl_s || l.waiting > 0 || held;
             if alive {
-                out.push(l.client.clone());
+                out.insert(l.client.clone());
             }
         }
         out
@@ -5965,40 +5756,32 @@ impl DaemonState {
         }
     }
 
-    /// Resolve a target actor ID (or name) to `(actor_id, display_name, where_map)` across
+    /// Resolve a target actor ID (or name) to `(actor_id, display_name, where_map, the folder it works in)` across
     /// connected MCP listeners AND discovered local CLI/IDE actors.
-    pub fn resolve_actor_where(&self, target: &str) -> (String, String, Map<String, Value>) {
+    pub fn resolve_actor_where(&self, target: &str) -> (String, String, Map<String, Value>, Option<PathBuf>) {
         let wanted = target.trim();
-        let wanted_lc = wanted.to_ascii_lowercase();
         let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
         let actors_val = self.list_actors(None);
         if let Some(arr) = actors_val.get("actors").and_then(|v| v.as_array()) {
-            for row in arr {
+            if let Some(row) = crate::chats::who_is(arr, wanted) {
                 let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
                 let name = row.get("name").and_then(|v| v.as_str()).unwrap_or(id);
-                let client = row.get("client").and_then(|v| v.as_str()).unwrap_or("");
-                if id == wanted
-                    || client == wanted
-                    || id.eq_ignore_ascii_case(&wanted_lc)
-                    || name.eq_ignore_ascii_case(&wanted_lc)
-                {
-                    let sid = row.get("session_id").and_then(|v| v.as_str());
-                    let mut where_map = crate::wake::where_for_actor(
-                        row.get("where"),
-                        sid,
-                        row.get("harness_id")
-                            .or_else(|| row.get("kind"))
-                            .and_then(|v| v.as_str()),
-                        row.get("provider").and_then(|v| v.as_str()),
-                        &rules,
-                        &catalog,
-                    );
-                    self.enrich_where_with_t3_thread(&mut where_map, id, sid);
-                    return (id.to_string(), name.to_string(), where_map);
-                }
+                let sid = row.get("session_id").and_then(|v| v.as_str());
+                let mut where_map = crate::wake::where_for_actor(
+                    row.get("where"),
+                    sid,
+                    row.get("harness_id")
+                        .or_else(|| row.get("kind"))
+                        .and_then(|v| v.as_str()),
+                    row.get("provider").and_then(|v| v.as_str()),
+                    &rules,
+                    &catalog,
+                );
+                self.enrich_where_with_t3_thread(&mut where_map, id, sid);
+                return (id.to_string(), name.to_string(), where_map, row["cwd"].as_str().map(PathBuf::from));
             }
         }
-        (wanted.to_string(), wanted.to_string(), Map::new())
+        (wanted.to_string(), wanted.to_string(), Map::new(), None)
     }
 
     /// B-39: Wake or steer one or more target actors by spawning their DATA-resolved CLI command
@@ -6013,10 +5796,60 @@ impl DaemonState {
         self.app_notes().block_for(&self.computer_rpc().apps_in_use())
     }
 
-    /// Queues what the person said for the peers listening on it.
-    pub fn enqueue_heard_line(&self, text: &str, targets: &[String]) {
+    /// Says a line to these AIs, once to each: who listens hears it now, the others get it as a message, or, without a
+    /// `modality`, when they listen next.
+    pub fn tell(&self, text: &str, targets: &[String], modality: Option<&str>) -> Vec<Value> {
+        let have_it = self.enqueue_heard_line(text, targets);
+        let Some(modality) = modality else { return Vec::new() };
+        let (heard, others): (Vec<String>, Vec<String>) = targets.iter().cloned().partition(|who| have_it.contains(who));
+        let mut told: Vec<Value> = heard.iter().map(|who| json!({ "actor_id": who, "mode": "heard" })).collect();
+        told.extend(self.dispatch_wake_or_steer(&others, text, modality));
+        told
+    }
+
+    /// Queues what the person said for the AIs that listen. Whom it is for is decided here and once, by the lasting key of
+    /// their chat: by the time somebody listens, a name or a connection can be another's. Back come those that listen now.
+    pub fn enqueue_heard_line(&self, text: &str, targets: &[String]) -> Vec<String> {
         let text = format!("{text}{}", self.app_notes_block());
-        self.voice_runtime().enqueue_heard_line(&text, targets);
+        let mut listed: Option<Value> = None;
+        let keys: Vec<String> = targets.iter().map(|who| self.line_key(who, &mut listed)).collect();
+        let mut each = keys.clone();
+        each.sort();
+        each.dedup();
+        let have_it = self.voice_runtime().enqueue_heard_line(&text, &each);
+        targets.iter().zip(keys).filter(|(_, key)| have_it.contains(key)).map(|(who, _)| who.clone()).collect()
+    }
+
+    /// What stands on a line for this AI: the lasting key of its chat.
+    fn line_key(&self, who: &str, listed: &mut Option<Value>) -> String {
+        let key = self.chats().key_of(who).or_else(|| {
+            let rows = listed.get_or_insert_with(|| self.list_actors(None))["actors"].as_array()?;
+            Some(crate::chats::who_is(rows, who)?["canonical_key"].as_str()?.to_string())
+        });
+        let known = || [who.to_string(), format!("client:{who}")].iter().find_map(|name| self.identities().resolve_alias(name));
+        key.or_else(known).unwrap_or_else(|| crate::chats::only_a_name(who))
+    }
+
+    /// Who an AI is, with the name and the voice of its chat: one that is connected, was only seen at work, or has left.
+    pub(crate) fn who(&self, client: &str) -> Option<crate::identities::PeerIdentity> {
+        self.identities.get_identity(&self.line_key(client, &mut None))
+    }
+
+    /// What a woken chat answered in writing stands beside its cursor, and with "Speak replies" on its first sentences are spoken
+    /// (`answers` in `wake.json`). One that said something out loud itself since it was woken has answered already.
+    fn say_its_answer(self: &Arc<Self>, actor_id: &str, answer: &str, woken_ms: i64, rules: &Value) {
+        if self.chats.spoke_since(&self.line_key(actor_id, &mut None), woken_ms) {
+            return;
+        }
+        let most = rules["answers"]["spoken_letters"].as_u64().unwrap_or(240) as usize;
+        let spoken = if self.voice_runtime().speaks_replies() { crate::wake::first_sentences(answer, most) } else { "" };
+        let aloud = crate::voice::fast_reply::sanitize_spoken_reply(spoken);
+        let ask = Map::from_iter([("text".to_string(), json!(answer)), ("aloud".to_string(), json!(aloud))]);
+        let (state, actor_id) = (Arc::clone(self), actor_id.to_string());
+        // Speaking takes a while, and what the person writes meanwhile doesn't wait for it.
+        let _ = std::thread::Builder::new()
+            .name("xdive-say-answer".to_string())
+            .spawn(move || crate::socket::dispatch_op(&state, "say", &ask, Some(&actor_id), None));
     }
 
     pub fn dispatch_wake_or_steer(
@@ -6027,11 +5860,7 @@ impl DaemonState {
     ) -> Vec<Value> {
         let text = &format!("{text}{}", self.app_notes_block());
         let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
-        let run_limit_s = rules
-            .get("run_limit_s")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(600)
-            .clamp(5, 1800);
+        let run_limit = crate::wake::run_limit(&rules, false);
         let sp = crate::wake::search_path(None, &rules);
         let mut receipts: Vec<Value> = Vec::new();
 
@@ -6045,7 +5874,7 @@ impl DaemonState {
                 }));
                 continue;
             }
-            let (actor_id, display_name, where_map) = self.resolve_actor_where(raw_target);
+            let (actor_id, display_name, where_map, folder) = self.resolve_actor_where(raw_target);
             let mut post_keys = vec![actor_id.clone(), display_name.clone()];
             for field in ["thread_id", "session_id", "client", "id"] {
                 if let Some(s) = where_map.get(field).and_then(|v| v.as_str()) {
@@ -6156,6 +5985,7 @@ impl DaemonState {
                         let resolved_bin = Self::resolve_binary_path(first_bin, Some(&sp))?;
                         let mut uses_stdin = false;
                         let mut argv = Vec::with_capacity(template.len() + 2);
+                        let said = HashMap::from([("project".to_string(), workdir_str.to_string()), ("title".to_string(), peer.name.clone())]);
                         for (idx, tok) in template.iter().enumerate() {
                             let s = tok.as_str()?;
                             if idx == 0 {
@@ -6163,18 +5993,14 @@ impl DaemonState {
                             } else if s == "-" {
                                 uses_stdin = true;
                                 argv.push("-".to_string());
-                            } else if s.contains("{project}") {
-                                argv.push(s.replace("{project}", workdir_str));
-                            } else if s.contains("{title}") {
-                                argv.push(s.replace("{title}", &peer.name));
-                            } else if s.starts_with('{') && s.ends_with('}') {
+                            } else if s.starts_with('{') && s.ends_with('}') && !["{project}", "{title}", "{xdive}"].contains(&s) {
                                 if let Some(ref sid) = peer.session_id {
                                     argv.push(sid.clone());
                                 } else {
                                     return None;
                                 }
                             } else {
-                                argv.push(s.to_string());
+                                argv.push(crate::wake::interpolate_template(s, &said, true));
                             }
                         }
                         if !uses_stdin {
@@ -6186,6 +6012,7 @@ impl DaemonState {
                     if let Some((argv, uses_stdin)) = cli_plan {
                         let peer_id_bg = peer.id.clone();
                         let volume_bg = self.voice_volume(Some(&peer.id));
+                        let voice_bg = self.who(&peer.id).map(|who| who.voice_id);
                         let peer_name_bg = peer.name.clone();
                         let provider_bg = peer.provider.clone();
                         let workdir_bg = peer.workdir.clone();
@@ -6291,7 +6118,6 @@ impl DaemonState {
                                     "text": reply_text,
                                     "modality": "voice",
                                     "partial": false,
-                                    "emit_toast": true,
                                 });
                                 if let Ok(body) = serde_json::to_string(&payload) {
                                     if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", http_port)) {
@@ -6305,7 +6131,9 @@ impl DaemonState {
                                         let _ = stream.write_all(req.as_bytes());
                                     }
                                 }
-                                let _ = voice_rt.fast_reply().speak_kokoro(&spoken_clip, None, volume_bg, false);
+                                if voice_rt.voice_settings_get()["speak_replies"] != false {
+                                    let _ = voice_rt.fast_reply().speak_kokoro(&spoken_clip, voice_bg.as_deref(), volume_bg, false);
+                                }
                             });
                         receipts.push(json!({
                             "actor_id": peer.id,
@@ -6418,6 +6246,11 @@ impl DaemonState {
                 .to_string();
 
             let wake_bg = self.engines.wake_hearing.clone();
+            let voice_bg = Arc::clone(&self.voice_runtime);
+            let key_bg = self.line_key(&actor_id, &mut None);
+            let service_bg = Arc::clone(&self.surfaces_party);
+            let actor_bg = actor_id.clone();
+            let rules_bg = rules.clone();
             let scoped_bg = scoped.clone();
             let sp_bg = sp.clone();
             let is_steer = action == "steer";
@@ -6428,28 +6261,18 @@ impl DaemonState {
                     let mut todo_argv = launch_argv;
                     let mut todo_words = Some(launch_words);
                     while let Some(w) = todo_words.take() {
-                        let res = crate::wake::run_subprocess_once(
-                            &todo_argv,
-                            Some(&w),
-                            std::time::Duration::from_secs(run_limit_s),
-                            Some(&sp_bg),
-                        );
-                        let failed: Option<String> = if let Some(se) = res.spawn_error {
-                            Some(se)
-                        } else if res.timed_out {
-                            Some(format!("wake timed out after {run_limit_s}s"))
-                        } else if !res.exit_code.map(|c| ok_codes.contains(&c)).unwrap_or(false) {
-                            Some(crate::wake::format_short_error(
-                                &format!("exit {}", res.exit_code.unwrap_or(-1)),
-                                Some(&res.stderr),
-                                Some(&res.stdout),
-                            ))
-                        } else {
-                            None
-                        };
+                        let sent_ms = now_epoch_ms();
+                        let res = crate::wake::run_subprocess_once(&todo_argv, Some(&w), run_limit, Some(&sp_bg), folder.as_deref());
+                        let failed = res.why_not(&ok_codes, &rules_bg);
+                        if failed.is_none() {
+                            voice_bg.has_read(&key_bg, sent_ms);
+                        }
                         if is_steer {
                             break;
                         }
+                        // A program that ends before its chat has answered has no answer.
+                        let ended_well = failed.is_none() && blocks_until_complete;
+                        let answer = route.as_ref().filter(|_| ended_well).and_then(|route| res.answer(route));
                         let step = wake_mailbox_call(
                             &wake_bg,
                             &json!({
@@ -6461,6 +6284,9 @@ impl DaemonState {
                                 "include_monotonic_offsets": true,
                             }),
                         );
+                        if let (Some(answer), Some(state)) = (answer, service_bg.owner()) {
+                            state.say_its_answer(&actor_bg, &answer, sent_ms, &rules_bg);
+                        }
                         if step.get("action").and_then(|v| v.as_str()) == Some("dispatch_next") {
                             if let Some(next_w) = step.get("words").and_then(|v| v.as_str()) {
                                 todo_words = Some(next_w.to_string());
@@ -6502,9 +6328,9 @@ impl DaemonState {
             &rules, &catalog, project, title, harness, None, None, None, None, None,
         )
         .ok_or_else(|| {
-            DaemonError::BadRequest(
-                "no spawn command configured in wake.json or agent-harnesses.json".to_string(),
-            )
+            let known = |id| Some(crate::wake::resolve_harness(id, &rules, &catalog, None, None, None, false)?["name"].as_str()?.to_string());
+            let name = harness.and_then(known).or(harness.map(String::from));
+            DaemonError::BadRequest(format!("{} isn't on this computer.", name.as_deref().unwrap_or("An AI that xDive can start")))
         })?;
         let sp = crate::wake::search_path(None, &rules);
         let spawn_id = crate::wake::next_spawn_id();
@@ -6515,30 +6341,19 @@ impl DaemonState {
             harness.map(String::from),
             started_ms,
         );
-        let run_limit_s = rules
-            .get("run_limit_s")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(600)
-            .clamp(5, 1800);
+        let run_limit = crate::wake::run_limit(&rules, wait);
+        let folder = project.map(PathBuf::from);
 
         if wait {
-            let res = crate::wake::run_subprocess_once(
-                &argv,
-                Some(words),
-                std::time::Duration::from_secs(run_limit_s.min(60)),
-                Some(&sp),
-            );
+            let res = crate::wake::run_subprocess_once(&argv, Some(words), run_limit, Some(&sp), folder.as_deref());
             let fin_ms = now_epoch_ms();
-            if res.spawn_error.is_none() && !res.timed_out && res.exit_code == Some(0) {
-                let tid = crate::wake::parse_spawn_output(&res.stdout).unwrap_or_else(|| spawn_id.clone());
-                let snap = crate::wake::spawn_update(&spawn_id, None, Some("completed"), Some(&tid), None, Some(fin_ms));
-                return Ok(snap.unwrap_or_else(|| json!({ "spawn_id": spawn_id, "thread_id": tid, "status": "completed" })));
+            if let Some(why) = res.why_not(&[0], &rules) {
+                let _ = crate::wake::spawn_update(&spawn_id, None, Some("failed"), None, Some(&why), Some(fin_ms));
+                return Err(DaemonError::Internal(why));
             }
-            let err = res
-                .spawn_error
-                .unwrap_or_else(|| crate::wake::format_short_error("spawn_failed", Some(&res.stderr), Some(&res.stdout)));
-            let _ = crate::wake::spawn_update(&spawn_id, None, Some("failed"), None, Some(&err), Some(fin_ms));
-            return Err(DaemonError::Internal(format!("spawn failed: {err}")));
+            let tid = crate::wake::parse_spawn_output(&res.stdout).unwrap_or_else(|| spawn_id.clone());
+            let snap = crate::wake::spawn_update(&spawn_id, None, Some("completed"), Some(&tid), None, Some(fin_ms));
+            return Ok(snap.unwrap_or_else(|| json!({ "spawn_id": spawn_id, "thread_id": tid, "status": "completed" })));
         }
 
         let sid_bg = spawn_id.clone();
@@ -6548,29 +6363,14 @@ impl DaemonState {
             .name(format!("xdive-spawn-{}", actor.chars().take(16).collect::<String>()))
             .spawn(move || {
                 let _ = crate::wake::spawn_update(&sid_bg, None, Some("running"), None, None, None);
-                let res = crate::wake::run_subprocess_once(
-                    &argv_bg,
-                    Some(&words_bg),
-                    std::time::Duration::from_secs(run_limit_s),
-                    Some(&sp),
-                );
+                let res = crate::wake::run_subprocess_once(&argv_bg, Some(&words_bg), run_limit, Some(&sp), folder.as_deref());
                 let fin_ms = now_epoch_ms();
-                if res.spawn_error.is_none() && !res.timed_out && res.exit_code == Some(0) {
-                    let tid = crate::wake::parse_spawn_output(&res.stdout);
-                    let _ = crate::wake::spawn_update(
-                        &sid_bg,
-                        None,
-                        Some("completed"),
-                        tid.as_deref(),
-                        None,
-                        Some(fin_ms),
-                    );
-                } else {
+                if let Some(why) = res.why_not(&[0], &rules) {
                     let st = if res.timed_out { "timed_out" } else { "failed" };
-                    let err = res.spawn_error.unwrap_or_else(|| {
-                        crate::wake::format_short_error(st, Some(&res.stderr), Some(&res.stdout))
-                    });
-                    let _ = crate::wake::spawn_update(&sid_bg, None, Some(st), None, Some(&err), Some(fin_ms));
+                    let _ = crate::wake::spawn_update(&sid_bg, None, Some(st), None, Some(&why), Some(fin_ms));
+                } else {
+                    let tid = crate::wake::parse_spawn_output(&res.stdout);
+                    let _ = crate::wake::spawn_update(&sid_bg, None, Some("completed"), tid.as_deref(), None, Some(fin_ms));
                 }
             });
 
@@ -6724,7 +6524,7 @@ impl DaemonState {
                     }
                     let placed = resp.get("placed").cloned().unwrap_or(Value::Null);
                     if let Some(next_items) = resp.get("items").and_then(|v| v.as_array()) {
-                        guard.placed_items = next_items.clone();
+                        *guard.placed_items = next_items.clone();
                     }
                     (placed, guard.placed_items.len())
                 } else {
@@ -6744,11 +6544,6 @@ impl DaemonState {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
-        let raw_kind = placed
-            .get("kind")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
         let made_by = placed
             .get("made_by")
             .and_then(|v| v.as_str())
@@ -6756,13 +6551,7 @@ impl DaemonState {
             .to_string();
         let payload = placed.get("payload").cloned().unwrap_or_else(|| json!({}));
 
-        let is_decision = raw_kind.eq_ignore_ascii_case("decision")
-            || raw_kind.eq_ignore_ascii_case("proactive_suggestion")
-            || item_id.starts_with("decision:")
-            || item_id.starts_with("proactive:")
-            || payload.get("choices").and_then(|v| v.as_array()).is_some();
-
-        if is_decision {
+        if is_question(&placed) {
             let mut dec_body = Map::new();
             dec_body.insert("decision_id".to_string(), Value::String(item_id.clone()));
             dec_body.insert("item_id".to_string(), Value::String(item_id));
@@ -6796,6 +6585,7 @@ impl DaemonState {
             let _ = self.put_decision(&question_in_words(&dec_body));
         }
 
+        self.tell_sticker(&placed);
         Ok(json!({
             "placed": placed,
             "count": count,
@@ -6864,6 +6654,8 @@ impl DaemonState {
         }
 
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        let before = sticker_ids(&guard.placed_items);
+        let cleared = 'cleared: {
         if let Some(router) = &self.engines.turn_router {
             if let Some(Ok(resp)) = router.placed_items_op(&json!({
                 "op": "clear",
@@ -6873,9 +6665,9 @@ impl DaemonState {
                 if resp.get("ok") == Some(&Value::Bool(true)) {
                     let removed = resp.get("removed").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                     if let Some(next_items) = resp.get("items").and_then(|v| v.as_array()) {
-                        guard.placed_items = next_items.clone();
+                        *guard.placed_items = next_items.clone();
                     }
-                    return json!({
+                    break 'cleared json!({
                         "removed": removed,
                         "count": guard.placed_items.len(),
                     });
@@ -6891,7 +6683,7 @@ impl DaemonState {
                 .map(|s| !s.is_empty())
                 .unwrap_or(false)
         });
-        let before = guard.placed_items.len();
+        let count = guard.placed_items.len();
         if !has_filter {
             guard.placed_items.clear();
         } else {
@@ -6907,9 +6699,16 @@ impl DaemonState {
         }
         let after = guard.placed_items.len();
         json!({
-            "removed": before - after,
+            "removed": count - after,
             "count": after,
         })
+        };
+        let left = sticker_ids(&guard.placed_items);
+        drop(guard);
+        for id in before.difference(&left) {
+            self.tell_sticker_gone(id);
+        }
+        cleared
     }
 
     pub fn sticker_catalog(&self) -> Value {
@@ -7042,7 +6841,6 @@ impl DaemonState {
             .and_then(|v| v.as_f64());
 
         let mut local_cache_path: Option<String> = None;
-        let mut original_url: Option<String> = None;
         let mut detected_mime: Option<String> = None;
         let mut detected_animated: Option<bool> = None;
 
@@ -7109,33 +6907,6 @@ impl DaemonState {
             ));
         }
 
-        // Automatically download & BLAKE3-cache remote http(s) GIF/meme/sticker URLs locally
-        // so desktop & WebView playback has zero CORS or network flakiness.
-        if crate::stickers_media::is_remote_http_url(&src) {
-            let cached = crate::stickers_media::cache_remote_media_url(self, &src)?;
-            original_url = Some(cached.original_url);
-            local_cache_path = Some(cached.local_path.to_string_lossy().into_owned());
-            src = cached.asset_url;
-            detected_mime = Some(cached.mime);
-            detected_animated = Some(cached.animated);
-            if width.is_none() || height.is_none() {
-                if let (Some(nw), Some(nh)) = (cached.width, cached.height) {
-                    if nw > 0 && nh > 0 {
-                        let max_edge = 220.0_f64;
-                        let scale = (max_edge / (nw.max(nh) as f64)).min(1.0);
-                        let fw = ((nw as f64) * scale).clamp(72.0, 260.0);
-                        let fh = ((nh as f64) * scale).clamp(72.0, 260.0);
-                        if width.is_none() {
-                            width = Some(fw.round());
-                        }
-                        if height.is_none() {
-                            height = Some(fh.round());
-                        }
-                    }
-                }
-            }
-        }
-
         let x = req
             .get("at")
             .and_then(|a| a.get("x"))
@@ -7196,9 +6967,8 @@ impl DaemonState {
         if let Some(lp) = local_cache_path {
             payload.insert("local_cache_path".to_string(), Value::String(lp));
         }
-        if let Some(orig) = original_url {
-            payload.insert("original_url".to_string(), Value::String(orig));
-        }
+        // Came through this Mac's own door. Only such a sticker's link is ever asked for.
+        payload.insert("own".to_string(), Value::Bool(true));
         payload.insert(
             "title".to_string(),
             Value::String(title.unwrap_or_else(|| "Sticker".to_string())),
@@ -7415,16 +7185,9 @@ impl DaemonState {
         Ok(row)
     }
 
+    /// `None`: the library is not there. Nobody else is asked then, so whoever wants to know treats it as "ask the person".
     fn dispatch_policy_dylib(&self, req: &Value) -> Option<Result<Value, String>> {
-        if let Some(gate) = &self.engines.action_gate {
-            return Some(gate.auto_approve_op(req));
-        }
-        if let Some(router) = &self.engines.turn_router {
-            if let Some(res) = router.policy_op(req) {
-                return Some(res);
-            }
-        }
-        None
+        self.engines.action_gate.as_ref().map(|gate| gate.auto_approve_op(req))
     }
 
     fn recompile_auto_approve_policy(&self, rules: &[AutoApproveRule]) -> Option<String> {
@@ -7490,55 +7253,37 @@ impl DaemonState {
     /// using the Decide-Once compiled policy cached from `auto-approve-rules.json`.
     pub fn evaluate_auto_approve(&self, action: &Value) -> Result<Value, DaemonError> {
         let action = Self::normalize_action_taint_provenance(action);
-        let mut policy_id = {
-            let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
-            guard.compiled_policy_id.clone()
-        };
-        if policy_id.is_none() {
-            let rules = self.list_auto_approve_rules();
-            policy_id = self.recompile_auto_approve_policy(&rules);
+        let known = self.inner.read().unwrap_or_else(|e| e.into_inner()).compiled_policy_id.clone();
+        let mut ask = json!({ "op": "evaluate", "policy_id": known, "action": action });
+        let mut said = known.and_then(|_| self.dispatch_policy_dylib(&ask));
+        if !matches!(&said, Some(Ok(answer)) if answer["ok"] == true) {
+            // Compiled rules belong to the whole program, so somebody else may have dropped them. They are compiled again then.
+            ask["rules"] = json!(self.list_auto_approve_rules());
+            said = self.dispatch_policy_dylib(&ask);
         }
-
-        let eval_req = if let Some(pid) = policy_id {
-            json!({
-                "op": "evaluate",
-                "policy_id": pid,
-                "action": action,
-            })
-        } else {
-            json!({
-                "op": "evaluate",
-                "rules": self.list_auto_approve_rules(),
-                "action": action,
-            })
-        };
-
-        let ask = |asked: &Value| self.dispatch_policy_dylib(asked).and_then(Result::ok).filter(|answer| answer["ok"] == true);
-        // The compiled rules can be gone for a moment, while new ones are saved. The rules themselves say the same.
-        let by_the_rules = || ask(&json!({ "op": "evaluate", "rules": self.list_auto_approve_rules(), "action": action }));
-        if let Some(answer) = ask(&eval_req).or_else(by_the_rules) {
-            return Ok(answer);
+        match said {
+            Some(Ok(answer)) if answer["ok"] == true => Ok(answer),
+            Some(Ok(answer)) => Err(DaemonError::Internal(format!("action_gate: {}", answer["error"]))),
+            Some(Err(e)) => Err(DaemonError::Internal(format!("action_gate ffi error: {e}"))),
+            // Fails closed when the library is not there. What came from somewhere untrusted then asks, as if it had been judged so.
+            None => Ok(json!({
+                "ok": true,
+                "verdict": "needs_person",
+                "auto_execute": false,
+                "needs_person": true,
+                "matched": false,
+                "rule_id": Value::Null,
+                "reason": if ["taint", "taint_sources"].into_iter().any(|key| {
+                    let said = action.get(key).or_else(|| action["attributes"].get(key));
+                    said.is_some_and(|said| ![json!(null), json!(""), json!("trusted"), json!([])].contains(said))
+                }) { "taint_firewall:nobody_could_judge_it" } else { "native_policy_engine_unavailable" },
+            })),
         }
-
-        // Nobody could judge it. What came from somewhere untrusted then asks, as if it had been judged so.
-        let said_untrusted = |key: &str| {
-            let said = action.get(key).or_else(|| action["attributes"].get(key));
-            said.is_some_and(|said| !said.is_null() && said != &json!("") && said != &json!("trusted") && said != &json!([]))
-        };
-        let is_untrusted = said_untrusted("taint") || said_untrusted("taint_sources");
-        Ok(json!({
-            "ok": true,
-            "verdict": "needs_person",
-            "auto_execute": false,
-            "needs_person": true,
-            "matched": false,
-            "rule_id": Value::Null,
-            "reason": if is_untrusted { "taint_firewall:nobody_could_judge_it" } else { "native_policy_engine_unavailable" },
-        }))
     }
 
     /// Deterministic computer-use safety gate via `libaction_gate.dylib` (`action_gate_eval_json`).
-    /// Fail-closed: if the dylib is absent, returns `confirm` so mutating actions never bypass review.
+    /// Fail-closed: if the dylib is absent, returns `confirm` with `nobody_checked`. Nobody knows what is risky then, so
+    /// everything asks, also where the person turned asking off.
     pub fn evaluate_action_gate(&self, gate_req: &Value) -> Result<Value, DaemonError> {
         if let Some(gate) = &self.engines.action_gate {
             return gate
@@ -7555,7 +7300,23 @@ impl DaemonState {
             },
             "confirmation_tier": "standard",
             "closes_reason": Value::Null,
+            "nobody_checked": true,
         }))
+    }
+
+    /// The words for the person when nobody can check what AIs do. Only the first who asks gets them, so it is said once.
+    pub fn nobody_checks(&self) -> Option<&'static str> {
+        let is_missing = self.config.enable_native_engines && self.engines.action_gate.is_none();
+        (is_missing && !self.is_told_that_nobody_checks.swap(true, Ordering::Relaxed)).then_some(NOBODY_CHECKS)
+    }
+
+    /// As on a Mac that refuses the library that checks steps, and loads all the others.
+    #[cfg(test)]
+    pub(crate) fn without_the_gate(config: DaemonConfig) -> Self {
+        let mut state = Self::new(config);
+        state.engines.action_gate = None;
+        state.inner.get_mut().unwrap().compiled_policy_id = None;
+        state
     }
 
     /// Direct Decide-Once policy op pass-through (`compile` | `evaluate` | `drop` | `list`)
@@ -8283,22 +8044,6 @@ impl DaemonState {
             "updated": updated,
         }));
 
-        if raw.get("emit_toast").and_then(|v| v.as_bool()) == Some(true)
-            && !stored.mine
-            && !stored.partial
-            && !stored.text.trim().is_empty()
-        {
-            let toast_clip: String = stored.text.chars().take(420).collect();
-            self.broadcast_ws(&json!({
-                "type": "room:toast",
-                "id": stored.id,
-                "speaker_id": stored.speaker_id.clone().unwrap_or_else(|| stored.actor_id.clone()),
-                "speaker_name": stored.speaker_name.clone().unwrap_or_else(|| stored.actor_name.clone()),
-                "text": toast_clip,
-                "modality": stored.modality,
-            }));
-        }
-
         Ok(json!({
             "ok": true,
             "event": stored,
@@ -8395,7 +8140,7 @@ impl DaemonState {
             .unwrap_or(true);
         let all_targets_kicked = had_explicit_targets && target_actor_ids.is_empty();
         if should_forward && !all_targets_kicked {
-            self.enqueue_heard_line(&text, &target_actor_ids);
+            self.tell(&text, &target_actor_ids, Some("text"));
         }
 
         let mut resp = json!({
@@ -8625,6 +8370,34 @@ impl DaemonState {
             .unwrap_or_default()
     }
 
+    /// Everything on the screen that is there again after a restart, each under the name of its file.
+    pub(crate) fn each_kept(&self, visit: &mut dyn FnMut(&'static str, &mut dyn Keep)) {
+        visit("lines", &mut self.screen_items.write().unwrap_or_else(|e| e.into_inner()).marks);
+        {
+            let mut own = self.screen_safety.write().unwrap_or_else(|e| e.into_inner());
+            visit("pens", &mut own.styles);
+            visit("tools", &mut own.tools);
+            visit("replays", &mut own.sessions);
+        }
+        let mut board = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        visit("items", &mut board.placed_items);
+        visit("layers", &mut board.layers);
+        visit("links", &mut board.links);
+        visit("comments", &mut board.comments_by_item);
+    }
+
+    /// Lines taken off long ago, questions nobody waits for any more, captions, and what a friend put there.
+    pub(crate) fn forget_what_is_over(&self, now: f64) {
+        let mut items = self.screen_items.write().unwrap_or_else(|e| e.into_inner());
+        if !items.marks.is_empty() {
+            crate::on_your_screen::forget_long_gone(&mut items.marks, now);
+        }
+        let mut board = self.inner.write().unwrap_or_else(|e| e.into_inner());
+        if !board.placed_items.is_empty() {
+            board.placed_items.retain(|item| item["persistence"] != "ephemeral" && item["kind"] != "voice-line" && !is_question(item));
+        }
+    }
+
     pub fn snapshot_placed_items(&self) -> Vec<Value> {
         self.inner
             .read()
@@ -8645,7 +8418,7 @@ impl DaemonState {
             .cloned()
     }
 
-    pub fn upsert_board_item(&self, item: Value) -> Value {
+    pub fn upsert_board_item(&self, mut item: Value) -> Value {
         let id = item
             .get("id")
             .or_else(|| item.get("item_id"))
@@ -8654,12 +8427,18 @@ impl DaemonState {
             .to_string();
         let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
         if !id.is_empty() {
-            guard.placed_items.retain(|it| {
-                it.get("id").and_then(|v| v.as_str()) != Some(id.as_str())
-                    && it.get("item_id").and_then(|v| v.as_str()) != Some(id.as_str())
-            });
+            let is_it = |it: &Value| {
+                it.get("id").and_then(|v| v.as_str()) == Some(id.as_str())
+                    || it.get("item_id").and_then(|v| v.as_str()) == Some(id.as_str())
+            };
+            if let Some(before) = guard.placed_items.iter().find(|it| is_it(it)) {
+                keep_own(before, &mut item);
+            }
+            guard.placed_items.retain(|it| !is_it(it));
         }
         guard.placed_items.push(item.clone());
+        drop(guard);
+        self.tell_sticker(&item);
         item
     }
 
@@ -8667,27 +8446,48 @@ impl DaemonState {
     where
         F: FnOnce(&mut Map<String, Value>),
     {
-        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        for it in &mut guard.placed_items {
-            let matches = it.get("id").and_then(|v| v.as_str()) == Some(item_id)
-                || it.get("item_id").and_then(|v| v.as_str()) == Some(item_id);
-            if matches {
-                if let Some(obj) = it.as_object_mut() {
-                    f(obj);
-                    return Some(it.clone());
-                }
-            }
-        }
-        None
+        let changed = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let row = guard.placed_items.iter_mut().find(|it| {
+                it.get("id").and_then(|v| v.as_str()) == Some(item_id)
+                    || it.get("item_id").and_then(|v| v.as_str()) == Some(item_id)
+            })?;
+            f(row.as_object_mut()?);
+            row.clone()
+        };
+        self.tell_sticker(&changed);
+        Some(changed)
     }
 
     pub fn remove_board_item(&self, item_id: &str) -> Option<Value> {
-        let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
-        let pos = guard.placed_items.iter().position(|it| {
-            it.get("id").and_then(|v| v.as_str()) == Some(item_id)
-                || it.get("item_id").and_then(|v| v.as_str()) == Some(item_id)
-        })?;
-        Some(guard.placed_items.remove(pos))
+        let removed = {
+            let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
+            let pos = guard.placed_items.iter().position(|it| {
+                it.get("id").and_then(|v| v.as_str()) == Some(item_id)
+                    || it.get("item_id").and_then(|v| v.as_str()) == Some(item_id)
+            })?;
+            guard.placed_items.remove(pos)
+        };
+        if is_sticker(&removed) {
+            self.tell_sticker_gone(item_id);
+        }
+        Some(removed)
+    }
+
+    /// Every sticker as it is stored now, for an app that has just connected.
+    pub(crate) fn sticker_rows(&self) -> Vec<Value> {
+        self.snapshot_placed_items().into_iter().filter(is_sticker).collect()
+    }
+
+    /// The app never asks about stickers: each one is sent when it is stored or changes.
+    fn tell_sticker(&self, row: &Value) {
+        if is_sticker(row) {
+            self.computer_rpc.tell_app("sticker.show", row.clone());
+        }
+    }
+
+    fn tell_sticker_gone(&self, id: &str) {
+        self.computer_rpc.tell_app("sticker.clear", json!({ "id": id }));
     }
 
     pub fn get_lead_mode(&self) -> Value {
@@ -8976,6 +8776,7 @@ impl DaemonState {
         let all_for_item = {
             let mut guard = self.inner.write().unwrap_or_else(|e| e.into_inner());
             let entry = guard.comments_by_item.entry(iid.to_string()).or_default();
+            entry.retain(|c| c.id != comment.id);
             entry.push(comment.clone());
             entry.clone()
         };
@@ -9165,14 +8966,6 @@ impl DaemonState {
             "timestamp": ts,
         });
         self.broadcast_ws(&json!({ "type": "desk:event", "event": ev }));
-        self.broadcast_ws(&json!({
-            "type": "room:toast",
-            "id": item_id,
-            "speaker_id": sid,
-            "speaker_name": display,
-            "text": clean_text,
-            "modality": "voice",
-        }));
         Ok(json!({
             "ok": true,
             "item": item,
@@ -9593,7 +9386,7 @@ impl DaemonState {
         )
     }
 
-    // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate, BYO, Dynamic Tours, Tour Session)
+    // ------------------------------------------------------------------ Wave 7 Stateful Stores (Profiles, Voice Gate, BYO)
 
     fn data_dir_path(&self) -> Option<PathBuf> {
         self.config
@@ -9688,26 +9481,6 @@ impl DaemonState {
         }))
     }
 
-    pub fn moment_tour_publish_stateful(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        let mut guard = self.inner.write().unwrap();
-        let out = crate::hub_lifecycle::moment_tour_publish_op(
-            req,
-            guard.dynamic_tours.clone(),
-            None,
-        )
-        .map_err(DaemonError::BadRequest)?;
-        if let Some(m) = out.get("dynamic_tours").and_then(|v| v.as_object()) {
-            guard.dynamic_tours = m.clone();
-            if let Some(dir) = self.data_dir_path() {
-                let _ = crate::profiles::save_dynamic_tours_file(
-                    &dir.join("moment-tours.json"),
-                    &Value::Object(guard.dynamic_tours.clone()),
-                );
-            }
-        }
-        Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
-    }
-
     pub fn byo_models_stateful_op(
         &self,
         action: &str,
@@ -9728,44 +9501,6 @@ impl DaemonState {
             }
         }
         Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
-    }
-
-    pub fn tour_stateful_op(&self, req: &Map<String, Value>) -> Result<Value, DaemonError> {
-        let mut guard = self.inner.write().unwrap();
-        let static_tours: Vec<Value> = req
-            .get("static_tours")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        let out = crate::hub_lifecycle::tour_state_op(
-            req,
-            guard.tour_state.as_ref(),
-            &static_tours,
-            &guard.dynamic_tours,
-        )
-        .map_err(DaemonError::BadRequest)?;
-        let kind = out.get("kind").and_then(|v| v.as_str()).unwrap_or("");
-        match kind {
-            "stop" | "finished" => {
-                guard.tour_state = None;
-                Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true })))
-            }
-            "active" => {
-                guard.tour_state = out.get("tour_state").cloned().filter(|v| v.is_object());
-                Ok(json!({
-                    "ok": true,
-                    "tour_id": out.get("tour_id").cloned().unwrap_or(Value::Null),
-                    "cursor": out.get("cursor").cloned().unwrap_or(Value::Null),
-                    "step": out.get("step").cloned().unwrap_or(Value::Null),
-                    "finished": false,
-                }))
-            }
-            "demonstrate" => Ok(json!({
-                "ok": true,
-                "step": out.get("step").cloned().unwrap_or(Value::Null),
-            })),
-            _ => Ok(out.get("response").cloned().unwrap_or_else(|| json!({ "ok": true }))),
-        }
     }
 }
 
@@ -9981,6 +9716,56 @@ mod unit_tests {
     }
 
     #[test]
+    fn the_app_hears_of_every_sticker_as_it_is_stored() {
+        let state = DaemonState::new(DaemonConfig::default());
+        let (tx, rx) = std::sync::mpsc::channel();
+        state.computer_rpc().attach_session_owned("app", true, tx);
+        let heard = || -> Vec<Value> { rx.try_iter().map(|raw| serde_json::from_str(&raw).unwrap()).collect() };
+
+        // A link nothing answers: it is stored as it is, so nobody fetched it.
+        let req = json!({ "item_id": "sticker:pushed", "made_by": "actor:ai", "src": "https://pictures.invalid/a.gif", "x": 10.0, "y": 20.0 });
+        let started = std::time::Instant::now();
+        state.place_sticker(req.as_object().unwrap(), "actor:ai").expect("placed");
+        let first = rx.recv_timeout(std::time::Duration::from_millis(100)).expect("sticker.show");
+        eprintln!("MEASURED stored to sent: {:?}", started.elapsed());
+        let first: Value = serde_json::from_str(&first).unwrap();
+        assert_eq!(first["type"], "sticker.show");
+        assert_eq!(first["data"]["item_id"], "sticker:pushed");
+        assert_eq!(first["data"]["payload"]["src"], "https://pictures.invalid/a.gif");
+        assert_eq!(first["data"]["payload"]["own"], true);
+        heard();
+
+        // The screen layer saves it again without saying whose it is; it stays yours until the picture changes.
+        state.upsert_board_item(json!({ "id": "sticker:pushed", "item_id": "sticker:pushed", "kind": "sticker", "data": { "src": "https://pictures.invalid/a.gif" } }));
+        assert_eq!(heard()[0]["data"]["data"]["own"], true);
+        state.upsert_board_item(json!({ "id": "sticker:pushed", "item_id": "sticker:pushed", "kind": "sticker", "data": { "src": "https://pictures.invalid/other.gif" } }));
+        assert_eq!(heard()[0]["data"]["data"]["own"], Value::Null);
+
+        state.mutate_board_item("sticker:pushed", |m| { m.insert("x".into(), json!(99.0)); }).expect("moved");
+        let moved = heard();
+        assert_eq!((moved[0]["type"].clone(), moved[0]["data"]["x"].clone()), (json!("sticker.show"), json!(99.0)));
+        assert_eq!(state.sticker_rows().len(), 1);
+
+        // Other things on the screen are not stickers.
+        state.upsert_board_item(json!({ "id": "note:1", "kind": "note" }));
+        state.remove_board_item("note:1");
+        assert!(heard().is_empty());
+
+        state.delete_sticker("sticker:pushed").expect("deleted");
+        let gone = heard();
+        assert_eq!((gone.len(), gone[0]["type"].clone(), gone[0]["data"]["id"].clone()), (1, json!("sticker.clear"), json!("sticker:pushed")));
+
+        // Clearing everything says each one that left.
+        for id in ["sticker:a", "sticker:b"] {
+            state.put_placed_item(json!({ "item_id": id, "kind": "sticker", "space": "screen" }).as_object().unwrap(), "actor:ai").expect("put");
+        }
+        heard();
+        state.clear_placed_items(&Map::new());
+        let cleared: Vec<Value> = heard().iter().map(|f| f["data"]["id"].clone()).collect();
+        assert_eq!(cleared, [json!("sticker:a"), json!("sticker:b")]);
+    }
+
+    #[test]
     fn place_sticker_resolves_starter_sticker_id_and_rejects_unsafe_src() {
         let state = DaemonState::new(DaemonConfig::default());
         let ok_req = json!({
@@ -9993,7 +9778,7 @@ mod unit_tests {
             .place_sticker(ok_req.as_object().unwrap(), "actor:claude")
             .expect("viral sticker id resolves");
         let src = res["placed"]["payload"]["src"].as_str().unwrap_or("");
-        assert!(src.contains("/api/stickers/asset/y2k-chrome-3d/y2k-soap-bubble.png"));
+        assert!(src.contains("/api/stickers/asset/y2k-chrome-3d/y2k-soap-bubble.webp"));
         assert!(res["placed"]["payload"]["local_cache_path"].as_str().is_some());
         assert_eq!(res["placed"]["made_by"], json!("actor:claude"));
 

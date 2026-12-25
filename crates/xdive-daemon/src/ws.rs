@@ -12,6 +12,7 @@
 //!   `xdive-daemon` as a genuine xdive brain.
 
 use crate::state::DaemonState;
+use crate::voice::session_ws::realtime::base64_encode;
 use serde_json::{json, Map, Value};
 use std::io::{self, Read, Write};
 use std::net::TcpStream;
@@ -86,30 +87,6 @@ fn sha1_bytes(input: &[u8]) -> [u8; 20] {
     let mut out = [0u8; 20];
     for (i, word) in [h0, h1, h2, h3, h4].iter().enumerate() {
         out[4 * i..4 * i + 4].copy_from_slice(&word.to_be_bytes());
-    }
-    out
-}
-
-fn base64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(((bytes.len() + 2) / 3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
-        if chunk.len() > 1 {
-            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
-        if chunk.len() > 2 {
-            out.push(TABLE[(n & 0x3F) as usize] as char);
-        } else {
-            out.push('=');
-        }
     }
     out
 }
@@ -399,28 +376,6 @@ fn run_screen_layer_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
                                 .unwrap_or(obj);
                             match state.send_desk_message(send_map) {
                                 Ok(res) => {
-                                    let targets: Vec<String> = res
-                                        .get("target_actor_ids")
-                                        .and_then(|a| a.as_array())
-                                        .map(|arr| {
-                                            arr.iter()
-                                                .filter_map(|x| x.as_str().map(String::from))
-                                                .collect()
-                                        })
-                                        .unwrap_or_default();
-                                    if let Some(ev) = res.get("event") {
-                                        let text = ev
-                                            .get("text")
-                                            .and_then(|t| t.as_str())
-                                            .unwrap_or("")
-                                            .trim();
-                                        if !text.is_empty() {
-                                            state.enqueue_heard_line(text, &targets);
-                                            if !targets.is_empty() {
-                                                let _ = state.dispatch_wake_or_steer(&targets, text, "text");
-                                            }
-                                        }
-                                    }
                                     let _ = send_ws_json(
                                         &mut stream,
                                         &json!({ "type": "desk:sent", "ok": true, "value": res }),

@@ -1,0 +1,19 @@
+The film of the first minute
+
+Its music was played with recordings of real instruments, all given away by the people who made them (CC0 or public domain). Thank you:
+
+Versilian Studios, Sam Gossner, and Ivy Audio, Simon Dalzell: strings, woodwinds and brass
+  VSCO 2 Community Edition, https://versilian-studios.com/vsco-community/
+Versilian Studios, Sam Gossner: harp, bells, drums and small percussion
+  Versilian Community Sample Library, https://github.com/sgossner/VCSL
+Alexander Holm: the grand piano
+  Salamander Grand Piano, https://rytmenpinne.wordpress.com/sounds-and-such/salamander-grandpiano/
+Karoryfer Samples: the voice
+  https://github.com/sfzinstruments/legato_vocal_tutorial
+rbnuser: the music box, https://freesound.org/people/rbnuser/packs/19724/
+Macsat-Rd: the celesta, https://freesound.org/people/Macsat-Rd/packs/23781/
+josh.stovall: the bowed crotales, https://freesound.org/people/josh.stovall/packs/39783/
+ShangusBurger: the people in the hall, https://freesound.org/people/ShangusBurger/packs/42098/
+
+Its letters are Cal Sans, by the Cal Sans Project Authors, https://github.com/calcom/font
+  Licence: SIL Open Font License 1.1. Its text lies beside the letters in the app, in CalSans-OFL.txt.

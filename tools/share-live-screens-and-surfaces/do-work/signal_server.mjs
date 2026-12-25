@@ -20,8 +20,10 @@
 
 import http from 'node:http';
 import crypto from 'node:crypto';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { deserialize, serialize } from 'node:v8';
 import {
   DEFAULT_POLICIES,
   SurfaceAccessError,
@@ -29,7 +31,7 @@ import {
   SurfaceValidationError,
 } from './surface_room.mjs';
 import { DEFAULT_SHARE_TRANSPORTS, classifyOriginReachScope } from './reachability_ladder.mjs';
-import { resolveRoomIceCredentials } from './turn_credentials.mjs';
+import { makeLastWayIn, resolveRoomIceCredentials } from './turn_credentials.mjs';
 import { checkRoomPass, mayOpenRoom, readRoomPassRules } from './room_pass.mjs';
 
 const VIEWER_HTML_PATH = new URL('../show/viewer.html', import.meta.url);
@@ -39,6 +41,7 @@ const SCREEN_LAYER_JS_LOCAL_PATH = new URL('../show/screen-layer-host.js', impor
 const SCREEN_LAYER_CSS_BUILT_PATH = new URL('../../screens/show/built/screen-layer-host.css', import.meta.url);
 const SCREEN_LAYER_CSS_LOCAL_PATH = new URL('../show/screen-layer-host.css', import.meta.url);
 const E2EE_JS_PATH = new URL('./e2ee_crypto.mjs', import.meta.url);
+const PERSON_KEY_PATH = new URL('./person_key.mjs', import.meta.url);
 const SFRAME_WORKER_PATH = new URL('./sframe_worker.mjs', import.meta.url);
 
 function readWithFallback(primaryUrl, fallbackUrl) {
@@ -49,6 +52,7 @@ const MAX_JSON_BYTES = 2 * 1024 * 1024;
 const MAX_FRAME_BYTES = 8 * 1024 * 1024;
 // A reload or a short loss of the network opens the stream again well within this. Longer is somebody who left.
 const LEFT_AFTER_MS = 5000;
+const BACK_AFTER_RESTART_MS = 30_000;
 
 const STRICT_CSP = [
   "default-src 'self'",
@@ -242,6 +246,7 @@ export function createSignalServer({
   turnUrls = null,
   env = process.env,
   fetchImpl = fetch,
+  lastWayStopsAtBytes = undefined,
   onRequestLog = null,
   viewerHtmlProvider = () => readFileSync(VIEWER_HTML_PATH, 'utf8'),
   viewerJsProvider = () => readFileSync(VIEWER_JS_PATH, 'utf8'),
@@ -258,18 +263,54 @@ export function createSignalServer({
   const sseClients = new Map();
 
   const passRules = readRoomPassRules(env);
+  const lastWayIn = makeLastWayIn({ env, fetchImpl, stopsAtBytes: lastWayStopsAtBytes });
   const maxTombstones = Number(policy?.security?.revocation_tombstone_max_entries ?? 4096);
   const tombstoneTtlMs = Number(policy?.security?.revocation_tombstone_ttl_seconds ?? 86400) * 1000;
+
+  // Each room has one file, written when it opens, ends, or somebody may or may no longer come in. So a restart, a crash or
+  // a power cut breaks no link, and brings back nothing that was ended. Only where the service has a folder of its own.
+  const keptDir = env?.STATE_DIRECTORY ? path.join(env.STATE_DIRECTORY, 'kept-rooms') : null;
+  if (keptDir) mkdirSync(keptDir, { recursive: true, mode: 0o700 });
+  const keptFile = (roomId) => path.join(keptDir, crypto.createHash('sha256').update(roomId).digest('hex'));
+  function keep(roomId, what) {
+    if (!keptDir) return;
+    const file = keptFile(roomId);
+    try {
+      // Whole and on the disk before it takes the old one's place.
+      writeFileSync(`${file}.new`, serialize(what), { mode: 0o600, flush: true });
+      renameSync(`${file}.new`, file);
+    } catch (err) {
+      console.error(`a room was not written down: ${err.code || err.message}`); // it goes on as long as the server runs
+    }
+  }
+  const keepRoom = (room) => keep(room.room_id, { room: room.toKeep() });
+  function forgetEnded(roomId) {
+    revokedRooms.delete(roomId);
+    if (keptDir) rmSync(keptFile(roomId), { force: true });
+  }
+  function readKeptRooms() {
+    for (const name of keptDir ? readdirSync(keptDir) : []) {
+      const file = path.join(keptDir, name);
+      if (name.endsWith('.new')) { rmSync(file); continue; } // cut off while it was written: the one before it counts
+      const { room: kept, ended } = deserialize(readFileSync(file));
+      if (ended) { revokedRooms.set(ended.room_id, ended); continue; }
+      const room = SurfaceRoom.fromKept(kept, policy);
+      rooms.set(room.room_id, room);
+      sseClients.set(room.room_id, new Set());
+      // Whoever was inside comes back by themselves. Who has not by then has left.
+      setTimeout(() => { for (const actorId of room.peers.keys()) markLeft(room.room_id, actorId); }, BACK_AFTER_RESTART_MS).unref();
+    }
+  }
 
   function pruneTombstones(nowMs = Date.now()) {
     for (const [id, rec] of revokedRooms.entries()) {
       if (nowMs - rec.revoked_at > tombstoneTtlMs) {
-        revokedRooms.delete(id);
+        forgetEnded(id);
       }
     }
     while (revokedRooms.size > maxTombstones) {
       const oldest = revokedRooms.keys().next().value;
-      revokedRooms.delete(oldest);
+      forgetEnded(oldest);
     }
   }
 
@@ -277,7 +318,7 @@ export function createSignalServer({
     const rec = revokedRooms.get(roomId);
     if (!rec) return false;
     if (nowMs - rec.revoked_at > tombstoneTtlMs) {
-      revokedRooms.delete(roomId);
+      forgetEnded(roomId);
       return false;
     }
     return true;
@@ -327,7 +368,10 @@ export function createSignalServer({
     }
     room.revoke({ revoked_by: revokedBy, now_ms: nowMs });
     rooms.delete(roomId);
-    revokedRooms.set(roomId, { revoked_at: nowMs, revoked_by: revokedBy });
+    lastWayIn.end(roomId);
+    const ended = { room_id: roomId, revoked_at: nowMs, revoked_by: revokedBy };
+    revokedRooms.set(roomId, ended);
+    keep(roomId, { ended });
     pruneTombstones(nowMs);
     return revInfo;
   }
@@ -340,10 +384,19 @@ export function createSignalServer({
     return true;
   }
 
+  // A room without an end, empty, whose last key ran out: nobody can ever come in again, so it isn't kept.
+  function forgetEmptyRoom(roomId) {
+    rooms.delete(roomId);
+    sseClients.delete(roomId);
+    lastWayIn.end(roomId);
+    if (keptDir) rmSync(keptFile(roomId), { force: true });
+  }
+
   function sweepExpiredRooms(nowMs = Date.now()) {
     let ended = 0;
     for (const roomId of [...rooms.keys()]) {
       if (endIfExpired(roomId, nowMs)) ended += 1;
+      else if (nowMs >= rooms.get(roomId).last_key_ends && insideNow(roomId).count === 0) forgetEmptyRoom(roomId);
     }
     return ended;
   }
@@ -423,6 +476,7 @@ export function createSignalServer({
       ttl_seconds: ttlSeconds,
       now_ms: nowMs,
     });
+    keepRoom(room);
     const hostJoin = safeJoinUrlForRoom(room, hostMint.token, {
       origin: room.transport.signaling_origin,
       mode: 'host',
@@ -438,6 +492,7 @@ export function createSignalServer({
   }
 
   // Ends rooms at their lifetime even when nobody calls them. unref: this timer never keeps the process alive.
+  readKeptRooms();
   const expirySweep = setInterval(() => sweepExpiredRooms(), 30000);
   expirySweep.unref();
 
@@ -528,6 +583,11 @@ export function createSignalServer({
         logFinish(200);
         return;
       }
+      if (req.method === 'GET' && path === '/assets/person_key.mjs') {
+        sendJs(res, readFileSync(PERSON_KEY_PATH, 'utf8'));
+        logFinish(200);
+        return;
+      }
       if (req.method === 'GET' && path === '/assets/sframe_worker.mjs') {
         sendJs(res, sframeWorkerProvider());
         logFinish(200);
@@ -581,11 +641,14 @@ export function createSignalServer({
               guidance: inviteJoin.guidance,
             };
           }
+          keepRoom(created.room);
         }
         sendJson(res, 201, {
           room_id: created.room.room_id,
           host_actor: created.room.host_actor,
           host_token: created.host_token,
+          // The app puts the host's fingerprint in its links only where the proof is passed on.
+          carries_person_proof: true,
           host_url: created.host_url,
           status: created.link_status,
           guidance: created.guidance,
@@ -705,6 +768,12 @@ export function createSignalServer({
       if (req.method === 'GET' && subPath === 'ice-credentials') {
         const token = extractToken(req);
         const claims = room.verifyToken(token);
+        // Only a page whose connection failed asks for this (JOIN-A-ROOM.md).
+        if (url.searchParams.has('last_way')) {
+          sendJson(res, 200, { ok: true, ice_servers: await lastWayIn.ask(roomId) });
+          logFinish(200);
+          return;
+        }
         const creds = await resolveRoomIceCredentials({
           roomId,
           actorId: claims.actor_id,
@@ -714,7 +783,6 @@ export function createSignalServer({
           turnSecret,
           turnUrls,
           extraIceServers,
-          fetchImpl,
         });
         sendJson(res, 200, { ok: true, ...creds });
         logFinish(200);
@@ -811,6 +879,7 @@ export function createSignalServer({
           throw new SurfaceAccessError('only the room host can mint invite links', 'ACL_HOST_REQUIRED');
         }
         const minted = room.mintToken(body);
+        keepRoom(room);
         const inviteJoin = safeJoinUrlForRoom(room, minted.token, { origin: effectiveOrigin(req) });
         sendJson(res, 201, {
           room_id: roomId,
@@ -830,6 +899,7 @@ export function createSignalServer({
         const body = await readJson(req);
         const token = extractToken(req, body);
         const joined = room.joinPeer(token);
+        keepRoom(room);
         emitRoomEvent(roomId, 'peer.joined', { peer: joined.peer }, { excludeActorId: joined.peer.actor_id });
         sendJson(res, 200, {
           ok: true,
@@ -844,6 +914,7 @@ export function createSignalServer({
         const body = await readJson(req);
         const token = extractToken(req, body);
         const surface = room.publishSurface(token, body);
+        keepRoom(room);
         emitRoomEvent(roomId, 'surface.published', { surface });
         sendJson(res, 201, { ok: true, surface });
         logFinish(201);
@@ -855,6 +926,7 @@ export function createSignalServer({
         const surfaceId = decodeURIComponent(deleteSurfaceMatch[1]);
         const token = extractToken(req);
         const removed = room.removeSurface(token, surfaceId);
+        keepRoom(room);
         if (removed) emitRoomEvent(roomId, 'surface.removed', { surface_id: surfaceId });
         sendJson(res, 200, { ok: true, removed, surface_id: surfaceId });
         logFinish(200);
@@ -889,6 +961,9 @@ export function createSignalServer({
           surface_id: body.surface_id || room.active_surface_id,
           sdp: body.sdp,
           sdp_sig: body.sdp_sig || null,
+          // Who signed it (person_key.mjs). Passed on unchanged, like the rest.
+          person_key: body.person_key || null,
+          person_sig: body.person_sig || null,
           // Released pages (20298e8) check this key-based MAC before they set a remote description.
           // The server passes it on unchanged; the page that reads it decides what it means.
           sdp_mac: body.sdp_mac || null,
@@ -1006,6 +1081,7 @@ export function createSignalServer({
         const body = await readJson(req);
         const token = extractToken(req, body);
         const updated = room.updatePeerAcl(token, body);
+        keepRoom(room);
         if (updated.revoked) {
           const ended = { room_id: roomId, revoked: true, reason: 'removed_by_host' };
           emitRoomEvent(roomId, 'room.revoked', ended, { targetActorId: updated.actor_id });
@@ -1081,6 +1157,7 @@ export function createSignalServer({
     },
     async close() {
       clearInterval(expirySweep);
+      await Promise.all([...rooms.keys()].map((roomId) => lastWayIn.end(roomId))); // nobody watches the use while we are away
       for (const set of sseClients.values()) {
         for (const client of set) {
           clearInterval(client.keepalive);

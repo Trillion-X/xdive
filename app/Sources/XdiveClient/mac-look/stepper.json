@@ -1,0 +1,27 @@
+{
+  "_about": "Rows of the shared stepper (ScreenLookMacChrome/Parts/Stepper.swift): a value text with a minus and a plus button. The flat icon buttons take their colours and sizes here. Font: size, weight, digits. Colours: {light, dark}, a palette key, or #RRGGBB(AA) / gray:x, with optional @opacity.",
+  "figure": {
+    "size": 11,
+    "weight": "regular",
+    "digits": true
+  },
+  "figureColour": "ink_2",
+  "figureMinWidth": 32,
+  "spacing": 6,
+  "button": {
+    "width": 26,
+    "height": 28,
+    "cornerRadius": 8,
+    "iconSize": 12,
+    "iconWeight": "medium",
+    "ink": {
+      "rest": "ink_2",
+      "hover": "ink"
+    },
+    "fill": {
+      "rest": "glass_well",
+      "hover": "glass_hover"
+    },
+    "disabledOpacity": 0.48
+  }
+}

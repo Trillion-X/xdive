@@ -1,0 +1,17 @@
+[package]
+name = "keep-lists-of-rows"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "A person's lists on one computer: rows in an order and inside each other, with names, colours, pins and undo, kept in SQLite in the shape Trillion's lists have"
+
+[lib]
+name = "keep_lists_of_rows"
+path = "src/lib.rs"
+
+[dependencies]
+serde_json = "1"
+
+# The one-move time limit is measured by the tests.
+[profile.dev]
+opt-level = 2

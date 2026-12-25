@@ -1,5 +1,6 @@
 import CoreVideo
 import Foundation
+import ScreenCaptureKit
 import Testing
 @testable import XdiveClient
 @testable import XdiveCore
@@ -22,7 +23,7 @@ import Testing
         let c = ScreenCapturer(options: CaptureOptions(), clock: SessionClock()) { box.frames.append($0) }
         c.display = SecureFieldMaskTests.area
         c.fullDisplay = SecureFieldMaskTests.area
-        c.secureFields = { _, _ in .mask([]) }
+        c.secureFields = { _, _, _ in .mask([]) }
         let now = c.clock.now()
         c.lastCallback = now - quiet
         c.lastSent = now - quiet
@@ -55,6 +56,28 @@ import Testing
         #expect(box.asked == 1 && box.frames.count == 1)
     }
 
+    /// macOS leaves an app out of the pictures only when it has a window already. No AI sees one that keeps passwords open its first.
+    @Test func anAISeesNoPictureThatAPasswordManagerMayBeIn() async throws {
+        final class Now: @unchecked Sendable { var windows: [CGWindowID: pid_t] = [1: 8], follows = 0 }
+        let now = Now(), (c, box) = try capturer(quiet: 0), white = try SecureFieldMaskTests.white()
+        let state = ShareFilterState(.init(filter: SCContentFilter(), key: "all", isLeftOut: { _ in false }), keptOut: .init())
+        state.watch = ManagerWatch(windows: { now.windows.keys.sorted() }, owner: { now.windows[$0] }, isOne: { $0 == 7 }, isLeftOut: { state.current().isLeftOut(.init(pid: $0, rect: .zero)) })
+        state.follow = { now.follows += 1 }
+        c.leftOut = state
+        func comes() -> Int {
+            c.queue.sync {
+                c.lastSent = -10
+                c.process(white, status: .complete, displayTime: mach_absolute_time(), captured: nil)
+            }
+            return box.frames.count
+        }
+        #expect(comes() == 1)
+        now.windows[2] = 7
+        #expect(comes() == 1 && comes() == 1, "it may be in these")
+        await state.set(.init(filter: SCContentFilter(), key: "all but 7", isLeftOut: { $0.pid == 7 }))
+        #expect(comes() == 2 && now.follows > 0)
+    }
+
     @Test func aStreamThatCallsBackOrJustSentNeedsNoSnapshot() throws {
         let (c, box) = try capturer(quiet: 1.5)
         c.lastCallback = c.clock.now()  // idle callbacks keep coming
@@ -82,7 +105,7 @@ import Testing
 
     @Test func theSnapshotGoesThroughTheSameMaskAndHolds() throws {
         let (c, box) = try capturer(quiet: 1.5)
-        c.secureFields = { _, _ in .hold(.focusedUnknown) }
+        c.secureFields = { _, _, _ in .hold(.focusedUnknown) }
         c.quietTick()
         drain(c)
         #expect(box.asked == 1 && box.frames.isEmpty)  // held like any frame

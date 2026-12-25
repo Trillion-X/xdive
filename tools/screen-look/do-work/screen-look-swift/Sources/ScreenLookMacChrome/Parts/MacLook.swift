@@ -71,6 +71,11 @@ public struct MacLook: Sendable {
         throw MacLookError.notFound(places.map(\.path))
     }
 
+    /// A file the app brought along, in the first of those places that has it: installed, from its build folder or in a test.
+    public static func bundledFile(_ name: String) -> URL? {
+        (searchPlaces + bundledPlaces()).map { $0.appendingPathComponent(name) }.first { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
     /// The main bundle, then the bundle of this module and every `.bundle` beside it.
     static func bundledPlaces() -> [URL] {
         var places: [URL] = []

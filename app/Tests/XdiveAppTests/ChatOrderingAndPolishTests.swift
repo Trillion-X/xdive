@@ -172,34 +172,6 @@ struct ChatOrderingAndPolishTests {
         #expect(ActiveActors.shortName(for: "Ada") == "Ada")
         #expect(ActiveActors.isInternalTransportID("actor:mcp_rust_1a297f8c3d"))
         #expect(ActiveActors.isInternalTransportID("layer:mcp_rust_1a297f8c3d"))
-        #expect(ActiveActors.sanitizeLayerTitle("mcp_rust_1a297f8c3d's layer", fallbackActorName: "Agent") == "Agent's layer")
-
-        // SpaceLayersView hides empty raw mcp_rust_* transport layers and sanitizes non-empty ones.
-        let seeded = SpaceLayersController.seedFromConnectedActors(
-            localActorID: "actor:me",
-            localDisplayName: "Me",
-            liveActors: [rawTransportActor, namedActor]
-        )
-        #expect(!seeded.contains(where: { $0.actorName.lowercased().contains("mcp_rust") || $0.title.lowercased().contains("mcp_rust") }))
-        #expect(seeded.contains(where: { $0.actorID == "present:ada" }))
-
-        let built = SpaceLayersController.buildLayers(
-            from: [[
-                "layer_id": "layer:mcp_rust_abc",
-                "actor_id": "mcp_rust_abc",
-                "actor_kind": "actor",
-                "kind": "stroke",
-                "hidden": false,
-                "deleted": false,
-                "payload": ["title": "mcp_rust_abc's layer"],
-            ]],
-            localActorID: "actor:me",
-            localDisplayName: "Me",
-            liveActors: []
-        )
-        #expect(built.count == 1)
-        #expect(built[0].actorName == "Agent")
-        #expect(built[0].title == "Agent's layer")
     }
 
     @Test("Markdown helper parses bold cleanly and safely handles malformed unclosed asterisks")
@@ -235,12 +207,9 @@ struct ChatOrderingAndPolishTests {
     @MainActor
     @Test("Camera privacy deep-link uses x-apple.systempreferences Privacy_Camera")
     func cameraPrivacyDeepLinkIsAvailable() {
-        let state = makeIsolatedState()
-        let view = PopoverView(state: state)
-        _ = view
-        let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
-        #expect(url != nil)
-        #expect(url?.scheme == "x-apple.systempreferences")
-        #expect(url?.query == "Privacy_Camera")
+        let pane = PopoverView.permissionPrompt(for: "Camera is off for xdive.")?.pane
+        #expect(pane == "Privacy_Camera")
+        // The whole address: macOS 15 finds no `query` in it, macOS 27 does.
+        #expect(PermissionsModel.link(to: "Privacy_Camera")?.absoluteString == "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera")
     }
 }

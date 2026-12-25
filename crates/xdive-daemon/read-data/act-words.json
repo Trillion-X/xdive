@@ -1,28 +1,46 @@
 {
-  "about": "What a line of an AI can begin with (crates/xdive-daemon computer_rpc/line.rs). does: what acts, looks or speaks. draws: what only shows something on the screen. also: other words for these. words: these take what follows as words, so with a capital and no quotes they are a sentence, not an action. keys: other names of keys, as the check on risky actions knows them. The Mac app reads the same words (XdiveCore: Commands.swift, ScreenLayerProtocol.swift, Keys.swift).",
+  "about": "What a line of an AI can say (crates/xdive-daemon computer_rpc/line.rs). does: what acts, looks or speaks. draws: what only shows something on the screen. words: these take what follows as words, so with a capital and no quotes they are a sentence, not an action. also: other words for these. keys: other names of keys, as the check on risky actions knows them. key_names: every key with a name; a single sign is a key too. directions: where a scroll goes, in pixels. errors: what an answer of the app means, with what to do next. The Mac app reads the same words (XdiveCore: Commands.swift, ScreenLayerProtocol.swift, Keys.swift).",
   "does": ["click", "right_click", "double", "drag", "scroll", "move", "press", "hold", "release", "type", "focus", "open", "copy", "wait", "inspect", "say", "point", "done", "note", "task"],
   "draws": ["mark", "screen", "ink", "box", "circle", "ellipse", "arrow", "line", "highlight", "stroke", "pen", "marker", "polygon", "step", "label", "card", "text", "answer", "clear", "erase"],
   "words": ["type", "say", "open", "done", "note"],
   "also": {
-    "tap": "click", "left_click": "click", "leftclick": "click", "rightclick": "right_click",
-    "doubleclick": "double", "double_click": "double", "dblclick": "double",
-    "mouse_move": "move", "hover": "move",
-    "key": "press", "hotkey": "press", "keypress": "press",
-    "write": "type", "sleep": "wait", "finish": "done",
-    "rect": "box", "rectangle": "box", "square": "box", "oval": "ellipse", "dot": "circle", "callout": "label", "badge": "step"
+    "tap": "click", "left_click": "click", "leftclick": "click", "rightclick": "right_click", "doubleclick": "double", "double_click": "double", "dblclick": "double",
+    "mouse_move": "move", "hover": "move", "key": "press", "hotkey": "press", "keypress": "press", "write": "type", "sleep": "wait",
+    "finish": "done", "rect": "box", "rectangle": "box", "square": "box", "oval": "ellipse", "dot": "circle", "callout": "label",
+    "badge": "step"
   },
   "keys": {
-    "command": "cmd", "meta": "cmd", "super": "cmd", "win": "cmd", "⌘": "cmd",
-    "alt": "option", "opt": "option", "⌥": "option",
-    "ctrl": "control", "ctl": "control", "⌃": "control",
-    "⇧": "shift",
-    "enter": "return", "ret": "return", "↩": "return",
-    "esc": "escape",
-    "backspace": "delete", "bksp": "delete", "del": "delete", "forwarddelete": "delete",
-    "rightcmd": "cmd", "rightcontrol": "control", "rightoption": "option", "rightshift": "shift",
-    "pgup": "pageup", "pgdn": "pagedown", "page_up": "pageup", "page_down": "pagedown",
-    "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down",
-    "spacebar": "space", "minus": "-", "equal": "=", "equals": "=", "comma": ",", "period": ".", "slash": "/",
-    "backslash": "\\", "semicolon": ";", "quote": "'", "backtick": "`", "grave": "`", "plus": "+"
+    "command": "cmd", "meta": "cmd", "super": "cmd", "win": "cmd", "⌘": "cmd", "alt": "option", "opt": "option",
+    "⌥": "option", "ctrl": "control", "ctl": "control", "⌃": "control", "⇧": "shift", "enter": "return", "ret": "return",
+    "↩": "return", "esc": "escape", "backspace": "delete", "bksp": "delete", "del": "delete", "forwarddelete": "delete", "rightcmd": "cmd",
+    "rightcontrol": "control", "rightoption": "option", "rightshift": "shift", "pgup": "pageup", "pgdn": "pagedown", "page_up": "pageup", "page_down": "pagedown",
+    "arrowleft": "left", "arrowright": "right", "arrowup": "up", "arrowdown": "down", "spacebar": "space", "minus": "-", "equal": "=",
+    "equals": "=", "comma": ",", "period": ".", "slash": "/", "backslash": "\\", "semicolon": ";", "quote": "'",
+    "backtick": "`", "grave": "`", "plus": "+"
+  },
+  "key_names": ["return", "tab", "space", "delete", "escape", "home", "end", "pageup", "pagedown", "left", "right", "down", "up", "help", "capslock", "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "volumeup", "volumedown", "mute", "cmd", "shift", "option", "control", "fn"],
+  "directions": {
+    "down": [0, 500], "up": [0, -500], "right": [500, 0], "left": [-500, 0]
+  },
+  "errors": {
+    "needs_a_look": "each time xDive looked, that key would have pressed another button. Look again, and press the button by its name",
+    "stale_target": "it changed or went away in that moment. Look again, and name what you see now",
+    "element_disabled": "it is dimmed, so it can't be used now",
+    "off_target_app": "it is not in the app xDive works in. Choose the app with xdive_set_target first",
+    "takes_no_keys": "it doesn't take the keyboard, and a click could press it, so nothing was done. Press it if that is what you mean",
+    "covered": "another window lies over it. Open its app first, like open \"Mail\"",
+    "off_target_element": "it is not in the app xDive works in. Choose the app with xdive_set_target first",
+    "no_target_app": "the app xDive works in is not open. Open it, or choose another one with xdive_set_target",
+    "no_frame_mapping": "there is no picture of the screen yet, so a place means nothing. Name the thing instead",
+    "ax_focus_failed": "the field did not take the text. Click it first, then type",
+    "selection_unverified": "nothing was selected, so nothing was typed. Click the field and look",
+    "replacement_unverified": "the new text can't be seen in the field. Look before you go on",
+    "open_not_found": "nothing on this computer has that name",
+    "open_invalid_url": "that is not an address that can be opened",
+    "copy_failed": "the picture could not be copied",
+    "mode_unavailable": "xDive can't do that in the mode it is in. xdive_mode shows the mode",
+    "password_manager": "that app keeps the person's passwords, and only they can open it to an AI, in xDive's Settings, Privacy, Share. Ask them to do this step",
+    "no_answer": "xDive did not say in time whether it happened. Look at the screen before you try again",
+    "closed": "xDive closed in that moment. Ask the person to open it"
   }
 }

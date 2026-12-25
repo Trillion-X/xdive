@@ -367,6 +367,7 @@ extension AppState {
             if pendingDecisions != decoded {
                 pendingDecisions = decoded
             }
+            NoticeFeed.shared.decisionsPending(decoded)
             if hasCompletedInitialDecisionPoll && !newlyArrived.isEmpty {
                 triggerSoundCue(.decisionNeedsYou)
             }

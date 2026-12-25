@@ -39,6 +39,14 @@ pub enum SurfaceBridgeErrorCode {
     PublicHttpTlsRequired,
     TokenQueryForbidden,
     InvalidInviteUrl,
+
+    // 6xxx: Room items (sealed overlay items, the roster, the shared area)
+    RoomEncryptionRequired,
+    RoomDecryptFailed,
+    RoomItemRefused,
+    RoomActorMismatch,
+    RoomPeerUnknown,
+    RoomOutsideSharedArea,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -100,6 +108,13 @@ impl SurfaceBridgeError {
             SurfaceBridgeErrorCode::PublicHttpTlsRequired => "E5003",
             SurfaceBridgeErrorCode::TokenQueryForbidden => "E5004",
             SurfaceBridgeErrorCode::InvalidInviteUrl => "E5005",
+
+            SurfaceBridgeErrorCode::RoomEncryptionRequired => "E6001",
+            SurfaceBridgeErrorCode::RoomDecryptFailed => "E6002",
+            SurfaceBridgeErrorCode::RoomItemRefused => "E6003",
+            SurfaceBridgeErrorCode::RoomActorMismatch => "E6004",
+            SurfaceBridgeErrorCode::RoomPeerUnknown => "E6005",
+            SurfaceBridgeErrorCode::RoomOutsideSharedArea => "E6006",
         }
     }
 
@@ -160,6 +175,12 @@ impl SurfaceBridgeError {
             SurfaceBridgeErrorCode::InvalidInviteUrl => {
                 "Supply a canonical HTTPS invite URL in the form https://<relay>/r/<room_id>#t=<token>&k=<e2ee_key>"
             }
+            SurfaceBridgeErrorCode::RoomEncryptionRequired => "Seal the item with the room key before it is sent",
+            SurfaceBridgeErrorCode::RoomDecryptFailed => "The room key does not open this item; check the room link",
+            SurfaceBridgeErrorCode::RoomItemRefused => "Send a well-formed overlay event under the size limit",
+            SurfaceBridgeErrorCode::RoomActorMismatch => "The sealed item must name the same sender and surface as the room",
+            SurfaceBridgeErrorCode::RoomPeerUnknown => "Only people the host invited may draw or point in this room",
+            SurfaceBridgeErrorCode::RoomOutsideSharedArea => "Only what lies on the shared screen or window is sent",
         }
     }
 

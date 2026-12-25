@@ -1,0 +1,224 @@
+{
+  "tours": [
+    {
+      "kind": "walkthrough-definition",
+      "id": "tour:first-real-thing",
+      "title": "Ask your AI for something real",
+      "entry_step": "icon",
+      "triggers": [{ "reason": "right-after-onboarding", "on_event": { "event_kind": "first-minute-ended" }, "once_key": "tour:first-real-thing" }],
+      "steps": [
+        {
+          "id": "icon",
+          "title": "This is where I live.",
+          "body": "I’ll open it for you.",
+          "target_ref": { "from": "words", "in": "menu-bar", "query": "xdive" },
+          "act": { "do": "press" },
+          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "open", "required_values_present": ["screen:xdive/menu-bar-popover"] } }
+        },
+        {
+          "id": "call",
+          "title": "Let’s get one of your AIs here.",
+          "body": "Press this, then paste the line into a chat with your AI. Its cursor comes and says hi.",
+          "target_ref": { "from": "words", "in": "screen:xdive/pane-general", "query": "Copy the line" },
+          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "ais_here", "at_least": 1 } }
+        },
+        {
+          "id": "look",
+          "title": "Ask for something real.",
+          "body": "I’ve started it for you. Change the words if you like, then send it.",
+          "target_ref": { "from": "words", "in": "screen:xdive/menu-bar-popover", "query": "Message " },
+          "act": { "do": "type", "text": "Look at my screen. What’s one thing you could do for me right now?" },
+          "advance_condition": { "op": "any-of", "args": { "of": [
+            { "op": "owner-readback", "args": { "readback_ref": "wrote_to", "at_least": 1 } },
+            { "op": "owner-readback", "args": { "readback_ref": "eyes", "required_answer_values": [false] } }
+          ] } }
+        },
+        {
+          "id": "ask",
+          "title": "Ask for something real.",
+          "body": "I’ve started it for you. Change the words if you like, then send it.",
+          "target_ref": { "from": "words", "in": "screen:xdive/menu-bar-popover", "query": "Message " },
+          "act": { "do": "type", "text": "What’s one thing you could do for me right now?" },
+          "advance_condition": { "op": "any-of", "args": { "of": [
+            { "op": "owner-readback", "args": { "readback_ref": "wrote_to", "at_least": 1 } },
+            { "op": "owner-readback", "args": { "readback_ref": "eyes", "required_answer_values": [true] } }
+          ] } }
+        },
+        {
+          "id": "answer",
+          "title": "The answer comes up at their cursor.",
+          "body": "You can do something else while they think.",
+          "target_ref": { "from": "cursor", "query": "anyone" },
+          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "answers", "at_least": 1 } }
+        },
+        {
+          "id": "read",
+          "title": "There’s your answer.",
+          "body": "To write back, click their cursor.",
+          "target_ref": { "from": "cursor", "query": "anyone" },
+          "advance_condition": { "op": "tap-next" }
+        },
+        {
+          "id": "circle",
+          "title": "Ask about anything you see.",
+          "body": "Hold these, move your pointer around it, and say what you want to know. Then let go.",
+          "keys": "talk",
+          "advance_condition": { "op": "any-of", "args": { "of": [
+            { "op": "owner-readback", "args": { "readback_ref": "circled", "at_least": 1 } },
+            { "op": "owner-readback", "args": { "readback_ref": "hands", "required_answer_values": [false] } },
+            { "op": "owner-readback", "args": { "readback_ref": "eyes", "required_answer_values": [false] } },
+            { "op": "owner-readback", "args": { "readback_ref": "ears", "required_answer_values": [false] } }
+          ] } }
+        },
+        {
+          "id": "room",
+          "title": "See everybody at once.",
+          "body": "Hold all three. Let go, and you’re back.",
+          "keys": "room",
+          "advance_condition": { "op": "any-of", "args": { "of": [
+            { "op": "owner-readback", "args": { "readback_ref": "was_in_the_room", "at_least": 1 } },
+            { "op": "owner-readback", "args": { "readback_ref": "hands", "required_answer_values": [false] } },
+            { "op": "owner-readback", "args": { "readback_ref": "eyes", "required_answer_values": [false] } }
+          ] } }
+        }
+      ]
+    },
+    {
+      "kind": "walkthrough-definition",
+      "id": "tour:room-with-friends",
+      "title": "Bring a friend into your room",
+      "entry_step": "icon",
+      "triggers": [],
+      "steps": [
+        {
+          "id": "icon",
+          "title": "Your friends come in through here.",
+          "body": "I’ll open it for you.",
+          "target_ref": { "from": "words", "in": "menu-bar", "query": "xdive" },
+          "act": { "do": "press" },
+          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "open", "required_values_present": ["screen:xdive/menu-bar-popover"] } }
+        },
+        {
+          "id": "invite",
+          "title": "This makes a link to your room.",
+          "body": "I’ll press it. Nobody sees your screen yet.",
+          "target_ref": { "from": "words", "in": "screen:xdive/menu-bar-popover", "query": "Invite anyone to this room" },
+          "act": { "do": "press" },
+          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "open", "required_values_present": ["screen:xdive/invite-popover"] } }
+        },
+        {
+          "id": "send",
+          "title": "Send it to a friend.",
+          "body": "They open it in their browser. From then on they see your screen.",
+          "target_ref": { "from": "words", "in": "screen:xdive/invite-popover", "query": "Send link and share your screen" },
+          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "link_handed_out", "required_answer_values": [true] } }
+        },
+        {
+          "id": "friend",
+          "title": "Now it’s their turn.",
+          "body": "When they come in, their cursor shows up on your screen.",
+          "target_ref": { "from": "words", "in": "menu-bar", "query": "xdive" },
+          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "friends_here", "at_least": 1 } }
+        },
+        {
+          "id": "hello",
+          "title": "They’re in.",
+          "body": "You see their cursor, and they see yours.",
+          "target_ref": { "from": "cursor", "query": "friend" },
+          "advance_condition": { "op": "tap-next" }
+        }
+      ]
+    },
+    {
+      "kind": "walkthrough-definition",
+      "id": "tour:three-ais",
+      "title": "Work with three AIs at once",
+      "entry_step": "icon",
+      "triggers": [],
+      "steps": [
+        {
+          "id": "icon",
+          "title": "Your AIs are in here.",
+          "body": "I’ll open it for you.",
+          "target_ref": { "from": "words", "in": "menu-bar", "query": "xdive" },
+          "act": { "do": "press" },
+          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "open", "required_values_present": ["screen:xdive/menu-bar-popover"] } }
+        },
+        {
+          "id": "add",
+          "title": "Let’s bring in some more.",
+          "body": "I’ll open the box where you pick them.",
+          "target_ref": { "from": "words", "in": "screen:xdive/menu-bar-popover", "query": "Add peer" },
+          "act": { "do": "press" },
+          "advance_condition": { "op": "any-of", "args": { "of": [
+            { "op": "owner-readback", "args": { "readback_ref": "open", "required_values_present": ["screen:xdive/add-peer"] } },
+            { "op": "owner-readback", "args": { "readback_ref": "ais_here", "at_least": 3 } }
+          ] } }
+        },
+        {
+          "id": "pick",
+          "title": "Pick one and add it.",
+          "body": "Do that until three are here. Each one gets its own cursor.",
+          "target_ref": { "from": "words", "in": "screen:xdive/add-peer" },
+          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "ais_here", "at_least": 3 } }
+        },
+        {
+          "id": "ask-all",
+          "title": "Ask all three at once.",
+          "body": "I’ve started it for you. With nobody picked, it goes to everybody.",
+          "target_ref": { "from": "words", "in": "screen:xdive/menu-bar-popover", "query": "Message " },
+          "act": { "do": "type", "text": "Tell me in one line what you’re working on, and which of you should take the next job." },
+          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "wrote_to", "at_least": 3 } }
+        },
+        {
+          "id": "room",
+          "title": "See all three at work.",
+          "body": "Hold these keys. Let go, and you’re back.",
+          "keys": "room",
+          "advance_condition": { "op": "any-of", "args": { "of": [
+            { "op": "owner-readback", "args": { "readback_ref": "was_in_the_room", "at_least": 1 } },
+            { "op": "owner-readback", "args": { "readback_ref": "hands", "required_answer_values": [false] } },
+            { "op": "owner-readback", "args": { "readback_ref": "eyes", "required_answer_values": [false] } }
+          ] } }
+        },
+        {
+          "id": "done",
+          "title": "Click any of them to talk to just that one.",
+          "body": "Their answers come up right there.",
+          "target_ref": { "from": "cursor", "query": "anyone" },
+          "advance_condition": { "op": "tap-next" }
+        }
+      ]
+    },
+    {
+      "kind": "walkthrough-definition",
+      "id": "tour:draw-while-you-talk",
+      "title": "Draw on your screen while you talk",
+      "entry_step": "pens",
+      "triggers": [],
+      "steps": [
+        {
+          "id": "pens",
+          "title": "You can draw on top of everything.",
+          "body": "Press these keys. They work in every app.",
+          "keys": "draw",
+          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "drawing", "required_answer_values": [true] } }
+        },
+        {
+          "id": "circle",
+          "title": "Circle something on your screen.",
+          "body": "Press and drag, like with a pen. Your colours are in this bar.",
+          "target_ref": { "from": "words", "in": "drawing-bar", "query": "Drawing" },
+          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "drew", "at_least": 1 } }
+        },
+        {
+          "id": "done",
+          "title": "Press Done to put the pens away.",
+          "body": "The same keys bring them back.",
+          "target_ref": { "from": "words", "in": "drawing-bar", "query": "Done" },
+          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "drawing", "required_answer_values": [false] } }
+        }
+      ]
+    }
+  ]
+}

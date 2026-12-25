@@ -11,11 +11,11 @@
 //!
 //! Delegates mark parsing, normalization, and attention-region projection to `libmarks_engine.dylib`.
 
+use crate::on_your_screen::Kept;
 use crate::state::{now_epoch_ms, now_iso_utc, DaemonState};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 static NEXT_OP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -33,7 +33,7 @@ pub struct ActorHistoryEntry {
 
 #[derive(Debug, Default)]
 pub struct ItemsMarksStore {
-    pub marks: Vec<Value>,
+    pub marks: Kept<Vec<Value>>,
     pub selected_by_actor: BTreeMap<String, Vec<String>>,
     pub reasons_by_item: BTreeMap<String, Vec<Value>>,
     pub seen_by_item: BTreeMap<String, Vec<Value>>,
@@ -88,24 +88,6 @@ fn next_id(prefix: &str) -> String {
         "{prefix}:{:08x}",
         (now_epoch_ms() as u64).wrapping_add(seq) & 0xffff_ffff
     )
-}
-
-fn persist_marks_atomic(state: &DaemonState, marks: &[Value]) {
-    let dir = state.data_dir_resolved().join("addressed-marks");
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let path = dir.join("marks.json");
-    let tmp = dir.join(format!("marks.{}.tmp", NEXT_OP_SEQ.fetch_add(1, Ordering::Relaxed)));
-    if let Ok(raw) = serde_json::to_string_pretty(&json!({
-        "schema_version": 1,
-        "updated_at": now_iso_utc(),
-        "operations": marks,
-    })) {
-        if fs::write(&tmp, raw).is_ok() {
-            let _ = fs::rename(&tmp, &path);
-        }
-    }
 }
 
 fn parse_body_obj(body: &[u8]) -> Result<Map<String, Value>, (u16, Value)> {
@@ -228,22 +210,16 @@ pub fn handle_post_marks(state: &DaemonState, body: &[u8]) -> (u16, Value) {
         }
     }
 
-    let marks_snapshot = {
+    let count = {
         let mut store = state
             .screen_items_store()
             .write()
             .unwrap_or_else(|e| e.into_inner());
-        store.marks.push(op_payload.clone());
-        store.record_actor_mutation(
-            &made_by,
-            "mark_add",
-            &mark_id,
-            None,
-            Some(op_payload.clone()),
-        );
-        store.marks.clone()
+        if store.marks.put(op_payload.clone()) {
+            store.record_actor_mutation(&made_by, "mark_add", &mark_id, None, Some(op_payload.clone()));
+        }
+        store.marks.len()
     };
-    persist_marks_atomic(state, &marks_snapshot);
 
     state.broadcast_ws(&json!({
         "type": "mark:operation",
@@ -258,7 +234,7 @@ pub fn handle_post_marks(state: &DaemonState, body: &[u8]) -> (u16, Value) {
             "operation": op_payload,
             "mark": op_payload,
             "marks_engine": state.marks_engine_loaded(),
-            "count": marks_snapshot.len(),
+            "count": count,
         }),
     )
 }

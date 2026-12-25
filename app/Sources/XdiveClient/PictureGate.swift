@@ -2,12 +2,8 @@ import Carbon
 import CoreVideo
 import Foundation
 import ScreenCaptureKit
+import ShareLiveData
 import XdiveCore
-
-/// A part of a picture, in its pixels.
-struct LiveArea {
-    var x: Int32, y: Int32, w: Int32, h: Int32
-}
 
 extension LiveArea {
     init(_ r: CGRect) { self.init(x: Int32(r.minX), y: Int32(r.minY), w: Int32(r.width), h: Int32(r.height)) }

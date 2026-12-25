@@ -30,6 +30,7 @@ import {
   type MarkMaterialPath,
   type MarkOperationRecord,
   type MarkStyleRecord,
+  type MarkTarget,
   type MarkToolRecord,
 } from '../../../addressed-marks/read-data/addressed-marks.ts';
 import {
@@ -38,14 +39,13 @@ import {
   type InkFade,
 } from '../../../addressed-marks/read-data/ink-fade.ts';
 import {
-  DEFAULT_CAMERA,
   cameraTransformCss,
   panCamera,
-  resetCamera,
   screenToWorld,
   zoomCameraAtPoint,
   zoomFactorFromWheelDelta,
 } from '../../../graph-canvas/show/camera-math.ts';
+import type { CanvasCamera } from '../../../graph-canvas/show/types.ts';
 import { resolveItemKind } from '../../../keep-a-space-board/read-data/resolve-item-kind.mjs';
 import {
   applyChildPatch,
@@ -60,17 +60,21 @@ import {
 } from './theme.ts';
 import { ensureItemVersionTree } from './a2ui-renderer.ts';
 import { renderPlacedItemContent, resolveScreenOrBoardKind } from './renderers.ts';
-import { ScreenLayerToolbar, STARTER_STICKER_CATALOG, resolveStickerAssetUrl } from './toolbar.ts';
-import { StackedLayersHud } from './layers-hud.ts';
+import { DrawingBar, STARTER_STICKER_CATALOG, colourOf, resolveStickerAssetUrl } from './toolbar.ts';
+import { layersPanel, morePanel, replayPanel, type LayersShown, type PanelCallbacks } from './panels.ts';
 import { LiveBridgeTransport } from './bridge.ts';
+import { el, iconButton, onDrag, penPointer, wordButton } from './parts.ts';
+import { Steps } from './steps.ts';
 import { playFeel, wakeFeelSound, type FeelTone } from '../../../ui/show/feel/play-feel';
 import type {
   ActorCursorRecord,
   AudioLogEntry,
+  Box,
   BridgeEvent,
   BridgeEventListener,
   ClutterBudgetPolicy,
   ClutterMetrics,
+  DrawingPanel,
   ItemCommentRecord,
   ItemCropSpec,
   ItemFadePolicy,
@@ -78,7 +82,9 @@ import type {
   ItemReactionSummary,
   KillSwitchState,
   LayerRecord,
+  MadeThing,
   LowVisionState,
+  OwnScreen,
   PlacedItemRecord,
   PointerStyleMode,
   ReactionBurstEvent,
@@ -90,7 +96,6 @@ import type {
   ScreenLayerState,
   SessionSnapshotRecord,
   SingleFocusState,
-  StickerCatalogEntry,
   SpatialAudioParams,
   SpeechFocusState,
   SpotlightState,
@@ -100,6 +105,7 @@ import type {
 } from './types.ts';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
+const PRESSED = '.sl-toolbar-shell, .sl-inline-text-editor, .sl-item-header, .sl-item-resize, button, a, input, textarea, select, [contenteditable="true"]';
 const TOOLBAR_STORAGE_KEY = 'sl:toolbar-placement:v1';
 
 function uid(prefix: string): string {
@@ -119,11 +125,16 @@ function pointsToSvgD(points: readonly MarkCoordinatePoint[], closed?: boolean):
     .concat(closed ? ' Z' : '');
 }
 
-function strokeForStyle(style: MarkStyleRecord | null): string {
-  if (style?.stroke) return style.stroke;
-  if (style?.strokeToken) return `var(${style.strokeToken})`;
-  return 'var(--color-info)';
+/** The least box around a line, or around words, about as wide as they are. */
+function boxOf(path: MarkMaterialPath): Box {
+  const xs = path.coordinateSet.points.map((point) => point.values[0] ?? 0);
+  const ys = path.coordinateSet.points.map((point) => point.values[1] ?? 0);
+  const size = path.text ? path.text.fontSize ?? path.style?.fontSize ?? 28 : 1;
+  const [left, top] = [Math.min(...xs), Math.min(...ys)];
+  return [left, top, Math.max(...xs) - left + size * Math.max(1, (path.text?.content.length ?? 0) * 0.6), Math.max(...ys) - top + size];
 }
+
+const meet = (a: Box, b: Box): boolean => a[0] < b[0] + b[2] && b[0] < a[0] + a[2] && a[1] < b[1] + b[3] && b[1] < a[1] + a[3];
 
 function loadPersistedToolbarPlacement(): { dock: ToolbarDockEdge; position: ToolbarPosition | null } {
   try {
@@ -194,19 +205,25 @@ export class ScreenLayerHostApp {
   private lastPointerClient: { x: number; y: number } | null = null;
   private audioLog: AudioLogEntry[] = [];
   private unwakeFeelSound: (() => void) | null = null;
-  private toolbar: ScreenLayerToolbar;
-  private layersHud: StackedLayersHud;
+  private toolbar: DrawingBar;
+  private panels: PanelCallbacks;
+  private steps = new Steps();
+  private penTip?: { key: string; pointer: string };
+  /** Puts the words you are typing on the screen. */
+  private finishText: (() => void) | null = null;
+  /** The screen under this page. None in a browser, where there is one picture and it starts at 0. */
+  private readonly screen?: OwnScreen = typeof window === 'undefined' ? undefined : (window as unknown as { __xdiveScreen?: OwnScreen }).__xdiveScreen;
 
   private draftPoints: MarkCoordinatePoint[] = [];
   private activePointerId: number | null = null;
   private spacePressed = false;
   private panDrag: { pointerId: number; lastX: number; lastY: number } | null = null;
-  private moveMarkDrag: { ref: string; startWorldX: number; startWorldY: number; curDx: number; curDy: number } | null = null;
+  private moveMarkDrag: { ref: string; broughtBy: [number, number]; startWorldX: number; startWorldY: number; curDx: number; curDy: number } | null = null;
   private replayTimer: number | null = null;
   private fadeTimer: number | null = null;
   private lastItemsRenderSig = '';
-  private openCommentsItemId: string | null = null;
-  private openWhyItemId: string | null = null;
+  /** What is open at a card: one thing, at one card. */
+  private openAt: { id: string; what: 'more' | 'why' | 'comments' } | null = null;
   private whyTextByItem = new Map<string, string>();
   private explicitThemeOverride = false;
   private seq = 0;
@@ -242,13 +259,11 @@ export class ScreenLayerHostApp {
             : !Boolean(bootWin?.webkit?.messageHandlers?.xdiveLayer);
 
     const persistedToolbar = loadPersistedToolbarPlacement();
-    const initialHudOpen = initialInteractive && bootParams.get('hud') === '1';
-    const initialSessionsOpen = initialInteractive && bootParams.get('sessions') === '1';
 
     this.state = {
       target: { address: 'screen:primary' },
       interactive: initialInteractive,
-      camera: { ...DEFAULT_CAMERA },
+      camera: this.normal,
       followActorId: null,
       cursors: {},
       layers: [
@@ -265,6 +280,7 @@ export class ScreenLayerHostApp {
       links: [],
       commentsByItem: {},
       filters: { madeBy: null, kind: null, timeWindow: 'all', layerPath: null },
+      makers: { others: true, by: {} },
       defaultMarkFade: null,
       selectedToolId: starterTools[0]?.id ?? 'tool:draw',
       selectedStyleId: starterStyles[0]?.id ?? 'style:primary-line',
@@ -276,8 +292,7 @@ export class ScreenLayerHostApp {
       toolbarVisible: initialInteractive,
       toolbarDock: persistedToolbar.dock,
       toolbarPosition: persistedToolbar.position,
-      layersHudOpen: initialHudOpen,
-      sessionsDrawerOpen: initialSessionsOpen,
+      panel: null,
       sessions: [],
       replay: emptyReplayState(),
       themeId: initialResolved.id,
@@ -377,125 +392,85 @@ export class ScreenLayerHostApp {
     this.worldEl.append(this.linksSvgEl, this.itemsLayerEl, this.marksSvgEl);
     this.viewportEl.append(this.worldEl, this.burstLayerEl, this.cursorsSvgEl, this.singleFocusHudEl, this.readAloudBarEl);
 
-    this.toolbar = new ScreenLayerToolbar({
-      onSelectTool: (toolId) => this.selectTool(toolId),
-      onSelectStyle: (styleId) => {
+    this.toolbar = new DrawingBar({
+      open: (panel) => this.open(this.state.panel === panel ? null : panel),
+      selectTool: (toolId) => this.selectTool(toolId),
+      selectStyle: (styleId) => {
         this.state.selectedStyleId = styleId;
-        this.renderChrome();
+        // A colour is for drawing with: the eraser and the arrow have none.
+        if (this.activeTool()?.mode === 'select-move' || toolErases(this.activeTool())) this.state.selectedToolId = this.state.tools[0]!.id;
+        this.penChanged();
       },
-      onSelectWidth: (width) => {
+      selectWidth: (width) => {
         this.state.strokeWidth = width;
-        this.renderChrome();
+        this.penChanged();
       },
-      onSaveStyle: (style) => this.saveCustomStyle(style),
-      onSaveTool: (tool) => this.saveCustomTool(tool),
-      onTextFontChange: (font) => {
+      saveStyle: (style) => this.saveCustomStyle(style),
+      saveTool: (tool) => this.saveCustomTool(tool),
+      textFont: (font) => {
         this.state.textFontFamily = font;
         this.renderChrome();
       },
-      onTextSizeChange: (size) => {
+      textSize: (size) => {
         this.state.textFontSize = size;
       },
-      onPositionChange: (pos, dock, committed) => {
-        this.state.toolbarDock = dock;
-        this.state.toolbarPosition = pos ? { ...pos } : null;
-        if (committed) {
-          persistToolbarPlacement(dock, this.state.toolbarPosition);
-          this.emit('toolbar:move', {
-            dock,
-            position: this.state.toolbarPosition ? { ...this.state.toolbarPosition } : null,
-          });
-        }
-      },
-      onUndo: () => this.undoLastMark(),
-      onClearAll: () => this.clearVisibleMarks(),
-      onDropStarterSticker: (entry: StickerCatalogEntry) => {
-        this.placeSticker({
+      dropSticker: (entry) => {
+        this.stick({
           sticker_id: entry.id,
           src: resolveStickerAssetUrl(entry),
           title: entry.label,
           width: entry.default_size?.width ?? 168,
           height: entry.default_size?.height ?? 168,
         });
+        this.open(null);
       },
-      onTogglePointerStyle: () => {
-        const next: PointerStyleMode = this.state.pointerStyle === 'stretchy_arm' ? 'standard' : 'stretchy_arm';
-        this.setPointerStyle(next);
+      only: (id) => this.emit('people:only', { id }),
+      undo: () => this.undo(),
+      takeEverythingOff: () => this.takeOff(this.linesHere().map((path) => path.ref), this.itemsHere()),
+      backToNormal: () => this.look(this.normal),
+      moved: (position, dock, committed) => {
+        this.state.toolbarDock = dock;
+        this.state.toolbarPosition = position ? { ...position } : null;
+        if (!committed) return;
+        persistToolbarPlacement(dock, this.state.toolbarPosition);
+        this.renderChrome();
+        this.emit('toolbar:move', { dock, position: this.state.toolbarPosition });
       },
-      onDone: () => {
-        this.state.toolbarVisible = false;
-        this.state.layersHudOpen = false;
-        this.state.sessionsDrawerOpen = false;
+      done: () => {
         this.setInteractive(false);
         this.emit('toolbar:done', {});
       },
     });
 
-    this.layersHud = new StackedLayersHud({
-      onZoomBy: (factor) => {
-        const rect = this.viewportEl.getBoundingClientRect();
-        this.state.camera = zoomCameraAtPoint(
-          this.state.camera,
-          factor,
-          rect.width / 2,
-          rect.height / 2,
-        );
-        this.applyCameraTransform();
-        this.renderChrome();
-        this.emit('camera:change', { camera: { ...this.state.camera } });
+    this.panels = {
+      zoomBy: (factor) => {
+        const { width, height } = this.viewportEl.getBoundingClientRect();
+        this.look(zoomCameraAtPoint(this.state.camera, factor, width / 2, height / 2));
       },
-      onResetCamera: () => {
-        this.state.camera = resetCamera();
-        this.applyCameraTransform();
-        this.renderChrome();
-        this.emit('camera:change', { camera: { ...this.state.camera } });
-      },
-      onToggleInteractive: () => this.setInteractive(!this.state.interactive),
-      onToggleHudOpen: () => {
-        this.state.layersHudOpen = !this.state.layersHudOpen;
-        if (this.state.layersHudOpen) this.state.sessionsDrawerOpen = false;
-        this.renderChrome();
-      },
-      onToggleSessionsOpen: () => {
-        this.state.sessionsDrawerOpen = !this.state.sessionsDrawerOpen;
-        if (this.state.sessionsDrawerOpen) {
-          this.state.layersHudOpen = false;
-          this.emit('session:list', { count: this.state.sessions.length });
-        }
-        this.renderChrome();
-      },
-      onSelectActiveLayer: (path) => {
+      open: (panel) => this.open(panel),
+      selectActiveLayer: (path) => {
         this.state.activeLayerPath = path;
         this.renderChrome();
         this.emit('layer:active', { layer_path: path });
       },
-      onToggleLayerVisibility: (path) => this.toggleLayerVisibility(path),
-      onSoloLayer: (path) => {
+      toggleLayer: (path) => this.toggleLayerVisibility(path),
+      soloLayer: (path) => {
         this.state.soloLayerPath = this.state.soloLayerPath === path ? null : path;
         this.renderAll();
         this.emit('layer:solo', { path: this.state.soloLayerPath });
       },
-      onSetLayerOpacity: (path, opacity, committed) => this.setLayerOpacity(path, opacity, committed),
-      onToggleLayerSelect: (path, selected) => this.toggleLayerSelect(path, selected),
-      onMergeSelectedLayers: () => {
-        this.mergeSelectedLayers();
-      },
-      onViewAllLayers: () => this.viewAllLayers(),
-      onCreateLayer: (name) => this.createLayer(name),
-      onSaveSession: (name) => {
-        this.saveSession(name);
-      },
-      onListSessions: () => {
-        this.listSessions();
-      },
-      onReplaySession: (sessionId, opts) => {
-        this.replaySession(sessionId, opts, true);
-      },
-      onExitReplay: () => this.exitReplay(),
-      onUpdateFilters: (partial) => this.setFilters(partial),
-    });
+      setLayerOpacity: (path, opacity, committed) => this.setLayerOpacity(path, opacity, committed),
+      selectLayer: (path, selected) => this.toggleLayerSelect(path, selected),
+      mergeSelectedLayers: () => this.mergeSelectedLayers(),
+      showAllLayers: () => this.viewAllLayers(),
+      createLayer: (name) => this.createLayer(name),
+      filter: (partial) => this.setFilters(partial),
+      saveSession: (name) => this.saveSession(name),
+      replay: (sessionId, options, isHeld) => this.replaySession(sessionId, options, isHeld),
+      backToNow: () => this.exitReplay(),
+    };
 
-    this.rootEl.append(this.viewportEl, this.layersHud.root, this.toolbar.root);
+    this.rootEl.append(this.viewportEl, this.toolbar.root);
     mount.appendChild(this.rootEl);
 
     this.transport = new LiveBridgeTransport({
@@ -519,6 +494,37 @@ export class ScreenLayerHostApp {
       }
     }
     this.transport.sendNative(ev);
+  }
+
+  /** Pen, colour or width changed: the bar and the pointer show it. */
+  private penChanged(): void {
+    this.updatePointerMode();
+    this.renderChrome();
+  }
+
+  /** One panel at a time; none closes the one that is open. */
+  private open(panel: DrawingPanel | null): void {
+    this.state.panel = panel;
+    if (panel === 'replay') this.listSessions();
+    this.renderChrome();
+  }
+
+  /** How the view stands when nobody moved it: everything on the screen is where it was put. */
+  private get normal(): CanvasCamera {
+    const [left, top] = this.screen?.here ?? [0, 0];
+    return { pan_x: 0 - left, pan_y: 0 - top, zoom: 1 };
+  }
+
+  private isMoved(): boolean {
+    const { camera, normal } = { camera: this.state.camera, normal: this.normal };
+    return camera.zoom !== 1 || camera.pan_x !== normal.pan_x || camera.pan_y !== normal.pan_y;
+  }
+
+  private look(camera: CanvasCamera): void {
+    this.state.camera = camera;
+    this.applyCameraTransform();
+    this.penChanged();
+    this.emit('camera:change', { camera: { ...camera } });
   }
 
   private activeTool(): MarkToolRecord | undefined {
@@ -565,17 +571,37 @@ export class ScreenLayerHostApp {
     if (tool?.defaultStyleRef && this.state.styles.some((s) => s.id === tool.defaultStyleRef)) {
       this.state.selectedStyleId = tool.defaultStyleRef;
     }
-    this.renderChrome();
-    this.updatePointerMode();
+    this.penChanged();
+  }
+
+  /** In drawing mode the pointer is the tip of your pen. The other tools have the pointer everybody knows. */
+  private pointer(tool: MarkToolRecord | undefined): string {
+    if (tool?.mode === 'text' || tool?.mode === 'select-move' || toolErases(tool)) return '';
+    const style = this.state.styles.find((one) => one.id === this.state.selectedStyleId);
+    const probe = el('span');
+    probe.style.color = colourOf(style);
+    this.rootEl.append(probe);
+    const colour = getComputedStyle(probe).color;
+    probe.remove();
+    const width = Math.round(this.strokeWidth(style) * this.state.camera.zoom);
+    const key = `${colour} ${width}`;
+    if (this.penTip?.key !== key) this.penTip = { key, pointer: penPointer(colour, width) };
+    return this.penTip.pointer;
+  }
+
+  private strokeWidth(style: MarkStyleRecord | undefined): number {
+    return style?.id === 'style:highlighter' ? style.strokeWidth ?? 14 : this.state.strokeWidth;
+  }
+
+  /** Every tool but the arrow does something where you press. */
+  private marksWithPress(): boolean {
+    return this.activeTool()?.mode !== 'select-move';
   }
 
   private updatePointerMode(): void {
     const tool = this.activeTool();
-    const isSelectMove = tool?.mode === 'select-move';
     this.viewportEl.dataset.toolMode = tool?.mode ?? 'draw';
-    // When select-move is active or interactive is false, placed items sit interactively on top.
-    // Even during drawing, placed items remain directly interactive when clicked!
-    this.marksSvgEl.style.pointerEvents = this.state.interactive && !isSelectMove ? 'auto' : 'none';
+    this.viewportEl.style.cursor = this.state.interactive ? this.pointer(tool) : '';
     this.rootEl.dataset.interactive = String(this.state.interactive);
     document.body.dataset.interactive = String(this.state.interactive);
   }
@@ -583,7 +609,8 @@ export class ScreenLayerHostApp {
   private wireViewportInput(): void {
     // Track Space key for pan + Delete/Backspace to remove selected mark or item
     window.addEventListener('keydown', (e) => {
-      if (this.isEditingInput(e.target)) return;
+      // While something is open over the page, the keys belong to that.
+      if (this.isEditingInput(e.target) || document.querySelector('dialog[open], [aria-modal="true"]:not([hidden])')) return;
       if (e.code === 'Space') {
         this.spacePressed = true;
         this.viewportEl.classList.add('is-pan-ready');
@@ -592,21 +619,20 @@ export class ScreenLayerHostApp {
           e.preventDefault();
           const ref = this.state.selectedMarkRef;
           this.state.selectedMarkRef = null;
-          this.appendOperation({
-            id: uid('mark:delete'),
-            target: this.state.target,
-            tool_ref: 'tool:erase',
-            made_by: this.state.actor,
-            layer_path: this.state.activeLayerPath,
-            created_at: new Date().toISOString(),
-            body: { coordinate_sets: [], effects: { hide_refs: [ref] } },
-          });
+          this.takeOff([ref]);
         } else if (this.state.selectedItemId) {
           e.preventDefault();
           const itemId = this.state.selectedItemId;
           this.state.selectedItemId = null;
-          this.removeItem(itemId);
+          this.takeOff([], this.state.items.filter((item) => item.id === itemId));
         }
+      } else if (this.state.interactive && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) this.redo();
+        else this.undo();
+      } else if (this.state.interactive && e.key === 'Escape') {
+        e.preventDefault();
+        this.setInteractive(false);
       }
     });
     window.addEventListener('keyup', (e) => {
@@ -643,7 +669,7 @@ export class ScreenLayerHostApp {
           const w = Math.max(64, Math.round(nw * scale));
           const h = Math.max(64, Math.round(nh * scale));
           const worldPt = this.clientPointToWorld(clientX, clientY);
-          this.placeSticker({
+          this.stick({
             src: dataUri,
             title: file.name.replace(/\.[^.]+$/, '') || 'Sticker',
             x: Math.round(worldPt.x - w / 2),
@@ -654,7 +680,7 @@ export class ScreenLayerHostApp {
         };
         img.onerror = () => {
           const worldPt = this.clientPointToWorld(clientX, clientY);
-          this.placeSticker({
+          this.stick({
             src: dataUri,
             title: file.name.replace(/\.[^.]+$/, '') || 'Sticker',
             x: Math.round(worldPt.x - 80),
@@ -728,7 +754,7 @@ export class ScreenLayerHostApp {
         const targetEl = e.target instanceof HTMLElement ? e.target : null;
         if (
           targetEl?.closest(
-            '.sl-nested-board, .sl-md-body, .sl-code-pre, .sl-a2ui-body, .sl-layers-panel, .sl-sessions-panel',
+            '.sl-nested-board, .sl-md-body, .sl-code-pre, .sl-a2ui-body, .sl-panel',
           )
         ) {
           return;
@@ -736,18 +762,11 @@ export class ScreenLayerHostApp {
         e.preventDefault();
         const rect = this.viewportEl.getBoundingClientRect();
         if (e.ctrlKey || e.metaKey) {
-          this.state.camera = zoomCameraAtPoint(
-            this.state.camera,
-            zoomFactorFromWheelDelta(e.deltaY),
-            e.clientX - rect.left,
-            e.clientY - rect.top,
-          );
-        } else {
-          this.state.camera = panCamera(this.state.camera, -e.deltaX, -e.deltaY);
+          this.look(zoomCameraAtPoint(this.state.camera, zoomFactorFromWheelDelta(e.deltaY), e.clientX - rect.left, e.clientY - rect.top));
+        } else if (!this.screen || this.isMoved()) {
+          // On a screen a line stays on the thing it was drawn on, until you zoom.
+          this.look(panCamera(this.state.camera, -e.deltaX, -e.deltaY));
         }
-        this.applyCameraTransform();
-        this.renderChrome();
-        this.emit('camera:change', { camera: { ...this.state.camera } });
       },
       { passive: false },
     );
@@ -832,11 +851,9 @@ export class ScreenLayerHostApp {
 
   private handlePointerDown(e: PointerEvent): void {
     if (!this.state.interactive) return;
-    const targetEl = e.target instanceof HTMLElement ? e.target : null;
-    // Never hijack clicks inside placed items or chrome
-    if (targetEl?.closest('.sl-item-card, .sl-toolbar-shell, .sl-layers-hud, .sl-inline-text-editor')) {
-      return;
-    }
+    // What can be pressed is pressed. With a pen you draw over the rest, also over a card.
+    if (e.target instanceof Element && e.target.closest(this.marksWithPress() ? PRESSED : `.sl-item-card, ${PRESSED}`)) return;
+    if (this.state.panel) this.open(null);
 
     // Middle-button or Space+left-click => pan camera
     if (e.button === 1 || (e.button === 0 && this.spacePressed)) {
@@ -872,6 +889,7 @@ export class ScreenLayerHostApp {
         if (!this.isLayerLocked(hitPath?.layerPath)) {
           this.moveMarkDrag = {
             ref: hitRef,
+            broughtBy: hitPath?.broughtBy ?? [0, 0],
             startWorldX: pt.values[0]!,
             startWorldY: pt.values[1]!,
             curDx: 0,
@@ -940,20 +958,13 @@ export class ScreenLayerHostApp {
     }
 
     if (this.moveMarkDrag) {
-      const { ref, curDx, curDy } = this.moveMarkDrag;
+      const { ref, broughtBy, curDx, curDy } = this.moveMarkDrag;
       this.moveMarkDrag = null;
       if (Math.hypot(curDx, curDy) > 0.5) {
-        this.appendOperation({
-          id: uid('mark:move'),
-          target: this.state.target,
-          tool_ref: 'tool:select-move',
-          made_by: this.state.actor,
-          layer_path: this.state.activeLayerPath,
-          created_at: new Date().toISOString(),
-          body: {
-            coordinate_sets: [],
-            effects: { translate_by_ref: { [ref]: [curDx, curDy] } },
-          },
+        const [dx, dy] = [broughtBy[0] + curDx, broughtBy[1] + curDy];
+        this.steps.take({
+          again: () => this.change({ translate_by_ref: { [ref]: [dx, dy] } }, 'tool:select-move'),
+          back: () => this.change({ translate_by_ref: { [ref]: [-dx, -dy] } }, 'tool:select-move'),
         });
       } else {
         this.renderMarks();
@@ -979,20 +990,7 @@ export class ScreenLayerHostApp {
           if (!this.isLayerLocked(hit?.layerPath)) hidden.add(ref);
         }
       }
-      if (hidden.size > 0) {
-        this.appendOperation({
-          id: uid('mark:erase'),
-          target: this.state.target,
-          tool_ref: tool?.id ?? 'tool:erase',
-          made_by: this.state.actor,
-          layer_path: this.state.activeLayerPath,
-          created_at: new Date().toISOString(),
-          body: {
-            coordinate_sets: [],
-            effects: { hide_refs: [...hidden] },
-          },
-        });
-      }
+      this.takeOff([...hidden]);
       return;
     }
 
@@ -1000,11 +998,9 @@ export class ScreenLayerHostApp {
     const mapped = mapPointsForTool(tool, pts);
     const head = toolHeadSpec(tool);
     const selectedStyle = this.state.styles.find((s) => s.id === this.state.selectedStyleId);
-    const strokeWidth = selectedStyle?.id === 'style:highlighter'
-      ? (selectedStyle.strokeWidth ?? 14)
-      : this.state.strokeWidth;
+    const strokeWidth = this.strokeWidth(selectedStyle);
 
-    this.appendOperation({
+    this.draw({
       id: uid('mark'),
       target: this.state.target,
       tool_ref: tool?.id ?? 'tool:draw',
@@ -1031,11 +1027,10 @@ export class ScreenLayerHostApp {
   }
 
   private openInlineRawTextEditor(worldPoint: MarkCoordinatePoint): void {
-    const existing = this.worldEl.querySelector('.sl-inline-text-editor');
-    existing?.remove();
+    this.finishText?.();
 
     const style = this.state.styles.find((s) => s.id === this.state.selectedStyleId) ?? null;
-    const color = strokeForStyle(style);
+    const color = colourOf(style ?? undefined);
 
     const editor = document.createElement('div');
     editor.className = 'sl-inline-text-editor';
@@ -1047,14 +1042,13 @@ export class ScreenLayerHostApp {
     editor.style.fontSize = `${this.state.textFontSize}px`;
     editor.style.color = color;
 
-    let committed = false;
     const commit = () => {
-      if (committed) return;
-      committed = true;
+      if (this.finishText !== commit) return;
+      this.finishText = null;
       const content = (editor.textContent ?? '').trim();
       editor.remove();
       if (!content) return;
-      this.appendOperation({
+      this.draw({
         id: uid('mark:text'),
         target: this.state.target,
         tool_ref: 'tool:text',
@@ -1078,15 +1072,14 @@ export class ScreenLayerHostApp {
 
     editor.addEventListener('keydown', (e) => {
       e.stopPropagation();
-      if (e.key === 'Enter' && !e.shiftKey) {
+      // Escape is done with it too: what you wrote is never thrown away, and Undo takes it back.
+      if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Escape') {
         e.preventDefault();
         commit();
-      } else if (e.key === 'Escape') {
-        committed = true;
-        editor.remove();
       }
     });
     editor.addEventListener('blur', commit);
+    this.finishText = commit;
 
     this.worldEl.appendChild(editor);
     editor.focus();
@@ -1206,27 +1199,69 @@ export class ScreenLayerHostApp {
     this.emit('filters:change', { filters: { ...this.state.filters } });
   }
 
-  private visibleMaterial() {
+  /** Whose things show is the app's to say: for each maker by name, and for everybody else. */
+  private showsMaker(maker = ''): boolean {
+    return this.state.makers.by[maker.trim().toLowerCase()] ?? this.state.makers.others;
+  }
+
+  private isYours(maker = ''): boolean {
+    return maker === this.state.actor || Boolean(this.state.makers.people?.some((one) => one.isYou && one.makers.includes(maker)));
+  }
+
+  /** What is yours on a screen that isn't there any more comes to the main one, as near to its old place as it goes. */
+  private broughtBy(maker: string | undefined, box: Box): [number, number] {
+    const { screen } = this;
+    if (!screen?.main || !this.isYours(maker) || screen.all.some((one) => meet(one, box))) return [0, 0];
+    const into = (side: 0 | 1) => {
+      const [from, size, start, all] = [box[side], box[side + 2]!, screen.here[side], screen.here[side + 2]!];
+      return Math.min(Math.max(from, start), Math.max(start, start + all - size)) - from;
+    };
+    return [into(0), into(1)];
+  }
+
+  /** On the screen under this page, or anywhere in a browser. */
+  private isHere(box: Box): boolean {
+    return !this.screen || meet(this.screen.here, box);
+  }
+
+  private linesHere() {
+    return this.visibleMaterial().paths.filter((path) => this.isHere(boxOf(path)) && !this.isLayerLocked(path.layerPath));
+  }
+
+  private itemsHere(): PlacedItemRecord[] {
+    return this.visibleItemsForRender().filter((item) => this.isHere([item.x, item.y, item.width, item.height]) && !item.locked && !this.isLayerLocked(item.layer_path));
+  }
+
+  /** Everything that is on the layer now, and who made it. What the app hides is told as well. */
+  private whose(): MadeThing[] {
+    return [
+      ...this.visibleMaterial(true).paths.map((path) => ({ id: path.ref, by: path.madeBy ?? '', kind: 'mark' })),
+      ...this.visibleItemsForRender(true).map((item) => ({ id: item.id, by: item.made_by, kind: item.kind })),
+    ];
+  }
+
+  /** The lines to draw. Only lines are left out here, never what erased or moved them: that counts, whoever did it and wherever. */
+  private visibleMaterial(ofEveryMaker = false) {
     const nowMs = Date.now();
-    const visibleOps = this.activeOperationsForRender().filter((op) => {
-      if (!this.isLayerVisible(op.layerPath)) return false;
-      if (
-        !this.matchesFilters({
-          madeBy: op.madeBy,
-          kind: op.toolRef ?? 'mark',
-          layerPath: op.layerPath,
-          createdAt: op.createdAt,
-        })
-      ) {
-        return false;
-      }
-      return this.markFadeOpacity(op, nowMs) > 0;
-    });
-    return materializeMarkRecords({
-      operations: visibleOps,
+    const material = materializeMarkRecords({
+      operations: this.activeOperationsForRender(),
       styles: this.state.styles,
       target: this.state.target,
     });
+    const seen = material.paths.filter(({ madeBy, layerPath, operation }) =>
+      this.isLayerVisible(layerPath)
+      && (ofEveryMaker || this.showsMaker(madeBy))
+      && this.matchesFilters({ madeBy, kind: operation.toolRef ?? 'mark', layerPath, createdAt: operation.createdAt })
+      && this.markFadeOpacity(operation, nowMs) > 0);
+    return {
+      ...material,
+      paths: seen.map((path) => {
+        const [dx, dy] = this.broughtBy(path.madeBy, boxOf(path));
+        if (dx === 0 && dy === 0) return { ...path, broughtBy: undefined };
+        const points = path.coordinateSet.points.map((point) => ({ ...point, values: [(point.values[0] ?? 0) + dx, (point.values[1] ?? 0) + dy, ...point.values.slice(2)] }));
+        return { ...path, coordinateSet: { ...path.coordinateSet, points }, broughtBy: [dx, dy] as [number, number] };
+      }),
+    };
   }
 
   private normalizeIncomingOperation(rawOp: Record<string, unknown>): Record<string, unknown> {
@@ -1267,7 +1302,7 @@ export class ScreenLayerHostApp {
           : undefined);
       const hideRefs = explicitRef
         ? [explicitRef]
-        : this.visibleMaterial().paths.map((p) => p.ref);
+        : this.visibleMaterial(true).paths.filter((path) => path.madeBy === madeBy).map((path) => path.ref);
       return {
         id: uid('mark:erase'),
         target,
@@ -1423,25 +1458,18 @@ export class ScreenLayerHostApp {
     };
   }
 
+  /** One more step in the list of lines. A number is never used twice, also after the list came from the service. */
   private appendOperation(rawOp: Record<string, unknown>, fromServer = false): void {
-    this.seq += 1;
-    const normalized = this.normalizeIncomingOperation(rawOp);
-    const enriched = {
-      sequence: this.seq,
-      ...normalized,
-    };
+    const enriched = { sequence: this.seq + 1, ...this.normalizeIncomingOperation(rawOp) };
     const [parsed] = readMarkOperationRecords([enriched]);
-    if (!parsed) return;
-    if (this.state.operations.some((op) => op.id === parsed.id)) return;
+    if (!parsed || this.state.operations.some((op) => op.id === parsed.id)) return;
+    this.seq = Math.max(this.seq, parsed.sequence ?? 0);
     if (parsed.layerPath) this.ensureLayerExists(parsed.layerPath, parsed.madeBy ?? this.state.actor);
     this.state.operations = [...this.state.operations, parsed];
+    if (!fromServer) this.transport.postRest('/api/marks', enriched);
     this.renderMarks();
     this.renderChrome();
-    if (!fromServer) {
-      this.transport.postRest('/api/marks', enriched);
-      this.transport.sendWs({ type: 'mark:operation', operation: enriched });
-      this.emit('mark:operation', { operation: enriched });
-    }
+    if (!fromServer) this.emit('mark:operation', { operation: enriched });
   }
 
   private saveCustomStyle(rawStyle: Record<string, unknown>, fromServer = false): void {
@@ -1449,10 +1477,9 @@ export class ScreenLayerHostApp {
     if (!parsed) return;
     this.state.styles = [...this.state.styles.filter((s) => s.id !== parsed.id), parsed];
     this.state.selectedStyleId = parsed.id;
-    this.renderChrome();
+    this.penChanged();
     if (!fromServer) {
       this.transport.postRest('/api/styles', rawStyle);
-      this.transport.sendWs({ type: 'mark:style', style: rawStyle });
       this.emit('mark:style', { style: rawStyle });
     }
   }
@@ -1462,44 +1489,98 @@ export class ScreenLayerHostApp {
     if (!parsed) return;
     this.state.tools = [...this.state.tools.filter((t) => t.id !== parsed.id), parsed];
     this.state.selectedToolId = parsed.id;
-    this.renderChrome();
-    this.updatePointerMode();
+    this.penChanged();
     if (!fromServer) {
       this.transport.postRest('/api/tools', rawTool);
-      this.transport.sendWs({ type: 'mark:tool', tool: rawTool });
       this.emit('mark:tool', { tool: rawTool });
     }
   }
 
-  private undoLastMark(): void {
-    const mat = this.visibleMaterial();
-    const newest = [...mat.paths].sort(
-      (a, b) => b.order - a.order || (b.operation.createdAt ?? '').localeCompare(a.operation.createdAt ?? ''),
-    )[0];
-    if (!newest) return;
-    this.appendOperation({
-      id: uid('mark:undo'),
-      target: this.state.target,
-      tool_ref: 'tool:erase',
-      made_by: this.state.actor,
-      layer_path: newest.layerPath ?? this.state.activeLayerPath,
-      created_at: new Date().toISOString(),
-      body: { coordinate_sets: [], effects: { hide_refs: [newest.ref] } },
+  /** A line of yours. */
+  private draw(operation: Record<string, unknown> & { id: string }): void {
+    let isNew = true;
+    this.steps.take({
+      again: () => {
+        if (isNew) this.appendOperation(operation);
+        else this.change({ show_refs: [operation.id] });
+        isNew = false;
+      },
+      back: () => this.change({ hide_refs: [operation.id] }),
     });
   }
 
-  private clearVisibleMarks(): void {
-    const mat = this.visibleMaterial();
-    if (mat.paths.length === 0) return;
+  /** A step that draws nothing: lines go, come back or move. */
+  private change(effects: Record<string, unknown>, toolRef = 'tool:erase', fromServer = false): void {
     this.appendOperation({
-      id: uid('mark:clear'),
+      id: uid('mark:change'),
       target: this.state.target,
-      tool_ref: 'tool:erase',
+      tool_ref: toolRef,
       made_by: this.state.actor,
       layer_path: this.state.activeLayerPath,
       created_at: new Date().toISOString(),
-      body: { coordinate_sets: [], effects: { hide_refs: mat.paths.map((p) => p.ref) } },
+      body: { coordinate_sets: [], effects },
+    }, fromServer);
+  }
+
+  /** Lines and things off the screen, in one step. `fromServer`: another page saves it. */
+  private takeOff(refs: readonly string[], items: readonly PlacedItemRecord[] = [], fromServer = false): void {
+    if (refs.length + items.length === 0) return;
+    const ids = new Set(items.map((item) => item.id));
+    const links = this.state.links.filter((link) => ids.has(link.from_id) || ids.has(link.to_id));
+    this.steps.take({
+      again: () => {
+        if (refs.length > 0) this.change({ hide_refs: refs }, 'tool:erase', fromServer);
+        for (const id of ids) this.removeItem(id, fromServer);
+      },
+      back: () => {
+        if (refs.length > 0) this.change({ show_refs: refs });
+        for (const item of items) this.putItem(item);
+        for (const link of links) this.linkItems(link.from_id, link.to_id, link.label, false, link);
+      },
     });
+    this.renderChrome();
+  }
+
+  private undo(): boolean {
+    const [newest] = this.linesHere().filter((path) => this.isYours(path.madeBy)).slice(-1);
+    // Nothing left from this time: your newest line from before goes.
+    const isDone = this.steps.back(newest && {
+      again: () => this.change({ show_refs: [newest.ref] }),
+      back: () => this.change({ hide_refs: [newest.ref] }),
+    });
+    this.renderChrome();
+    return isDone;
+  }
+
+  private redo(): boolean {
+    const isDone = this.steps.again();
+    this.renderChrome();
+    return isDone;
+  }
+
+  /** A sticker you put there yourself. With no place named it lands in the middle, each a little further than the last. */
+  private stick(raw: Parameters<ScreenLayerHostApp['placeSticker']>[0], fromServer = false): PlacedItemRecord | null {
+    const { width, height } = this.viewportEl.getBoundingClientRect();
+    const aside = (this.state.items.filter((item) => item.kind === 'sticker').length % 6) * 24;
+    const middle = this.clientPointToWorld(width / 2 + aside, height / 2 + aside);
+    let item: PlacedItemRecord | null = null;
+    this.steps.take({
+      again: () => {
+        item = item ? this.putItem(item) : this.placeSticker({ x: middle.x - (raw.width ?? 160) / 2, y: middle.y - (raw.height ?? 160) / 2, ...raw }, fromServer);
+      },
+      back: () => {
+        if (item) this.removeItem(item.id);
+      },
+    });
+    this.renderChrome();
+    return item;
+  }
+
+  /** Everything these made, taken off. */
+  private takeAway(makers: string[], fromServer: boolean): void {
+    const things = this.whose().filter((thing) => makers.includes(thing.by));
+    const ids = new Set(things.map((thing) => thing.id));
+    this.takeOff(things.filter((thing) => thing.kind === 'mark').map((thing) => thing.id), this.state.items.filter((item) => ids.has(item.id)), fromServer);
   }
 
   private toggleLayerVisibility(path: string): void {
@@ -1865,7 +1946,7 @@ export class ScreenLayerHostApp {
     rotation_deg?: number;
     layer_path?: string;
     made_by?: string;
-  }): PlacedItemRecord | null {
+  }, fromServer = false): PlacedItemRecord | null {
     const catalogHit = raw.sticker_id
       ? STARTER_STICKER_CATALOG.find((s) => s.id === raw.sticker_id || s.slug === raw.sticker_id)
       : undefined;
@@ -1897,9 +1978,9 @@ export class ScreenLayerHostApp {
           ...(raw.sticker_id ? { sticker_id: raw.sticker_id } : {}),
         },
       },
-      false,
+      fromServer,
     );
-    this.emit('sticker:placed', { item: placed });
+    if (!fromServer) this.emit('sticker:placed', { item: placed });
     return placed;
   }
 
@@ -2350,18 +2431,17 @@ export class ScreenLayerHostApp {
   private setInteractive(interactive: boolean): void {
     const next = Boolean(interactive);
     this.state.interactive = next;
-    if (next) {
-      this.state.toolbarVisible = true;
-    } else {
-      this.state.toolbarVisible = false;
-      this.state.layersHudOpen = false;
-      this.state.sessionsDrawerOpen = false;
+    this.state.toolbarVisible = next;
+    this.state.panel = null;
+    if (!next) {
+      this.finishText?.();
       this.draftPoints = [];
       this.activePointerId = null;
       this.panDrag = null;
       this.moveMarkDrag = null;
-      this.worldEl.querySelector('.sl-inline-text-editor')?.remove();
       this.renderDraft();
+      // At rest everything is where it was put.
+      if (this.screen && this.isMoved()) this.look(this.normal);
     }
     this.updatePointerMode();
     this.renderChrome();
@@ -2414,7 +2494,7 @@ export class ScreenLayerHostApp {
       }));
     }
 
-    const stroke = strokeForStyle(path.style);
+    const stroke = colourOf(path.style ?? undefined);
     const strokeWidth = path.style?.strokeWidth ?? 3;
     const opacity = path.style?.strokeOpacity ?? 1;
 
@@ -2470,7 +2550,7 @@ export class ScreenLayerHostApp {
     if (toolErases(tool)) return;
     const mapped = mapPointsForTool(tool, this.draftPoints);
     const style = this.state.styles.find((s) => s.id === this.state.selectedStyleId) ?? null;
-    const stroke = strokeForStyle(style);
+    const stroke = colourOf(style ?? undefined);
     const width = style?.id === 'style:highlighter' ? (style.strokeWidth ?? 14) : this.state.strokeWidth;
     const opacity = style?.strokeOpacity ?? 1;
 
@@ -2507,10 +2587,11 @@ export class ScreenLayerHostApp {
     }
   }
 
-  private visibleItemsForRender(): PlacedItemRecord[] {
+  private visibleItemsForRender(ofEveryMaker = false): PlacedItemRecord[] {
     const nowMs = Date.now();
     return this.activeItemsForRender().filter((item) => {
       if (!this.isLayerVisible(item.layer_path)) return false;
+      if (!ofEveryMaker && !this.showsMaker(item.made_by)) return false;
       if (
         !this.matchesFilters({
           madeBy: item.made_by,
@@ -2528,6 +2609,9 @@ export class ScreenLayerHostApp {
         if (curT < start || curT > start + dur) return false;
       }
       return this.itemFadeOpacity(item, nowMs) > 0;
+    }).map((item) => {
+      const [dx, dy] = this.broughtBy(item.made_by, [item.x, item.y, item.width, item.height]);
+      return dx === 0 && dy === 0 ? item : { ...item, x: item.x + dx, y: item.y + dy };
     });
   }
 
@@ -2769,8 +2853,7 @@ export class ScreenLayerHostApp {
     const sig = JSON.stringify({
       interactive: this.state.interactive,
       selected: this.state.selectedItemId,
-      why: this.openWhyItemId,
-      comments: this.openCommentsItemId,
+      open: this.openAt,
       spotlight: this.state.spotlight,
       singleFocus: this.state.singleFocus,
       items: visibleItems.map((it) => ({
@@ -2868,7 +2951,7 @@ export class ScreenLayerHostApp {
       }
 
       card.addEventListener('pointerdown', () => {
-        if (!this.state.interactive) return;
+        if (!this.state.interactive || this.marksWithPress()) return;
         this.state.selectedItemId = item.id;
         this.state.selectedMarkRef = null;
         this.syncItemSelectionClasses();
@@ -2880,143 +2963,48 @@ export class ScreenLayerHostApp {
 
       const meta = document.createElement('div');
       meta.className = 'sl-item-meta';
-      const titleSpan = document.createElement('span');
-      titleSpan.className = 'sl-item-title';
-      titleSpan.textContent = item.title || item.kind;
-      meta.append(titleSpan);
-      const cleanMaker = (item.made_by || '').trim();
-      const hideBadge = item.kind === 'voice-line' || !cleanMaker || cleanMaker === 'actor:unknown';
-      if (!hideBadge) {
-        const badgeSpan = document.createElement('span');
-        badgeSpan.className = 'sl-item-badge';
-        badgeSpan.textContent = `${item.kind} · ${cleanMaker}`;
-        meta.append(badgeSpan);
-      }
-
-      const actions = document.createElement('div');
-      actions.className = 'sl-item-actions';
-
-      const whyBtn = document.createElement('button');
-      whyBtn.type = 'button';
-      whyBtn.className = `sl-item-action-btn${this.openWhyItemId === item.id ? ' is-active' : ''}`;
-      whyBtn.dataset.testid = 'item-why-btn';
-      whyBtn.dataset.itemId = item.id;
-      whyBtn.title = 'Ask why this item was placed here';
-      whyBtn.textContent = 'Why?';
-      whyBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (this.openWhyItemId === item.id) {
-          this.openWhyItemId = null;
-          this.renderItems();
-          return;
-        }
-        this.openWhyItemId = item.id;
-        this.openCommentsItemId = null;
-        this.renderItems();
-        void this.getItemWhy(item.id).then(() => {
-          if (this.openWhyItemId === item.id) this.renderItems();
-        });
-      });
+      const maker = this.nameOf(item.made_by);
+      const isNamed = Boolean(item.title) && item.title !== item.kind && item.title !== resolveScreenOrBoardKind(item.kind).label;
+      meta.append(el('span', 'sl-item-title', {}, isNamed ? item.title! : maker));
+      if (isNamed && item.title !== maker) meta.append(el('span', 'sl-item-badge', {}, maker));
 
       const comments = this.state.commentsByItem[item.id] ?? [];
-      const commentsBtn = document.createElement('button');
-      commentsBtn.type = 'button';
-      commentsBtn.className = `sl-item-action-btn${this.openCommentsItemId === item.id ? ' is-active' : ''}`;
-      commentsBtn.dataset.testid = 'item-comments-toggle';
-      commentsBtn.dataset.itemId = item.id;
-      commentsBtn.title = 'Comment thread';
-      commentsBtn.textContent = comments.length > 0 ? `Comments (${comments.length})` : 'Comment';
-      commentsBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.openCommentsItemId = this.openCommentsItemId === item.id ? null : item.id;
-        if (this.openCommentsItemId) this.openWhyItemId = null;
+      const isOpen = this.openAt?.id === item.id ? this.openAt.what : null;
+      const open = (what: 'more' | 'why' | 'comments') => {
+        this.openAt = isOpen === what || (what === 'more' && isOpen) ? null : { id: item.id, what };
         this.renderItems();
-      });
+        if (this.openAt?.what === 'why') void this.getItemWhy(item.id).then(() => this.renderItems());
+      };
+      const data = (testid: string) => ({ testid, itemId: item.id });
+      header.append(meta, el(
+        'div', 'sl-item-actions', {},
+        iconButton('More', 'More', () => open('more'), { on: isOpen !== null, data: data('item-more') }),
+        canMutateItem && iconButton('Close', 'Take it off', () => this.takeOff([], [item]), { data: data('item-close') }),
+      ));
+      const more = isOpen && el(
+        'div', 'sl-item-more', {},
+        wordButton('Why?', () => open('why'), { on: isOpen === 'why', data: data('item-why-btn') }),
+        wordButton(comments.length > 0 ? `Comments ${comments.length}` : 'Comment', () => open('comments'), { on: isOpen === 'comments', data: data('item-comments-toggle') }),
+        wordButton(isItemLocked ? 'Unlock' : 'Lock', () => this.lockItem(item.id, !isItemLocked, this.state.actor), { data: data('item-lock-btn') }),
+      );
 
-      const lockBtn = document.createElement('button');
-      lockBtn.type = 'button';
-      lockBtn.className = `sl-item-action-btn${isItemLocked ? ' is-active' : ''}`;
-      lockBtn.dataset.testid = 'item-lock-btn';
-      lockBtn.dataset.itemId = item.id;
-      lockBtn.title = isItemLocked ? `Locked by ${item.locked_by || item.made_by}` : 'Lock item to maker';
-      lockBtn.textContent = isItemLocked ? 'Locked' : 'Lock';
-      lockBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.lockItem(item.id, !isItemLocked, this.state.actor);
-      });
-
-      const closeBtn = document.createElement('button');
-      closeBtn.type = 'button';
-      closeBtn.className = 'sl-item-close';
-      closeBtn.title = 'Remove item';
-      closeBtn.textContent = '×';
-      closeBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        if (!canMutateItem) return;
-        this.removeItem(item.id);
-      });
-
-      actions.append(whyBtn, commentsBtn, lockBtn, closeBtn);
-      header.append(meta, actions);
-
-      // Header pointer drag to move item in world coordinates with pointer capture
-      header.addEventListener('pointerdown', (e) => {
-        if (!this.state.interactive || (e.button !== 0 && e.button !== undefined)) return;
-        if (this.isLayerLocked(item.layer_path) || !canMutateItem) return;
-        if ((e.target as HTMLElement).closest('button')) return;
-        e.preventDefault();
-        e.stopPropagation();
-
+      const move = (handle: HTMLElement) => onDrag(handle, (e) => {
+        if (!this.state.interactive || this.isLayerLocked(item.layer_path) || !canMutateItem || (e.target as Element).closest('button')) return false;
+        if (handle !== header && this.marksWithPress()) return false;
         this.state.selectedItemId = item.id;
         this.state.selectedMarkRef = null;
         this.syncItemSelectionClasses();
         card.classList.add('is-dragging');
-
-        const pointerId = e.pointerId;
-        try {
-          if (pointerId != null) header.setPointerCapture?.(pointerId);
-        } catch {
-          // ignore
-        }
-
-        const startClientX = e.clientX ?? 0;
-        const startClientY = e.clientY ?? 0;
-        const baseX = item.x;
-        const baseY = item.y;
-        let finished = false;
-
-        const onMove = (ev: PointerEvent) => {
-          if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
-          const dx = ((ev.clientX ?? startClientX) - startClientX) / this.state.camera.zoom;
-          const dy = ((ev.clientY ?? startClientY) - startClientY) / this.state.camera.zoom;
-          this.moveItem(item.id, baseX + dx, baseY + dy, true);
-        };
-        const onUp = (ev: PointerEvent) => {
-          if (finished || (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId)) return;
-          finished = true;
-          card.classList.remove('is-dragging');
-          try {
-            if (pointerId != null) header.releasePointerCapture?.(pointerId);
-          } catch {
-            // ignore
-          }
-          header.removeEventListener('pointermove', onMove);
-          header.removeEventListener('pointerup', onUp);
-          header.removeEventListener('pointercancel', onUp);
-          window.removeEventListener('pointermove', onMove);
-          window.removeEventListener('pointerup', onUp);
-          window.removeEventListener('pointercancel', onUp);
-          const dx = ((ev.clientX ?? startClientX) - startClientX) / this.state.camera.zoom;
-          const dy = ((ev.clientY ?? startClientY) - startClientY) / this.state.camera.zoom;
-          this.moveItem(item.id, baseX + dx, baseY + dy, false);
-        };
-        header.addEventListener('pointermove', onMove);
-        header.addEventListener('pointerup', onUp);
-        header.addEventListener('pointercancel', onUp);
-        window.addEventListener('pointermove', onMove);
-        window.addEventListener('pointerup', onUp);
-        window.addEventListener('pointercancel', onUp);
+        return true;
+      }, (dx, dy, isDone) => {
+        const [x, y] = [item.x + dx / this.state.camera.zoom, item.y + dy / this.state.camera.zoom];
+        if (!isDone) return this.moveItem(item.id, x, y, true);
+        card.classList.remove('is-dragging');
+        if (dx === 0 && dy === 0) return;
+        this.steps.take({ again: () => this.moveItem(item.id, x, y), back: () => this.moveItem(item.id, item.x, item.y) });
+        this.renderChrome();
       });
+      move(header);
 
       const body = document.createElement('div');
       body.className = 'sl-item-body';
@@ -3115,144 +3103,29 @@ export class ScreenLayerHostApp {
       resizeHandle.className = 'sl-item-resize';
       resizeHandle.dataset.testid = 'item-resize-handle';
       resizeHandle.title = 'Resize';
-      resizeHandle.addEventListener('pointerdown', (e) => {
-        if (!this.state.interactive || (e.button !== 0 && e.button !== undefined)) return;
-        if (this.isLayerLocked(item.layer_path)) return;
-        e.preventDefault();
-        e.stopPropagation();
-
-        const pointerId = e.pointerId;
-        try {
-          if (pointerId != null) resizeHandle.setPointerCapture?.(pointerId);
-        } catch {
-          // ignore
-        }
-
-        const startX = e.clientX ?? 0;
-        const startY = e.clientY ?? 0;
-        const baseW = item.width;
-        const baseH = item.height;
-        let finished = false;
-
-        const onMove = (ev: PointerEvent) => {
-          if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
-          const dw = ((ev.clientX ?? startX) - startX) / this.state.camera.zoom;
-          const dh = ((ev.clientY ?? startY) - startY) / this.state.camera.zoom;
-          this.resizeItem(item.id, baseW + dw, baseH + dh, true);
-        };
-        const onUp = (ev: PointerEvent) => {
-          if (finished || (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId)) return;
-          finished = true;
-          try {
-            if (pointerId != null) resizeHandle.releasePointerCapture?.(pointerId);
-          } catch {
-            // ignore
-          }
-          resizeHandle.removeEventListener('pointermove', onMove);
-          resizeHandle.removeEventListener('pointerup', onUp);
-          resizeHandle.removeEventListener('pointercancel', onUp);
-          window.removeEventListener('pointermove', onMove);
-          window.removeEventListener('pointerup', onUp);
-          window.removeEventListener('pointercancel', onUp);
-          const dw = ((ev.clientX ?? startX) - startX) / this.state.camera.zoom;
-          const dh = ((ev.clientY ?? startY) - startY) / this.state.camera.zoom;
-          this.resizeItem(item.id, baseW + dw, baseH + dh, false);
-        };
-        resizeHandle.addEventListener('pointermove', onMove);
-        resizeHandle.addEventListener('pointerup', onUp);
-        resizeHandle.addEventListener('pointercancel', onUp);
-        window.addEventListener('pointermove', onMove);
-        window.addEventListener('pointerup', onUp);
-        window.addEventListener('pointercancel', onUp);
+      onDrag(resizeHandle, () => this.state.interactive && !this.isLayerLocked(item.layer_path) && canMutateItem, (dx, dy, isDone) => {
+        const [width, height] = [item.width + dx / this.state.camera.zoom, item.height + dy / this.state.camera.zoom];
+        if (!isDone) return this.resizeItem(item.id, width, height, true);
+        if (dx === 0 && dy === 0) return;
+        this.steps.take({ again: () => this.resizeItem(item.id, width, height), back: () => this.resizeItem(item.id, item.width, item.height) });
+        this.renderChrome();
       });
 
       if (isSticker) {
         // Stickers are frameless & transparent: drag anywhere on the sticker body, hover/select shows crisp × delete pill
-        const stickerDelBtn = document.createElement('button');
-        stickerDelBtn.type = 'button';
-        stickerDelBtn.className = 'sl-sticker-delete';
-        stickerDelBtn.dataset.testid = 'sticker-delete-btn';
-        stickerDelBtn.title = 'Remove sticker';
-        stickerDelBtn.setAttribute('aria-label', 'Remove sticker');
-        stickerDelBtn.textContent = '×';
-        stickerDelBtn.addEventListener('click', (e) => {
-          e.stopPropagation();
-          if (!canMutateItem) return;
-          this.removeItem(item.id);
-        });
-        body.addEventListener('pointerdown', (e) => {
-          if (!this.state.interactive || (e.button !== 0 && e.button !== undefined)) return;
-          if (this.isLayerLocked(item.layer_path) || !canMutateItem) return;
-          e.preventDefault();
-          e.stopPropagation();
-
-          this.state.selectedItemId = item.id;
-          this.state.selectedMarkRef = null;
-          this.syncItemSelectionClasses();
-          card.classList.add('is-dragging');
-
-          const pointerId = e.pointerId;
-          try {
-            if (pointerId != null) body.setPointerCapture?.(pointerId);
-          } catch {
-            // ignore
-          }
-          const startClientX = e.clientX ?? 0;
-          const startClientY = e.clientY ?? 0;
-          const baseX = item.x;
-          const baseY = item.y;
-          let finished = false;
-
-          const onMove = (ev: PointerEvent) => {
-            if (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId) return;
-            const dx = ((ev.clientX ?? startClientX) - startClientX) / this.state.camera.zoom;
-            const dy = ((ev.clientY ?? startClientY) - startClientY) / this.state.camera.zoom;
-            this.moveItem(item.id, baseX + dx, baseY + dy, true);
-          };
-          const onUp = (ev: PointerEvent) => {
-            if (finished || (pointerId != null && ev.pointerId != null && ev.pointerId !== pointerId)) return;
-            finished = true;
-            card.classList.remove('is-dragging');
-            try {
-              if (pointerId != null) body.releasePointerCapture?.(pointerId);
-            } catch {
-              // ignore
-            }
-            body.removeEventListener('pointermove', onMove);
-            body.removeEventListener('pointerup', onUp);
-            body.removeEventListener('pointercancel', onUp);
-            window.removeEventListener('pointermove', onMove);
-            window.removeEventListener('pointerup', onUp);
-            window.removeEventListener('pointercancel', onUp);
-            const dx = ((ev.clientX ?? startClientX) - startClientX) / this.state.camera.zoom;
-            const dy = ((ev.clientY ?? startClientY) - startClientY) / this.state.camera.zoom;
-            this.moveItem(item.id, baseX + dx, baseY + dy, false);
-          };
-          body.addEventListener('pointermove', onMove);
-          body.addEventListener('pointerup', onUp);
-          body.addEventListener('pointercancel', onUp);
-          window.addEventListener('pointermove', onMove);
-          window.addEventListener('pointerup', onUp);
-          window.addEventListener('pointercancel', onUp);
-        });
-        card.append(stickerDelBtn);
+        if (canMutateItem) card.append(iconButton('Close', 'Take it off', () => this.takeOff([], [item]), { className: 'sl-sticker-delete', data: data('sticker-delete-btn') }));
+        move(body);
       } else {
         card.append(header);
+        if (more) card.append(more);
       }
 
-      if (this.openWhyItemId === item.id) {
-        const whyBox = document.createElement('div');
-        whyBox.className = 'sl-item-why-tooltip';
-        whyBox.dataset.testid = 'item-why-tooltip';
-        whyBox.dataset.itemId = item.id;
-        const cachedWhy = this.whyTextByItem.get(item.id);
-        whyBox.textContent =
-          cachedWhy ??
-          (item.reason ? `Why: ${item.reason}` : 'Loading recorded step reason…');
-        card.appendChild(whyBox);
+      if (isOpen === 'why') {
+        const why = this.whyTextByItem.get(item.id) ?? item.reason ?? '…';
+        card.append(el('div', 'sl-item-why-tooltip', { data: data('item-why-tooltip') }, why));
       }
 
-      if (this.openCommentsItemId === item.id) {
+      if (isOpen === 'comments') {
         const popover = document.createElement('div');
         popover.className = 'sl-item-comments-popover';
         popover.dataset.testid = 'item-comments-popover';
@@ -3261,24 +3134,8 @@ export class ScreenLayerHostApp {
 
         const listEl = document.createElement('div');
         listEl.className = 'sl-item-comments-list';
-        if (comments.length === 0) {
-          const empty = document.createElement('div');
-          empty.className = 'sl-item-comment-row';
-          empty.textContent = 'No comments yet.';
-          listEl.appendChild(empty);
-        } else {
-          for (const c of comments) {
-            const row = document.createElement('div');
-            row.className = 'sl-item-comment-row';
-            row.dataset.commentId = c.id;
-            const author = document.createElement('span');
-            author.className = 'sl-item-comment-author';
-            author.textContent = c.made_by;
-            const txt = document.createElement('span');
-            txt.textContent = c.text;
-            row.append(author, txt);
-            listEl.appendChild(row);
-          }
+        for (const { id, made_by: by, text } of comments) {
+          listEl.append(el('div', 'sl-item-comment-row', { data: { commentId: id } }, el('span', 'sl-item-comment-author', {}, this.nameOf(by)), el('span', '', {}, text)));
         }
 
         const form = document.createElement('form');
@@ -3399,47 +3256,56 @@ export class ScreenLayerHostApp {
   }
 
   private renderChrome(): void {
+    const { panel, replay, sessions, camera, makers } = this.state;
+    const layers = panel === 'layers' ? this.layersShown() : null;
+    const isOn = this.state.toolbarVisible && this.state.interactive;
+    const lines = isOn ? this.linesHere() : [];
     this.toolbar.render({
-      visible: this.state.toolbarVisible && this.state.interactive,
+      visible: isOn,
       dock: this.state.toolbarDock,
       position: this.state.toolbarPosition,
+      open: panel,
       tools: this.state.tools,
       styles: this.state.styles,
-      selectedToolId: this.state.selectedToolId,
-      selectedStyleId: this.state.selectedStyleId,
-      strokeWidth: this.state.strokeWidth,
-      textFontFamily: this.state.textFontFamily,
-      textFontSize: this.state.textFontSize,
-      pointerStyle: this.state.pointerStyle,
-    });
-    const makers = new Set<string>();
-    const kinds = new Set<string>();
-    for (const it of this.state.items) {
-      if (it.made_by) makers.add(it.made_by);
-      if (it.kind) kinds.add(it.kind);
-    }
-    for (const op of this.state.operations) {
-      if (op.madeBy) makers.add(op.madeBy);
-      if (op.toolRef) kinds.add(op.toolRef);
-    }
+      toolId: this.state.selectedToolId,
+      styleId: this.state.selectedStyleId,
+      width: this.state.strokeWidth,
+      font: this.state.textFontFamily,
+      fontSize: this.state.textFontSize,
+      // Alone with only your own things, your face says nothing.
+      people: makers.people && (makers.people.length > 1 || !makers.others || makers.people.some((one) => !one.shown)) ? makers.people : [],
+      canUndo: this.steps.canGoBack || lines.some((path) => this.isYours(path.madeBy)),
+      hasThings: lines.length > 0 || (isOn && this.itemsHere().length > 0),
+      isMoved: this.isMoved(),
+    }, layers ? { shows: layers, make: () => layersPanel(layers, this.panels) }
+      : panel === 'replay' ? {
+          shows: [replay, sessions.map((session) => [session.id, session.name]), this.state.operations.length],
+          make: () => replayPanel(sessions, replay, this.state.operations.length, this.panels),
+        }
+      : panel === 'more' ? { shows: camera.zoom, make: () => morePanel(camera.zoom, this.panels) }
+      : undefined);
+  }
 
-    this.layersHud.render({
-      visible: this.state.interactive,
-      camera: this.state.camera,
-      interactive: this.state.interactive,
-      open: this.state.interactive && this.state.layersHudOpen,
-      sessionsOpen: this.state.interactive && this.state.sessionsDrawerOpen,
-      layers: this.state.layers,
-      activeLayerPath: this.state.activeLayerPath,
-      soloLayerPath: this.state.soloLayerPath,
-      selectedLayerPaths: this.state.selectedLayerPaths,
-      sessions: this.state.sessions,
-      replay: this.state.replay,
-      liveOperationCount: this.state.operations.length,
-      filters: this.state.filters,
-      availableMakers: [...makers].sort(),
-      availableKinds: [...kinds].sort(),
-    });
+  private layersShown(): LayersShown {
+    const { layers, activeLayerPath, soloLayerPath, selectedLayerPaths, filters, items, operations, tools } = this.state;
+    const by = [...items.map((item) => item.made_by), ...operations.map((op) => op.madeBy)].filter((maker): maker is string => Boolean(maker));
+    const kinds = [...items.map((item) => item.kind), ...operations.map((op) => op.toolRef)].filter((kind): kind is string => Boolean(kind));
+    const rows = (values: string[], name: (value: string) => string) =>
+      [...new Set(values)].map((value): [string, string] => [value, name(value)]).sort((a, b) => a[1].localeCompare(b[1]));
+    return {
+      layers, active: activeLayerPath, solo: soloLayerPath, selected: selectedLayerPaths, filters,
+      makers: rows(by, (maker) => this.nameOf(maker)),
+      kinds: rows(kinds, (kind) => tools.find((tool) => tool.id === kind)?.label ?? resolveScreenOrBoardKind(kind).label ?? kind),
+    };
+  }
+
+  /** What somebody goes by: "actor:human" is you, "agent:juno" is Juno. */
+  private nameOf(maker: string): string {
+    const known = this.state.makers.people?.find((one) => one.makers.includes(maker));
+    if (known) return known.name;
+    if (this.isYours(maker)) return 'You';
+    const last = (maker.split(':').pop() ?? '').replace(/[-_]+/g, ' ').trim();
+    return last ? last[0]!.toUpperCase() + last.slice(1) : maker;
   }
 
   private renderAccessibilityOverlays(): void {
@@ -3531,7 +3397,7 @@ export class ScreenLayerHostApp {
     }
     if (Array.isArray(snap.operations)) {
       this.state.operations = [...readMarkOperationRecords(snap.operations)];
-      this.seq = Math.max(this.seq, this.state.operations.length);
+      this.seq = this.state.operations.reduce((most, op) => Math.max(most, op.sequence ?? 0), this.seq);
     }
     if (Array.isArray(snap.layers)) {
       this.state.layers = (snap.layers as LayerRecord[]).map((l) => ({
@@ -3546,6 +3412,8 @@ export class ScreenLayerHostApp {
     if (typeof snap.activeLayerPath === 'string') {
       this.state.activeLayerPath = snap.activeLayerPath;
     }
+    // Which picture is under the layer: only the marks made on that one show.
+    if (snap.target && typeof snap.target === 'object') this.state.target = snap.target as MarkTarget;
     if (Array.isArray(snap.selectedLayerPaths)) {
       const set = new Set((snap.selectedLayerPaths as unknown[]).filter((p): p is string => typeof p === 'string'));
       this.state.selectedLayerPaths = [...set];
@@ -3595,18 +3463,12 @@ export class ScreenLayerHostApp {
           this.state.toolbarPosition = { x: pos.x, y: pos.y };
         }
       }
-      if (typeof snap.layersHudOpen === 'boolean') {
-        this.state.layersHudOpen = snap.layersHudOpen;
-      }
-      if (typeof snap.sessionsDrawerOpen === 'boolean') {
-        this.state.sessionsDrawerOpen = snap.sessionsDrawerOpen;
-      }
+      if (snap.panel === null || typeof snap.panel === 'string') this.state.panel = snap.panel as DrawingPanel | null;
       if (typeof snap.interactive === 'boolean') {
         this.state.interactive = snap.interactive;
         if (!snap.interactive) {
           this.state.toolbarVisible = false;
-          this.state.layersHudOpen = false;
-          this.state.sessionsDrawerOpen = false;
+          this.state.panel = null;
         } else if (typeof snap.toolbarVisible !== 'boolean') {
           this.state.toolbarVisible = true;
         }
@@ -3688,8 +3550,23 @@ export class ScreenLayerHostApp {
     }
     if (snap.cursors && typeof snap.cursors === 'object' && !Array.isArray(snap.cursors)) {
       this.state.cursors = structuredClone(snap.cursors as Record<string, ActorCursorRecord>);
+      this.renderCursors();
     }
+    if (fromServer) this.keepUnsaved();
     this.renderAll();
+  }
+
+  /** What the service doesn't have yet stays as you left it, whatever it says it has. */
+  private keepUnsaved(): void {
+    for (const { path, body } of this.transport.saving) {
+      const id = String(body.id ?? '');
+      if (path === '/api/marks') this.appendOperation(body, true);
+      if (path !== '/api/items') continue;
+      if (body.action === 'put') this.putItem(body.item as PlacedItemRecord, true);
+      else if (body.action === 'move') this.moveItem(id, Number(body.x), Number(body.y), true);
+      else if (body.action === 'resize') this.resizeItem(id, Number(body.width), Number(body.height), true);
+      else if (body.action === 'remove') this.removeItem(id, true);
+    }
   }
 
   private handleServerMessage(msg: Record<string, unknown>): void {
@@ -3999,7 +3876,7 @@ export class ScreenLayerHostApp {
     };
     this.audioLog.push(entry);
     if (!fromServer) {
-      this.transport.postRest('/api/sound-effects', {
+      this.transport.postNow('/api/sound-effects', {
         event_type: eventType,
         trigger: true,
         layer_path: lp,
@@ -4048,7 +3925,7 @@ export class ScreenLayerHostApp {
     };
     this.audioLog.push(entry);
     if (!fromServer) {
-      this.transport.postRest('/api/audio/cue', {
+      this.transport.postNow('/api/audio/cue', {
         cue,
         layer_path: lp,
         item_id: opts?.itemId ?? null,
@@ -4098,7 +3975,7 @@ export class ScreenLayerHostApp {
     }
     if (!fromServer) {
       this.triggerSoundEffect('item:burst', { layerPath: lp, itemId: opts.itemId }, true);
-      this.transport.postRest(opts.itemId ? `/api/items/${encodeURIComponent(opts.itemId)}/burst` : '/api/burst', {
+      this.transport.postNow(opts.itemId ? `/api/items/${encodeURIComponent(opts.itemId)}/burst` : '/api/burst', {
         emoji,
         x: bx,
         y: by,
@@ -4375,6 +4252,8 @@ export class ScreenLayerHostApp {
   }
 
   createBridge(): XdiveLayerBridge {
+    // The app says the same to the page on each screen, and one of them saves it.
+    const isSaved = Boolean(this.screen && !this.screen.main);
     return {
       setInteractive: (interactive) => this.setInteractive(interactive),
       getInteractive: () => this.state.interactive,
@@ -4383,15 +4262,29 @@ export class ScreenLayerHostApp {
       pushOperation: (op) => this.appendOperation(op, true),
       pushStyle: (style) => this.saveCustomStyle(style, true),
       pushTool: (tool) => this.saveCustomTool(tool, true),
-      putItem: (item) => this.putItem(item, false),
-      moveItem: (id, x, y) => this.moveItem(id, x, y, false),
-      resizeItem: (id, w, h) => this.resizeItem(id, w, h, false),
-      removeItem: (id) => this.removeItem(id, false),
+      putItem: (item) => this.putItem(item, isSaved),
+      moveItem: (id, x, y) => this.moveItem(id, x, y, isSaved),
+      resizeItem: (id, w, h) => this.resizeItem(id, w, h, isSaved),
+      removeItem: (id) => this.removeItem(id, isSaved),
       linkItems: (fromId, toId, label) => this.linkItems(fromId, toId, label ?? '', false),
       unlinkItems: (linkId) => this.unlinkItems(linkId, false),
       addComment: (itemId, text, parentCommentId) => this.addComment(itemId, text, parentCommentId ?? null, false),
       getItemWhy: (itemId, question) => this.getItemWhy(itemId, question),
       setFilters: (partial) => this.setFilters(partial),
+      setMakers: (makers) => {
+        this.state.makers = makers;
+        this.renderAll();
+      },
+      whose: () => this.whose(),
+      unsaved: () => [...this.transport.saving],
+      save: (more) => {
+        this.transport.save(more);
+        this.keepUnsaved();
+        this.renderAll();
+      },
+      takeAway: (makers) => this.takeAway(makers, isSaved),
+      undo: () => this.undo(),
+      redo: () => this.redo(),
       finishJob: (jobId) => this.finishJob(jobId, false),
       setDefaultMarkFade: (fade) => {
         this.state.defaultMarkFade = this.resolveFadePolicy(fade);
@@ -4473,14 +4366,14 @@ export class ScreenLayerHostApp {
         this.renderChrome();
       },
       resetCamera: () => {
-        this.state.camera = resetCamera();
+        this.state.camera = this.normal;
         this.applyCameraTransform();
         this.renderChrome();
       },
       getCamera: () => ({ ...this.state.camera }),
       setFollowActor: (actorId) => this.setFollowActor(actorId),
       pushCursor: (cursor) => this.handleActorCursor(cursor),
-      placeSticker: (sticker) => this.placeSticker(sticker),
+      placeSticker: (sticker) => (this.state.interactive ? this.stick(sticker, isSaved) : this.placeSticker(sticker, isSaved)),
       setPointerStyle: (style) => this.setPointerStyle(style),
       getPointerStyle: () => this.state.pointerStyle,
       setTheme: (theme) => {

@@ -8,7 +8,7 @@ import XdiveCore
 /// `Xdive.eventTag` and are ignored.
 public final class UserInputTap {
     public var onDecision: ((InputArbiter.Decision, ObservedInput) -> Void)?
-    /// Every Esc the user presses (not ours): stops speech and clears ink.
+    /// Every Esc the user presses (not ours): stops speech, and leaves drawing or takes the AIs' marks off.
     public var onEscape: (() -> Void)?
     /// Whether the session is planning or running a command the user can interrupt.
     public var agentBusy: () -> Bool = { false }

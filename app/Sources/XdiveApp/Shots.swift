@@ -1,4 +1,5 @@
 import AppKit
+import ScreenLookMacChrome
 import XdiveClient
 import XdiveCore
 import SwiftUI
@@ -66,6 +67,16 @@ enum Shots {
             )
             .environment(\.popoverShotStatic, true)
             .environment(\.livingAvatarStatic, true))
+        case "popover-notices":
+            // A hosting view that no window shows: a scroll view's rows are drawn too (ImageRenderer leaves them out).
+            let host = NSHostingView(rootView: noticesPreviewCanvas(isDark: isDark).environment(\.colorScheme, scheme))
+            host.appearance = appearance
+            host.frame = NSRect(x: 0, y: 0, width: 364, height: 444)
+            host.layoutSubtreeIfNeeded()
+            let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds)
+            picture.map { host.cacheDisplay(in: host.bounds, to: $0) }
+            save(picture, to: out)
+            exit(0)
         case "triangle-zoom":
             configurePopoverShot(name: "popover-idle", state: state)
             draw(triangleZoomPreviewCanvas(state: state, isDark: isDark)
@@ -108,20 +119,32 @@ enum Shots {
                 .padding(24)
                 .background(isDark ? srgb(0x08090C) : srgb(0xE8E2D6))
                 .environment(\.profileShotStatic, true))
-        case _ where name == "onboarding" || name.hasPrefix("onboarding-"):
-            // onboarding (agent), onboarding-share, -permissions, -voice, -practice (old names still work)
-            let step = OnboardingRender.step(named: String(name.dropFirst("onboarding".count).drop { $0 == "-" }))
-            OnboardingRender.reset(state)
-            state.agentAccounts = OnboardingRender.accounts([.codex, .claude, .antigravity])
-            state.chatgptSignIn = .chatgpt
-            draw(OnboardingView(
-                state: state,
-                flow: .walked(to: step),
-                previewGrants: [true, false, false],
-                speechPreview: OnboardingRender.speech(ready: [LocalSpeechModel.defaultID]),
-                profilePreview: step == .personalize ? ProfileSetupController.previewSample() : nil
-            )
-            .environment(\.onboardingStatic, true))
+        case _ where name == "first-minute" || name.hasPrefix("first-minute-"):
+            // One card of `first-minute.json`: first-minute (hello), first-minute-eyes, first-minute-hands-on, … first-minute-all draws them
+            // all into the folder `--out`. `--desk`: a picture of a desktop to stand on, `--size`: how big it is.
+            let card = name == "first-minute" ? "hello" : String(name.dropFirst("first-minute-".count)), sides = option("--size")?.split(separator: "x").compactMap { Double($0) } ?? [1470, 956]
+            let desk = option("--desk").flatMap { NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }, size = CGSize(width: sides[0], height: sides[1])
+            let look: FirstMinuteLook = MacLook.current.rows()
+            for one in card == "all" ? look.cards.keys.sorted().filter({ look.cards[$0]?.title != "" }) : [card] {
+                let picture = SampleFirstMinute.picture(showing: one, on: size, desk: desk, isDark: isDark)
+                save(picture.map(NSBitmapImageRep.init(cgImage:)), to: card == "all" ? out.appendingPathComponent("\(one).png") : out)
+            }
+            exit(0)
+        case "tours":
+            // Every step of the tours in `--rows` (crates/xdive-daemon/read-data/tours.json), into the folder `--out`.
+            let rows = option("--rows").flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["tours"] as? [[String: Any]] ?? []
+            let desk = option("--desk").flatMap { NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }, sides = option("--size")?.split(separator: "x").compactMap { Double($0) } ?? [1470, 956]
+            Task { @MainActor in
+                for tour in rows {
+                    let id = (tour["id"] as? String ?? "").replacingOccurrences(of: "tour:", with: "")
+                    for (at, step) in (tour["steps"] as? [[String: Any]] ?? []).enumerated() {
+                        let picture = await SampleTour.picture(tour, step: at, on: CGSize(width: sides[0], height: sides[1]), desk: desk, state: state, isDark: isDark)
+                        save(picture.map(NSBitmapImageRep.init(cgImage:)), to: out.appendingPathComponent("\(id)-\(at + 1)-\(step["id"] as? String ?? "").png"))
+                    }
+                }
+                exit(0)
+            }
+            return app.run()
         case "settings-speed":
             app.setActivationPolicy(.accessory) // Gets the processor as soon as the app itself would. Still nothing shows.
             Task { await settingsSpeed(state: state, appearance: appearance, folder: out) }
@@ -131,7 +154,15 @@ enum Shots {
             if suffix == "history-empty" {
                 state.tasks = []
             }
-            let targetPane = SettingsView.Pane.allCases.first { suffix.hasPrefix($0.rawValue.lowercased()) } ?? .general
+            let targetPane = SettingsView.Pane.allCases.first { suffix.hasPrefix($0.address.components(separatedBy: "pane-")[1]) } ?? .general
+            if suffix == "on-your-screen" {
+                // Somebody has a lot there, somebody a little, somebody is hidden, and you too have something.
+                let made = [("actor:me", "note"), ("actor:me", "sticker")] + state.actors.prefix(3).enumerated().flatMap { index, actor in
+                    Array(repeating: (actor.id, "mark"), count: 3 - index) + (index == 0 ? [(actor.id, "sticker")] : [])
+                }
+                state.overlay.things.look = { made.enumerated().map { .init(id: "\($0.offset)", by: $0.element.0, kind: $0.element.1) } }
+                state.actors.dropFirst().first.map { state.overlay.cursors.settings.lay([$0.id: .init(things: false)], by: "shot") }
+            }
             w = AppWindows.make("settings", state: state)
             w.contentViewController = NSHostingController(rootView: SettingsView(state: state, initialPane: targetPane)
                 .environment(\.colorScheme, scheme))
@@ -380,9 +411,33 @@ enum Shots {
         .clipped()
     }
 
+    /// The list in its popover: made-up names only. One AI working, one finished, one that needs an answer, two messages
+    /// from one person, one file.
+    @MainActor private static func noticesPreviewCanvas(isDark: Bool) -> some View {
+        let feed = NoticeFeed()
+        func ai(_ id: String, _ title: String, _ provider: String, _ state: String, _ say: String) -> AIAtWork {
+            AIAtWork(id: id, title: title, provider: provider, state: state, say: say)
+        }
+        feed.aisAtWork([ai("atlas", "Plan the launch week", "claude", "working", "Running tests"), ai("juno", "Fix the login page", "openai", "working", "Editing code")])
+        feed.aisAtWork([ai("atlas", "Plan the launch week", "claude", "working", "Running tests"), ai("juno", "Fix the login page", "openai", "finished", "Done")])
+        feed.decisionsPending([CoordinatorDecisionItem(
+            id: "decision:kestrel", title: "Kestrel asks", summary: "Keep the old API for one more release?", actorName: "Kestrel",
+            choices: [CoordinatorDecisionChoice(id: "yes", label: "Yes", kind: "choose"), CoordinatorDecisionChoice(id: "no", label: "No", kind: "choose")])])
+        feed.personSaid(id: "person:sam", name: "Sam", provider: nil, text: "Can you look at the drop notes?")
+        feed.personSaid(id: "person:sam", name: "Sam", provider: nil, text: "Also the tray count.")
+        feed.dropsInbox([LocketDropItem(id: "drop:ren", fromActorID: "person:ren", toActorID: "actor:local", payloadKind: "text",
+                                        text: "Notes for review", hasImage: false, strokeCount: 0, deliveredChannel: "xdive",
+                                        acked: false, createdAt: nil)])
+        return NoticeCenterView(center: feed.center, faces: .xdive, onAction: { _, _, _ in })
+            .environment(\.livingFaceStill, true)
+            .frame(width: 340, height: 420)
+            .padding(12)
+            .background(isDark ? srgb(0x121520) : srgb(0xE8E2D6))
+    }
+
     /// High-resolution close-up of the overlapping `[Avatar(ring)]⫘[ModelLogo]` chips,
     /// status ring states, and 26pt approval-header stack in dark & light Liquid Glass.
-    private static func chipsZoomPreviewCanvas(isDark: Bool) -> some View {
+    @MainActor private static func chipsZoomPreviewCanvas(isDark: Bool) -> some View {
         let backdrop = LinearGradient(
             colors: isDark
                 ? [srgb(0x06070A), srgb(0x0B0D14), srgb(0x121520)]
@@ -419,8 +474,7 @@ enum Shots {
                         actors: sampleActors,
                         connectedNames: Set(sampleActors.map(\.name)),
                         speechLevel: 0.55,
-                        attentionActorID: "ai:claude:ada",
-                        showFocusedDetail: false
+                        attentionActorID: "ai:claude:ada"
                     )
                     .frame(width: 328, alignment: .leading)
                 }

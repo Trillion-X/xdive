@@ -12,16 +12,35 @@ struct LiveCursorsView: View {
     let screen: CGRect
 
     var body: some View {
+        if cursors.away != screen { cursorsHere }
+    }
+
+    private var cursorsHere: some View {
         ZStack(alignment: .topLeading) {
             Color.clear
-            ForEach(cursors.shown.filter { $0.screen == screen }) { cursor in
-                LiveCursorView(cursor: cursor, place: cursor.place, screen: screen,
-                               chosen: talk.isPresented && talk.actor?.id == cursor.actor.id) { cursors.onTouch?(cursor, $0) }
+            ForEach(cursors.all.filter { $0.screen == screen }) { cursor in
+                LiveCursorView(cursor: cursor, place: cursor.place, screen: screen, chosen: talk.isPresented && talk.actor?.id == cursor.actor.id)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAction(named: "Write to \(cursor.name)") { cursors.onTouch?(cursor, .write) }
+                    .accessibilityAction(named: "Everything about \(cursor.name)") { cursors.onTouch?(cursor, .everything) }
+                    .accessibilityHidden(cursor === cursors.you)
             }
             if let more = cursors.more, screen.contains(more.spot.tip) {
-                CursorMore(count: more.count).offset(x: more.spot.tip.x - screen.minX, y: more.spot.tip.y - screen.minY)
+                CursorMore(count: more.count)
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { cursors.moreSize = $0 }
+                    .offset(x: more.spot.tip.x - screen.minX, y: more.spot.tip.y - screen.minY)
+            }
+            if let note = cursors.note, screen.contains(note.tip) {
+                CursorNote(note.words, action: "Undo")
+                    .onGeometryChange(for: CGSize.self) { $0.size } action: { cursors.measured(note, $0) }
+                    .offset(x: note.tip.x - screen.minX, y: note.tip.y - screen.minY)
+                    .transition(.opacity)
+                    .accessibilityAction { cursors.takeBack() }
             }
         }
+        .animation(.easeOut(duration: Theme.Duration.fast), value: cursors.note)
+        // `CursorTouch` takes the clicks.
+        .allowsHitTesting(false)
     }
 }
 
@@ -31,7 +50,6 @@ private struct LiveCursorView: View {
     @ObservedObject var place: LiveCursor.Place
     let screen: CGRect
     let chosen: Bool
-    let touch: (LiveCursors.Touch) -> Void
 
     @Environment(\.macLook) private var look
 
@@ -40,7 +58,7 @@ private struct LiveCursorView: View {
             StretchyPointingArmView(geometry: arm.offset(dx: -screen.minX, dy: -screen.minY), accent: look.cursorColour(cursor.colour), actorLabel: cursor.name)
                 .frame(width: screen.width, height: screen.height)
         }
-        LiveCursorFigure(cursor: cursor, chosen: chosen, touch: touch)
+        LiveCursorFigure(cursor: cursor, chosen: chosen)
             .offset(x: place.tip.x - screen.minX, y: place.tip.y - screen.minY)
     }
 }
@@ -49,51 +67,61 @@ private struct LiveCursorView: View {
 struct LiveCursorFigure: View {
     @ObservedObject var cursor: LiveCursor
     var chosen = false
-    var touch: (LiveCursors.Touch) -> Void = { _ in }
 
     @Environment(\.macLook) private var look
 
     var body: some View {
-        let rows = look.rows(CursorLook.self)
+        let card = look.rows(CursorLook.self).sized(cursor.size).card
         let colour = look.cursorColour(cursor.colour)
+        let open = cursor.open || chosen
+        // Which program it lives in is said with its name. Closed there is only its face.
+        // Everybody with a cursor is at work, so a ring for that says nothing. It comes when one needs you, or speaks.
+        let face = ActorIdentityStack(actorId: cursor.name, size: card.face, status: cursor.status,
+                                      provider: cursor.isPerson ? nil : ActiveActors.provider(for: cursor.actor), showsLogos: open, bareLogos: true,
+                                      showsRing: cursor.status == .needsYou || cursor.status == .speaking)
         CursorWithCard(
-            pointer: CursorPointer(colour: colour, steps: cursor.steps, clicks: cursor.clicks, nods: cursor.nods),
-            card: CursorCard(name: cursor.name, word: cursor.word.isEmpty ? nil : cursor.word, lines: cursor.lines, open: cursor.open || chosen,
-                             onLeft: cursor.onLeft, chosen: chosen ? colour : nil) {
-                ActorIdentityStack(actorId: cursor.name, size: rows.card.face, status: cursor.status, provider: cursor.isPerson ? nil : ActiveActors.provider(for: cursor.actor))
-                    .environment(\.livingAvatarStatic, !cursor.awake)
+            pointer: cursor.parts.contains(.arrow) ? CursorPointer(colour: colour, plays: cursor.arrow, clicks: cursor.clicks) : nil,
+            card: CursorCard(name: cursor.name, word: cursor.word.isEmpty ? nil : cursor.word, says: cursor.says, lines: cursor.lines, past: cursor.past,
+                             open: open, showsName: cursor.parts.contains(.name), faceWidth: cursor.parts.contains(.face) ? face.totalWidth : 0,
+                             onLeft: cursor.onLeft, plays: cursor.face, light: colour) {
+                face.environment(\.livingAvatarStatic, !cursor.awake)
             },
+            size: cursor.size,
             here: cursor.here,
             onCardSize: { cursor.cardSize = $0 }
         )
-        .overlay(alignment: .topLeading) {
-            let area = rows.arrow.union(rows.card(of: cursor.cardSize, onLeft: cursor.onLeft))
-            CursorTouch(touch: touch).frame(width: area.width, height: area.height).offset(x: area.minX, y: area.minY)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAction(named: "Write to \(cursor.name)") { touch(.write) }
-        .accessibilityAction(named: "Everything about \(cursor.name)") { touch(.everything) }
     }
 }
 
-/// A click writes to it; a right or Control click shows everything else. What xdive itself clicks never counts.
-private struct CursorTouch: NSViewRepresentable {
-    let touch: (LiveCursors.Touch) -> Void
+/// Your hand on the cursors of one screen: what lies under your pointer is asked when you press. It lies under everything else
+/// of ours, and what xdive itself clicks never counts.
+struct CursorTouch: NSViewRepresentable {
+    let cursors: LiveCursors
 
     final class TouchView: NSView {
-        var touch: ((LiveCursors.Touch) -> Void)?
+        var cursors: LiveCursors?
 
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func mouseDown(with event: NSEvent) { touched(event, event.modifierFlags.contains(.control) ? .everything : .write) }
-        override func rightMouseDown(with event: NSEvent) { touched(event, .everything) }
+        override func mouseDown(with event: NSEvent) {
+            guard isYours(event) else { return }
+            if event.modifierFlags.contains(.control) { open(cursors?.menu(), event) } else { cursors?.press() }
+        }
+        override func mouseUp(with event: NSEvent) {
+            if isYours(event) { open(cursors?.letGo(), event) }
+        }
+        override func rightMouseDown(with event: NSEvent) {
+            if isYours(event) { open(cursors?.menu(), event) }
+        }
+        override func magnify(with event: NSEvent) { cursors?.pinch(by: 1 + event.magnification) }
 
-        private func touched(_ event: NSEvent, _ what: LiveCursors.Touch) {
-            if !OverlayPanel.dropsInjected(event.type, event.cgEvent) { touch?(what) }
+        private func isYours(_ event: NSEvent) -> Bool { !OverlayPanel.dropsInjected(event.type, event.cgEvent) }
+        private func open(_ menu: NSMenu?, _ event: NSEvent) {
+            if let menu { NSMenu.popUpContextMenu(menu, with: event, for: self) }
         }
     }
 
     func makeNSView(context: Context) -> TouchView { TouchView() }
-    func updateNSView(_ view: TouchView, context: Context) { view.touch = touch }
+    func updateNSView(_ view: TouchView, context: Context) { view.cursors = cursors }
 }
 
 extension MacLook {

@@ -141,6 +141,14 @@ fn status_hello_and_http_health() {
 }
 
 #[test]
+fn nobody_speaks_for_another_ai() {
+    let h = TempHarness::start(false);
+    let ask = |client: String| send_socket(h.sock(), &json!({ "op": "whoami", "client": client, "chat": { "CODEX_SESSION_ID": "chat-1" } }));
+    assert!(ask(format!("mcp_rust_1_{}", std::process::id()))["value"].is_object());
+    assert_eq!(ask("mcp_rust_1_1".to_string())["error"], "That is the connection of another AI.");
+}
+
+#[test]
 fn present_whoami_and_actors_lifecycle() {
     let h = TempHarness::start(true);
 
@@ -180,7 +188,10 @@ fn present_whoami_and_actors_lifecycle() {
     let actors = send_socket(h.sock(), &json!({"op": "actors"}));
     assert_eq!(actors["value"]["ok"], true);
     let arr = actors["value"]["actors"].as_array().unwrap();
-    assert!(arr.iter().any(|a| a["id"] == "cli-alpha#alpha" && a["on_call"] == true));
+    // The connection and the name it chose are one row.
+    let alpha: Vec<&Value> = arr.iter().filter(|a| a["name"] == "Alpha").collect();
+    assert_eq!(alpha.len(), 1);
+    assert_eq!((alpha[0]["on_call"].clone(), alpha[0]["connections"].as_array().map(Vec::len)), (json!(true), Some(2)));
     assert!(actors["value"]["on_call_count"].as_u64().unwrap() >= 1);
 
     let status_live = send_socket(h.sock(), &json!({"op": "status"}));
@@ -1162,7 +1173,7 @@ fn wave4_doctor_and_hub_ops_native_socket_http_and_ffi() {
     assert_eq!(sn_sock["value"]["new_decider"], "local");
     assert_eq!(sn_sock["value"]["new_stt"], "deepseek:asr");
 
-    // 3. Direct C-ABI FFI roundtrip for hub_ops (owner_proof, drop_send, tours)
+    // 3. Direct C-ABI FFI roundtrip for hub_ops (owner_proof, drop_send)
     let call_ffi = |payload: Value| -> Value {
         let c_in = CString::new(payload.to_string()).unwrap();
         let raw_out = unsafe { xdive_daemon::screen_layer::xdive_daemon_op_json(c_in.as_ptr()) };
@@ -1202,7 +1213,7 @@ fn wave4_doctor_and_hub_ops_native_socket_http_and_ffi() {
 }
 
 #[test]
-fn flow_dispatch_tours_and_cli_ops_native_socket_http_and_ffi() {
+fn flow_dispatch_and_cli_ops_native_socket_http_and_ffi() {
     let env = TempHarness::start(false);
     let sock = env.daemon.socket_path().to_path_buf();
     let port = env.http_port();
@@ -1254,33 +1265,7 @@ fn flow_dispatch_tours_and_cli_ops_native_socket_http_and_ffi() {
     assert_eq!(afc, 200);
     assert_eq!(af_http["visible_count"], 1);
 
-    // 2. HTTP + socket guided-tours step / may-advance / proactive_decide_suggestion
-    let tour = json!({
-        "id": "t1",
-        "entry_step": "a",
-        "steps": [{"id": "a"}, {"id": "b"}]
-    });
-    let (tc, t_started) = http_request(
-        port,
-        "POST",
-        "/v1/tours/step",
-        Some(&json!({"tour": tour, "action": "start"})),
-    );
-    assert_eq!(tc, 200);
-    assert_eq!(t_started["result"]["step"]["id"], "a");
-
-    let (mc, m_out) = http_request(
-        port,
-        "POST",
-        "/v1/tours/may-advance",
-        Some(&json!({
-            "condition": {"op": "surface-completed", "args": {"completion_ref": "xdive:put"}},
-            "signals": {"surface_completion_refs": ["xdive:put"]}
-        })),
-    );
-    assert_eq!(mc, 200);
-    assert_eq!(m_out["may_advance"], true);
-
+    // 2. Socket proactive_decide_suggestion
     let pd = send_socket(
         &sock,
         &json!({
@@ -1326,7 +1311,7 @@ fn flow_dispatch_tours_and_cli_ops_native_socket_http_and_ffi() {
 }
 
 #[test]
-fn wave6_moment_tours_profiles_proactive_and_ops_native_socket_http_and_ffi() {
+fn wave6_profiles_and_ops_native_socket_http_and_ffi() {
     use std::ffi::{CStr, CString};
 
     let env = TempHarness::start(false);
@@ -1372,79 +1357,7 @@ fn wave6_moment_tours_profiles_proactive_and_ops_native_socket_http_and_ffi() {
     );
     assert_eq!(cal["value"]["profile"]["face_gaze_calibration"]["calibrated"], true);
 
-    // 2. Moment Tours: discover, brief, compile (valid + fail-closed XSS) over socket & HTTP
-    let tools_dir = env.dir.join("tools_cap");
-    fs::create_dir_all(tools_dir.join("demo-tool")).unwrap();
-    fs::write(
-        tools_dir.join("demo-tool").join("what-this-tool-does-and-how-to-run-it.json"),
-        serde_json::to_string(&json!({
-            "records": [{
-                "payload": {
-                    "id": "tool:demo-tool",
-                    "label": "Demo Tool",
-                    "job": "Verify native moment tours",
-                    "status": "active"
-                }
-            }]
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let (dc, dbody) = http_request(
-        port,
-        "POST",
-        "/v1/capabilities/discover",
-        Some(&json!({ "tools_dir": tools_dir.to_str().unwrap() })),
-    );
-    assert_eq!(dc, 200);
-    assert_eq!(dbody["count"], 1);
-    assert_eq!(dbody["capabilities"][0]["id"], "tool:demo-tool");
-
-    let (brc, brbody) = http_request(
-        port,
-        "POST",
-        "/v1/moment-tours/brief",
-        Some(&json!({
-            "tools_dir": tools_dir.to_str().unwrap(),
-            "person_profile": profile,
-            "current_context": { "active_app": "Cursor" }
-        })),
-    );
-    assert_eq!(brc, 200);
-    assert_eq!(brbody["result"]["human_context"]["profile"]["display_name"], "Nadia Patel");
-
-    let (cc, cbody) = http_request(
-        port,
-        "POST",
-        "/v1/moment-tours/compile",
-        Some(&json!({
-            "authored_by": "ai:neon",
-            "spec": {
-                "title": "Native Moment Tour",
-                "category": "onboarding",
-                "steps": [{ "title": "First", "body": "Try voice" }]
-            }
-        })),
-    );
-    assert_eq!(cc, 200);
-    assert_eq!(cbody["result"]["tour"]["id"], "moment:native-moment-tour");
-
-    let (bad_cc, _) = http_request(
-        port,
-        "POST",
-        "/v1/moment-tours/compile",
-        Some(&json!({
-            "spec": {
-                "title": "Bad Tour",
-                "category": "onboarding",
-                "steps": [{ "title": "XSS", "body": "<script>alert(1)</script>" }]
-            }
-        })),
-    );
-    assert_eq!(bad_cc, 400);
-
-    // 3. Retired proactive routes return 404 (external harnesses own proactive suggestions)
+    // 2. Retired proactive routes return 404 (external harnesses own proactive suggestions)
     let (prc, _) = http_request(
         port,
         "POST",
@@ -1452,8 +1365,12 @@ fn wave6_moment_tours_profiles_proactive_and_ops_native_socket_http_and_ffi() {
         Some(&json!({ "text": "contact bob@example.com token sk-abcdefghijklmnop12345" })),
     );
     assert_eq!(prc, 404);
+    // So do the ones for tours: the control socket has them (`tour`), and knows who asks.
+    for path in ["/v1/tours/action", "/v1/tours/step", "/v1/moment-tours/publish", "/v1/capabilities/discover"] {
+        assert_eq!(http_request(port, "POST", path, Some(&json!({}))).0, 404, "{path}");
+    }
 
-    // 4. Direct C-ABI FFI roundtrip for Wave 6 hub/cli/wake helpers
+    // 3. Direct C-ABI FFI roundtrip for Wave 6 hub/cli/wake helpers
     let call_ffi = |payload: Value| -> Value {
         let c_in = CString::new(payload.to_string()).unwrap();
         let raw_out = unsafe { xdive_daemon::screen_layer::xdive_daemon_op_json(c_in.as_ptr()) };
@@ -1529,41 +1446,7 @@ fn wave7_hub_lifecycle_mcp_and_cli_native_socket_http_and_ffi() {
     );
     assert_eq!(bc, 400);
 
-    // 3. Stateful Moment Tour Publish + Interactive Tour Stepping over HTTP & Socket
-    let (mtc, published) = http_request(
-        port,
-        "POST",
-        "/v1/moment-tours/publish",
-        Some(&json!({
-            "authored_by": "ai:neon",
-            "spec": {
-                "title": "Wave 7 Tour",
-                "category": "onboarding",
-                "steps": [
-                    { "id": "s1", "title": "First", "body": "Welcome" },
-                    { "id": "s2", "title": "Second", "body": "Done" }
-                ]
-            }
-        })),
-    );
-    assert_eq!(mtc, 200);
-    let tid = published["tour_id"].as_str().unwrap().to_string();
-
-    let (tac, started) = http_request(
-        port,
-        "POST",
-        "/v1/tours/action",
-        Some(&json!({ "action": "start", "tour_id": tid })),
-    );
-    assert_eq!(tac, 200);
-    assert_eq!(started["step"]["id"], "s1");
-
-    let sock_adv = send_socket(&sock, &json!({ "op": "tour", "action": "advance" }));
-    assert_eq!(sock_adv["value"]["step"]["id"], "s2");
-    let sock_done = send_socket(&sock, &json!({ "op": "tour", "action": "advance" }));
-    assert_eq!(sock_done["value"]["finished"], true);
-
-    // 4. Native MCP Token & Point Formatting over HTTP & Socket
+    // 3. Native MCP Token & Point Formatting over HTTP & Socket
     let (mtok_bad, _) = http_request(
         port,
         "POST",
@@ -1580,13 +1463,7 @@ fn wave7_hub_lifecycle_mcp_and_cli_native_socket_http_and_ffi() {
     assert_eq!(mtok_ok, 200);
     assert!(mtok_body["expected"].as_str().unwrap().starts_with("Bearer "));
 
-    let sock_pt = send_socket(
-        &sock,
-        &json!({ "op": "mcp_format_point", "instruction": "Click \"Apply\"" }),
-    );
-    assert_eq!(sock_pt["value"]["line"], "point \"Click \\\"Apply\\\"\"");
-
-    // 5. Direct C-ABI FFI roundtrip for Wave 7 ops
+    // 4. Direct C-ABI FFI roundtrip for Wave 7 ops
     let call_ffi = |payload: Value| -> Value {
         let c_in = CString::new(payload.to_string()).unwrap();
         let raw_out = unsafe { xdive_daemon::screen_layer::xdive_daemon_op_json(c_in.as_ptr()) };

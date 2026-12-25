@@ -166,6 +166,27 @@ final class RoomFactsTests: XCTestCase {
         XCTAssertEqual(there, ["me-1", "Ada"])
         await client.disconnect()
     }
+
+    /// The room page draws, and locks what it draws. A drawing or a ping that an older version of the app left waiting must
+    /// not leave this phone in the clear, in no way and to no address.
+    func testADrawingNeverLeavesInTheClear() async throws {
+        let server = try await RoomServer()
+        let queue = await SurfaceActionQueue(storageKey: "room.test.\(UUID().uuidString)")
+        for kind in [SurfaceActionKind.spatialStroke, .pointPing] {
+            await queue.enqueue(SurfaceAction(roomID: "r1", kind: kind, payloadJSON: Data(#"{"surface_id":"s","label":"pineapple","points":[{"u":0.123456,"v":0.5}]}"#.utf8)))
+        }
+        let client = await RoomTransportClient(actionQueue: queue)
+        let key = RoomFragmentLink.base64URLEncode(Data(repeating: 7, count: 32)), pass = token(#"{"actor_id":"me-1","acl_mode":"draw"}"#)
+        try await client.join(linkString: "\(server.origin.absoluteString)/r/r1#t=\(pass)&k=\(key)")
+        let phase = await client.phase
+        XCTAssertEqual(phase, .connected)
+        for _ in 0..<60 { if await queue.count == 0 { break }; try await Task.sleep(nanoseconds: 50_000_000) }
+        // Sent after them on the same line: once this is there, they would be too.
+        await client.sendActorSteer(targetIDs: ["helper"], text: "Slower", modality: "text")
+        XCTAssertEqual(server.sent(to: "/rooms/r1/signal").count, 1)
+        XCTAssertFalse(server.everything.contains("pineapple") || server.everything.contains("0.123456"), "a drawing left this phone in the clear")
+        await client.disconnect()
+    }
 }
 
 /// A room server that lives in the test: it opens the stream with one snapshot, takes signals, and refuses a cursor.
@@ -196,6 +217,9 @@ private final class RoomServer: @unchecked Sendable {
     func sent(to path: String) -> [[String: Any]] {
         lock.withLock { asked }.filter { $0.path == path }.compactMap { try? JSONSerialization.jsonObject(with: $0.body) as? [String: Any] }
     }
+
+    /// Every address asked and every body sent, in one text.
+    var everything: String { lock.withLock { asked }.map { $0.path + " " + String(decoding: $0.body, as: UTF8.self) }.joined(separator: "\n") }
 
     func tell(_ name: String, _ data: String) {
         for stream in lock.withLock({ streams }) { stream.send(content: Data("event: \(name)\ndata: \(data)\n\n".utf8), completion: .idempotent) }

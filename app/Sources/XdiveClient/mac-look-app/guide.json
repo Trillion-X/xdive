@@ -1,0 +1,8 @@
+{
+  "_about": "The cursor with which xdive shows somebody something, in the first minute and in every tour (XdiveApp/GuideCursor.swift). colour: its own. x and y: from the middle of its icon to where it stands when it means nothing in particular. beside: how far from what it points at. edge: how near its card comes to the edges of the screen.",
+  "colour": "canopy",
+  "x": -170,
+  "y": 84,
+  "beside": 14,
+  "edge": 20
+}

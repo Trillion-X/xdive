@@ -12,13 +12,13 @@ enum SettingsHelpCatalog {
     static let screenLook = SettingHelpContent(
         id: "settings.screen-look",
         title: "Screen Look",
-        summary: "Changes the color palette across your menu bar popover, Settings, onboarding, and on-screen overlays right away."
+        summary: "Changes the color palette in the menu bar popover, in Settings and on your screen right away."
     )
 
     static let agentAvatars = SettingHelpContent(
         id: "settings.agent-avatars",
         title: "Agent avatars",
-        summary: "Picks the visual style for every AI teammate across your menu bar, floating cursors, and shared layers — all loaded from your unified avatar style library."
+        summary: "Where your AIs get their characters from. To change one of them, right-click its cursor and choose Character."
     )
 
     static let inputMode = SettingHelpContent(
@@ -56,6 +56,12 @@ enum SettingsHelpCatalog {
 
     static let showBuddy = floatingVoiceOrb
 
+    static let showWhoJoins = SettingHelpContent(
+        id: "settings.show-who-joins",
+        title: "Show who joins",
+        summary: "A small card shows each AI that joins, with its chat and its app. Many at once are one card. The bell lists them either way."
+    )
+
     static let followCursor = SettingHelpContent(
         id: "settings.follow-cursor",
         title: "Follow my cursor when idle",
@@ -65,7 +71,7 @@ enum SettingsHelpCatalog {
     static let drawingOn = SettingHelpContent(
         id: "settings.drawing-on",
         title: "Draw on screen",
-        summary: "Lets xdive place boxes, arrows, numbered steps, and written notes directly on your screen. Press Esc to clear them, click a mark's × button, or right-click to erase it."
+        summary: "Lets your AIs circle, point and write on your screen to show you something. One Esc takes their marks off."
     )
 
     static let modelSeesDrawings = SettingHelpContent(
@@ -341,7 +347,7 @@ final class SettingsNavigationState: ObservableObject {
 struct SettingsView: View {
     enum Pane: String, CaseIterable, Identifiable {
         case general = "General"
-        case layers = "Layers"
+        case screen = "On your screen"
         case sharing = "Sharing"
         case history = "History"
         case profiles = "Profiles"
@@ -355,12 +361,12 @@ struct SettingsView: View {
 
         var id: String { rawValue }
 
-        var address: String { "screen:xdive/pane-\(rawValue.lowercased())" }
+        var address: String { "screen:xdive/pane-\(rawValue.lowercased().replacingOccurrences(of: " ", with: "-"))" }
 
         var iconSymbol: String {
             switch self {
             case .general: return "gearshape.fill"
-            case .layers: return "square.3.layers.3d"
+            case .screen: return "scribble.variable"
             case .sharing: return "rectangle.on.rectangle"
             case .history: return "clock.arrow.circlepath"
             case .profiles: return "person.crop.circle.fill"
@@ -377,7 +383,7 @@ struct SettingsView: View {
         var badgeTone: TactileIconBadge.Tone {
             switch self {
             case .general: return .graphite
-            case .layers: return .cobalt
+            case .screen: return .cobalt
             case .sharing: return .emerald
             case .history: return .teal
             case .profiles: return .cobalt
@@ -395,7 +401,7 @@ struct SettingsView: View {
         var subtitle: String {
             switch self {
             case .general: return "Appearance, avatars, and how xdive behaves on this computer."
-            case .layers: return "Switch, solo, and organize live layers on screen."
+            case .screen: return "What you and your AIs drew, stuck and wrote on top of your apps."
             case .sharing: return "Share your screen, a display, or one app, and choose who can join."
             case .history: return "Recent tasks, steps, and timings from this computer."
             case .profiles: return "Voiceprint, face, silent speech, and custom gestures."
@@ -413,9 +419,9 @@ struct SettingsView: View {
         var searchKeywords: [String] {
             switch self {
             case .general:
-                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "tour"]
-            case .layers:
-                return ["layers", "space layers", "solo", "hide", "show", "canvas", "stack", "nest", "drawing toolbar"]
+                return ["general", "appearance", "screen look", "screen looks", "palette", "color", "theme", "trillion", "midnight", "dreamcut", "ocean", "forest", "sunset", "lavender", "slate", "avatar", "avatars", "dimensional", "globs", "characters", "custom", "create your own", "pack", "notion", "geometric", "shapes", "vrm", "3d", "seed-san", "input mode", "speed", "floating", "voice orb", "orb", "pill", "buddy", "cursor", "drawing", "startup", "login", "updates", "onboarding", "show me round", "bring in another ai", "setup", "tour"]
+            case .screen:
+                return ["screen", "draw", "drawings", "drawing toolbar", "stickers", "gifs", "memes", "pictures", "paste", "notes", "marks", "layers", "canvas", "solo", "only", "hide", "show", "erase", "clear"]
             case .sharing:
                 return ["sharing", "share screen", "screen share", "viewer link", "join", "collaborate"]
             case .history:
@@ -544,7 +550,6 @@ struct SettingsView: View {
                 detailContent(for: pane) { isScrolled in
                     if isScrolled { scrolledPanes.insert(pane) } else { scrolledPanes.remove(pane) }
                 }
-                .toggleStyle(CanopySwitch())
                 .tint(P.canopy)
             }
             .ignoresSafeArea(.container, edges: .top)
@@ -605,7 +610,7 @@ struct SettingsView: View {
     ) -> some View {
         let screens = ScreenOpener()
         screens.finished("screen:xdive/pane-general") { SettingsGeneralPane(state: state, onCompactTitleChange: onCompactTitleChange) }
-        screens.finished("screen:xdive/pane-layers") { SpaceLayersView(state: state, onCompactTitleChange: onCompactTitleChange) }
+        screens.finished("screen:xdive/pane-on-your-screen") { OnYourScreenPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-sharing") { LiveSurfaceShareView(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-history") { SettingsHistoryPane(state: state, onCompactTitleChange: onCompactTitleChange) }
         screens.finished("screen:xdive/pane-profiles") {
@@ -628,13 +633,15 @@ struct SettingsView: View {
             SettingsPrivacyPane(state: state, capabilities: capabilities, onCompactTitleChange: onCompactTitleChange)
         }
         screens.finished("screen:xdive/pane-about") { SettingsAboutPane(state: state, onCompactTitleChange: onCompactTitleChange) }
-        return screens.view(selectedPane.address)
+        return screens.marked(selectedPane.address)
     }
 }
 
 // MARK: - General
 
 struct SettingsGeneralPane: View {
+    /// The words that call another AI are on the pasteboard.
+    @ViewState private var hasCopied = false
     /// None of the three to pick from is Preview, so without this line nothing would say why AIs only plan.
     static func whyNothingIsClicked(in mode: InputMode) -> String? {
         mode == .dryRun ? "AIs can't click or type right now. Choose Keep mouse to let them." : nil
@@ -677,7 +684,7 @@ struct SettingsGeneralPane: View {
 
                 SettingsGroupCard {
                     SettingsRow(title: "Theme") {
-                        SettingsSegmentedControl(
+                        ScreenLookSegmentedControl(
                             selection: $state.appearanceMode,
                             options: [
                                 (.system, "System"),
@@ -710,7 +717,7 @@ struct SettingsGeneralPane: View {
                     title: "Action speed",
                     help: SettingsHelpCatalog.actionSpeed
                 ) {
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: Binding(
                             get: { ActionSpeedPreset(speed: state.speed) },
                             set: { state.speed = $0.speedValue }
@@ -732,6 +739,12 @@ struct SettingsGeneralPane: View {
                 )
 
                 SettingsToggleRow(
+                    title: "Show who joins",
+                    help: SettingsHelpCatalog.showWhoJoins,
+                    isOn: $state.showsWhoJoins
+                )
+
+                SettingsToggleRow(
                     title: "Follow my cursor when idle",
                     help: SettingsHelpCatalog.followCursor,
                     isOn: $state.followCursor
@@ -742,26 +755,12 @@ struct SettingsGeneralPane: View {
                         .disabled(!state.hasCustomFloatingPillOffset)
                         .accessibilityHint("Moves the floating listening pill back to its default screen position.")
                 }
-            }
-
-            SettingsSection(title: "Drawing on screen") {
-                SettingsToggleRow(
-                    title: "Let xdive draw on my screen",
-                    help: SettingsHelpCatalog.drawingOn,
-                    isOn: $state.drawingOn
-                )
-
-                SettingsToggleRow(
-                    title: "Let the model see its drawings",
-                    help: SettingsHelpCatalog.modelSeesDrawings,
-                    isOn: $state.drawingsVisible
-                )
 
                 SettingsRow(
                     title: "Pointer speed",
                     help: SettingsHelpCatalog.pointerSpeed
                 ) {
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: $state.cursorSpeed,
                         options: [
                             (Theme.Buddy.Speed.slow, "Slow"),
@@ -777,23 +776,18 @@ struct SettingsGeneralPane: View {
             startupSection
 
             SettingsSection(title: "Setup") {
-                SettingsRow(title: "Onboarding") {
-                    ScreenLookTactileButton(title: "Run again", variant: .secondary) { state.runOnboarding() }
-                        .accessibilityHint("Opens the first-run setup from the start. Your settings and consent stay.")
+                SettingsRow(title: "Show me round again") {
+                    ScreenLookTactileButton(title: "Start", variant: .secondary) { state.showMeRound() }
+                        .accessibilityHint("xdive comes out of its icon and shows you round. Your settings stay.")
                 }
-                SettingsRow(title: "Guided tour", subtitle: state.momentTourNote) {
-                    HStack(spacing: ScreenLookControlMetrics.gap) {
-                        ScreenLookTactileButton(title: "Walk me through this", variant: .secondary) {
-                            Task { await state.startMomentTour() }
-                        }
-                        .disabled(state.isStartingMomentTour)
-                        .accessibilityHint("Builds a live walkthrough tailored to what is on your screen right now.")
-
-                        ScreenLookTactileButton(title: "Start tour", variant: .secondary) { state.openInteractiveGuide() }
-                            .accessibilityHint("Starts the interactive guided walkthrough.")
+                SettingsRow(title: "Bring in another AI", subtitle: "Paste one line into a chat with it. Its cursor shows up here and says hi.") {
+                    ScreenLookTactileButton(title: hasCopied ? "Copied" : "Copy the line", variant: .secondary) {
+                        hasCopied = XdiveDataRegistry.callPrompt().map(state.pasteboard.write) ?? false
                     }
                 }
             }
+
+            ToursSection(tours: state.tours, start: { state.startTour($0) })
         }
     }
 
@@ -865,7 +859,7 @@ struct SettingsSafetyPane: View {
                     title: "Pointer tolerance",
                     help: SettingsHelpCatalog.pointerTolerance
                 ) {
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: $state.pointerTolerance,
                         options: PointerTolerance.allCases.map { ($0, $0.title) },
                         accessibilityLabel: "Pointer tolerance"
@@ -1055,16 +1049,13 @@ struct SettingsModelsPane: View {
                     }
                 }
             }
-            SettingsRow(title: "Provider") {
+            SettingsRow(title: "Provider", subtitle: state.provider == "Local" ? BrainLaunch.localPullHint(model: state.model) : nil) {
                 HStack(spacing: 8) {
                     ProviderLogoView(provider: state.provider, size: 16)
                     ScreenLookDropdown(
                         selection: Binding(get: { state.provider }, set: { name in
                             editingCustomModel = false
-                            state.provider = name
-                            let nextModel = ModelChoice.preselectedModel(provider: name)
-                            state.model = nextModel
-                            state.brainSettingsChanged()
+                            state.chooseModel(name)
                         }),
                         options: providerOptions,
                         placeholder: "Choose provider",
@@ -1205,7 +1196,7 @@ struct SettingsPrivacyPane: View {
                     subtitle: state.sendingText,
                     help: SettingsHelpCatalog.shareScope
                 ) {
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: $state.captureMode,
                         options: [
                             (CaptureMode.screen, "Whole screen"),
@@ -1650,22 +1641,22 @@ struct SettingsVoicePane: View {
                     .task { serverVoices = await VoiceServerSpeech.voices() }
                 }
 
-                ScreenLookSliderRow(
-                    title: "Speech rate",
-                    value: Binding(
-                        get: { state.voiceRate },
-                        set: { rate in
-                            state.voiceRate = rate
-                            // Map 0...1 UI slider to 0.75...1.35 Kokoro speed
-                            state.syncVoiceSettings(speechRate: 0.75 + (rate * 0.60))
-                        }
-                    ),
-                    range: 0...1,
-                    minLabel: "Slow",
-                    maxLabel: "Fast",
-                    sliderWidth: 140,
-                    accessibilityLabel: "Speech rate"
-                )
+                SettingsRow(title: "Speech rate") {
+                    ScreenLookSliderRow(
+                        value: Binding(
+                            get: { state.voiceRate },
+                            set: { rate in
+                                state.voiceRate = rate
+                                // Map 0...1 UI slider to 0.75...1.35 Kokoro speed
+                                state.syncVoiceSettings(speechRate: 0.75 + (rate * 0.60))
+                            }
+                        ),
+                        minLabel: "Slow",
+                        maxLabel: "Fast",
+                        sliderWidth: 140,
+                        accessibilityLabel: "Speech rate"
+                    )
+                }
                 .disabled(!state.voiceOn)
 
                 SettingsRow(title: "Test voice") {
@@ -1719,7 +1710,7 @@ struct SettingsAboutPane: View {
         SettingsPaneScroll(pane: .about, onCompactTitleChange: onCompactTitleChange) {
             SettingsGroupCard {
                 HStack(spacing: 12) {
-                    DropMark(size: 36)
+                    XdiveMark(size: 36)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("xdive")
                             .font(.system(size: 15, weight: .semibold))
@@ -1779,7 +1770,7 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
                     isOn: Binding(get: { state.voiceLocal }, set: { on in state.setVoiceLocal(on) })
                 )
 
-                ScreenLookSettingsRow(
+                SettingsRow(
                     title: "Recognition language",
                     help: SettingsHelpCatalog.voiceLanguage
                 ) {
@@ -1802,7 +1793,7 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
             if models.available {
                 SettingsSection(title: "Models on this computer") {
                     if models.needsRuntime {
-                        ScreenLookSettingsRow(
+                        SettingsRow(
                             title: "On-device speech runtime",
                             subtitle: "Reinstall xdive to add it"
                         ) {
@@ -1830,7 +1821,7 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
             return models.removalErrors[m.id]
         }()
 
-        return ScreenLookSettingsRow(
+        return SettingsRow(
             title: m.name,
             subtitle: errorLine ?? m.size,
             subtitleColor: errorLine != nil ? P.cutaway : P.ink3,
@@ -1855,7 +1846,7 @@ private struct VoiceSpeechPrivacyAndModelsSection: View {
                     }
                 case .ready:
                     if state.speechModel == m.id {
-                        ScreenLookBadgePill(text: "In use", tone: P.landed)
+                        StatusPill("In use", tone: P.landed)
                     }
                     ScreenLookTactileButton(title: "Remove", variant: .destructive) {
                         if state.speechModel == m.id { state.speechModel = "" }
@@ -2108,152 +2099,10 @@ struct SettingsSection<Content: View>: View {
     }
 }
 
-/// Canonical Settings row inside `SettingsGroupCard`:
-/// uniform `16pt` left and right padding, `10pt` vertical padding, `44pt` min height,
-/// clean 1-line title + optional `?` help popover button, and right-aligned control slot.
-/// Zero hover background mutation on non-clickable rows, zero nested card boxes!
-struct SettingsRow<Trailing: View>: View {
-    let title: String
-    var subtitle: String? = nil
-    var subtitleColor: Color = P.ink3
-    var help: SettingHelpContent? = nil
-    @ViewBuilder let trailing: () -> Trailing
-
-    var body: some View {
-        ScreenLookSettingsRow(
-            title: title,
-            subtitle: subtitle,
-            subtitleColor: subtitleColor,
-            help: help,
-            trailing: trailing
-        )
-    }
-}
-
-/// Canonical toggle row reusing `SettingsRow` + `CanopySwitchTrack`.
-struct SettingsToggleRow: View {
-    let title: String
-    var subtitle: String? = nil
-    var help: SettingHelpContent? = nil
-    @Binding var isOn: Bool
-
-    var body: some View {
-        SettingsRow(title: title, subtitle: subtitle, help: help) {
-            Button {
-                isOn.toggle()
-            } label: {
-                CanopySwitchTrack(isOn: isOn)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(title)
-            .accessibilityValue(isOn ? "On" : "Off")
-        }
-    }
-}
-
-/// Canonical tactile segmented picker aligned to `PrimaryButton` / `SecondaryButton` height (`28pt`)
-/// and exact `16pt` right-edge alignment inside `SettingsRow`:
-/// - Selected thumb wears `TactileButtonFace(primary: false)` (pure `#FFFFFF` + neutral-gray bevel in Light mode)
-/// - Track sits flush with zero AppKit `NSSegmentedControl` bezel overhang and zero nested gray row wrapper.
-struct SettingsSegmentedControl<Selection: Hashable>: View {
-    @Binding var selection: Selection
-    let options: [(value: Selection, label: String)]
-    var accessibilityLabel: String = ""
-
-    @ViewState private var hovered: Selection?
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.isEnabled) private var isEnabled
-
-    var body: some View {
-        let isDark = colorScheme == .dark
-        let trackInset: CGFloat = 2
-        let trackShape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-
-        HStack(spacing: 2) {
-            ForEach(Array(options.enumerated()), id: \.offset) { _, option in segment(option) }
-        }
-        .padding(trackInset)
-        .frame(height: TactileButtonStyle.height)
-        .background(
-            trackShape.fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
-        )
-        .overlay(
-            trackShape.strokeBorder(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.06), lineWidth: 0.5)
-        )
-        .opacity(isEnabled ? 1.0 : 0.5)
-        .animation(Theme.Motion.snappy, value: selection)
-    }
-
-    private func segment(_ option: (value: Selection, label: String)) -> some View {
-        let thumbRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 2)
-        let over: Color = colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)
-        let ink: Color = selection == option.value ? P.ink : P.ink2
-        let isSelected = selection == option.value
-        let isHovered = hovered == option.value
-        return Button {
-            withAnimation(Theme.Motion.snappy) {
-                selection = option.value
-            }
-        } label: {
-            Text(option.label)
-                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(ink)
-                .lineLimit(1)
-                .frame(maxWidth: .infinity)
-                .frame(height: 24)
-                .background {
-                    if isSelected {
-                        TactileButtonFace(primary: false, pressed: false, cornerRadius: thumbRadius)
-                    } else if isHovered && isEnabled {
-                        RoundedRectangle(cornerRadius: thumbRadius, style: .continuous)
-                            .fill(over)
-                    }
-                }
-                .contentShape(RoundedRectangle(cornerRadius: thumbRadius, style: .continuous))
-        }
-        .buttonStyle(TactilePressStyle())
-        .onHover { over in
-            hovered = over ? option.value : (hovered == option.value ? nil : hovered)
-        }
-        .accessibilityLabel("\(accessibilityLabel): \(option.label)")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-}
-
-/// Compact flat/subtle tactile stepper (`3 s  −  +`) built on `ScreenLookTactileButton`.
-struct SettingsStepperControl: View {
-    @Binding var value: Int
-    let range: ClosedRange<Int>
-    let valueText: String
-    var accessibilityLabel: String = ""
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(valueText)
-                .font(T.mono.monospacedDigit())
-                .foregroundStyle(P.ink2)
-                .frame(minWidth: 32, alignment: .trailing)
-
-            ScreenLookTactileButton(
-                symbol: "minus",
-                variant: .subtle,
-                minWidth: 26,
-                accessibilityLabelText: "Decrease \(accessibilityLabel)"
-            ) {
-                if value > range.lowerBound { value -= 1 }
-            }
-            .disabled(value <= range.lowerBound)
-
-            ScreenLookTactileButton(
-                symbol: "plus",
-                variant: .subtle,
-                minWidth: 26,
-                accessibilityLabelText: "Increase \(accessibilityLabel)"
-            ) {
-                if value < range.upperBound { value += 1 }
-            }
-            .disabled(value >= range.upperBound)
-        }
+extension SettingsToggleRow {
+    /// The shared switch row, with a setting's help behind its question mark.
+    init(title: String, subtitle: String? = nil, help: SettingHelpContent, isOn: Binding<Bool>) {
+        self.init(title: title, subtitle: subtitle, help: AnyView(SettingHelpButton(help)), isOn: isOn)
     }
 }
 
@@ -2330,23 +2179,9 @@ private struct HarnessesAndBYOModelsSection: View {
                                 HStack(spacing: 5) {
                                     ProviderLogoView(provider: preset.id, size: 12)
                                     Text(preset.name)
-                                        .font(T.caption)
-                                        .foregroundStyle(active ? P.ink : P.ink2)
                                 }
-                                .padding(.horizontal, 9)
-                                .frame(height: 26)
-                                .background(
-                                    Group {
-                                        if active {
-                                            TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                                        } else {
-                                            RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                                                .fill(P.glassWell)
-                                        }
-                                    }
-                                )
                             }
-                            .buttonStyle(TactilePressStyle())
+                            .buttonStyle(ChipFilterStyle(chosen: active))
                         }
                     }
                 }
@@ -3055,7 +2890,7 @@ struct AvatarStylePickerRow: View {
     var overrideSelection: AvatarStylePreference? = nil
     var registry: AvatarStyleRegistry = .shared
 
-    private var activeStyle: AvatarStylePreference {
+    private var activeStyle: AvatarStylePreference? {
         overrideSelection ?? styleStore.style
     }
 
@@ -3082,16 +2917,10 @@ struct AvatarStylePickerRow: View {
             .padding(.horizontal, Theme.Space.s4)
 
             LazyVGrid(columns: gridColumns, spacing: 10) {
+                AvatarStyleOptionCard(definition: nil, families: displayedStyles, selected: activeStyle == nil) { choose(nil) }
                 ForEach(displayedStyles) { definition in
-                    let isSelected = definition.matches(activeStyle)
-                    AvatarStyleOptionCard(
-                        definition: definition,
-                        selected: isSelected
-                    ) {
-                        withAnimation(Theme.Motion.snappy) {
-                            styleStore.style = definition.preference
-                        }
-                    }
+                    let isSelected = activeStyle.map(definition.matches) ?? false
+                    AvatarStyleOptionCard(definition: definition, selected: isSelected) { choose(definition.preference) }
                 }
 
                 CreateCustomAvatarsCard()
@@ -3102,6 +2931,10 @@ struct AvatarStylePickerRow: View {
                 await Task.detached { [styleStore] in styleStore.refreshAvailableStyles() }.value
             }
         }
+    }
+
+    private func choose(_ style: AvatarStylePreference?) {
+        withAnimation(Theme.Motion.snappy) { styleStore.style = style }
     }
 }
 
@@ -3200,25 +3033,30 @@ struct CreateCustomAvatarsCard: View {
 }
 
 private struct AvatarStyleOptionCard: View {
-    let definition: AvatarStyleDefinition
+    /// Nil: a character from any of the families.
+    let definition: AvatarStyleDefinition?
+    var families: [AvatarStyleDefinition] = []
     let selected: Bool
     let action: () -> Void
 
     @ViewState private var hovered = false
 
+    private var title: String { definition?.title ?? "Every family" }
+    private var subtitle: String { definition?.subtitle ?? "Each AI has its own, from any of them" }
+
     var body: some View {
         Button(action: action) {
             VStack(spacing: Theme.Space.s8) {
-                previewTrio
+                Group { if let definition { previewTrio(definition) } else { oneOfEach } }
                     .frame(height: 48)
                     .frame(maxWidth: .infinity)
 
                 VStack(spacing: 2) {
-                    Text(definition.title)
+                    Text(title)
                         .font(.system(size: 12.5, weight: selected ? .semibold : .medium))
                         .foregroundStyle(selected ? P.ink : P.ink2)
                         .lineLimit(1)
-                    Text(definition.subtitle)
+                    Text(subtitle)
                         .font(.system(size: 10.5))
                         .foregroundStyle(P.ink3)
                         .lineLimit(1)
@@ -3232,12 +3070,29 @@ private struct AvatarStyleOptionCard: View {
         }
         .buttonStyle(TactilePressStyle())
         .onHover { hovered = $0 }
-        .accessibilityLabel("\(definition.title): \(definition.subtitle)")
+        .accessibilityLabel("\(title): \(subtitle)")
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
+    /// Three of them, each from another family.
+    private var oneOfEach: some View {
+        HStack(alignment: .bottom, spacing: 8) {
+            ForEach(Array(families.filter { $0.kind == .imagePack && !$0.everyEmoji }.prefix(3).enumerated()), id: \.element.id) { place, family in
+                LivingActorAvatar(
+                    actorId: ImagePackAvatarRenderer.previewAvatars(for: family, preferredStems: [], count: place + 1).last ?? family.id,
+                    size: place == 1 ? 40 : 30,
+                    speaking: false,
+                    showCornerBadge: false,
+                    lookOverride: CGPoint(x: 0.25 * Double(1 - place), y: -0.04),
+                    styleOverride: family.preference,
+                    definitionOverride: family
+                )
+            }
+        }
+    }
+
     @ViewBuilder
-    private var previewTrio: some View {
+    private func previewTrio(_ definition: AvatarStyleDefinition) -> some View {
         switch definition.kind {
         case .illustratedCharacter:
             HStack(alignment: .bottom, spacing: 8) {
@@ -3541,7 +3396,7 @@ struct SettingsHarnessesPane: View {
         isLoadingSelection = false
     }
 
-    // MARK: - Section 1: Selected Harnesses (Onboarding-parity multi-select)
+    // MARK: - Section 1: Selected Harnesses (multi-select)
 
     private var selectedHarnessesSection: some View {
         SettingsSection(title: "Selected harnesses") {
@@ -3572,7 +3427,7 @@ struct SettingsHarnessesPane: View {
                     ForEach(detectedItems) { item in
                         let isOn = selectedIDs.contains(item.id)
                         HStack(spacing: Theme.Space.s12) {
-                            ProviderLogoView(provider: item.provider ?? item.id, size: 17)
+                            ProviderLogoView(provider: item.id, maker: item.provider, size: 17)
                                 .frame(width: 24, height: 24)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.name)
@@ -3689,27 +3544,13 @@ struct SettingsHarnessesPane: View {
 
     private func kindFilterChip(kind: String?, label: String) -> some View {
         let isSelected = activeKindFilter == kind
-        return Button {
+        return Button(label) {
             withAnimation(Theme.Motion.snappy) {
                 activeKindFilter = kind
                 navigation.harnessKindFilter = kind
             }
-        } label: {
-            Text(label)
-                .font(.system(size: 11.5, weight: isSelected ? .semibold : .medium))
-                .foregroundStyle(isSelected ? P.ink : P.ink2)
-                .padding(.horizontal, 10)
-                .frame(height: 26)
-                .background {
-                    if isSelected {
-                        TactileButtonFace(primary: false, pressed: false, cornerRadius: Theme.Radius.chip)
-                    } else {
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                            .fill(P.glassWell)
-                    }
-                }
         }
-        .buttonStyle(TactilePressStyle())
+        .buttonStyle(ChipFilterStyle(chosen: isSelected))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
@@ -3720,7 +3561,7 @@ struct SettingsHarnessesPane: View {
 
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: Theme.Space.s12) {
-                ProviderLogoView(provider: item.provider ?? item.id, size: 17)
+                ProviderLogoView(provider: item.id, maker: item.provider, size: 17)
                     .frame(width: 24, height: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(item.name)
@@ -3804,7 +3645,7 @@ struct SettingsHarnessesPane: View {
                     .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(P.ink)
                 Spacer(minLength: 8)
-                SettingsSegmentedControl(
+                ScreenLookSegmentedControl(
                     selection: $contextModeDraft,
                     options: [
                         ("none", "None (0 bytes)"),

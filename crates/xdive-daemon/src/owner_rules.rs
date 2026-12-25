@@ -38,6 +38,12 @@ fn says(label: &str, phrase: &str) -> bool {
     words(label).contains(&words(phrase))
 }
 
+/// Whether Return sends what stands in a field that is called this.
+pub fn return_sends(field: &str, with_cmd: bool) -> bool {
+    let is = |row: &str| data()["return_sends"][row].as_array().into_iter().flatten().filter_map(Value::as_str).any(|words| says(field, words));
+    !is("never") && if with_cmd { is("alone") || is("with_cmd") } else { is("alone") && !is("with_cmd") }
+}
+
 /// A button that sends a message and pays nothing. Return in a chat presses it all the time.
 pub fn only_sends(label: &str) -> bool {
     let is = |kind: &str| data()["kinds"][kind].as_array().into_iter().flatten().filter_map(Value::as_str).any(|word| says(label, word));

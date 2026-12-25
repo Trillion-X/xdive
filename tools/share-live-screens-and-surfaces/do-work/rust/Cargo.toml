@@ -3,7 +3,7 @@ name = "surface-bridge-engine"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
-description = "Pixel-locked normalized <-> display <-> tile coordinate algebra, fail-closed ACL & control approval evaluator, overlay draw-line translator, SSE/control framing state machine, and Unix control-socket bridge for share-live-screens-and-surfaces"
+description = "Pixel-locked normalized <-> display <-> tile coordinate algebra, fail-closed ACL & control approval evaluator, overlay draw-line translator, room item sealing (HKDF + AES-256-GCM), SSE framing state machine and room event stream, used by xdive-daemon"
 
 [lib]
 name = "surface_bridge_engine"
@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+ring = "0.17"
 
 [dev-dependencies]
 tempfile = "3"

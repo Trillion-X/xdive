@@ -3,7 +3,7 @@ import SwiftUI
 
 /// A self-contained backdrop for overlay demos and screenshots: an Altitude
 /// sky with a small search card, so captures never include the user's own
-/// windows. Used by `xdive-client overlay-demo` and the app's onboarding preview.
+/// windows. Used by `xdive-client overlay-demo`.
 public struct DemoStageView: View {
     @ObservedObject var card: DemoCard
     public init(card: DemoCard) { self.card = card }

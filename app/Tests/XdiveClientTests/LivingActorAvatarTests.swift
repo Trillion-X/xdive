@@ -273,7 +273,7 @@ import Testing
 
         // Isolated store instance: no cross-test global state contention
         let store = AvatarStyleStore(defaults: isolated)
-        #expect(store.style == .notion)
+        #expect(store.style == nil)
 
         store.style = .globs
         #expect(AvatarStylePreference.load(from: isolated) == .globs)
@@ -284,6 +284,8 @@ import Testing
 
         reloaded.style = .notion
         #expect(AvatarStylePreference.load(from: isolated) == .notion)
+        reloaded.style = nil
+        #expect(AvatarStylePreference.load(from: isolated) == nil && AvatarStyleStore(defaults: isolated).style == nil)
 
         // Explicit overrides take precedence on LivingActorAvatar
         let avatarExplicitGlobs = LivingActorAvatar(actorId: "Neon", size: 22, styleOverride: .globs)
@@ -337,10 +339,10 @@ import Testing
 
     @MainActor
     @Test func actorIdentityStackRendersQwenPurpleOverlappingSecondCircleWithIdenticalGeometry() throws {
-        // Explicit "qwen" and Qwen4 MLX model IDs must resolve the supplemental Qwen badge
+        // Explicit "qwen" and Qwen4 MLX model IDs must resolve the shared Qwen logo
         // with the exact same 2-circle overlapping width as Claude/Antigravity/OpenAI.
         let qwenStack = ActorIdentityStack(actorId: "Coordinator", size: 22, status: .idle, provider: "qwen")
-        #expect(qwenStack.resolvedSupplementalBrand == .qwen)
+        #expect(qwenStack.resolvedBrand == ProviderBrand("qwen"))
         #expect(qwenStack.hasProviderBadge == true)
         #expect(qwenStack.totalWidth == 37)
 
@@ -351,7 +353,7 @@ import Testing
             speechLevel: 0.5,
             provider: "mlx-community/Qwen4-35B-A3B-4bit"
         )
-        #expect(qwenModelStack.resolvedSupplementalBrand == .qwen)
+        #expect(qwenModelStack.resolvedBrand == ProviderBrand("qwen"))
         #expect(qwenModelStack.hasProviderBadge == true)
         #expect(qwenModelStack.totalWidth == 44)
 

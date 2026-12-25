@@ -328,6 +328,21 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
     public var leaveGraceMs: Int
     public private(set) var lastClosedAt: Date?
 
+    /// How the app draws a panel and its triangle around what is in it.
+    public var surface: ScreenLookPopoverSurface = ScreenLookHoverPopoverGroup.plainSurface
+    /// Off in tests, so their panels never reach the person's screen.
+    public var ordersPanelFront = true
+    /// Events the panels act as if they never got, such as input the app typed or clicked itself.
+    public var ignoresEvent: @MainActor (NSEvent) -> Bool = { _ in false }
+
+    /// The system's material and a hairline, for an app that gives no surface of its own.
+    public static let plainSurface: ScreenLookPopoverSurface = { content, shape in
+        AnyView(content
+            .background(.regularMaterial)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)))
+    }
+
     internal var nowProvider: () -> Date
 
     private struct Registration {
@@ -557,6 +572,9 @@ public final class ScreenLookHoverPopoverGroup: ObservableObject {
 
 // MARK: - Borderless Liquid Glass Hover Popover Panel
 
+/// Draws one panel: its padded content, and the fill and edge of the shape that holds its triangle.
+public typealias ScreenLookPopoverSurface = @MainActor (AnyView, PopoverBubbleShape) -> AnyView
+
 @MainActor
 private final class HoverPopoverRenderModel: ObservableObject {
     @Published var arrowEdge: PopoverArrowEdge = .top
@@ -568,6 +586,7 @@ private final class HoverPopoverRenderModel: ObservableObject {
 
 private struct HoverPopoverBubbleChrome: View {
     @ObservedObject var model: HoverPopoverRenderModel
+    let surface: ScreenLookPopoverSurface
     let onHoverChanged: (Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -596,13 +615,7 @@ private struct HoverPopoverBubbleChrome: View {
             arrowEdge: model.arrowEdge.swiftUIEdge
         )
         let shouldReduceMotion = reduceMotion || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        model.bodyContent
-            .padding(contentInsets)
-            .background(.regularMaterial)
-            .clipShape(shape)
-            .overlay(
-                shape.strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.75)
-            )
+        surface(AnyView(model.bodyContent.padding(contentInsets)), shape)
             .scaleEffect(
                 shouldReduceMotion ? 1.0 : (model.isVisible ? 1.0 : 0.96),
                 anchor: model.caretAnchor
@@ -630,7 +643,11 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
     public var safeCorridorBuffer: CGFloat = 6
     public var watchdogIntervalMs: Int = 100
     public var leaveGraceMs: Int = 220
+    public var surface: ScreenLookPopoverSurface = ScreenLookHoverPopoverGroup.plainSurface
+    public var ordersFront = true
+    public var ignoresEvent: @MainActor (NSEvent) -> Bool = { _ in false }
 
+    private var isShowing = false
     private let renderModel = HoverPopoverRenderModel()
     private var watchdogTask: Task<Void, Never>?
     private var outsideSince: Date?
@@ -683,6 +700,11 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
         if let globalClickMonitor {
             NSEvent.removeMonitor(globalClickMonitor)
         }
+    }
+
+    public override func sendEvent(_ event: NSEvent) {
+        if ignoresEvent(event) { return }
+        super.sendEvent(event)
     }
 
     public override func cancelOperation(_ sender: Any?) {
@@ -747,18 +769,7 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
         renderModel.arrowEdge = preferredArrowEdge
         renderModel.bodyContent = AnyView(content())
 
-        let chrome = HoverPopoverBubbleChrome(
-            model: renderModel,
-            onHoverChanged: { [weak self] hovering in
-                guard let self else { return }
-                if hovering {
-                    self.safeCorridorExitPoint = nil
-                    self.outsideSince = nil
-                }
-                self.onPointerHoverChanged?(hovering)
-            }
-        )
-
+        let chrome = makeChrome()
         let placement = measureAndComputePlacement(for: chrome)
         renderModel.arrowEdge = placement.arrowEdge
         renderModel.arrowOffset = placement.arrowOffset
@@ -774,12 +785,17 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
 
         configurePopoverWindowProperties()
         setFrame(placement.frame, display: true)
-        orderFrontRegardless()
+        isShowing = true
+        if ordersFront { orderFrontRegardless() }
 
         if !shouldReduceMotion {
             DispatchQueue.main.async { [weak self] in
                 self?.renderModel.isVisible = true
             }
+        }
+        // The window's shadow follows what is drawn, and little is drawn yet while the panel scales in.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.invalidateShadow()
         }
 
         installOutsideClickMonitors()
@@ -789,10 +805,26 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
     /// Updates live SwiftUI content while the panel is already visible and refits its anchored frame.
     @MainActor
     public func updateContent<Content: View>(@ViewBuilder _ content: () -> Content) {
-        guard isVisible else { return }
+        guard isShowing else { return }
         renderModel.bodyContent = AnyView(content())
-        let chrome = HoverPopoverBubbleChrome(
+        let placement = measureAndComputePlacement(for: makeChrome())
+        renderModel.arrowEdge = placement.arrowEdge
+        renderModel.arrowOffset = placement.arrowOffset
+        renderModel.caretAnchor = placement.caretAnchor
+        if abs(placement.frame.width - frame.width) > 1
+            || abs(placement.frame.height - frame.height) > 1
+            || abs(placement.frame.minX - frame.minX) > 1
+            || abs(placement.frame.minY - frame.minY) > 1 {
+            setFrame(placement.frame, display: true)
+            invalidateShadow()
+        }
+    }
+
+    @MainActor
+    private func makeChrome() -> HoverPopoverBubbleChrome {
+        HoverPopoverBubbleChrome(
             model: renderModel,
+            surface: surface,
             onHoverChanged: { [weak self] hovering in
                 guard let self else { return }
                 if hovering {
@@ -802,16 +834,6 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
                 self.onPointerHoverChanged?(hovering)
             }
         )
-        let placement = measureAndComputePlacement(for: chrome)
-        renderModel.arrowEdge = placement.arrowEdge
-        renderModel.arrowOffset = placement.arrowOffset
-        renderModel.caretAnchor = placement.caretAnchor
-        if abs(placement.frame.width - frame.width) > 1
-            || abs(placement.frame.height - frame.height) > 1
-            || abs(placement.frame.minX - frame.minX) > 1
-            || abs(placement.frame.minY - frame.minY) > 1 {
-            setFrame(placement.frame, display: true)
-        }
     }
 
     @MainActor
@@ -849,6 +871,7 @@ public final class ScreenLookHoverPopoverPanel: KeyablePanel {
         safeCorridorExitPoint = nil
         removeOutsideClickMonitors()
         renderModel.isVisible = false
+        isShowing = false
         orderOut(nil)
     }
 
@@ -1062,9 +1085,8 @@ private final class ScreenLookHoverPopoverInstanceController: ObservableObject {
 
     func setLatestContent<Content: View>(_ content: @escaping () -> Content) {
         latestContentBuilder = { AnyView(content()) }
-        if let panel, panel.isVisible {
-            panel.updateContent { AnyView(content()) }
-        }
+        // The panel knows whether it is showing.
+        panel?.updateContent { AnyView(content()) }
     }
 
     func updateTriggerRect(_ rect: CGRect) {
@@ -1121,12 +1143,23 @@ private final class ScreenLookHoverPopoverInstanceController: ObservableObject {
             guard let group else { return false }
             return group.isInteracting || group.pinnedID == id
         }
+        targetPanel.surface = group.surface
+        targetPanel.ordersFront = group.ordersPanelFront
+        targetPanel.ignoresEvent = group.ignoresEvent
         let builder = latestContentBuilder
         targetPanel.present(
             anchoredTo: rect,
             preferredArrowEdge: arrowEdge,
             content: builder
         )
+        // Above whatever it opened from: a card can sit higher than a popover does, and would cover its own list.
+        if let host = anchorView?.window, host.level.rawValue >= targetPanel.level.rawValue {
+            targetPanel.level = NSWindow.Level(rawValue: host.level.rawValue + 1)
+        }
+        // Opened from the keyboard, its rows can be reached from the keyboard too.
+        if group.ordersPanelFront, group.pinnedID == id, NSApp.currentEvent?.type == .keyDown {
+            targetPanel.makeKey()
+        }
     }
 
     func dismiss() {
@@ -1141,6 +1174,7 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
     let isClickPinned: Binding<Bool>?
     let enabled: Bool
     let handlesTap: Bool
+    let contentStamp: AnyHashable?
     let popoverContent: () -> PopoverContent
 
     @StateObject private var controller = ScreenLookHoverPopoverInstanceController()
@@ -1219,6 +1253,9 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
                     controller.setLatestContent(popoverContent)
                 }
             }
+            .onChange(of: contentStamp) { _, _ in
+                controller.setLatestContent(popoverContent)
+            }
             .onChange(of: group.pinnedID) { _, newPinned in
                 guard let binding = isClickPinned else { return }
                 let shouldBePinned = (newPinned == id)
@@ -1237,8 +1274,9 @@ private struct ScreenLookHoverPopoverModifier<PopoverContent: View>: ViewModifie
     private func registerWithGroup() {
         group.register(
             id: id,
+            // No content is set here: this closure holds the view as it was when it appeared, and would put its old
+            // values back over what the hover or the last change just set.
             onPresent: {
-                controller.setLatestContent(popoverContent)
                 controller.present(
                     id: id,
                     group: group,
@@ -1262,6 +1300,7 @@ public extension View {
     /// Attaches a canonical borderless Liquid Glass hover-and-click popover anchored directly to
     /// this trigger view with Floating-UI safe-corridor mouse handoff, `65ms` cold dwell / `0ms`
     /// warm sibling switch, `220ms` leave grace, `100ms` real-cursor watchdog, and click-to-pin.
+    /// An open panel is drawn and measured again when `contentStamp` changes: pass what its content is made from.
     func screenLookHoverPopover<Content: View>(
         id: String,
         group: ScreenLookHoverPopoverGroup,
@@ -1269,6 +1308,7 @@ public extension View {
         isClickPinned: Binding<Bool>? = nil,
         enabled: Bool = true,
         handlesTap: Bool = true,
+        contentStamp: AnyHashable? = nil,
         @ViewBuilder content: @escaping () -> Content
     ) -> some View {
         modifier(
@@ -1279,6 +1319,7 @@ public extension View {
                 isClickPinned: isClickPinned,
                 enabled: enabled,
                 handlesTap: handlesTap,
+                contentStamp: contentStamp,
                 popoverContent: content
             )
         )

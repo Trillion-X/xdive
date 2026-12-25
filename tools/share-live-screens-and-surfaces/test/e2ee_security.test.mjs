@@ -565,6 +565,9 @@ test('RFC 8489 ephemeral TURN credential expiry & tamper checks', () => {
     ttlSeconds: 600,
     nowSec,
   });
+  // The relay logs this name, so it says neither the room nor the person.
+  assert.match(creds.username, /^\d+:[\w-]{16}$/);
+  assert.ok(!/room-1|peer-1/.test(creds.username));
   assert.equal(
     verifyEphemeralTurnCredentials({ username: creds.username, credential: creds.credential, turnSecret: 'super-secret', nowSec: nowSec + 100 }).valid,
     true,

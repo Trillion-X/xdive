@@ -54,10 +54,10 @@ import Testing
     @Test func elementCommandsAreRefusedOutsideTheTargetApp() {
         let node = AXNode.application(pid: 1)  // launchd: never acted on, only its pid is read
         let snap = ElementSnapshot(role: "AXButton", name: "Send", frame: [0, 0, 10, 10], enabled: true, pid: 1)
-        // No target app: no element command runs, in any mode (Guide refuses it before looking).
+        // No target app: the thing's own program is checked. Launchd's element cannot be read, so nothing runs (Guide refuses first).
         for mode in InputMode.allCases {
             let out = Executor(mode: mode).executeElement(.pressElement(n: 1), node: node, expected: snap, mapping: nil)
-            #expect(!out.ok && out.error == (mode == .guide ? Executor.guideRefusal : "no_target_app") && out.planned.isEmpty)
+            #expect(!out.ok && out.error == (mode == .guide ? Executor.guideRefusal : "stale_target") && out.planned.isEmpty)
         }
         // The element belongs to another process than the target: refused before any AX read or action.
         let finder = Executor(mode: .background, targetApp: "com.apple.finder")
@@ -70,6 +70,13 @@ import Testing
         #expect(!out.ok && out.error?.hasPrefix("bad_command") == true)
     }
 
+    @Test func aThingInXdivesOwnProcessIsRefusedWithoutATargetApp() {
+        let me = ProcessInfo.processInfo.processIdentifier
+        let snap = ElementSnapshot(role: "AXButton", name: "Send", frame: [0, 0, 10, 10], enabled: true, pid: me)
+        let out = Executor(mode: .background).executeElement(.pressElement(n: 1), node: AXNode.application(pid: me), expected: snap, mapping: nil)
+        #expect(out.error == "off_target_element" && out.planned.isEmpty)
+    }
+
     @Test func driveTypeIntoElementNeverSendsKeysToAnotherApp() {
         // A field that takes AX focus but rejects AX text (web views, Electron),
         // while another app (pid 999) stays frontmost: no key event may be posted.
@@ -80,18 +87,18 @@ import Testing
         e.boundTarget = { ProcessIdentity(pid: 42, startSec: 1, startUsec: 0) }
         e.targetAlive = { _ in true }
         var clicks = 0
-        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
+        let out = e.typeIntoElement("Jev", isField: true, pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
                                     clickCenter: { clicks += 1; return ExecOutcome(ok: true, via: "stub-click") })
         #expect(!out.ok && out.error == "off_target_element")
         #expect(clicks == 1)  // it tried to bring the target forward first
         #expect(poster.log.isEmpty && e.postedCount == 0)
         // A refused click (e.g. another window covers the field) also posts no keys.
-        let blocked = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, axInsert: { nil },
+        let blocked = e.typeIntoElement("Jev", isField: true, pid: 42, mapping: nil, focus: { false }, axInsert: { nil },
                                         clickCenter: { ExecOutcome(ok: false, error: "off_target_window: blocked", via: "none") })
         #expect(blocked.error == "off_target_window: blocked" && poster.log.isEmpty)
         // Once the target is frontmost the key fallback runs (recorded here, not posted).
         e.frontmostPID = { 42 }
-        let typed = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
+        let typed = e.typeIntoElement("Jev", isField: true, pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
                                       clickCenter: { Issue.record("no click needed"); return ExecOutcome(ok: true, via: "x") })
         #expect(typed.ok && poster.log.contains { $0.0.kind == .unicode && $0.0.text == "Jev" })
     }
@@ -130,6 +137,32 @@ import Testing
         #expect(!out.ok && out.error == Executor.targetChanged && out.via == "pid-events")
         let typed = poster.log.filter { $0.0.kind == .unicode }.compactMap(\.0.text).joined()
         #expect(!typed.isEmpty && typed.count < long.count && long.hasPrefix(typed))
+    }
+
+    /// On the whole screen any app may get the keys. An AI hears which one did, and when another one comes to the front the
+    /// rest is not typed into that.
+    @Test func typingOnTheWholeScreenSaysWhereItWentAndNeverGoesOnInAnotherApp() {
+        func drive(front: @escaping () -> pid_t?) -> (Executor, RecordingPoster) {
+            let poster = RecordingPoster(), e = Executor(mode: .drive, poster: poster)
+            e.appName = { [42: "Notes", 999: "Mail"][$0] }
+            e.frontmostPID = front
+            return (e, poster)
+        }
+        let (e, _) = drive { 42 }
+        #expect(e.execute(.type(text: "Hi"), mapping: nil).observed["app"] == "Notes")
+        #expect(e.execute(.press(keys: ["cmd", "n"]), mapping: nil).observed["app"] == "Notes")
+        #expect(e.execute(.wait(ms: 0), mapping: nil).observed["app"] == nil, "no keys")
+        var checks = 0
+        let (left, poster) = drive { checks += 1; return checks <= 4 ? 42 : 999 }
+        let long = String(repeating: "abcdefghij", count: 40)
+        let out = left.execute(.type(text: long), mapping: nil)
+        #expect(!out.ok && out.error == Executor.targetChanged && out.via == "hid-events")
+        let typed = poster.log.filter { $0.0.kind == .unicode }.compactMap(\.0.text).joined()
+        #expect(!typed.isEmpty && typed.count < long.count && long.hasPrefix(typed))
+        let (moved, there) = drive { 42 }
+        moved.cursorsWindow = { _ in ("Letter", .zero, there.log.filter { $0.0.kind == .unicode }.count < 2 ? 1 : 2) }
+        #expect(moved.execute(.type(text: long), mapping: nil).error == Executor.targetChanged, "another window of the same app")
+        #expect(there.log.filter { $0.0.kind == .unicode }.count == 2)
     }
 
     @Test func privateDriveReleasesHeldKeysWhenTheTargetLeaves() {
@@ -308,7 +341,7 @@ import Testing
             let poster = RecordingPoster()
             let e = Executor(mode: mode, targetApp: "FixtureApp", poster: poster)
             e.frontmostPID = { 42 }
-            let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, axOnly: true, axInsert: { nil },
+            let out = e.typeIntoElement("Jev", isField: true, pid: 42, mapping: nil, focus: { false }, axOnly: true, axInsert: { nil },
                                         clickCenter: { Issue.record("no click on a fast line"); return ExecOutcome(ok: true, via: "x") })
             #expect(!out.ok && out.error == "ax_focus_failed")
             #expect(poster.log.isEmpty && e.postedCount == 0)
@@ -317,13 +350,13 @@ import Testing
         let poster = RecordingPoster()
         let e = Executor(mode: .drive, targetApp: "FixtureApp", poster: poster)
         e.frontmostPID = { 999 }
-        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axOnly: true, axInsert: { nil },
+        let out = e.typeIntoElement("Jev", isField: true, pid: 42, mapping: nil, focus: { true }, axOnly: true, axInsert: { nil },
                                     clickCenter: { Issue.record("no click on a fast line"); return ExecOutcome(ok: true, via: "x") })
         #expect(!out.ok && out.error == "ax_focus_failed" && poster.log.isEmpty)
         // Without the flag (the normal path) the click fallback is unchanged.
         var clicks = 0
         let normal = Executor(mode: .background, targetApp: "FixtureApp", poster: RecordingPoster())
-        _ = normal.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { false }, axInsert: { nil },
+        _ = normal.typeIntoElement("Jev", isField: true, pid: 42, mapping: nil, focus: { false }, axInsert: { nil },
                                    clickCenter: { clicks += 1; return ExecOutcome(ok: false, error: "stub", via: "none") })
         #expect(clicks == 1)
         // The wire field decodes.
@@ -331,12 +364,25 @@ import Testing
         #expect(wire?.ax_only == true)
     }
 
+    /// `type "x" into "Buy now"` pressed the button, and the service had judged a text.
+    @Test func whatIsNoFieldIsNeverClickedToTypeIntoIt() {
+        for (mode, takesTheKeys) in [(InputMode.background, false), (.drive, false), (.drive, true)] {
+            let poster = RecordingPoster()
+            let e = Executor(mode: mode, targetApp: "FixtureApp", poster: poster)
+            e.frontmostPID = { 999 }
+            var clicks = 0
+            let out = e.typeIntoElement("x", isField: false, pid: 42, mapping: nil, focus: { takesTheKeys }, axInsert: { nil },
+                                        clickCenter: { clicks += 1; return ExecOutcome(ok: false, error: "stub", via: "none") })
+            #expect(!out.ok && out.error == "takes_no_keys" && clicks == 0 && poster.log.isEmpty)
+        }
+    }
+
     @Test func backgroundTypeIntoElementKeepsItsKeyFallback() {
         // Background mode posts keys to the target's pid, so frontmost does not matter.
         let poster = RecordingPoster()
         let e = Executor(mode: .background, targetApp: "FixtureApp", poster: poster)
         e.frontmostPID = { 999 }
-        let out = e.typeIntoElement("Jev", pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
+        let out = e.typeIntoElement("Jev", isField: true, pid: 42, mapping: nil, focus: { true }, axInsert: { nil },
                                     clickCenter: { Issue.record("no click in background"); return ExecOutcome(ok: true, via: "x") })
         // Not refused for frontmost; whatever it posts goes to one process, never the system stream.
         #expect(out.error != "off_target_element")

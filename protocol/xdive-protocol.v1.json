@@ -115,7 +115,7 @@
       "brain": "at most 12 draw lines per model turn, 24 per 10 s, 8 kept drawings, 2 answer cards per turn; over a limit the line is refused with feedback and the run goes on",
       "client": "at most 24 drawings on screen (the oldest one not kept fades first) and 8 kept (draw_limit); never over a secure text field (draw_secure_field: only the field's frame is read, never its value); drawing turned off by the user (draw_paused)"
     },
-    "user": "One Esc clears every drawing (draw.event cleared); Esc twice still stops everything. A click on a drawing's outline, label or close button dismisses it; its context menu erases it or every drawing in its window. Drawings on a window or element follow it when it moves (draw.event moved).",
+    "user": "One Esc leaves drawing mode, or takes off the marks an AI shows. What was drawn on the panel stays until somebody takes it off. Esc twice stops everything.",
     "x-todo": {
       "windows": "TODO: not implemented; the Windows client does not send draw, so it only gets point and the v1 lines (which it acknowledges as no input).",
       "linux": "TODO: not implemented; same as Windows."
@@ -151,7 +151,6 @@
             "ax.elements",
             "memory.set",
             "answer.insert",
-            "draw.event",
             "routines.set",
             "voices.set",
             "agent.name",
@@ -182,13 +181,25 @@
             "voice_gate_rejected",
             "voice.routing.receipt",
             "mic.state",
+            "cursor.change",
             "pointer.taken",
             "clock.sync",
             "clock.sync.reply",
             "session.surface",
             "session.configure",
             "trigger.operation",
-            "surface.placement"
+            "surface.placement",
+            "room.message.in",
+            "room.person.left",
+            "room.item.local",
+            "room.message.out",
+            "room.cursor.show",
+            "desktops",
+            "desktop.look",
+            "desktop.rest",
+            "room.cursor.forget",
+            "mark.show",
+            "mark.clear"
           ]
         },
         "id": {
@@ -508,22 +519,6 @@
           "if": {
             "properties": {
               "type": {
-                "const": "draw.event"
-              }
-            }
-          },
-          "then": {
-            "properties": {
-              "data": {
-                "$ref": "#/$defs/DrawEvent"
-              }
-            }
-          }
-        },
-        {
-          "if": {
-            "properties": {
-              "type": {
                 "const": "agent.name"
               }
             }
@@ -615,6 +610,23 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/MicState"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "cursor.change"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/CursorChange"
               }
             }
           }
@@ -1082,6 +1094,189 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room.message.in"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/RoomMessageIn"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room.person.left"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/RoomPersonLeft"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room.item.local"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/RoomItemLocal"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room.message.out"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/RoomMessageOut"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room.cursor.show"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/RoomCursorShow"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "desktops"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/Desktops"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "desktop.look"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/DesktopRef"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "desktop.rest"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/DesktopRef"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "room.cursor.forget"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/RoomCursorForget"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "mark.show"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/MarkShow"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "mark.clear"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/MarkClear"
+              }
+            }
+          }
         }
       ]
     },
@@ -1209,6 +1404,11 @@
             "linux"
           ],
           "description": "The keyboard the planner writes for: ctrl shortcuts on windows and linux, cmd on macos. Absent: the brain assumes its own OS."
+        },
+        "desktop": {
+          "type": "string",
+          "maxLength": 128,
+          "description": "This session shows one AI's own desktop, by its id in desktops, not the person's screen."
         },
         "app_notes": {
           "type": "boolean"
@@ -1613,57 +1813,6 @@
         }
       ]
     },
-    "DrawEvent": {
-      "x-events": [
-        "draw.event"
-      ],
-      "x-direction": "client-to-brain",
-      "x-swift": "DrawEvent",
-      "description": "Something happened to the model's drawings that it did not do: the user cleared them (Esc, menu) or dismissed one, a drawing moved with its window or element (look again before clicking), or the user paused or resumed drawing. The brain turns it into one feedback line for the planner. ids are the drawings' @ids, when they had one. Only from clients with the draw capability. TODO: Windows and Linux.",
-      "type": "object",
-      "required": [
-        "kind"
-      ],
-      "additionalProperties": false,
-      "properties": {
-        "kind": {
-          "enum": [
-            "cleared",
-            "dismissed",
-            "moved",
-            "paused",
-            "resumed"
-          ]
-        },
-        "ids": {
-          "type": "array",
-          "maxItems": 32,
-          "items": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,24}$"
-          }
-        },
-        "by": {
-          "enum": [
-            "user",
-            "client"
-          ]
-        }
-      },
-      "examples": [
-        {
-          "kind": "cleared",
-          "by": "user"
-        },
-        {
-          "kind": "moved",
-          "ids": [
-            "save"
-          ],
-          "by": "client"
-        }
-      ]
-    },
     "CommandResults": {
       "x-events": [
         "computer.command.results"
@@ -1927,6 +2076,13 @@
         "frames_held_since": {
           "type": "number",
           "description": "Session clock time the hold began."
+        },
+        "closed_apps": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The open apps no AI sees or works in, because they keep the person's passwords: their names and bundle ids. Absent while the person has picked the one app AIs see."
         }
       },
       "examples": [
@@ -2118,6 +2274,14 @@
         },
         "h": {
           "type": "integer"
+        },
+        "app": {
+          "type": "string",
+          "description": "The program the element is in, on a whole-screen read."
+        },
+        "inside": {
+          "type": "string",
+          "description": "The nearest thing around it with a name, else its window's title."
         }
       },
       "examples": [
@@ -2171,17 +2335,42 @@
           "$ref": "#/$defs/Size"
         },
         "table": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "description": "The client keeps this list under this id, as it keeps the ones of ax.elements: `press #N` presses its number N."
+          "type": "string",
+          "description": "The id of the numbered table the elements' n belong to."
+        },
+        "pointer": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Where a press without a place would land, in frame pixels; absent when that is not on this display."
+        },
+        "keyboard": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "window": {
+              "type": "string",
+              "description": "The title of the window that has the keyboard."
+            },
+            "on": {
+              "$ref": "#/$defs/AXElement"
+            },
+            "return": {
+              "$ref": "#/$defs/AXElement"
+            }
+          },
+          "description": "What a key would press: the thing that has the keyboard, and the button Return presses in its window. Absent when nobody can tell."
         },
         "truncated": {
-          "type": [
-            "boolean",
-            "null"
-          ]
+          "type": "boolean",
+          "description": "True only when something was left out."
+        },
+        "error": {
+          "type": "string",
+          "description": "Instead of a list, why none was read (accessibility_off)."
         }
       },
       "examples": [
@@ -2345,6 +2534,10 @@
           "type": "string",
           "pattern": "^[0-9a-f]{64}$",
           "description": "Only to the session that proved the owner token: hex HMAC-SHA256(owner token, \"xdive owner brain\\n\" + owner_nonce). The app sends nothing else until it checks."
+        },
+        "live_picture": {
+          "type": "string",
+          "description": "Only when the brain runs on the same computer as the app: the path of its control socket. There the app asks {\"op\": \"live_picture\", \"session\", \"owner_nonce\" (ending in livepicture), \"owner_proof\"} and keeps the connection open. It then hears {\"value\": {\"pictures_a_second\": n}} whenever that changes, and hands over the memory its pictures are in, beside the line {\"board\": \"live\"}. No media frames are sent then."
         },
         "voice_transport_mode": {
           "type": [
@@ -2707,6 +2900,20 @@
             "null"
           ],
           "description": "True while the service holds a live audio or data slot for it."
+        },
+        "character": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The picture that stands for it, as \"set/name\", when the person or the AI chose one."
+        },
+        "parent": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The lasting key of the AI that started it. Nobody else has one."
         }
       }
     },
@@ -2811,6 +3018,118 @@
         {
           "state": "paused",
           "how": "app"
+        }
+      ]
+    },
+    "CursorChange": {
+      "description": "How the person told an AI to change cursors. Only what is named changes. The app answers what changed, or why nothing did, in the observed of a command result (says).",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "cursor.change"
+      ],
+      "type": "object",
+      "required": [
+        "cmd_id",
+        "by"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cmd_id": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string",
+          "description": "The id of the AI that asks."
+        },
+        "who": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "Whose cursors: names, programs or everyone. Without it, the AI's own."
+        },
+        "but": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "description": "They stay as they are."
+        },
+        "show": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "size": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "parts": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "at": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "number"
+          },
+          "minItems": 2,
+          "maxItems": 2,
+          "description": "Where they stand from now on, in frame pixels."
+        },
+        "back": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "They go where they work again."
+        },
+        "moves": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "Which motion they make when something happens."
+        },
+        "play": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "A motion they make once, now."
+        }
+      },
+      "examples": [
+        {
+          "cmd_id": "c_1",
+          "by": "claude",
+          "who": [
+            "everyone"
+          ],
+          "but": [
+            "Juno"
+          ],
+          "show": "none"
         }
       ]
     },
@@ -2996,6 +3315,10 @@
               "minimum": 1
             }
           }
+        },
+        "by": {
+          "type": "string",
+          "description": "The id of the AI that wrote the command."
         }
       },
       "examples": [
@@ -3988,6 +4311,18 @@
             "null"
           ]
         },
+        "actor_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "actor_session": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "actor_id": {
           "type": [
             "string",
@@ -4076,6 +4411,566 @@
           "args": {
             "anchor": "floating"
           }
+        }
+      ]
+    },
+    "RoomMessageIn": {
+      "description": "A friend's message in the room, handed over by the owner's app. `payload` is the text exactly as it arrived on the friend's connection (a sealed envelope, as viewer.js writes it). `from_actor` is the person whose verified connection carried it; the daemon never takes the sender from the payload. Only the owner's app may send it.",
+      "x-direction": "client-to-brain",
+      "x-events": [
+        "room.message.in"
+      ],
+      "type": "object",
+      "required": [
+        "room_id",
+        "from_actor",
+        "payload"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "from_actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "payload": {
+          "type": "string",
+          "maxLength": 350572
+        }
+      }
+    },
+    "RoomPersonLeft": {
+      "description": "A person left the room (removed false), or the owner removed them (removed true). Their cursor and drawings leave the owner's screen; a removal also takes away their invite. Only the owner's app may send it.",
+      "x-direction": "client-to-brain",
+      "x-events": [
+        "room.person.left"
+      ],
+      "type": "object",
+      "required": [
+        "room_id",
+        "actor_id",
+        "removed"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "actor_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "removed": {
+          "type": "boolean"
+        }
+      }
+    },
+    "RoomItemLocal": {
+      "description": "A point, drawing, sticker or erase the owner's overlay shows on the shared screen, for the daemon to seal and send to the friends (room.message.out). origin must be owner: a friend's item is refused. A cursor event carries its position only.",
+      "x-direction": "client-to-brain",
+      "x-events": [
+        "room.item.local"
+      ],
+      "type": "object",
+      "required": [
+        "room_id",
+        "origin",
+        "event"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "origin": {
+          "const": "owner"
+        },
+        "event": {
+          "type": "object",
+          "required": [
+            "kind",
+            "surface_id",
+            "actor_id"
+          ],
+          "properties": {
+            "kind": {
+              "enum": [
+                "cursor",
+                "stroke",
+                "circle",
+                "box",
+                "label",
+                "erase",
+                "clear"
+              ]
+            },
+            "surface_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "actor_id": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "actor_kind": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "item_id": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "color": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "text": {
+              "type": "string",
+              "maxLength": 4000
+            }
+          }
+        }
+      }
+    },
+    "RoomCursorShow": {
+      "description": "A friend's cursor, for the owner's app to draw (LiveCursors.show). whose is the friend whose connection the daemon checked, never a value from the message. name is an AI's name from the message; for a person it is null, and the app takes the person's display name from the room's peer list (none: Guest). tip is in the points all screens of this computer share, Y down. state is an AI's state; say is what an AI does, in few words. Sent when the cursor moves, changes, or goes (gone true).",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "room.cursor.show"
+      ],
+      "type": "object",
+      "required": [
+        "room_id",
+        "whose",
+        "id",
+        "is_person",
+        "colour",
+        "tip",
+        "state",
+        "say",
+        "gone"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "whose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        },
+        "is_person": {
+          "type": "boolean"
+        },
+        "colour": {
+          "type": "string",
+          "pattern": "^#[0-9A-Fa-f]{6}$"
+        },
+        "tip": {
+          "type": "object",
+          "required": [
+            "x",
+            "y"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "x": {
+              "type": "number"
+            },
+            "y": {
+              "type": "number"
+            }
+          }
+        },
+        "state": {
+          "enum": [
+            "idle",
+            "working",
+            "needsYou",
+            "speaking"
+          ]
+        },
+        "say": {
+          "type": "string",
+          "maxLength": 400
+        },
+        "gone": {
+          "type": "boolean"
+        }
+      }
+    },
+    "Desktops": {
+      "description": "The desktops the AIs have on this computer now, and whose each one is, in every spelling the app knows. The service opens a session of its own for one only when its AI asks.",
+      "x-direction": "client-to-brain",
+      "x-events": [
+        "desktops"
+      ],
+      "type": "object",
+      "required": [
+        "desktops"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "desktops": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "of"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 128
+              },
+              "of": {
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 256
+                }
+              }
+            }
+          }
+        }
+      },
+      "examples": [
+        {
+          "desktops": [
+            {
+              "id": "desktop:1",
+              "of": [
+                "present:mcp_nova"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "DesktopRef": {
+      "description": "desktop.look: an AI wants to see its desktop, so the app opens a session for that one (session.create with desktop). desktop.rest: it has not asked for a while, so the app ends that session.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "desktop.look",
+        "desktop.rest"
+      ],
+      "type": "object",
+      "required": [
+        "id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "examples": [
+        {
+          "id": "desktop:1"
+        }
+      ]
+    },
+    "RoomCursorForget": {
+      "description": "A friend and their AIs left the room, were removed, or the share ended: the app forgets their cursors (LiveCursors.forget). whose is the friend the daemon checked.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "room.cursor.forget"
+      ],
+      "type": "object",
+      "required": [
+        "room_id",
+        "whose"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "whose": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      }
+    },
+    "RoomMessageOut": {
+      "description": "A cursor or drawing of the owner or the owner's AIs, sealed, for the owner's app to send to the friends. to_actor null means everyone. lane cursor: newest wins, may drop; lane control: in order, never dropped.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "room.message.out"
+      ],
+      "type": "object",
+      "required": [
+        "room_id",
+        "to_actor",
+        "from_actor",
+        "lane",
+        "payload"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "room_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "to_actor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "from_actor": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "lane": {
+          "enum": [
+            "cursor",
+            "control"
+          ]
+        },
+        "payload": {
+          "type": "string",
+          "maxLength": 350572
+        }
+      }
+    },
+    "MarkSpot": {
+      "description": "A place an AI names for a mark: a rectangle in picture pixels, and the thing it is on, when it is on one.",
+      "type": "object",
+      "required": [
+        "x",
+        "y",
+        "w",
+        "h"
+      ],
+      "properties": {
+        "x": {
+          "type": "number"
+        },
+        "y": {
+          "type": "number"
+        },
+        "w": {
+          "type": "number"
+        },
+        "h": {
+          "type": "number"
+        },
+        "table": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "n": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "words": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Mark": {
+      "description": "One mark as an AI asked for it. Without seconds it stays. says is the sentence for somebody who cannot see the mark.",
+      "type": "object",
+      "required": [
+        "id",
+        "kind",
+        "says"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "circle",
+            "box",
+            "highlight",
+            "underline",
+            "cross",
+            "arrow",
+            "line",
+            "label",
+            "step",
+            "cover",
+            "draw"
+          ]
+        },
+        "at": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/MarkSpot"
+          }
+        },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MarkSpot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "number": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "draw": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "seconds": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "says": {
+          "type": "string"
+        }
+      }
+    },
+    "MarkShow": {
+      "description": "The marks one AI draws now. The app answers in the observed of a command result.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "mark.show"
+      ],
+      "type": "object",
+      "required": [
+        "cmd_id",
+        "by",
+        "marks"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cmd_id": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "marks": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Mark"
+          }
+        }
+      },
+      "examples": [
+        {
+          "cmd_id": "m_1",
+          "by": "claude",
+          "marks": [
+            {
+              "id": "a",
+              "kind": "circle",
+              "at": [
+                {
+                  "x": 10,
+                  "y": 20,
+                  "w": 80,
+                  "h": 24
+                }
+              ],
+              "says": "The Send button"
+            }
+          ]
+        }
+      ]
+    },
+    "MarkClear": {
+      "description": "The marks of one AI to take away. Without ids, all of its marks.",
+      "x-direction": "brain-to-client",
+      "x-events": [
+        "mark.clear"
+      ],
+      "type": "object",
+      "required": [
+        "cmd_id",
+        "by"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "cmd_id": {
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "ids": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "examples": [
+        {
+          "cmd_id": "m_2",
+          "by": "claude"
         }
       ]
     }

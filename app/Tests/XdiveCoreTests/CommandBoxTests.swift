@@ -15,6 +15,16 @@ private let right = CGRect(x: 832, y: 950, width: 680, height: 32)
     #expect(CommandBox.notch(leftArea: right, rightArea: left) == nil)
 }
 
+/// Seen on a Mac with two screens: macOS said where the icon was on the first one, and on the second it stood at the same distance from
+/// the right edge.
+@Test func theIconIsAtTheSamePlaceInEveryMenuBar() {
+    let first = CGRect(x: 0, y: 0, width: 1728, height: 1117), icon = CGRect(x: 1399, y: 1087, width: 24, height: 24)
+    let second = CGRect(x: 1728, y: 37, width: 1920, height: 1080), visible = CGRect(x: 1728, y: 37, width: 1920, height: 1056)
+    let there = CommandBox.button(icon, on: first, also: second, visible: visible)
+    #expect(second.maxX - there.maxX == first.maxX - icon.maxX && there.size == icon.size)
+    #expect(there.midY == second.maxY - 12, "in the middle of its bar")
+}
+
 @Test func commandBoxFloatsWhenTheIconIsHiddenOrUnderTheNotch() {
     let notch = CommandBox.notch(leftArea: left, rightArea: right)
     let clear = CGRect(x: 1200, y: 952, width: 24, height: 24)

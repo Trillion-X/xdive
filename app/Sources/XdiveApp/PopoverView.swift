@@ -331,6 +331,8 @@ struct PopoverView: View {
     static let maxCompactHeight: CGFloat = 420
     /// Expanded ceiling when the inline room view is open without a custom height.
     static let maxExpandedChatHeight: CGFloat = 520
+    /// While the whole list of AIs is open.
+    static let maxListHeight: CGFloat = 700
     /// Continuous corner radius of the unified popover card silhouette.
     static let cornerRadius: CGFloat = PopoverBubbleShape.defaultCornerRadius
     /// Height of the seamless top arrow caret pointing at the menu-bar icon.
@@ -350,23 +352,23 @@ struct PopoverView: View {
     static func maxHeightCeiling(
         screenMaxHeight: CGFloat,
         expandedSectionOpen: Bool,
-        customHeight: CGFloat?
+        customHeight: CGFloat?,
+        listIsTall: Bool = false
     ) -> CGFloat {
         if expandedSectionOpen, let customHeight {
             return clampedHeight(customHeight, screenLimit: screenMaxHeight)
         }
-        let cap = expandedSectionOpen ? maxExpandedChatHeight : maxCompactHeight
+        let cap = listIsTall ? maxListHeight : expandedSectionOpen ? maxExpandedChatHeight : maxCompactHeight
         return min(screenMaxHeight, cap)
     }
 
     @ObservedObject var state: AppState
     @ObservedObject private var soundEngine: SoundFeedbackEngine = .shared
-    @ObservedObject private var cursorVisibility: AgentCursorVisibilityStore = .shared
+    @ObservedObject private var cursorVisibility: CursorSettings = .shared
     @ObservedObject private var peerReply: PeerReplyRequest = .shared
-    @StateObject private var hoverPopoverGroup = ScreenLookHoverPopoverGroup()
+    @StateObject private var hoverPopoverGroup = ScreenLookHoverPopoverGroup.xdive()
     var openSettings: () -> Void = {}
     var openHarnessesSettings: ((String?) -> Void)? = nil
-    var openGuide: () -> Void = {}
     /// The tallest the box may be on the screen it opens on (`CommandBox.maxHeight`);
     /// nil for previews and `--shot` renders.
     var maximumHeight: CGFloat?
@@ -453,7 +455,6 @@ struct PopoverView: View {
         state: AppState,
         openSettings: @escaping () -> Void = {},
         openHarnessesSettings: ((String?) -> Void)? = nil,
-        openGuide: @escaping () -> Void = {},
         maximumHeight: CGFloat? = nil,
         initialStepsExpanded: Bool = false,
         initialRoomChatExpanded: Bool = false,
@@ -481,7 +482,6 @@ struct PopoverView: View {
         self.state = state
         self.openSettings = openSettings
         self.openHarnessesSettings = openHarnessesSettings
-        self.openGuide = openGuide
         self.maximumHeight = maximumHeight
         self.initialStepsExpanded = initialStepsExpanded
         self.initialRoomChatExpanded = initialRoomChatExpanded
@@ -533,7 +533,8 @@ struct PopoverView: View {
         return Self.maxHeightCeiling(
             screenMaxHeight: screenMax,
             expandedSectionOpen: coordinatorChatExpanded || showAddPeerLauncher,
-            customHeight: preferredHeight ?? state.popoverCustomHeight
+            customHeight: preferredHeight ?? state.popoverCustomHeight,
+            listIsTall: state.aiListIsTall
         )
     }
 
@@ -542,7 +543,7 @@ struct PopoverView: View {
     }
 
     private var liveAgents: ActiveActors.Strip {
-        ActiveActors.strip(from: state.visibleRoomActors, connectedNames: connectedActorNames)
+        ActiveActors.strip(from: state.shownActors, connectedNames: connectedActorNames)
     }
 
     private var hasConnectedLiveAgents: Bool {
@@ -801,7 +802,9 @@ struct PopoverView: View {
             let bottomChrome: CGFloat = state.current != nil ? 0 : (liveAgents.visible.isEmpty ? 50 : 108)
             let chromeHeight: CGFloat = arrowH + 32 + 28 + 10 + 26 + 10 + 10 + bottomChrome
             let maxMiddle = max(100, (maxH - chromeHeight).rounded(.down))
-            if middleContentHeight > maxMiddle {
+            if state.aiListIsTall, !coordinatorChatExpanded, !showAddPeerLauncher, !showRoomSwitcherCard {
+                GivesWay(most: maxMiddle) { measured }
+            } else if middleContentHeight > maxMiddle {
                 ScrollView(.vertical, showsIndicators: true) {
                     measured
                 }
@@ -847,29 +850,6 @@ struct PopoverView: View {
         .padding(.bottom, 16)
         .frame(width: width, alignment: .top)
         .frame(height: customHeight, alignment: .top)
-        .background {
-            ZStack(alignment: .top) {
-                popoverGlassBacking
-
-                // Continuous optical prism refraction flowing smoothly from the triangle
-                // tip (y = 0) down through the header and softly fading to 0 around y = 140pt.
-                // Never clipped internally — the outer PopoverBubbleShape is the single clip.
-                prismaticEdgeRefraction(width: width)
-                    .frame(width: width)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
-        }
-        .background(alignment: .top) {
-            if !shotStatic && onHeaderDragChanged != nil {
-                ScreenLookPopoverDragHandle(
-                    isFloating: isFloating,
-                    onDragChanged: onHeaderDragChanged,
-                    onDragEnded: onHeaderDragEnded
-                )
-                .frame(width: width, height: activeArrowHeight + 8)
-            }
-        }
 
         Group {
             if customHeight != nil {
@@ -883,18 +863,24 @@ struct PopoverView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .clipShape(bubbleShape)
-        .overlay(
-            bubbleShape
-                .inset(by: 0.75)
-                .strokeBorder(popoverSpecularRim, lineWidth: 0.75)
+        .popoverBubble(bubbleShape, edge: isNearRedockZone ? P.canopy.opacity(0.85) : nil, blurs: !shotStatic) {
+            // Continuous optical prism refraction flowing smoothly from the triangle
+            // tip (y = 0) down through the header and softly fading to 0 around y = 140pt.
+            // Never clipped internally — the outer PopoverBubbleShape is the single clip.
+            prismaticEdgeRefraction(width: width)
+                .frame(width: width)
                 .allowsHitTesting(false)
-        )
-        .overlay(
-            bubbleShape
-                .strokeBorder(isNearRedockZone ? P.canopy.opacity(0.85) : P.glassBorder, lineWidth: isNearRedockZone ? 1.5 : 0.75)
-                .allowsHitTesting(false)
-        )
+                .accessibilityHidden(true)
+        } beneath: {
+            if !shotStatic && onHeaderDragChanged != nil {
+                ScreenLookPopoverDragHandle(
+                    isFloating: isFloating,
+                    onDragChanged: onHeaderDragChanged,
+                    onDragEnded: onHeaderDragEnded
+                )
+                .frame(width: width, height: activeArrowHeight + 8)
+            }
+        }
         .overlay(alignment: .top) {
             if isNearRedockZone {
                 Text("Release to dock")
@@ -1012,6 +998,74 @@ struct PopoverView: View {
         }
     }
 
+    private var noticesPopoverView: some View {
+        NoticeList { noticeAction($0, $1, $2) }
+            .frame(width: 340)
+            .frame(maxHeight: 420)
+    }
+
+    /// A row's press or button. A file opens the tray. Reply aims the message box at its speaker, as the message card's
+    /// Reply does. A choice answers the question. Any other press opens that AI, as pressing it in the app's list does.
+    private func noticeAction(_ record: NoticeRecord, _ action: NoticeAction, _ words: String?) {
+        if record.kind == "transfer" {
+            hoverPopoverGroup.toggleClickPin(id: "drops")
+        } else if action.id == "reply" {
+            PeerReplyRequest.shared.message = RoomToastMessage(
+                id: UUID().uuidString, speakerID: record.about ?? "", speakerName: record.title, provider: record.face?.provider,
+                harness: nil, model: nil, sessionTitle: nil, text: record.detail ?? "", timestamp: Date())
+        } else if record.id.hasPrefix("needs:"), let id = record.about {
+            Task { @MainActor in
+                guard await !state.respondToDecision(id: id, choice: action.id) else { return }
+                await state.refreshPendingDecisions()
+                NoticeFeed.shared.answerNotTaken(id, stillAsked: state.pendingDecisions.contains { $0.id == id })
+            }
+        } else if let actor = state.actors.first(where: { NoticeFeed.rowID(of: $0) == record.id }) {
+            focusChatHere(for: actor)
+        }
+    }
+
+    private struct NoticeList: View {
+        let onAction: (NoticeRecord, NoticeAction, String?) -> Void
+        @ObservedObject private var icons = AppIcons.shared
+
+        var body: some View {
+            NoticeCenterView(center: NoticeFeed.shared.center, faces: .xdive, onAction: onAction)
+        }
+    }
+
+    /// The count on a header button: the bell's and the tray's share this one view.
+    private struct HeaderCountBadge: View {
+        let count: Int
+
+        var body: some View {
+            if count > 0 {
+                Text("\(min(count, 99))")
+                    .font(.system(size: 8.5, weight: .bold))
+                    .foregroundStyle(Color.white)
+                    .padding(.horizontal, 3.5)
+                    .frame(minWidth: 13, minHeight: 13)
+                    .background(Capsule().fill(P.canopy))
+                    .offset(x: 2, y: -1)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    /// The bell: the list's unread count on the same header button the tray uses.
+    private struct NoticeBellButton: View {
+        @ObservedObject var center: NoticeCenter
+        let isOpen: Bool
+        let action: () -> Void
+
+        var body: some View {
+            ScreenLookTactileButton(symbol: "bell", variant: .subtle, isOpen: isOpen, tint: center.unreadCount > 0 ? P.canopy : nil) {
+                action()
+            }
+            .overlay(alignment: .topTrailing) { HeaderCountBadge(count: center.unreadCount) }
+            .accessibilityLabel(center.unreadCount > 0 ? "Notifications, \(center.unreadCount) unread" : "Notifications")
+        }
+    }
+
     private var dropsInboxPopoverView: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack {
@@ -1050,10 +1104,9 @@ struct PopoverView: View {
                                         .lineLimit(2)
                                 }
                                 Spacer(minLength: 4)
-                                Button("Done") {
+                                ScreenLookTactileButton(title: "Done", variant: .secondary) {
                                     Task { _ = await state.acknowledgeDrop(dropID: drop.id) }
                                 }
-                                .buttonStyle(SecondaryButton())
                                 .fixedSize()
                                 .accessibilityLabel("Acknowledge drop from \(drop.senderDisplayName)")
                             }
@@ -1067,7 +1120,6 @@ struct PopoverView: View {
         }
         .padding(12)
         .frame(width: 280)
-        .background(P.surface)
     }
 
     private func quickDropPopoverView(for actor: ActorSeen) -> some View {
@@ -1085,15 +1137,13 @@ struct PopoverView: View {
                 }
             HStack {
                 Spacer()
-                Button("Cancel") {
+                ScreenLookTactileButton(title: "Cancel", variant: .secondary) {
                     dropTargetActor = nil
                 }
-                .buttonStyle(SecondaryButton())
-                Button(quickDropSending ? "…" : "Drop") {
+                ScreenLookTactileButton(title: "Drop", variant: .primary, isBusy: quickDropSending) {
                     submitQuickDrop(to: actor)
                 }
-                .buttonStyle(PrimaryButton())
-                .disabled(quickDropSending || quickDropText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(quickDropText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(12)
@@ -1113,46 +1163,6 @@ struct PopoverView: View {
                 dropTargetActor = nil
             }
         }
-    }
-
-    /// Crisp high-contrast Liquid Glass backing spanning the entire unified
-    /// `PopoverBubbleShape` (from the triangle apex at `y = 0` to the bottom edge)
-    /// with a gentle continuous top-to-bottom depth gradient and zero interior seams.
-    private var popoverGlassBacking: some View {
-        let solid = Theme.Accessibility.reduceTransparency || Theme.Accessibility.increaseContrast
-        return Group {
-            if solid {
-                P.surface
-            } else {
-                ZStack {
-                    if !shotStatic {
-                        PopoverVisualEffectBackdrop()
-                    }
-                    P.popoverGlassBacking
-                    LinearGradient(
-                        colors: colorScheme == .dark
-                            ? [Color.white.opacity(0.05), Color.white.opacity(0.015), Color.clear]
-                            : [Color.white.opacity(0.45), Color.white.opacity(0.12), Color.clear],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                }
-            }
-        }
-    }
-
-    /// Subtle inner top-edge specular catchlight that follows the unified
-    /// `PopoverBubbleShape` contour up into the arrow tip and dissolves smoothly.
-    private var popoverSpecularRim: LinearGradient {
-        LinearGradient(
-            stops: [
-                .init(color: P.glassRim.opacity(colorScheme == .dark ? 0.55 : 0.85), location: 0.0),
-                .init(color: P.glassRim.opacity(colorScheme == .dark ? 0.18 : 0.35), location: 0.18),
-                .init(color: Color.clear, location: 0.42),
-            ],
-            startPoint: .top,
-            endPoint: .bottom
-        )
     }
 
     /// Continuous optical Liquid Glass prism refraction starting at `y = 0` (so warm
@@ -1267,6 +1277,7 @@ struct PopoverView: View {
         let inviteActive = hoverPopoverGroup.activeID == "invite"
         let handActive = hoverPopoverGroup.activeID == "hand"
         let dropsActive = hoverPopoverGroup.activeID == "drops"
+        let noticesActive = hoverPopoverGroup.activeID == "notices"
         let sfxMutedBinding = Binding<Bool>(
             get: { !soundEngine.enabled || soundEngine.packID == SoundFeedbackEngine.silentPackID || soundEngine.volume <= 0.001 },
             set: { nextMuted in
@@ -1328,7 +1339,9 @@ struct PopoverView: View {
                             roomDisplayName: state.activeRoomDisplayName,
                             controlSocketPort: state.controlSocketPort,
                             inviteCopied: $inviteCopied,
-                            showShareQRPopover: $showShareQRPopover
+                            showShareQRPopover: $showShareQRPopover,
+                            // Otherwise this closes, and the list with it, as soon as the pointer moves onto the list.
+                            onShareListOpenChanged: { hoverPopoverGroup.isInteracting = $0 }
                         )
                     }
                 }
@@ -1349,6 +1362,14 @@ struct PopoverView: View {
                     .accessibilityLabel("Screen access: \(partyDesc.plainLabel)")
                 }
 
+                // Notifications list (unified hover + direct-click popover), left of the tray
+                NoticeBellButton(center: NoticeFeed.shared.center, isOpen: noticesActive) {
+                    hoverPopoverGroup.toggleClickPin(id: "notices")
+                }
+                .screenLookHoverPopover(id: "notices", group: hoverPopoverGroup, arrowEdge: .top, enabled: !shotStatic, handlesTap: false) {
+                    ScreenOpener.open("screen:xdive/notifications-popover") { noticesPopoverView }
+                }
+
                 // Drops inbox (unified hover + direct-click popover)
                 ScreenLookTactileButton(symbol: "tray", variant: .subtle, isOpen: dropsActive, tint: state.unreadDropsCount > 0 ? P.canopy : nil) {
                     if !shotStatic {
@@ -1356,18 +1377,7 @@ struct PopoverView: View {
                     }
                     hoverPopoverGroup.toggleClickPin(id: "drops")
                 }
-                .overlay(alignment: .topTrailing) {
-                    if state.unreadDropsCount > 0 {
-                        Text("\(min(state.unreadDropsCount, 99))")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(Color.white)
-                            .padding(.horizontal, 3.5)
-                            .frame(minWidth: 13, minHeight: 13)
-                            .background(Capsule().fill(P.canopy))
-                            .offset(x: 2, y: -1)
-                            .allowsHitTesting(false)
-                    }
-                }
+                .overlay(alignment: .topTrailing) { HeaderCountBadge(count: state.unreadDropsCount) }
                 .onHover { hovering in
                     if hovering && !shotStatic {
                         Task { _ = await state.refreshDropsInbox() }
@@ -1428,16 +1438,16 @@ struct PopoverView: View {
                 }
 
                 ScreenLookTactileButton(
-                    symbol: cursorVisibility.showAllCursors ? "eye" : "eye.slash",
+                    symbol: cursorVisibility.showsEverybody ? "eye" : "eye.slash",
                     variant: .subtle,
-                    isActive: !cursorVisibility.showAllCursors,
-                    tint: cursorVisibility.showAllCursors ? nil : P.cutaway
+                    isActive: !cursorVisibility.showsEverybody,
+                    tint: cursorVisibility.showsEverybody ? nil : P.cutaway
                 ) {
-                    cursorVisibility.toggleShowAllCursors()
+                    cursorVisibility.toggleEverybody()
                 }
-                .iconTooltip(Self.allCursorsTooltip(showAll: cursorVisibility.showAllCursors))
+                .iconTooltip(Self.allCursorsTooltip(showAll: cursorVisibility.showsEverybody))
 
-                if !liveAgents.visible.isEmpty {
+                if AIDesktops.areOn, !liveAgents.visible.isEmpty {
                     ScreenLookTactileButton(symbol: "square.grid.2x2", variant: .subtle) {
                         openSurfaceViewer(targetedActors.isEmpty ? liveAgents.visible : targetedActors)
                     }
@@ -1512,7 +1522,7 @@ struct PopoverView: View {
     @ViewBuilder
     private var roomHeaderTitle: some View {
         let visibleCount = liveAgents.visible.count
-        let titleText = state.rooms.count > 1
+        let titleText = state.showsAllRooms ? "All rooms · \(visibleCount)" : state.rooms.count > 1
             ? "\(state.activeRoomDisplayName) · \(visibleCount)"
             : "Room · \(visibleCount) here"
         ScreenLookTactileButton(title: titleText, variant: .subtle, isOpen: showRoomSwitcherCard, opensMenu: true, truncates: true) {
@@ -1548,14 +1558,15 @@ struct PopoverView: View {
             }
 
             VStack(spacing: 2) {
+                allRoomsRow
                 ForEach(roomsList) { room in
-                    let isCurrent = room.id == state.activeRoomID
+                    let isCurrent = !state.showsAllRooms && room.id == state.activeRoomID
                     HStack(spacing: 6) {
                         Button {
                             withAnimation(Theme.Motion.snappy) {
                                 targetedActorIDs = []
                                 focusedActorID = nil
-                                state.selectRoom(id: room.id)
+                                state.goToRoom(room.id)
                                 showRoomSwitcherCard = false
                             }
                         } label: {
@@ -1593,6 +1604,40 @@ struct PopoverView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassControlFace(elevated: true, cornerRadius: PopoverRoomMetrics.cardRadius)
+    }
+
+    private var allRoomsRow: some View {
+        Button {
+            withAnimation(Theme.Motion.snappy) {
+                targetedActorIDs = []
+                focusedActorID = nil
+                state.showsAllRooms = true
+                showRoomSwitcherCard = false
+            }
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(state.showsAllRooms ? P.landed : P.ink3)
+                    .frame(width: 6)
+                Text("All rooms")
+                    .font(.system(size: 12, weight: state.showsAllRooms ? .semibold : .regular))
+                    .foregroundStyle(P.ink)
+                Spacer(minLength: 4)
+                Text("\(ActiveActors.strip(from: state.actors, connectedNames: connectedActorNames).visible.count)")
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(P.ink3)
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, ScreenLookControlMetrics.height + 6)
+            .frame(height: ScreenLookControlMetrics.height)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(
+            RoundedRectangle(cornerRadius: PopoverRoomMetrics.decisionButtonRadius, style: .continuous)
+                .fill(state.showsAllRooms ? P.glassHover : Color.clear)
+        )
     }
 
     /// Hydrates an existing active room link first (zero redundant ScreenCaptureKit restart),
@@ -1635,7 +1680,7 @@ struct PopoverView: View {
                 .accessibilityLabel("Hide room messages")
             }
             if msgs.isEmpty {
-                Text("Messages from you and peers in this room appear here.")
+                Text("Nobody wrote anything yet.")
                     .font(.system(size: 11, weight: .regular))
                     .foregroundStyle(P.ink3)
                     .padding(.vertical, 4)
@@ -1902,6 +1947,9 @@ struct PopoverView: View {
                 .filter { !$0.isEmpty }
         })
 
+        let waiting = Set(visible.filter { pendingActorKeys.contains($0.id.lowercased()) || pendingActorKeys.contains($0.name.lowercased()) }.map(\.id))
+        let place: AIList.Place = state.showsAllRooms ? .allRooms : .room(state.activeRoomID)
+
         // One tile layout for any number of peers, so what tests render is what people see.
         let attentionActorID = (state.hasPendingApproval ? activeTaskActor?.id : nil)
             ?? visible.first { pendingActorKeys.contains($0.id.lowercased()) || pendingActorKeys.contains($0.name.lowercased()) }?.id
@@ -1924,11 +1972,19 @@ struct PopoverView: View {
             } else {
                 TeammatesView(
                     actors: visible,
+                    list: state.aiList,
+                    needing: waiting,
+                    rooms: roomsByID,
+                    isFiltered: selectedKindFilter != nil,
+                    onGoToRoom: { room in
+                        clearTargets()
+                        withAnimation(Theme.Motion.snappy) { state.goToRoom(room.id) }
+                    },
+                    onMessageSeveral: { message($0) },
                     connectedNames: connectedActorNames,
                     attentionActorID: attentionActorID,
                     focusedActorID: $focusedActorID,
                     targetedActorIDs: $targetedActorIDs,
-                    showFocusedDetail: false,
                     installedHarnesses: installedHarnesses,
                     loadingHarnesses: loadingHarnesses,
                     inviteCopied: inviteCopied,
@@ -1960,12 +2016,14 @@ struct PopoverView: View {
                     onSelectTargets: { nextTargets in
                         syncTargetedActorsToBrain(nextTargets)
                     },
-                    onViewSurface: { actor in
+                    onViewSurface: AIDesktops.areOn ? { actor in
                         openSurfaceViewer([actor])
-                    },
-                    onViewAllSurfaces: {
-                        openSurfaceViewer(visible)
-                    },
+                    } : nil,
+                    // Read when it is asked for: a tile that wasn't built again still has the menu it was built with.
+                    onViewAllSurfaces: AIDesktops.areOn ? {
+                        let shown = RoomKindFilter.filter(liveAgents.visible, selectedKind: selectedKindFilter)
+                        openSurfaceViewer(RoomKindFilter.orderedForVoiceMode(shown, mode: state.voiceCaptureMode))
+                    } : nil,
                     onDropNote: { actor in
                         quickDropText = ""
                         dropTargetActor = actor
@@ -1987,8 +2045,26 @@ struct PopoverView: View {
                 .padding(.horizontal, 4)
             }
         }
+        .onChange(of: place, initial: true) { _, now in state.aiList.go(to: now) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Peers in room")
+    }
+
+    /// Named only while all of them are shown.
+    private var roomsByID: [String: RoomSummary] {
+        guard state.showsAllRooms else { return [:] }
+        let known = Dictionary(state.rooms.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return known.isEmpty ? ["main": RoomSummary(id: "main", name: "Main")] : known
+    }
+
+    /// Everybody chosen in the list becomes who the next message goes to.
+    private func message(_ actors: [ActorSeen]) {
+        withAnimation(Theme.Motion.snappy) {
+            targetedActorIDs = actors.map(\.id)
+            focusedActorID = actors.count == 1 ? actors.first?.id : nil
+        }
+        syncTargetedActorsToBrain(targetedActorIDs)
+        inlineComposerFocused = true
     }
 
     private var hasStreamingVoicePeer: Bool {
@@ -2070,11 +2146,13 @@ struct PopoverView: View {
             mentionHighlightedIndex = 0
         }
         let visible = liveAgents.visible
-        let targetIDs = Self.resolveOutgoingTargetIDs(
+        let named = Self.resolveOutgoingTargetIDs(
             text: text,
             targetedActorIDs: targetedActorIDs,
             visibleActors: visible
         )
+        // Without a name the service means the room it is in.
+        let targetIDs = named.isEmpty && state.showsAllRooms ? visible.map(\.id) : named
         if !targetIDs.isEmpty {
             let visibleByID = Set(visible.map(\.id))
             if let missingID = targetIDs.first(where: { !visibleByID.contains($0) }) {
@@ -2545,7 +2623,7 @@ struct PopoverView: View {
             }
             .accessibilityElement(children: .combine)
             HStack(spacing: 8) {
-                Button(offer.title) { if !state.acceptModelOffer() { openSettings() } }.buttonStyle(PrimaryButton())
+                ScreenLookTactileButton(title: offer.title, variant: .primary) { if !state.acceptModelOffer() { openSettings() } }
                 if offer.provider != nil {
                     Button("Other models") { openSettings() }.buttonStyle(LinkButton())
                 }
@@ -2660,66 +2738,8 @@ struct PopoverView: View {
         return short.isEmpty ? "xdive" : short
     }
 
-    /// Deterministically maps each visible actor in the popover to a visually distinct avatar key
-    /// across VRM (palette), Characters (backdrop + topper), and Globs (silhouette) so no two
-    /// visible seats in the popover ever collapse onto the same face.
-    static func distinctAvatarKeys(for actors: [ActorSeen]) -> [String: String] {
-        var result: [String: String] = [:]
-        var usedVrmPalettes = Set<Int>()
-        var usedCharacterSignatures = Set<String>()
-        var usedGlobKinds = Set<GlobCharacterKind>()
-        var lastVrmPalette: Int?
-        var lastCharacterBackdrop: LivingCharacterTraits.Backdrop?
-
-        for actor in actors {
-            let base = avatarIdentityKey(for: actor)
-            var chosen = base
-            var chosenVrm = VrmActorTraits.forActor(base)
-            var chosenChar = LivingCharacterTraits.forActor(base)
-            var chosenGlob = GlobCharacterTraits.forActor(base)
-
-            func collides(vrm: VrmActorTraits, char: LivingCharacterTraits, glob: GlobCharacterTraits) -> Bool {
-                if usedVrmPalettes.count < VrmActorTraits.studioPalettes.count, usedVrmPalettes.contains(vrm.paletteIndex) {
-                    return true
-                }
-                if lastVrmPalette == vrm.paletteIndex {
-                    return true
-                }
-                let charSig = "\(char.backdrop.rawValue):\(char.topper.rawValue)"
-                if usedCharacterSignatures.contains(charSig) || lastCharacterBackdrop == char.backdrop {
-                    return true
-                }
-                if usedGlobKinds.count < GlobCharacterKind.allCases.count, usedGlobKinds.contains(glob.kind) {
-                    return true
-                }
-                return false
-            }
-
-            if collides(vrm: chosenVrm, char: chosenChar, glob: chosenGlob) {
-                for salt in 1...48 {
-                    let candidate = "\(base)#v\(salt)"
-                    let candVrm = VrmActorTraits.forActor(candidate)
-                    let candChar = LivingCharacterTraits.forActor(candidate)
-                    let candGlob = GlobCharacterTraits.forActor(candidate)
-                    if !collides(vrm: candVrm, char: candChar, glob: candGlob) {
-                        chosen = candidate
-                        chosenVrm = candVrm
-                        chosenChar = candChar
-                        chosenGlob = candGlob
-                        break
-                    }
-                }
-            }
-
-            result[actor.id] = chosen
-            usedVrmPalettes.insert(chosenVrm.paletteIndex)
-            usedCharacterSignatures.insert("\(chosenChar.backdrop.rawValue):\(chosenChar.topper.rawValue)")
-            usedGlobKinds.insert(chosenGlob.kind)
-            lastVrmPalette = chosenVrm.paletteIndex
-            lastCharacterBackdrop = chosenChar.backdrop
-        }
-        return result
-    }
+    /// The face of each of these, by row.
+    static func distinctAvatarKeys(for actors: [ActorSeen]) -> [String: String] { AvatarStyleStore.shared.faces(of: actors) }
 
     private var activeTaskActor: ActorSeen? {
         liveAgents.visible.first(where: { $0.speaking || !($0.working_on?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true) })
@@ -2959,7 +2979,7 @@ struct PopoverView: View {
                     actors: targetedActors,
                     messageExpanded: $multiMessageExpanded,
                     onSendMessage: { targets, text in await sendMessage(to: targets, text: text) },
-                    onViewSurfaces: { targets in openSurfaceViewer(targets) },
+                    onViewSurfaces: AIDesktops.areOn ? { targets in openSurfaceViewer(targets) } : nil,
                     onTargetAll: clearTargets
                 )
             }
@@ -3013,12 +3033,15 @@ struct PopoverLiveWaveView: View {
 
 /// Reactive Invite hover/click popover content observing `LiveSurfaceShareController` directly
 /// so the live share URL populates immediately without waiting for an unrelated `AppState` redraw.
-private struct InviteHoverPopoverView: View {
+struct InviteHoverPopoverView: View {
     @ObservedObject var surfaceShare: LiveSurfaceShareController
     let roomDisplayName: String
     let controlSocketPort: Int
     @Binding var inviteCopied: Bool
     @Binding var showShareQRPopover: Bool
+    var onShareListOpenChanged: (Bool) -> Void = { _ in }
+    @ViewState private var shareListOpen = false
+    @ViewState private var shareListAnchor = NSView()
 
     var body: some View {
         let liveLink = surfaceShare.shareLink ?? ""
@@ -3062,6 +3085,15 @@ private struct InviteHoverPopoverView: View {
                 .iconTooltip("Copy link and share your screen")
 
                 if !liveLink.isEmpty {
+                    ScreenLookTactileButton(symbol: "square.and.arrow.up", variant: .subtle, isOpen: shareListOpen) {
+                        RoomLinkShareList.open(liveLink, sharing: surfaceShare, from: shareListAnchor) {
+                            shareListOpen = $0
+                            onShareListOpenChanged($0)
+                        }
+                    }
+                    .background(ShareListAnchor(view: shareListAnchor))
+                    .iconTooltip("Send link and share your screen")
+
                     ScreenLookTactileButton(symbol: "qrcode", variant: .subtle, isOpen: showShareQRPopover) {
                         showShareQRPopover.toggle()
                         surfaceShare.linkHandedOut()
@@ -3320,44 +3352,6 @@ private struct PopoverResizeHandlesOverlay: View {
                 }
             }
         }
-    }
-}
-
-/// AppKit `NSVisualEffectView` backdrop that accepts first mouse on inactive
-/// non-activating panels and cooperates with `isMovableByWindowBackground` so
-/// grabbing any non-interactive margin or card background moves the floating panel.
-final class DraggablePopoverVisualEffectView: NSVisualEffectView {
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override var mouseDownCanMoveWindow: Bool {
-        window?.isMovableByWindowBackground ?? false
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        if let window, window.isMovable, window.isMovableByWindowBackground {
-            window.performDrag(with: event)
-            return
-        }
-        super.mouseDown(with: event)
-    }
-}
-
-/// Native macOS AppKit `.popover` visual-effect backdrop behind `P.popoverGlassBacking`
-/// so content behind the menu-bar popover is softly blurred instead of bleeding through
-/// raw transparency while `panel.hasShadow = true` casts a clean unclipped shadow.
-private struct PopoverVisualEffectBackdrop: NSViewRepresentable {
-    func makeNSView(context: Context) -> DraggablePopoverVisualEffectView {
-        let v = DraggablePopoverVisualEffectView()
-        v.material = .popover
-        v.blendingMode = .behindWindow
-        v.state = .active
-        return v
-    }
-
-    func updateNSView(_ nsView: DraggablePopoverVisualEffectView, context: Context) {
-        nsView.material = .popover
-        nsView.blendingMode = .behindWindow
-        nsView.state = .active
     }
 }
 

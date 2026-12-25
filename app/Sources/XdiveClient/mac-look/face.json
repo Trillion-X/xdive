@@ -1,0 +1,39 @@
+{
+  "_what": "The look of one round face (ScreenLookMacChrome/Parts/FaceTile.swift): a person's or an AI's face, the ring that says what it does now, and the small logo of where it is from. states: a state word (needs-you, working, said, finished, idle, failed, speaking) gives a ring and a mood; a word with no row draws rest. Green is at work, orange needs the person, blue is done, red stopped or speaks aloud, pale rests: the voice app's status rings use the same colours. moods: numbers on the character's own 100 by 100 grid. logo: its size is ratio of the face (never under minimum); cut is the gap cut out of the face around it. place: a logo on its own tile, with a dot for how it goes there (sizes as parts of the tile). Sizes in points; colours are palette keys, or key@opacity.",
+  "size": 34,
+  "logo": {
+    "ratio": 0.46,
+    "minimum": 13,
+    "cut": 1.5,
+    "offset": 0.1,
+    "fills": 0.7,
+    "ground": { "light": "#FFFFFF", "dark": "#F7F2E8" },
+    "ink": "#1C1917",
+    "edge": { "light": "#000000@0.10", "dark": "#000000@0.30" },
+    "edgeWidth": 0.5,
+    "shadow": { "radius": 1.5, "y": 0.75, "colour": { "light": "#000000@0.20", "dark": "#000000@0.50" } }
+  },
+  "place": { "fills": 0.68, "dot": 0.4, "dotMinimum": 6, "cut": 1.25, "offset": 0.16 },
+  "ringGap": 1.5,
+  "turnSeconds": 1.8,
+  "turnArc": 0.32,
+  "trackOpacity": 0.26,
+  "rest": { "mood": "calm", "lively": false, "ring": null },
+  "states": {
+    "working": { "mood": "calm", "lively": true, "ring": { "colour": "landed", "width": 2, "turns": true } },
+    "said": { "mood": "talking", "lively": true, "ring": { "colour": "landed", "width": 2, "turns": true } },
+    "speaking": { "mood": "talking", "lively": true, "ring": { "colour": "canopy", "width": 2, "turns": false } },
+    "needs-you": { "mood": "asking", "lively": true, "ring": { "colour": { "light": "#EA580C", "dark": "#FF7A45" }, "width": 2, "turns": false } },
+    "finished": { "mood": "glad", "lively": false, "ring": { "colour": "sky", "width": 2, "turns": false } },
+    "idle": { "mood": "asleep", "lively": false, "ring": { "colour": "hairline_strong", "width": 1.25, "turns": false } },
+    "failed": { "mood": "sad", "lively": false, "ring": { "colour": "cutaway", "width": 2, "turns": false } }
+  },
+  "moods": {
+    "calm": { "eyes": 1, "lids": 0, "browLift": 0, "browTilt": 0, "smile": 4, "mouth": 0 },
+    "talking": { "eyes": 1, "lids": 0, "browLift": -0.9, "browTilt": 0, "smile": 4, "mouth": 0.42 },
+    "asking": { "eyes": 1.15, "lids": 0, "browLift": -2.4, "browTilt": 0, "smile": 0.8, "mouth": 0.16 },
+    "glad": { "eyes": 1, "lids": 0, "browLift": -0.9, "browTilt": 0, "smile": 7, "mouth": 0 },
+    "asleep": { "eyes": 1, "lids": 1, "browLift": 0.8, "browTilt": 0, "smile": 2.6, "mouth": 0 },
+    "sad": { "eyes": 0.9, "lids": 0, "browLift": 0, "browTilt": -1.8, "smile": -3.4, "mouth": 0 }
+  }
+}

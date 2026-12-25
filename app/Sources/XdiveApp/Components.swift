@@ -54,77 +54,17 @@ struct XdiveMark: View {
     }
 }
 
-/// Backward-compatible alias for `XdiveMark` so every legacy call site wears the real `xdive` logo.
-struct DropMark: View {
-    var size: CGFloat = 16
-    var body: some View {
-        XdiveMark(size: size)
-    }
-}
-
-/// Single-row balanced mode selector on a recessed neutral track with lifted tactile thumb.
-/// Zero dead whitespace, zero internal jargon ("Keep mouse", "Guide", "Take over").
-/// Concentric geometry: 8pt track − 2pt padding = 6pt segments, total height 28pt (parity with `PrimaryButton` / `SecondaryButton`).
+/// How the AI may act. Taking over your mouse is off until you allowed it.
 struct ModeSegments: View {
     @Binding var mode: InputMode
     var driveAllowed: Bool
-    @ViewState private var hovered: InputMode?
-    @Environment(\.colorScheme) private var colorScheme
-
-    private let modes: [InputMode] = [.background, .guide, .drive]
 
     var body: some View {
-        let isDark = colorScheme == .dark
-        let trackInset: CGFloat = 2
-        let trackShape = RoundedRectangle(cornerRadius: Theme.Radius.button, style: .continuous)
-
-        HStack(spacing: 2) {
-            ForEach(modes, id: \.self, content: segment)
-        }
-        .padding(trackInset)
-        .frame(height: TactileButtonStyle.height)
-        .background(
-            trackShape.fill(isDark ? Color.white.opacity(0.07) : Color.black.opacity(0.055))
-        )
-        .overlay(
-            trackShape.strokeBorder(isDark ? Color.white.opacity(0.06) : Color.black.opacity(0.06), lineWidth: 0.5)
-        )
-        .animation(Theme.Motion.snappy, value: mode)
-    }
-
-    private func segment(_ m: InputMode) -> some View {
-        let segmentRadius = Theme.Radius.concentricInner(outer: Theme.Radius.button, inset: 2)
-        let over: Color = colorScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.04)
-        let selected = mode == m
-        let disabled = m == .drive && !driveAllowed
-        let ink: Color = disabled ? P.ink3.opacity(0.6) : (selected ? P.ink : P.ink2)
-        return Button { if !disabled { mode = m } } label: {
-            HStack(spacing: 5) {
-                Image(systemName: m.symbol)
-                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
-                Text(m.plainLabel)
-                    .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
-                    .lineLimit(1)
-            }
-            .foregroundStyle(ink)
-            .frame(maxWidth: .infinity)
-            .frame(height: 24)
-            .background {
-                if selected {
-                    TactileButtonFace(primary: false, pressed: false, cornerRadius: segmentRadius)
-                } else if hovered == m && !disabled {
-                    RoundedRectangle(cornerRadius: segmentRadius, style: .continuous)
-                        .fill(over)
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: segmentRadius, style: .continuous))
-        }
-        .buttonStyle(TactilePressStyle())
-        .disabled(disabled)
-        .onHover { isOver in hovered = isOver ? m : (hovered == m ? nil : hovered) }
-        .xdiveTooltip(disabled ? "Enable Take over in Settings first" : m.note, visibleTriggerLabel: m.plainLabel)
-        .accessibilityLabel(m.plainLabel)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        ScreenLookSegmentedControl(selection: $mode, options: [InputMode.background, .guide, .drive].map { one in
+            let isAllowed = one != .drive || driveAllowed
+            return SegmentOption(value: one, label: one.plainLabel, symbol: one.symbol,
+                                 tooltip: isAllowed ? one.note : "Enable Take over in Settings first", isEnabled: isAllowed)
+        })
     }
 }
 
@@ -135,15 +75,6 @@ extension InputMode {
         case .background: return "square.stack"
         case .drive: return "cursorarrow"
         case .guide: return "hand.point.up.left"
-        }
-    }
-    /// Internal/legacy mode title preserved for onboarding compatibility tests.
-    var title: String {
-        switch self {
-        case .dryRun: return "Dry-run"
-        case .background: return "Background"
-        case .drive: return "Drive"
-        case .guide: return "Guide"
         }
     }
     /// Plain human wording shown in the popover drawer (zero internal jargon).
@@ -201,153 +132,6 @@ struct StepGlyph: View {
     }
 }
 
-/// Shared structural metrics for `PrimaryButton` and `SecondaryButton` so it is
-/// structurally impossible for Primary and Secondary buttons to ever diverge in height,
-/// horizontal padding, or tactile anatomy — only color tokens change.
-struct TactileButtonStyle: ButtonStyle {
-    static let height: CGFloat = ScreenLookControlMetrics.height
-    static let horizontalPadding: CGFloat = ScreenLookControlMetrics.horizontalPadding
-    static let fontSize: CGFloat = ScreenLookControlMetrics.fontSize
-
-    let primary: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: Self.fontSize, weight: .medium))
-            .foregroundStyle(primary ? P.buttonPrimaryText : P.ink)
-            .padding(.horizontal, Self.horizontalPadding)
-            .frame(height: Self.height)
-            .buttonFace(primary: primary, pressed: configuration.isPressed)
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
-    }
-}
-
-struct PrimaryButton: ButtonStyle {
-    static var height: CGFloat { TactileButtonStyle.height }
-    static var horizontalPadding: CGFloat { TactileButtonStyle.horizontalPadding }
-    func makeBody(configuration: Configuration) -> some View {
-        TactileButtonStyle(primary: true).makeBody(configuration: configuration)
-    }
-}
-
-struct SecondaryButton: ButtonStyle {
-    static var height: CGFloat { TactileButtonStyle.height }
-    static var horizontalPadding: CGFloat { TactileButtonStyle.horizontalPadding }
-    func makeBody(configuration: Configuration) -> some View {
-        TactileButtonStyle(primary: false).makeBody(configuration: configuration)
-    }
-}
-
-/// 3D tactile destructive-red Liquid Glass button face using the exact same 5-layer
-/// `one-button-face` anatomy as `TactileButtonFace` (base fill, top-to-bottom specular sheen,
-/// 1pt inset top highlight bevel, crisp 1pt outer edge, and contact + drop shadows).
-struct TactileDestructiveButtonFace: View {
-    var hovered: Bool = false
-    var pressed: Bool = false
-    var cornerRadius: CGFloat = Theme.Radius.button
-
-    @Environment(\.colorScheme) private var colorScheme
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        let isDark = colorScheme == .dark
-
-        let fillColor: Color = {
-            if pressed {
-                return Color(.sRGB, red: 0.76, green: 0.14, blue: 0.13)
-            }
-            if hovered {
-                return isDark
-                    ? Color(.sRGB, red: 0.96, green: 0.25, blue: 0.22)
-                    : Color(.sRGB, red: 0.93, green: 0.20, blue: 0.17)
-            }
-            return isDark
-                ? Color(.sRGB, red: 0.89, green: 0.20, blue: 0.18)
-                : Color(.sRGB, red: 0.86, green: 0.17, blue: 0.15)
-        }()
-
-        let sheenTop = Color.white.opacity(pressed ? 0.08 : 0.20)
-        let sheenBottom = Color.black.opacity(0.14)
-        let insetHighlight = Color.white.opacity(pressed ? 0.12 : 0.36)
-        let outerEdge = Color.black.opacity(isDark ? 0.48 : 0.20)
-        let contactShadow = isDark ? Color.black.opacity(0.45) : P.buttonContact
-        let dropShadow = isDark ? Color.black.opacity(0.32) : P.buttonShadow
-
-        ZStack {
-            shape.fill(fillColor)
-                .shadow(color: contactShadow, radius: 0.5, y: 1)
-                .shadow(color: dropShadow, radius: 4, y: 3)
-            shape.fill(LinearGradient(colors: [sheenTop, sheenBottom], startPoint: .top, endPoint: .bottom))
-            shape.inset(by: 0.5).stroke(insetHighlight, lineWidth: 1)
-                .offset(y: 1)
-                .mask(shape)
-            shape.strokeBorder(outerEdge, lineWidth: 1)
-        }
-    }
-}
-
-extension View {
-    func destructiveButtonFace(
-        hovered: Bool = false,
-        pressed: Bool = false,
-        cornerRadius: CGFloat = Theme.Radius.button
-    ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-        return self
-            .background(TactileDestructiveButtonFace(hovered: hovered, pressed: pressed, cornerRadius: cornerRadius))
-            .contentShape(shape)
-    }
-}
-
-/// Canonical divider-free Liquid Glass card container for stacked `UnifiedActionRow` lists
-/// (shared by Settings > Profiles and Onboarding > Pick your agent).
-struct UnifiedActionCard<Content: View>: View {
-    static var contentInset: CGFloat { 4 }
-    var spacing: CGFloat = 4
-    var showBorder: Bool = false
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous)
-        VStack(spacing: spacing) {
-            content()
-        }
-        .padding(Self.contentInset)
-        .background {
-            if showBorder {
-                ZStack {
-                    shape.fill(P.glassWell)
-                    shape.strokeBorder(
-                        LinearGradient(
-                            colors: [P.glassRim.opacity(0.55), P.glassBorder, P.glassBorder.opacity(0.45)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        ),
-                        lineWidth: 0.75
-                    )
-                }
-            } else {
-                GlassSurfaceBackground(elevated: false, cornerRadius: Theme.Radius.card)
-            }
-        }
-        .clipShape(shape)
-    }
-}
-
-/// Monochrome SF Symbol glyph styled for `UnifiedActionRow`'s 32×32 icon tile.
-struct UnifiedRowSymbolIcon: View {
-    let symbol: String
-    var selected: Bool = false
-
-    var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 14, weight: .medium))
-            .foregroundStyle(selected ? P.buttonPrimaryText : P.ink)
-    }
-}
-
 /// Uniform continuous rounded-square secondary action button for `UnifiedActionRow`.
 struct UnifiedRowSecondaryAction: View {
     let title: String
@@ -356,16 +140,18 @@ struct UnifiedRowSecondaryAction: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .frame(minWidth: minWidth)
-        }
-        .buttonStyle(SecondaryButton())
-        .accessibilityLabel(accessibilityLabelText ?? title)
+        // minWidth counts the button's padding, so add it back to keep the old 72pt text floor.
+        ScreenLookTactileButton(
+            title: title,
+            variant: .secondary,
+            minWidth: minWidth + 2 * ScreenLookControlMetrics.horizontalPadding,
+            accessibilityLabelText: accessibilityLabelText ?? title,
+            action: action
+        )
     }
 }
 
-/// Canonical divider-free action row shared across Settings > Profiles and Onboarding:
+/// Canonical divider-free action row of Settings > Profiles:
 /// uniform 34×34 continuous rounded-square icon tile (`SettingsSidebarIconTile` visual system),
 /// crisp left title + optional plain status (`Ready` / `Not set up`), subtle rounded hover well
 /// (`Theme.Radius.button`), and uniform right-aligned control slot.
@@ -411,7 +197,7 @@ struct UnifiedActionRow<Icon: View, Trailing: View>: View {
     var body: some View {
         let isDark = colorScheme == .dark
         let tileSize: CGFloat = 34
-        let rowRadius = Theme.Radius.concentricInner(outer: Theme.Radius.card, inset: UnifiedActionCard<EmptyView>.contentInset)
+        let rowRadius = Theme.Radius.concentricInner(outer: Theme.Radius.card, inset: 4)
         let cornerInset = min(horizontalPadding, verticalPadding)
         let tileCorner = hoverHighlight
             ? Theme.Radius.concentricInner(outer: rowRadius, inset: cornerInset, minimum: 4)
@@ -518,58 +304,6 @@ extension UnifiedActionRow where Icon == SettingsSidebarIconTile, Trailing == Un
             }
         )
     }
-}
-
-/// Canonical concentric rounded-square Trillion switch tinted Canopy in every window state.
-struct CanopySwitch: ToggleStyle {
-    /// The switch's numbers, from the look's `switch` rows (the app's own rows over the shared base).
-    private static var rows: SwitchLook { MacLook.current.rows(SwitchLook.self) }
-    static var trackWidth: CGFloat { CGFloat(rows.trackWidth) }
-    static var trackHeight: CGFloat { CGFloat(rows.trackHeight) }
-    static var trackCornerRadius: CGFloat { CGFloat(rows.trackCornerRadius) }
-    static var thumbWidth: CGFloat { CGFloat(rows.thumbWidth) }
-    static var thumbHeight: CGFloat { CGFloat(rows.thumbHeight) }
-    static var trackInset: CGFloat { CGFloat(rows.trackInset) }
-    static var thumbCornerRadius: CGFloat { CGFloat(rows.thumbCornerRadius) }
-    static var gradientScale: CGFloat { CGFloat(rows.gradientScale) }
-    static var offBorderWidth: CGFloat { CGFloat(rows.offBorderWidth) }
-    static var onDuration: Double { seconds(rows.onMotion) }
-    static var offDuration: Double { seconds(rows.offMotion) }
-
-    static var thumbTravel: CGFloat {
-        trackWidth - thumbWidth - (trackInset * 2)
-    }
-
-    private static func seconds(_ motion: AnimationLook) -> Double {
-        if case .curve(_, _, _, _, let seconds) = motion { return seconds }
-        return 0
-    }
-
-    static func motion(isOn: Bool, reduceMotion: Bool) -> Animation? {
-        guard !reduceMotion else { return nil }
-        return (isOn ? rows.onMotion : rows.offMotion).animation()
-    }
-
-    func makeBody(configuration: Configuration) -> some View {
-        HStack {
-            configuration.label
-            Spacer()
-            Button { configuration.isOn.toggle() } label: {
-                CanopySwitchTrack(isOn: configuration.isOn)
-            }
-            .buttonStyle(.plain)
-        }
-        .accessibilityRepresentation {
-            Toggle(isOn: configuration.$isOn) { configuration.label }
-                .toggleStyle(.switch)
-        }
-    }
-}
-
-struct FormHeader: View {
-    let text: String
-    init(_ text: String) { self.text = text }
-    var body: some View { Text(text).font(T.caption).foregroundStyle(P.ink3) }
 }
 
 func formatDuration(_ s: Double) -> String {

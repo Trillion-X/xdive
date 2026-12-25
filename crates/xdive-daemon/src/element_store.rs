@@ -12,7 +12,7 @@ pub const DEFAULT_TABLE_STORE_CAPACITY: usize = 8;
 pub const DEFAULT_REDACT_SECURE_ROLES: &[&str] = &["AXSecureTextField"];
 
 /// Stable Pattern 108 element record kept in `ElementTableStore`.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AxElementRecord {
     pub n: u32,
     /// Deterministic hash over `(role, title, label, placeholder, ax_id, layer)` — EXCLUDES `.value`!
@@ -37,6 +37,11 @@ pub struct AxElementRecord {
     pub ancestor: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialog: Option<String>,
+    /// Where it is: the nearest thing around it that has a name, else its window's title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app: Option<String>,
     /// Open DATA layer tag (`"menu"`, `"popover"`, `"sheet"`, `"dialog"`, or custom).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer: Option<String>,
@@ -53,17 +58,17 @@ impl AxElementRecord {
         (self.x + self.w / 2, self.y + self.h / 2)
     }
 
-    /// Best human-readable name for logs, disambiguation, and verification.
+    /// What it is called: its title, else the best there is. A text without a title is called what it says.
     pub fn display_name(&self) -> &str {
-        self.title
-            .as_deref()
-            .filter(|s| !s.is_empty())
-            .or_else(|| self.label.as_deref().filter(|s| !s.is_empty()))
-            .or_else(|| self.placeholder.as_deref().filter(|s| !s.is_empty()))
-            .or_else(|| self.ax_id.as_deref().filter(|s| !s.is_empty()))
-            .or_else(|| self.help.as_deref().filter(|s| !s.is_empty()))
-            .or_else(|| self.ancestor.as_deref().filter(|s| !s.is_empty()))
+        [&self.title, &self.label, &self.placeholder, &self.value, &self.help, &self.ax_id, &self.ancestor]
+            .into_iter()
+            .find_map(|name| name.as_deref().filter(|name| !name.is_empty()))
             .unwrap_or("")
+    }
+
+    /// Everything it is called, not what stands in it.
+    pub fn all_names(&self) -> String {
+        [&self.title, &self.label, &self.placeholder, &self.help, &self.ax_id].into_iter().flatten().cloned().collect::<Vec<_>>().join(" ")
     }
 
     pub fn is_secure(&self, redact_roles: &[String]) -> bool {
@@ -141,6 +146,12 @@ impl AxElementRecord {
         if let Some(ref v) = self.dialog {
             obj.insert("dialog".to_string(), json!(v));
         }
+        if let Some(ref v) = self.inside {
+            obj.insert("inside".to_string(), json!(v));
+        }
+        if let Some(ref v) = self.app {
+            obj.insert("app".to_string(), json!(v));
+        }
         if let Some(ref v) = self.layer {
             obj.insert("layer".to_string(), json!(v));
         }
@@ -153,7 +164,7 @@ impl AxElementRecord {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AxSnapshotTable {
     pub table_id: String,
     pub frame_seq: u32,
@@ -162,6 +173,39 @@ pub struct AxSnapshotTable {
     pub truncated: bool,
     pub ts_ms: i64,
     pub elements: Vec<AxElementRecord>,
+    /// The app keeps this list too, so it knows a thing by its number here.
+    pub is_kept: bool,
+    /// The things of one app, also those its own windows cover. Else it is the whole screen, as far as it is seen.
+    #[serde(default)]
+    pub is_one_app: bool,
+    /// The window in front: `[x, y, width, height]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub front: Option<[i32; 4]>,
+    /// Where a press without a place would land.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer: Option<(i32, i32)>,
+    /// What has the keyboard, and the button Return presses in its window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has_keyboard: Option<AxElementRecord>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_presses: Option<AxElementRecord>,
+    /// The title of the window that has the keyboard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keys_window: Option<String>,
+}
+
+impl AxSnapshotTable {
+    /// Two windows of the app lie at this place. The list doesn't say which is in front, and what is may not be in it.
+    pub fn lies_over_another(&self, (x, y): (i32, i32)) -> bool {
+        let here = |el: &&AxElementRecord| el.role == "AXWindow" && (el.x..el.x + el.w).contains(&x) && (el.y..el.y + el.h).contains(&y);
+        self.is_one_app && self.elements.iter().filter(here).count() > 1
+    }
+
+    /// The middle of the window in front, else of the picture.
+    pub fn middle(&self) -> Option<(i32, i32)> {
+        let [x, y, w, h] = self.front.unwrap_or([0, 0, self.width as i32, self.height as i32]);
+        (w > 0 && h > 0).then_some((x + w / 2, y + h / 2))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -339,12 +383,6 @@ impl ElementTableStore {
         self.tables.get(table_id)?.elements.get(idx)
     }
 
-    pub fn lookup_latest_element(&self, n: u32) -> Option<(&str, &AxElementRecord)> {
-        let tid = self.order.last()?.as_str();
-        let el = self.lookup_element(tid, n)?;
-        Some((tid, el))
-    }
-
     pub fn invalidate_table(&mut self, table_id: &str) -> bool {
         let existed = self.tables.remove(table_id).is_some();
         self.by_n.remove(table_id);
@@ -433,11 +471,23 @@ impl ElementTableStore {
             .map(|a| a.as_slice())
             .unwrap_or(&[]);
 
+        // A list of one app says once which app that is.
+        let app = opt_str(data, "app");
         let mut elements = Vec::with_capacity(raw_elements.len());
         for (idx, raw) in raw_elements.iter().enumerate() {
-            elements.push(parse_ax_element(raw, (idx + 1) as u32, redact_roles));
+            let mut el = parse_ax_element(raw, (idx + 1) as u32, redact_roles);
+            el.app = el.app.or_else(|| app.clone());
+            elements.push(el);
         }
+        let keyboard = |key: &str| {
+            let raw = data["keyboard"].get(key).filter(|raw| raw.is_object())?;
+            let mut el = parse_ax_element(raw, 0, redact_roles);
+            el.app = el.app.or_else(|| app.clone());
+            Some(el)
+        };
+        let numbers = |value: &Value| value.as_array().map(|all| all.iter().filter_map(|n| n.as_f64().map(|n| n as i32)).collect::<Vec<_>>());
 
+        let is_kept = explicit_table_id.is_some();
         let table_id = explicit_table_id.unwrap_or_else(|| {
             // Never a name the app gives its own lists (e1, e2): a number from this one must not press a thing of that one.
             self.counter += 1;
@@ -453,6 +503,13 @@ impl ElementTableStore {
             truncated,
             ts_ms,
             elements,
+            is_kept,
+            is_one_app: app.is_some(),
+            front: numbers(&data["windows"][0]).and_then(|rect| rect.try_into().ok()),
+            pointer: numbers(&data["pointer"]).and_then(|at| Some((*at.first()?, *at.get(1)?))),
+            has_keyboard: keyboard("on"),
+            return_presses: keyboard("return"),
+            keys_window: data["keyboard"]["window"].as_str().filter(|title| !title.is_empty()).map(String::from),
         };
 
         let delta = compute_delta(prev_table.as_ref(), &new_table, redact_roles);
@@ -488,34 +545,6 @@ impl ElementTableStore {
             .take(max_elements)
             .map(|el| el.to_safe_json(redact_roles))
             .collect()
-    }
-
-    /// Check whether a `table_id` exists in the ring store and still contains element `n`.
-    pub fn is_handle_live(&self, table_id: &str, n: u32) -> bool {
-        self.lookup_element(table_id, n).is_some()
-    }
-
-    /// Check whether element `n` in `table_id` still matches its `stable_key` in the latest table.
-    pub fn check_handle_staleness(&self, table_id: &str, n: u32) -> Result<AxElementRecord, String> {
-        let Some(orig) = self.lookup_element(table_id, n) else {
-            return Err("stale_target".to_string());
-        };
-        let Some(latest_tbl) = self.latest() else {
-            return Ok(orig.clone());
-        };
-        if latest_tbl.table_id == table_id {
-            return Ok(orig.clone());
-        }
-        // Check if same stable_key still exists in latest table (value changes do NOT invalidate it).
-        if latest_tbl
-            .elements
-            .iter()
-            .any(|el| el.stable_key == orig.stable_key)
-        {
-            Ok(orig.clone())
-        } else {
-            Err("stale_target".to_string())
-        }
     }
 }
 
@@ -696,6 +725,8 @@ fn parse_ax_element(raw: &Value, fallback_n: u32, redact_roles: &[String]) -> Ax
     let help = opt_str(raw, "help");
     let ancestor = opt_str(raw, "ancestor");
     let dialog = opt_str(raw, "dialog");
+    let inside = opt_str(raw, "inside");
+    let app = opt_str(raw, "app");
     let layer = opt_str(raw, "layer");
     let enabled = raw.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
     let x = raw.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
@@ -725,6 +756,8 @@ fn parse_ax_element(raw: &Value, fallback_n: u32, redact_roles: &[String]) -> Ax
         help,
         ancestor,
         dialog,
+        inside,
+        app,
         layer,
         enabled,
         x,
@@ -743,7 +776,7 @@ mod tests {
     }
 
     #[test]
-    fn test10_pattern_108_delta_unchanged_and_stale_target() {
+    fn test10_pattern_108_delta_and_unchanged() {
         let mut store = ElementTableStore::new(8);
         let redact = redact_roles();
 
@@ -817,13 +850,6 @@ mod tests {
         assert_eq!(d2.changed_values[0].old_value.as_deref(), Some("draft"));
         assert_eq!(d2.changed_values[0].new_value.as_deref(), Some("final typed text"));
         assert!(d2.removed_keys.contains(&key_item_2));
-
-        // Handle check: item 1 stays live across value edit; item 2 fails with stale_target
-        assert!(store.check_handle_staleness("e1", 1).is_ok());
-        assert_eq!(
-            store.check_handle_staleness("e1", 2).unwrap_err(),
-            "stale_target"
-        );
     }
 
     #[test]

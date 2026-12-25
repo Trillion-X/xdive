@@ -158,7 +158,9 @@ public final class SoundPlayer: ObservableObject {
     private static let tellsWhen: AVAudioPlayerNodeCompletionCallbackType = .dataRendered
 
     // Private-ear speech
-    private let speechSynthesizer = AVSpeechSynthesizer()
+    /// macOS's voice, made with the first words to say. Each one keeps a thread of its own, and letting it go can hold the
+    /// main thread until a Swift worker is free: forever, when they all wait for the main thread.
+    private(set) var speechSynthesizer: AVSpeechSynthesizer?
     private var activeTtsSessionToken: UInt64 = 0
 
     // Decoded buffer cache (keyed by file path or by made-up sound, max 48 entries)
@@ -441,10 +443,7 @@ public final class SoundPlayer: ObservableObject {
     }
 
     public func stopAllVoices() {
-        activeTtsSessionToken &+= 1
-        if speechSynthesizer.isSpeaking {
-            speechSynthesizer.stopSpeaking(at: .immediate)
-        }
+        stopSpeech()
 
         voices.stopAll()
         for player in normalPlayers {
@@ -896,17 +895,16 @@ public final class SoundPlayer: ObservableObject {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty else { return false }
 
-        activeTtsSessionToken &+= 1
+        stopSpeech()
         let sessionToken = activeTtsSessionToken
-        if speechSynthesizer.isSpeaking {
-            speechSynthesizer.stopSpeaking(at: .immediate)
-        }
+        let voice = speechSynthesizer ?? AVSpeechSynthesizer()
+        speechSynthesizer = voice
 
         let utterance = AVSpeechUtterance(string: cleaned)
         utterance.rate = AVSpeechUtteranceDefaultSpeechRate
         utterance.volume = 1.0
 
-        speechSynthesizer.write(utterance) { [weak self] audioBuffer in
+        voice.write(utterance) { [weak self] audioBuffer in
             guard let pcm = audioBuffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
                 return
             }
@@ -922,6 +920,14 @@ public final class SoundPlayer: ObservableObject {
         }
 
         return true
+    }
+
+    /// Ends what is being said, and drops the words still on their way.
+    private func stopSpeech() {
+        activeTtsSessionToken &+= 1
+        if let speechSynthesizer, speechSynthesizer.isSpeaking {
+            speechSynthesizer.stopSpeaking(at: .immediate)
+        }
     }
 
     // MARK: - Finding and Making the Sound

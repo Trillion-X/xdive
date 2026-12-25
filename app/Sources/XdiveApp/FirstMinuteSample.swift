@@ -1,0 +1,177 @@
+import AppKit
+import ScreenLookMacChrome
+import SwiftUI
+import XdiveClient
+import XdiveCore
+
+/// A made-up computer, for pictures of the first minute and for its tests.
+@MainActor final class SampleFirstMinute: FirstMinuteWorld {
+    var facts = FirstMinute.Facts()
+    var person = "Sam" { didSet { did.append("called \(person)") } }
+    var sent = Disclosure.toAgree(recipients: [], voiceLocal: true)
+    var here: [AIApp] = []
+    /// Why an app does not let it in, by its id.
+    var troubles: [String: String] = [:]
+    /// The AI apps it can start, and what comes of it.
+    var starts: [String] = []
+    var calls: (AIApp) async -> String? = { _ in nil }
+    var somebody: AIHere?
+    var chats: (apps: [String], knowMe: Bool) = (["Claude Code", "Codex"], true)
+    var voiceToCome = 176_000_000
+    var isWriting = false
+    /// What ends the tour that shows them round, while there is one.
+    private(set) var showsRound: (@MainActor () -> Void)?
+    var opensAtLogin = false { didSet { did.append(opensAtLogin ? "open at login" : "don't open at login") } }
+    var macSwitch: CGRect?
+    var macWindows: [CGRect] = []
+    private(set) var hears: (([Double]) -> Void)?
+    var keysToTalk = Shortcut.modifierOnly([.control, .option]).keyCaps
+    var icon: CGRect? = CGRect(x: 1180, y: 5, width: 30, height: 24)
+    var popover: CGRect?
+    var screens = [GuideScreen(all: CGRect(x: 0, y: 0, width: 1470, height: 956), free: CGRect(x: 0, y: 37, width: 1470, height: 860))]
+    /// What it was asked to do, in order.
+    private(set) var did: [String] = []
+    func forget() { did = [] }
+
+    init(apps: Int = 3) {
+        here = Array(HarnessCatalog.loadOrDefault().filter { HarnessMCPInstaller.spec(for: $0.id) != nil }.map { AIApp($0) }.prefix(apps))
+    }
+
+    func apps() -> [AIApp] { here }
+    func join(_ app: AIApp) async -> String? {
+        did.append("join \(app.id)")
+        return troubles[app.id]
+    }
+    func callable(_ ids: [String]) -> [AIApp] { ids.filter(starts.contains).compactMap { id in here.first { $0.id == id } } }
+    func call(_ app: AIApp, _ words: String) async -> String? {
+        did.append("call \(app.id)")
+        return await calls(app)
+    }
+    /// Who is on the stage, and whoever is here goes where they are to stand.
+    private(set) var stands: OnStage?
+    func stand(_ who: OnStage?) {
+        stands = who
+        guard case .them(let at, let size) = who, let one = somebody else { return }
+        let look: CursorLook = MacLook.current.rows(), wide = ShowPicture.wide(one.name, says: one.says, look, size: size)
+        let high = (look.card.y + look.card.height + (one.says == nil ? 0 : look.card.says.size * 1.4)) * size
+        somebody?.at = CGRect(x: at.x - wide / 2, y: at.y - high / 2, width: wide, height: high)
+    }
+    func say(_ words: String, in voice: String) async { did.append("say \(words) in \(voice)") }
+    func keep(voice: String) { did.append("keep \(voice)") }
+    func tidy() { did.append("tidy") }
+    func listen(_ hears: (([Double]) -> Void)?) {
+        did.append(hears == nil ? "stop listening" : "listen")
+        self.hears = hears
+    }
+    func copyTheCall() { did.append("copy") }
+    func bringTheVoice() { did.append("voice") }
+    func agree() {
+        did.append("agree")
+        facts.agreed = true
+    }
+    func ask(for beat: FirstMinute.Beat) { did.append("ask \(beat)") }
+    func showRound(with pointer: GuideCursor, then: @escaping @MainActor () -> Void) {
+        did.append("show round")
+        showsRound = then
+    }
+    func remember(_ beat: FirstMinute.Beat?) { did.append("remember \(beat?.rawValue ?? "nothing")") }
+
+    /// The guide as it stands when this card shows, on a stage of this size.
+    static func guide(showing card: String, apps: Int = 3, stage: CGSize = CGSize(width: 1470, height: 956)) -> FirstMinuteGuide {
+        let beat = String(card.prefix { $0 != "-" }), then = card.dropFirst(beat.count + 1)
+        let world = SampleFirstMinute(apps: then == "none" ? 0 : apps)
+        if then == "ready" { world.here = world.here.map { var app = $0; app.isIn = true; return app } }
+        if then == "anew" { world.chats = (["Claude Desktop"], false) }
+        if ["comes", "next", "failed"].contains(then) { world.starts = world.here.prefix(then == "next" ? 2 : 1).map(\.id) }
+        if ["voice", "you", "ready", "bye"].contains(beat) { world.facts = .init(agreed: true, hands: true, eyes: true, ears: true, hasVoices: true) }
+        if ["hi", "voice"].contains(beat) {
+            world.somebody = AIHere(name: "Juno", app: "Claude Code", says: beat == "hi" ? "Hi Sam! Nice to see you." : nil, at: CGRect(x: 640, y: 350, width: 190, height: 60))
+            world.facts.somebodyIsHere = true
+        }
+        let guide = FirstMinuteGuide(world: world, saved: beat)
+        if guide.look.lights[beat] != nil { guide.stage = CGRect(origin: .zero, size: stage) }
+        guide.begin(now: 0)
+        arrive(guide)
+        switch then {
+        case "on":
+            (world.macSwitch, world.macWindows) = (CGRect(x: 900, y: 300, width: 38, height: 22), [CGRect(x: 500, y: 200, width: 480, height: 400)])
+            guide.press()
+        case "done" where beat == "ears":
+            guide.press()
+            world.facts.ears = true
+            guide.look(now: 0)
+        case "done", "answered":
+            guide.said(to: "Juno")
+            if then == "answered" { world.somebody?.says = "Let’s start small: what’s on your list today?" }
+            guide.look(now: 0)
+        case "next", "failed": guide.couldNot("It says: Not logged in. Open it, sign in, and try again.")
+        default: break
+        }
+        arrive(guide)
+        return guide
+    }
+
+    /// A step as a person sees it: their desktop, the light over it, and what stands there. Nothing opens for it.
+    static func picture(showing card: String, on size: CGSize, desk: CGImage? = nil, isDark: Bool = false, scale: CGFloat = 1) -> CGImage? {
+        guard let file = Bundle.xdiveClient.file("show.json", in: "mac-look-app"), let data = try? Data(contentsOf: file), let show = try? JSONDecoder().decode(Show.self, from: data),
+              let light = ShowLight(source: Bundle.xdiveApp.url(forResource: "ShowLight", withExtension: "metal")), ShowType.isHere else { return nil }
+        func share(_ x: Double, _ y: Double, _ wide: Double, _ high: Double) -> CGRect { CGRect(x: x * size.width, y: y * size.height, width: wide * size.width, height: high * size.height) }
+        let windows = [share(0.32, 0.19, 0.47, 0.55), share(0.07, 0.11, 0.32, 0.38), share(0.68, 0.47, 0.25, 0.38)]
+        let guide = guide(showing: card, stage: size), stage = ShowStage(size: size, pointer: CGPoint(x: size.width * 0.4, y: size.height * 0.42), windows: windows), places = StepsPlaces(stage: stage)
+        var now = ShowNow(show, at: show.ends, alive: 70, on: stage, name: ""), steps = StepsLight(after: now, isLit: true)
+        if guide.stage == nil { steps.rise(at: -100) }
+        steps.go(to: .init(guide, after: now, show, places, at: 1.4, onStage: { $0 }), at: 0, by: 100, home: .zero, unit: stage.unit)
+        steps.paint(&now, at: 0)
+        func paint(_ view: some View) -> CGImage? {
+            let painter = ImageRenderer(content: view.frame(width: size.width, height: size.height, alignment: .topLeading).environment(\.livingAvatarStatic, true))
+            painter.scale = scale
+            return painter.cgImage
+        }
+        let settings = guide.macWindows.first
+        let under = desk == nil ? paint(ShowOwnDesk(size: size, wallpaper: nil, windows: windows.map { .init(frame: $0, app: "", icon: nil) }, isDark: isDark)) : desk
+        let over = paint(ZStack(alignment: .topLeading) {
+            if let world = guide.world as? SampleFirstMinute, let somebody = world.somebody {
+                if case .them(_, let size) = world.stands { cursor(of: somebody, size: size).environment(\.colorScheme, .dark) } else if world.stands == nil { cursor(of: somebody) }
+            }
+            StepsView(guide: guide, places: places, isStill: true)
+            GuideView.placed(guide.pointer).environment(\.colorScheme, isDark ? .dark : .light)
+        })
+        let high = CGFloat(Int(size.height * scale)), all = CGRect(x: 0, y: 0, width: CGFloat(Int(size.width * scale)), height: high)
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let page = CGContext(data: nil, width: Int(all.width), height: Int(high), bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+              let lit = light.picture(now, scale: scale) else { return nil }
+        page.interpolationQuality = .high
+        if let under { page.draw(under, in: all) }
+        if let settings {  // where Settings would be
+            page.setFillColor(isDark ? CGColor(gray: 0.16, alpha: 1) : CGColor(gray: 0.95, alpha: 1))
+            page.addPath(CGPath(roundedRect: CGRect(x: settings.minX * scale, y: high - settings.maxY * scale, width: settings.width * scale, height: settings.height * scale), cornerWidth: 12 * scale, cornerHeight: 12 * scale, transform: nil))
+            page.fillPath()
+        }
+        page.draw(lit, in: all)
+        if let over { page.draw(over, in: all) }
+        return page.makeImage()
+    }
+
+    /// Whoever is here, as the app's own cursors draw them: over everything else.
+    static func cursor(of somebody: AIHere, size: CGFloat = 1) -> some View {
+        let look: CursorLook = MacLook.current.rows(), minute: FirstMinuteLook = MacLook.current.rows(), tint = Color(hex: minute.tints["claude-code"] ?? "")
+        let face = ActorIdentityStack(actorId: somebody.name, size: look.sized(size).card.face, provider: "claude")
+        return CursorWithCard(pointer: CursorPointer(colour: tint), card: CursorCard(name: somebody.name, says: somebody.says, open: true, faceWidth: face.totalWidth, light: tint) { face }, size: size)
+            .offset(x: somebody.at.minX, y: somebody.at.minY)
+    }
+
+    /// Lets it fly until it stands. How long that took.
+    @discardableResult static func arrive(_ guide: FirstMinuteGuide, from start: Double = 0) -> Double {
+        var now = start
+        guide.look(now: now)
+        while guide.pointer.fly(by: 1 / 60, now: now), now - start < 10 { now += 1 / 60 }
+        return now
+    }
+}
+
+extension GuideView {
+    /// Where it stands on a picture of the whole screen.
+    static func placed(_ guide: GuideCursor) -> some View {
+        let tip = tip(onLeft: guide.onLeft)
+        return GuideView(guide: guide).offset(x: guide.glide.current.x - tip.x, y: guide.glide.current.y - tip.y)
+    }
+}

@@ -124,18 +124,17 @@ public struct CanopySwitchTrack: View {
         }
 
         return ZStack(alignment: .leading) {
-            LinearGradient(
+            // A strip of colour, longer than the track, that slides along behind it. Its ends are told to one shape: a longer view that is
+            // cut off gets its colours squeezed into the track on macOS 15, and every switch looked half on.
+            trackShape.fill(LinearGradient(
                 stops: [
                     .init(color: look.colour(rows.accent, scheme: scheme), location: 0.35),
                     .init(color: look.colour(rows.muted, scheme: scheme), location: 0.65),
                 ],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(width: trackWidth * CGFloat(rows.gradientScale), height: trackHeight)
-            .offset(x: isOn ? 0 : -(trackWidth * CGFloat(rows.gradientScale - 1)))
-            .frame(width: trackWidth, height: trackHeight, alignment: .leading)
-            .clipShape(trackShape)
+                startPoint: UnitPoint(x: isOn ? 0 : 1 - rows.gradientScale, y: 0.5),
+                endPoint: UnitPoint(x: isOn ? rows.gradientScale : 1, y: 0.5)
+            ))
+            .frame(width: trackWidth, height: trackHeight)
 
             if isOn {
                 trackShape.strokeBorder(look.colour(rows.onStroke, scheme: scheme), lineWidth: CGFloat(rows.onStrokeWidth))

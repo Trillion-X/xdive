@@ -1,6 +1,7 @@
-//! `xdive-daemon speech-model status|install ID|remove ID`: the files this Mac needs to hear and to speak
-//! (`voice-model-files.json`). The app runs it and reads one line at a time: `ID ready|missing` for status;
-//! `progress 0.42`, then `ready` or `error <plain words>` for install.
+//! `xdive-daemon speech-model status|install ID [GIVES]|remove ID`: the files this Mac needs to hear and to speak
+//! (`voice-model-files.json`). The app runs it and reads one line at a time: `ID ready|missing` for status, and for each group
+//! what is still to come, `ID:GIVES 176000000`; `progress 0.42`, then `ready` or `error <plain words>` for install. With GIVES
+//! only that group is installed: `install parakeet:v3 speaking` gives a Mac a voice and leaves the hearing for later.
 
 use std::fs;
 use std::io::{Read, Write};
@@ -11,6 +12,7 @@ use serde_json::Value;
 
 use super::own_voice;
 
+const SPEAKING: &str = "speaking";
 const FILES: &str = include_str!("../../../../tools/talk-to-my-ais-by-voice/read-data/voice-model-files.json");
 
 /// Where installed models live. The service looks here first.
@@ -29,7 +31,7 @@ fn have(gives: &str) -> bool {
         "when speech starts" => super::discover_silero_onnx().is_some(),
         "when a turn ends" => super::SmartTurnOnnxScorer::discover_model_path().is_some(),
         "who is speaking" => super::discover_wespeaker_path().is_some(),
-        "speaking" => own_voice::have(),
+        SPEAKING => own_voice::have(),
         _ => false,
     }
 }
@@ -58,6 +60,15 @@ fn missing_files(model: &Value, dir: &Path, have: impl Fn(&str) -> bool) -> Vec<
         }
     }
     files
+}
+
+/// What a group still has to bring, the voice program's own files included.
+fn bytes_to_come(model: &Value, gives: &str, dir: &Path, have: impl Fn(&str) -> bool) -> u64 {
+    if have(gives) {
+        return 0;
+    }
+    let own = if gives == SPEAKING { model["voice_bytes"].as_u64().unwrap_or(0) } else { 0 };
+    own + missing_files(model, dir, |other| other != gives).iter().map(|file| file.bytes).sum::<u64>()
 }
 
 fn sha256(path: &Path) -> Option<String> {
@@ -145,6 +156,9 @@ pub fn run(args: &[String]) -> i32 {
             for (id, model) in all["models"].as_object().into_iter().flatten() {
                 let ready = missing_files(model, &models_dir(), have).is_empty();
                 say(format!("{id} {}", if ready { "ready" } else { "missing" }));
+                for gives in model["groups"].as_array().into_iter().flatten().filter_map(|group| group["gives"].as_str()) {
+                    say(format!("{id}:{gives} {}", bytes_to_come(model, gives, &models_dir(), have)));
+                }
             }
             0
         }
@@ -157,10 +171,12 @@ pub fn run(args: &[String]) -> i32 {
                     say(format!("progress {p:.2}"));
                 }
             };
+            let only = args.get(2).map(String::as_str);
+            let have = |gives: &str| only.is_some_and(|only| only != gives) || have(gives);
             // The voice program gets most of its own files, after the listed ones.
             let files = missing_files(model, &models_dir(), have);
             let listed = files.iter().map(|f| f.bytes).sum::<u64>() as f64;
-            let voice = if own_voice::have() { 0.0 } else { model["voice_bytes"].as_f64().expect("checked by a test") };
+            let voice = if have(SPEAKING) { 0.0 } else { model["voice_bytes"].as_f64().expect("checked by a test") };
             let part = listed / (listed + voice).max(1.0);
             let result = install(&files, |p| progress(p * part)).and_then(|()| match voice {
                 0.0 => Ok(()),
@@ -192,7 +208,7 @@ pub fn run(args: &[String]) -> i32 {
             2
         }
         _ => {
-            eprintln!("usage: xdive-daemon speech-model status | install ID | remove ID");
+            eprintln!("usage: xdive-daemon speech-model status | install ID [GIVES] | remove ID");
             2
         }
     }
@@ -226,6 +242,9 @@ mod tests {
             for folder in remove {
                 assert!(!folder.is_empty() && files.iter().any(|f| f.path.starts_with(Path::new("/m").join(folder))));
             }
+            // The voice alone, and all of it.
+            let of = |have: bool| bytes_to_come(model, SPEAKING, Path::new("/m"), |_| have);
+            assert!(of(true) == 0 && (150_000_000..200_000_000).contains(&of(false)), "{}", of(false));
             // What this Mac already has is not fetched again.
             assert_eq!(missing_files(model, Path::new("/m"), |g| g != "when speech starts").len(), 1);
             assert!(missing_files(model, Path::new("/m"), |_| true).is_empty());

@@ -21,6 +21,7 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use xdive_daemon::state::DaemonConfig;
 use xdive_daemon::voice::audio_capture::{MediaFrame, MediaKind};
+use xdive_daemon::ws::owner_proof;
 use xdive_daemon::DaemonHandle;
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -35,9 +36,17 @@ fn temp_dir(label: &str) -> PathBuf {
     dir
 }
 
+/// How the person's own app proves itself to the service in these tests.
+const OWNER_TOKEN: &str = "wave-b2-owner-token-0123456789abcdef";
+
 fn start_daemon(dir: &Path) -> DaemonHandle {
+    start_daemon_at(dir, dir.join("control.sock"))
+}
+
+fn start_daemon_at(dir: &Path, socket_path: PathBuf) -> DaemonHandle {
     let mut cfg = DaemonConfig::default();
-    cfg.socket_path = dir.join("control.sock");
+    cfg.owner_token = Some(OWNER_TOKEN.to_string());
+    cfg.socket_path = socket_path;
     cfg.http_host = "127.0.0.1".to_string();
     cfg.http_port = 0;
     cfg.auto_approve_rules_path = dir.join("auto-approve-rules.json");
@@ -520,7 +529,7 @@ fn wave_b2_computer_use_session_rpcs_over_live_ws_and_socket() {
     );
     assert_eq!(
         act["value"],
-        json!(["click 120 80 (ok)", "say \"Clicked\" (ok)"]),
+        json!(["click 120 80 (ok, \"Apply\", a button)", "say \"Clicked\" (ok)"]),
         "act failed: {act}"
     );
 
@@ -540,24 +549,80 @@ fn wave_b2_computer_use_session_rpcs_over_live_ws_and_socket() {
     thread::sleep(Duration::from_millis(60));
     assert_eq!(mode_seen.lock().unwrap().as_deref(), Some("guide"));
 
-    // 5. `run_task` + `tasks` + `cancel`
-    let started_task = send_socket(
-        &sock,
-        &json!({ "op": "run_task", "text": "Verify Wave B2 native RPCs" }),
-    );
-    let tid = started_task["value"]["task_id"].as_u64().unwrap();
-    let tasks_list = send_socket(&sock, &json!({ "op": "tasks" }));
-    assert_eq!(tasks_list["value"].as_array().unwrap().len(), 1);
-    assert_eq!(tasks_list["value"][0]["state"], "active");
-
-    let cancelled = send_socket(&sock, &json!({ "op": "cancel", "task_id": tid }));
-    assert_eq!(cancelled["value"]["cancelled"], true);
-    let tasks_after = send_socket(&sock, &json!({ "op": "tasks" }));
-    assert_eq!(tasks_after["value"][0]["state"], "stopped");
-    assert_eq!(tasks_after["value"][0]["outcome"], "stopped");
+    // 5. `cancel`
+    assert_eq!(send_socket(&sock, &json!({ "op": "cancel" }))["value"], "Everything is stopped.");
 
     stop_ws.store(true, Ordering::Release);
     let _ = ws_thread.join();
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// The person goes from the whole screen to "One app", and that app is closed. Nothing from before is shown any more, and
+/// nothing the session before still sends is taken. An AI that is already looking gets the first new picture.
+#[test]
+fn after_a_change_of_what_ais_see_nothing_from_before_is_shown() {
+    let dir = temp_dir("one-app");
+    let mut handle = start_daemon(&dir);
+    let sock = handle.socket_path().to_path_buf();
+    let http_addr = handle.http_addr();
+    let begins = |id: &str, capture: &str, app: Option<&str>| {
+        let mut ws = ws_connect(http_addr, "/v1/session");
+        let create = json!({ "type": "session.create", "data": {
+            "session_id": id, "mode": "background", "capture": capture, "target_app": app,
+            "owner_nonce": id, "owner_proof": owner_proof(OWNER_TOKEN, "xdive owner app\n", id),
+        } });
+        ws_send_masked(&mut ws, 0x1, create.to_string().as_bytes());
+        while ws_read_text(&mut ws).expect("the session's first messages")["type"] != "session.created" {}
+        ws
+    };
+    // All an app says about the screen: a picture, a list, the name of the app in front.
+    let says = |ws: &mut TcpStream, seq: u32, letter: &str, front: &str| {
+        let picture = MediaFrame { kind: MediaKind::Jpeg, seq, ts: 1.0, payload: minimal_jpeg_320x240() };
+        ws_send_masked(ws, 0x2, &picture.encode());
+        let list = json!({ "table": letter, "frame_seq": seq, "elements": [
+            { "n": 1, "role": "AXButton", "title": letter, "x": 10, "y": 10, "w": 60, "h": 24 }] });
+        ws_send_masked(ws, 0x1, json!({ "type": "ax.elements", "data": list }).to_string().as_bytes());
+        ws_send_masked(ws, 0x1, json!({ "type": "client.state", "data": { "frontmost_app": front } }).to_string().as_bytes());
+        // The answer to this one says that all before it was read.
+        ws_send_masked(ws, 0x1, json!({ "type": "clock.sync", "data": { "app": 1.0 } }).to_string().as_bytes());
+        while ws_read_text(ws).expect("an answer")["type"] != "clock.sync.reply" {}
+    };
+    let sees = |ask: Value| send_socket(&sock, &ask);
+    let look = || sees(json!({ "op": "observe", "timeout_ms": 0 }));
+    let numbers = || sees(json!({ "op": "elements", "mode": "delta" })).to_string();
+
+    let mut before = begins("whole-screen", "screen", None);
+    says(&mut before, 1, "A letter to Rosa", "Mail");
+    assert_eq!(look()["value"]["seq"], 1);
+    assert!(numbers().contains("A letter to Rosa"), "{}", numbers());
+
+    let mut now = begins("one-app", "app", Some("Notes"));
+    let nothing_from_before = |when: &str| {
+        let (seen, front) = (look().to_string(), handle.state().computer_rpc().apps_in_use());
+        assert!(seen.contains("only Notes") && !seen.contains("jpeg"), "{when}: {seen}");
+        assert!(!numbers().contains("Rosa") && front == ["Notes"], "{when}: {front:?} {}", numbers());
+    };
+    nothing_from_before("the app they picked is closed");
+    says(&mut before, 2, "Another letter to Rosa", "Mail");
+    nothing_from_before("the session before still sends");
+    drop(before);
+
+    // An AI is looking already when the app opens.
+    let first = { let sock = sock.clone(); thread::spawn(move || send_socket(&sock, &json!({ "op": "observe" }))) };
+    thread::sleep(Duration::from_millis(200));
+    says(&mut now, 3, "A shopping list", "Notes");
+    assert_eq!(first.join().unwrap()["value"]["seq"], 3);
+
+    // An app of theirs that keeps passwords is open. Asked for by name, no list of it comes, and the AI hears why.
+    ws_send_masked(&mut now, 0x1, json!({ "type": "client.state", "data": { "frontmost_app": "Notes", "closed_apps": ["Vault"] } }).to_string().as_bytes());
+    let list = || sees(json!({ "op": "elements", "app": "Vault", "timeout_ms": 50 })).to_string();
+    assert!((0..200).any(|_| { thread::sleep(Duration::from_millis(10)); list().contains("keeps the person's passwords") }), "{}", list());
+
+    // They switch it off.
+    drop(now);
+    let gone = (0..200).any(|_| { thread::sleep(Duration::from_millis(10)); look()["value"]["jpeg"].is_null() });
+    assert!(gone && !numbers().contains("A shopping list"), "{} {}", look(), numbers());
     handle.stop();
     let _ = fs::remove_dir_all(&dir);
 }
@@ -648,7 +713,8 @@ fn wave_b2_shared_surfaces_and_grants_control_ops() {
     assert_eq!(drawn["value"]["ok"], true, "surface_draw failed: {drawn}");
     assert_eq!(drawn["value"]["pixel_coords"]["x"], 960.0);
     assert_eq!(drawn["value"]["pixel_coords"]["y"], 270.0);
-    assert_eq!(drawn["value"]["draw_lines"], json!(["circle 960 270 28"]));
+    // The item id and colour are on the line so the owner's own drawing can be erased or undone later.
+    assert_eq!(drawn["value"]["draw_lines"], json!(["circle 960 270 28 color=#00E5FF @actor-alice-circle"]));
 
     // 6. share_grant, share_access, share_list, share_revoke
     let granted = send_socket(
@@ -857,7 +923,7 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
     let mut handle = start_daemon(&dir);
     let sock = handle.socket_path().to_path_buf();
 
-    // Seed a JPEG frame on computer_rpc so `xdive_observe` returns both text + image blocks
+    // A picture is there, but the app has no session: the person hasn't allowed anything yet.
     handle
         .state()
         .computer_rpc()
@@ -935,13 +1001,33 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
         );
     }
 
-    // 3. tools/call -> xdive_observe (returns text + image blocks)
-    let obs_call = rpc(json!({
+    // 3. Until the app has a session, an AI is told so whatever it wants to see or do on the screen.
+    for (tool, arguments) in [
+        ("xdive_observe", json!({})),
+        ("xdive_elements", json!({})),
+        ("xdive_act", json!({ "lines": ["click \"Send\""] })),
+        ("xdive_mark", json!({ "at": "Send" })),
+    ] {
+        let refused = rpc(json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": { "name": tool, "arguments": arguments } }));
+        assert_eq!(refused["result"]["isError"], true, "{tool}: {refused}");
+        assert!(refused["result"]["content"][0]["text"].as_str().unwrap().starts_with("xDive may not look at this screen"), "{tool}: {refused}");
+        assert!(!refused.to_string().contains("image/jpeg"), "{tool}: {refused}");
+    }
+
+    // tools/call -> xdive_observe with a session: text + image blocks
+    let observe = json!({
         "jsonrpc": "2.0",
         "id": 3,
         "method": "tools/call",
         "params": { "name": "xdive_observe", "arguments": {} }
-    }));
+    });
+    let (tell, _app) = std::sync::mpsc::channel();
+    handle.state().computer_rpc().attach_session("app", tell);
+    handle
+        .state()
+        .computer_rpc()
+        .record_jpeg_frame(8, minimal_jpeg_320x240());
+    let obs_call = rpc(observe);
     assert_eq!(obs_call["result"]["isError"], false);
     let obs_content = obs_call["result"]["content"].as_array().unwrap();
     assert_eq!(obs_content.len(), 2, "observe must return text + image content");
@@ -975,7 +1061,7 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
         serde_json::from_str(listen_call["result"]["content"][0]["text"].as_str().unwrap())
             .unwrap();
     assert_eq!(heard["heard"], true);
-    assert_eq!(heard["text"], "Ship Wave B2 cleanly");
+    assert_eq!(heard["text"], "[from Another AI, an AI here, not from the person] Ship Wave B2 cleanly");
 
     // 5. tools/call -> xdive_actors, xdive_decisions, xdive_surface_share/list/stop, xdive_act (draw)
     let actors_call = rpc(json!({
@@ -1009,21 +1095,104 @@ fn wave_b2_native_stdio_mcp_subcommand_e2e() {
     }));
     assert_eq!(surf_call["result"]["isError"], false);
 
-    let act_draw = rpc(json!({
-        "jsonrpc": "2.0",
-        "id": 9,
-        "method": "tools/call",
-        "params": {
-            "name": "xdive_act",
-            "arguments": { "lines": ["circle 100 100 20"] }
-        }
-    }));
-    assert_eq!(act_draw["result"]["isError"], false);
-
     drop(stdin);
     let status = child.wait().expect("wait mcp child");
     assert!(status.success(), "xdive-daemon mcp exited non-zero: {status}");
 
+    handle.stop();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+// ================================================================== TEST 6: The same AI from its shell
+
+/// Stands in for the voice of this computer. It makes no sound, and says no from when it is told to.
+fn a_voice(dir: &Path) -> Arc<AtomicBool> {
+    let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    fs::write(dir.join("voice-config.json"), json!({ "tts_url": format!("http://{}/v1", door.local_addr().unwrap()) }).to_string()).unwrap();
+    let is_gone = Arc::new(AtomicBool::new(false));
+    let gone = Arc::clone(&is_gone);
+    thread::spawn(move || {
+        for call in door.incoming() {
+            let Ok(mut call) = call else { return };
+            let _ = call.set_read_timeout(Some(Duration::from_millis(300)));
+            let _ = call.read(&mut [0u8; 4096]);
+            let says = if gone.load(Ordering::Acquire) { "500 No" } else { "200 OK" };
+            let _ = write!(call, "HTTP/1.1 {says}\r\nContent-Type: application/json\r\nContent-Length: 11\r\nConnection: close\r\n\r\n{{\"ok\":true}}");
+            // The question comes in more than one piece. A connection closed with a piece unread breaks off, answer and all.
+            let _ = call.shutdown(std::net::Shutdown::Write);
+            while call.read(&mut [0u8; 4096]).is_ok_and(|read| read > 0) {}
+        }
+    });
+    is_gone
+}
+
+/// A chat that runs already has none of our tools, so its AI runs a command. That makes it the AI it is with them, and it is here
+/// for as long as its own program runs, not only while the command does.
+#[test]
+fn an_ai_of_a_chat_that_runs_already_comes_by_a_command_and_stays() {
+    let dir = temp_dir("hand");
+    let own = dir.join(".xdive");
+    fs::create_dir_all(&own).unwrap();
+    let voice_is_gone = a_voice(&own);
+    let mut handle = start_daemon_at(&own, own.join("control-8765.sock"));
+    let sock = handle.socket_path().to_path_buf();
+    let xdive = env!("CARGO_BIN_EXE_xdive-daemon");
+
+    // A shell that goes by an AI's name stands in for the AI's program.
+    std::os::unix::fs::symlink("/bin/zsh", dir.join("codex")).unwrap();
+    let mut ai = Command::new(dir.join("codex"));
+    ai.args(["-f", "-s"]).env_clear().env("HOME", &dir).env("PATH", "/usr/bin:/bin").env("CODEX_THREAD_ID", "thread-1");
+    let mut ai = ai.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::inherit()).spawn().unwrap();
+    let (mut types, mut reads) = (ai.stdin.take().unwrap(), BufReader::new(ai.stdout.take().unwrap()));
+    let mut runs = |command: &str| -> String {
+        writeln!(types, "{command} 2>&1; echo \"exit $?\"").unwrap();
+        let mut said = String::new();
+        while !said.lines().last().is_some_and(|line| line.starts_with("exit ")) {
+            assert_ne!(reads.read_line(&mut said).unwrap(), 0, "{said}");
+        }
+        said
+    };
+    let is_here = |name: &str| {
+        let all = send_socket(&sock, &json!({ "op": "actors" }));
+        let mine = all["value"]["actors"].as_array().unwrap().iter().filter(|actor| actor["name"] == name && actor["on_call"] == true).count();
+        assert!(mine < 2, "{all}");
+        mine == 1
+    };
+
+    let hi = runs(&format!("{xdive} say 'Hi there'"));
+    let name = hi.split("You are ").nth(1).and_then(|rest| rest.split(" here.").next()).unwrap_or_else(|| panic!("{hi}")).to_string();
+    assert_eq!(hi, format!("They heard you, and saw your words beside your cursor. You are {name} here.\nTo show, click or ask something on their screen: {xdive} tools\nexit 0\n"));
+
+    // The command is over, and the AI is here.
+    thread::sleep(Duration::from_millis(2500));
+    assert!(is_here(&name));
+
+    // What the person answers reaches it. It is somebody the person can write to, and still the same one.
+    let steer = send_socket(&sock, &json!({ "op": "actor_steer", "text": "Hi yourself", "targeted_actor_ids": [name], "invoke_bridge": false }));
+    assert_eq!(steer["value"]["target_count"], 1, "{steer}");
+    voice_is_gone.store(true, Ordering::Release);
+    let answer = runs(&format!("{xdive} say 'How are you?' --wait_s 20"));
+    assert!(answer.starts_with(&format!("They see your words beside your cursor. Nobody heard them, because this computer has no voice yet. You are {name} here.\nThey say: Hi yourself")), "{answer}");
+
+    // With the tools of its next start it is no second AI.
+    let hello = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2024-11-05", "clientInfo": { "name": "codex-mcp-client" }, "capabilities": {} } });
+    let say = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "xdive_say", "arguments": { "text": "Me again" } } });
+    let again = runs(&format!("printf '%s\\n' '{hello}' '{say}' | {xdive} mcp"));
+    assert!(again.contains(&format!("You are {name} here.")), "{again}");
+
+    // What it asks wrongly it hears at once, and nothing happens.
+    let wrong = runs(&format!("{xdive} say 'Hi' --loud"));
+    assert!(wrong.starts_with("say has no --loud.") && wrong.ends_with("exit 1\n"), "{wrong}");
+
+    // Its program ends, and it goes.
+    drop(runs);
+    drop(types);
+    ai.wait().unwrap();
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while is_here(&name) {
+        assert!(std::time::Instant::now() < until, "{name} is still here");
+        thread::sleep(Duration::from_millis(200));
+    }
     handle.stop();
     let _ = fs::remove_dir_all(&dir);
 }

@@ -20,11 +20,11 @@ use crate::ws::{owner_proof, read_ws_frame_ex, send_ws_close, write_ws_frame, Ws
 use crate::voice::clause_fsm::TurnCancelToken;
 use realtime::{
     default_transport_registry, resolve_active_stt_engine_id, AudioChunk, AudioRing,
-    EnvCredentialProvider, LatestFrameMailbox, LiveToolSpec, RealtimeEvent, RealtimeTransport,
+    EnvCredentialProvider, LiveToolSpec, RealtimeEvent, RealtimeTransport,
     ToolWorkerPool, TransportCatalog, TxWakeup, VideoFrame,
 };
 use serde_json::{json, Map, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::net::TcpStream;
@@ -787,6 +787,13 @@ impl SessionOutboundTx {
         res
     }
 
+    /// Like `send`, but waits while the writer is behind instead of failing on a full queue.
+    fn send_waiting(&self, msg: OutboundWs) -> Result<(), ()> {
+        let res = self.control.send(msg).map_err(|_| ());
+        self.wakeup.notify();
+        res
+    }
+
     fn push_audio_out(&self, pcm16_le: Vec<u8>, sample_rate_hz: u32, seq: u64) {
         if self.closed.load(Ordering::Acquire) {
             return;
@@ -1000,6 +1007,9 @@ fn stream_key_from_data(data: &Value) -> String {
 
 struct SessionRuntimeState {
     session_id: String,
+    /// What this connection shows: the person's screen, or one AI's own desktop.
+    screen: Arc<crate::computer_rpc::ComputerRpcHub>,
+    is_desk: bool,
     session_open: bool,
     is_owner: bool,
     mic_state: String,
@@ -1010,16 +1020,13 @@ struct SessionRuntimeState {
     live_adapter_id: Option<String>,
     peer_streams: PeerStreamsMap,
     tool_pool: Arc<ToolWorkerPool>,
-    frame_mailbox: Arc<LatestFrameMailbox>,
     audio_seq: u64,
     mode: String,
     target_app: Option<String>,
     frontmost_app: Option<String>,
-    last_frame_seq: u32,
     voice_override: Option<String>,
     synthesize_only_tts: bool,
     clock_offset_s: Option<f64>,
-    tasks: HashMap<String, Value>,
     session_cancel: TurnCancelToken,
     active_utterance_epoch: Arc<AtomicU64>,
     last_user_partial: Arc<Mutex<(u64, String)>>,
@@ -1052,7 +1059,7 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         .name("xdive-session-rpc-bridge".to_string())
         .spawn(move || {
             while let Ok(frame_json) = rpc_rx.recv() {
-                if tx_rpc_bridge.send(OutboundWs::Text(frame_json)).is_err() {
+                if tx_rpc_bridge.send_waiting(OutboundWs::Text(frame_json)).is_err() {
                     break;
                 }
             }
@@ -1182,10 +1189,11 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         vec!["act".to_string(), "draw".to_string()],
         session_cancel.clone(),
     ));
-    let frame_mailbox = Arc::new(LatestFrameMailbox::new(Arc::new(TxWakeup::new())));
 
     let mut sess = SessionRuntimeState {
         session_id: format!("rust-sess-{}", now_epoch_ms()),
+        screen: Arc::clone(state.computer_rpc()),
+        is_desk: false,
         session_open: false,
         is_owner: false,
         mic_state: "open".to_string(),
@@ -1195,16 +1203,13 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
         live_adapter_id: None,
         peer_streams: Arc::clone(&peer_streams),
         tool_pool,
-        frame_mailbox,
         audio_seq: 0,
         mode: "background".to_string(),
         target_app: None,
         frontmost_app: None,
-        last_frame_seq: 0,
         voice_override: None,
         synthesize_only_tts: std::env::var("XDIVE_VOICE_MUTE_LOCAL_TTS").as_deref() == Ok("1"),
         clock_offset_s: None,
-        tasks: HashMap::new(),
         session_cancel: session_cancel.clone(),
         active_utterance_epoch: Arc::new(AtomicU64::new(0)),
         last_user_partial: Arc::new(Mutex::new((u64::MAX, String::new()))),
@@ -1274,6 +1279,11 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
             }
         });
 
+    let voices_see = {
+        let (state, voices, paused, over) = (Arc::clone(&state), Arc::clone(&peer_streams), Arc::clone(&mic_paused), Arc::clone(&stop_actors_poll));
+        thread::Builder::new().name("xdive-voices-see".to_string()).spawn(move || show_voices_the_screen(&state, &voices, &paused, &over))
+    };
+
     loop {
         match read_ws_frame_ex(&mut stream) {
             Ok(Some(WsFrameEx::Ping(data))) => {
@@ -1342,19 +1352,23 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     let close_epoch = sess.active_utterance_epoch.load(Ordering::Acquire);
     let _ = rollback_active_speculative_epochs(&sess.spec_ledger, close_epoch, "session_closed");
     sess.tool_pool.cancel_all("session_closed");
-    sess.frame_mailbox.close();
     for t in closed_transports {
         t.close(1000, "session_closed");
     }
     tx.bump_playback_gen();
     turn_queue.close();
     stop_actors_poll.store(true, Ordering::Release);
-    state.computer_rpc().detach_session(&sess.session_id);
+    state.surfaces_party().detach_app_link(&sess.session_id);
+    sess.screen.detach_session(&sess.session_id);
+    state.computer_rpc().leave_desk(&sess.screen);
     voice_rt.unregister_session(&sess.session_id);
     drop(rpc_tx);
     tx.close_writer();
     drop(tx);
     if let Ok(h) = turn_worker_handle {
+        let _ = h.join();
+    }
+    if let Ok(h) = voices_see {
         let _ = h.join();
     }
     if let Ok(h) = actors_poll_handle {
@@ -1365,6 +1379,29 @@ pub fn run_native_session_ws(mut stream: TcpStream, state: Arc<DaemonState>) {
     }
     if let Ok(h) = writer_handle {
         let _ = h.join();
+    }
+}
+
+/// Gives every live voice the person's screen with their pointer in it: at most four pictures a second, only when something
+/// is different, and none while the person has paused.
+fn show_voices_the_screen(state: &DaemonState, voices: &PeerStreamsMap, paused: &AtomicBool, over: &AtomicBool) {
+    let (mut last, mut to) = (None, Vec::new());
+    while !over.load(Ordering::Acquire) {
+        thread::sleep(Duration::from_millis(250));
+        let voices = all_live_peer_transports(voices);
+        let now: Vec<*const ()> = voices.iter().map(|voice| Arc::as_ptr(voice).cast()).collect();
+        if now != to {
+            (last, to) = (None, now); // a new one has seen nothing yet
+        }
+        if voices.is_empty() || paused.load(Ordering::Acquire) {
+            continue;
+        }
+        let Some(seen) = state.computer_rpc().live.for_a_voice(last) else { continue };
+        last = Some((seen.number, seen.pointer));
+        let frame = VideoFrame::from_jpeg(seen.image.bytes, seen.image.width, seen.image.height, seen.number as u32);
+        for voice in voices {
+            let _ = voice.offer_frame(frame.clone());
+        }
     }
 }
 
@@ -1385,13 +1422,11 @@ fn handle_binary_frame(
     let (pcm_payload, is_pcm) = match MediaFrame::decode(bytes) {
         Ok(mf) => match mf.kind {
             MediaKind::Jpeg => {
-                sess.last_frame_seq = mf.seq;
                 let frame = VideoFrame::from_jpeg(mf.payload.clone(), 0, 0, mf.seq);
-                sess.frame_mailbox.publish(frame.clone());
                 for transport in all_live_peer_transports(&sess.peer_streams) {
                     let _ = transport.offer_frame(frame.clone());
                 }
-                state.computer_rpc().record_jpeg_frame(mf.seq, mf.payload);
+                sess.screen.take_from(&sess.session_id, |hub| hub.record_jpeg_frame(mf.seq, mf.payload));
                 (Vec::new(), false)
             }
             MediaKind::Pcm16 => (mf.payload, true),
@@ -1736,7 +1771,7 @@ fn handle_text_frame(
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.trim().is_empty())
             {
-                state.computer_rpc().detach_session(&sess.session_id);
+                sess.screen.detach_session(&sess.session_id);
                 state.voice_runtime().unregister_session(&sess.session_id);
                 sess.session_id = id.to_string();
                 state.voice_runtime().register_session(&sess.session_id);
@@ -1799,10 +1834,36 @@ fn handle_text_frame(
                 }
             }
 
+            // Only the person's own app shows an AI's desktop. It is a screen and hands, and nothing else of a session.
+            if let Some(desk) = data.get("desktop").and_then(|v| v.as_str()) {
+                let hub = if sess.is_owner || state.owner_token().is_none() {
+                    state.computer_rpc().attach_desk(desk, &sess.session_id, rpc_tx.clone())
+                } else {
+                    None
+                };
+                let Some(hub) = hub else {
+                    let _ = tx.send(OutboundWs::Close(1008, "no such desktop".to_string()));
+                    return;
+                };
+                sess.screen = hub;
+                sess.is_desk = true;
+                state.voice_runtime().unregister_session(&sess.session_id); // nobody is spoken to there
+                sess.session_open = true;
+                let mut created = json!({ "session": sess.session_id, "session_id": sess.session_id, "live_picture": state.socket_path() });
+                if let Some(proof) = brain_proof {
+                    created["owner_proof"] = Value::String(proof);
+                }
+                send_envelope(tx, "session.created", Some(&sess.session_id), started, created);
+                return;
+            }
+
             // Attach to computer_rpc ONLY after owner proof check so probe sockets never hijack the Mac app!
             state
                 .computer_rpc()
                 .attach_session_owned(&sess.session_id, sess.is_owner, rpc_tx.clone());
+            if sess.is_owner {
+                state.surfaces_party().attach_app_link(&sess.session_id, rpc_tx.clone());
+            }
             if sess.is_owner || !state.computer_rpc().has_active_session() {
                 let _ = state.computer_rpc().sync_session_config(
                     Some(&sess.mode),
@@ -1830,6 +1891,7 @@ fn handle_text_frame(
             let mut created_data = json!({
                 "session": sess.session_id,
                 "session_id": sess.session_id,
+                "live_picture": state.socket_path(),
                 "brain": format!("{DAEMON_NAME}/{DAEMON_VERSION}"),
                 "provider": state.config().app_provider.clone().unwrap_or_else(|| "local:splash".to_string()),
                 "stt": if readiness["parakeet_stt_ready"].as_bool().unwrap_or(false) { active_stt_id } else { "local".to_string() },
@@ -1866,6 +1928,10 @@ fn handle_text_frame(
                 }
             }
             send_raw_json(tx, &created_env);
+            // Every sticker, once. After this only changes are sent.
+            for row in state.sticker_rows() {
+                let _ = rpc_tx.send(crate::computer_rpc::make_rpc_envelope("sticker.show", Some(&sess.session_id), row));
+            }
 
             let actors = state.list_actors(None)["actors"].clone();
             send_envelope(
@@ -1901,6 +1967,9 @@ fn handle_text_frame(
                     "resume_phrases": DEFAULT_RESUME_PHRASES,
                 }),
             );
+            if let Some(why) = sess.is_owner.then(|| state.nobody_checks()).flatten() {
+                send_envelope(tx, "error", Some(&sess.session_id), started, json!({ "code": "nobody_checks", "message": why }));
+            }
         }
 
         // Exact Protocol.swift D11 contract: `clock.sync` -> `clock.sync.reply`
@@ -2395,7 +2464,7 @@ fn handle_text_frame(
             crate::voice::fast_reply::cancel_active_voice_turns();
             sess.session_cancel.cancel("user_nack");
             let _ = state.voice_runtime().fast_reply().stop_kokoro_playback();
-            let _ = state.computer_rpc().op_cancel(&Map::new());
+            let _ = sess.screen.op_cancel(&Map::new());
             if scope == "user-input" {
                 send_envelope(
                     tx,
@@ -2419,29 +2488,28 @@ fn handle_text_frame(
         }
 
         "computer.command.results" => {
-            state.computer_rpc().resolve_command_results(data);
+            sess.screen.resolve_command_results(data);
         }
 
         "ax.result" | "ax.elements" => {
-            state.computer_rpc().resolve_ax_result(data);
+            sess.screen.take_from(&sess.session_id, |hub| hub.resolve_ax_result(data));
         }
 
         "session.surface" => {
             state.computer_rpc().resolve_surface_report(data);
         }
 
-        "draw.event" => {
-            if data.get("kind").and_then(|v| v.as_str()) == Some("cleared") {
-                let _ = state.clear_placed_items(&Map::new());
+        "desktops" => {
+            if sess.is_owner || state.owner_token().is_none() {
+                state.computer_rpc().know_desks(data);
             }
         }
 
         "media.frame.meta" => {
             if let Some(seq) = data.get("seq").and_then(|v| v.as_u64()) {
-                sess.last_frame_seq = seq as u32;
                 let w = data.get("width").and_then(|v| v.as_u64()).map(|n| n as u32);
                 let h = data.get("height").and_then(|v| v.as_u64()).map(|n| n as u32);
-                state.computer_rpc().update_frame_meta(seq as u32, w, h);
+                sess.screen.take_from(&sess.session_id, |hub| hub.update_frame_meta(seq as u32, w, h));
             }
         }
 
@@ -2450,12 +2518,14 @@ fn handle_text_frame(
             if let Some(a) = app {
                 sess.frontmost_app = Some(a.to_string());
             }
-            let held = data.get("held").and_then(|v| v.as_array()).map(|arr| {
-                arr.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect::<Vec<_>>()
+            let words = |key: &str| {
+                let all = data.get(key).and_then(|v| v.as_array());
+                all.map(|all| all.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>())
+            };
+            sess.screen.take_from(&sess.session_id, |hub| {
+                hub.sync_client_state(app, words("held"), words("closed_apps").unwrap_or_default());
+                hub.sync_held_back(data.get("frames_held").and_then(|v| v.as_str()));
             });
-            state.computer_rpc().sync_client_state(app, held);
             if let Some(vqe) = data
                 .get("vqe_backend")
                 .and_then(|v| v.as_str())
@@ -2465,41 +2535,13 @@ fn handle_text_frame(
                 state.tts_echo().set_vqe_backend(vqe);
             }
             // Only the person's own app can say yes for them; anyone can take it back.
-            let allowed = data.get("drive_consent").and_then(|v| v.as_bool()).filter(|yes| sess.is_owner || !yes);
+            let allowed = data.get("drive_consent").and_then(|v| v.as_bool()).filter(|yes| !sess.is_desk && (sess.is_owner || !yes));
             if let Some(dc) = allowed {
                 let revoked = state.computer_rpc().sync_session_config(None, None, Some(dc));
                 if revoked {
                     let _ = state.computer_rpc().op_cancel(&Map::new());
                 }
             }
-        }
-
-        "task.activate" | "task.dismiss" | "task.finish" => {
-            let task_id = data
-                .get("task_id")
-                .and_then(|v| v.as_str().map(String::from).or_else(|| v.as_i64().map(|n| n.to_string())))
-                .unwrap_or_else(|| format!("{}", now_epoch_ms()));
-            let next_state = match msg_type {
-                "task.activate" => "active",
-                "task.dismiss" => "dismissed",
-                _ => "done",
-            };
-            let title = data
-                .get("title")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let row = json!({
-                "task_id": task_id,
-                "state": next_state,
-                "title": title,
-                "origin": "user",
-            });
-            state
-                .computer_rpc()
-                .upsert_task_from_ws(&task_id, next_state, &title, "user");
-            sess.tasks.insert(task_id, row.clone());
-            send_envelope(tx, "task.updated", Some(&sess.session_id), started, row);
         }
 
         "confirm.reply" => {
@@ -2583,10 +2625,6 @@ fn handle_text_frame(
                 patch.insert("tts_voice".to_string(), Value::String(v.clone()));
                 let _ = state.voice_runtime().voice_settings_set(&patch);
             }
-            let _ = fs::write(
-                state.data_dir_resolved().join("voices.json"),
-                serde_json::to_string_pretty(data).unwrap_or_default(),
-            );
         }
 
         "seats.set" => {
@@ -2646,6 +2684,22 @@ fn handle_text_frame(
             let reply = match state.route_turn(val) {
                 Ok(res) => json!({ "type": "turn.routed", "ok": true, "value": res }),
                 Err(e) => json!({ "type": "turn.routed", "ok": false, "error": e.message() }),
+            };
+            send_raw_json(tx, &reply);
+        }
+        "room.message.in" | "room.person.left" | "room.item.local" => {
+            let result = if !sess.is_owner {
+                Err(crate::state::DaemonError::Forbidden("only the owner's app may send room messages".to_string()))
+            } else if msg_type == "room.message.in" {
+                state.surfaces_party().room_message_in(state, data)
+            } else if msg_type == "room.item.local" {
+                state.surfaces_party().room_item_local(data)
+            } else {
+                state.surfaces_party().room_person_left(data)
+            };
+            let reply = match result {
+                Ok(value) => json!({ "type": msg_type, "ok": true, "value": value }),
+                Err(e) => json!({ "type": msg_type, "ok": false, "error": e.message() }),
             };
             send_raw_json(tx, &reply);
         }
@@ -4148,7 +4202,7 @@ fn is_policy_or_user_denial_value(val: &Value) -> bool {
             item.as_str()
                 .map(|s| {
                     let lc = s.to_lowercase();
-                    ["(blocked:", "(declined)", "(not done: the person", "policy denied"].iter().any(|no| lc.contains(no))
+                    ["(blocked:", "(declined:", "(not done: the person", "policy denied"].iter().any(|no| lc.contains(no))
                 })
                 .unwrap_or(false)
         });
@@ -4178,7 +4232,7 @@ fn dispatch_live_tool(
     match tool_name {
         "observe" => state
             .computer_rpc()
-            .op_observe(map)
+            .op_observe(state, map)
             .map_err(|e| (e.message().to_string(), false)),
         "find" => state
             .computer_rpc()
@@ -4282,6 +4336,45 @@ mod tests {
         cfg.http_port = 0;
         cfg.auto_approve_rules_path = tmp.join("auto-approve-rules.json");
         Arc::new(DaemonState::new(cfg))
+    }
+
+    /// What a program hears when it opens a session, up to the answer to its first question.
+    fn greeting(state: &Arc<DaemonState>, proof: Option<&str>) -> Vec<Value> {
+        let door = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut app = TcpStream::connect(door.local_addr().unwrap()).unwrap();
+        let (service, its_state) = (door.accept().unwrap().0, Arc::clone(state));
+        thread::spawn(move || run_native_session_ws(service, its_state));
+        let hello = json!({ "type": "session.create", "data": { "client": "a test", "owner_nonce": "n", "owner_proof": proof } });
+        for said in [hello, json!({ "type": "clock.sync", "data": { "app": 1.0 } })] {
+            write_ws_frame(&mut app, 0x1, said.to_string().as_bytes()).unwrap();
+        }
+        let mut heard: Vec<Value> = Vec::new();
+        while !heard.iter().any(|said| said["type"] == "clock.sync.reply") {
+            if let WsFrameEx::Text(said) = read_ws_frame_ex(&mut app).unwrap().unwrap() {
+                heard.push(serde_json::from_str(&said).unwrap());
+            }
+        }
+        heard
+    }
+
+    #[test]
+    fn the_app_is_told_once_that_nobody_can_check_what_ais_do() {
+        let token = "a-token-only-this-test-knows-0123456789abcdef";
+        let proof = owner_proof(token, "xdive owner app\n", "n");
+        let dir = std::env::temp_dir().join(format!("xdive-nobody-checks-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let config = || DaemonConfig { owner_token: Some(token.to_string()), http_port: 0, auto_approve_rules_path: dir.join("auto-approve-rules.json"), ..DaemonConfig::default() };
+        let told = |state: &Arc<DaemonState>, proof: Option<&str>| -> Vec<Value> {
+            greeting(state, proof).into_iter().filter(|said| said["type"] == "error").map(|said| said["data"].clone()).collect()
+        };
+
+        let state = Arc::new(DaemonState::without_the_gate(config()));
+        assert_eq!(told(&state, None), Vec::<Value>::new(), "it is for the person's own app");
+        let said = told(&state, Some(&proof));
+        assert_eq!((said.len(), &said[0]["code"]), (1, &json!("nobody_checks")), "{said:?}");
+        assert!(said[0]["message"].as_str().unwrap().starts_with("xDive can't check what your AIs do right now"), "{said:?}");
+        assert_eq!(told(&state, Some(&proof)), Vec::<Value>::new(), "once is enough");
+        assert_eq!(told(&Arc::new(DaemonState::new(config())), Some(&proof)), Vec::<Value>::new(), "with everything there, nobody is told anything");
     }
 
     fn drain_envelopes(rx: &SessionOutboundRx) -> Vec<Value> {
@@ -4469,8 +4562,8 @@ mod tests {
         assert_eq!(ladder["ordered_rungs"][0], "cli", "got {ladder}");
 
         // Denial detection sets is_denial = true for denial_epoch bumping.
-        assert!(is_policy_or_user_denial_value(&json!(["press return (declined)"])));
-        assert!(is_policy_or_user_denial_value(&json!(["press return (not done: the person was asked and did not answer)"])));
+        assert!(is_policy_or_user_denial_value(&json!(["press return (declined: the person was asked 'Press return?' and said no)"])));
+        assert!(is_policy_or_user_denial_value(&json!(["press return (not done: the person was asked 'Press return?' and did not answer)"])));
         assert!(is_policy_or_user_denial_value(&json!(["rm -rf / (blocked: hard_deny)"])));
         assert!(is_policy_or_user_denial_msg(crate::computer_rpc::ONLY_THE_PERSON_ALLOWS_DRIVE));
     }

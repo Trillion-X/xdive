@@ -1,24 +1,26 @@
-//! Host Capture & Live Overlay Bridge for `tools/share-live-screens-and-surfaces`
-//! (port of `capture_bridge.py` + SSE/control framing state machine + Unix socket client).
+//! Room overlay decisions for `xdive-daemon` (port of `capture_bridge.py`).
 //!
-//! Matches `capture_bridge.py` and `app/Sources/XdiveClient/UI/SurfaceTileBridge.swift` 100%:
+//! Pure: no sockets, no threads. The clock is read only when the caller gives no `now_ms`.
 //! - Fail-closed ACL evaluation (`view` / `draw` / `control` + per-session host approval)
-//! - Exact `xdive` control-socket payloads (`op: "act"`, `op: "put"`, `op: "space_layer_publish"`)
 //! - Exact `DrawOverlay.swift` draw lines (`circle`, `stroke`, `arrow`, `line`, `box`, `label`, `erase`, `clear`)
-//! - Incremental SSE & control-framing state machine with Pattern 30 bounded history buffer
-//! - Real Unix domain socket transport (`XdiveOverlaySocketClient`)
+//! - Exact `xdive` payloads (`op: "act"`, `op: "put"`, `op: "space_layer_publish"`)
+//! - Who may do what in a room (`roster`), and sealed items (`room_crypto`)
+//! - Incremental SSE framing state machine with Pattern 30 bounded history buffer
 
 use crate::config::SurfaceBridgeConfig;
 use crate::errors::{SurfaceBridgeError, SurfaceBridgeErrorCode};
+use crate::room_crypto::{self, RoomDataKey};
 use crate::surface_coords::{
     normalize_surface_bounds, normalized_to_host, OverlayPrimitiveRegistry, SurfaceBounds,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn refused(code: SurfaceBridgeErrorCode, acl_code: &str, message: impl Into<String>) -> SurfaceBridgeError {
+    SurfaceBridgeError::new(code, acl_code, message)
+}
 
 #[inline]
 fn round_n(val: f64, decimals: i32) -> f64 {
@@ -169,7 +171,14 @@ pub fn sanitize_draw_id(raw: &str, max_len: usize) -> String {
     }
     let trimmed = out.trim_matches('-');
     let chosen = if trimmed.is_empty() { "mark" } else { trimmed };
-    chosen.chars().take(max_len).collect()
+    if chosen.len() <= max_len {
+        return chosen.to_string();
+    }
+    // Too long: its end says which drawing it is, so the whole id goes on as a short number.
+    let mut whole = std::collections::hash_map::DefaultHasher::new();
+    std::hash::Hash::hash(raw, &mut whole);
+    let number = format!("-{:08x}", std::hash::Hasher::finish(&whole) as u32);
+    chosen.chars().take(max_len.saturating_sub(number.len())).collect::<String>() + &number
 }
 
 pub fn sanitize_color(raw: Option<&str>) -> String {
@@ -184,14 +193,58 @@ pub fn sanitize_color(raw: Option<&str>) -> String {
     "cyan".to_string()
 }
 
+/// What a label may not carry, because it could break out of the draw line's quoted text or disguise
+/// it: the quote mark and backslash, control characters, U+0085, U+2028, U+2029 and the direction marks
+/// U+202A to U+202E and U+2066 to U+2069. Each becomes a space, except the quote, which becomes `'`.
+/// Everything else is kept, in every script, including emoji.
+fn label_char_is_unsafe(c: char) -> bool {
+    matches!(c, '"' | '\\')
+        || c.is_control()
+        || matches!(c as u32, 0x0085 | 0x2028 | 0x2029 | 0x202A..=0x202E | 0x2066..=0x2069)
+}
+
+/// Marks that belong to the visible character before them: joiners, variation selectors, skin tones,
+/// combining marks (including the vowel signs of several scripts).
+fn label_is_joiner(c: char) -> bool {
+    matches!(c as u32,
+        0x200C | 0x200D | 0xFE00..=0xFE0F | 0xE0100..=0xE01EF | 0x1F3FB..=0x1F3FF |
+        0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x0610..=0x061A |
+        0x064B..=0x065F | 0x0670 | 0x06D6..=0x06ED | 0x0900..=0x0903 | 0x093A..=0x094F |
+        0x0951..=0x0957 | 0x0962..=0x0963 | 0x0E31 | 0x0E34..=0x0E3A | 0x0E47..=0x0E4E |
+        0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
+}
+
+/// A label is cut after `max_len` visible characters, never inside one: a joiner, a variation selector,
+/// the character after a joiner (so a family emoji stays whole) and the two halves of a flag all count
+/// as part of the character before them.
 pub fn sanitize_label(raw: Option<&str>, max_len: usize) -> String {
-    raw.unwrap_or("")
-        .replace('"', "'")
-        .replace('\n', " ")
-        .trim()
+    let cleaned: String = raw
+        .unwrap_or("")
         .chars()
-        .take(max_len)
-        .collect()
+        .map(|c| match c {
+            '"' => '\'',
+            c if label_char_is_unsafe(c) => ' ',
+            c => c,
+        })
+        .collect();
+    let mut out = String::new();
+    let mut visible = 0usize;
+    let mut after_joiner = false;
+    let mut regional_open = false;
+    for c in cleaned.trim().chars() {
+        let is_regional = matches!(c as u32, 0x1F1E6..=0x1F1FF);
+        let joins = label_is_joiner(c) || after_joiner || (is_regional && regional_open);
+        if !joins {
+            if visible == max_len {
+                break;
+            }
+            visible += 1;
+        }
+        regional_open = is_regional && !regional_open && !joins;
+        after_joiner = c == '\u{200D}';
+        out.push(c);
+    }
+    out
 }
 
 #[inline]
@@ -201,13 +254,6 @@ pub fn clamp_int(value: f64, lo: i64, hi: i64) -> i64 {
         return min_v;
     }
     (value.round_ties_even() as i64).clamp(min_v, max_v)
-}
-
-pub fn default_xdive_socket_path(port: u16) -> PathBuf {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp"));
-    home.join(".xdive").join(format!("control-{port}.sock"))
 }
 
 /// Fail-closed ACL check matching `capture_bridge.py#evaluate_acl` & `SurfaceTileBridge.swift`.
@@ -295,6 +341,7 @@ pub fn evaluate_acl(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TranslatedOverlayEvent {
+    pub item_id: String,
     pub surface_id: String,
     pub actor_id: String,
     pub actor_kind: String,
@@ -315,6 +362,12 @@ pub struct OverlayEventTranslator {
     pub surfaces: BTreeMap<String, SharedSurfaceRecord>,
     pub hidden_layers: BTreeSet<(String, String)>,
     pub primitive_registry: OverlayPrimitiveRegistry,
+    /// The host's own actor. Its posts come back from the relay and are never applied again.
+    pub host_actor: String,
+    /// Who may do what here: actor -> acl_mode, from the host's own invites.
+    pub roster: BTreeMap<String, String>,
+    /// Set when the room has a key: every relayed item must be sealed with it.
+    pub room_key: Option<RoomDataKey>,
 }
 
 impl OverlayEventTranslator {
@@ -329,22 +382,37 @@ impl OverlayEventTranslator {
             surfaces: BTreeMap::new(),
             hidden_layers: BTreeSet::new(),
             primitive_registry: OverlayPrimitiveRegistry::default(),
+            host_actor: String::new(),
+            roster: BTreeMap::new(),
+            room_key: None,
         })
     }
 
-    pub fn register_surface(&mut self, surface: SharedSurfaceRecord) -> SharedSurfaceRecord {
-        self.surfaces.insert(surface.surface_id.clone(), surface.clone());
-        surface
+    /// Registers a surface the first time the relay names it. The host's own publish wins.
+    pub fn learn_surface(&mut self, surface: &Value) -> Result<(), SurfaceBridgeError> {
+        let rec = SharedSurfaceRecord::from_json(surface)?;
+        if !self.surfaces.contains_key(&rec.surface_id) {
+            self.register_surface(rec);
+        }
+        Ok(())
     }
 
+    /// Stores a parsed surface record under its id, replacing any record with that id.
+    pub fn register_surface(&mut self, rec: SharedSurfaceRecord) {
+        self.surfaces.insert(rec.surface_id.clone(), rec);
+    }
+
+    /// Parses and stores a surface record, returning the stored copy.
     pub fn register_surface_json(
         &mut self,
         surface: &Value,
     ) -> Result<SharedSurfaceRecord, SurfaceBridgeError> {
         let rec = SharedSurfaceRecord::from_json(surface)?;
-        Ok(self.register_surface(rec))
+        self.register_surface(rec.clone());
+        Ok(rec)
     }
 
+    /// Hides or shows one actor's layer on one surface. Hidden layers are dropped in `translate`.
     pub fn set_layer_visible(&mut self, surface_id: &str, actor_id: &str, visible: bool) {
         let key = (surface_id.to_string(), actor_id.to_string());
         if visible {
@@ -352,6 +420,135 @@ impl OverlayEventTranslator {
         } else {
             self.hidden_layers.insert(key);
         }
+    }
+
+    /// True when every normalized point of the item lies on the shared surface (0 to 1).
+    /// An item with no point (such as `clear`) is not placed on the surface, so it is not shared.
+    pub fn lies_on_surface(&self, event: &Value) -> bool {
+        let Some(sid) = event.get("surface_id").and_then(Value::as_str) else {
+            return false;
+        };
+        if !self.surfaces.contains_key(sid) {
+            return false;
+        }
+        let inside = |n: f64| n.is_finite() && (0.0..=1.0).contains(&n);
+        let mut placed = false;
+        for key in ["u", "v", "u1", "v1", "u2", "v2"] {
+            if let Some(n) = event.get(key).and_then(Value::as_f64) {
+                if !inside(n) {
+                    return false;
+                }
+                placed = true;
+            }
+        }
+        if let Some(points) = event.get("points").and_then(Value::as_array) {
+            for p in points {
+                match point_uv(p) {
+                    Some((u, v)) if inside(u) && inside(v) => placed = true,
+                    _ => return false,
+                }
+            }
+        }
+        placed
+    }
+
+    /// Decides one message from a room member. Pure: no I/O, no network.
+    /// `from_actor` is the person whose verified connection carried it; it is never read from the message.
+    /// `payload` is the text exactly as it arrived: a sealed envelope (or, in a room without a key, plain JSON).
+    /// Returns what to show. An empty list is a message that is not a drawing (a style, a tool).
+    pub fn accept_room_message(
+        &self,
+        from_actor: &str,
+        payload: &str,
+        now_ms: Option<f64>,
+    ) -> Result<Vec<TranslatedOverlayEvent>, SurfaceBridgeError> {
+        let from = from_actor.trim();
+        if from.is_empty() {
+            return Err(refused(SurfaceBridgeErrorCode::MissingField, "MISSING_ACTOR_ID", "room message needs its sender"));
+        }
+        if from == self.host_actor {
+            return Ok(Vec::new());
+        }
+        let peer_acl = self
+            .roster
+            .get(from)
+            .cloned()
+            .ok_or_else(|| refused(SurfaceBridgeErrorCode::RoomPeerUnknown, "ROOM_PEER_UNKNOWN", format!("'{from}' is not in this room")))?;
+        if payload.len() > room_crypto::max_wire_bytes() {
+            return Err(refused(SurfaceBridgeErrorCode::RoomItemRefused, "ROOM_ITEM_TOO_LARGE", "room message is too large"));
+        }
+        let wire: Value = serde_json::from_str(payload)
+            .map_err(|_| refused(SurfaceBridgeErrorCode::SerializationError, "ROOM_ITEM_MALFORMED", "room message is not JSON"))?;
+        let plain = if wire.get("encrypted").and_then(Value::as_bool) == Some(true) {
+            let key = self
+                .room_key
+                .as_ref()
+                .ok_or_else(|| refused(SurfaceBridgeErrorCode::RoomDecryptFailed, "E2EE_KEY_MISSING", "no room key to open this item"))?;
+            let envelope = wire
+                .get("envelope")
+                .ok_or_else(|| refused(SurfaceBridgeErrorCode::RoomItemRefused, "ROOM_ITEM_MALFORMED", "sealed item has no envelope"))?;
+            if envelope.get("actor_id").and_then(Value::as_str) != Some(from) {
+                return Err(refused(
+                    SurfaceBridgeErrorCode::RoomActorMismatch,
+                    "ROOM_ITEM_MISMATCH",
+                    "sealed item was made by someone other than the connection that sent it",
+                ));
+            }
+            room_crypto::open_envelope(key, envelope)?
+        } else {
+            if self.room_key.is_some() {
+                return Err(refused(
+                    SurfaceBridgeErrorCode::RoomEncryptionRequired,
+                    "ROOM_ENCRYPTION_REQUIRED",
+                    "this room has a key, so the item must be sealed",
+                ));
+            }
+            wire
+        };
+        self.apply_room_plain(from, &peer_acl, &plain, now_ms)
+    }
+
+    fn apply_room_plain(
+        &self,
+        from: &str,
+        peer_acl: &str,
+        plain: &Value,
+        now_ms: Option<f64>,
+    ) -> Result<Vec<TranslatedOverlayEvent>, SurfaceBridgeError> {
+        let malformed = || refused(SurfaceBridgeErrorCode::RoomItemRefused, "ROOM_ITEM_MALFORMED", "room item is not a known kind");
+        let mismatch = || refused(SurfaceBridgeErrorCode::RoomActorMismatch, "ROOM_ITEM_MISMATCH", "room item names another sender");
+        let mut events: Vec<Value> = Vec::new();
+        if plain.get("type").and_then(Value::as_str) == Some("overlay.event") {
+            let event = plain.get("event").and_then(Value::as_object).ok_or_else(malformed)?;
+            if event.get("actor_id").and_then(Value::as_str) != Some(from) {
+                return Err(mismatch());
+            }
+            let kind = event.get("kind").and_then(Value::as_str).unwrap_or("").to_ascii_lowercase();
+            if kind == "clear" {
+                return Err(refused(SurfaceBridgeErrorCode::AclEraseRefused, "ROOM_CLEAR_REFUSED", "only the host may clear the overlay"));
+            }
+            let mut inner = event.clone();
+            let raw = inner.get("item_id").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or(&kind).to_string();
+            // Ids are namespaced by sender, so one person's erase can never reach another's drawing.
+            inner.insert("item_id".into(), Value::String(format!("{from}:{raw}")));
+            events.push(Value::Object(inner));
+        } else if plain.get("channel").and_then(Value::as_str) == Some("sl") {
+            if plain.get("actor_id").and_then(Value::as_str) != Some(from) {
+                return Err(mismatch());
+            }
+            let surface_id = plain.get("surface_id").and_then(Value::as_str).ok_or_else(malformed)?;
+            if plain.get("event_type").and_then(Value::as_str) == Some("mark:operation") {
+                let op = plain.pointer("/payload/operation").ok_or_else(malformed)?;
+                events.extend(mark_events(op, from, surface_id));
+            }
+            // Styles, tools and pieces are not drawings, so nothing is shown for them.
+        } else {
+            return Err(malformed());
+        }
+        events
+            .iter()
+            .map(|event| self.translate(event, peer_acl, false, None, now_ms))
+            .collect()
     }
 
     pub fn translate(
@@ -402,12 +599,13 @@ impl OverlayEventTranslator {
             .and_then(|v| v.as_str())
             .unwrap_or("person")
             .to_string();
-        let kind = obj
-            .get("kind")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
+        let kind = match obj.get("kind").and_then(|v| v.as_str()).unwrap_or("").trim().to_ascii_lowercase().as_str() {
+            "pointer" => "cursor".to_string(),
+            "rect" => "box".to_string(),
+            "text" => "label".to_string(),
+            "mark" => "circle".to_string(),
+            other => other.to_string(),
+        };
 
         let op = match kind.as_str() {
             "cursor" | "pointer" => "cursor",
@@ -454,6 +652,9 @@ impl OverlayEventTranslator {
         let max_sx = ((bounds.stream_w.round_ties_even() as i64) - 1).max(1);
         let max_sy = ((bounds.stream_h.round_ties_even() as i64) - 1).max(1);
 
+        let shown_name = sanitize_label(obj.get("display_name").and_then(|v| v.as_str()), self.config.max_label_len);
+        let title = if shown_name.is_empty() { actor_id.clone() } else { shown_name };
+
         if op == "control" {
             let mapped = if let (Some(u), Some(v)) = (
                 obj.get("u").and_then(|v| v.as_f64()),
@@ -472,6 +673,7 @@ impl OverlayEventTranslator {
             return Ok(TranslatedOverlayEvent {
                 surface_id,
                 made_by: actor_id.clone(),
+                item_id: item_id.clone(),
                 actor_id,
                 actor_kind,
                 layer_id,
@@ -492,6 +694,13 @@ impl OverlayEventTranslator {
         if kind == "cursor" || kind == "pointer" {
             let sx = round_n(mapped["screen_x"].as_f64().unwrap_or(0.0), 2);
             let sy = round_n(mapped["screen_y"].as_f64().unwrap_or(0.0), 2);
+            // A cursor says whether it has gone, and for an AI its state and what it does. Anything else is idle, silent.
+            let gone = obj.get("gone").and_then(|v| v.as_bool()).unwrap_or(false);
+            let state = match obj.get("state").and_then(|v| v.as_str()) {
+                Some(st @ ("idle" | "working" | "needsYou" | "speaking")) => st.to_string(),
+                _ => "idle".to_string(),
+            };
+            let say = sanitize_label(obj.get("say").and_then(|v| v.as_str()), self.config.max_label_len);
             if !hidden {
                 socket_payloads.push(json!({
                     "op": "put",
@@ -499,10 +708,13 @@ impl OverlayEventTranslator {
                     "item_id": format!("surface:{surface_id}:cursor:{actor_id}"),
                     "made_by": actor_id,
                     "kind": "cursor",
-                    "title": actor_id,
+                    "title": title,
                     "x": sx,
                     "y": sy,
                     "color": color,
+                    "gone": gone,
+                    "state": state,
+                    "say": say,
                     "layer": layer_id,
                     "surface_id": surface_id,
                 }));
@@ -526,6 +738,7 @@ impl OverlayEventTranslator {
             return Ok(TranslatedOverlayEvent {
                 surface_id,
                 made_by: actor_id.clone(),
+                item_id: item_id.clone(),
                 actor_id,
                 actor_kind,
                 layer_id,
@@ -559,7 +772,7 @@ impl OverlayEventTranslator {
             "stroke" => {
                 let pts = mapped["mapped_points"]
                     .as_array()
-                    .map(|a| &a[..a.len().min(self.config.max_stroke_points)])
+                    .map(|a| a.as_slice())
                     .unwrap_or(&[]);
                 let mut coords = Vec::with_capacity(pts.len() * 2);
                 for pt in pts {
@@ -663,6 +876,7 @@ impl OverlayEventTranslator {
         Ok(TranslatedOverlayEvent {
             surface_id,
             made_by: actor_id.clone(),
+            item_id: item_id.clone(),
             actor_id,
             actor_kind,
             layer_id,
@@ -676,759 +890,110 @@ impl OverlayEventTranslator {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Capture-Bridge SSE / Control Framing State Machine (Pattern 2 & Pattern 30)
-// ---------------------------------------------------------------------------
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BridgeLifecycleState {
-    Connecting,
-    Connected,
-    Revoked,
-    Closed,
+/// A point as the browser writes it: `{u, v}`, `{x, y}` (both in picture space), or `{values: [u, v, ...]}`.
+pub fn point_uv(p: &Value) -> Option<(f64, f64)> {
+    if let Some(values) = p.get("values").and_then(Value::as_array) {
+        return Some((values.first()?.as_f64()?, values.get(1)?.as_f64()?));
+    }
+    let u = p.get("u").or_else(|| p.get("x"))?.as_f64()?;
+    let v = p.get("v").or_else(|| p.get("y"))?.as_f64()?;
+    Some((u, v))
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BridgeFrameOutput {
-    pub event_name: String,
-    pub state: BridgeLifecycleState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub surfaces: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub translated: Option<TranslatedOverlayEvent>,
-    pub revoked: bool,
+/// One bridge operation from a friend's page, as draw events for the translator.
+/// Erase, undo and hide all arrive as `effects.hide_refs`, each naming one of the sender's own
+/// operations. Pen, highlight and polygon become strokes; line, arrow, rectangle and ellipse
+/// become their primitives. Other tools (selection, moves) draw nothing.
+/// Tools that choose or move the view, never a drawing.
+fn is_select_or_move(tool: &str) -> bool {
+    let t = tool.to_ascii_lowercase();
+    ["select", "move", "pan", "zoom", "hand", "lasso_select"].iter().any(|w| t.contains(w))
 }
 
-/// Deterministic incremental SSE + control framing state machine with bounded frame history (Pattern 30).
-pub struct BridgeSessionStateMachine {
-    pub state: BridgeLifecycleState,
-    pub translator: OverlayEventTranslator,
-    pending_line: String,
-    current_event: String,
-    current_data: Vec<String>,
-    current_data_bytes: usize,
-    pub recent_outputs: VecDeque<BridgeFrameOutput>,
-    pub events_processed: u64,
-}
-
-impl BridgeSessionStateMachine {
-    pub fn new(
-        room_id: impl Into<String>,
-        config: SurfaceBridgeConfig,
-    ) -> Result<Self, SurfaceBridgeError> {
-        let cap = config.max_frame_history;
-        let translator = OverlayEventTranslator::new(room_id, config)?;
-        Ok(Self {
-            state: BridgeLifecycleState::Connecting,
-            translator,
-            pending_line: String::new(),
-            current_event: "message".into(),
-            current_data: Vec::new(),
-            current_data_bytes: 0,
-            recent_outputs: VecDeque::with_capacity(cap),
-            events_processed: 0,
+pub fn mark_events(op: &Value, actor: &str, surface_id: &str) -> Vec<Value> {
+    let body = op.get("body").unwrap_or(&Value::Null);
+    // A mark's paths: the first is shown under the mark's own name, the others with their number after it. The page
+    // calls them `<mark>:set:<number>` when it erases one.
+    let item_of = |id: &str, path: &str| if path == "0" { format!("{actor}:{id}") } else { format!("{actor}:{id}-{path}") };
+    let mut events = Vec::new();
+    for raw in body
+        .pointer("/effects/hide_refs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        events.push(json!({
+            "kind": "erase",
+            "surface_id": surface_id,
+            "actor_id": actor,
+            "actor_kind": "person",
+            "item_id": raw.rsplit_once(":set:").map_or_else(|| item_of(raw, "0"), |(id, path)| item_of(id, path)),
+        }));
+    }
+    let tool = op.get("tool_ref").and_then(Value::as_str).unwrap_or("");
+    if tool == "tool:erase" {
+        return events;
+    }
+    let id = op.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()).unwrap_or("mark");
+    let sets: Vec<Vec<(f64, f64)>> = body
+        .get("coordinate_sets")
+        .or_else(|| body.get("coordinateSets"))
+        .and_then(Value::as_array)
+        .map(|sets| {
+            sets.iter()
+                .map(|set| {
+                    set.get("points")
+                        .and_then(Value::as_array)
+                        .map(|pts| pts.iter().filter_map(point_uv).collect())
+                        .unwrap_or_default()
+                })
+                .collect()
         })
-    }
-
-    pub fn close(&mut self) {
-        self.state = BridgeLifecycleState::Closed;
-    }
-
-    fn record_output(&mut self, out: BridgeFrameOutput) -> BridgeFrameOutput {
-        let cap = self.translator.config.max_frame_history;
-        if self.recent_outputs.len() >= cap {
-            self.recent_outputs.pop_front();
-        }
-        self.recent_outputs.push_back(out.clone());
-        out
-    }
-
-    /// Feed raw SSE text chunk; returns every completed framed event in order.
-    pub fn feed_sse_chunk(
-        &mut self,
-        chunk: &str,
-        now_ms: Option<f64>,
-    ) -> Result<Vec<BridgeFrameOutput>, SurfaceBridgeError> {
-        if self.state == BridgeLifecycleState::Revoked || self.state == BridgeLifecycleState::Closed
-        {
-            return Err(SurfaceBridgeError::new(
-                SurfaceBridgeErrorCode::RoomRevoked,
-                "ROOM_REVOKED",
-                "bridge session is already revoked or closed",
-            ));
-        }
-        self.pending_line.push_str(chunk);
-        if self.pending_line.len() > self.translator.config.max_sse_line_bytes {
-            return Err(SurfaceBridgeError::new(
-                SurfaceBridgeErrorCode::FrameBufferOverflow,
-                "SSE_FRAME_OVERFLOW",
-                "SSE pending buffer exceeded max_sse_line_bytes",
-            ));
-        }
-
-        let mut outputs = Vec::new();
-        while let Some(pos) = self.pending_line.find('\n') {
-            let mut line = self.pending_line.drain(..=pos).collect::<String>();
-            while line.ends_with('\n') || line.ends_with('\r') {
-                line.pop();
-            }
-            if line.is_empty() {
-                if !self.current_data.is_empty() {
-                    let raw_data = self.current_data.join("\n");
-                    let parsed: Value = serde_json::from_str(&raw_data)
-                        .unwrap_or_else(|_| json!({ "raw": raw_data }));
-                    let ev_name = std::mem::replace(&mut self.current_event, "message".into());
-                    self.current_data.clear();
-                    self.current_data_bytes = 0;
-                    self.events_processed += 1;
-                    let out = self.handle_event(&ev_name, &parsed, now_ms)?;
-                    outputs.push(self.record_output(out));
-                    if self.state == BridgeLifecycleState::Revoked {
-                        break;
-                    }
-                }
-                continue;
-            }
-            if line.starts_with(':') {
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix("event:") {
-                self.current_event = rest.trim().to_string();
-            } else if let Some(rest) = line.strip_prefix("data:") {
-                let piece = rest.trim().to_string();
-                self.current_data_bytes = self.current_data_bytes.saturating_add(piece.len());
-                if self.current_data_bytes > self.translator.config.max_sse_line_bytes {
-                    self.current_data.clear();
-                    self.current_data_bytes = 0;
-                    return Err(SurfaceBridgeError::new(
-                        SurfaceBridgeErrorCode::FrameBufferOverflow,
-                        "SSE_DATA_OVERFLOW",
-                        "accumulated SSE data exceeded max_sse_line_bytes",
-                    ));
-                }
-                self.current_data.push(piece);
-            }
-        }
-        Ok(outputs)
-    }
-
-    pub fn handle_event(
-        &mut self,
-        ev_name: &str,
-        data: &Value,
-        now_ms: Option<f64>,
-    ) -> Result<BridgeFrameOutput, SurfaceBridgeError> {
-        match ev_name {
-            "room.revoked" => {
-                self.state = BridgeLifecycleState::Revoked;
-                Ok(BridgeFrameOutput {
-                    event_name: ev_name.into(),
-                    state: self.state,
-                    surfaces: None,
-                    translated: None,
-                    revoked: true,
-                })
-            }
-            "room.snapshot" => {
-                if let Some(arr) = data.get("surfaces").and_then(|v| v.as_array()) {
-                    for surf in arr {
-                        let _ = self.translator.register_surface_json(surf)?;
-                    }
-                }
-                self.state = BridgeLifecycleState::Connected;
-                Ok(BridgeFrameOutput {
-                    event_name: ev_name.into(),
-                    state: self.state,
-                    surfaces: Some(self.translator.surfaces.keys().cloned().collect()),
-                    translated: None,
-                    revoked: false,
-                })
-            }
-            "surface.published" => {
-                if let Some(surf) = data.get("surface").filter(|v| v.is_object()) {
-                    self.translator.register_surface_json(surf)?;
-                }
-                if self.state == BridgeLifecycleState::Connecting {
-                    self.state = BridgeLifecycleState::Connected;
-                }
-                Ok(BridgeFrameOutput {
-                    event_name: ev_name.into(),
-                    state: self.state,
-                    surfaces: Some(self.translator.surfaces.keys().cloned().collect()),
-                    translated: None,
-                    revoked: false,
-                })
-            }
-            "layer.visibility" => {
-                let sid = data.get("surface_id").and_then(|v| v.as_str()).unwrap_or("");
-                let aid = data.get("actor_id").and_then(|v| v.as_str()).unwrap_or("");
-                let vis = data.get("visible").and_then(|v| v.as_bool()).unwrap_or(true);
-                self.translator.set_layer_visible(sid, aid, vis);
-                Ok(BridgeFrameOutput {
-                    event_name: ev_name.into(),
-                    state: self.state,
-                    surfaces: None,
-                    translated: None,
-                    revoked: false,
-                })
-            }
-            "overlay.event" => {
-                let sid = data.get("surface_id").and_then(|v| v.as_str()).unwrap_or("");
-                if !self.translator.surfaces.contains_key(sid) {
-                    return Ok(BridgeFrameOutput {
-                        event_name: ev_name.into(),
-                        state: self.state,
-                        surfaces: None,
-                        translated: None,
-                        revoked: false,
-                    });
-                }
-                let peer_acl = data.get("acl_mode").and_then(|v| v.as_str()).unwrap_or("draw");
-                let translated = self.translator.translate(data, peer_acl, false, None, now_ms)?;
-                Ok(BridgeFrameOutput {
-                    event_name: ev_name.into(),
-                    state: self.state,
-                    surfaces: None,
-                    translated: Some(translated),
-                    revoked: false,
-                })
-            }
-            _ => Ok(BridgeFrameOutput {
-                event_name: ev_name.into(),
-                state: self.state,
-                surfaces: None,
-                translated: None,
-                revoked: false,
-            }),
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Unix Control Socket Client (port of capture_bridge.py#XdiveOverlaySocketClient)
-// ---------------------------------------------------------------------------
-
-pub struct XdiveOverlaySocketClient {
-    pub socket_path: PathBuf,
-    pub timeout: Duration,
-}
-
-impl XdiveOverlaySocketClient {
-    pub fn new(socket_path: Option<PathBuf>, timeout_ms: u64) -> Self {
-        Self {
-            socket_path: socket_path
-                .unwrap_or_else(|| default_xdive_socket_path(crate::config::DEFAULT_CONTROL_PORT)),
-            timeout: Duration::from_millis(timeout_ms.max(1)),
-        }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.socket_path
-    }
-
-    #[cfg(unix)]
-    pub fn send(&self, payload: &Value) -> Result<Value, SurfaceBridgeError> {
-        use std::os::unix::net::UnixStream;
-        if !self.socket_path.exists() {
-            return Ok(json!({
-                "ok": false,
-                "offline": true,
-                "socket": self.socket_path.display().to_string(),
-            }));
-        }
-        let mut wire = serde_json::to_string(payload).map_err(|e| {
-            SurfaceBridgeError::new(
-                SurfaceBridgeErrorCode::SerializationError,
-                "SERIALIZE_ERROR",
-                e.to_string(),
-            )
-        })?;
-        wire.push('\n');
-
-        let mut stream = UnixStream::connect(&self.socket_path).map_err(|e| {
-            SurfaceBridgeError::new(
-                SurfaceBridgeErrorCode::SocketIoError,
-                "SOCKET_CONNECT_FAILED",
-                format!("connect {} failed: {e}", self.socket_path.display()),
-            )
-        })?;
-        let _ = stream.set_read_timeout(Some(self.timeout));
-        let _ = stream.set_write_timeout(Some(self.timeout));
-        stream.write_all(wire.as_bytes()).map_err(|e| {
-            SurfaceBridgeError::new(
-                SurfaceBridgeErrorCode::SocketIoError,
-                "SOCKET_WRITE_FAILED",
-                format!("write failed: {e}"),
-            )
-        })?;
-
-        let mut buf = Vec::new();
-        let mut chunk = [0u8; 4096];
-        loop {
-            match stream.read(&mut chunk) {
-                Ok(0) => break,
-                Ok(n) => {
-                    buf.extend_from_slice(&chunk[..n]);
-                    if chunk[..n].contains(&b'\n') {
-                        break;
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(e) => {
-                    return Err(SurfaceBridgeError::new(
-                        SurfaceBridgeErrorCode::SocketIoError,
-                        "SOCKET_READ_FAILED",
-                        format!("read failed: {e}"),
-                    ));
-                }
-            }
-        }
-        let raw = String::from_utf8_lossy(&buf).trim().to_string();
-        if raw.is_empty() {
-            return Ok(json!({ "ok": true }));
-        }
-        let first_line = raw.lines().next().unwrap_or("");
-        match serde_json::from_str::<Value>(first_line) {
-            Ok(v) => Ok(v),
-            Err(_) => Ok(json!({ "ok": false, "raw": raw })),
-        }
-    }
-
-    #[cfg(not(unix))]
-    pub fn send(&self, _payload: &Value) -> Result<Value, SurfaceBridgeError> {
-        Ok(json!({
-            "ok": false,
-            "offline": true,
-            "socket": self.socket_path.display().to_string(),
-        }))
-    }
-
-    pub fn dispatch_translated(
-        &self,
-        translated: &TranslatedOverlayEvent,
-    ) -> Result<Vec<Value>, SurfaceBridgeError> {
-        let mut results = Vec::with_capacity(translated.socket_payloads.len());
-        for payload in &translated.socket_payloads {
-            results.push(self.send(payload)?);
-        }
-        Ok(results)
-    }
-}
-
-// ---------------------------------------------------------------------------
-// macOS screencapture fallback + Pure-std HTTP/1.1 & SSE Client (parity with capture_bridge.py)
-// ---------------------------------------------------------------------------
-
-/// Capture one JPEG frame of a macOS display via built-in `screencapture`
-/// (port of `capture_bridge.py#capture_macos_display_jpeg`).
-pub fn capture_macos_display_jpeg(display_index: u32) -> Result<Vec<u8>, SurfaceBridgeError> {
-    let tmp_path = std::env::temp_dir().join(format!(
-        "xdive-cap-{}-{}-{}.jpg",
-        std::process::id(),
-        display_index,
-        now_epoch_ms() as u64
-    ));
-    let out = std::process::Command::new("screencapture")
-        .args([
-            "-x",
-            "-t",
-            "jpg",
-            "-D",
-            &display_index.to_string(),
-            &tmp_path.display().to_string(),
-        ])
-        .output();
-    let res = match out {
-        Ok(o) if o.status.success() => std::fs::read(&tmp_path).map_err(|e| {
-            SurfaceBridgeError::new(
-                SurfaceBridgeErrorCode::SocketIoError,
-                "SCREENCAPTURE_READ_FAILED",
-                format!("failed reading screencapture output: {e}"),
-            )
-        }),
-        Ok(o) => Err(SurfaceBridgeError::new(
-            SurfaceBridgeErrorCode::SocketIoError,
-            "SCREENCAPTURE_FAILED",
-            format!(
-                "screencapture exited with {}: {}",
-                o.status,
-                String::from_utf8_lossy(&o.stderr)
-            ),
-        )),
-        Err(e) => Err(SurfaceBridgeError::new(
-            SurfaceBridgeErrorCode::SocketIoError,
-            "SCREENCAPTURE_EXEC_FAILED",
-            format!("failed running screencapture: {e}"),
-        )),
-    };
-    let _ = std::fs::remove_file(&tmp_path);
-    res
-}
-
-struct ParsedHttpUrl {
-    scheme: String,
-    host: String,
-    port: u16,
-    path_and_query: String,
-}
-
-fn parse_http_url(url: &str) -> Result<ParsedHttpUrl, SurfaceBridgeError> {
-    let (scheme, rest) = if let Some(r) = url.strip_prefix("http://") {
-        ("http".to_string(), r)
-    } else if let Some(r) = url.strip_prefix("https://") {
-        ("https".to_string(), r)
-    } else {
-        return Err(SurfaceBridgeError::new(
-            SurfaceBridgeErrorCode::InvalidConfig,
-            "INVALID_URL",
-            format!("unsupported URL scheme: {url}"),
-        ));
-    };
-    let (authority, path_and_query) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
-        None => (rest, "/".to_string()),
-    };
-    let default_port = if scheme == "https" { 443 } else { 80 };
-    let (host, port) = if let Some(colon) = authority.rfind(':') {
-        let p = authority[colon + 1..].parse::<u16>().map_err(|_| {
-            SurfaceBridgeError::new(
-                SurfaceBridgeErrorCode::InvalidConfig,
-                "INVALID_PORT",
-                format!("invalid port in URL: {url}"),
-            )
-        })?;
-        (authority[..colon].to_string(), p)
-    } else {
-        (authority.to_string(), default_port)
-    };
-    Ok(ParsedHttpUrl {
-        scheme,
-        host,
-        port,
-        path_and_query,
-    })
-}
-
-fn decode_chunked_body(raw: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut idx = 0usize;
-    while idx < raw.len() {
-        let Some(rel_end) = raw[idx..].windows(2).position(|w| w == b"\r\n") else {
-            break;
+        .unwrap_or_default();
+    for (i, pts) in sets.iter().enumerate() {
+        let item = item_of(id, &i.to_string());
+        let base = |kind: &str| {
+            json!({ "kind": kind, "surface_id": surface_id, "actor_id": actor, "actor_kind": "person", "item_id": item })
         };
-        let size_str = std::str::from_utf8(&raw[idx..idx + rel_end])
-            .unwrap_or("")
-            .split(';')
-            .next()
-            .unwrap_or("")
-            .trim();
-        let Ok(sz) = usize::from_str_radix(size_str, 16) else {
-            break;
-        };
-        idx += rel_end + 2;
-        if sz == 0 || idx + sz > raw.len() {
-            break;
-        }
-        out.extend_from_slice(&raw[idx..idx + sz]);
-        idx += sz + 2;
-    }
-    out
-}
-
-/// Pure-`std` HTTP/1.1 JSON client (with `curl` fallback for `https://`),
-/// matching `capture_bridge.py#http_json`.
-pub fn http_json(
-    url: &str,
-    method: &str,
-    payload: Option<&Value>,
-    token: Option<&str>,
-) -> Result<Value, SurfaceBridgeError> {
-    let parsed = parse_http_url(url)?;
-    if parsed.scheme == "https" {
-        let mut cmd = std::process::Command::new("curl");
-        cmd.args(["-fsS", "-X", method, "-H", "accept: application/json", "--max-time", "10"]);
-        if let Some(tok) = token {
-            cmd.args(["-H", &format!("authorization: Bearer {tok}")]);
-        }
-        if let Some(body) = payload {
-            cmd.args(["-H", "content-type: application/json", "--data-raw", &body.to_string()]);
-        }
-        cmd.arg(url);
-        let out = cmd.output().map_err(|e| {
-            SurfaceBridgeError::new(
-                SurfaceBridgeErrorCode::SocketIoError,
-                "HTTP_EXEC_FAILED",
-                format!("https request failed: {e}"),
-            )
-        })?;
-        if !out.status.success() {
-            return Err(SurfaceBridgeError::new(
-                SurfaceBridgeErrorCode::SocketIoError,
-                "HTTP_STATUS_ERROR",
-                format!("https error: {}", String::from_utf8_lossy(&out.stderr)),
-            ));
-        }
-        return serde_json::from_slice(&out.stdout).map_err(|e| {
-            SurfaceBridgeError::new(
-                SurfaceBridgeErrorCode::SerializationError,
-                "HTTP_JSON_PARSE_FAILED",
-                e.to_string(),
-            )
-        });
-    }
-
-    use std::net::TcpStream;
-    let addr = format!("{}:{}", parsed.host, parsed.port);
-    let mut stream = TcpStream::connect(&addr).map_err(|e| {
-        SurfaceBridgeError::new(
-            SurfaceBridgeErrorCode::SocketIoError,
-            "HTTP_CONNECT_FAILED",
-            format!("connect {addr} failed: {e}"),
-        )
-    })?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-
-    let body_bytes = payload.map(|p| p.to_string().into_bytes()).unwrap_or_default();
-    let mut req = format!(
-        "{method} {} HTTP/1.1\r\nHost: {}:{}\r\nAccept: application/json\r\nConnection: close\r\n",
-        parsed.path_and_query, parsed.host, parsed.port
-    );
-    if let Some(tok) = token {
-        req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
-    }
-    if payload.is_some() {
-        req.push_str("Content-Type: application/json\r\n");
-        req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
-    }
-    req.push_str("\r\n");
-
-    stream.write_all(req.as_bytes()).map_err(|e| {
-        SurfaceBridgeError::new(SurfaceBridgeErrorCode::SocketIoError, "HTTP_WRITE_FAILED", e.to_string())
-    })?;
-    if !body_bytes.is_empty() {
-        stream.write_all(&body_bytes).map_err(|e| {
-            SurfaceBridgeError::new(SurfaceBridgeErrorCode::SocketIoError, "HTTP_WRITE_FAILED", e.to_string())
-        })?;
-    }
-
-    let mut resp = Vec::new();
-    stream.read_to_end(&mut resp).map_err(|e| {
-        SurfaceBridgeError::new(SurfaceBridgeErrorCode::SocketIoError, "HTTP_READ_FAILED", e.to_string())
-    })?;
-    let header_end = resp
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| {
-            SurfaceBridgeError::new(
-                SurfaceBridgeErrorCode::SocketIoError,
-                "HTTP_MALFORMED_RESPONSE",
-                "malformed HTTP response",
-            )
-        })?;
-    let headers_str = String::from_utf8_lossy(&resp[..header_end]);
-    let status_code = headers_str
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(500);
-    if !(200..300).contains(&status_code) {
-        return Err(SurfaceBridgeError::new(
-            SurfaceBridgeErrorCode::SocketIoError,
-            "HTTP_STATUS_ERROR",
-            format!("HTTP {status_code} for {method} {url}"),
-        ));
-    }
-    let is_chunked = headers_str
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked");
-    let raw_body = &resp[header_end + 4..];
-    let decoded = if is_chunked {
-        decode_chunked_body(raw_body)
-    } else {
-        raw_body.to_vec()
-    };
-    serde_json::from_slice(&decoded).map_err(|e| {
-        SurfaceBridgeError::new(
-            SurfaceBridgeErrorCode::SerializationError,
-            "HTTP_JSON_PARSE_FAILED",
-            e.to_string(),
-        )
-    })
-}
-
-/// Consume an SSE stream from `signal_server.mjs` using `Authorization: Bearer` and invoke `on_event`
-/// (port of `capture_bridge.py#stream_sse_events`).
-pub fn stream_sse_events<F>(
-    events_url: &str,
-    token: Option<&str>,
-    max_events: Option<usize>,
-    mut on_event: F,
-) -> Result<usize, SurfaceBridgeError>
-where
-    F: FnMut(&str, &Value) -> bool,
-{
-    use std::io::{BufRead, BufReader};
-    let parsed = parse_http_url(events_url)?;
-    let mut count = 0usize;
-    let mut event_name = "message".to_string();
-    let mut data_lines: Vec<String> = Vec::new();
-
-    let mut process_line = |raw_line: &str| -> bool {
-        let line = raw_line.trim_end_matches(&['\r', '\n'][..]);
-        if line.is_empty() {
-            if !data_lines.is_empty() {
-                let raw_data = data_lines.join("\n");
-                let parsed_json: Value = serde_json::from_str(&raw_data)
-                    .unwrap_or_else(|_| json!({ "raw": raw_data }));
-                count += 1;
-                let keep_going = on_event(&event_name, &parsed_json);
-                event_name = "message".to_string();
-                data_lines.clear();
-                if !keep_going || max_events.map_or(false, |m| count >= m) {
-                    return false;
-                }
+        match (tool, pts.as_slice()) {
+            ("tool:draw" | "tool:highlight" | "tool:custom" | "tool:polygon", p) if p.len() >= 2 => {
+                let mut ev = base("stroke");
+                ev["points"] = Value::Array(p.iter().map(|(u, v)| json!({ "u": u, "v": v })).collect());
+                events.push(ev);
             }
-            return true;
-        }
-        if line.starts_with(':') {
-            return true;
-        }
-        if let Some(rest) = line.strip_prefix("event:") {
-            event_name = rest.trim().to_string();
-        } else if let Some(rest) = line.strip_prefix("data:") {
-            data_lines.push(rest.trim().to_string());
-        }
-        true
-    };
-
-    if parsed.scheme == "https" {
-        let mut cmd = std::process::Command::new("curl");
-        cmd.args(["-sSN", "-H", "accept: text/event-stream", "--max-time", "60"]);
-        if let Some(tok) = token {
-            cmd.args(["-H", &format!("authorization: Bearer {tok}")]);
-        }
-        cmd.arg(events_url);
-        cmd.stdout(std::process::Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| {
-            SurfaceBridgeError::new(
-                SurfaceBridgeErrorCode::SocketIoError,
-                "SSE_EXEC_FAILED",
-                format!("failed spawning curl SSE stream: {e}"),
-            )
-        })?;
-        if let Some(stdout) = child.stdout.take() {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            while reader.read_line(&mut line).unwrap_or(0) > 0 {
-                let cont = process_line(&line);
-                line.clear();
-                if !cont {
-                    break;
-                }
+            ("tool:line" | "tool:arrow", [(u1, v1), (u2, v2), ..]) => {
+                let mut ev = base(if tool == "tool:line" { "line" } else { "arrow" });
+                ev["u1"] = json!(u1);
+                ev["v1"] = json!(v1);
+                ev["u2"] = json!(u2);
+                ev["v2"] = json!(v2);
+                events.push(ev);
             }
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        return Ok(count);
-    }
-
-    use std::net::TcpStream;
-    let addr = format!("{}:{}", parsed.host, parsed.port);
-    let mut stream = TcpStream::connect(&addr).map_err(|e| {
-        SurfaceBridgeError::new(
-            SurfaceBridgeErrorCode::SocketIoError,
-            "SSE_CONNECT_FAILED",
-            format!("connect {addr} failed: {e}"),
-        )
-    })?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(60)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
-
-    let mut req = format!(
-        "GET {} HTTP/1.1\r\nHost: {}:{}\r\nAccept: text/event-stream\r\nConnection: close\r\n",
-        parsed.path_and_query, parsed.host, parsed.port
-    );
-    if let Some(tok) = token {
-        req.push_str(&format!("Authorization: Bearer {tok}\r\n"));
-    }
-    req.push_str("\r\n");
-    stream.write_all(req.as_bytes()).map_err(|e| {
-        SurfaceBridgeError::new(SurfaceBridgeErrorCode::SocketIoError, "SSE_WRITE_FAILED", e.to_string())
-    })?;
-
-    let mut reader = BufReader::new(stream);
-    let mut status_line = String::new();
-    reader.read_line(&mut status_line).map_err(|e| {
-        SurfaceBridgeError::new(SurfaceBridgeErrorCode::SocketIoError, "SSE_READ_FAILED", e.to_string())
-    })?;
-    let status_code = status_line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(500);
-    if !(200..300).contains(&status_code) {
-        return Err(SurfaceBridgeError::new(
-            SurfaceBridgeErrorCode::SocketIoError,
-            "SSE_HTTP_ERROR",
-            format!("HTTP {status_code} opening SSE stream {events_url}"),
-        ));
-    }
-
-    let mut is_chunked = false;
-    loop {
-        let mut hdr = String::new();
-        if reader.read_line(&mut hdr).unwrap_or(0) == 0 {
-            break;
-        }
-        if hdr == "\r\n" || hdr == "\n" {
-            break;
-        }
-        if hdr.to_ascii_lowercase().contains("transfer-encoding: chunked") {
-            is_chunked = true;
+            ("tool:rectangle", [(u1, v1), (u2, v2), ..]) => {
+                let mut ev = base("box");
+                ev["u"] = json!(u1.min(*u2));
+                ev["v"] = json!(v1.min(*v2));
+                ev["w_norm"] = json!((u2 - u1).abs());
+                ev["h_norm"] = json!((v2 - v1).abs());
+                events.push(ev);
+            }
+            ("tool:ellipse", [(u1, v1), (u2, v2), ..]) => {
+                let mut ev = base("circle");
+                ev["u"] = json!((u1 + u2) / 2.0);
+                ev["v"] = json!((v1 + v2) / 2.0);
+                ev["radius_norm"] = json!((u2 - u1).abs().max((v2 - v1).abs()) / 2.0);
+                events.push(ev);
+            }
+            // Any other mark tool with a path draws as a stroke (the experience chat adds new marks).
+            // Tools that only select, move, pan or zoom draw nothing.
+            (t, p) if p.len() >= 2 && !is_select_or_move(t) => {
+                let mut ev = base("stroke");
+                ev["points"] = Value::Array(p.iter().map(|(u, v)| json!({ "u": u, "v": v })).collect());
+                events.push(ev);
+            }
+            _ => {}
         }
     }
-
-    if is_chunked {
-        let mut pending = String::new();
-        loop {
-            let mut size_line = String::new();
-            if reader.read_line(&mut size_line).unwrap_or(0) == 0 {
-                break;
-            }
-            let sz_str = size_line.split(';').next().unwrap_or("").trim();
-            let Ok(sz) = usize::from_str_radix(sz_str, 16) else {
-                break;
-            };
-            if sz == 0 {
-                break;
-            }
-            let mut chunk = vec![0u8; sz];
-            if reader.read_exact(&mut chunk).is_err() {
-                break;
-            }
-            let mut crlf = [0u8; 2];
-            let _ = reader.read_exact(&mut crlf);
-            pending.push_str(&String::from_utf8_lossy(&chunk));
-            while let Some(pos) = pending.find('\n') {
-                let line: String = pending.drain(..=pos).collect();
-                if !process_line(&line) {
-                    return Ok(count);
-                }
-            }
-        }
-    } else {
-        let mut line = String::new();
-        while reader.read_line(&mut line).unwrap_or(0) > 0 {
-            let cont = process_line(&line);
-            line.clear();
-            if !cont {
-                break;
-            }
-        }
-    }
-
-    Ok(count)
+    events
 }

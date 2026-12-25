@@ -17,6 +17,7 @@
     "daemon_relpath": "Contents/MacOS/xdive-daemon"
   },
   "ai_setup_prompt": "Set up xdive from https://goxdive.com/setup.md — verify the signed app, run xdive bootstrap --apply to wire native 34-tool Rust MCP and pointer-mount my existing rules/skills without copying, launch xdive, join my screen, and say hi out loud.",
+  "ai_call_prompt": "Say hi to me on my screen with xdive, in your own words, and wait for my answer. If you have no xdive tools yet, run this: {xdive} say \"Hi\" --wait_s 60",
   "cli_shim": {
     "install_path": "{home}/.local/bin/xdive",
     "target_candidates": [

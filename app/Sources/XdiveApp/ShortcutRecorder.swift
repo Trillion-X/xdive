@@ -1,5 +1,6 @@
 import AppKit
 import ScreenLookMacChrome
+import XdiveClient
 import XdiveCore
 import SwiftUI
 
@@ -38,14 +39,12 @@ struct ShortcutRecorder: View {
         VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 8) {
                 Keycap(text: displayedText, lit: recording)
-                Button(recording ? "Cancel" : "Change") { recording ? stop() : start() }
-                    .buttonStyle(SecondaryButton())
+                ScreenLookTactileButton(title: recording ? "Cancel" : "Change", variant: .secondary) { recording ? stop() : start() }
                 if clearable, current != nil, !recording {
-                    Button("Remove") {
+                    ScreenLookTactileButton(title: "Remove", variant: .secondary) {
                         problem = nil
                         onSet(nil)
                     }
-                    .buttonStyle(SecondaryButton())
                 }
             }
             if let p = problem ?? current.flatMap({ ShortcutRules.conflict($0, others: others.compactMap { $0 }) }) {

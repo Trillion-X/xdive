@@ -9,6 +9,22 @@ import XdiveCore
 @testable import XdiveApp
 
 @Suite(.serialized) struct SettingsHelpAndStylesTests {
+    /// As a window draws it, not as `ImageRenderer` does: macOS 15 squeezed the strip of colour into the track there, so on and off
+    /// looked alike.
+    @MainActor @Test func aSwitchIsRedAllOverWhenItIsOnAndNowhereWhenItIsOff() throws {
+        for scheme in [ColorScheme.light, .dark] {
+            for isOn in [false, true] {
+                let picture = try #require(draw(CanopySwitchTrack(isOn: isOn), scheme, CGSize(width: 44, height: 22)))
+                // Just inside its two ends, where the thumb never is.
+                for x in [1.0, 43.0] {
+                    let at = Int(x / 44 * Double(picture.pixelsWide)), colour = try #require(picture.colorAt(x: at, y: picture.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+                    let red = colour.redComponent - max(colour.greenComponent, colour.blueComponent)
+                    #expect(isOn ? red > 0.4 : red < 0.05, "\(scheme) \(isOn ? "on" : "off") at \(x): \(colour)")
+                }
+            }
+        }
+    }
+
     // MARK: - 1. DATA-Driven AvatarStyleRegistry (Zero Hardcoded 2-Case Enum)
 
     @Test func registryLoadsAllCanonicalStylesFromStylesJsonAndSupportsCustomPacks() throws {
@@ -62,8 +78,7 @@ import XdiveCore
         defer { isolated.removePersistentDomain(forName: suite) }
 
         let store = AvatarStyleStore(defaults: isolated)
-        #expect(store.style == .illustratedCharacter)
-        #expect(store.style == .notion) // legacy alias compatibility
+        #expect(store.style == nil, "everybody's character comes from any family")
 
         let stylesToVerify: [AvatarStylePreference] = [
             .illustratedCharacter,
@@ -224,15 +239,15 @@ import XdiveCore
         #expect(SettingsView.Pane.allCases.count == 12)
         #expect(SettingsView.Pane.allCases.contains(.harnesses))
         #expect(SettingsView.Pane.allCases.contains(.history))
-        #expect(SettingsView.Pane.allCases.contains(.layers))
+        #expect(SettingsView.Pane.allCases.contains(.screen))
         #expect(SettingsView.Pane.allCases.contains(.sharing))
 
-        // Verify canonical SettingsSegmentedControl and SettingsStepperControl render crisply in Light & Dark mode
+        // Verify canonical ScreenLookSegmentedControl and SettingsStepperControl render crisply in Light & Dark mode
         for scheme in [ColorScheme.light, ColorScheme.dark] {
             let group = SettingsSection(title: "Drawing on screen") {
                 SettingsToggleRow(title: "Let the model see its drawings", isOn: .constant(true))
                 SettingsRow(title: "Pointer speed") {
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: .constant(Theme.Buddy.Speed.normal),
                         options: [
                             (Theme.Buddy.Speed.slow, "Slow"),
@@ -279,7 +294,7 @@ import XdiveCore
         // 2. Every Pane has a concise 1-line plain-English subtitle.
         let expectedSubtitles: [SettingsView.Pane: String] = [
             .general: "Appearance, avatars, and how xdive behaves on this computer.",
-            .layers: "Switch, solo, and organize live layers on screen.",
+            .screen: "What you and your AIs drew, stuck and wrote on top of your apps.",
             .sharing: "Share your screen, a display, or one app, and choose who can join.",
             .history: "Recent tasks, steps, and timings from this computer.",
             .profiles: "Voiceprint, face, silent speech, and custom gestures.",
@@ -589,7 +604,6 @@ private struct SettingsRaycastWindowProof: View {
                     .padding(.top, pane == .profiles ? 44 : (scrolled ? 22 : 52))
                     .padding(.bottom, 24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                    .toggleStyle(CanopySwitch())
 
                     if scrolled {
                         SettingsTopScrollFadeScrim(progress: 1.0, surfaceColor: windowSurface)
@@ -637,7 +651,7 @@ private struct SettingsRaycastWindowProof: View {
                             .frame(width: 296)
                     }
                     SettingsRow(title: "Action speed", help: SettingsHelpCatalog.actionSpeed) {
-                        SettingsSegmentedControl(
+                        ScreenLookSegmentedControl(
                             selection: .constant(1),
                             options: [(0, "Careful"), (1, "Normal"), (2, "Fast")],
                             accessibilityLabel: "Action speed"
@@ -655,7 +669,7 @@ private struct SettingsRaycastWindowProof: View {
                         .padding(.horizontal, Theme.Space.s4)
                     SettingsGroupCard {
                         SettingsRow(title: "Theme") {
-                            SettingsSegmentedControl(
+                            ScreenLookSegmentedControl(
                                 selection: .constant(scheme == .dark ? AppAppearanceMode.dark : AppAppearanceMode.light),
                                 options: [(.system, "System"), (.light, "Light"), (.dark, "Dark")],
                                 accessibilityLabel: "Theme"
@@ -690,7 +704,7 @@ private struct SettingsRaycastWindowProof: View {
                     }
                 }
                 SettingsRow(title: "Pointer tolerance", help: SettingsHelpCatalog.pointerTolerance) {
-                    SettingsSegmentedControl(
+                    ScreenLookSegmentedControl(
                         selection: .constant(PointerTolerance.standard),
                         options: PointerTolerance.allCases.map { ($0, $0.title) },
                         accessibilityLabel: "Pointer tolerance"
@@ -701,20 +715,20 @@ private struct SettingsRaycastWindowProof: View {
         case .about:
             SettingsGroupCard {
                 HStack(spacing: 12) {
-                    DropMark(size: 36)
+                    XdiveMark(size: 36)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("xdive").font(.system(size: 15, weight: .semibold)).foregroundStyle(P.ink)
                         Text("Version \(Xdive.version) · Open source, model-agnostic").font(T.callout).foregroundStyle(P.ink2)
                     }
                     Spacer(minLength: 12)
-                    Button("Membership Card") {}.buttonStyle(SecondaryButton())
+                    ScreenLookTactileButton(title: "Membership Card", variant: .secondary) {}
                 }
                 .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)
                 .padding(.vertical, 12)
             }
             SettingsSection(title: "Diagnostics") {
                 SettingsRow(title: "Diagnostic report", help: SettingsHelpCatalog.diagnosticReport) {
-                    Button("Copy report") {}.buttonStyle(SecondaryButton())
+                    ScreenLookTactileButton(title: "Copy report", variant: .secondary) {}
                 }
             }
         default:
@@ -865,7 +879,7 @@ private struct SettingsHelpAndStylesProofSheet: View {
                         .foregroundStyle(P.ink3)
                         .padding(.horizontal, 4)
 
-                    UnifiedActionCard(spacing: 4) {
+                    SettingsGroupCard {
                         HStack(alignment: .top, spacing: 10) {
                             ForEach(allFourStyles, id: \.pref.rawValue) { entry in
                                 VStack(alignment: .leading, spacing: 8) {

@@ -18,7 +18,7 @@ public enum ChatGPTPlan {
     public enum SignIn: Equatable, Sendable {
         case unchecked, missing, chatgpt, apiKey, signedOut, unknown
 
-        /// One plain sentence for Settings and onboarding.
+        /// One plain sentence for Settings.
         public var summary: String {
             switch self {
             case .unchecked: return "Checking for the Codex CLI"

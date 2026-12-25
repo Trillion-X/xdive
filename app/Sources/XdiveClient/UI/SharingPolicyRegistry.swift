@@ -84,12 +84,23 @@ public struct SurfacePoliciesDocument: Codable, Equatable, Sendable {
     public let defaultTransportWay: String?
     public let surfaceKinds: [String]?
     public let aclModes: [String: SurfaceACLPolicyRow]?
+    public let videoDefaults: SurfaceVideoDefaults?
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion = "schema_version"
         case defaultTransportWay = "default_transport_way"
         case surfaceKinds = "surface_kinds"
         case aclModes = "acl_modes"
+        case videoDefaults = "video_defaults"
+    }
+}
+
+/// The room's video settings row (`video_defaults` in surface-policies.json).
+public struct SurfaceVideoDefaults: Codable, Equatable, Sendable {
+    public let maxBitrateBps: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case maxBitrateBps = "max_bitrate_bps"
     }
 }
 
@@ -411,9 +422,15 @@ public final class SharingPolicyRegistry: @unchecked Sendable {
         scopes: [
             SharingScopeDefinition(id: "entire_screen", surfaceKind: "display", label: "Entire screen", shortLabel: "Screen", needsTarget: false),
             SharingScopeDefinition(id: "display", surfaceKind: "display", label: "Specific display", shortLabel: "Display", needsTarget: true),
-            SharingScopeDefinition(id: "window", surfaceKind: "window", label: "Specific app", shortLabel: "App", needsTarget: true),
+            SharingScopeDefinition(id: "window", surfaceKind: "window", label: "One window", shortLabel: "App", needsTarget: true),
         ]
     )
+
+    /// The most bits per second each person's video may take: the room's `max_bitrate_bps`. When the row does not carry
+    /// it, the row's own value is used (RoomVideoSender.rowMaxBitrateBps), never WebRTC's default.
+    public var videoMaxBitrateBps: Int {
+        surfacePolicies?.videoDefaults?.maxBitrateBps ?? RoomVideoSender.rowMaxBitrateBps
+    }
 
     public init(bundle: Bundle? = nil) {
         let schemaData = ThemeTokens.loadBundledJSON(named: "sharing-grants-schema", from: bundle)

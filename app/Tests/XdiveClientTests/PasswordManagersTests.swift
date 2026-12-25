@@ -2,6 +2,7 @@ import CoreGraphics
 import Foundation
 import Testing
 @testable import XdiveClient
+import XdiveCore
 
 /// The apps that keep a person's passwords stay out of what friends see.
 @Suite struct PasswordManagersTests {
@@ -35,6 +36,19 @@ import Testing
         let running: (pid_t) -> (id: String?, at: URL?) = { [1: ("com.example.safe", vault), 2: ("com.example.paper", notes), 3: ("com.example.safe", vault)][$0] ?? (nil, nil) }
         #expect(PasswordManagers.among([1, 2, 3, 4], app: running) == [1, 3])
         #expect(PasswordManagers.among([1, 2, 3, 4], but: ["com.example.safe"], app: running).isEmpty)
+    }
+
+    @Test func theListOfAppsSaysWhichOnesTheyAre() {
+        let apps = ScreenKeepOutSnapshot(apps: [.init(processID: 1, bundleID: "com.example.safe", name: "Safe"), .init(processID: 2, bundleID: "com.example.paper", name: "Paper")], windows: [])
+        let rows = ScreenKeepOut.rows(apps, ownProcessID: 9, remembered: ["com.example.old": "Old safe"]) { $0 != "com.example.paper" }
+        #expect(rows.map(\.name) == ["Old safe", "Paper", "Safe"] && rows.map(\.isPasswordManager) == [true, false, true])
+    }
+
+    @Test func whichOnesThePersonShowsIsRemembered() throws {
+        let suite = try #require(UserDefaults(suiteName: "ai.xdive.test.managers.\(UUID().uuidString)"))
+        #expect(ScreenKeepOutStore.loadShownManagers(suite).isEmpty)
+        ScreenKeepOutStore.saveShownManagers(["com.example.safe"], suite)
+        #expect(ScreenKeepOutStore.loadShownManagers(suite) == ["com.example.safe"])
     }
 
     /// The windows there are, whose each is, and which apps the pictures are made without.
@@ -76,9 +90,121 @@ import Testing
         for id in all.prefix(3) { #expect(ManagerWatch.owner(id).map { $0 > 0 } ?? true) }
         #expect(!ManagerWatch(isLeftOut: { _ in true }).mayShowOne())
     }
+}
 
-    /// What leaves this Mac goes through the check; what the person sees of their own AIs doesn't need it.
-    @Test func whatFriendsGetIsChecked() {
-        #expect(ScreenCaptureKitSurfaceBackend.forFriends.isForFriends && !ScreenCaptureKitSurfaceBackend.shared.isForFriends)
+/// They are closed to every AI too: it gets no picture and no list of one, and its clicks and keys don't reach one.
+@Suite struct ClosedToAIsTests {
+    private let screen = Mapping(shotW: 1000, shotH: 800, display: DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 800, scale: 1))
+    private let vault: pid_t = 7, notes: pid_t = 8
+
+    /// The vault stands on the left half of the screen, the notes on the right.
+    private func hands(front: pid_t) -> (Executor, RecordingPoster) {
+        let poster = RecordingPoster(), hands = Executor(mode: .drive, poster: poster)
+        hands.isClosed = { [vault] in $0 == vault }
+        hands.whoseWindow = { [vault, notes] in $0.x < 500 ? vault : notes }
+        (hands.frontmostPID, hands.whoHasTheKeys, hands.pointerLocation) = ({ front }, { front }, { (100, 100) })
+        var copies = KeyOnButton()
+        copies.says = ["role": "AXButton", "presses": "Copy password"]
+        (hands.cursorsWindow, hands.buttonUnderKey) = ({ _ in ("", .zero, 1) }, { [vault] app, key, _ in app == vault && key == "return" ? copies : nil })
+        return (hands, poster)
+    }
+
+    @Test func aRealClickThereAndKeysAreHeldBack() {
+        let (hands, poster) = hands(front: vault)
+        for command in [Command.click(x: 100, y: 100, button: .left, count: 1), .drag(x1: 800, y1: 100, x2: 100, y2: 100), .scroll(x: 100, y: 100, dx: 0, dy: 50),
+                        .type(text: "hi"), .press(keys: ["cmd", "c"]), .press(keys: ["return"]), .hold(key: "a"), .holdMouse(button: .left)] {
+            let out = hands.execute(command, mapping: screen)
+            #expect(!out.ok && out.error == "password_manager" && out.observed.isEmpty, "\(command)")
+        }
+        hands.whoHasTheKeys = { nil }
+        #expect(hands.execute(.type(text: "hi"), mapping: screen).error == "password_manager", "macOS doesn't always say who has the keyboard")
+        #expect(poster.log.isEmpty && hands.held.isEmpty)
+        #expect(hands.execute(.click(x: 800, y: 100, button: .left, count: 1), mapping: screen).ok, "the window beside it is open to an AI")
+        (hands.frontmostPID, hands.whoHasTheKeys) = ({ [notes] in notes }, { [notes] in notes })
+        #expect(hands.execute(.type(text: "hi"), mapping: screen).ok)
+    }
+
+    /// Its small panel can take the keyboard while another app stays in front, also in the middle of a text.
+    @Test func keysStopWhenItsPanelTakesThem() {
+        let (hands, poster) = hands(front: notes), text = String(repeating: "word ", count: 60)
+        hands.whoHasTheKeys = { [vault] in vault }
+        #expect(hands.execute(.type(text: "hi"), mapping: screen).error == "password_manager" && poster.log.isEmpty)
+        hands.whoHasTheKeys = { [vault, notes] in poster.log.count < 2 ? notes : vault }
+        let out = hands.execute(.type(text: text), mapping: screen)
+        #expect(!out.ok && poster.log.count == 2, "\(poster.log.count) pieces went out")
+    }
+
+    @Test func whatIsHeldDownCanStillBeLetGo() {
+        let (hands, poster) = hands(front: notes)
+        (hands.pointerLocation, hands.whoHasTheKeys) = ({ (800, 100) }, { [notes] in notes })
+        #expect(hands.execute(.hold(key: "shift"), mapping: screen).ok && hands.execute(.holdMouse(button: .left), mapping: screen).ok)
+        (hands.frontmostPID, hands.pointerLocation) = ({ [vault] in vault }, { (100, 100) })
+        #expect(hands.execute(.release(key: "shift"), mapping: screen).ok && hands.execute(.releaseMouse, mapping: screen).ok)
+        #expect(hands.held.isEmpty && poster.log.count == 4)
+    }
+
+    /// Without the pointer an AI works in apps that may lie behind others, by a place, by name or with keys alone.
+    @Test func workingBehindTheOthersReachesNoneEither() throws {
+        let poster = RecordingPoster(), hands = Executor(mode: .background, poster: poster), window = PlacedWindow(windowID: 2, pid: vault, appName: "Vault", title: "", frame: CGRect(x: 0, y: 0, width: 500, height: 800))
+        (hands.preferAX, hands.appKeys, hands.desktop) = (false, AppKeys(), { [window] })
+        hands.isClosed = { [vault] in $0 == vault }
+        for command in [Command.click(x: 100, y: 100, button: .left, count: 1), .inspect(x: 100, y: 100, w: 0, h: 0), .type(text: "hi"), .press(keys: ["cmd", "c"])] {
+            let out = hands.execute(command, mapping: screen)
+            #expect(!out.ok && out.error == "password_manager" && out.observed.isEmpty, "\(command)")
+        }
+        let finder = try #require(Apps.find("com.apple.finder")?.processIdentifier)  // it always runs
+        (hands.desktop, hands.isClosed) = (nil, { $0 == finder })
+        let its = ElementSnapshot(role: "AXButton", name: "Copy", frame: [10, 10, 20, 20], enabled: true, pid: finder)
+        #expect(hands.executeElement(.pressElement(n: 1), node: .application(pid: finder), expected: its, mapping: screen).error == "password_manager")
+        #expect(poster.log.isEmpty)
+    }
+
+    /// An AI may open one. It hears right away that this is all it can do there.
+    @Test(arguments: [InputMode.background, .drive]) func anAIThatOpensOneHearsThatItIsClosed(mode: InputMode) {
+        let hands = Executor(mode: mode, poster: RecordingPoster())
+        (hands.resolveOpen, hands.performOpen, hands.runningPID) = ({ _ in .app(path: "/Applications/Vault.app") }, { _, _ in nil }, { [vault] _ in vault })
+        #expect(hands.execute(.open(target: "Vault"), mapping: nil).observed["but"] == nil)
+        hands.isClosed = { [vault] in $0 == vault }
+        let out = hands.execute(.open(target: "Vault"), mapping: nil)
+        #expect(out.ok && out.observed["but"] == "password_manager")
+    }
+
+    @Test func theListOfTheScreenSkipsIt() {
+        let windows = [vault, notes, 9].enumerated().map { ScreenWindow(pid: $1, layer: 0, frame: CGRect(x: 100 * $0, y: 100, width: 300, height: 300)) }
+        let read = { (front: pid_t, closed: Set<pid_t>) in
+            AXSearch.programs(front: front, windows: windows, display: CGRect(x: 0, y: 0, width: 1000, height: 800), isClosed: closed.contains, me: 1, isOne: { _ in true })
+        }
+        #expect(read(vault, []) == [7, 8, 9] && read(vault, [vault]) == [8, 9] && read(notes, [vault]) == [8, 9])
+    }
+
+    /// An AI asks for it by name: no list, and the capture of that app doesn't begin. What the person picked for "One app" is theirs to show.
+    @Test @MainActor func onlyThePersonOpensOneToAnAI() throws {
+        func session(_ mode: CaptureMode, _ app: String?) -> ClientSession {
+            var config = SessionConfig()
+            (config.captureMode, config.targetApp, config.captureEnabled) = (mode, app, false)
+            let session = ClientSession(config: config)
+            session.isManager = { _ in true }
+            return session
+        }
+        let theirs = session(.app, "com.apple.finder"), whole = session(.screen, nil)
+        #expect(theirs.appThere(target: "com.apple.finder", bound: nil) != nil && !theirs.executor.isClosed(vault))
+        #expect(whole.appThere(target: "com.apple.finder", bound: nil) == nil && whole.executor.isClosed(vault) && whole.simulation.isClosed(vault))
+        #expect(!theirs.configCapture().isClosed(vault, isManager: { _ in true }))
+        whole.applySessionConfigure(try JSONDecoder().decode(SessionConfigure.self, from: Data(#"{"target_app": "com.apple.finder", "capture_mode": "app"}"#.utf8)))
+        #expect(whole.configCapture().mode == .app && whole.configCapture().isClosed(vault, isManager: { _ in true }))
+        #expect(!whole.configCapture().isClosed(vault, isManager: { _ in false }))
+    }
+
+    /// What the app tells the service all the time: neither the app in front nor what has the cursor there, only that it is closed.
+    @Test @MainActor func theStateSaysNothingOfIt() throws {
+        var config = SessionConfig()
+        config.captureEnabled = false
+        let session = ClientSession(config: config)
+        session.isManager = { _ in true }
+        var sent = [Envelope]()
+        session.connection.sentTap = { sent.append($0) }
+        session.publishState(force: true)
+        let state = try #require(try sent.last { $0.type == EventType.clientState }?.payload(ClientState.self))
+        #expect(state.frontmost_app == nil && state.frontmost_bundle == nil && state.ax_focus == nil && state.closed_apps != nil)
     }
 }

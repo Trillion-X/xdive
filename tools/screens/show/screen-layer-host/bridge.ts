@@ -7,7 +7,7 @@
 // - Notifies WKWebView Swift host via window.webkit.messageHandlers.xdiveLayer when present.
 // - Never fails or throws noisy errors in offline / file:// / standalone test mode.
 
-import type { BridgeEvent } from './types.ts';
+import type { BridgeEvent, Saving } from './types.ts';
 
 export interface LiveTransportCallbacks {
   onServerSnapshot: (snapshot: Record<string, unknown>) => void;
@@ -18,6 +18,9 @@ export class LiveBridgeTransport {
   private ws: WebSocket | null = null;
   private reconnectTimer: number | null = null;
   private closed = false;
+  /** What the service doesn't have yet, oldest first. */
+  readonly saving: Saving[] = [];
+  private isSaving = false;
   private readonly apiBase: string | null;
   private readonly wsUrl: string | null;
   private readonly callbacks: LiveTransportCallbacks;
@@ -138,13 +141,38 @@ export class LiveBridgeTransport {
     }
   }
 
-  postRest(path: string, body: Record<string, unknown>, method: 'POST' | 'PATCH' | 'DELETE' = 'POST'): void {
-    if (this.apiBase === null) return;
-    void fetch(`${this.apiBase}${path}`, {
-      method,
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    }).catch(() => {});
+  postRest(path: string, body: Record<string, unknown>, method: Saving['method'] = 'POST'): void {
+    this.save([{ path, body, method }]);
+  }
+
+  /** Saves it, however long that takes: one after another, and again while the service is away. A page without a service keeps it. */
+  save(more: Saving[]): void {
+    this.saving.push(...more);
+    if (this.apiBase !== null && !this.isSaving) void this.saveAll();
+  }
+
+  private async saveAll(): Promise<void> {
+    this.isSaving = true;
+    for (let wait = 250; this.saving.length > 0 && !this.closed;) {
+      try {
+        await this.send(this.saving[0]!);
+        this.saving.shift();
+        wait = 250;
+      } catch {
+        await new Promise((next) => { window.setTimeout(next, wait); });
+        wait = Math.min(wait * 2, 8000);
+      }
+    }
+    this.isSaving = false;
+  }
+
+  /** For what is over in a moment, like a sound: too late is worse than never. */
+  postNow(path: string, body: Record<string, unknown>): void {
+    if (this.apiBase !== null) void this.send({ path, body, method: 'POST' }).catch(() => {});
+  }
+
+  private send({ path, body, method }: Saving): Promise<Response> {
+    return fetch(`${this.apiBase}${path}`, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
   }
 
   sendWs(message: Record<string, unknown>): void {

@@ -2,6 +2,7 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import ScreenCaptureKit
+import ShareLiveData
 import XdiveCore
 
 /// The pictures of a screen or a window on their way to friends. The video never stops: where a password is, it is black.
@@ -33,7 +34,7 @@ final class SafePictures: @unchecked Sendable {
              SecureFieldMask.shared.look($0, since: $1, changed: $2, without: $3)
          },
          windows: @escaping (pid_t) -> [PictureGate.Window] = { ScreenCapturer.windowBounds(pid: $0) },
-         frame: @escaping (CGWindowID) -> CGRect? = { SecureFieldMask.window($0)?.rect },
+         frame: @escaping (CGWindowID) -> CGRect? = { RoomVideoSender.windowFrame($0) },
          display: @escaping (CGDirectDisplayID) -> DisplayGeometry? = { Displays.geometry(for: $0) },
          isFromBefore: @escaping (UInt64) -> Bool = { _ in false }, onPicture: @escaping (CVPixelBuffer) -> Void) {
         (self.shared, self.queue, self.frame, self.display, self.isFromBefore, self.onPicture) = (shared, queue, frame, display, isFromBefore, onPicture)
@@ -56,10 +57,10 @@ final class SafePictures: @unchecked Sendable {
     static let everything = CGRect(x: -1e6, y: -1e6, width: 2e6, height: 2e6)
 
     /// What else is black while nobody can tell where a secret goes: every window of the app that has the keyboard, or of the
-    /// only app that is shared as long as that one isn't known.
+    /// only app that is shared as long as that one isn't known. Everything, while macOS lets nobody look for passwords.
     static func unknown(_ why: SecureFieldMask.Hold, _ now: PictureGate.Moment, in scope: SecureFieldMask.Scope,
                         _ windows: (pid_t) -> [PictureGate.Window]) -> [CGRect] {
-        if why == .noAccess { return [everything] }  // nobody can say where a password is
+        if why == .noAccess { return [everything] }
         var app = now.isSecret || why == .noBounds ? now.front : nil
         if case .app(let only) = scope, app != only { app = why == .appUnknown ? only : nil }  // it is typed elsewhere
         return app.map(windows)?.map { CGRect(x: $0.x, y: $0.y, width: $0.w, height: $0.h) } ?? []
@@ -96,7 +97,7 @@ final class SafePictures: @unchecked Sendable {
     /// The computer's own clock. A time that is none counts as now.
     static func nanoseconds(_ time: CMTime) -> UInt64 {
         let ns = CMTimeConvertScale(time, timescale: 1_000_000_000, method: .default)
-        return ns.isNumeric && ns.value > 0 ? UInt64(ns.value) : clock_gettime_nsec_np(CLOCK_UPTIME_RAW)
+        return ns.isNumeric && ns.value > 0 ? UInt64(ns.value) : ScreenCapturer.nanoseconds(mach_absolute_time())
     }
 
     // MARK: Where a picture is

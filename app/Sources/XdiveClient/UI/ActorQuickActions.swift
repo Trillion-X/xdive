@@ -44,6 +44,13 @@ public extension View {
     }
 }
 
+public extension ActorSeen {
+    /// The same for this AI when it connects anew, and tomorrow. What you choose for one AI is kept under it.
+    var lastingKey: String {
+        [canonicalKey ?? "", id, ActiveActors.shortName(for: name)].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.first { !$0.isEmpty } ?? "xdive"
+    }
+}
+
 // MARK: - Active Actors Filtering & Ranking (Single Source of Truth)
 
 /// Filters and ranks the actor list so both the menu-bar popover and floating on-screen
@@ -167,21 +174,6 @@ public enum ActiveActors {
             return true
         }
         return false
-    }
-
-    /// Returns a clean human-readable display name for a layer title or actor label, replacing
-    /// any raw internal `mcp_rust_*` identifier with `"Agent"` (or `"Agent's layer"`).
-    public static func sanitizeLayerTitle(_ title: String, fallbackActorName: String) -> String {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return "\(fallbackActorName)'s layer" }
-        let lower = trimmed.lowercased()
-        if isInternalTransportID(trimmed) {
-            return "\(fallbackActorName)'s layer"
-        }
-        if lower.hasPrefix("mcp_rust_") || lower.hasPrefix("mcp-rust-") || lower.contains("mcp_rust_") || lower.contains("mcp-rust-") {
-            return "\(fallbackActorName)'s layer"
-        }
-        return trimmed
     }
 
     /// Compact chip label: preserves named seats ("Ada"), condenses generic
@@ -350,12 +342,8 @@ public enum ActiveActors {
         let explicitModel = actor.model?.trimmingCharacters(in: .whitespacesAndNewlines)
         let modelFromExplicit: String? = {
             guard let explicitModel, !explicitModel.isEmpty else { return nil }
-            if let supp = SupplementalProviderBadgeBrand.resolve(actorId: "", explicitProvider: explicitModel) {
-                return supp.rawValue
-            }
             if let brand = ProviderBrand.resolve(explicitModel),
-               brand != .custom,
-               brand.assetName != nil {
+               brand.hasLogo {
                 return brand.rawValue
             }
             if explicitModel.lowercased().contains("local") {
@@ -367,10 +355,6 @@ public enum ActiveActors {
         let modelFromProviderOrTitle: String? = {
             if let explicitProv = actor.provider?.trimmingCharacters(in: .whitespacesAndNewlines),
                !explicitProv.isEmpty {
-                if let supp = SupplementalProviderBadgeBrand.resolve(actorId: "", explicitProvider: explicitProv),
-                   supp.rawValue != harnessSlug {
-                    return supp.rawValue
-                }
                 if let brand = ProviderBrand.resolve(explicitProv),
                    brand != .custom,
                    brand.rawValue != harnessSlug {
@@ -400,10 +384,12 @@ public enum ActiveActors {
         }()
 
         let resolvedModel = modelFromExplicit ?? modelFromProviderOrTitle
+        // An app keeps its own name, so it gets its own icon: "claude-desktop" is more than "anthropic".
+        let app = explicitHarness.flatMap { AppIcons.shared.isApp($0) ? $0 : nil } ?? harnessSlug
         if let resolvedModel, resolvedModel == harnessSlug {
-            return (harnessSlug, nil)
+            return (app, nil)
         }
-        return (harnessSlug, resolvedModel)
+        return (app, resolvedModel)
     }
 
     /// The room as people see it. A session nobody named goes by its session title instead of being
@@ -536,32 +522,23 @@ public enum ActiveActors {
 
 // MARK: - Shared Open-In Popover (Menu Bar + Floating Cursor)
 
-/// Reusable scrollable popover listing ONLY harnesses actually installed on this Mac,
-/// each with its official `ProviderLogoView` and the actor's live host harness pinned first.
-/// Shared 1:1 by both Menu Bar `TeammatesView`, `ActorHoverGlanceCard`, and floating cursors.
-/// Renders inside a single unified `PopoverBubbleShape` (rounded-tip triangle nub + body)
-/// with one seamless Screen Look fill so AppKit never paints a flat gray `NSPopover` triangle seam.
+/// The list of apps and terminals installed on this Mac that an AI's chat can open in, the one it is in now first.
+/// Only the list: the panel and its triangle around it are the shared hover popover's.
 public struct AgentOpenInPopover: View {
+    /// The width of the whole panel, its margins included.
     public static let fixedWidth: CGFloat = 220
-    public static let cornerRadius: CGFloat = Theme.Radius.card
-    public static let arrowWidth: CGFloat = 20
-    public static let arrowHeight: CGFloat = 8
-    public static let apexRadius: CGFloat = 2.5
-    public static let baseFilletRadius: CGFloat = 4
+    /// Rows that fit before the list scrolls.
+    private static let rowsBeforeScrolling = 7
 
     public let actorName: String
     public let harnesses: [InstalledHarnessItem]
     public var loading: Bool
     public var staticRender: Bool
-    public var showArrow: Bool
-    public var arrowEdge: Edge
-    public var arrowOffsetX: CGFloat?
     public var onToggleFavorite: ((String) -> Void)?
     public var onReorder: (([String]) -> Void)?
     public var onChatHere: (() -> Void)?
     public let onSelect: (InstalledHarnessItem) -> Void
 
-    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.livingAvatarStatic) private var avatarStatic
 
     public init(
@@ -569,9 +546,6 @@ public struct AgentOpenInPopover: View {
         harnesses: [InstalledHarnessItem],
         loading: Bool = false,
         staticRender: Bool = false,
-        showArrow: Bool = false,
-        arrowEdge: Edge = .top,
-        arrowOffsetX: CGFloat? = nil,
         onToggleFavorite: ((String) -> Void)? = nil,
         onReorder: (([String]) -> Void)? = nil,
         onChatHere: (() -> Void)? = nil,
@@ -581,9 +555,6 @@ public struct AgentOpenInPopover: View {
         self.harnesses = harnesses
         self.loading = loading
         self.staticRender = staticRender
-        self.showArrow = showArrow
-        self.arrowEdge = arrowEdge
-        self.arrowOffsetX = arrowOffsetX
         self.onToggleFavorite = onToggleFavorite
         self.onReorder = onReorder
         self.onChatHere = onChatHere
@@ -640,11 +611,6 @@ public struct AgentOpenInPopover: View {
         return next
     }
 
-    /// Unified seamless fill shared by both the rounded-tip triangle nub and popover body.
-    private var surfaceFill: Color {
-        Theme.Palette.popoverGlassBacking
-    }
-
     @ViewBuilder
     private var harnessList: some View {
         let currentIDs = harnesses.map(\.id)
@@ -690,17 +656,6 @@ public struct AgentOpenInPopover: View {
     }
 
     public var body: some View {
-        let activeArrowHeight: CGFloat = showArrow ? Self.arrowHeight : 0
-        let bubbleShape = PopoverBubbleShape(
-            cornerRadius: Self.cornerRadius,
-            arrowWidth: Self.arrowWidth,
-            arrowHeight: activeArrowHeight,
-            arrowOffsetX: arrowOffsetX,
-            apexRadius: Self.apexRadius,
-            baseFilletRadius: Self.baseFilletRadius,
-            arrowEdge: arrowEdge
-        )
-
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text("Open \(ActiveActors.shortName(for: actorName)) in")
@@ -736,6 +691,9 @@ public struct AgentOpenInPopover: View {
                     .foregroundStyle(Theme.Palette.ink3)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 6)
+            } else if harnesses.count <= Self.rowsBeforeScrolling {
+                // No scroll view for a short list: it would take its full height and leave a gap under the rows.
+                harnessList
             } else if staticRender || avatarStatic {
                 // ImageRenderer skips AppKit-backed NSScrollView; render the exact capped viewport directly for PNG proof.
                 harnessList
@@ -745,541 +703,86 @@ public struct AgentOpenInPopover: View {
                 ScrollView(.vertical, showsIndicators: true) {
                     harnessList
                 }
-                .frame(maxHeight: 220)
+                .frame(height: 220)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.top, 8 + (arrowEdge == .top ? activeArrowHeight : 0))
-        .padding(.bottom, 8 + (arrowEdge == .bottom ? activeArrowHeight : 0))
-        .frame(width: Self.fixedWidth)
-        .background(bubbleShape.fill(surfaceFill))
-        .clipShape(bubbleShape)
-        .overlay(
-            bubbleShape
-                .strokeBorder(Theme.Palette.glassBorder, lineWidth: 0.75)
-                .allowsHitTesting(false)
-        )
-        .contentShape(bubbleShape)
+        // The panel adds 8 on each side.
+        .frame(width: Self.fixedWidth - 16)
     }
 }
 
-/// Pure AppKit screen-space placement calculator for the borderless transparent
-/// `OpenInPopoverPanel` so the seamless rounded-tip triangle nub stays aligned with
-/// the `Open in ▾` button and the popover stays clamped inside `visibleFrame`.
-public struct OpenInPopoverPlacement: Equatable {
-    public static let screenEdgeMargin: CGFloat = 8
-    public static let anchorGap: CGFloat = 2
+/// The "Open in" button. Its list opens as the pointer rests on it and stays while the pointer is on its way there or on it;
+/// a click, the keyboard or a screen reader opens it and keeps it open. The delays are the shared hover popover's.
+public struct OpenInButton: View {
+    private let actorName: String
+    private let shortName: String
+    private let harnesses: [InstalledHarnessItem]
+    private let loading: Bool
+    /// True while the list is open, so whatever holds this button knows to stay.
+    @Binding private var isPresented: Bool
+    @ObservedObject private var group: ScreenLookHoverPopoverGroup
+    private let onLoad: (() -> Void)?
+    private let onSelect: (InstalledHarnessItem) -> Void
 
-    public let panelFrame: CGRect
-    public let arrowEdge: Edge
-    public let arrowOffsetX: CGFloat
-
-    public init(panelFrame: CGRect, arrowEdge: Edge, arrowOffsetX: CGFloat) {
-        self.panelFrame = panelFrame
-        self.arrowEdge = arrowEdge
-        self.arrowOffsetX = arrowOffsetX
-    }
-
-    public static func compute(
-        bubbleSize: CGSize,
-        buttonFrame: CGRect,
-        visibleFrame: CGRect,
-        edgeMargin: CGFloat = screenEdgeMargin,
-        gap: CGFloat = anchorGap
-    ) -> OpenInPopoverPlacement {
-        let width = max(AgentOpenInPopover.fixedWidth, bubbleSize.width)
-        let height = max(44, bubbleSize.height)
-
-        let insetX: CGFloat = visibleFrame.width >= width + edgeMargin * 2 ? edgeMargin : 0
-        let minAllowedX = visibleFrame.minX + insetX
-        let maxAllowedX = visibleFrame.maxX - insetX - width
-        let rawMinX = (buttonFrame.midX - width * 0.5).rounded()
-        let bubbleMinX: CGFloat = minAllowedX <= maxAllowedX
-            ? min(max(rawMinX, minAllowedX), maxAllowedX)
-            : visibleFrame.minX
-
-        // AppKit screen coordinates: origin is bottom-left.
-        // Prefer dropping below the button (arrow on .top pointing up at buttonFrame.midX).
-        let belowMinY = (buttonFrame.minY - gap - height).rounded()
-        let aboveMinY = (buttonFrame.maxY + gap).rounded()
-        let fitsBelow = belowMinY >= visibleFrame.minY + edgeMargin
-        let fitsAbove = aboveMinY + height <= visibleFrame.maxY - edgeMargin
-
-        let arrowEdge: Edge
-        let bubbleMinY: CGFloat
-        if fitsBelow || !fitsAbove {
-            arrowEdge = .top
-            let clampedY = max(visibleFrame.minY + edgeMargin, min(belowMinY, visibleFrame.maxY - edgeMargin - height))
-            bubbleMinY = clampedY
-        } else {
-            arrowEdge = .bottom
-            let clampedY = max(visibleFrame.minY + edgeMargin, min(aboveMinY, visibleFrame.maxY - edgeMargin - height))
-            bubbleMinY = clampedY
-        }
-
-        let rawArrowX = buttonFrame.midX - bubbleMinX
-        let clampedArrowX = PopoverBubbleShape.clampedArrowOffsetX(
-            rawArrowX,
-            in: width,
-            cornerRadius: AgentOpenInPopover.cornerRadius,
-            arrowWidth: AgentOpenInPopover.arrowWidth,
-            baseFilletRadius: AgentOpenInPopover.baseFilletRadius
-        )
-
-        return OpenInPopoverPlacement(
-            panelFrame: CGRect(x: bubbleMinX, y: bubbleMinY, width: width, height: height),
-            arrowEdge: arrowEdge,
-            arrowOffsetX: clampedArrowX
-        )
-    }
-}
-
-/// Borderless, transparent, non-activating `NSPanel` hosting `AgentOpenInPopover`
-/// with a unified `PopoverBubbleShape` (no AppKit `NSPopover` gray triangle seam).
-public final class OpenInPopoverPanel: NSPanel {
-    public var onDismiss: (() -> Void)?
-
-    public init(contentRect: CGRect) {
-        super.init(
-            contentRect: contentRect,
-            styleMask: [.borderless, .nonactivatingPanel],
-            backing: .buffered,
-            defer: false
-        )
-        isOpaque = false
-        backgroundColor = .clear
-        hasShadow = true
-        isReleasedWhenClosed = false
-        hidesOnDeactivate = false
-        becomesKeyOnlyIfNeeded = true
-        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
-        sharingType = .readOnly
-    }
-
-    public override var canBecomeKey: Bool { true }
-    public override var canBecomeMain: Bool { false }
-
-    public override func cancelOperation(_ sender: Any?) {
-        onDismiss?()
-    }
-
-    public override func keyDown(with event: NSEvent) {
-        if event.keyCode == 53 { // Escape
-            onDismiss?()
-            return
-        }
-        super.keyDown(with: event)
-    }
-
-    public override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags == .command, event.charactersIgnoringModifiers?.lowercased() == "w" {
-            onDismiss?()
-            return true
-        }
-        return super.performKeyEquivalent(with: event)
-    }
-
-    public override func sendEvent(_ event: NSEvent) {
-        if OverlayPanel.dropsInjected(event.type, event.cgEvent) { return }
-        super.sendEvent(event)
-    }
-}
-
-private final class OpenInPopoverLiveState: ObservableObject {
-    @Published var actorName: String
-    @Published var harnesses: [InstalledHarnessItem]
-    @Published var loading: Bool
-    @Published var arrowEdge: Edge = .top
-    @Published var arrowOffsetX: CGFloat? = nil
-    @Published var isVisible: Bool = false
-    @Published var isClosing: Bool = false
-
-    init(actorName: String, harnesses: [InstalledHarnessItem], loading: Bool) {
-        self.actorName = actorName
-        self.harnesses = harnesses
-        self.loading = loading
-    }
-}
-
-public extension OpenInPopoverPlacement {
-    /// Caret-tip `UnitPoint` for scaling `PopoverBubbleShape` directly out of its trigger anchor.
-    static func scaleAnchor(arrowEdge: Edge, arrowOffsetX: CGFloat?, width: CGFloat) -> UnitPoint {
-        let clampedWidth = max(1, width)
-        let normalizedX = min(max((arrowOffsetX ?? (clampedWidth * 0.5)) / clampedWidth, 0.08), 0.92)
-        let y: CGFloat = arrowEdge == .top ? 0.0 : 1.0
-        return UnitPoint(x: normalizedX, y: y)
-    }
-}
-
-private struct OpenInPopoverHostView: View {
-    @ObservedObject var state: OpenInPopoverLiveState
-    let onSelect: (InstalledHarnessItem) -> Void
-    let onSizeChange: (CGSize) -> Void
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        let reduced = reduceMotion || Theme.Motion.reduce
-        let hiddenScale: CGFloat = reduced
-            ? 1.0
-            : (state.isClosing ? Theme.Motion.surfacePreScaleDropdownExit : Theme.Motion.surfacePreScaleDropdown)
-        let anchor = OpenInPopoverPlacement.scaleAnchor(
-            arrowEdge: state.arrowEdge,
-            arrowOffsetX: state.arrowOffsetX,
-            width: AgentOpenInPopover.fixedWidth
-        )
-
-        AgentOpenInPopover(
-            actorName: state.actorName,
-            harnesses: state.harnesses,
-            loading: state.loading,
-            showArrow: true,
-            arrowEdge: state.arrowEdge,
-            arrowOffsetX: state.arrowOffsetX,
-            onSelect: onSelect
-        )
-        .scaleEffect(state.isVisible ? 1.0 : hiddenScale, anchor: anchor)
-        .opacity(state.isVisible ? 1.0 : 0.0)
-        .animation(
-            state.isVisible ? Theme.Motion.overlayEnter : Theme.Motion.overlayExit,
-            value: state.isVisible
-        )
-        .onGeometryChange(for: CGSize.self, of: { $0.size }) { size in
-            guard size.width > 10, size.height > 10 else { return }
-            onSizeChange(size)
-        }
-    }
-}
-
-private final class OpenInAnchorNSView: NSView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
-private struct OpenInBubblePopoverAnchor: NSViewRepresentable {
-    @Binding var isPresented: Bool
-    let actorName: String
-    let harnesses: [InstalledHarnessItem]
-    let loading: Bool
-    let onSelect: (InstalledHarnessItem) -> Void
-
-    final class Coordinator {
-        weak var anchorView: NSView?
-        var panel: OpenInPopoverPanel?
-        var liveState: OpenInPopoverLiveState?
-        var lastBubbleSize = CGSize(width: AgentOpenInPopover.fixedWidth, height: 140)
-        var monitors: [Any] = []
-        var parentCloseObserver: NSObjectProtocol?
-        var onDismissBinding: (() -> Void)?
-        var onSelectCallback: ((InstalledHarnessItem) -> Void)?
-        var exitWorkItem: DispatchWorkItem?
-
-        deinit {
-            dismissPanel(notifyBinding: false, animated: false)
-        }
-
-        func sync(
-            isPresented: Bool,
-            actorName: String,
-            harnesses: [InstalledHarnessItem],
-            loading: Bool,
-            onSelect: @escaping (InstalledHarnessItem) -> Void,
-            onDismissBinding: @escaping () -> Void
-        ) {
-            self.onSelectCallback = onSelect
-            self.onDismissBinding = onDismissBinding
-
-            if let liveState {
-                if liveState.actorName != actorName { liveState.actorName = actorName }
-                if liveState.harnesses != harnesses { liveState.harnesses = harnesses }
-                if liveState.loading != loading { liveState.loading = loading }
-            }
-
-            if isPresented {
-                if panel == nil {
-                    presentPanel(actorName: actorName, harnesses: harnesses, loading: loading)
-                } else {
-                    reposition(bubbleSize: lastBubbleSize)
-                }
-            } else if panel != nil {
-                dismissPanel(notifyBinding: false)
-            }
-        }
-
-        private func anchorScreenFrame() -> (frame: CGRect, window: NSWindow)? {
-            guard let view = anchorView, let window = view.window else { return nil }
-            let inWindow = view.convert(view.bounds, to: nil)
-            let onScreen = window.convertToScreen(inWindow)
-            return (onScreen, window)
-        }
-
-        private func screenVisibleFrame(for buttonFrame: CGRect, parentWindow: NSWindow) -> CGRect {
-            let center = CGPoint(x: buttonFrame.midX, y: buttonFrame.midY)
-            if let match = NSScreen.screens.first(where: { $0.frame.contains(center) }) {
-                return match.visibleFrame
-            }
-            return parentWindow.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-        }
-
-        private func presentPanel(actorName: String, harnesses: [InstalledHarnessItem], loading: Bool) {
-            guard let (buttonFrame, parentWindow) = anchorScreenFrame() else { return }
-            let visibleFrame = screenVisibleFrame(for: buttonFrame, parentWindow: parentWindow)
-
-            let state = OpenInPopoverLiveState(actorName: actorName, harnesses: harnesses, loading: loading)
-            self.liveState = state
-
-            let hostView = OpenInPopoverHostView(
-                state: state,
-                onSelect: { [weak self] chosen in
-                    self?.dismissPanel(notifyBinding: true)
-                    self?.onSelectCallback?(chosen)
-                },
-                onSizeChange: { [weak self] newSize in
-                    self?.reposition(bubbleSize: newSize)
-                }
-            )
-            let host = MainActor.assumeIsolated {
-                NSHostingController(rootView: ScreenOpener.open("screen:xdive/actor-open-in-popover") { hostView })
-            }
-            host.sizingOptions = [.preferredContentSize]
-            host.view.wantsLayer = true
-            host.view.layer?.backgroundColor = NSColor.clear.cgColor
-
-            let measured = host.sizeThatFits(in: CGSize(width: AgentOpenInPopover.fixedWidth, height: 320))
-            let initialSize = CGSize(
-                width: AgentOpenInPopover.fixedWidth,
-                height: max(56, min(300, measured.height))
-            )
-            lastBubbleSize = initialSize
-
-            let placement = OpenInPopoverPlacement.compute(
-                bubbleSize: initialSize,
-                buttonFrame: buttonFrame,
-                visibleFrame: visibleFrame
-            )
-            state.arrowEdge = placement.arrowEdge
-            state.arrowOffsetX = placement.arrowOffsetX
-
-            let p = OpenInPopoverPanel(contentRect: placement.panelFrame)
-            p.appearance = parentWindow.appearance
-            p.level = NSWindow.Level(rawValue: max(parentWindow.level.rawValue, NSWindow.Level.popUpMenu.rawValue))
-            p.onDismiss = { [weak self] in
-                self?.dismissPanel(notifyBinding: true)
-            }
-            p.contentViewController = host
-            p.setFrame(placement.panelFrame, display: true)
-            parentWindow.addChildWindow(p, ordered: .above)
-            p.orderFront(nil)
-            p.invalidateShadow()
-            OwnWindows.set(p.windowNumber, ignoresMouseEvents: false)
-            self.panel = p
-
-            state.isClosing = false
-            DispatchQueue.main.async { [weak state] in
-                state?.isVisible = true
-            }
-
-            installMonitors(panel: p, parentWindow: parentWindow)
-        }
-
-        private func reposition(bubbleSize: CGSize) {
-            guard let p = panel, let liveState, let (buttonFrame, parentWindow) = anchorScreenFrame() else { return }
-            let cleanSize = CGSize(
-                width: AgentOpenInPopover.fixedWidth,
-                height: max(56, min(300, bubbleSize.height))
-            )
-            lastBubbleSize = cleanSize
-            let visibleFrame = screenVisibleFrame(for: buttonFrame, parentWindow: parentWindow)
-            let placement = OpenInPopoverPlacement.compute(
-                bubbleSize: cleanSize,
-                buttonFrame: buttonFrame,
-                visibleFrame: visibleFrame
-            )
-            if liveState.arrowEdge != placement.arrowEdge {
-                liveState.arrowEdge = placement.arrowEdge
-            }
-            if liveState.arrowOffsetX != placement.arrowOffsetX {
-                liveState.arrowOffsetX = placement.arrowOffsetX
-            }
-            if abs(p.frame.origin.x - placement.panelFrame.origin.x) > 0.5
-                || abs(p.frame.origin.y - placement.panelFrame.origin.y) > 0.5
-                || abs(p.frame.size.width - placement.panelFrame.size.width) > 0.5
-                || abs(p.frame.size.height - placement.panelFrame.size.height) > 0.5 {
-                p.setFrame(placement.panelFrame, display: true)
-                p.invalidateShadow()
-            }
-        }
-
-        private func installMonitors(panel: OpenInPopoverPanel, parentWindow: NSWindow) {
-            removeMonitors()
-            let mask: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
-            if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] _ in
-                self?.dismissPanel(notifyBinding: true)
-            }) {
-                monitors.append(global)
-            }
-            if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self, weak panel] event in
-                guard let self, let panel, panel.isVisible else { return event }
-                if event.window === panel { return event }
-                let mouseLoc = NSEvent.mouseLocation
-                if panel.frame.contains(mouseLoc) { return event }
-                if let (btnFrame, _) = self.anchorScreenFrame(), btnFrame.contains(mouseLoc) {
-                    // Let the Open in button's own toggle handle closing cleanly without double-toggling.
-                    return event
-                }
-                self.dismissPanel(notifyBinding: true)
-                return event
-            }) {
-                monitors.append(local)
-            }
-            if let keyMon = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self, weak panel] event in
-                guard let self, let panel, panel.isVisible else { return event }
-                if event.keyCode == 53 { // Escape
-                    self.dismissPanel(notifyBinding: true)
-                    return nil
-                }
-                return event
-            }) {
-                monitors.append(keyMon)
-            }
-            parentCloseObserver = NotificationCenter.default.addObserver(
-                forName: NSWindow.willCloseNotification,
-                object: parentWindow,
-                queue: .main
-            ) { [weak self] _ in
-                self?.dismissPanel(notifyBinding: true)
-            }
-        }
-
-        private func removeMonitors() {
-            for m in monitors { NSEvent.removeMonitor(m) }
-            monitors.removeAll()
-            if let obs = parentCloseObserver {
-                NotificationCenter.default.removeObserver(obs)
-                parentCloseObserver = nil
-            }
-        }
-
-        func dismissPanel(notifyBinding: Bool, animated: Bool = true) {
-            exitWorkItem?.cancel()
-            exitWorkItem = nil
-            removeMonitors()
-
-            let closingPanel = panel
-            let closingState = liveState
-            panel = nil
-            liveState = nil
-
-            if let p = closingPanel {
-                OwnWindows.set(p.windowNumber, ignoresMouseEvents: true)
-                p.ignoresMouseEvents = true
-                if animated, let state = closingState, state.isVisible {
-                    state.isClosing = true
-                    state.isVisible = false
-                    let work = DispatchWorkItem { [weak p] in
-                        guard let p else { return }
-                        if let parent = p.parent {
-                            parent.removeChildWindow(p)
-                        }
-                        p.orderOut(nil)
-                    }
-                    exitWorkItem = work
-                    let exitDelay = Theme.Motion.reduce ? Theme.Motion.reducedDuration : Theme.Duration.overlayExit
-                    DispatchQueue.main.asyncAfter(deadline: .now() + exitDelay, execute: work)
-                } else {
-                    if let parent = p.parent {
-                        parent.removeChildWindow(p)
-                    }
-                    p.orderOut(nil)
-                }
-            }
-
-            if notifyBinding {
-                DispatchQueue.main.async { [weak self] in
-                    self?.onDismissBinding?()
-                }
-            }
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> OpenInAnchorNSView {
-        let view = OpenInAnchorNSView(frame: .zero)
-        context.coordinator.anchorView = view
-        return view
-    }
-
-    func updateNSView(_ nsView: OpenInAnchorNSView, context: Context) {
-        context.coordinator.anchorView = nsView
-        let presented = isPresented
-        let name = actorName
-        let items = harnesses
-        let isLoading = loading
-        let select = onSelect
-        let dismissBinding = {
-            if isPresented {
-                isPresented = false
-            }
-        }
-        DispatchQueue.main.async {
-            context.coordinator.sync(
-                isPresented: presented,
-                actorName: name,
-                harnesses: items,
-                loading: isLoading,
-                onSelect: select,
-                onDismissBinding: dismissBinding
-            )
-        }
-    }
-
-    static func dismantleNSView(_ nsView: OpenInAnchorNSView, coordinator: Coordinator) {
-        coordinator.dismissPanel(notifyBinding: false)
-    }
-}
-
-private struct OpenInBubblePopoverModifier: ViewModifier {
-    @Binding var isPresented: Bool
-    let actorName: String
-    let harnesses: [InstalledHarnessItem]
-    let loading: Bool
-    let onSelect: (InstalledHarnessItem) -> Void
     @Environment(\.livingAvatarStatic) private var avatarStatic
+    private static let popoverID = "open-in"
 
-    func body(content: Content) -> some View {
-        if avatarStatic {
-            content
-        } else {
-            content.background(
-                OpenInBubblePopoverAnchor(
-                    isPresented: $isPresented,
-                    actorName: actorName,
-                    harnesses: harnesses,
-                    loading: loading,
-                    onSelect: onSelect
-                )
-            )
-        }
-    }
-}
-
-private extension View {
-    func openInBubblePopover(
-        isPresented: Binding<Bool>,
+    public init(
         actorName: String,
+        shortName: String,
         harnesses: [InstalledHarnessItem],
         loading: Bool,
+        isPresented: Binding<Bool>,
+        group: ScreenLookHoverPopoverGroup,
+        onLoad: (() -> Void)? = nil,
         onSelect: @escaping (InstalledHarnessItem) -> Void
-    ) -> some View {
-        modifier(
-            OpenInBubblePopoverModifier(
-                isPresented: isPresented,
-                actorName: actorName,
-                harnesses: harnesses,
-                loading: loading,
-                onSelect: onSelect
-            )
+    ) {
+        self.actorName = actorName
+        self.shortName = shortName
+        self.harnesses = harnesses
+        self.loading = loading
+        self._isPresented = isPresented
+        self.group = group
+        self.onLoad = onLoad
+        self.onSelect = onSelect
+    }
+
+    /// What the list is made from: an open list is drawn again when this changes.
+    private var contentStamp: [String] {
+        [String(loading)] + harnesses.map { "\($0.id) \($0.name) \($0.isFavorite)" }
+    }
+
+    public var body: some View {
+        ScreenLookTactileButton(
+            title: "Open in",
+            variant: .subtle,
+            isOpen: isPresented,
+            opensMenu: true,
+            accessibilityLabelText: "Open \(shortName) in",
+            action: { group.toggleClickPin(id: Self.popoverID) }
         )
+        .screenLookHoverPopover(
+            id: Self.popoverID,
+            group: group,
+            enabled: !avatarStatic,
+            handlesTap: false,
+            contentStamp: contentStamp
+        ) {
+            ScreenOpener.open("screen:xdive/actor-open-in-popover") {
+                AgentOpenInPopover(actorName: actorName, harnesses: harnesses, loading: loading) { chosen in
+                    group.dismissAll(recordWarmTimestamp: false)
+                    onSelect(chosen)
+                }
+            }
+        }
+        .onChange(of: group.activeID) { _, active in
+            let open = active == Self.popoverID
+            if open { onLoad?() }
+            if isPresented != open { isPresented = open }
+        }
+        .onChange(of: isPresented) { _, open in
+            if !open { group.dismiss(id: Self.popoverID) }
+        }
     }
 }
 
@@ -1298,7 +801,7 @@ private struct HarnessPickerRow: View {
         HStack(spacing: 4) {
             Button(action: action) {
                 HStack(spacing: 8) {
-                    ProviderLogoView(provider: item.provider, size: 15)
+                    ProviderLogoView(harness: item, size: 15)
                         .frame(width: 16, height: 16)
                     Text(item.name)
                         .font(.system(size: 12, weight: item.is_host ? .semibold : .medium))
@@ -1369,326 +872,6 @@ private struct HarnessPickerRow: View {
         )
         .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous))
         .onHover { hovered = $0 }
-    }
-}
-
-// MARK: - Shared Actor Detail Strip (Menu Bar + Floating Cursor)
-
-/// Reusable compact detail strip for a selected agent, shared by BOTH the Menu Bar
-/// and Floating On-Screen Actor Cursors/Avatars:
-/// - Unmistakable **`On the call`** (emerald dot + `Kick`) vs **`Not on call yet`** (muted dot + 1-click `Invite`)
-/// - **`Open in ⌄`** button presenting the scrollable `AgentOpenInPopover` (`Button` + `.popover`, never `Menu`)
-/// - Collapsible **`Message`** toggle revealing a single-line inline composer (`actor_steer`) with zero clutter when collapsed
-/// - Pure `#FFFFFF` white light mode with unified `TactileButtonFace` controls and zero colored borders/checkmarks
-public struct FocusedActorDetailStrip: View {
-    public let actor: ActorSeen
-    public var connectedNames: Set<String>
-    public var installedHarnesses: [InstalledHarnessItem]
-    public var loadingHarnesses: Bool
-    public var inviteCopied: Bool
-    public var isMuted: Bool
-    @Binding public var openInPresented: Bool
-    @Binding public var messageExpanded: Bool
-    public var showActorNameInRow: Bool
-    public var embeddedInCard: Bool
-    public var initialMessageDraft: String
-    public var onLoadHarnesses: (() -> Void)?
-    public var onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)?
-    public var onSendMessage: ((ActorSeen, String) async -> Bool)?
-    public var onDidSendMessage: (() -> Void)?
-    public var onToggleMute: ((ActorSeen) -> Void)?
-    public var onInvite: ((ActorSeen) -> Void)?
-    public var onLeave: ((ActorSeen) -> Void)?
-    public var onRename: ((ActorSeen) -> Void)?
-    public var onViewSurface: ((ActorSeen) -> Void)?
-
-    @ViewState private var messageDraft: String
-    @ViewState private var sending: Bool = false
-    @ViewState private var sentNotice: Bool = false
-
-    private var canSendDraft: Bool {
-        !sending && !messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
-    @FocusState private var composerFocused: Bool
-    @Environment(\.colorScheme) private var colorScheme
-    @Environment(\.livingAvatarStatic) private var avatarStatic
-
-    public init(
-        actor: ActorSeen,
-        connectedNames: Set<String> = [],
-        installedHarnesses: [InstalledHarnessItem] = [],
-        loadingHarnesses: Bool = false,
-        inviteCopied: Bool = false,
-        isMuted: Bool = false,
-        openInPresented: Binding<Bool>,
-        messageExpanded: Binding<Bool>,
-        showActorNameInRow: Bool = true,
-        embeddedInCard: Bool = false,
-        initialMessageDraft: String = "",
-        onLoadHarnesses: (() -> Void)? = nil,
-        onOpenIn: ((ActorSeen, InstalledHarnessItem) -> Void)? = nil,
-        onSendMessage: ((ActorSeen, String) async -> Bool)? = nil,
-        onDidSendMessage: (() -> Void)? = nil,
-        onToggleMute: ((ActorSeen) -> Void)? = nil,
-        onInvite: ((ActorSeen) -> Void)? = nil,
-        onLeave: ((ActorSeen) -> Void)? = nil,
-        onRename: ((ActorSeen) -> Void)? = nil,
-        onViewSurface: ((ActorSeen) -> Void)? = nil
-    ) {
-        self.actor = actor
-        self.connectedNames = connectedNames
-        self.installedHarnesses = installedHarnesses
-        self.loadingHarnesses = loadingHarnesses
-        self.inviteCopied = inviteCopied
-        self.isMuted = isMuted
-        self._openInPresented = openInPresented
-        self._messageExpanded = messageExpanded
-        self.showActorNameInRow = showActorNameInRow
-        self.embeddedInCard = embeddedInCard
-        self.initialMessageDraft = initialMessageDraft
-        self.onLoadHarnesses = onLoadHarnesses
-        self.onOpenIn = onOpenIn
-        self.onSendMessage = onSendMessage
-        self.onDidSendMessage = onDidSendMessage
-        self.onToggleMute = onToggleMute
-        self.onInvite = onInvite
-        self.onLeave = onLeave
-        self.onRename = onRename
-        self.onViewSurface = onViewSurface
-        self._messageDraft = ViewState(initialValue: initialMessageDraft)
-    }
-
-    private var onCall: Bool {
-        ActiveActors.isOnCall(actor, connectedNames: connectedNames)
-    }
-
-    private var shortName: String {
-        ActiveActors.shortName(for: actor.name)
-    }
-
-    private var inputFieldFill: Color {
-        colorScheme == .dark ? Color.white.opacity(0.07) : Color.black.opacity(0.04)
-    }
-
-    private var stripWellFill: Color {
-        colorScheme == .dark ? Color.white.opacity(0.055) : Color.black.opacity(0.032)
-    }
-
-    private func submitMessage() {
-        let trimmed = messageDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, !sending, let onSendMessage else { return }
-        sending = true
-        let target = actor
-        Task { @MainActor in
-            let ok = await onSendMessage(target, trimmed)
-            sending = false
-            if ok {
-                messageDraft = ""
-                sentNotice = true
-                try? await Task.sleep(for: .milliseconds(900))
-                sentNotice = false
-                withAnimation(Theme.Motion.snappy) {
-                    messageExpanded = false
-                }
-                onDidSendMessage?()
-            }
-        }
-    }
-
-    public var body: some View {
-        let content = VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                if showActorNameInRow || !embeddedInCard {
-                    Circle()
-                        .fill(onCall ? Theme.Palette.landed : Theme.Palette.ink3.opacity(0.65))
-                        .frame(width: 6, height: 6)
-                        .accessibilityHidden(true)
-
-                    VStack(alignment: .leading, spacing: 1) {
-                        HStack(spacing: 5) {
-                            if showActorNameInRow {
-                                Text(shortName)
-                                    .font(.system(size: 11, weight: .semibold))
-                                    .foregroundStyle(Theme.Palette.ink)
-                                    .lineLimit(1)
-                                Text("·")
-                                    .font(.system(size: 10.5))
-                                    .foregroundStyle(Theme.Palette.ink3)
-                            }
-                            Text(ActiveActors.callStatusLabel(for: actor, connectedNames: connectedNames))
-                                .font(.system(size: 10.5, weight: onCall ? .semibold : .medium))
-                                .foregroundStyle(onCall ? Theme.Palette.landed : Theme.Palette.ink3)
-                                .lineLimit(1)
-                        }
-                        if showActorNameInRow,
-                           let work = actor.working_on?.trimmingCharacters(in: .whitespacesAndNewlines),
-                           !work.isEmpty {
-                            Text(work)
-                                .font(Theme.Typography.caption)
-                                .foregroundStyle(Theme.Palette.ink2)
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    .layoutPriority(0)
-
-                    Spacer(minLength: 6)
-                }
-
-                HStack(spacing: 6) {
-                    if onOpenIn != nil {
-                        ScreenLookTactileButton(
-                            title: "Open in",
-                            variant: .subtle,
-                            isOpen: openInPresented,
-                            opensMenu: true,
-                            tooltip: "Open \(shortName) in an installed app or terminal",
-                            accessibilityLabelText: "Open \(shortName) in",
-                            action: {
-                                onLoadHarnesses?()
-                                openInPresented.toggle()
-                            }
-                        )
-                        .openInBubblePopover(
-                            isPresented: $openInPresented,
-                            actorName: actor.name,
-                            harnesses: installedHarnesses,
-                            loading: loadingHarnesses
-                        ) { chosen in
-                            openInPresented = false
-                            onOpenIn?(actor, chosen)
-                        }
-                    }
-
-                    if let onViewSurface {
-                        ScreenLookTactileButton(
-                            symbol: "rectangle.inset.filled.on.rectangle",
-                            variant: .subtle,
-                            tooltip: "View \(shortName)'s live surface",
-                            accessibilityLabelText: "View \(shortName) live surface",
-                            action: { onViewSurface(actor) }
-                        )
-                    }
-
-                    if onSendMessage != nil {
-                        ScreenLookTactileButton(
-                            title: sentNotice ? "Sent" : nil,
-                            symbol: sentNotice ? "checkmark" : "bubble.left",
-                            variant: .subtle,
-                            isOpen: messageExpanded,
-                            tint: sentNotice ? Theme.Palette.landed : nil,
-                            tooltip: "Message \(shortName)",
-                            accessibilityLabelText: "Message \(shortName)",
-                            action: {
-                                withAnimation(Theme.Motion.snappy) {
-                                    messageExpanded.toggle()
-                                }
-                            }
-                        )
-                    }
-
-                    if let onToggleMute {
-                        ScreenLookTactileButton(
-                            symbol: isMuted ? "speaker.slash.fill" : "speaker.wave.2",
-                            variant: .subtle,
-                            isActive: isMuted,
-                            tint: isMuted ? Theme.Palette.cutaway : nil,
-                            tooltip: isMuted ? "Unmute \(shortName)'s voice" : "Mute \(shortName)'s voice",
-                            accessibilityLabelText: isMuted ? "Unmute \(shortName)" : "Mute \(shortName)",
-                            action: { onToggleMute(actor) }
-                        )
-                    }
-
-                    if onCall {
-                        if let onLeave {
-                            ScreenLookTactileButton(
-                                title: "Kick",
-                                variant: .subtle,
-                                tooltip: "Kick \(shortName) from this live call",
-                                accessibilityLabelText: "Kick \(shortName) from call",
-                                action: { onLeave(actor) }
-                            )
-                        } else if let onRename {
-                            ScreenLookTactileButton(
-                                title: "Rename",
-                                variant: .subtle,
-                                tooltip: "Rename \(actor.name)",
-                                action: { onRename(actor) }
-                            )
-                        }
-                    } else if let onInvite {
-                        ScreenLookTactileButton(
-                            title: inviteCopied ? "Copied invite" : "Invite",
-                            variant: .subtle,
-                            tooltip: "Copy 1-line call invite and attach installed harnesses",
-                            accessibilityLabelText: inviteCopied ? "Copied invite" : "Invite \(shortName) to call",
-                            action: { onInvite(actor) }
-                        )
-                    }
-                }
-                .fixedSize()
-                .layoutPriority(1)
-            }
-
-            if messageExpanded, onSendMessage != nil {
-                HStack(spacing: 6) {
-                    Group {
-                        if avatarStatic {
-                            let display = messageDraft.isEmpty ? "Message \(shortName)…" : messageDraft
-                            Text(display)
-                                .font(.system(size: 12))
-                                .foregroundStyle(messageDraft.isEmpty ? Theme.Palette.ink3 : Theme.Palette.ink)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        } else {
-                            TextField("Message \(shortName)…", text: $messageDraft)
-                                .textFieldStyle(.plain)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.Palette.ink)
-                                .focused($composerFocused)
-                                .onSubmit(submitMessage)
-                                .disabled(sending)
-                        }
-                    }
-                    .padding(.horizontal, 9)
-                    .frame(height: 28)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                            .fill(inputFieldFill)
-                    )
-
-                    ScreenLookTactileButton(
-                        title: sending ? "…" : (sentNotice ? "Sent" : "Send"),
-                        variant: canSendDraft ? .primary : .subtle,
-                        accessibilityLabelText: "Send message to \(shortName)",
-                        action: submitMessage
-                    )
-                    .disabled(!canSendDraft)
-                }
-                .transition(.opacity.combined(with: .move(edge: .top)))
-                .onAppear {
-                    DispatchQueue.main.async {
-                        composerFocused = true
-                    }
-                }
-            }
-        }
-
-        Group {
-            if embeddedInCard {
-                content
-            } else {
-                content
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous)
-                            .fill(stripWellFill)
-                    )
-            }
-        }
-        .transition(.opacity.combined(with: .move(edge: .top)))
     }
 }
 
@@ -2093,10 +1276,10 @@ public struct AmbientAvatarActivityRing: View {
                 speechLevel: speechLevel,
                 reduceMotion: false
             ).frameInterval
-            TimelineView(.periodic(from: .now, by: max(1.0 / 30.0, interval))) { ctx in
+            TimelineWhileSeen(framesPerSecond: min(30, 1 / interval)) { date in
                 let spec = ActorAmbientRingSpec.sample(
                     status: status,
-                    time: ctx.date.timeIntervalSinceReferenceDate,
+                    time: date.timeIntervalSinceReferenceDate,
                     speechLevel: speechLevel,
                     reduceMotion: false
                 )
