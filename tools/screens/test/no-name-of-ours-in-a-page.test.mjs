@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 /** The beginning of the SHA-256 of each name, in small letters and without spaces. */
-const NAMES = new Set(['b95b21d5958a453f', 'f3fe5a51a2be8c6d', '63eb7f82be7f7951', 'f795ae1aac126fd8', 'cd1e5d17821f758b']);
+const NAMES = new Set(['b95b21d5958a453f', 'f3fe5a51a2be8c6d', '63eb7f82be7f7951', 'f795ae1aac126fd8', 'cd1e5d17821f758b', '95175e23c3cbf2c2']);
 const TEXT = new Set(['.css', '.html', '.js', '.json', '.md', '.mjs', '.ts', '.tsx']);
 
 /** What people open: the `show` folder of every tool, and the resources of the app. */

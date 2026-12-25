@@ -10,7 +10,7 @@
       "types": "./xdive-embed.d.ts",
       "import": "./xdive-embed.mjs"
     },
-    "./examples/ethos-live-coaching": "./examples/ethos-live-coaching.mjs"
+    "./examples/tennis-lesson": "./examples/tennis-lesson.mjs"
   },
   "dependencies": {}
 }

@@ -39,7 +39,7 @@ import {
   mountXdiveLayer,
 } from '../show/embed-sdk/xdive-embed.mjs';
 
-import { runEthosLiveCoachingSession } from '../show/embed-sdk/examples/ethos-live-coaching.mjs';
+import { runTennisLesson } from '../show/embed-sdk/examples/tennis-lesson.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const POLICY_JSON_PATH = path.resolve(__dirname, '../read-data/sync-policies.json');
@@ -176,7 +176,7 @@ test('Tailscale CGNAT (100.64.0.0/10), MagicDNS, IPv6, RFC1918 LAN, and loopback
     ['100.127.255.254:7777', 'tailscale_cgnat'],
     ['ws://100.100.42.9:8080/sync', 'tailscale_cgnat'],
     ['macbook-pro.tail42abc.ts.net', 'tailscale_magicdns'],
-    ['wss://coach-ipad.ethos.ts.net:9443', 'tailscale_magicdns'],
+    ['wss://coach-ipad.example.ts.net:9443', 'tailscale_magicdns'],
     ['[fd7a:115c:a1e0::42]:7777', 'tailscale_ipv6'],
     ['10.0.0.5', 'lan_rfc1918'],
     ['172.16.0.1', 'lan_rfc1918'],
@@ -229,7 +229,7 @@ test('signed capability tokens and envelopes verify cleanly and reject 1-byte ta
 
   const token = issueRoomCapabilityToken({
     roomId: 'room:court-1',
-    spaceId: 'space:ethos',
+    spaceId: 'space:tennis-school',
     actorId: 'coach:ana',
     actorKind: 'person',
     role: 'member',
@@ -263,7 +263,7 @@ test('signed capability tokens and envelopes verify cleanly and reject 1-byte ta
   // Valid signed envelope
   const env = signSyncEnvelope(
     { op: 'update_cursor', payload: { x: 412, y: 220, pinched: false } },
-    { secret, roomId: 'room:court-1', spaceId: 'space:ethos', actorId: 'coach:ana', seq: 1, sentAt: now, capabilityToken: token }
+    { secret, roomId: 'room:court-1', spaceId: 'space:tennis-school', actorId: 'coach:ana', seq: 1, sentAt: now, capabilityToken: token }
   );
   assert.equal(verifySyncEnvelope(env, { secret, expectedRoomId: 'room:court-1', requireCapabilityToken: true, now }).ok, true);
 
@@ -284,7 +284,7 @@ test('signed capability tokens and envelopes verify cleanly and reject 1-byte ta
   // Read-only capability token cannot send write deltas
   const roToken = issueRoomCapabilityToken({
     roomId: 'room:court-1',
-    spaceId: 'space:ethos',
+    spaceId: 'space:tennis-school',
     actorId: 'viewer:1',
     role: 'read-only',
     capabilities: ['read'],
@@ -294,7 +294,7 @@ test('signed capability tokens and envelopes verify cleanly and reject 1-byte ta
   });
   const roEnv = signSyncEnvelope(
     { op: 'pin_card', payload: { cardId: 'c1', title: 'Hijack' } },
-    { secret, roomId: 'room:court-1', spaceId: 'space:ethos', actorId: 'viewer:1', seq: 1, sentAt: now, capabilityToken: roToken }
+    { secret, roomId: 'room:court-1', spaceId: 'space:tennis-school', actorId: 'viewer:1', seq: 1, sentAt: now, capabilityToken: roToken }
   );
   assert.throws(
     () => verifySyncEnvelope(roEnv, { secret, expectedRoomId: 'room:court-1', requireCapabilityToken: true, now }),
@@ -414,10 +414,10 @@ test('cloud_sync supports provider-agnostic InMemory, HTTP Relay, and Postgres (
   // PostgresRelayStoreAdapter generates parameterized queries & DDL without vendor lock-in
   const pgQueries = [];
   const pgAdapter = new PostgresRelayStoreAdapter({
-    tablePrefix: 'ethos_sync',
+    tablePrefix: 'tennis_sync',
     query: async (sql, params) => {
       pgQueries.push({ sql, params });
-      if (sql.startsWith('INSERT INTO ethos_sync_deltas')) {
+      if (sql.startsWith('INSERT INTO tennis_sync_deltas')) {
         return { rows: [{ seq: 7, stored_at: 123456 }] };
       }
       if (sql.startsWith('SELECT seq')) {
@@ -427,8 +427,8 @@ test('cloud_sync supports provider-agnostic InMemory, HTTP Relay, and Postgres (
     },
   });
   const ddl = pgAdapter.ensureSchemaSql();
-  assert.match(ddl, /CREATE TABLE IF NOT EXISTS ethos_sync_deltas/);
-  assert.match(ddl, /CREATE TABLE IF NOT EXISTS ethos_sync_snapshots/);
+  assert.match(ddl, /CREATE TABLE IF NOT EXISTS tennis_sync_deltas/);
+  assert.match(ddl, /CREATE TABLE IF NOT EXISTS tennis_sync_snapshots/);
   const pgCloud = new CloudSyncTransport({ roomId: 'room:pg', actorId: 'coach', secret, storeAdapter: pgAdapter });
   const pgRes = await pgCloud.sendDelta({ op: 'add_layer', payload: { layerId: 'l1', title: 'Court' } });
   assert.equal(pgRes.seq, 7);
@@ -691,10 +691,10 @@ test('B2B SDK mount/unmount, pointer-events:none overlay, N x N visibility matri
   await assert.rejects(() => layer.pinCard({ title: 'After unmount' }), /unmounted/);
 });
 
-test('Ethos School of Tennis live coaching embed example runs end-to-end on tailscale_p2p, cloud_sync, and hybrid_failover', async () => {
+test('The tennis lesson of the embed kit runs end-to-end on tailscale_p2p, cloud_sync, and hybrid_failover', async () => {
   for (const mode of ['tailscale_p2p', 'cloud_sync', 'hybrid_failover']) {
     const { doc, body } = createMockDom();
-    const session = await runEthosLiveCoachingSession({
+    const session = await runTennisLesson({
       container: body,
       document: doc,
       transportMode: mode,
