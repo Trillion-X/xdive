@@ -38,6 +38,7 @@ import Testing
             state.model = "gpt-6-luna"
             state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
             state.startAudioWatch = { _ in {} }
+            state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }  // the xdive that runs on this Mac isn't asked who is here
             state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: microphone) }
             state.recordReadiness = { _ in }
             state.talkModes = [mode]
