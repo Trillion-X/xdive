@@ -534,6 +534,33 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
         #expect(ended.text == LiveShareFrameProducer.noPicture && !producer.isRunning)
     }
 
+    /// macOS has a stop button of its own. Whoever presses it has stopped: the link is closed, and xDive never starts again by itself.
+    @MainActor
+    @Test(arguments: ["entire_screen", "window"]) func stoppingItInMacOSEndsTheShareForGood(_ scope: String) async throws {
+        let screen = MockCaptureBackend()
+        screen.openWindows = [.init(windowID: 7, appName: "Mail", title: "Notes from the meeting", bounds: CGRect(x: 0, y: 0, width: 800, height: 600))]
+        let producer = LiveShareFrameProducer(captureBackend: screen, uploader: RecordingFrameUploader())
+        producer.retryGap = 0.02
+        var closed = 0
+        let share = LiveSurfaceShareController(frameProducer: producer, transport: { payload in
+            if payload["op"] as? String == "surface_stop" { closed += 1 }
+            return ["ok": true, "room_id": "room-1", "signal_url": "https://join.example", "host_token": "h", "stopped": true, "revoked": true,
+                    "public_url": "https://join.example/r/room-1#t=p", "reach_scope": "global", "e2ee_key": LiveShareE2EECrypto.generateRootKey()]
+        })
+        (share.selectedScopeID, share.selectedScopeTarget) = (scope, scope == "window" ? "Mail" : "")
+        #expect(await share.startSharing())
+        for _ in 0..<100 where !producer.isRunning { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(producer.isRunning)
+        let started = screen.startedDisplayCalls
+        (scope == "window" ? screen.windowEnded : screen.displayEnded)?(ScreenCaptureKitSurfaceBackend.stoppedInMacOS)
+        #expect(!producer.isRunning, "at once")
+        for _ in 0..<100 where share.isSharing { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(!share.isSharing && share.shareLink == nil && closed == 1)
+        #expect(share.statusNote == "Sharing stopped because you stopped it in macOS.")
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(screen.startedDisplayCalls == started && !producer.isRunning, "fifteen times as long as it waits before it asks macOS again")
+    }
+
     /// Without Accessibility nobody can say where a password is.
     @Test func nothingIsSharedWhenPasswordsCannotBeHidden() async throws {
         let screen = MockCaptureBackend()

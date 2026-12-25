@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import ScreenCaptureKit
 import Testing
 import XdiveCore
 @testable import XdiveClient
@@ -476,5 +477,16 @@ private func makeSyntheticImage(width: Int = 320, height: Int = 200) throws -> C
         #expect(privateWin == 0)
         #expect(incognitoWin == 0)
         #expect(newTab == 0)
+    }
+
+    /// What macOS may say when a recording ends. Only when it surely ended it by itself, as when the screen sleeps, may a share begin again.
+    /// Everything else counts as the person's own stop: its stop button (-3817), a permission taken away (-3801), and what nobody knows.
+    @Test func onlyWhatMacOSEndsByItselfMayBeginAgain() {
+        let byItself = [-3804, -3805, -3811, -3813, -3814, -3815, -3821]
+        for code in -3850 ... -3790 {
+            #expect(ScreenCaptureKitSurfaceBackend.isEndedByItself(NSError(domain: SCStreamErrorDomain, code: code)) == byItself.contains(code), "\(code)")
+        }
+        #expect(!ScreenCaptureKitSurfaceBackend.isEndedByItself(NSError(domain: "another program", code: -3821)))
+        #expect(!ScreenCaptureKitSurfaceBackend.isEndedByItself(CocoaError(.userCancelled)))
     }
 }
