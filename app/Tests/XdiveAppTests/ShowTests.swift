@@ -1,6 +1,6 @@
-import CoreGraphics
-import Foundation
+import AppKit
 import ScreenLookMacChrome
+import SwiftUI
 import Testing
 @testable import XdiveApp
 @testable import XdiveClient
@@ -50,6 +50,21 @@ import Testing
                 #expect(from >= 0 && to <= all.maxX, "\(name)'s \"\(card.says ?? name)\" at \(time) runs from \(from) to \(to) of \(size.width)")
             }
         }
+    }
+
+    /// Its words run away from the arrow, and the face stays there. In the first film it lay on the first letters of the name.
+    @Test @MainActor func `a card that turns to the left keeps the face at its arrow`() throws {
+        let size = Self.screens[0], stage = stage(size), look: CursorLook = MacLook.current.rows(), big = show.size * stage.unit
+        let card = try #require(show.cards.first { $0.who == "codex" && $0.says != nil }), time = card.at + 1, now = ShowNow(show, at: time, on: stage, name: "Sam")
+        #expect(show.side(of: card.who, at: time, on: stage) { ShowPicture.wide("Codex", says: $0.says, look, size: big) } == 1, "it turns here")
+        let tip = try #require(now.seen.first { $0.who == card.who }).tip, at = ShowPicture.face(look, big, onLeft: true), wide = look.card.face * big
+        let picture = NSBitmapImageRep(cgImage: try #require(ImageRenderer(content: ShowPicture(show: show, now: now, faces: .shipped, isStill: true)).cgImage))
+        // Between the logo and the rim everything is white.
+        let white = (0..<8).filter { part in
+            let out = (Double(part) + 0.5) * .pi / 4, x = tip.x + at.x + cos(out) * wide * 0.375, y = tip.y + at.y + sin(out) * wide * 0.375
+            return picture.colorAt(x: Int(x), y: Int(y)).map { $0.brightnessComponent > 0.9 && $0.alphaComponent > 0.9 } ?? false
+        }
+        #expect(white.count >= 7, "the face isn't there: \(white)")
     }
 
     /// Wherever their pointer is, even in a corner.

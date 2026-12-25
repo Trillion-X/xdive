@@ -150,7 +150,7 @@ fn an_ai_starts_no_tour_and_leaves_those_of_others_alone() {
     ai(&state, "mcp_2", "Colin");
     let id = "tour:find-your-ais";
     let said = ask(&state, Some("mcp_1"), json!({ "save": two_steps("Find your AIs") })).unwrap();
-    assert_eq!(said, "“Find your AIs” is in the person's list of tours now. Only they can start it, so tell them it is there. To change it or take it away, use its id: tour:find-your-ais.");
+    assert_eq!(said, "“Find your AIs” is there. Only the person can start it, so tell them where: a right click on xdive's icon, then Tours. To change it or take it away, use its id: tour:find-your-ais.");
 
     for asks in [json!({ "start": id }), json!({ "start": id, "facts": {} }), json!({ "facts": {}, "step": "step-1" }), json!({ "stop": true }), json!({ "save": two_steps("Mine"), "start": id })] {
         assert_eq!(ask(&state, Some("mcp_1"), asks.clone()).unwrap_err(), ONLY_THE_PERSON_STARTS, "{asks}");
@@ -178,7 +178,7 @@ fn an_ai_starts_no_tour_and_leaves_those_of_others_alone() {
 
     // Its own it changes, and under a new name it is still its own.
     state.rename_peer_identity("mcp_1", json!({ "name": "Biscuit" }).as_object().unwrap()).unwrap();
-    assert_eq!(ask(&state, Some("mcp_1"), json!({ "save": other })).unwrap(), "“Find us all” is changed. The person starts it from their list of tours.");
+    assert_eq!(ask(&state, Some("mcp_1"), json!({ "save": other })).unwrap(), "“Find us all” is changed. The person starts it with a right click on xdive's icon, then Tours.");
     let shown = ask(&state, None, json!({})).unwrap();
     let tour = shown["tours"].as_array().unwrap().last().unwrap().clone();
     assert_eq!((&tour["id"], &tour["title"], &tour["by"], &tour["revision"]), (&json!(id), &json!("Find us all"), &json!("Biscuit"), &json!(2)));
@@ -393,7 +393,7 @@ fn a_tour_saved_over_mcp_is_in_the_next_list() {
     let (_, before) = call(&mut one, json!({}));
     assert!(before.starts_with("The person's tours:\n“Ask your AI for something real”, comes with xdive\n"), "{before}");
     let (refused, saved) = call(&mut one, json!({ "save": two_steps("Find your AIs") }));
-    assert!(!refused && saved.starts_with("“Find your AIs” is in the person's list of tours now."), "{saved}");
+    assert!(!refused && saved.starts_with("“Find your AIs” is there."), "{saved}");
     let (_, own) = call(&mut one, json!({}));
     assert!(own.contains("\n“Find your AIs”, yours, its id is tour:find-your-ais\n"), "{own}");
     let (_, theirs) = call(&mut other, json!({}));

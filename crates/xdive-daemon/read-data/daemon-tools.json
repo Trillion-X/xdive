@@ -1081,7 +1081,7 @@
       "id": "xdive_tour",
       "daemon_op": "tour",
       "mcp_exposed": true,
-      "description": "Keeps guided tours for the person. A tour shows them something in xdive: the screen goes dark around one thing, and a cursor with your name presses it for them. Call it with nothing first: it tells you the tours that are there and what a step may point at, press and wait for. Only the person starts a tour, from their list.",
+      "description": "Keeps guided tours for the person. A tour shows them something in xdive: the screen goes dark around one thing, and xdive's cursor presses it for them. Its first card says that you made it. Call it with nothing first: it tells you the tours that are there and what a step may point at, press and wait for. Only the person starts a tour, with a right click on xdive's icon or in Settings.",
       "inputSchema": {
         "type": "object",
         "properties": {

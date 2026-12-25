@@ -62,7 +62,7 @@ struct ShowPicture: View {
         let side = now.hall == nil ? show.side(of: one.who, at: now.time, on: now.stage) { Self.wide(player.name, says: $0.says, look, size: show.size * unit) } : 0
         // On its way to the other side, or behind its arrow, the face is on no card.
         let isLoose = !isOpen && (points > 0 || (side > 0 && side < 1)), wide = look.card.face * size
-        CursorWithCard(pointer: pointer, card: CursorCard(name: player.name, says: one.says, open: isOpen, faceWidth: isLoose ? 0 : wide, onLeft: side > 0.5, light: tint) { face }, size: size, here: true)
+        CursorWithCard(pointer: pointer, card: CursorCard(name: player.name, says: one.says, open: isOpen, faceWidth: isLoose ? 0 : wide, onLeft: side > 0.5, light: tint) { face.frame(width: wide) }, size: size, here: true)
             .environment(\.motionMoment, isStill ? one.since * 1000 : nil)
             .opacity(one.here)
             .position(one.tip)
@@ -75,7 +75,7 @@ struct ShowPicture: View {
     }
 
     /// Where a face hangs, from the tip.
-    private static func face(_ look: CursorLook, _ size: Double, onLeft: Bool) -> CGPoint {
+    static func face(_ look: CursorLook, _ size: Double, onLeft: Bool) -> CGPoint {
         let rows = look.sized(size), card = rows.card(of: CGSize(width: rows.card.face + rows.card.padding * 2, height: rows.card.height), onLeft: onLeft)
         return CGPoint(x: card.midX, y: card.midY)
     }

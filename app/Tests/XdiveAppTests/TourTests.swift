@@ -186,11 +186,14 @@ import XdiveCore
         #expect(await run.guide.start(try #require(run.world.first)) != nil, "and says why it doesn't begin")
     }
 
-    @Test func aTourOfAnAISaysWhoMadeIt() async throws {
-        let run = Run([Self.done], by: "Juno")
+    @Test func aTourOfAnAISaysOnceWhoMadeIt() async throws {
+        let run = Run([Self.step("first", [:], ends: Self.click), Self.done], by: "Juno")
         try await run.begin()
         await run.pass(1.5)
         #expect(run.pointer.card?.note == "Juno made this tour.")
+        run.guide.press()
+        await run.pass(1.5)
+        #expect(run.guide.step?.id == "done" && run.pointer.card?.note == nil)
     }
 
     // MARK: Its light

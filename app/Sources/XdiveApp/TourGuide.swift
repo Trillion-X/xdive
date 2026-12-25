@@ -115,7 +115,7 @@ enum TourFact: Equatable, Sendable {
     var onPress: ((CGPoint) -> Void)?
     var onEnd: (() -> Void)?
 
-    private var now = 0.0, isLast = false
+    private var now = 0.0, isFirst = true, isLast = false
     /// Where the thing is, when it was there last, and since when its words can be read.
     private var thing: CGRect?, seen = 0.0, reads: Double?
     private var isActing = false, hasActed = false, hasOpened = false
@@ -134,7 +134,7 @@ enum TourFact: Equatable, Sendable {
     func start(_ tour: Tour, now: Double = BuddyModel.now) async -> String? {
         let answer = await world.ask(["op": "tour", "start": tour.id, "facts": world.facts.mapValues(\.said)])
         guard let answer, answer["ok"] as? Bool == true else { return answer?["error"] as? String ?? "xdive’s service doesn’t answer. Try again in a moment." }
-        (self.tour, self.now) = (tour, now)
+        (self.tour, self.now, isFirst) = (tour, now, true)
         pointer.onArrive = { [weak self] in self?.settle() }
         (pointer.onPress, pointer.onLater) = ({ [weak self] in self?.press() }, { [weak self] in self?.stop() })
         take(answer)
@@ -155,6 +155,7 @@ enum TourFact: Equatable, Sendable {
     }
 
     private func begins(_ next: Tour.Step, isLast: Bool) {
+        isFirst = step == nil
         if step != nil { onDone?(thing.map { CGPoint(x: $0.midX, y: $0.midY) } ?? pointer.glide.current) }
         (step, self.isLast, thing, seen, reads, told) = (next, isLast, nil, now, nil, nil)
         (isActing, hasActed, hasOpened, isAsked, goesOn) = (false, false, false, false, false)
@@ -266,7 +267,7 @@ enum TourFact: Equatable, Sendable {
         let words = look.words
         guard !isMissing else { return GuideCard(id: "\(step.id)-missing", title: words.missing, press: words.go_on, later: words.stop) }
         let shows = step.act != nil && !hasActed, isEnd = isLast && step.waitsForAClick
-        return GuideCard(id: step.id, title: step.title, text: step.body, note: tour?.by.map { words.by.replacingOccurrences(of: "{who}", with: $0) },
+        return GuideCard(id: step.id, title: step.title, text: step.body, note: isFirst ? tour?.by.map { words.by.replacingOccurrences(of: "{who}", with: $0) } : nil,
                          press: isEnd ? words.done : shows ? words.show : step.waitsForAClick || hasWaited ? words.go_on : nil, later: isEnd ? nil : words.stop,
                          keys: step.keys.map(world.keys) ?? [], held: step.keys == nil ? [] : down)
     }

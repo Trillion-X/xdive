@@ -542,8 +542,8 @@ pub(crate) fn op(state: &DaemonState, req: &Map<String, Value>, client: Option<&
             let (title, id) = (text(tour, "title"), text(tour, "id"));
             return Ok(Value::String(match (ask, tour["revision"].as_u64()) {
                 ("remove", _) => format!("“{title}” is gone from the person's list."),
-                (_, Some(1)) => format!("“{title}” is in the person's list of tours now. Only they can start it, so tell them it is there. To change it or take it away, use its id: {id}."),
-                _ => format!("“{title}” is changed. The person starts it from their list of tours."),
+                (_, Some(1)) => format!("“{title}” is there. Only the person can start it, so tell them where: a right click on xdive's icon, then Tours. To change it or take it away, use its id: {id}."),
+                _ => format!("“{title}” is changed. The person starts it with a right click on xdive's icon, then Tours."),
             }));
         }
     }
