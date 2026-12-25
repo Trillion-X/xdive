@@ -396,10 +396,9 @@ extension AXSearch {
 
     /// The whole screen as a person sees it: each program with a window on this display (the one in front first, 600 things, the
     /// others 200 each), the menu bar of the program in front, the Dock, and the small symbols at the right of the menu bar of every
-    /// running program. What is covered or scrolled away is left out. All of it takes at most 1 s. `windows` are the windows'
-    /// rectangles in picture pixels, front first, without xDive's own and without see-through overlays. Nothing is read in an app
-    /// that `isClosed` to AIs.
-    static func screen(mapping: Mapping, isClosed: (pid_t) -> Bool = { _ in false }) -> (elements: [ScreenWalk.Listed<AXNode>], truncated: Bool, windows: [[Int]]) {
+    /// running program. What is covered or scrolled away is left out. All of it takes at most 1 s. `windows` are the places
+    /// of the windows, without xDive's own and without see-through overlays. Nothing is read in an app that `isClosed` to AIs.
+    static func screen(mapping: Mapping, isClosed: (pid_t) -> Bool = { _ in false }) -> (elements: [ScreenWalk.Listed<AXNode>], truncated: Bool, windows: Places) {
         let end = Date().addingTimeInterval(1.0)
         let display = ScreenView(mapping: mapping).display
         let windows = screenWindows(display: display)
@@ -422,11 +421,21 @@ extension AXSearch {
             reads.append { end in readExtras(pid, own: menuBar, view: view, until: end) }
         }
         let shown = windows.filter { $0.pid != me && !ScreenParts.isOverlay($0, display: display) }
-        let rects = CaptureSource.maskRects(windows: shown.map { w in
-            (x: Double(w.frame.minX), y: Double(w.frame.minY), w: Double(w.frame.width), h: Double(w.frame.height))
-        }, mapping: mapping)
+        let places = places(of: shown, mapping: mapping, isClosed: isClosed)
         let (elements, truncated) = gather(reads, until: end)
-        return (elements, truncated, rects)
+        return (elements, truncated, places)
+    }
+
+    /// Rectangles in picture pixels, front first, and which of them, counted from 0, belong to an app that is closed to AIs.
+    typealias Places = (rects: [[Int]], closed: [Int])
+    static func places(of windows: [ScreenWindow], mapping: Mapping, isClosed: (pid_t) -> Bool) -> Places {
+        var all: Places = ([], [])
+        for w in windows {
+            guard let rect = CaptureSource.maskRects(windows: [(Double(w.frame.minX), Double(w.frame.minY), Double(w.frame.width), Double(w.frame.height))], mapping: mapping).first else { continue }
+            if isClosed(w.pid) { all.closed.append(all.rects.count) }
+            all.rects.append(rect)
+        }
+        return all
     }
 
     /// The programs with something to read in sight, the one in front first.

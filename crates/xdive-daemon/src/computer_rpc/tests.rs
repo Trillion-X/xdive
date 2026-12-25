@@ -26,6 +26,9 @@ struct Pretended {
     things: Vec<Value>,
     name: Option<&'static str>,
     pointer: Option<(i32, i32)>,
+    /// The places of the windows, front first, and which of them are closed to AIs.
+    windows: Value,
+    closed: Value,
     /// `{on, return}`: what has the keyboard, and the button Return presses.
     keyboard: Value,
     /// Who asked last, as the person's card says it.
@@ -197,7 +200,7 @@ impl Pretended {
                     thing["n"] = json!(i + 1);
                     thing
                 }).collect();
-                hub.resolve_ax_result(&json!({ "query_id": data["query_id"], "table": format!("e{}", self.lists), "app": self.name, "frame": [1000, 800], "elements": things, "pointer": self.pointer, "keyboard": self.keyboard }));
+                hub.resolve_ax_result(&json!({ "query_id": data["query_id"], "table": format!("e{}", self.lists), "app": self.name, "frame": [1000, 800], "elements": things, "windows": self.windows, "closed": self.closed, "pointer": self.pointer, "keyboard": self.keyboard }));
             }
             "confirm.request" => {
                 self.seen.push(format!("{}?", data["summary"].as_str().unwrap()));
@@ -514,6 +517,25 @@ fn a_click_by_its_place_asks_when_anything_that_lies_there_is_risky() {
     }
     // By its name, only that thing counts.
     assert!(click(both, Some("Bank"), "click \"More\"").0.starts_with("(ok"));
+}
+
+/// The list has only what lies under it, so the person was asked about something in the app below.
+#[test]
+fn a_click_by_its_place_on_an_app_that_keeps_passwords_asks_nobody() {
+    let app = App::open(bank());
+    app.is().windows = json!([[900, 0, 100, 800], [100, 100, 500, 30], [0, 0, 1000, 800]]);
+    app.is().closed = json!([1]);
+    for line in ["click 130 115", "right_click 130 115", "drag 130 115 130 215", "drag 130 215 130 115"] {
+        let said = app.act(line);
+        assert!(said.starts_with("(error: ") && said.contains("keeps the person's passwords"), "{line}: {said}");
+    }
+    app.is().pointer = Some((130, 115));
+    assert!(app.act("hold mouse").contains("keeps the person's passwords"));
+    assert_eq!(app.seen(), Vec::<String>::new(), "nobody was asked and nothing was done");
+    // Beside it, and where another window lies over it, everything is as it was.
+    assert!(app.act("click 130 215").starts_with("(ok"));
+    app.is().closed = json!([2]);
+    assert_eq!(app.act("click 130 115"), declined("Press \"Delete account\""));
 }
 
 /// Words can go to another app than the AI thinks. It hears where they went.

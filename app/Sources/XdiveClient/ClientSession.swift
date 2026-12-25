@@ -1077,7 +1077,7 @@ public final class ClientSession {
                 let isClosed = { (app: pid_t) in self?.isClosed(app) ?? true }
                 let whole = AXSearch.screen(mapping: mapping, isClosed: isClosed)
                 part = (elements: whole.elements, truncated: whole.truncated)
-                reply.windows = whole.windows
+                (reply.windows, reply.closed) = (whole.windows.rects, whole.windows.closed.isEmpty ? nil : whole.windows.closed)
                 reply.keyboard = Apps.frontmost.flatMap { isClosed($0.processIdentifier) ? nil : AXSearch.keyboard(of: $0, mapping: mapping) }
             }
             let entries = (part?.elements ?? []).map { item in

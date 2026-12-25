@@ -380,6 +380,9 @@ impl Call<'_> {
             let (list, is_now) = self.hub.things(None, MAY_TAKE);
             if let Some(list) = list.filter(|_| is_now) {
                 let at = if holds_the_mouse { list.pointer } else { places.last().copied() }; // a drag counts by where it ends
+                if at.iter().chain(&places).any(|at| list.is_closed(*at)) {
+                    return Err(line::error("password_manager").to_string().into()); // and nobody is asked about what lies under it
+                }
                 // Any of them can be the one in front, so the riskiest is judged.
                 let check = line.for_the_check(&line.for_places(&places));
                 let here = at.map(|(x, y)| things_at((x.into(), y.into()), &list, &self.policy)).unwrap_or_default();

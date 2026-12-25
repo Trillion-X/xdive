@@ -178,9 +178,12 @@ pub struct AxSnapshotTable {
     /// The things of one app, also those its own windows cover. Else it is the whole screen, as far as it is seen.
     #[serde(default)]
     pub is_one_app: bool,
-    /// The window in front: `[x, y, width, height]`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub front: Option<[i32; 4]>,
+    /// The places of the windows, front first: `[x, y, width, height]`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub windows: Vec<[i32; 4]>,
+    /// Which of them belong to an app that is closed to AIs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed: Vec<usize>,
     /// Where a press without a place would land.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pointer: Option<(i32, i32)>,
@@ -203,8 +206,14 @@ impl AxSnapshotTable {
 
     /// The middle of the window in front, else of the picture.
     pub fn middle(&self) -> Option<(i32, i32)> {
-        let [x, y, w, h] = self.front.unwrap_or([0, 0, self.width as i32, self.height as i32]);
+        let [x, y, w, h] = self.windows.first().copied().unwrap_or([0, 0, self.width as i32, self.height as i32]);
         (w > 0 && h > 0).then_some((x + w / 2, y + h / 2))
+    }
+
+    /// The window in front at this place belongs to an app that is closed to AIs. What lies under it isn't what a click would reach.
+    pub fn is_closed(&self, (x, y): (i32, i32)) -> bool {
+        let here = |[left, top, w, h]: &[i32; 4]| (*left..left + w).contains(&x) && (*top..top + h).contains(&y);
+        self.windows.iter().position(here).is_some_and(|front| self.closed.contains(&front))
     }
 }
 
@@ -505,7 +514,8 @@ impl ElementTableStore {
             elements,
             is_kept,
             is_one_app: app.is_some(),
-            front: numbers(&data["windows"][0]).and_then(|rect| rect.try_into().ok()),
+            windows: data["windows"].as_array().map(|all| all.iter().filter_map(|rect| numbers(rect)?.try_into().ok()).collect()).unwrap_or_default(),
+            closed: data["closed"].as_array().map(|all| all.iter().filter_map(|n| n.as_u64().map(|n| n as usize)).collect()).unwrap_or_default(),
             pointer: numbers(&data["pointer"]).and_then(|at| Some((*at.first()?, *at.get(1)?))),
             has_keyboard: keyboard("on"),
             return_presses: keyboard("return"),

@@ -2331,6 +2331,14 @@
             "$ref": "#/$defs/Rect"
           }
         },
+        "closed": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "description": "Which of windows, counted from 0, belong to an app that is closed to AIs. Absent: none."
+        },
         "frame": {
           "$ref": "#/$defs/Size"
         },

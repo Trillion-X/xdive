@@ -177,6 +177,14 @@ import XdiveCore
         #expect(read(vault, []) == [7, 8, 9] && read(vault, [vault]) == [8, 9] && read(notes, [vault]) == [8, 9])
     }
 
+    /// The service hears where such a window lies, so that nobody is asked about what is under it.
+    @Test func itSaysWhichWindowsAreClosed() {
+        let windows = [notes, vault, 9, vault].enumerated().map { ScreenWindow(pid: $1, layer: 0, frame: CGRect(x: $0 == 2 ? 5000 : 100 * $0, y: 50, width: 80, height: 60)) }
+        let display = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1000, heightPt: 800, scale: 2)
+        let places = AXSearch.places(of: windows, mapping: Mapping(shotW: 1000, shotH: 800, display: display), isClosed: { $0 == vault })
+        #expect(places.rects == [[0, 50, 80, 60], [100, 50, 80, 60], [300, 50, 80, 60]] && places.closed == [1, 2], "one that isn't on this display has no place")
+    }
+
     /// An AI asks for it by name: no list, and the capture of that app doesn't begin. What the person picked for "One app" is theirs to show.
     @Test @MainActor func onlyThePersonOpensOneToAnAI() throws {
         func session(_ mode: CaptureMode, _ app: String?) -> ClientSession {

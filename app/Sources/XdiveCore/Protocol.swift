@@ -435,6 +435,8 @@ public struct AXResult: Codable, Equatable, Sendable {
     public var elements: [AXElementInfo]
     /// The app's window rectangles [x, y, w, h] in frame pixels, front first.
     public var windows: [[Int]]?
+    /// Which of `windows`, counted from 0, belong to an app that is closed to AIs. Absent: none.
+    public var closed: [Int]?
     /// [width, height] of the frame these pixel coordinates belong to.
     public var frame: [Int]?
     /// The id of the numbered table the elements' `n` belong to.
