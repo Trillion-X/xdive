@@ -920,7 +920,7 @@ fn resolve_local_cascade_peer(
 }
 
 /// Strips hidden `<think>...</think>` blocks and markdown formatting so TTS speaks clean prose.
-fn sanitize_spoken_reply(raw: &str) -> String {
+pub(crate) fn sanitize_spoken_reply(raw: &str) -> String {
     let mut s = raw.to_string();
     while let Some(start) = s.to_ascii_lowercase().find("<think>") {
         if let Some(rel_end) = s[start..].to_ascii_lowercase().find("</think>") {

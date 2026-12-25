@@ -225,6 +225,9 @@ fn handle_connection(mut stream: UnixStream, state: Arc<DaemonState>, shutdown: 
     } else if let Some(ref c) = client {
         if !c.trim().is_empty() {
             state.touch_client(c, kind.as_deref(), where_map.as_ref());
+            if op == "say" && req.get("synthesize_only") != Some(&Value::Bool(true)) {
+                state.chats().spoke(c);
+            }
         }
     }
 
@@ -1068,15 +1071,21 @@ pub fn dispatch_op(
                     "engine": "rust:kokoro",
                 }));
             }
+            // Who speaks is who is connected: nobody puts words beside somebody else's cursor.
+            let who = client.and_then(|client| state.who(client));
+            // The voice the person chose for it, else the one it asks for, else its own.
             let explicit_voice = req.get("voice").and_then(|v| v.as_str()).map(String::from);
-            let resolved_voice = explicit_voice.or_else(|| state.resolve_voice_for_client(client));
+            let its_voice = who.as_ref().map(|who| who.voice_id.clone()).filter(|voice| !voice.is_empty());
+            let person_chose = who.as_ref().is_some_and(|who| who.voice_locked);
+            let resolved_voice = explicit_voice.filter(|_| !person_chose).or(its_voice);
             let synthesize_only = req
                 .get("synthesize_only")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
             let said = |keys: &[&str]| keys.iter().find_map(|key| req.get(*key)?.as_str()).map(str::trim).filter(|said| !said.is_empty());
-            // Who speaks is who is connected: nobody puts words beside somebody else's cursor.
-            let name = client.and_then(|client| state.chats().name_of(client)).or_else(|| said(&["speaker", "speaker_name", "name"]).map(String::from));
+            let name = who.map(|who| who.call_name).or_else(|| said(&["speaker", "speaker_name", "name"]).map(String::from));
+            // What is spoken, when that is less than what is shown.
+            let aloud = req.get("aloud").and_then(|v| v.as_str()).unwrap_or(text);
             // The words are there when the voice begins, and also when there is no voice.
             if !synthesize_only {
                 let speaker_id = client.or_else(|| said(&["actor_id", "speaker_id"])).unwrap_or("");
@@ -1097,7 +1106,7 @@ pub fn dispatch_op(
                 state
                     .voice_runtime()
                     .fast_reply()
-                    .speak_kokoro(text, resolved_voice.as_deref(), state.voice_volume(client), synthesize_only);
+                    .speak_kokoro(aloud, resolved_voice.as_deref(), state.voice_volume(client), synthesize_only);
             let you = name.map(|name| format!(" You are {name} here.")).unwrap_or_default();
             let words = match (synthesize_only, ok) {
                 (true, _) => json!({ "ok": ok, "bytes": bytes }).to_string(),

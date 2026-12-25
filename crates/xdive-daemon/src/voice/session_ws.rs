@@ -2626,10 +2626,6 @@ fn handle_text_frame(
                 patch.insert("tts_voice".to_string(), Value::String(v.clone()));
                 let _ = state.voice_runtime().voice_settings_set(&patch);
             }
-            let _ = fs::write(
-                state.data_dir_resolved().join("voices.json"),
-                serde_json::to_string_pretty(data).unwrap_or_default(),
-            );
         }
 
         "seats.set" => {

@@ -5107,50 +5107,6 @@ impl DaemonState {
         self.kick_actor(&req)
     }
 
-    pub fn resolve_voice_for_client(&self, client: Option<&str>) -> Option<String> {
-        let data_dir = self.data_dir_resolved();
-        let target = client.map(str::trim).filter(|s| !s.is_empty())?;
-        // 1. Check ~/.xdive/voices.json (agents map or top-level)
-        if let Ok(raw) = fs::read_to_string(data_dir.join("voices.json")) {
-            if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                if let Some(voice) = v
-                    .get("agents")
-                    .and_then(|a| a.get(target))
-                    .or_else(|| v.get(target))
-                    .and_then(|x| x.as_str())
-                    .filter(|s| !s.trim().is_empty())
-                {
-                    return Some(voice.to_string());
-                }
-            }
-        }
-        // 2. Check ~/.xdive/seats.json by key or name
-        if let Ok(raw) = fs::read_to_string(data_dir.join("seats.json")) {
-            if let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) {
-                for (k, row) in &map {
-                    let name_match = row
-                        .get("name")
-                        .and_then(|n| n.as_str())
-                        .map(|n| n.eq_ignore_ascii_case(target))
-                        .unwrap_or(false);
-                    if k.eq_ignore_ascii_case(target)
-                        || k.ends_with(target)
-                        || name_match
-                    {
-                        if let Some(v) = row
-                            .get("voice")
-                            .and_then(|x| x.as_str())
-                            .filter(|s| !s.trim().is_empty())
-                        {
-                            return Some(v.to_string());
-                        }
-                    }
-                }
-            }
-        }
-        None
-    }
-
     pub fn save_capabilities_preferences(&self, req: &Map<String, Value>) -> Value {
         let path = self.data_dir_resolved().join("capabilities-settings.json");
         let mut doc: Map<String, Value> = fs::read_to_string(&path)
@@ -5873,6 +5829,27 @@ impl DaemonState {
         key.or_else(known).unwrap_or_else(|| crate::chats::only_a_name(who))
     }
 
+    /// Who an AI is, with the name and the voice of its chat: one that is connected, was only seen at work, or has left.
+    pub(crate) fn who(&self, client: &str) -> Option<crate::identities::PeerIdentity> {
+        self.identities.get_identity(&self.line_key(client, &mut None))
+    }
+
+    /// What a woken chat answered in writing stands beside its cursor, and its first sentences are spoken (`answers` in
+    /// `wake.json`). One that said something out loud itself since it was woken has answered already.
+    fn say_its_answer(self: &Arc<Self>, actor_id: &str, answer: &str, woken_ms: i64, rules: &Value) {
+        if self.chats.spoke_since(&self.line_key(actor_id, &mut None), woken_ms) {
+            return;
+        }
+        let most = rules["answers"]["spoken_letters"].as_u64().unwrap_or(240) as usize;
+        let aloud = crate::voice::fast_reply::sanitize_spoken_reply(crate::wake::first_sentences(answer, most));
+        let ask = Map::from_iter([("text".to_string(), json!(answer)), ("aloud".to_string(), json!(aloud))]);
+        let (state, actor_id) = (Arc::clone(self), actor_id.to_string());
+        // Speaking takes a while, and what the person writes meanwhile doesn't wait for it.
+        let _ = std::thread::Builder::new()
+            .name("xdive-say-answer".to_string())
+            .spawn(move || crate::socket::dispatch_op(&state, "say", &ask, Some(&actor_id), None));
+    }
+
     pub fn dispatch_wake_or_steer(
         &self,
         targets: &[String],
@@ -5881,11 +5858,7 @@ impl DaemonState {
     ) -> Vec<Value> {
         let text = &format!("{text}{}", self.app_notes_block());
         let (rules, catalog) = crate::wake::load_runtime_rules_and_catalog(None);
-        let run_limit_s = rules
-            .get("run_limit_s")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(600)
-            .clamp(5, 1800);
+        let run_limit = crate::wake::run_limit(&rules, false);
         let sp = crate::wake::search_path(None, &rules);
         let mut receipts: Vec<Value> = Vec::new();
 
@@ -6040,6 +6013,7 @@ impl DaemonState {
                     if let Some((argv, uses_stdin)) = cli_plan {
                         let peer_id_bg = peer.id.clone();
                         let volume_bg = self.voice_volume(Some(&peer.id));
+                        let voice_bg = self.who(&peer.id).map(|who| who.voice_id);
                         let peer_name_bg = peer.name.clone();
                         let provider_bg = peer.provider.clone();
                         let workdir_bg = peer.workdir.clone();
@@ -6158,7 +6132,7 @@ impl DaemonState {
                                         let _ = stream.write_all(req.as_bytes());
                                     }
                                 }
-                                let _ = voice_rt.fast_reply().speak_kokoro(&spoken_clip, None, volume_bg, false);
+                                let _ = voice_rt.fast_reply().speak_kokoro(&spoken_clip, voice_bg.as_deref(), volume_bg, false);
                             });
                         receipts.push(json!({
                             "actor_id": peer.id,
@@ -6273,6 +6247,10 @@ impl DaemonState {
             let wake_bg = self.engines.wake_hearing.clone();
             let voice_bg = Arc::clone(&self.voice_runtime);
             let key_bg = self.line_key(&actor_id, &mut None);
+            let service_bg = Arc::clone(&self.surfaces_party);
+            let actor_bg = actor_id.clone();
+            let folder_bg = self.chats.folder_of(&actor_id).map(PathBuf::from);
+            let rules_bg = rules.clone();
             let scoped_bg = scoped.clone();
             let sp_bg = sp.clone();
             let is_steer = action == "steer";
@@ -6284,29 +6262,17 @@ impl DaemonState {
                     let mut todo_words = Some(launch_words);
                     while let Some(w) = todo_words.take() {
                         let sent_ms = now_epoch_ms();
-                        let res = crate::wake::run_subprocess_once(
-                            &todo_argv,
-                            Some(&w),
-                            std::time::Duration::from_secs(run_limit_s),
-                            Some(&sp_bg),
-                        );
-                        let failed: Option<String> = if let Some(se) = res.spawn_error {
-                            Some(se)
-                        } else if res.timed_out {
-                            Some(format!("wake timed out after {run_limit_s}s"))
-                        } else if !res.exit_code.map(|c| ok_codes.contains(&c)).unwrap_or(false) {
-                            Some(crate::wake::format_short_error(
-                                &format!("exit {}", res.exit_code.unwrap_or(-1)),
-                                Some(&res.stderr),
-                                Some(&res.stdout),
-                            ))
-                        } else {
+                        let res = crate::wake::run_subprocess_once(&todo_argv, Some(&w), run_limit, Some(&sp_bg), folder_bg.as_deref());
+                        let failed = res.why_not(&ok_codes, &rules_bg);
+                        if failed.is_none() {
                             voice_bg.has_read(&key_bg, sent_ms);
-                            None
-                        };
+                        }
                         if is_steer {
                             break;
                         }
+                        // A program that ends before its chat has answered has no answer.
+                        let ended_well = failed.is_none() && blocks_until_complete;
+                        let answer = route.as_ref().filter(|_| ended_well).and_then(|route| res.answer(route));
                         let step = wake_mailbox_call(
                             &wake_bg,
                             &json!({
@@ -6318,6 +6284,9 @@ impl DaemonState {
                                 "include_monotonic_offsets": true,
                             }),
                         );
+                        if let (Some(answer), Some(state)) = (answer, service_bg.owner()) {
+                            state.say_its_answer(&actor_bg, &answer, sent_ms, &rules_bg);
+                        }
                         if step.get("action").and_then(|v| v.as_str()) == Some("dispatch_next") {
                             if let Some(next_w) = step.get("words").and_then(|v| v.as_str()) {
                                 todo_words = Some(next_w.to_string());
@@ -6359,9 +6328,9 @@ impl DaemonState {
             &rules, &catalog, project, title, harness, None, None, None, None, None,
         )
         .ok_or_else(|| {
-            DaemonError::BadRequest(
-                "no spawn command configured in wake.json or agent-harnesses.json".to_string(),
-            )
+            let known = |id| Some(crate::wake::resolve_harness(id, &rules, &catalog, None, None, None, false)?["name"].as_str()?.to_string());
+            let name = harness.and_then(known).or(harness.map(String::from));
+            DaemonError::BadRequest(format!("{} isn't on this computer.", name.as_deref().unwrap_or("An AI that xDive can start")))
         })?;
         let sp = crate::wake::search_path(None, &rules);
         let spawn_id = crate::wake::next_spawn_id();
@@ -6372,30 +6341,19 @@ impl DaemonState {
             harness.map(String::from),
             started_ms,
         );
-        let run_limit_s = rules
-            .get("run_limit_s")
-            .and_then(|v| v.as_u64())
-            .unwrap_or(600)
-            .clamp(5, 1800);
+        let run_limit = crate::wake::run_limit(&rules, wait);
+        let folder = project.map(PathBuf::from);
 
         if wait {
-            let res = crate::wake::run_subprocess_once(
-                &argv,
-                Some(words),
-                std::time::Duration::from_secs(run_limit_s.min(60)),
-                Some(&sp),
-            );
+            let res = crate::wake::run_subprocess_once(&argv, Some(words), run_limit, Some(&sp), folder.as_deref());
             let fin_ms = now_epoch_ms();
-            if res.spawn_error.is_none() && !res.timed_out && res.exit_code == Some(0) {
-                let tid = crate::wake::parse_spawn_output(&res.stdout).unwrap_or_else(|| spawn_id.clone());
-                let snap = crate::wake::spawn_update(&spawn_id, None, Some("completed"), Some(&tid), None, Some(fin_ms));
-                return Ok(snap.unwrap_or_else(|| json!({ "spawn_id": spawn_id, "thread_id": tid, "status": "completed" })));
+            if let Some(why) = res.why_not(&[0], &rules) {
+                let _ = crate::wake::spawn_update(&spawn_id, None, Some("failed"), None, Some(&why), Some(fin_ms));
+                return Err(DaemonError::Internal(why));
             }
-            let err = res
-                .spawn_error
-                .unwrap_or_else(|| crate::wake::format_short_error("spawn_failed", Some(&res.stderr), Some(&res.stdout)));
-            let _ = crate::wake::spawn_update(&spawn_id, None, Some("failed"), None, Some(&err), Some(fin_ms));
-            return Err(DaemonError::Internal(format!("spawn failed: {err}")));
+            let tid = crate::wake::parse_spawn_output(&res.stdout).unwrap_or_else(|| spawn_id.clone());
+            let snap = crate::wake::spawn_update(&spawn_id, None, Some("completed"), Some(&tid), None, Some(fin_ms));
+            return Ok(snap.unwrap_or_else(|| json!({ "spawn_id": spawn_id, "thread_id": tid, "status": "completed" })));
         }
 
         let sid_bg = spawn_id.clone();
@@ -6405,29 +6363,14 @@ impl DaemonState {
             .name(format!("xdive-spawn-{}", actor.chars().take(16).collect::<String>()))
             .spawn(move || {
                 let _ = crate::wake::spawn_update(&sid_bg, None, Some("running"), None, None, None);
-                let res = crate::wake::run_subprocess_once(
-                    &argv_bg,
-                    Some(&words_bg),
-                    std::time::Duration::from_secs(run_limit_s),
-                    Some(&sp),
-                );
+                let res = crate::wake::run_subprocess_once(&argv_bg, Some(&words_bg), run_limit, Some(&sp), folder.as_deref());
                 let fin_ms = now_epoch_ms();
-                if res.spawn_error.is_none() && !res.timed_out && res.exit_code == Some(0) {
-                    let tid = crate::wake::parse_spawn_output(&res.stdout);
-                    let _ = crate::wake::spawn_update(
-                        &sid_bg,
-                        None,
-                        Some("completed"),
-                        tid.as_deref(),
-                        None,
-                        Some(fin_ms),
-                    );
-                } else {
+                if let Some(why) = res.why_not(&[0], &rules) {
                     let st = if res.timed_out { "timed_out" } else { "failed" };
-                    let err = res.spawn_error.unwrap_or_else(|| {
-                        crate::wake::format_short_error(st, Some(&res.stderr), Some(&res.stdout))
-                    });
-                    let _ = crate::wake::spawn_update(&sid_bg, None, Some(st), None, Some(&err), Some(fin_ms));
+                    let _ = crate::wake::spawn_update(&sid_bg, None, Some(st), None, Some(&why), Some(fin_ms));
+                } else {
+                    let tid = crate::wake::parse_spawn_output(&res.stdout);
+                    let _ = crate::wake::spawn_update(&sid_bg, None, Some("completed"), tid.as_deref(), None, Some(fin_ms));
                 }
             });
 

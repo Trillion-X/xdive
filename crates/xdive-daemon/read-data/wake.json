@@ -1,5 +1,5 @@
 {
-  "about": "How the brain wakes an agent's chat when the person speaks to it and it is not inside xdive_listen. Each route names the environment variables its chat's MCP server inherits (needs), the command that hands that chat a new turn (words on stdin), and its DATA-driven wait/busy contract (`supports_wait_flag`, `wait_args`, `busy_probe`, `steer`). Unified with canonical `tools/route-model-calls/read-data/agent-harnesses.json` so all 22+ CLI/MCP/ACP harnesses resolve from ONE DATA catalog. Spoken and typed lines share the chat: the message never asks the agent to wait in xdive_listen, which held the chat and kept the person from typing (sources[0]).",
+  "about": "How the brain wakes an agent's chat when the person speaks to it and it is not inside xdive_listen. Each route names the environment variables its chat's MCP server inherits (needs), the command that hands that chat a new turn (words on stdin), and its DATA-driven wait/busy contract (`supports_wait_flag`, `wait_args`, `busy_probe`, `steer`). Unified with canonical `tools/route-model-calls/read-data/agent-harnesses.json` so all 22+ CLI/MCP/ACP harnesses resolve from ONE DATA catalog. What a route's command writes is its answer; one that writes JSON names the places its words are at (`answer_at`), the first that is there. Spoken and typed lines share the chat: the message never asks the agent to wait in xdive_listen, which held the chat and kept the person from typing (sources[0]).",
   "harness_catalog": "route-model-calls/read-data/agent-harnesses.json",
   "routes": [
     {
@@ -72,6 +72,7 @@
         "claude",
         "--resume",
         "{CLAUDE_CODE_SESSION_ID}",
+        "--allowedTools=mcp__xdive",
         "--print"
       ],
       "supports_wait_flag": false,
@@ -110,6 +111,9 @@
         "text",
         "--output-format",
         "json"
+      ],
+      "answer_at": [
+        "response"
       ],
       "supports_wait_flag": false,
       "wait_args": [],
@@ -153,6 +157,7 @@
       "project_default": ".",
       "run": [
         "claude",
+        "--allowedTools=mcp__xdive",
         "--print",
         "--output-format",
         "json"
@@ -197,6 +202,27 @@
     }
   ],
   "run_limit_s": 600,
+  "waited_for_at_most_s": 120,
+  "answers": {
+    "about": "What a chat answers in writing after it was woken is said beside its cursor. All of it is shown, and at most `spoken_letters` of it are spoken, up to the end of a sentence: nobody wants a page read aloud.",
+    "spoken_letters": 240
+  },
+  "failures": {
+    "about": "Why a program failed, in its own words: what stands at the first of these places (`at`) in the JSON it wrote, else its last line that says something. A line that begins like one of `says_nothing` does not.",
+    "at": [
+      "error.message",
+      "message",
+      "error",
+      "errors.0",
+      "detail",
+      "result"
+    ],
+    "says_nothing": [
+      "at ",
+      "Node.js v",
+      "note: run with"
+    ]
+  },
   "mailbox": {
     "about": "Per-worker Single Coalesced Mailbox settings (Pattern 74 atomic busy state): at most ONE pending coalesced slot per worker, never an unbounded queue. Any route in `routes` may optionally declare a `steer` argv template for live mid-turn steering; turn-based routes omit `steer` and coalesce automatically.",
     "max_pending_chars": 8000,

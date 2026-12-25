@@ -330,10 +330,12 @@
         "claude",
         "--resume",
         "{CLAUDE_CODE_SESSION_ID}",
+        "--allowedTools=mcp__xdive",
         "--print"
       ],
       "spawn_cmd": [
         "claude",
+        "--allowedTools=mcp__xdive",
         "--print",
         "--output-format",
         "json"

@@ -240,6 +240,8 @@ struct Seat {
     /// Its first call will say which chat it is. Until then it is nobody's chat, and in no list.
     waits: bool,
     left: Option<Instant>,
+    /// When it last said something out loud itself.
+    spoke_ms: i64,
 }
 
 impl Seat {
@@ -392,6 +394,23 @@ impl Chats {
 
     pub fn name_of(&self, client: &str) -> Option<String> {
         self.seat(client).map(|seat| seat.who.call_name)
+    }
+
+    /// The folder a connection's chat works in.
+    pub fn folder_of(&self, client: &str) -> Option<String> {
+        self.seat(client)?.shows.get("cwd")?.as_str().map(String::from)
+    }
+
+    /// Called when a connection says something out loud.
+    pub fn spoke(&self, client: &str) {
+        if let Some(seat) = held(&self.seats).get_mut(connection(client)) {
+            seat.spoke_ms = now_epoch_ms();
+        }
+    }
+
+    /// Has this chat said something out loud itself since then, over any of its connections?
+    pub fn spoke_since(&self, key: &str, then_ms: i64) -> bool {
+        held(&self.seats).values().any(|seat| seat.who.canonical_key == key && seat.spoke_ms >= then_ms)
     }
 
     /// Its name or its voice changed: every connection of that chat has it.
@@ -593,7 +612,7 @@ impl DaemonState {
                 return false;
             }
             // It may have left by now, and may have been given a name or a voice since it was looked up.
-            let left = now.and_then(|seat| seat.left);
+            let (left, spoke_ms) = now.map_or((None, 0), |seat| (seat.left, seat.spoke_ms));
             let who = self.identities().get_identity(&key).unwrap_or_else(|| who.clone());
             // Two that were taken for two people can turn out to be this one.
             for seat in seats.values_mut().filter(|seat| seat.who.canonical_key != key) {
@@ -604,7 +623,7 @@ impl DaemonState {
             let was_nobody = before.as_ref().is_none_or(|seat| seat.waits);
             let is_new = was_nobody && !waits && here.contains(client) && !seats.values().any(|seat| seat.who.canonical_key == key && !seat.waits && seat.is_here());
             seats.retain(|_, seat| seat.left.is_none_or(|at| at.elapsed() < FORGOTTEN));
-            seats.insert(client.to_string(), Seat { who: who.clone(), own, said, holder, shows, waits, left });
+            seats.insert(client.to_string(), Seat { who: who.clone(), own, said, holder, shows, waits, left, spoke_ms });
             is_new
         };
         drop(choosing);
@@ -1145,6 +1164,42 @@ mod tests {
         choose("session:z", None, Some("am_adam"), true);
         let one = come(&["t3:x", "session:y", "session:z"], None);
         assert_eq!((one.call_name.as_str(), one.voice_id.as_str(), one.pinned), ("Waffle", "am_adam", true));
+    }
+
+    #[test]
+    fn an_ai_has_its_name_and_voice_connected_seen_or_gone() {
+        let state = state("who");
+        let client = "mcp_rust_1a_900711";
+        connect(&state, client, t3("thread-1", "s1"));
+        let name = state.chats().name_of(client).unwrap();
+        state.rename_peer_identity(client, json!({ "voice": "am_puck" }).as_object().unwrap()).unwrap();
+        let who = |id: &str| state.who(id).map(|who| (who.call_name, who.voice_id));
+        let itself = Some((name, "am_puck".to_string()));
+        for id in [client, "t3:thread-1", "session:s1"] {
+            assert_eq!(who(id), itself, "{id}");
+        }
+        state.leave_the_list(client);
+        assert_eq!(who(client), itself);
+        assert_eq!(who("nobody"), None);
+    }
+
+    #[test]
+    fn a_chat_that_said_it_out_loud_did_so_over_any_connection() {
+        let state = state("spoke");
+        connect(&state, "mcp_rust_1a_900701", t3("thread-1", "s1"));
+        connect(&state, "mcp_rust_1c_900703", t3("thread-2", "s2"));
+        let [key, other] = ["mcp_rust_1a_900701", "mcp_rust_1c_900703"].map(|client| state.chats().key_of(client).unwrap());
+        // The program that goes on with a chat connects anew.
+        let woken = now_epoch_ms();
+        let again = "mcp_rust_1b_900702";
+        connect(&state, again, t3("thread-1", "s1"));
+        assert!(!state.chats().spoke_since(&key, woken));
+        state.chats().spoke(again);
+        assert!(state.chats().spoke_since(&key, woken) && !state.chats().spoke_since(&other, woken));
+        // It still did when it has said more about itself, and it did not in the next turn.
+        state.touch_client(again, None, json!({ "cwd": "/somewhere" }).as_object());
+        assert!(state.chats().spoke_since(&key, woken));
+        assert!(!state.chats().spoke_since(&key, now_epoch_ms() + 1));
     }
 
     #[test]

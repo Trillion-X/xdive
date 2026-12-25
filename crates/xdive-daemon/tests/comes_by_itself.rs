@@ -1,0 +1,265 @@
+//! The first minute: xdive starts one of the person's own AI apps, which comes, answers when it is written to, and speaks in a
+//! voice of its own. A shell script is the AI and a small server the voice. Nothing of this computer is used or changed: the
+//! home folder is a new one.
+
+use serde_json::{json, Value};
+use std::fs;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::UnixStream;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command};
+use std::sync::{mpsc, LazyLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use xdive_daemon::state::DaemonConfig;
+use xdive_daemon::DaemonHandle;
+
+/// The `claude` in here writes down where it is, how it was called and what it was told, and then does what `does` in its
+/// folder says. A chat whose folder nobody knows has it in the home folder, under the chat's name.
+static HOME: LazyLock<PathBuf> = LazyLock::new(|| {
+    let home = std::env::temp_dir().join(format!("xdive-comes-{}", std::process::id()));
+    fs::create_dir_all(home.join("bin")).unwrap();
+    let home = home.canonicalize().unwrap();
+    let claude = home.join("bin/claude");
+    let script = r#"#!/bin/sh
+[ -e ./does ] || cd "$HOME/$2" || exit 9
+{ pwd -P; printf '%s\n' "$@"; cat; } > did
+. ./does
+"#;
+    fs::write(&claude, script).unwrap();
+    fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
+    std::env::set_var("PATH", format!("{}:/usr/bin:/bin", home.join("bin").display()));
+    std::env::set_var("HOME", &home);
+    std::env::set_var("XDIVE_DISABLE_HOST_DISCOVERY", "1");
+    std::env::set_var("XDIVE_LITERT_DISABLE", "1");
+    home
+});
+
+const LONG_ENOUGH: Duration = Duration::from_secs(20);
+
+struct Service {
+    daemon: DaemonHandle,
+    /// What the voice was given to speak.
+    spoken: mpsc::Receiver<Value>,
+    told: mpsc::Receiver<String>,
+}
+
+impl Service {
+    fn start(name: &str) -> Self {
+        let dir = HOME.join(format!("data-{name}"));
+        fs::create_dir_all(&dir).unwrap();
+        let (voice, spoken) = a_voice();
+        fs::write(dir.join("voice-config.json"), json!({ "tts_url": voice }).to_string()).unwrap();
+        let config = DaemonConfig {
+            socket_path: dir.join("c.sock"),
+            http_port: 0,
+            auto_approve_rules_path: dir.join("auto-approve-rules.json"),
+            enable_native_engines: false,
+            ..DaemonConfig::default()
+        };
+        let daemon = DaemonHandle::start(config).unwrap();
+        let told = daemon.state().subscribe_ws().1;
+        Self { daemon, spoken, told }
+    }
+
+    fn ask(&self, request: Value) -> Value {
+        let mut socket = UnixStream::connect(self.daemon.socket_path()).unwrap();
+        socket.set_read_timeout(Some(LONG_ENOUGH)).unwrap();
+        writeln!(socket, "{request}").unwrap();
+        let mut answer = String::new();
+        BufReader::new(socket).read_line(&mut answer).unwrap();
+        serde_json::from_str(&answer).unwrap()
+    }
+
+    /// A chat of Claude Code connects.
+    fn comes(&self, client: &str, chat: &str) {
+        let place = json!({ "kind": "claude-code", "where": { "CLAUDE_CODE_SESSION_ID": chat } });
+        self.daemon.state().register_present(client, place.as_object().unwrap()).unwrap();
+    }
+
+    fn row(&self, client: &str) -> Value {
+        let listed = self.daemon.state().list_actors(None);
+        listed["actors"].as_array().unwrap().iter().find(|row| row["id"] == client).unwrap().clone()
+    }
+
+    /// The person writes to its cursor.
+    fn write_to(&self, client: &str, words: &str) {
+        let sent = self.ask(json!({ "op": "actor_steer", "actor_id": client, "text": words }));
+        assert_eq!(sent["value"]["dispatched"][0]["mode"], "wake", "{sent}");
+    }
+
+    /// What stands beside a cursor next, unless nothing does for so long.
+    fn next_shown(&self, most: Duration) -> Option<Value> {
+        let until = Instant::now() + most;
+        loop {
+            let told = self.told.recv_timeout(until.saturating_duration_since(Instant::now())).ok()?;
+            let told: Value = serde_json::from_str(&told).unwrap();
+            if told["type"] == "desk:event" && told["event"]["mine"] == false {
+                return Some(told["event"].clone());
+            }
+        }
+    }
+
+    fn next_spoken(&self) -> (String, String) {
+        let line = self.spoken.recv_timeout(LONG_ENOUGH).unwrap();
+        (line["input"].as_str().unwrap().to_string(), line["voice"].as_str().unwrap().to_string())
+    }
+}
+
+/// A voice server with four voices, and the lines it is asked to speak.
+fn a_voice() -> (String, mpsc::Receiver<Value>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (tell, spoken) = mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut length = 0;
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some(value) = line.to_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            if let Some(line) = serde_json::from_slice::<Value>(&body).ok().filter(|line| line["input"].is_string()) {
+                let _ = tell.send(line);
+            }
+            let voices = json!({ "ok": true, "voices": ["af_heart", "am_adam", "bf_emma", "bm_george"] }).to_string();
+            let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{voices}", voices.len());
+        }
+    });
+    (url, spoken)
+}
+
+/// A folder where `claude` does this.
+fn folder(name: &str, does: &str) -> PathBuf {
+    let folder = HOME.join(name);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("does"), does).unwrap();
+    folder
+}
+
+fn did(folder: &Path) -> String {
+    fs::read_to_string(folder.join("did")).unwrap()
+}
+
+fn wait_for(file: &Path) {
+    let until = Instant::now() + LONG_ENOUGH;
+    while !file.exists() {
+        assert!(Instant::now() < until, "{} never came", file.display());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn an_ai_starts_in_the_persons_folder_and_says_why_when_it_cannot() {
+    let service = Service::start("starts");
+    let start = |folder: &Path, harness: &str| {
+        service.ask(json!({ "op": "trigger", "force_spawn": true, "wait_for_spawns": true, "harness": harness, "project": folder, "text": "Say hi to Sam." }))
+    };
+    let well = folder("well", r#"echo '{"type":"result","is_error":false,"result":"Said hi.","session_id":"chat-1"}'"#);
+    let came = start(&well, "claude-code");
+    let spawned = &came["value"]["spawned"][0];
+    assert_eq!((&spawned["status"], &spawned["thread_id"], &spawned["error"]), (&json!("completed"), &json!("chat-1"), &Value::Null), "{came}");
+    assert_eq!(did(&well), format!("{}\n--allowedTools=mcp__xdive\n--print\n--output-format\njson\nSay hi to Sam.", well.display()));
+
+    let not_in = r#"echo 'Warning: something is experimental' >&2; echo '{"type":"result","is_error":true,"result":"Not logged in · Please run /login"}'"#;
+    for (name, does, why) in [
+        ("not-in", format!("{not_in}; exit 1"), "Not logged in · Please run /login"),
+        ("not-in-but-well", not_in.to_string(), "Not logged in · Please run /login"),
+        ("breaks", r"printf 'Error: Cannot find the model\n    at run (/x.js:1:2)\n\nNode.js v25.3.0\n' >&2; exit 1".to_string(), "Error: Cannot find the model"),
+        ("silent", "exit 3".to_string(), "It stopped and said nothing."),
+    ] {
+        assert_eq!(start(&folder(name, &does), "claude-code"), json!({ "error": why }), "{name}");
+    }
+    assert_eq!(start(&well, "roo-code"), json!({ "error": "Roo Code isn't on this computer." }));
+}
+
+#[test]
+fn what_a_woken_chat_answers_is_shown_whole_and_spoken_in_part() {
+    let service = Service::start("answers");
+    service.comes("one", "chat-one");
+    let row = service.row("one");
+    let long = format!("**It is 42.** {}\n\n* That is all.", "Here is one more sentence about how I found that out. ".repeat(12).trim());
+    let chat = folder("chat-one", "cat answer");
+    fs::write(chat.join("answer"), &long).unwrap();
+
+    service.write_to("one", "What is seven times six?");
+    let shown = service.next_shown(LONG_ENOUGH).expect("its answer");
+    assert_eq!((&shown["text"], &shown["actor_id"], &shown["speaker_name"]), (&json!(long), &json!("one"), &row["name"]));
+    let (words, voice) = service.next_spoken();
+    assert!(words.starts_with("It is 42. Here is one more") && words.ends_with("found that out.") && words.len() <= 240, "{words}");
+    assert_eq!(json!(voice), row["voice"]);
+    assert_eq!(did(&chat), format!("{}\n--resume\nchat-one\n--allowedTools=mcp__xdive\n--print\n[voice] What is seven times six?", chat.display()));
+
+    // One that failed has no answer. One that spoke itself has given it.
+    folder("chat-one", "echo 'Not logged in · Please run /login'; touch failed; exit 1");
+    service.write_to("one", "And now?");
+    wait_for(&chat.join("failed"));
+    folder("chat-one", "touch asks; while [ ! -e said ]; do sleep 0.02; done; echo 'I said it out loud.'; touch over");
+    service.write_to("one", "Say it to me.");
+    wait_for(&chat.join("asks"));
+    let said = service.ask(json!({ "op": "say", "client": "one", "text": "Forty-two!" }));
+    assert_eq!(said["value"]["spoken"], true, "{said}");
+    fs::write(chat.join("said"), "").unwrap();
+    wait_for(&chat.join("over"));
+    folder("chat-one", "echo 'You are welcome.'");
+    service.write_to("one", "Thanks.");
+    for words in ["Forty-two!", "You are welcome."] {
+        assert_eq!(service.next_shown(LONG_ENOUGH).expect(words)["text"], words);
+    }
+    assert_eq!(service.next_shown(Duration::from_millis(500)), None);
+}
+
+#[test]
+fn a_woken_chat_works_in_its_own_folder() {
+    struct Ends(Child);
+    impl Drop for Ends {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+    let service = Service::start("folder");
+    let works = folder("where-it-works", "echo Here.");
+    // Its connection is a program in that folder.
+    let program = Ends(Command::new("/bin/sleep").arg("60").current_dir(&works).spawn().unwrap());
+    let client = format!("mcp_rust_{:x}_{}", SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis(), program.0.id());
+    service.comes(&client, "chat-in-a-folder");
+    assert_eq!(service.row(&client)["cwd"], json!(works));
+    service.write_to(&client, "Where are you?");
+    assert_eq!(service.next_shown(LONG_ENOUGH).expect("its answer")["text"], "Here.");
+    assert!(did(&works).starts_with(&format!("{}\n--resume\nchat-in-a-folder\n", works.display())));
+}
+
+#[test]
+fn every_ai_speaks_in_its_own_voice_or_in_the_one_the_person_chose() {
+    let service = Service::start("voices");
+    let say = |client: &str, voice: Option<&str>| {
+        let said = service.ask(json!({ "op": "say", "client": client, "text": "Hi.", "voice": voice }));
+        let spoken = service.next_spoken().1;
+        assert_eq!(said["value"]["voice"], json!(spoken));
+        spoken
+    };
+    service.comes("one", "voice-one");
+    service.comes("two", "voice-two");
+    let [one, two] = ["one", "two"].map(|client| service.row(client));
+    assert!(one["voice"].is_string() && two["voice"].is_string() && one["voice"] != two["voice"], "{one} {two}");
+    assert_eq!([json!(say("one", None)), json!(say("two", None))], [one["voice"].clone(), two["voice"].clone()]);
+    // An AI may ask for another one, but never for another than the person chose.
+    assert_eq!(say("one", Some("custom")), "custom");
+    let chosen = service.ask(json!({ "op": "actor_rename", "actor_id": "one", "voice": "bm_george" }));
+    let identity = &chosen["value"]["identity"];
+    assert_eq!((&chosen["value"]["ok"], &identity["voice_id"], &identity["call_name"]), (&json!(true), &json!("bm_george"), &one["name"]), "{chosen}");
+    assert_eq!([say("one", None), say("one", Some("custom"))], ["bm_george", "bm_george"]);
+    assert_eq!(service.row("one")["voice"], "bm_george");
+    assert_eq!(json!(say("two", None)), two["voice"]);
+    assert_eq!(service.ask(json!({ "op": "actor_rename", "voice": "bm_george" })), json!({ "error": "peer id is required" }));
+}

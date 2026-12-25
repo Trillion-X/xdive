@@ -888,6 +888,11 @@ impl SurfacesPartyStore {
         let _ = self.owner.set(owner);
     }
 
+    /// The daemon itself, for work that goes on after the call that asked for it. Nothing once it has stopped.
+    pub(crate) fn owner(&self) -> Option<Arc<DaemonState>> {
+        self.owner.get()?.upgrade()
+    }
+
     /// The owner's app connected. The newest connection is the one room messages go to. Anything
     /// that was lost while it was away is sent again: every drawing still on screen, and each
     /// person's newest cursor. The locks are released before anything is sent.
