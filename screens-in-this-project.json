@@ -193,6 +193,10 @@
       "part_of": "screen:xdive/screen-overlay"
     },
     {
+      "symbol": "NoticePill",
+      "part_of": "screen:xdive/screen-overlay"
+    },
+    {
       "symbol": "LayeredSpacesArt",
       "part_of": "screen:xdive/onboarding-welcome"
     },

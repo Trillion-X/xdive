@@ -163,6 +163,7 @@
             "computer.safety.started",
             "computer.safety.finished",
             "confirm.request",
+            "mode.held",
             "ink.draw",
             "say",
             "task.updated",
@@ -701,6 +702,23 @@
             "properties": {
               "data": {
                 "$ref": "#/$defs/ConfirmRequest"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "mode.held"
+              }
+            }
+          },
+          "then": {
+            "$ref": "#/$defs/BrainEnvelope",
+            "properties": {
+              "data": {
+                "$ref": "#/$defs/ModeHeld"
               }
             }
           }
@@ -3082,6 +3100,29 @@
           "cmd_id": "0004",
           "summary": "press return (send)",
           "countdown_s": 60
+        }
+      ]
+    },
+    "ModeHeld": {
+      "x-events": [
+        "mode.held"
+      ],
+      "x-direction": "brain-to-client",
+      "description": "An AI asked for a mode that acts while the person's own choice (Preview or Guide) holds. The app tells the person once how to change it.",
+      "type": "object",
+      "required": [
+        "mode"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "description": "The mode that holds."
+        }
+      },
+      "examples": [
+        {
+          "mode": "dry-run"
         }
       ]
     },

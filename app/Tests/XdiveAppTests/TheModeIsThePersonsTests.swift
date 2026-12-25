@@ -1,0 +1,113 @@
+import Foundation
+import Testing
+@testable import XdiveApp
+@testable import XdiveClient
+@testable import XdiveCore
+
+/// Preview and Guide promise that nothing is clicked. Only the person ends them.
+@Suite(.serialized) @MainActor struct TheModeIsThePersonsTests {
+    private func heard(_ json: String) throws -> Envelope { try Envelope.decode(json) }
+    private func change(to mode: String) throws -> Envelope {
+        try heard(#"{"type":"session.configure","id":"evt_1","ts":1,"data":{"mode":"\#(mode)"}}"#)
+    }
+
+    @Test func aMessageNeverEndsPreviewOrGuide() throws {
+        for held in [InputMode.dryRun, .guide] {
+            let session = self.session(held)
+            for wanted in ["background", "drive"] {
+                session.handle(try change(to: wanted))
+                #expect(session.config.mode == held && session.executor.mode == held, "\(held) became \(wanted)")
+                #expect(session.executor.poster is RecordingPoster)
+                #expect(session.backend(for: WireCommand(cmdID: "c1", line: "press return", frameSeq: nil, mode: wanted)) == nil)
+            }
+        }
+        // What the person lets AIs do, an AI may narrow and widen again.
+        let session = self.session(.background)
+        for mode in ["dry-run", "background", "guide", "background"] {
+            session.handle(try change(to: mode))
+            #expect(session.config.mode.rawValue == mode)
+        }
+    }
+
+    private func session(_ mode: InputMode) -> ClientSession {
+        var config = SessionConfig()
+        config.mode = mode
+        config.driveConsent = true
+        return ClientSession(config: config)
+    }
+
+    private func app(_ mode: InputMode) -> (AppState, () -> Int) {
+        KeychainStore.service = "ai.xdive.the-mode-tests"  // never the real keys
+        let suite = "ai.xdive.app.the-mode-tests", store = UserDefaults(suiteName: suite)!  // never the real settings
+        store.removePersistentDomain(forName: suite)
+        let state = AppState(store: store)
+        state.keyIsSaved = { _ in false }
+        state.chatgptSignIn = .chatgpt  // no `codex` process in tests
+        state.mode = mode
+        state.brainURL = "ws://127.0.0.1:8765/v1/session"
+        state.autoStartBrain = true
+        var starts = 0
+        state.ensureBrain = { _, _ in starts += 1 }  // never answers: no real brain
+        state.overlay.model.injectedReason = { nil }
+        return (state, { starts })
+    }
+
+    @Test func thePersonHearsItOnceAndTheirPressLetsAIsWorkAgain() throws {
+        let (state, starts) = app(.dryRun)
+        state.consent.accept(state.shownRecipients)
+        let session = self.session(.dryRun)
+        state.session = session
+        state.wire(session)
+        session.handle(try heard(#"{"type":"mode.held","id":"evt_1","ts":1,"data":{"mode":"dry-run"}}"#))
+        let model = state.overlay.model, notice = try #require(model.notice)
+        #expect(notice.button == "Keep mouse")
+        model.answerNotice(true)
+        #expect(model.notice != nil && state.mode == .dryRun, "a press that was already on its way counts for nothing")
+        model.clock = { BuddyModel.now + 1 }
+        model.injectedReason = { "xdive was posting input" }
+        model.answerNotice(true)
+        #expect(model.notice != nil && state.mode == .dryRun, "nothing xDive posts can press it")
+        model.injectedReason = { nil }
+        let before = starts()
+        model.answerNotice(true)
+        #expect(model.notice == nil && state.mode == .background)
+        #expect(starts() == before + 1, "connected AIs get the new session without another press")
+    }
+
+    @Test func afterNotNowItDoesNotComeBackUntilAnotherModeWasPicked() {
+        let (state, _) = app(.guide)
+        state.modeHeld()
+        #expect(state.overlay.model.notice != nil)
+        state.overlay.model.answerNotice(false)
+        #expect(state.mode == .guide)
+        for _ in 0..<3 { state.modeHeld() }
+        #expect(state.overlay.model.notice == nil)
+        state.mode = .background
+        state.modeHeld()
+        #expect(state.overlay.model.notice == nil, "nothing is held back now")
+        state.mode = .guide
+        state.modeHeld()
+        #expect(state.overlay.model.notice != nil)
+        state.mode = .background  // picked in Settings instead
+        #expect(state.overlay.model.notice == nil)
+    }
+
+    @Test func theNoticeTakesItsClicksWithTheOrbOff() {
+        let there = CGRect(x: 500, y: 700, width: 300, height: 36)
+        for (at, takes) in [(CGPoint(x: 600, y: 715), true), (CGPoint(x: 600, y: 600), false)] {
+            #expect(OverlayController.shouldCaptureMouseEvents(pointer: at, visible: false, pillRect: nil, notice: there, isDraggingPill: false) == takes)
+        }
+    }
+
+    @Test func settingsSaysWhyOnlyInPreview() {
+        #expect(SettingsGeneralPane.whyNothingIsClicked(in: .dryRun)?.contains("Choose Keep mouse") == true)
+        for mode in [InputMode.background, .guide, .drive] { #expect(SettingsGeneralPane.whyNothingIsClicked(in: mode) == nil) }
+    }
+
+    /// Its old "Preview replay" button sent an old task to every AI again, and left Preview on for good.
+    @Test func nothingInHistoryStartsATaskOrChangesTheMode() throws {
+        let app = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let history = try String(contentsOf: app.appendingPathComponent("Sources/XdiveApp/HistoryView.swift"), encoding: .utf8)
+        for start in ["state.ask(", "sendText(", "steerPeers(", "state.mode", "replay"] { #expect(!history.contains(start), "\(start)") }
+    }
+}

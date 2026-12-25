@@ -75,6 +75,8 @@ public enum EventType {
     public static let surfacePlacement = "surface.placement"
     /// Live runtime update of mode, target app, capture mode, or drive consent (brain -> client).
     public static let sessionConfigure = "session.configure"
+    /// An AI was held back: the person has Preview or Guide picked.
+    public static let modeHeld = "mode.held"
     public static let error = "error"
 }
 
@@ -464,19 +466,15 @@ public struct InputNack: Codable, Equatable, Sendable {
     }
 }
 
-/// A typed request. `replay: true` (History's "Replay in Dry-run") starts it
-/// as a model task (origin "model"): a replayed title may be model text, so
-/// it never becomes a remembered task or preference. Absent = typed by the user.
+/// A typed request.
 public struct InputTextAppend: Codable, Equatable, Sendable {
     public var text: String
-    public var replay: Bool?
     public var routine_only: Bool? = nil
     /// The app's on-device transcript of a push to talk the brain could not
     /// transcribe: handled as speech (docs/PROTOCOL.md).
     public var spoken: Bool? = nil
-    public init(text: String, replay: Bool? = nil, spoken: Bool? = nil) {
+    public init(text: String, spoken: Bool? = nil) {
         self.text = text
-        self.replay = replay
         self.spoken = spoken
     }
 }

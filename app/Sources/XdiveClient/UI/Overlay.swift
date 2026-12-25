@@ -659,6 +659,12 @@ struct OverlayRootView: View {
                 GazeCursorOverlayLeaf(gaze: model.gazeCursor, origin: origin, size: size)
             }
 
+            if let notice = model.notice, displayID == CGMainDisplayID() {
+                NoticePill(notice: notice) { model.answerNotice($0) }
+                    .background(GeometryReader { Color.clear.preference(key: NoticeFrameKey.self, value: $0.frame(in: .named("overlay"))) })
+                    .position(x: visibleFrame.midX, y: visibleFrame.maxY - BuddyModel.floatingPillDefaultBottomInset * 2)  // above the pill
+            }
+
             // The companion's own pointing arm. Everybody else's comes with their cursor.
             if model.visible, model.pointerStyle == .stretchyArm, !model.hideForCapture, onThisScreen, let arm = model.companionArmGeometry {
                 StretchyPointingArmView(geometry: arm.offset(dx: -origin.x, dy: -origin.y), accent: Theme.Palette.canopy)
@@ -687,6 +693,10 @@ struct OverlayRootView: View {
                 model.setPillRect(nil, for: displayID)
             }
         }
+        .onPreferenceChange(NoticeFrameKey.self) { frame in
+            guard displayID == CGMainDisplayID() else { return }
+            model.noticeRect = frame.isNull ? nil : frame.offsetBy(dx: origin.x, dy: origin.y)
+        }
         .onChange(of: model.visible) { _, visible in
             if !visible {
                 model.setPillRect(nil, for: displayID)
@@ -702,7 +712,7 @@ struct OverlayRootView: View {
             model.setPillRect(nil, for: displayID)
             releasePillInteraction()
         }
-        .accessibilityHidden(model.confirm == nil && cursors.shown.isEmpty)
+        .accessibilityHidden(model.confirm == nil && model.notice == nil && cursors.shown.isEmpty)
     }
 
     @ViewBuilder
@@ -1100,14 +1110,14 @@ public final class OverlayController {
         return rect.insetBy(dx: -padding, dy: -padding)
     }
 
-    /// The parts of the overlay that take a click now: the companion's pill, and the cursor your pointer rests on.
-    public static func interactiveHitRects(visible: Bool, pillRect: CGRect?, cursor: CGRect? = nil, padding: CGFloat = 4) -> [CGRect] {
-        [interactivePillHitRect(visible: visible, pillRect: pillRect, padding: padding), cursor?.insetBy(dx: -padding, dy: -padding)].compactMap { $0 }
+    /// The parts of the overlay that take a click now: the companion's pill, the cursor your pointer rests on, and a notice.
+    public static func interactiveHitRects(visible: Bool, pillRect: CGRect?, cursor: CGRect? = nil, notice: CGRect? = nil, padding: CGFloat = 4) -> [CGRect] {
+        [interactivePillHitRect(visible: visible, pillRect: pillRect, padding: padding), cursor?.insetBy(dx: -padding, dy: -padding), notice].compactMap { $0 }
     }
 
     /// Everywhere else a click goes to the window underneath.
-    public static func shouldCaptureMouseEvents(pointer: CGPoint, visible: Bool, pillRect: CGRect?, cursor: CGRect? = nil, isDraggingPill: Bool) -> Bool {
-        isDraggingPill || interactiveHitRects(visible: visible, pillRect: pillRect, cursor: cursor).contains { $0.contains(pointer) }
+    public static func shouldCaptureMouseEvents(pointer: CGPoint, visible: Bool, pillRect: CGRect?, cursor: CGRect? = nil, notice: CGRect? = nil, isDraggingPill: Bool) -> Bool {
+        isDraggingPill || interactiveHitRects(visible: visible, pillRect: pillRect, cursor: cursor, notice: notice).contains { $0.contains(pointer) }
     }
 
     func rebuild() {
@@ -1157,9 +1167,9 @@ public final class OverlayController {
         }
         // These take clicks once the pointer reaches them, so drive mode treats them as
         // windows on top even while the panel lets clicks through everywhere else.
-        OwnWindows.setTakingClicks(Self.interactiveHitRects(visible: model.visible, pillRect: model.pillRect, cursor: cursor))
+        OwnWindows.setTakingClicks(Self.interactiveHitRects(visible: model.visible, pillRect: model.pillRect, cursor: cursor, notice: model.noticeRect))
         let captureMouse = Self.shouldCaptureMouseEvents(
-            pointer: pointer, visible: model.visible, pillRect: model.pillRect, cursor: cursor, isDraggingPill: model.isDraggingPill
+            pointer: pointer, visible: model.visible, pillRect: model.pillRect, cursor: cursor, notice: model.noticeRect, isDraggingPill: model.isDraggingPill
         )
         for p in panels where p.ignoresMouseEvents == captureMouse {
             p.ignoresMouseEvents = !captureMouse

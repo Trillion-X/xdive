@@ -453,6 +453,25 @@ public struct ConfirmPill: View {
     }
 }
 
+struct NoticePill: View {
+    let notice: PersonNotice
+    let answer: (Bool) -> Void
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s8) {
+            Text(notice.text).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
+            Button("Not now") { answer(false) }.buttonStyle(PillTextButton(color: Theme.Palette.ink2, filled: false))
+            Button(notice.button) { answer(true) }.buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
+        }
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .frame(height: 36)
+        .modifier(LiquidOverlaySurface(shape: Capsule(), material: .ultraThinMaterial, radius: 18))
+        .fixedSize()
+        .accessibilityElement(children: .contain)
+    }
+}
+
 struct PillTextButton: ButtonStyle {
     let color: Color
     let filled: Bool

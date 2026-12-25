@@ -152,6 +152,9 @@ public final class BuddyModel: ObservableObject {
     @Published public private(set) var pose = Pose()
     @Published public var bubble: Bubble?
     @Published public var confirm: Confirm?
+    @Published public internal(set) var notice: PersonNotice?
+    /// Where the notice stands (global), set by the view: it takes clicks there.
+    var noticeRect: CGRect?
     /// Dedicated isolated audio meter observed directly by voice waveform leaf views.
     public let audioMeter = AudioSignalMeter()
     @Published public var micLevel: Double = 0 {

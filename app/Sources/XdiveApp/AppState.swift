@@ -268,11 +268,7 @@ struct TaskRecord: Identifiable, Codable, Equatable {
 /// A request waiting for the brain. A string literal is a typed request.
 struct PendingText: Equatable, ExpressibleByStringLiteral {
     var text: String
-    var replay = false
-    init(text: String, replay: Bool = false) {
-        self.text = text
-        self.replay = replay
-    }
+    init(text: String) { self.text = text }
     init(stringLiteral value: String) { self.init(text: value) }
 }
 
@@ -521,16 +517,26 @@ final class AppState: ObservableObject {
     @Published var mode: InputMode {
         didSet {
             defaults.set(mode.rawValue, forKey: "mode")
+            if mode.postsInput {
+                defaults.removeObject(forKey: Self.toldModeIsHeldKey)
+                overlay.model.answerNotice(false)
+            }
             if mode != oldValue, let active = session {
                 active.close()
                 session = nil
                 status = .off
                 cancelFirstLook("Stopped: the mode changed.")
-                // Live sends no request that would reconnect: without a new
-                // session its open mic would stream to nothing.
-                if live { connect() }
+                // Connected AIs and an open Live mic can't open the new session themselves.
+                connect()
             }
         }
+    }
+    private static let toldModeIsHeldKey = "toldModeIsHeld"
+    /// An AI was held back by Preview or Guide. The person hears it once, until they pick another mode.
+    func modeHeld() {
+        guard !mode.postsInput, !defaults.bool(forKey: Self.toldModeIsHeldKey) else { return }
+        defaults.set(true, forKey: Self.toldModeIsHeldKey)
+        overlay.model.tell("AIs can't click or type right now", button: "Keep mouse") { [weak self] in self?.mode = .background }
     }
     @Published var brainURL: String { didSet { defaults.set(brainURL, forKey: "brainURL") } }
     @Published var provider: String {
@@ -2105,7 +2111,7 @@ final class AppState: ObservableObject {
             self.startIfAlwaysListening()
             let queued = self.pendingText
             self.pendingText.removeAll()
-            queued.forEach { self.session?.sendText($0.text, replay: $0.replay) }
+            queued.forEach { self.session?.sendText($0.text) }
             self.replayUtterance(to: s)
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
@@ -2284,6 +2290,7 @@ final class AppState: ObservableObject {
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.watchLink = { [weak self] w in self?.watchLink(w) }
+        s.events.modeHeld = { [weak self] in self?.modeHeld() }
         s.events.commandDone = { [weak self] c, out in
             if c.line.hasPrefix("type ") { self?.insertFinished(ok: out.ok, dryRun: c.mode == InputMode.dryRun.rawValue) }
             self?.commandDone(c, out)
@@ -2321,22 +2328,11 @@ final class AppState: ObservableObject {
             && !session.micPaused
     }
 
-    /// `replay`: History's "Replay in Dry-run" runs on `/v1/session`.
     /// Normal typed messages route straight to connected peers over `actor_steer` (never an internal LLM).
-    func ask(_ text: String, replay: Bool = false) {
+    func ask(_ text: String) {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
         if stoppedByPermission(.typed) { return }
-        if replay {
-            if let session, status == .connected, disclosureAccepted {
-                session.sendText(t, replay: true)
-            } else {
-                pendingText.append(PendingText(text: t, replay: true))
-                if status != .connecting { connect() }
-            }
-            draft = ""
-            return
-        }
         peerDispatchError = nil
         let eventID = "room:user:\(Int(Date().timeIntervalSince1970 * 1000)):\(UUID().uuidString.prefix(6))"
         recordCoordinatorMessage(id: eventID, role: "user", text: t, partial: false, modality: "typed")

@@ -183,6 +183,12 @@ pub struct ActorEscalationState {
 
 pub(crate) const ONLY_THE_PERSON_ALLOWS_DRIVE: &str =
     "Only the person can allow Drive mode, in xDive's Settings under Direct control. Ask them, or use background mode.";
+/// Preview and Guide are the person's word that nothing is clicked. Their name, while the person has one of them picked.
+fn held_by_the_person(picked: &str) -> Option<&'static str> {
+    match picked { "dry-run" => Some("Preview"), "guide" => Some("Guide"), _ => None }
+}
+const HOW_THE_PERSON_ENDS_IT: &str =
+    "Only the person can change this, in xDive's Settings, General, Input mode, by choosing \"Keep mouse\". Ask them.";
 const NO_PICTURE_YET: &str =
     "There is no picture of the screen yet. Check that xDive is open on this computer and allowed to see the screen, then try again.";
 const SUPPORTED_MODES: &[&str] = &["dry-run", "background", "drive", "guide"];
@@ -250,6 +256,8 @@ struct ComputerRpcInner {
     resolved_ref_order: Vec<String>,
     next_ref_seq: u64,
     mode: String,
+    /// The mode the person picked in their app. `mode` is the one in use, and an AI may have asked for it.
+    picked_mode: String,
     drive_consent: bool,
     confirmations: bool,
     frontmost_app: Option<String>,
@@ -268,6 +276,21 @@ struct ComputerRpcInner {
     actor_escalations: HashMap<String, ActorEscalationState>,
 }
 
+impl ComputerRpcInner {
+    fn may_change_to(&self, wanted: &str) -> Result<(), DaemonError> {
+        let Some(name) = held_by_the_person(&self.picked_mode).filter(|_| wanted != self.picked_mode) else { return Ok(()) };
+        self.tell_the_person();
+        Err(DaemonError::Forbidden(format!("xDive is in {name}, so nothing is clicked or typed. {HOW_THE_PERSON_ENDS_IT}")))
+    }
+
+    /// An AI was held back by the mode they picked. Their app shows it once.
+    fn tell_the_person(&self) {
+        if let Some(slot) = &self.active_session {
+            let _ = slot.outbound_tx.send(make_rpc_envelope("mode.held", Some(&slot.session_id), json!({ "mode": self.picked_mode })));
+        }
+    }
+}
+
 impl Default for ComputerRpcInner {
     fn default() -> Self {
         Self {
@@ -282,6 +305,7 @@ impl Default for ComputerRpcInner {
             resolved_ref_order: Vec::new(),
             next_ref_seq: 1,
             mode: "background".to_string(),
+            picked_mode: "background".to_string(),
             drive_consent: false,
             confirmations: true,
             frontmost_app: None,
@@ -624,6 +648,7 @@ impl ComputerRpcHub {
         if let Ok(mut g) = self.inner.lock() {
             if let Some(m) = mode {
                 g.mode = m.to_string();
+                g.picked_mode = m.to_string();
             }
             if let Some(app) = target_app {
                 g.target_app = Some(app.to_string());
@@ -1322,6 +1347,15 @@ impl ComputerRpcHub {
         }
 
         let tx = tx_opt.unwrap();
+        let mut only_planned = "only planned: xDive is in Preview, so nothing was clicked or typed".to_string();
+        if let Ok(g) = self.inner.lock() {
+            if held_by_the_person(&g.picked_mode).is_some() {
+                only_planned = format!("{only_planned}. {HOW_THE_PERSON_ENDS_IT}");
+                if !all_draw {
+                    g.tell_the_person();
+                }
+            }
+        }
         let resolver_policy = load_target_resolver_policy();
         let ladder_cfg = load_ladder_config();
         let ladder_res = resolve_ladder(
@@ -1949,7 +1983,19 @@ impl ComputerRpcHub {
                             "screen_pixel"
                         };
 
-                        if cmd_ok {
+                        if cmd_ok && mode == "dry-run" && !line::touches_nothing(&active_line) {
+                            all_ok = false;
+                            last_landed = false;
+                            attempts.push(AttemptReceipt {
+                                tier_or_rung: rung_label.to_string(),
+                                structured: resolved_handle.is_some(),
+                                ok: false,
+                                duration_ms: dur_ms,
+                                cost_usd: 0.0,
+                                reason: Some("only_planned".to_string()),
+                            });
+                            results.push(format!("{active_line} ({only_planned})"));
+                        } else if cmd_ok {
                             if let Some(exp_text) = step_expected_text {
                                 if verified == Some(true) {
                                     last_landed = true;
@@ -2338,6 +2384,7 @@ impl ComputerRpcHub {
                 "unsupported mode: {mode} (expected dry-run, background, drive, or guide)"
             )));
         }
+        g.may_change_to(&mode)?;
         let tid = NEXT_TASK_SEQ.fetch_add(1, Ordering::Relaxed);
         let now = now_epoch_ms();
         let rec = SessionTaskRecord {
@@ -2372,6 +2419,7 @@ impl ComputerRpcHub {
                     "unsupported mode: {new_mode} (expected dry-run, background, drive, or guide)"
                 )));
             }
+            g.may_change_to(new_mode)?;
             // Drive moves the person's real pointer. Only they allow it, in the app's Settings: an AI can ask for
             // the mode, and nothing it sends counts as their yes.
             if new_mode == "drive" && !g.drive_consent {
@@ -4127,6 +4175,57 @@ mod tests {
         assert_eq!(hub.op_mode(&ask).unwrap()["mode"], "drive");
         let back = json!({ "mode": "background" }).as_object().unwrap().clone();
         assert_eq!(hub.op_mode(&back).unwrap()["drive_consent"], true);
+    }
+
+    /// Preview and Guide are the person's word that nothing is clicked. An AI hears who can change that, and nothing changes.
+    #[test]
+    fn an_ai_cannot_end_the_persons_preview_or_guide() {
+        for (picked, name) in [("dry-run", "Preview"), ("guide", "Guide")] {
+            let (tell, told) = mpsc::channel::<String>();
+            let hub = ComputerRpcHub::default();
+            hub.attach_session_owned("held", true, tell);
+            hub.sync_session_config(Some(picked), None, Some(true));
+            for wanted in ["background", "drive"] {
+                let ask = json!({ "mode": wanted, "drive_consent": true, "text": "Pay the bill" }).as_object().unwrap().clone();
+                for refused in [hub.op_mode(&ask), hub.op_run_task(&ask)] {
+                    let Err(DaemonError::Forbidden(why)) = refused else { panic!("{picked} became {wanted}") };
+                    assert!(why.contains(name) && why.contains("General, Input mode") && why.contains("\"Keep mouse\""), "{why}");
+                }
+            }
+            assert_eq!(hub.op_mode(&Map::new()).unwrap()["mode"], picked);
+            assert_eq!(hub.op_mode(&json!({ "mode": picked }).as_object().unwrap().clone()).unwrap()["mode"], picked);
+            let sent: Vec<String> = told.try_iter().collect();
+            assert!(!sent.iter().any(|sent| sent.contains("session.configure") && !sent.contains(picked)), "the app was told to change: {sent:?}");
+            assert_eq!(sent.iter().filter(|sent| sent.contains("mode.held")).count(), 4, "the person's app hears of each: {sent:?}");
+            // The person can, at any time.
+            hub.sync_session_config(Some("background"), None, None);
+            assert_eq!(hub.op_mode(&json!({ "mode": "drive" }).as_object().unwrap().clone()).unwrap()["mode"], "drive");
+        }
+        // What an AI switched to by itself, it can also leave.
+        let hub = ComputerRpcHub::default();
+        for mode in ["dry-run", "background", "guide", "background"] {
+            assert_eq!(hub.op_mode(&json!({ "mode": mode }).as_object().unwrap().clone()).unwrap()["mode"], mode);
+        }
+    }
+
+    #[test]
+    fn in_preview_an_ai_hears_that_nothing_was_done() {
+        let state = Arc::new(DaemonState::new(DaemonConfig { enable_native_engines: true, ..DaemonConfig::default() }));
+        let app = bank(&state);
+        state.computer_rpc().sync_session_config(Some("dry-run"), None, None);
+        for line in ["click @\"Next\"", "press return", "type \"hello\"", "open \"Notes\""] {
+            let said = act(&state, line);
+            assert!(said.contains("(only planned") && said.contains("General, Input mode") && !said.contains("(ok"), "{said}");
+        }
+        let ask = json!({ "lines": ["press return"], "detailed": true, "timeout_ms": 1000 });
+        let all = state.computer_rpc().op_act(&state, ask.as_object().unwrap()).unwrap();
+        if all.is_object() { assert_eq!((&all["ok"], &all["landed"]), (&json!(false), &json!(false)), "{all}"); }
+        // What is only drawn or waited for is really done.
+        assert_eq!(act(&state, "circle 100 100 40"), "circle 100 100 40 (ok)");
+        assert_eq!(act(&state, "wait 1"), "wait 1 (ok)");
+        state.computer_rpc().sync_session_config(Some("background"), None, None);
+        assert!(act(&state, "click @\"Next\"").ends_with(" (ok)"));
+        app.join().unwrap();
     }
 
     /// Words from somewhere untrusted ask, whatever is off or missing: a harmless step, a risky one, and while the compiled
