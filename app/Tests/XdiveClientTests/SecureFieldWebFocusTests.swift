@@ -26,11 +26,14 @@ import XdiveCore
         var kids: [Int: Read<[Int]>] = [:]  // the page walk; unset: none
         var search: [Int: Read<[Int]>] = [:]  // unset: not supported
         var parts: [Int: [String: [Int]]] = [:]  // what is in an element, by name; unset: nothing
-        var silent = Set<Int>()  // these don't answer
+        var silent = Set<Int>()  // these don't answer, and whoever asks waits a second for it
         var sleepy: [Int: Int] = [:]  // nor do these, so many times
+        var gone = Set<Int>()  // here nobody is there to answer, and macOS says so at once
         func isSilent(_ id: Int) -> Bool {
             sleepy[id] = sleepy[id].map { $0 - 1 }
-            return silent.contains(id) || sleepy[id] ?? -1 >= 0
+            let isHanging = silent.contains(id) || sleepy[id] ?? -1 >= 0
+            clock += isHanging ? 1 : 0
+            return isHanging || gone.contains(id)
         }
         var asked = 0  // so many times: for a role, or for what is in something
         var focusedApp: Read<Int> = .value(1)
@@ -698,6 +701,18 @@ import XdiveCore
         #expect(none.isPart && !none.isCut && none.fields.isEmpty)
         page.silent = Set(10..<20)
         #expect(scan(page).isCut && page.log.filter { $0.hasPrefix("field") }.count == 3)
+    }
+
+    /// JankyBorders draws its windows without accessibility, for example. That is no reason to keep them black for ever.
+    @Test func whereNobodyIsThereToAnswerNothingHangs() {
+        let program = list()
+        program.gone = [1]
+        #expect(scan(program).isPart && !scan(program).isCut)
+        let parts = list()
+        parts.parts[2] = [kAXChildrenAttribute: [4, 5, 6, 7, 3]]
+        parts.gone = [4, 5, 6, 7]
+        let found = scan(parts)
+        #expect(found.fields.map(\.id) == [10] && found.isPart && !found.isCut)
     }
 
     // MARK: AXManualAccessibility for Chromium browsers (b)
