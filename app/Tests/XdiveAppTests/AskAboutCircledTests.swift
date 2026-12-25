@@ -11,8 +11,12 @@ import Testing
         var onChunk: ((Data) -> Void)?
         var onLevel: ((Double) -> Void)?
         var deviceID: UInt32?
+        /// macOS hasn't asked yet whether it may open.
+        var isUnasked = false
+        private(set) var asked = 0
         func start() throws {}
         func stop() {}
+        func ask() { asked += 1 }
     }
 
     /// xdive with two AIs, and a button called Send where your hand goes.
@@ -157,6 +161,22 @@ import Testing
             #expect(desk.card.isPresented && desk.card.messageExpanded && !desk.state.listening, "\(microphone)")
             desk.state.overlay.dismissActorHoverGlance()
         }
+    }
+
+    /// The first minute doesn't ask for the microphone. macOS does, when you hold the keys for the first time, and to answer you let go.
+    @Test func theFirstHoldAsksWhetherYouMayBeHeard() throws {
+        let desk = Desk(Self.hold), mic = try #require(desk.state.mic as? StillMic)
+        mic.isUnasked = true
+        desk.state.talk(.keyDown)
+        #expect(mic.asked == 1 && !desk.state.listening && desk.modes("audio.mode.set").isEmpty, "nothing opens before you said yes")
+        desk.circle()
+        #expect(!desk.state.listening, "not for a question about something either")
+        desk.state.talk(.keyUp)
+        #expect(desk.card.isPresented, "that one you type")
+        desk.state.overlay.dismissActorHoverGlance()
+        mic.isUnasked = false
+        desk.state.talk(.keyDown)
+        #expect(mic.asked == 1 && desk.state.listening, "you said yes, and from now on you are heard")
     }
 
     @Test(arguments: [hold, always]) func whatIsStillCircledIsWhatYouTalkAboutNext(_ mode: TalkMode) async {

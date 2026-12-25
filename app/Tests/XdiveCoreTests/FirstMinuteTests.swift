@@ -22,7 +22,6 @@ import Testing
         case .call: facts.somebodyIsHere = true
         case .hands: facts.hands = true
         case .eyes: (facts.agreed, facts.eyes) = (true, true)
-        case .ears: facts.ears = true
         case .ready: facts.wantsRound = true
         default: break
         }
@@ -30,22 +29,12 @@ import Testing
 
     @Test func aNewPersonMeetsTheirAIsBeforeAnythingIsAskedOfThem() {
         let facts = Facts(somebodyIsHere: true, hasVoices: true)
-        #expect(walk(FirstMinute(facts), facts, then: allows) == [.hello, .hi, .hands, .eyes, .ears, .voice, .you, .ready, .round, .bye])
+        #expect(walk(FirstMinute(facts), facts, then: allows) == [.hello, .hi, .hands, .eyes, .voice, .you, .ready, .round, .bye])
     }
 
     @Test func whoWantsNoRoundIsDoneWhenTheLightsAreUp() {
-        let all = Facts(somebodyIsHere: true, agreed: true, hands: true, eyes: true, ears: true)
+        let all = Facts(somebodyIsHere: true, agreed: true, hands: true, eyes: true)
         #expect(walk(FirstMinute(all), all) == [.hello, .hi, .you, .ready, .bye])
-    }
-
-    @Test func theirVoiceIsTriedBeforeItGoesOn() {
-        var facts = Facts(somebodyIsHere: true), minute = FirstMinute(saved: "ears", facts)
-        (facts.ears, facts.isTrying) = (true, true)
-        minute.look(facts)
-        #expect(minute.beat == .ears)
-        facts.isTrying = false
-        minute.look(facts)
-        #expect(minute.beat == .you)
     }
 
     @Test func whenNobodyIsAtWorkOneIsCalledAndThenGreeted() {
@@ -55,7 +44,7 @@ import Testing
     }
 
     @Test func whatIsAllowedAlreadyIsNotAsked() {
-        let all = Facts(somebodyIsHere: true, agreed: true, hands: true, eyes: true, ears: true)
+        let all = Facts(somebodyIsHere: true, agreed: true, hands: true, eyes: true)
         #expect(walk(FirstMinute(all), all, then: allows) == [.hello, .hi, .you, .ready, .round, .bye])
         // The Mac allows it, but nobody was told yet who gets the pictures.
         var facts = all
@@ -65,12 +54,12 @@ import Testing
 
     @Test func laterLeavesOutWhatNeedsIt() {
         let nothing = Facts(somebodyIsHere: true)
-        #expect(walk(FirstMinute(nothing), nothing) == [.hello, .hi, .hands, .eyes, .ears, .you, .ready, .bye])
+        #expect(walk(FirstMinute(nothing), nothing) == [.hello, .hi, .hands, .eyes, .you, .ready, .bye])
     }
 
     @Test func afterMacOSClosedItItGoesOnWhereItWas() {
         #expect(FirstMinute(saved: "eyes", Facts(agreed: true, hands: true)).beat == .eyes)
-        #expect(FirstMinute(saved: "eyes", Facts(agreed: true, hands: true, eyes: true)).beat == .ears)
+        #expect(FirstMinute(saved: "eyes", Facts(agreed: true, hands: true, eyes: true)).beat == .you)
         // A word of an older version, or none: from the start.
         #expect(FirstMinute(saved: "permissions", Facts()).beat == .hello)
     }

@@ -86,6 +86,29 @@ public final class HandMarks: ObservableObject {
     /// You asked, so they may go.
     public func done() { goesAt = min(goesAt, now + numbers.lingers) }
 
+    /// A cursor shows how it is done, and no key is down: its loop means this, and nothing is read or looked at for it. Nil: it has shown it.
+    public func shows(_ thing: HandThing?) {
+        guard let thing else {
+            _ = letGo()
+            return done()
+        }
+        clear()
+        look = { _, tell in await tell(thing, nil) }
+        hold()
+    }
+
+    /// Something with a name in this part of a screen, to show it on. Nil: there is nothing, or the person hasn't said yet that their screen
+    /// may be seen.
+    public nonisolated static func something(in part: CGRect, mayLook: Bool = ScreenConsent.isGiven) async -> HandThing? {
+        guard mayLook, let screen = Displays.containing(CGPoint(x: part.midX, y: part.midY)) else { return nil }
+        let all = AXSearch.screen(mapping: Displays.mapping(for: screen)) { !PasswordManagers.among([$0]).isEmpty }.elements
+        return HandSight.best(of: all.compactMap { one in
+            guard let name = one.info.title ?? one.info.label ?? (one.info.role == kAXStaticTextRole ? one.info.value : nil), one.snapshot.frame.count == 4 else { return nil }
+            let frame = one.snapshot.frame
+            return HandThing(rect: CGRect(x: frame[0], y: frame[1], width: frame[2], height: frame[3]), names: [name.split(whereSeparator: \.isWhitespace).joined(separator: " ")])
+        }, on: part)
+    }
+
     /// Once a frame. Costs nothing while the key is up and nothing is circled. `pressed`: you drag something, so you don't circle.
     /// `isOpen`: a card is open to ask about it.
     public func step(pointer: CGPoint, pressed: Bool, isOpen: Bool, now: Double) {
@@ -216,28 +239,31 @@ public final class HandMarks: ObservableObject {
     }
 }
 
-/// Your ink on one screen, in the colour you chose for your Mac. Nothing here takes a click.
-struct HandMarksView: View {
+/// Ink on one screen: yours, in the colour you chose for your Mac, or that of a cursor that shows how it is done. Nothing here takes a click.
+public struct HandMarksView: View {
     @ObservedObject var hand: HandMarks
     /// This screen, in the points all screens share.
     let screen: CGRect
+    let colour: Color
 
     @Environment(\.macLook) private var look
 
-    var body: some View {
+    public init(hand: HandMarks, screen: CGRect, colour: Color = .accentColor) { (self.hand, self.screen, self.colour) = (hand, screen, colour) }
+
+    public var body: some View {
         let here = CGPoint(x: -screen.minX, y: -screen.minY)
         ZStack(alignment: .topLeading) {
             Color.clear
             if let ink = hand.ink, ink.bounds.intersects(screen) {
-                MarkInk(ink.moved(by: here), colour: .accentColor)
+                MarkInk(ink.moved(by: here), colour: colour)
             }
             ForEach(hand.rings.filter { $0.ink.bounds.intersects(screen) }) { ring in
-                MarkInk(ring.ink.moved(by: here), colour: .accentColor)
+                MarkInk(ring.ink.moved(by: here), colour: colour)
                     .accessibilityElement()
                     .accessibilityLabel("You circled \(ring.thing.name.isEmpty ? "a part of the screen" : ring.thing.name)")
                     .transition(.opacity)
                 if hand.isHeld, let at = ring.words {
-                    MarkLabel(ring.thing.name, colour: .accentColor)
+                    MarkLabel(ring.thing.name, colour: colour)
                         .offset(x: at.x + here.x, y: at.y + here.y)
                         .transition(.opacity)
                 }

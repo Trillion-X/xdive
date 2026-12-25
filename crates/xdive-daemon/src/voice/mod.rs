@@ -173,6 +173,19 @@ pub struct HeardUtterance {
     number: u64,
 }
 
+impl HeardUtterance {
+    /// It stands in this message, and they don't have it yet. "ok" doesn't stand in "Look at this book". A message leaves out empty lines
+    /// and cuts a very long one short, so only the words count, and of a long line its beginning.
+    fn is_new_in(&self, message: &str, who: &str) -> bool {
+        let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let (message, line) = (words(message), words(&self.text));
+        let begins = line.char_indices().nth(400).map_or(&line[..], |(at, _)| &line[..at]);
+        let ends_here = |beside: Option<char>| !beside.is_some_and(char::is_alphanumeric);
+        let is_all_of_it = |at: usize| ends_here(message[..at].chars().next_back()) && (begins.len() < line.len() || ends_here(message[at + begins.len()..].chars().next()));
+        self.waits_for.iter().any(|other| other.eq_ignore_ascii_case(who)) && message.match_indices(begins).any(|(at, _)| is_all_of_it(at))
+    }
+}
+
 #[derive(Default)]
 struct HeardLines {
     lines: VecDeque<HeardUtterance>,
@@ -1247,14 +1260,15 @@ impl VoiceRuntime {
         !self.heard.lock().unwrap().listening.is_empty()
     }
 
-    /// `send` gives somebody everything up to now as a message, and says whether it went well. They have read it from the start: when they
-    /// listen while they still answer, they hear what comes next. When it fails, it waits for them again.
-    pub fn send_as_message<T>(&self, who: &str, send: impl FnOnce() -> (T, bool)) -> T {
+    /// `send` gives somebody this message, and says whether it went well. What is in it they have read from the start: when they listen
+    /// while they still answer, they hear what comes next. When it fails, it waits for them again. What was said since it was put
+    /// together isn't in it, and comes with the next one.
+    pub fn send_as_message<T>(&self, who: &str, message: &str, send: impl FnOnce() -> (T, bool)) -> T {
         let is_who = |other: &String| other.eq_ignore_ascii_case(who);
         let mut read = Vec::new();
         {
             let mut heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
-            for line in heard.lines.iter_mut().filter(|line| line.waits_for.iter().any(is_who)) {
+            for line in heard.lines.iter_mut().filter(|line| line.is_new_in(message, who)) {
                 line.waits_for.retain(|other| !is_who(other));
                 read.push(line.clone());
             }
@@ -1277,10 +1291,9 @@ impl VoiceRuntime {
         sent
     }
 
-    /// Whether something was said to them that they have neither heard nor read.
-    pub fn waits_for(&self, who: &str) -> bool {
-        let heard = self.heard.lock().unwrap_or_else(|e| e.into_inner());
-        heard.lines.iter().any(|line| line.waits_for.iter().any(|other| other.eq_ignore_ascii_case(who)))
+    /// Whether something in this message is new to them: they have neither heard nor read it.
+    pub fn is_news(&self, who: &str, message: &str) -> bool {
+        self.heard.lock().unwrap_or_else(|e| e.into_inner()).lines.iter().any(|line| line.is_new_in(message, who))
     }
 
     /// Pure voice I/O settings persisted in `~/.xdive/voice-config.json`
@@ -1731,11 +1744,12 @@ mod voice_stack_tests {
         assert!(heard.saturating_duration_since(said) < Duration::from_secs(5));
 
         // What comes as a message is not heard again, not even while they still answer it. What is said meanwhile is.
-        let sent = rt.send_as_message("T3:one", || {
-            assert_eq!((hear(&["t3:one"]), rt.waits_for("t3:one")), (None, false));
+        let next = "[voice] meanwhile";
+        let sent = rt.send_as_message("T3:one", "[voice] and this", || {
+            assert_eq!((hear(&["t3:one"]), rt.is_news("t3:one", "[voice] and this")), (None, false));
             rt.enqueue_heard_line("meanwhile", &both);
-            assert!(rt.waits_for("T3:one"));
-            assert_eq!((hear(&["t3:one"]).as_deref(), rt.waits_for("t3:one")), (Some("meanwhile"), false), "and then there is nothing left to send them");
+            assert!(rt.is_news("T3:one", next));
+            assert_eq!((hear(&["t3:one"]).as_deref(), rt.is_news("t3:one", next)), (Some("meanwhile"), false), "and then there is nothing left to send them");
             ("sent", true)
         });
         assert_eq!((sent, hear(&["t3:one"])), ("sent", None));
@@ -1746,12 +1760,25 @@ mod voice_stack_tests {
             rt.enqueue_heard_line(line, &both);
         }
         assert_eq!(hear(&["t3:two"]).as_deref(), Some("first"));
-        rt.send_as_message("t3:one", || {
+        rt.send_as_message("t3:one", "[coalesced 2 turns over 1.3s]\n[+0.0s] [voice] first\n[+1.3s] [voice] second", || {
             rt.enqueue_heard_line("third", &both);
             ((), false)
         });
         assert_eq!([(); 4].map(|()| hear(&["t3:one"])), [Some("first"), Some("second"), Some("third"), None].map(|line| line.map(String::from)));
         assert_eq!([(); 3].map(|()| hear(&["t3:two"])), [Some("second"), Some("third"), None].map(|line| line.map(String::from)));
+
+        // What is said between putting a message together and sending it isn't in it. It comes with the next one, or they hear it.
+        for line in ["Look at this book.", "ok", "Which one?"] {
+            rt.enqueue_heard_line(line, &both[..1]);
+        }
+        rt.send_as_message("t3:one", "[voice] Look at this book.", || ((), true));
+        assert!(rt.is_news("t3:one", "[coalesced 2 turns over 0.4s]\n[+0.0s] [voice] ok\n[+0.4s] [voice] Which one?"));
+        assert_eq!([(); 3].map(|()| hear(&["t3:one"])), [Some("ok"), Some("Which one?"), None].map(|line| line.map(String::from)));
+        // A message leaves out empty lines, and ends a very long one early. They have read it all the same.
+        let long = format!("Read this:\n\n\n\n{}", "word ".repeat(3000));
+        rt.enqueue_heard_line(&long, &both[..1]);
+        rt.send_as_message("t3:one", &format!("[voice] Read this:\n\n{}…", "word ".repeat(1500)), || ((), true));
+        assert_eq!(hear(&["t3:one"]), None);
         assert!(rt.hear(&["t3:one".to_string()], Duration::from_secs(20), || true).is_none(), "it stops when it is told to");
         let _ = fs::remove_dir_all(&tmp);
     }

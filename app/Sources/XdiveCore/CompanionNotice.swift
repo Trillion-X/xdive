@@ -128,6 +128,13 @@ public struct CompanionNotice: Equatable, Sendable {
                 + ". Check Settings > Brain, or ask again to try once more.")
     }
 
+    // MARK: - The yes
+
+    /// They said "Later" when xdive asked whether AIs may see the screen.
+    public static let nothingSent = CompanionNotice(
+        short: "Nothing was sent",
+        full: "You said later, so nothing was sent. Try again whenever you like.")
+
     // MARK: - Live
 
     /// Live was refused because the voice stays on this Mac. Names what keeps

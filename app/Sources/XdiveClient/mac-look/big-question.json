@@ -6,7 +6,7 @@
   "lineGap": 0.04,
   "long": 110,
   "sizes": {
-    "stage": { "title": 58, "text": 21, "longText": 18, "note": 15, "wide": 700, "longWide": 760, "thingGap": 0, "textGap": 14, "noteGap": 10, "choiceGap": 20, "buttonsGap": 24, "buttonGap": 10, "lineSpacing": 3, "shadow": 14 },
+    "stage": { "title": 58, "text": 27, "longText": 24, "note": 19, "wide": 860, "longWide": 920, "thingGap": 0, "textGap": 16, "noteGap": 12, "choiceGap": 20, "buttonsGap": 28, "buttonGap": 10, "lineSpacing": 4, "shadow": 14 },
     "window": { "title": 34, "text": 15, "longText": 14, "note": 12.5, "wide": 380, "longWide": 430, "thingGap": 22, "textGap": 10, "noteGap": 8, "choiceGap": 18, "buttonsGap": 26, "buttonGap": 8, "lineSpacing": 3, "shadow": 0 }
   },
   "ink": "#FFFFFF",

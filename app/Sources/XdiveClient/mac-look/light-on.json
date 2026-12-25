@@ -1,0 +1,22 @@
+{
+  "_about": "Light on one thing while everything else goes dark and soft: LightOn, on the Mac and on the web (tools/ui/show/light-on). `dark` lies over everything else, `blur` is how soft that gets, in points. `edge` is how far it takes, going out from the thing, until it is all dark, and `stops` say how it gets there: location 0 is the edge of the thing, value 1 is all dark and all blurred. `around` is the room that stays clear around the thing, `corner` how round it is when nobody says (rounder than the room around it would darken a square thing's own corners). A thing with one part in it that fills it to `within` so many points takes the corners of that part. `glide` takes the light to the next thing, `arrive` and `leave` bring it and take it away. `mac`: over the desktop macOS blurs with a material that is a little dark of its own, and `dark` there is what lies over that; with Reduce Transparency the `dark` above counts.",
+  "dark": { "light": "#0A0A0C@0.60", "dark": "#0A0A0C@0.74" },
+  "blur": 12,
+  "edge": 110,
+  "stops": [
+    { "location": 0, "value": 0 },
+    { "location": 0.04, "value": 0.26 },
+    { "location": 0.12, "value": 0.66 },
+    { "location": 0.25, "value": 0.87 },
+    { "location": 0.45, "value": 0.96 },
+    { "location": 0.7, "value": 0.99 },
+    { "location": 1, "value": 1 }
+  ],
+  "around": 0,
+  "corner": 0,
+  "within": 6,
+  "glide": { "curve": { "x1": 0.32, "y1": 0.72, "x2": 0, "y2": 1, "seconds": 0.6 } },
+  "arrive": { "curve": { "x1": 0.22, "y1": 1, "x2": 0.36, "y2": 1, "seconds": 0.5 } },
+  "leave": { "curve": { "x1": 0.4, "y1": 0, "x2": 1, "y2": 1, "seconds": 0.28 } },
+  "mac": { "dark": { "light": "#0A0A0C@0.45", "dark": "#0A0A0C@0.45" } }
+}

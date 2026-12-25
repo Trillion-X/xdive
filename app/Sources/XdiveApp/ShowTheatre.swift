@@ -24,6 +24,8 @@ import XdiveCore
     private let guide: FirstMinuteGuide
     private let isCalm: Bool
     private let floor: ShowFloor
+    /// The other screens, which go dark with it.
+    private var others: [(floor: ShowFloor, frame: CGRect)] = []
     private let screen: NSScreen
     /// The screen it plays on.
     var display: CGDirectDisplayID? { (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value }
@@ -88,8 +90,9 @@ import XdiveCore
                 window.contentView = floor
                 window.onPress = { [weak self] in self?.press() }
             } else {
-                window.backgroundColor = .black
-                window.ignoresMouseEvents = true
+                let other = ShowFloor(on: one, nil)
+                others.append((other, OwnControls.shared(one.frame)))
+                (window.contentView, window.ignoresMouseEvents) = (other, true)
             }
             windows.append(window)
         }
@@ -136,7 +139,7 @@ import XdiveCore
     }
 
     private func open() {
-        windows.dropFirst().forEach { $0.alphaValue = 0; $0.orderFrontRegardless() }
+        windows.dropFirst().forEach { $0.orderFrontRegardless() }
         NSApp.activate()
         windows.first?.makeKeyAndOrderFront(nil)
         let link = windows.first?.contentView?.displayLink(target: self, selector: #selector(frame(_:)))
@@ -174,7 +177,11 @@ import XdiveCore
             // A Mac without a graphics card, like one inside another computer: dark all the same, so that every word can be read.
             floor.layer?.backgroundColor = CGColor(gray: 0, alpha: picture.light.dark)
         }
-        windows.dropFirst().forEach { $0.alphaValue = picture.light.dark }
+        if let steps { floor.dark.show(steps.soft, in: CGRect(origin: corner, size: stage.size), atLeast: steps.light.dark, shade: steps.shade) }
+        for other in others {
+            other.floor.layer?.backgroundColor = CGColor(gray: 0, alpha: picture.light.dark)
+            if let steps { other.floor.dark.show(steps.soft, in: other.frame, atLeast: steps.light.dark, shade: steps.shade) }
+        }
         if let ends = steps?.ends, now > ends { end() }
     }
 
@@ -218,14 +225,14 @@ import XdiveCore
 
     private func beginSteps(isLit: Bool, at now: Double) {
         guard steps == nil, let window = windows.first else { return }
-        steps = StepsLight(after: rest(at: now), isLit: isLit)
+        steps = StepsLight(after: rest(at: now), isLit: isLit, isCalm: isCalm)
         model.part = .isOver
         // From here on the keys are for what stands there. Esc is "later".
         window.onPress = nil
         window.onCancel = { [weak self] in self?.guide.goOn() }
         windows.forEach { $0.level = Self.below }
         sound.play(.under, at: now + (isLit ? 1.5 : 0.2), again: true, level: 0)
-        sound.bring(.under, to: 0.6, over: 5)
+        sound.bring(.under, to: Float(guide.look.music.alone), over: 5)
         onSteps?()
     }
 
@@ -239,9 +246,9 @@ import XdiveCore
         steps?.go(to: .init(guide, after: picture, show, places, at: isCalm ? nil : Date.timeIntervalSinceReferenceDate, onStage: onStage), at: now, by: passed, home: home, unit: stage.unit)
         steps?.paint(&picture, at: now)
         // What macOS puts there is theirs to click, and an AI that speaks is heard over the music.
-        let isAsked = !guide.macWindows.isEmpty, speaks = guide.speaks != nil || (guide.somebody != nil && guide.world.somebody?.says != nil)
+        let isAsked = !guide.macWindows.isEmpty, speaks = guide.speaks != nil || (guide.somebody != nil && guide.world.somebody?.isSpeaking == true)
         if let window = windows.first, window.ignoresMouseEvents != isAsked { window.ignoresMouseEvents = isAsked }
-        if steps?.rises == nil { sound.bring(.under, to: speaks ? 0.18 : 0.6, over: 0.8) }
+        if steps?.rises == nil { sound.bring(.under, to: Float(speaks ? guide.look.music.voice : guide.look.music.alone), over: 0.8) }
         if guide.card?.id != lastCard {
             // Back from Settings, or from an answer: the keys are the stage's again.
             if guide.card?.isOnStage == true, !guide.world.isWriting { NSApp.activate(); windows.first?.makeKey() }
@@ -298,9 +305,9 @@ import XdiveCore
     }
 }
 
-/// The whole of one screen, for the light to fall on.
+/// The whole of one screen: the dark with the light on one thing (`LightOn`), and over it the paper the lamp and the rings are drawn on.
 final class ShowFloor: NSView {
-    let paper = CAMetalLayer()
+    let dark = LightOnView(), paper = CAMetalLayer()
 
     @MainActor init(on screen: NSScreen, _ light: ShowLight?) {
         super.init(frame: NSRect(origin: .zero, size: screen.frame.size))
@@ -309,7 +316,13 @@ final class ShowFloor: NSView {
         (paper.device, paper.pixelFormat, paper.isOpaque, paper.frame) = (light?.device, ShowLight.onScreen, false, bounds)
         (paper.wantsExtendedDynamicRangeContent, paper.colorspace) = (true, CGColorSpace(name: CGColorSpace.extendedSRGB))
         (paper.contentsScale, paper.drawableSize) = (scale, CGSize(width: frame.width * scale, height: frame.height * scale))
-        layer?.addSublayer(paper)
+        let page = NSView(frame: bounds)
+        page.wantsLayer = true
+        page.layer?.addSublayer(paper)
+        for one in [dark, page] {
+            (one.frame, one.autoresizingMask) = (bounds, [.width, .height])
+            addSubview(one)
+        }
     }
 
     required init?(coder: NSCoder) { nil }

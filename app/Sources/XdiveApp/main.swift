@@ -123,6 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var popoverHostController: NSHostingController<AnyView>?
     private let popoverAnchor = PopoverAnchorState()
     private var popoverMonitors: [Any] = []
+    private var iconPresses: Any?
     private var popoverSpaceObserver: NSObjectProtocol?
     private var popoverMoveObserver: NSObjectProtocol?
     private var screenParamsObserver: NSObjectProtocol?
@@ -140,6 +141,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var stepBack: StepBack?
     private var firstMinute: (guide: FirstMinuteGuide, window: GuideWindow, looks: Looks)?
     private var theatre: ShowTheatre?
+    /// The first minute asks for this itself, in a step of its own.
+    @MainActor private lazy var askToSee = AskToSee(state: state, isOnStage: { [weak self] in self?.firstMinute != nil }, comes: { [weak self] in self?.closePopover() })
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
     private var shownPopover: NSWindow? { popoverPanel.flatMap { $0.isVisible ? $0 : nil } }
     var windows: [String: NSWindow] = [:]
@@ -270,9 +273,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         item.button?.image = StatusIcon.image(running: false)
         item.button?.target = self
         item.button?.action = #selector(togglePopover)
-        item.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
+        item.button?.sendAction(on: [.leftMouseDown, .rightMouseUp])
         item.button?.setAccessibilityLabel("xdive")
         statusItem = item
+        // On a screen that isn't in use macOS shows a copy of the icon, and brings the icon itself only while the first click there goes on.
+        // The press comes here all the same, but it lies beside the button. So it is heard here. With ⌘ down it is macOS's: it moves icons.
+        iconPresses = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] press in
+            guard let self, let icon = self.statusItem?.button?.window, let pressed = press.window, type(of: pressed) == type(of: icon), !press.modifierFlags.contains(.command) else { return press }
+            self.iconPressed(press)
+            return nil
+        }
 
         state.overlay.model.visible = state.showFloatingVoiceOrb
         state.overlay.model.followPointer = state.followCursor
@@ -285,8 +295,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 // Published emits before the properties are set.
                 DispatchQueue.main.async { self?.refreshIndicator() }
             }
-        // The first minute asks for this itself, in a step of its own.
-        state.showDisclosure = { [weak self] in if self?.firstMinute == nil { self?.show("disclosure") } }
+        state.showDisclosure = { [weak self] in MainActor.assumeIsolated { _ = self?.askToSee.ask() } }
         state.showMeRound = { [weak self] in
             self?.windows["settings"]?.close()
             MainActor.assumeIsolated { self?.beginFirstMinute() }
@@ -395,7 +404,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         theatre?.end()
         firstMinute?.looks.end()
         firstMinute?.window.end()
-        let world = FirstMinuteInApp(state: state, icon: { [weak self] in self?.statusItemButtonScreenFrame() }, popover: { [weak self] in self?.shownPopover })
+        askToSee.close()
+        let world = FirstMinuteInApp(state: state, icon: { [weak self] in self?.statusItemButtonScreenFrame() }, popover: { [weak self] in self?.shownPopover }, close: { [weak self] in self?.closePopover() })
         let guide = FirstMinuteGuide(world: world, saved: beat), window = GuideWindow(guide.pointer), looks = Looks()
         world.tell(guide)
         world.window = { [weak window] in window }
@@ -415,9 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             looks.begin {
                 guide.look()
                 if state?.tours.running == nil { window.lie(guide.stage == nil ? .byDay : .overTheDark) }
-                guard case .keys? = guide.card?.shows else { return guide.minute.beat == .hi ? guide.look.seconds.looks / 4 : guide.look.seconds.looks }
-                guide.keysAre(NSEvent.modifierFlags)
-                return 0.05
+                return guide.minute.beat == .hi ? guide.look.seconds.looks / 4 : guide.look.seconds.looks
             }
         }
         theatre.onEnd = { [weak self, weak theatre] in if self?.theatre === theatre { self?.theatre = nil } }
@@ -1373,9 +1381,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    @objc func togglePopover() {
+    @objc func togglePopover() { iconPressed(NSApp.currentEvent) }
+
+    private func iconPressed(_ click: NSEvent?) {
         guard statusItem?.button != nil else { return }
-        if let e = NSApp.currentEvent, e.type == .rightMouseUp || e.modifierFlags.contains(.control) {
+        if let click, click.type == .rightMouseUp || click.modifierFlags.contains(.control) {
             closePopover()
             if let icon = statusItemButtonScreenFrame(), let screen = menuBarScreen {
                 statusMenu().popUp(positioning: nil, at: StatusIcon.menuPlace(under: icon, visible: screen.visibleFrame), in: nil)
@@ -1387,6 +1397,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else if let p = commandPanel, p.isVisible {
             p.close()
         } else {
+            // It opens where it was clicked. macOS says so only a moment later.
+            if shownOn == nil, click?.type == .leftMouseDown { shownOn = Displays.containing(Displays.pointer)?.id }
             showCommandBox()
         }
     }
@@ -1564,17 +1576,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func show(_ name: String) {
         closePopover()
-        openWindow(name) { [weak self] in
-            self?.windows[name]?.close()
-            if name != "disclosure" { self?.state.connect() }  // accepting connects by itself
-        }
+        openWindow(name)
     }
 
     /// Brings a window forward, or makes it in the middle of the screen the first time.
     private func openWindow(
         _ name: String,
-        initialSettingsPane: SettingsView.Pane = .general,
-        done: @escaping () -> Void = {}
+        initialSettingsPane: SettingsView.Pane = .general
     ) {
         let w: NSWindow
         if let existing = windows[name] {
@@ -1584,8 +1592,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 name,
                 state: state,
                 initialSettingsPane: initialSettingsPane,
-                settingsNavigation: settingsNavigation,
-                done: done
+                settingsNavigation: settingsNavigation
             )
             w.isReleasedWhenClosed = false
             w.center()
@@ -1616,7 +1623,6 @@ enum AppWindows {
     static let frames: [String: Frame] = [
         "screen:xdive/settings": .settings,
         "screen:xdive/history": .settings,
-        "screen:xdive/disclosure": Frame(title: "What xdive sends"),
         "screen:xdive/default-window": Frame(),
     ]
 
@@ -1637,8 +1643,7 @@ enum AppWindows {
         _ name: String,
         state: AppState,
         initialSettingsPane: SettingsView.Pane = .general,
-        settingsNavigation: SettingsNavigationState? = nil,
-        done: @escaping () -> Void = {}
+        settingsNavigation: SettingsNavigationState? = nil
     ) -> NSWindow {
         let named = "screen:xdive/\(name)"
         let address = frames[named] == nil ? "screen:xdive/default-window" : named
@@ -1649,7 +1654,6 @@ enum AppWindows {
                 SettingsView(state: state, initialPane: initialSettingsPane, navigation: settingsNavigation)
             }
             screens.finished("screen:xdive/history") { SettingsView(state: state, initialPane: .history) }
-            screens.finished("screen:xdive/disclosure") { DisclosureView(state: state, done: done) }
             screens.finished("screen:xdive/default-window") { PopoverView(state: state, showArrow: false).background(P.surface) }
             return NSHostingController(rootView: screens.view(address))
         }

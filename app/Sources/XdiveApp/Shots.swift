@@ -130,6 +130,17 @@ enum Shots {
                 save(picture.map(NSBitmapImageRep.init(cgImage:)), to: card == "all" ? out.appendingPathComponent("\(one).png") : out)
             }
             exit(0)
+        case _ where name.hasPrefix("ask-to-see"):
+            // The question in small: ask-to-see (the first time), -new (one more company), -app (only one app, none picked), -picked and
+            // -long (three companies at once).
+            let how = name.dropFirst("ask-to-see".count)
+            state.status = .off
+            state.consent = .init(accepted: how == "-new" ? ["OpenAI"] : how == "-long" ? [] : nil)
+            state.brainReportsSpecs = ["anthropic:claude-opus-5-6", "openrouter:google/gemini-3.1-flash-lite"].suffix(how == "-long" ? 2 : 0) + (how == "-new" ? ["anthropic:claude-opus-5-6"] : [])
+            let question = AskToSee(state: state)
+            if ["-app", "-picked"].contains(how) { (question.capture, question.app) = (.app, how == "-picked" ? "Safari" : "") }
+            draw(AskToSeeView(question: question, state: state, isStill: true)
+                .shadow(color: .black.opacity(0.45), radius: 30, y: 16).padding(64).background(isDark ? srgb(0x1B1D22) : srgb(0xC9D3DE)))
         case "tours":
             // Every step of the tours in `--rows` (crates/xdive-daemon/read-data/tours.json), into the folder `--out`.
             let rows = option("--rows").flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["tours"] as? [[String: Any]] ?? []

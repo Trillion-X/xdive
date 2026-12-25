@@ -1155,6 +1155,18 @@ extension Trait where Self == HeldMotion {
         #expect(day.cursors.look(of: "chat-Ada").colour == ada.colour && day.cursors.look(of: "present:Neon").name == "Neon")
     }
 
+    /// By its chat while it works, by its name when it rests. For you it is the same one.
+    @Test func anAIKeepsItsColourWhenItIsCalledByAnotherId() throws {
+        let day = try Day()
+        for name in ["Faye", "Ada", "Neon", "Kai", "Juno"] {
+            let colours = ["e373bdaf-555f-469b", "present:\(name)"].map { id in
+                day.cursors.know([ActorSeen(id: id, name: name, voice: nil, working_on: nil, speaking: false)], connected: [])
+                return day.cursors.look(of: id).colour
+            }
+            #expect(colours[0] == colours[1], "\(name)")
+        }
+    }
+
     /// You are asked to click it, so it waits for you: done, silent, or without a trace of its work. After that it goes as always.
     @Test func whomYouAreAskedToClickWaitsForYou() throws {
         let day = try Day()
@@ -1163,7 +1175,7 @@ extension Trait where Self == HeldMotion {
         day.cursors.keep("present:Ada")
         day.pass(60)
         let ada = try #require(day["Ada"])
-        #expect(ada.here && ada.says == nil && ada.word.isEmpty && ada.status != .needsYou)
+        #expect(ada.here && ada.says == "Hi Sam!" && !day.cursors.isSaying(ada) && ada.word.isEmpty && ada.status != .needsYou, "what it said waits with it")
         day.cursors.settings.lay(["all": .init(show: CursorSettings.Show.none), "present:Ada": .init(show: .all, parts: [.arrow, .face, .name, .news], size: 2.4, place: CGPoint(x: 400, y: 300))], by: "a stage")
         day.pass(3)
         #expect(ada.place.tip == CGPoint(x: 400, y: 300) && ada.size == 2.4)
@@ -1173,9 +1185,10 @@ extension Trait where Self == HeldMotion {
         #expect(day.cursors.takesClicks != nil)
         day.pointer = CGPoint(x: 20, y: 980)
         // What it does now that you wrote to it is told as always.
+        day.cursors.answered("present:Ada")
         day.hear(Day.row("Ada", "Thinking", kind: "think", step: 5000))
         day.pass(3)
-        #expect(ada.word == "Thinking")
+        #expect(ada.says == nil && ada.word == "Thinking")
         day.hear(Day.row("Ada", "Done", state: "finished", step: 9000))
         day.cursors.keep(nil)
         day.cursors.settings.lift("a stage")
@@ -1186,6 +1199,29 @@ extension Trait where Self == HeldMotion {
         day.cursors.settings.lay(["present:Neon": .init(place: CGPoint(x: 500, y: 300))], by: "a stage")
         day.pass(20)
         #expect(day["Neon"]?.here == true && day["Neon"]?.place.tip == CGPoint(x: 500, y: 300))
+    }
+
+    /// The card of a tour stands beside it, and you are about to press that: it goes nowhere, though it needs you, and its words stay.
+    @Test func whomSomethingStandsBesideHoldsStill() throws {
+        let day = try Day()
+        day.pointer = CGPoint(x: 500, y: 500)
+        day.hear(Day.row("Ada"))
+        day.cursors.say("It is done. Shall I go on?", by: "present:Ada", now: day.now)
+        day.pass(2)
+        let ada = try #require(day["Ada"]), there = ada.place.tip
+        day.cursors.keep("present:Ada", still: true)
+        day.hear(Day.row("Ada", "Needs you", state: "needs-you", kind: "ask", step: 1))
+        for _ in 0..<30 {
+            day.pass(1)
+            #expect(ada.place.tip == there && ada.says != nil)
+        }
+        day.cursors.keep(nil)
+        day.pass(1)
+        #expect(ada.says == nil)
+        // Without that it comes to you.
+        day.hear(Day.row("Ada", "Needs you again", state: "needs-you", kind: "ask", step: 40000))
+        day.pass(3)
+        #expect(ada.place.tip != there)
     }
 
     @Test func aFriendCannotMoveYourAI() throws {

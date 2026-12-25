@@ -220,10 +220,16 @@ public enum Disclosure {
         }
     }
 
-    /// What the person agrees to before an AI sees anything here: where that goes, and who gets something from xdive itself.
-    public static func toAgree(recipients: [String], voiceLocal: Bool) -> String {
-        "An AI sees your screen only when it looks, and what it sees goes to the company behind it. "
-            + (recipients.isEmpty ? "Your voice stays on this Mac." : firstRun(recipients: recipients, voiceLocal: voiceLocal))
+    /// What the person agrees to before an AI sees anything here: where that goes, and who gets something from xdive itself. With only
+    /// one app (`capture`) it says which, and until one is picked what that choice means.
+    public static func toAgree(recipients: [String], voiceLocal: Bool, capture: CaptureMode = .screen, app: String? = nil) -> String {
+        let looks = "An AI sees your screen only when it looks, and what it sees goes to the company behind it."
+        guard capture == .app else {
+            return recipients.isEmpty ? looks : looks + " " + firstRun(recipients: recipients, voiceLocal: voiceLocal)
+        }
+        guard let app, !app.isEmpty else { return looks + " " + privateModeHint }
+        let sends = indicator(capture: .app, targetApp: app, recipients: recipients, active: false, voiceLocal: voiceLocal) + "."
+        return looks + " " + sends + (recipients.isEmpty || voiceLocal ? "" : " Your voice goes there too.")
     }
 
     /// The first-run screen, shown once before any frame is sent. With
@@ -295,7 +301,7 @@ public enum Disclosure {
             accepted != nil && unaccepted(recipients).isEmpty
         }
 
-        /// "I understand": the accepted set grows to include `recipients`.
+        /// "Allow": the accepted set grows to include `recipients`.
         public mutating func accept(_ recipients: [String]) {
             accepted = (accepted ?? []).union(recipients)
         }
@@ -317,7 +323,7 @@ public enum Disclosure {
         new.isEmpty ? nil : "New since you last agreed: \(list(new))."
     }
 
-    /// The line under it, next to the Private mode link.
+    /// What sharing only one app means, until one is picked.
     public static let privateModeHint = "Private mode sends only the windows of one app you pick."
 
     /// The menu-bar line. While xdive works on something (a task, push to

@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import Metal
 import QuartzCore
 import simd
@@ -11,13 +12,13 @@ import XdiveCore
         var size = SIMD4<Float>(), house = SIMD4<Float>(), lamp = SIMD4<Float>(), pool = SIMD4<Float>(), mark = SIMD4<Float>()
         var upperAt = SIMD4<Float>(), lowerAt = SIMD4<Float>()
         var upperTurn = matrix_identity_float4x4, lowerTurn = matrix_identity_float4x4
-        var eye = SIMD4<Float>(), looks = SIMD4<Float>(), counts = SIMD4<Int32>(), more = SIMD4<Int32>()
+        var eye = SIMD4<Float>(), looks = SIMD4<Float>(), counts = SIMD4<Int32>()
     }
     private struct Two { var at = SIMD4<Float>(), more = SIMD4<Float>() }
 
     /// Half the height the hall's camera sees at a distance of one.
     nonisolated static let view = 0.325
-    nonisolated static let most = (glows: 12, windows: 14, rings: 6, screens: 8, opens: 4)
+    nonisolated static let most = (glows: 12, windows: 14, rings: 6, screens: 8)
 
     let device: MTLDevice
     private let queue: MTLCommandQueue
@@ -82,24 +83,21 @@ import XdiveCore
         buffer.commit()
     }
 
-    /// The same moment as a picture with a clear ground, for a file.
-    func picture(_ now: ShowNow, scale: CGFloat, samples: Int = 4) -> CGImage? {
+    /// The same moment over a picture of a screen, for a file. As on a screen, light that covers nothing brightens what is under it.
+    func picture(_ now: ShowNow, over page: CGImage, scale: CGFloat) -> CGImage? {
         let (wide, high) = (Int(now.stage.size.width * scale), Int(now.stage.size.height * scale))
         let how = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba32Float, width: wide, height: high, mipmapped: false)
         how.usage = [.renderTarget, .shaderRead]
         how.storageMode = .shared
-        guard let paper = device.makeTexture(descriptor: how), let buffer = queue.makeCommandBuffer() else { return nil }
-        encode(now, into: paper, with: inPicture, buffer, scale: scale, above: 1, samples: samples)
+        guard let paper = device.makeTexture(descriptor: how), let buffer = queue.makeCommandBuffer(), let space = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        encode(now, into: paper, with: inPicture, buffer, scale: scale, above: 1, samples: 4)
         buffer.commit()
         buffer.waitUntilCompleted()
         var light = [Float](repeating: 0, count: wide * high * 4)
         paper.getBytes(&light, bytesPerRow: wide * 16, from: MTLRegionMake2D(0, 0, wide, high), mipmapLevel: 0)
-        // Light without cover stays as it is: colour may be more than its alpha, and lying over a picture it brightens it.
-        let data = light.withUnsafeBytes { Data($0) } as CFData
-        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let from = CGDataProvider(data: data) else { return nil }
-        return CGImage(width: wide, height: high, bitsPerComponent: 32, bitsPerPixel: 128, bytesPerRow: wide * 16, space: space,
-                       bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder32Little.rawValue),
-                       provider: from, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+        // Core Graphics leaves out light without cover. Core Image keeps it, and mixes as a screen does when it works in the screen's own numbers.
+        let over = CIImage(bitmapData: light.withUnsafeBytes { Data($0) }, bytesPerRow: wide * 16, size: CGSize(width: wide, height: high), format: .RGBAf, colorSpace: space), under = CIImage(cgImage: page)
+        return CIContext(options: [.workingColorSpace: space]).createCGImage(over.composited(over: under), from: under.extent, format: .RGBA8, colorSpace: space)
     }
 
     private func encode(_ now: ShowNow, into paper: MTLTexture, with pipeline: MTLRenderPipelineState, _ buffer: MTLCommandBuffer, scale: CGFloat, above: Double, samples: Int) {
@@ -143,25 +141,18 @@ import XdiveCore
                 Two(at: SIMD4(Float($0.at.x), Float($0.at.y), Float($0.at.z), Float($0.yaw)), more: SIMD4(Float($0.half.width), Float($0.half.height), Float($0.lit), Float($0.corner)))
             }
         }
-        var opens = now.opens.prefix(Self.most.opens).map { open -> Two in
-            let middle = at(CGPoint(x: open.frame.midX, y: open.frame.midY))
-            return Two(at: SIMD4(middle.0, middle.1, Float(open.frame.width / 2 * scale), Float(open.frame.height / 2 * scale)), more: SIMD4(Float(open.corner * scale), Float(open.strong), 0, 0))
-        }
         s.counts = SIMD4(Int32(glows.count), Int32(windows.count), Int32(rings.count), Int32(screens.count))
-        s.more.x = Int32(opens.count)
         // The shader's arrays are never empty.
         if glows.isEmpty { glows = [Two()] }
         if windows.isEmpty { windows = [SIMD4()] }
         if rings.isEmpty { rings = [Two()] }
         if screens.isEmpty { screens = [Two(at: SIMD4(), more: SIMD4(1, 1, 0, 0))] }
-        if opens.isEmpty { opens = [Two()] }
         pen.setRenderPipelineState(pipeline)
         pen.setFragmentBytes(&s, length: MemoryLayout<Stage>.stride, index: 0)
         pen.setFragmentBytes(glows, length: MemoryLayout<Two>.stride * glows.count, index: 1)
         pen.setFragmentBytes(windows, length: MemoryLayout<SIMD4<Float>>.stride * windows.count, index: 2)
         pen.setFragmentBytes(rings, length: MemoryLayout<Two>.stride * rings.count, index: 3)
         pen.setFragmentBytes(screens, length: MemoryLayout<Two>.stride * screens.count, index: 4)
-        pen.setFragmentBytes(opens, length: MemoryLayout<Two>.stride * opens.count, index: 5)
         for place in 0..<Self.most.screens { pen.setFragmentTexture(place < pictures.count ? pictures[place] : nothing, index: place) }
         pen.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         pen.endEncoding()
@@ -177,8 +168,6 @@ import XdiveCore
 /// Everything there is to see in one moment, ready to be drawn.
 struct ShowNow {
     struct Glow { var at: CGPoint, far: CGFloat, strong: Double, colour: SIMD3<Float> }
-    /// Something on the desktop that stays bright while the rest is dark.
-    struct Open: Equatable { var frame: CGRect, corner: CGFloat, strong: Double }
     struct HallNow {
         struct Screen { var who: String, at: SIMD3<Double>, half: CGSize, yaw, lit, corner: Double }
         /// How much of it is there: it comes and goes over the desktop it looks like.
@@ -209,7 +198,6 @@ struct ShowNow {
     var page: Show.PageNow?
     var ink: [Show.InkNow]
     var hall: HallNow?
-    var opens: [Open] = []
     /// What the person is called, and their own card while it is open.
     var name: String
     var you: Show.Card?

@@ -3267,8 +3267,7 @@ fn spawn_early_pause_worker(
                                         .filter(|t| state_exec.peer_supports_live_stream(t))
                                         .collect();
                                     if !stream_targets.is_empty() {
-                                        state_exec
-                                            .enqueue_heard_line(&text, &stream_targets);
+                                        state_exec.tell(&text, &stream_targets, None);
                                     }
                                     Ok(String::new())
                                 },

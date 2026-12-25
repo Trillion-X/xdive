@@ -170,16 +170,14 @@ private struct GazeCursorOverlayLeaf: View {
     }
 }
 
-/// Full-screen darkening + soft frosted spotlight calibration overlay matching the `goxdive.com`
-/// macOS desktop spotlight. Mounted inside the ONE existing click-through `OverlayPanel`
-/// (ZERO 2nd overlay window, ZERO dim layer & ZERO hit-test interference when `calibrationActive == false`).
+/// The light the eyes follow while they are measured: the shared light on one thing (`LightOn`), with the ring over it. Mounted inside
+/// the ONE existing click-through `OverlayPanel` (ZERO 2nd overlay window, ZERO dim layer & ZERO hit-test interference when
+/// `calibrationActive == false`).
 struct GazeCalibrationOverlayLeaf: View {
     @ObservedObject var gaze: GazeCursorState
     let size: CGSize
 
-    private static let veilColor = Color(red: 8.0 / 255.0, green: 10.0 / 255.0, blue: 14.0 / 255.0)
     private static let spotlightCyan = Color(red: 112.0 / 255.0, green: 226.0 / 255.0, blue: 255.0)
-    private static let glideDuration: Double = 0.45
 
     /// Minimal, jargon-free top instruction pill copy.
     static func topPillText(stepIndex: Int, total: Int) -> String {
@@ -203,6 +201,14 @@ struct GazeCalibrationOverlayLeaf: View {
         phase == GazeCalibrationStage.settling
             || phase == GazeCalibrationStage.locking
             || phase == GazeCalibrationStage.confirmed
+    }
+
+    /// What the light is on: the point, and a little more of it once that is done. Dark with nothing lit under the words at the end, and
+    /// day as they go.
+    static func lit(phase: String, at point: CGPoint, bannerOpacity: Double) -> [LitThing]? {
+        guard showsSpotlight(phase: phase) else { return bannerOpacity == 1 ? [] : nil }
+        let far: CGFloat = phase == GazeCalibrationStage.confirmed ? 76 : 64
+        return [LitThing(CGRect(x: point.x - far, y: point.y - far, width: 2 * far, height: 2 * far), corner: far)]
     }
 
     static func ringProgress(phase: String, stepProgress: Double) -> Double {
@@ -247,13 +253,11 @@ struct GazeCalibrationOverlayLeaf: View {
         let targets = GazeCursorState.fivePointTargets
         let phase = gaze.calibrationPhase
         let reduceMotion = Theme.Motion.reduce
-        let reduceTransparency = Theme.Accessibility.reduceTransparency
         let showSpotlight = Self.showsSpotlight(phase: phase)
         let isConfirmed = phase == GazeCalibrationStage.confirmed
         let isCompleted = phase == GazeCalibrationStage.completed
         let targetPos = Self.targetPoint(for: gaze.calibrationStepIndex, in: size)
         let progress = Self.ringProgress(phase: phase, stepProgress: gaze.calibrationStepProgress)
-        let apertureRadius: CGFloat = isConfirmed ? 156 : 138
         let haloScale = Self.settlingHaloScale(elapsed: gaze.calibrationPhaseElapsed, reduceMotion: reduceMotion)
         let confirmFraction = Self.confirmPulseFraction(
             elapsed: gaze.calibrationPhaseElapsed,
@@ -264,46 +268,13 @@ struct GazeCalibrationOverlayLeaf: View {
             elapsed: gaze.calibrationPhaseElapsed,
             duration: gaze.calibrationTiming.completeBannerSeconds
         )
-        let glideAnimation: Animation? = reduceMotion ? nil : .easeInOut(duration: Self.glideDuration)
+        // The ring goes with the light.
+        let glideAnimation: Animation? = reduceMotion ? nil : (MacLook.current.rows() as LightOnLook).glides
 
         return ZStack(alignment: .topLeading) {
-            // 1. Full-screen darkening + soft frosted blur dim veil with radial spotlight aperture.
-            ZStack {
-                if !reduceTransparency {
-                    Rectangle()
-                        .fill(.ultraThinMaterial)
-                }
-                Self.veilColor.opacity(0.72)
-            }
-            .frame(width: size.width, height: size.height)
-            .mask {
-                ZStack {
-                    Color.white
-                    if showSpotlight {
-                        Circle()
-                            .fill(
-                                RadialGradient(
-                                    stops: [
-                                        .init(color: .black.opacity(0.95), location: 0.0),
-                                        .init(color: .black.opacity(0.74), location: 0.36),
-                                        .init(color: .black.opacity(0.28), location: 0.68),
-                                        .init(color: .clear, location: 1.0),
-                                    ],
-                                    center: .center,
-                                    startRadius: 8,
-                                    endRadius: apertureRadius
-                                )
-                            )
-                            .frame(width: apertureRadius * 2, height: apertureRadius * 2)
-                            .position(targetPos)
-                            .animation(glideAnimation, value: gaze.calibrationStepIndex)
-                            .blendMode(.destinationOut)
-                    }
-                }
+            // 1. Everything round the point goes dark and soft, as wherever xDive puts its light on one thing.
+            LightOn(Self.lit(phase: phase, at: targetPos, bannerOpacity: completedOpacity))
                 .frame(width: size.width, height: size.height)
-                .compositingGroup()
-            }
-            .opacity(isCompleted ? completedOpacity : 1.0)
 
             // 2. Luminous spotlight glow cone + stage-driven calibration target.
             if showSpotlight {

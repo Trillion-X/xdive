@@ -2253,6 +2253,7 @@ struct AddPeerLauncherView: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .glassControlFace(elevated: true, cornerRadius: PopoverRoomMetrics.cardRadius)
+        .modifier(ScreenMark(corner: PopoverRoomMetrics.cardRadius))
     }
 
     private static func cleanDisplayName(_ raw: String) -> String {

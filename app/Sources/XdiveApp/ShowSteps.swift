@@ -35,27 +35,48 @@ struct StepsPlaces {
         return (tips, size)
     }
 
-    /// Where an AI looks now, and how big that is: it goes from one of the person's windows to the next.
-    func looks(at time: Double) -> (at: CGPoint, wide: CGFloat) {
-        let free = CGRect(x: 0, y: 0, width: stage.size.width, height: words)
-        var stops = stage.windows.prefix(5).compactMap { window -> (CGPoint, CGFloat)? in
-            let seen = window.intersection(free)
-            return seen.isNull || seen.width < 160 || seen.height < 90 ? nil : (CGPoint(x: seen.midX, y: seen.midY), min(max(seen.width, seen.height) * 0.5, 330 * stage.unit))
+    /// The biggest part of a window that no other one stands in front of, if there is enough of it. A sliver at its edge doesn't count.
+    private static func open(_ frame: CGRect, under fronts: ArraySlice<CGRect>) -> CGRect? {
+        guard !frame.isNull, frame.width >= 160, frame.height >= 90 else { return nil }
+        let front = fronts.first { front in
+            let over = front.intersection(frame)
+            return !over.isNull && over.width * over.height > frame.width * frame.height * 0.03
         }
-        if stops.count < 2 { stops = [(0.24, 0.3), (0.5, 0.44), (0.77, 0.28), (0.62, 0.5)].map { (CGPoint(x: stage.size.width * $0.0, y: stage.size.height * $0.1), 230 * stage.unit) } }
+        guard let front else { return frame }
+        let (left, right, above, below) = (max(front.minX - frame.minX, 0), max(frame.maxX - front.maxX, 0), max(front.minY - frame.minY, 0), max(frame.maxY - front.maxY, 0))
+        return [CGRect(x: frame.minX, y: frame.minY, width: left, height: frame.height), CGRect(x: frame.maxX - right, y: frame.minY, width: right, height: frame.height),
+                CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: above), CGRect(x: frame.minX, y: frame.maxY - below, width: frame.width, height: below)]
+            .compactMap { open($0, under: fronts) }.max { $0.width * $0.height < $1.width * $1.height }
+    }
+
+    /// Where an AI looks now, and what it sees there: it goes from one of the person's windows to the next, and where there are none, over
+    /// the desktop. Of a window behind another one the part that is to be seen is lit, so no other one's edge is in its light.
+    func looks(at time: Double) -> (at: CGPoint, thing: LitThing) {
+        // The words stand on the dark, so what lies behind them stays in it.
+        let free = CGRect(x: 0, y: 0, width: stage.size.width, height: words - 30 * stage.unit), windows = Array(stage.windows.prefix(6))
+        var stops = windows.indices.compactMap { at -> LitThing? in
+            Self.open(windows[at].intersection(free), under: windows[..<at]).map { LitThing($0, corner: LitThing.windowCorner) }
+        }
+        if stops.count < 2 {
+            let far = 130 * stage.unit
+            stops += [(0.24, 0.3), (0.5, 0.44), (0.77, 0.28), (0.62, 0.5)].map { at in
+                LitThing(CGRect(x: stage.size.width * at.0 - far, y: stage.size.height * at.1 - far, width: 2 * far, height: 2 * far), corner: far)
+            }.filter { spot in stops.allSatisfy { !$0.frame.intersects(spot.frame) } }
+        }
+        func middle(_ one: LitThing) -> CGPoint { CGPoint(x: one.frame.midX, y: one.frame.midY) }
         let each = 1.7, step = time / each, at = Int(step) % stops.count, part = ShowEase.swing((step - step.rounded(.down)) / 0.5)
-        let (from, to) = (stops[(at + stops.count - 1) % stops.count], stops[at])
-        return (Show.mix(from.0, to.0, part), from.1 + (to.1 - from.1) * part)
+        return (Show.mix(middle(stops[(at + stops.count - 1) % stops.count]), middle(stops[at]), part), stops[at])
     }
 }
 
-/// The light of the steps. It goes where the talk is and takes its time, opens around what macOS shows, and at the end it is day.
+/// The light of the steps. It goes where the talk is and takes its time, rests on what macOS shows, and at the end it is day.
 struct StepsLight {
     struct Goal {
         var light: Show.LightNow
         var mark: (at: CGPoint, size: CGFloat)
-        /// What stays bright.
-        var opens: [CGRect] = []
+        /// What the light is on, in the points all screens share, and everything round it is dark and soft (`LightOn`): the window an AI looks
+        /// at, or what macOS asks. None: the lamp stands over a desktop that is soft everywhere, so only what is on the stage is sharp.
+        var lit: [LitThing] = []
 
         /// What the step that stands there now asks for. `film`: the stage as the film left it. `at`: the clock, for a light that goes
         /// from window to window. Nil: it stays where it is.
@@ -65,31 +86,45 @@ struct StepsLight {
             (light.dark, light.beam, light.pool, light.wide) = (row?.dark ?? light.dark, row?.beam ?? light.beam, row?.pool ?? light.pool, row?.wide ?? light.wide)
             light.on = row?.on.map { show.spot($0, at: show.ends, on: stage) } ?? light.on
             if guide.card?.shows == .windows, let now {
-                let looks = places.looks(at: now)
-                (light.on, light.wide) = (looks.at, looks.wide / stage.unit)
+                let looks = places.looks(at: now), corner = onStage(.zero).origin
+                light.on = looks.at
+                lit = [LitThing(looks.thing.frame.offsetBy(dx: -corner.x, dy: -corner.y), corner: looks.thing.corner)]
             } else if let somebody = guide.somebody.map(onStage) {
                 light.on = CGPoint(x: somebody.midX, y: somebody.midY)
             }
             mark = (row?.mark.map { show.spot($0, at: show.ends, on: stage) } ?? film.metal.middle, row?.size.map { CGFloat($0) * stage.unit } ?? film.metal.size)
-            opens = guide.macWindows.map(onStage)
+            // It is theirs to press, so nothing else is in the light then.
+            if !guide.macWindows.isEmpty { lit = guide.macWindows.map { LitThing($0, corner: LitThing.windowCorner) } }
         }
     }
     private struct Ring { var from: CGPoint, began: Double, far: CGFloat, strong: Double }
 
     private(set) var light: Show.LightNow
     private(set) var mark: (at: CGPoint, size: CGFloat, seen: Double)
-    private var opens: [CGRect] = [], openness = 0.0
+    private(set) var on: LightOnMotion
+    /// How much of the dark comes with the softness. Round a thing all of it, and without one the lamp makes its own.
+    private(set) var shade = 0.0
+    /// How much of the softness is left. As it gets day it goes with the dark.
+    private var left = 1.0
     private var rings: [Ring] = []
     /// It is over: since when, and where the mark was then. `intoTour`: it stays dark, because a tour goes on with a light of its own.
     private(set) var rises: (at: Double, from: CGPoint, size: CGFloat, intoTour: Bool)?
 
     /// As the film left it, or with nothing lit yet.
-    init(after film: ShowNow, isLit: Bool) {
+    init(after film: ShowNow, isLit: Bool, isCalm: Bool = false) {
         (light, mark) = (film.light, (film.metal.middle, film.metal.size, isLit ? 1 : 0))
+        on = LightOnMotion(MacLook.current.rows(), isCalm: isCalm)
         if !isLit { (light.dark, light.beam, light.pool) = (0, 0, 0) }
     }
 
     mutating func ring(from: CGPoint, far: CGFloat, strong: Double, at now: Double) { rings.append(Ring(from: from, began: now, far: far, strong: strong)) }
+
+    /// The dark with its softness, as it is now.
+    var soft: LightOnNow {
+        var now = on.now
+        now.share *= left
+        return now
+    }
 
     /// The mark flies home, and the lights go up.
     mutating func rise(at now: Double, intoTour: Bool = false) { rises = (now, mark.at, mark.size, intoTour) }
@@ -104,17 +139,17 @@ struct StepsLight {
         if let rises {
             let part = (now - rises.at) / Self.day, way = ShowEase.into((now - rises.at) / Self.toHome)
             (light.beam, light.pool) = (near(light.beam, 0, 5), near(light.pool, 0, 5))
-            if !rises.intoTour { light.dark = min(light.dark, 0.72) * (1 - ShowEase.glide(part)) }
+            if !rises.intoTour { (light.dark, left) = (min(light.dark, 0.72) * (1 - ShowEase.glide(part)), 1 - ShowEase.glide(part)) }
             // It goes home in a bow.
             let bow = sin(way * .pi) * 60 * unit
             mark = (CGPoint(x: Show.mix(rises.from.x, home.x, way), y: Show.mix(rises.from.y, home.y, way) + bow), Show.mix(rises.size, 7 * unit, way), now - rises.at >= Self.toHome ? 0 : 1)
-            openness = near(openness, 0, 6)
+            on.go(to: [], by: seconds)
         } else {
             (light.dark, light.beam, light.pool, light.wide) = (near(light.dark, goal.light.dark, 2.6), near(light.beam, goal.light.beam, 4), near(light.pool, goal.light.pool, 4), near(light.wide, goal.light.wide, 4))
             (light.on, light.lamp) = (near(light.on, goal.light.on, 4.2), goal.mark.size > 60 * unit ? CGPoint(x: goal.mark.at.x, y: -60 * unit) : near(light.lamp, goal.light.lamp, 5))
             mark = (near(mark.at, goal.mark.at, 3.4), near(mark.size, goal.mark.size, 3.4), near(mark.seen, 1, 2.4))
-            if !goal.opens.isEmpty { opens = goal.opens }
-            openness = near(openness, goal.opens.isEmpty ? 0 : 1, 7)
+            on.go(to: goal.lit, by: seconds)
+            shade = near(shade, goal.lit.isEmpty ? 0 : 1, 6)
         }
         rings.removeAll { now - $0.began > 2.2 }
     }
@@ -122,8 +157,12 @@ struct StepsLight {
     /// Puts the light into a picture of the stage the film has left.
     func paint(_ picture: inout ShowNow, at now: Double) {
         picture.light = light
+        // While the light is on something it is dark round that by itself (`LightOnView`, as dark as here). As one comes the other goes, and it
+        // never gets lighter in between.
+        picture.light.dark = max(0, 1 - (1 - light.dark) / max(1 - soft.share * shade * light.dark, 0.001))
+        // On a soft desktop no sharp edge of a window catches the light.
+        picture.stage.windows = []
         (picture.metal.middle, picture.metal.size, picture.metal.seen) = (mark.at, mark.size, mark.seen)
-        picture.opens = openness > 0.01 ? opens.map { .init(frame: $0.insetBy(dx: -6, dy: -6), corner: 16, strong: openness) } : []
         picture.rings = rings.map { ring in
             let part = min((now - ring.began) / 1.9, 1)
             return (ring.from, ring.far * ShowEase.out(part), ring.strong * (1 - part))
@@ -146,13 +185,14 @@ struct StepsView: View {
     private var unit: CGFloat { places.stage.unit }
 
     var body: some View {
-        let card = guide.card.flatMap { $0.isOnStage ? $0 : nil }
+        let card = guide.card.flatMap { $0.isOnStage ? $0 : nil }, _ = ShowType.isHere  // brings the letters of the titles
         ZStack(alignment: .topLeading) {
             Color.clear
             StepsApps(guide: guide, places: places, shows: card?.shows ?? .nothing, isStill: isStill)
             if let card {
                 scene(card.shows).id(name(of: card.shows)).transition(.opacity.combined(with: .scale(scale: reduceMotion ? 1 : 0.96, anchor: .init(x: 0.5, y: 0.4))))
-                words(card).id(card.id).transition(.opacity)
+                // The old words are gone before the new ones rise: never two lines in one place.
+                words(card).id(card.id).transition(.asymmetric(insertion: .opacity.animation(.smooth(duration: 0.3).delay(0.14)), removal: .opacity.animation(.easeOut(duration: 0.14))))
             }
         }
         .frame(width: places.stage.size.width, height: places.stage.size.height, alignment: .topLeading)
@@ -168,30 +208,12 @@ struct StepsView: View {
     private func name(of shows: FirstMinuteGuide.Card.Shows) -> String { String("\(shows)".prefix { $0 != "(" }) }
 
     private func words(_ card: FirstMinuteGuide.Card) -> some View {
-        let isLong = (card.words.text?.count ?? 0) > 110, u = max(unit, 0.72)
-        return VStack(spacing: 0) {
-            StepsTitle(words: card.words.title, size: min(58 * u, places.stage.size.width * 0.9 / max(CGFloat(card.words.title.count) * 0.5, 1)), isStill: isStill)
-            if let text = card.words.text {
-                Text(text).font(.system(size: (isLong ? 18 : 21) * u, weight: .medium)).foregroundStyle(.white.opacity(0.82)).lineSpacing(3 * u)
-                    .frame(maxWidth: (isLong ? 760 : 700) * u).padding(.top, 14 * u)
-            }
-            if let note = card.words.note {
-                Text(note).font(.system(size: 15 * u)).foregroundStyle(.white.opacity(0.56)).frame(maxWidth: 700 * u).padding(.top, 10 * u)
-            }
-            HStack(spacing: 10) {
-                if let press = card.words.press {
-                    IconButton(name: press, title: press, variant: .primary, isBusy: guide.isBusy, action: guide.press).keyboardShortcut(.defaultAction)
-                }
-                if let later = card.words.later { IconButton(name: later, title: later, variant: .subtle, action: guide.goOn) }
-            }
-            .padding(.top, 24 * u)
-        }
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-        .shadow(color: .black.opacity(0.5), radius: 14 * u)
-        .frame(width: places.stage.size.width)
-        .offset(y: places.words)
-        .accessibilityElement(children: .contain)
+        let words = card.words
+        return BigQuestion(BigQuestionWords(words.title, text: words.text, note: words.note, press: words.press, later: words.later), in: .stage(unit: max(unit, 0.72)),
+                           isBusy: guide.isBusy, isStill: isStill) { $0 == .press ? guide.press() : guide.goOn() }
+            .frame(width: places.stage.size.width * 0.9)
+            .frame(width: places.stage.size.width)
+            .offset(y: places.words)
     }
 
     @ViewBuilder private func scene(_ shows: FirstMinuteGuide.Card.Shows) -> some View {
@@ -199,8 +221,6 @@ struct StepsView: View {
             switch shows {
             case .hands: StepsHands(unit: unit, tint: tint, at: isStill || reduceMotion ? 3.0 : nil)
             case .windows: StepsEyes(places: places, tint: tint, at: isStill || reduceMotion ? 1.4 : nil)
-            case .keys(let keys): StepsKeys(keys: keys, held: guide.held, unit: unit)
-            case .wave: StepsWave(bands: isStill ? StepsWave.bands(0.7) : guide.bands, unit: unit, isStill: isStill)
             case .voices: StepsVoices(guide: guide, unit: unit, tint: tint, isStill: isStill)
             case .name: StepsName(name: $guide.name, unit: unit, tint: Color(hex: "#38BDF8"), isStill: isStill)
             case .nothing, .apps, .app, .login: EmptyView()
@@ -210,34 +230,7 @@ struct StepsView: View {
     }
 
     /// The colour of whoever shows something here.
-    private var tint: Color { StepsApps.tint(guide.apps.first { guide.joined.contains($0.id) }?.id ?? "claude-code", at: 0, guide.look) }
-}
-
-/// Big words that rise into place one after another, as in the film.
-private struct StepsTitle: View {
-    let words: String
-    let size: CGFloat
-    let isStill: Bool
-
-    @ViewState private var isIn = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    var body: some View {
-        HStack(spacing: size * 0.24) {
-            ForEach(Array(words.split(separator: " ").enumerated()), id: \.offset) { at, word in
-                let isThere = isIn || isStill || reduceMotion
-                Text(word).font(ShowType.display(size)).tracking(-size * 0.012)
-                    .opacity(isThere ? 1 : 0).blur(radius: isThere ? 0 : size * 0.12).offset(y: isThere ? 0 : size * 0.32)
-                    .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.7).delay(Double(at) * 0.06), value: isIn)
-            }
-        }
-        .foregroundStyle(.white)
-        .fixedSize()
-        .onAppear { isIn = true }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel(words)
-        .accessibilityAddTraits(.isHeader)
-    }
+    private var tint: Color { guide.met?.colour.map { Color(hex: $0) } ?? StepsApps.tint(guide.apps.first { guide.joined.contains($0.id) }?.id ?? "claude-code", at: 0, guide.look) }
 }
 
 /// The AI apps of this Mac. They come down from the lamp one after another, hop when they are in, and the one that is being started
@@ -376,42 +369,6 @@ private struct StepsEyes: View {
     }
 }
 
-/// The keys to hold. They light up under your fingers.
-private struct StepsKeys: View {
-    let keys: [String]
-    let held: Set<String>
-    let unit: CGFloat
-
-    var body: some View {
-        HStack(spacing: 6) { ForEach(keys, id: \.self) { Keycap(text: $0, lit: held.contains($0), raised: true) } }
-            .fixedSize()
-            .scaleEffect(2.7 * unit)
-            .animation(.smooth(duration: 0.12), value: held)
-    }
-}
-
-/// Your voice, as the app shows voices everywhere.
-private struct StepsWave: View {
-    /// A voice this loud, strongest in the middle.
-    static func bands(_ loud: Double) -> [Double] {
-        (0..<12).map { (band: Int) -> Double in
-            let out: Double = abs(Double(band) - 5.5) / 6.5
-            return loud * (1 - 0.35 * out)
-        }
-    }
-
-    let bands: [Double]
-    let unit: CGFloat
-    let isStill: Bool
-
-    var body: some View {
-        TimelineView(.animation(paused: isStill)) { clock in
-            CenterWaveView(signal: bands, active: true, time: isStill ? 1.45 : clock.date.timeIntervalSinceReferenceDate, preSmoothed: false) { EmptyView() }
-        }
-        .frame(width: 760 * unit, height: 190 * unit)
-    }
-}
-
 /// The voices to choose from. Each one is a wave that comes alive while it speaks.
 private struct StepsVoices: View {
     /// Its words are heard, not measured, so the wave goes as somebody talks.
@@ -419,6 +376,13 @@ private struct StepsVoices: View {
         guard speaks else { return isChosen ? 0.34 : 0.24 }
         let talk = sin(time * 5.1) * sin(time * 2.3 + 1)
         return 0.45 + 0.35 * abs(talk)
+    }
+    /// A voice this loud, strongest in the middle.
+    private static func bands(_ loud: Double) -> [Double] {
+        (0..<12).map { (band: Int) -> Double in
+            let out: Double = abs(Double(band) - 5.5) / 6.5
+            return loud * (1 - 0.35 * out)
+        }
     }
 
     @ObservedObject var guide: FirstMinuteGuide
@@ -435,7 +399,7 @@ private struct StepsVoices: View {
                         TimelineView(.animation(minimumInterval: speaks ? nil : 1 / 30, paused: isStill)) { clock in
                             // Each has its own way to wave.
                             let own = Double(guide.look.voices.firstIndex(of: voice) ?? 0) * 0.83, time = (isStill ? 1.45 : clock.date.timeIntervalSinceReferenceDate) + own
-                            CenterWaveView(signal: StepsWave.bands(Self.loud(at: time, speaks: speaks, isChosen: isChosen)), active: true, compact: true, time: time, preSmoothed: isStill) { EmptyView() }
+                            CenterWaveView(signal: Self.bands(Self.loud(at: time, speaks: speaks, isChosen: isChosen)), active: true, compact: true, time: time, preSmoothed: isStill) { EmptyView() }
                         }
                         .frame(width: side * 0.8, height: side * 0.5)
                         .frame(width: side, height: side)

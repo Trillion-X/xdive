@@ -1,69 +1,55 @@
 import AppKit
 import QuartzCore
 import ScreenLookMacChrome
+import SwiftUI
 import XdiveClient
 import XdiveCore
 
-/// The light of a tour: dark everywhere, and one light that closes in on a thing and goes on to the next. Places are in the points all
-/// screens share.
+/// The light of a tour: dark and soft everywhere, and one light on a thing that goes on to the next (`LightOn`). A lamp hangs over it, and
+/// what is pressed sends out a ring. Places are in the points all screens share.
 struct TourLight {
     private struct Ring { var from: CGPoint, began: Double, far: CGFloat, strong: Double }
 
     let look: TourLook
     /// Reduce Motion: it is there or it isn't, and nothing in it moves. What was pressed blinks once instead of a ring.
     let isCalm: Bool
-    private(set) var dark = 0.0
-    private var open: CGRect?, openness = 0.0
-    /// Where words stand that mean no thing, and how much light falls on them.
-    private var words = CGPoint.zero, pool = 0.0
+    private var on: LightOnMotion
     private var rings: [Ring] = [], blinks = -1.0
 
-    init(_ look: TourLook, isCalm: Bool) { (self.look, self.isCalm) = (look, isCalm) }
+    init(_ look: TourLook, isCalm: Bool) { (self.look, self.isCalm, on) = (look, isCalm, LightOnMotion(MacLook.current.rows(), isCalm: isCalm)) }
 
     /// Nothing is left of it to see.
-    var isGone: Bool { dark < 0.004 && rings.isEmpty }
+    var isGone: Bool { on.isGone && rings.isEmpty }
 
     mutating func ring(from: CGPoint, far: CGFloat, strong: Double, at now: Double) {
         if isCalm { blinks = now } else { rings.append(Ring(from: from, began: now, far: far, strong: strong)) }
     }
 
     mutating func go(to goal: TourGuide.Light, by seconds: Double, at now: Double) {
-        let isCalm = isCalm
-        func near(_ from: Double, _ to: Double, _ pace: Double) -> Double { isCalm ? to : from + (to - from) * (1 - exp(-seconds * pace)) }
-        dark = near(dark, goal.isDark ? look.dark : 0, goal.isDark ? 4.5 : 3)
-        if goal.isDark, let thing = goal.thing {
-            let to = thing.insetBy(dx: -look.around, dy: -look.around), from = openness < 0.02 ? to.insetBy(dx: -look.from, dy: -look.from) : open ?? to
-            open = CGRect(x: near(from.minX, to.minX, 7), y: near(from.minY, to.minY, 7), width: near(from.width, to.width, 7), height: near(from.height, to.height, 7))
-            openness = near(openness, 1, 6)
-        } else { openness = near(openness, 0, 6) }
-        if goal.isDark, let at = goal.words {
-            words = pool < 0.02 ? at : CGPoint(x: near(words.x, at.x, 7), y: near(words.y, at.y, 7))
-            pool = near(pool, 1, 4)
-        } else { pool = near(pool, 0, 5) }
+        on.go(to: goal.isDark ? [goal.thing].compactMap { $0 } : nil, by: seconds)
         rings.removeAll { now - $0.began > 1.6 }
     }
 
-    /// What there is of it on this screen.
+    /// The dark, and the light in it.
+    func dark(at now: Double) -> LightOnNow {
+        var dark = on.now
+        if now - blinks < 0.12 { for at in dark.lit.indices { dark.lit[at].share *= 0.5 } }
+        return dark
+    }
+
+    /// The lamp and the rings there are on this screen, to lie over the dark.
     func picture(on screen: CGRect, at now: Double) -> ShowNow {
-        let stage = ShowStage(size: screen.size, pointer: .zero)
+        let stage = ShowStage(size: screen.size, pointer: .zero), dark = on.now
         func here(_ at: CGPoint) -> CGPoint { CGPoint(x: at.x - screen.minX, y: at.y - screen.minY) }
         var light = Show.LightNow()
-        light.dark = dark
-        let open = open.flatMap { openness > 0.01 && $0.intersects(screen) ? $0.offsetBy(dx: -screen.minX, dy: -screen.minY) : nil }
-        if let open {
-            // The lamp hangs over the screen, a little to the side of what it shines on.
-            light.on = CGPoint(x: open.midX, y: open.midY)
-            light.lamp = CGPoint(x: open.midX + (screen.width / 2 - open.midX) * 0.4, y: -60 * stage.unit)
-            light.wide = open.width * 0.6 / stage.unit + 40
-            if !isCalm { light.beam = look.beam * openness * dark / look.dark }
-        } else if pool > 0.01, screen.contains(words) {
-            // The card hangs to the right of the arrow and under it.
-            light.on = here(CGPoint(x: words.x + 170 * stage.unit, y: words.y + 90 * stage.unit))
-            (light.lamp, light.wide, light.pool) = (CGPoint(x: screen.width / 2, y: -60 * stage.unit), look.wide, look.pool * pool)
-            if !isCalm { light.beam = look.beam * pool * dark / look.dark }
+        if !isCalm, let lit = dark.lit.last, lit.frame.intersects(screen) {
+            // It hangs over the screen, a little to the side of what it shines on.
+            light.on = here(CGPoint(x: lit.frame.midX, y: lit.frame.midY))
+            light.lamp = CGPoint(x: light.on.x + (screen.width / 2 - light.on.x) * 0.4, y: -60 * stage.unit)
+            light.wide = lit.frame.width * 0.6 / stage.unit + 40
+            light.beam = look.beam * lit.share * dark.share
         }
         var picture = ShowNow(light, alive: isCalm ? 0 : now.truncatingRemainder(dividingBy: 3600), on: stage)
-        if let open { picture.opens = [.init(frame: open, corner: min(look.corner, open.height / 2), strong: now - blinks < 0.12 ? 0.3 : openness)] }
         picture.rings = rings.map { ring in
             let part = min((now - ring.began) / 1.4, 1)
             return (here(ring.from), ring.far * ShowEase.out(part), ring.strong * (1 - part))
@@ -77,6 +63,8 @@ struct TourLight {
     private let guide: TourGuide
     private let drawer = ShowLight(source: Bundle.xdiveApp.url(forResource: "ShowLight", withExtension: "metal"))
     private let sound: ShowSound
+    /// What xdive's cursor draws to show how: the same ink and the same ring as the person's, in its own colour.
+    private let hand = HandMarks()
     private var light: TourLight
     private var floors: [(panel: ShowPanel, floor: ShowFloor, screen: NSScreen)] = []
     private var frames: CADisplayLink?
@@ -96,6 +84,19 @@ struct TourLight {
             bells += 1
             light.ring(from: at, far: 900, strong: 0.55, at: CACurrentMediaTime())
         }
+        guide.onCircle = { [weak self] one in
+            guard let self else { return }
+            hand.shows(one?.thing)
+            // Without motion the ring is there at once.
+            if let one, light.isCalm { for (at, point) in one.way.enumerated() { go(round: point, at: CACurrentMediaTime() + Double(at) * 0.02) } }
+        }
+    }
+
+    /// Its tip is here now. When the ring snaps shut, that is heard.
+    private func go(round tip: CGPoint, at now: Double) {
+        let had = hand.rings.count
+        hand.step(pointer: tip, pressed: false, isOpen: false, now: now)
+        if hand.rings.count > had { sound.ring(.key) }
     }
 
     func begin() {
@@ -112,8 +113,12 @@ struct TourLight {
             let panel = ShowPanel(contentRect: screen.frame, floatingLevel: ShowTheatre.below, resizable: false), floor = ShowFloor(on: screen, drawer)
             panel.setFrame(screen.frame, display: false)
             (panel.contentView, panel.ignoresMouseEvents, panel.allowsBecomingKey) = (floor, true, false)
+            let ink = NSHostingView(rootView: HandMarksView(hand: hand, screen: OwnControls.shared(screen.frame), colour: MacLook.current.colour(guide.pointer.look.colour, scheme: .light)))
+            (ink.frame, ink.autoresizingMask) = (floor.bounds, [.width, .height])
+            floor.addSubview(ink)
             return (panel, floor, screen)
         }
+        hand.screens = NSScreen.screens.map { OwnControls.shared($0.visibleFrame) }
         let link = (floors.first?.screen ?? NSScreen.main)?.displayLink(target: self, selector: #selector(frame(_:)))
         link?.add(to: .main, forMode: .common)
         (frames, last) = (link, 0)
@@ -134,12 +139,16 @@ struct TourLight {
             sound.bring(.under, to: wasDark ? Float(guide.look.music) : 0.02, over: 1.5)
         }
         sound.go(by: passed)
+        go(round: guide.pointer.glide.current, at: now)
         for (panel, floor, screen) in floors {
             guard !light.isGone else { panel.orderOut(nil); continue }
             if !panel.isVisible { panel.orderFrontRegardless() }
-            drawer?.draw(light.picture(on: OwnControls.shared(screen.frame), at: now), on: floor.paper, scale: floor.paper.contentsScale, above: screen.maximumExtendedDynamicRangeColorComponentValue)
+            let frame = OwnControls.shared(screen.frame)
+            floor.dark.show(light.dark(at: now), in: frame)
+            drawer?.draw(light.picture(on: frame, at: now), on: floor.paper, scale: floor.paper.contentsScale, above: screen.maximumExtendedDynamicRangeColorComponentValue)
         }
         if light.isGone, !goal.isDark {
+            hand.clear()
             link.isPaused = true
             if isOver { close() }
         }

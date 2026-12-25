@@ -935,6 +935,7 @@ struct PopoverView: View {
             }
         }
         .contentShape(bubbleShape)
+        .background { Color.clear.modifier(ScreenMark(corner: Self.cornerRadius)).padding(.top, activeArrowHeight) }
         .animation(.easeOut(duration: 0.18), value: stepsExpanded)
         .animation(Theme.Motion.snappy, value: coordinatorChatExpanded)
         .animation(Theme.Motion.snappy, value: focusedActorID)
@@ -2564,6 +2565,7 @@ struct PopoverView: View {
             .background(
                 BorderlessTonalGlassWell(cornerRadius: trayRadius, focused: inlineComposerFocused)
             )
+            .modifier(ScreenMark(corner: trayRadius))
         }
     }
 

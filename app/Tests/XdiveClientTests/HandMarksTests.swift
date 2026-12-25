@@ -52,6 +52,31 @@ import XdiveCore
         #expect(told.count == 1 && told[0].thing == HandThing(rect: loop) && told[0].picture == nil && told[0].thing.told == "a part of the screen")
     }
 
+    /// xdive's own cursor shows somebody how to circle: with a thing that is really there, and nobody is asked anything for it.
+    @Test func whoShowsItGoesRoundWhatItWasGiven() async throws {
+        let desk = Desk(), photo = HandThing(rect: CGRect(x: 620, y: 380, width: 96, height: 104), names: ["Beach.jpg"])
+        desk.hand.shows(photo)
+        desk.circle(photo.rect)
+        desk.pass(0.2)
+        await desk.know()
+        #expect(desk.hand.rings.map(\.thing) == [photo], "\(desk.hand.rings.map(\.thing))")
+        #expect(desk.hand.isHeld)
+        desk.hand.shows(nil)
+        desk.pass(1)
+        #expect(desk.hand.rings.isEmpty && !desk.hand.isHeld)
+    }
+
+    @Test func whatItIsShownOnHasANameAndLiesNearTheMiddle() async {
+        let screen = CGRect(x: 0, y: 37, width: 1470, height: 919)
+        let photo = HandThing(rect: CGRect(x: 600, y: 400, width: 96, height: 104), names: ["Beach.jpg"]), window = HandThing(rect: CGRect(x: 100, y: 80, width: 1200, height: 800), names: ["Finder"])
+        let nameless = HandThing(rect: CGRect(x: 730, y: 490, width: 90, height: 60)), tiny = HandThing(rect: CGRect(x: 735, y: 495, width: 12, height: 12), names: ["Close"])
+        let clock = HandThing(rect: CGRect(x: 1380, y: 5, width: 80, height: 24), names: ["9:41"]), dock = HandThing(rect: CGRect(x: 400, y: 890, width: 60, height: 60), names: ["Safari"])
+        #expect(HandSight.best(of: [window, nameless, tiny, clock, dock, photo], on: screen) == photo)
+        #expect(HandSight.best(of: [window, nameless, tiny, clock, dock], on: screen) == dock, "with nothing else there, something in the Dock")
+        #expect(HandSight.best(of: [window, nameless, tiny, clock], on: screen) == nil)
+        #expect(await HandMarks.something(in: screen, mayLook: false) == nil, "before their yes nothing is looked for")
+    }
+
     @Test func inkFollowsYourHandAndClosesRoundWhatYouMean() async throws {
         let desk = Desk()
         desk.circle(Self.mail)

@@ -55,7 +55,7 @@ import Testing
     /// The person agrees to these words, so they say where what an AI sees goes, and nothing that isn't so.
     @Test func youAgreeToWhereAnAIsPicturesGo() {
         let ais = "An AI sees your screen only when it looks, and what it sees goes to the company behind it."
-        #expect(Disclosure.toAgree(recipients: [], voiceLocal: true) == "\(ais) Your voice stays on this Mac.")
+        #expect(Disclosure.toAgree(recipients: [], voiceLocal: true) == ais, "the voice is asked about in its own step")
         #expect(Disclosure.toAgree(recipients: ["OpenAI"], voiceLocal: true) == "\(ais) \(Disclosure.firstRun(recipients: ["OpenAI"], voiceLocal: true))")
         #expect(!Disclosure.toAgree(recipients: ["OpenAI"], voiceLocal: false).contains("stays on this Mac"))
     }

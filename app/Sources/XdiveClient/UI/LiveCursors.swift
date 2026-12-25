@@ -293,8 +293,8 @@ public final class LiveCursors: ObservableObject {
     private var targets: [String: Target] = [:]
     /// What each said, until you had time to read it.
     private var says: [String: (words: String, since: Double)] = [:]
-    /// Whom you are asked to click, so that one is there though it has nothing to do.
-    private var kept: String?
+    /// Whom you are asked to click, so that one is there though it has nothing to do, and whether it holds still for that.
+    private var kept: String?, isStill = false
     /// AIs that did or said something here before the service told that they work, and who they are.
     private var early: [String: (row: AIAtWork, by: String)] = [:]
     /// The cursors that come from friends' computers, and when each last changed.
@@ -406,12 +406,22 @@ public final class LiveCursors: ObservableObject {
         return isThere
     }
 
-    /// You are asked to click this one now: it waits for you though it is done. Say it again and again, because who it is by its row
-    /// may change. Nil: as usual again.
-    public func keep(_ by: String?) {
-        let next = by.flatMap { id(of: $0, now: "talk", "")?.id }
-        if next != kept { (kept, nextArrange) = (next, 0) }
+    /// You are asked to click this one now: it waits for you though it is done, and what it said stands there until you write to it. Say
+    /// it again and again, because who it is by its row may change. `still`: it goes nowhere either, so that something can stand beside
+    /// it. Nil: as usual again.
+    public func keep(_ by: String?, still: Bool = false) {
+        let next = by.flatMap { id(of: $0, now: "talk", "")?.id }, still = still && next != nil
+        if next != kept || still != isStill { (kept, isStill, nextArrange) = (next, still, 0) }
     }
+
+    /// You wrote to it: what it said before is answered.
+    public func answered(_ by: String) {
+        if let cursor = shown.first(where: { goes($0, by: by) }), says.removeValue(forKey: cursor.id) != nil { nextArrange = 0 }
+    }
+
+    /// What it says is still being read, or heard.
+    public func isSaying(_ cursor: LiveCursor) -> Bool { says[cursor.id].map { isNew($0, lastStep) } ?? false }
+    private func isNew(_ said: (words: String, since: Double), _ now: Double) -> Bool { now - said.since < look.seconds.says.seconds(for: said.words) }
 
     /// The id of the cursor of who goes by this: the one their row has or will have, so it stays the same cursor when the service
     /// tells. One that has no row yet is known by what they do now.
@@ -438,15 +448,18 @@ public final class LiveCursors: ObservableObject {
         cursor.place.glide.follow(to: point, behind: 0)
     }
 
+    /// What their colour comes from. The service calls the same AI by another id while it works and when it rests, but by one name.
+    private static func known(_ actor: ActorSeen) -> String { CursorSettings.key(ActiveActors.shortName(for: actor.name)) }
+
     /// What somebody is called and which of the look's colours they have, also without a cursor.
     public func look(of by: String) -> (name: String, colour: Int) {
         if let cursor = shown.first(where: { goes($0, by: by) }) { return (cursor.name, cursor.colour) }
         let actor = actors.first { Self.goes($0, by: by) }
-        return (actor.map { ActiveActors.shortName(for: $0.name) } ?? "AI", look.colour(for: actor?.id ?? by, taken: Set(shown.map(\.colour))))
+        return (actor.map { ActiveActors.shortName(for: $0.name) } ?? "AI", look.colour(for: actor.map(Self.known) ?? by, taken: Set(shown.map(\.colour))))
     }
 
     /// That colour, as a web page or a friend's computer reads it.
-    func hex(of by: String) -> String { hexes[look(of: by).colour] }
+    public func hex(of by: String) -> String { hexes[look(of: by).colour] }
 
     func goes(_ cursor: LiveCursor, by: String) -> Bool { cursor.id == by || cursor.whose == nil && Self.goes(cursor.actor, by: by) }
     /// By its chat, or by its connection.
@@ -649,7 +662,7 @@ public final class LiveCursors: ObservableObject {
         targets = targets.filter { now - $0.value.at < look.seconds.target }
         if let until = note?.until, now >= until { closeNote() }
         let held = held
-        says = says.filter { now - $0.value.since < look.seconds.says.seconds(for: $0.value.words) || held.contains($0.key) }
+        says = says.filter { isNew($0.value, now) || $0.key == kept || held.contains($0.key) }
         let working = working(now: now), line = lineInHand ?? settings.value(\.place, for: [CursorSettings.everybody])
         let people = working.map { one in
             let target = targets[one.row.id], names = names(one.actor, app: one.row.windows?.first), own = names.prefix { !CursorSettings.isMany($0) }
@@ -687,8 +700,8 @@ public final class LiveCursors: ObservableObject {
         nextArrange = shown.isEmpty && working.isEmpty && note?.until == nil ? .infinity : now + 0.1
     }
 
-    /// The cursors that hold still: you rest on one, carry it, have its menu open or talk to it.
-    private var held: [String?] { [resting, grabbed?.id, menuOf, talkingTo?().flatMap { id in shown.first { $0.actor.id == id }?.id }] }
+    /// The cursors that hold still: you rest on one, carry it, have its menu open or talk to it, or something stands beside it.
+    private var held: [String?] { [resting, grabbed?.id, menuOf, isStill ? kept : nil, talkingTo?().flatMap { id in shown.first { $0.actor.id == id }?.id }] }
 
     private func size(_ choice: CursorSettings.Choice) -> Double { min(max(choice.size ?? 1, look.sizes.least), look.sizes.most) }
 
@@ -697,7 +710,7 @@ public final class LiveCursors: ObservableObject {
         let from = one.row.parent.flatMap(cursor)?.place.tip ?? spot.tip
         // A friend has the colour they have on their own screen, unless somebody here has it.
         let theirs = one.friend.flatMap { hexes.firstIndex(of: $0.colour.uppercased()) }
-        let colour = theirs.flatMap { colours.contains($0) ? nil : $0 } ?? look.colour(for: one.actor.id, taken: colours)
+        let colour = theirs.flatMap { colours.contains($0) ? nil : $0 } ?? look.colour(for: Self.known(one.actor), taken: colours)
         colours.insert(colour)
         return LiveCursor(one.row, actor: one.actor, friend: one.friend, colour: colour, at: from, onLeft: spot.cardOnLeft, now: now)
     }

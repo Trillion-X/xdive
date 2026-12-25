@@ -108,6 +108,7 @@ struct ToursSection: View {
 
     var icon: CGRect? { shownIcon().map(OwnControls.shared) }
     var popover: CGRect? { shownPopover().map { OwnControls.shared($0.frame) } }
+    var hand: CGPoint? { Displays.pointer }
     var screens: [GuideScreen] { NSScreen.screens.map { GuideScreen(all: OwnControls.shared($0.frame), free: OwnControls.shared($0.visibleFrame)) } }
 }
 
@@ -119,6 +120,8 @@ struct ToursSection: View {
     private let controls = OwnControls()
     private let cursorLook: CursorLook = MacLook.current.rows()
     private var found: (target: Tour.Target, control: OwnControls.Control)?
+    /// The card of the cursor a step means.
+    private var card: LitThing?
     /// What was there when the step began, for what counts since then.
     private var before = (wrote: 0, drew: 0, circled: 0, rooms: 0, says: [String: String]())
     private var circled = 0, hadRings = false, rooms = 0, wasInRoom = false, front: pid_t?
@@ -161,7 +164,7 @@ struct ToursSection: View {
             "drawing": .yes(state.overlay.screenLayer.isInteractive),
             "hands": .yes(AXIsProcessTrusted()),
             "eyes": .yes(CGPreflightScreenCaptureAccess() && state.disclosureAccepted),
-            "ears": .yes(MicStreamer.permission == .authorized),
+            "ears": .yes([.authorized, .notDetermined].contains(MicStreamer.permission)),  // macOS asks at the first hold of the keys
             "wrote_to": .number(state.written.times > before.wrote ? state.written.to : 0),
             "answers": .number(ais.filter { one in one.says.map { $0 != before.says[one.id] } ?? false }.count),
             "drew": .number(state.itemsDrawn - before.drew),
@@ -199,13 +202,31 @@ struct ToursSection: View {
         }
     }
 
+    func shape(of target: Tour.Target, at place: CGRect) -> (thing: LitThing, lit: LitThing) {
+        let own = switch target.from {
+        case .cursor: card ?? LitThing(place)
+        case .words: LitThing(place, corner: target.screen == "menu-bar" ? 5 : min(ScreenLookControlMetrics.cornerRadius, place.height / 2))
+        }
+        let around = target.from == .words ? OwnControls.around(place) : []
+        return (around.first ?? own, around.last ?? own)
+    }
+
     /// Somebody's cursor with its card: an AI's, a friend's, or that of one by name. An AI that waits comes out for it.
     private func cursor(_ who: String) -> CGRect? {
-        if who == "friend" { return cursors.first { $0.whose != nil }?.touchFrame(cursorLook) }
+        let one = meant(who)
+        // Its arrow lies over the dark, and points at something else: the light is on the card.
+        card = one.map { LitThing($0.cardFrame(cursorLook), corner: cursorLook.sized($0.size).card.cornerRadius) }.flatMap { $0.frame.isNull ? nil : $0 }
+        return one?.touchFrame(cursorLook)
+    }
+
+    /// While a step is about an AI, it holds still and keeps its words. Else the light and the card beside it would go along with it to the
+    /// person's pointer, and get smaller when its words close: nobody could press anything there.
+    private func meant(_ who: String) -> LiveCursor? {
+        if who == "friend" { return cursors.first { $0.whose != nil } }
         func isMeant(_ name: String) -> Bool { who == "anyone" || name.localizedCaseInsensitiveCompare(who) == .orderedSame }
         let ais = cursors.filter { isMeant($0.name) && (who != "anyone" || $0.whose == nil) }, one = ais.first { $0.says != nil } ?? ais.first
-        state.overlay.cursors.keep(one?.actor.id ?? inTheRoom.first { isMeant(ActiveActors.shortName(for: $0.name)) }?.id)
-        return one?.touchFrame(cursorLook)
+        state.overlay.cursors.keep(one?.actor.id ?? inTheRoom.first { isMeant(ActiveActors.shortName(for: $0.name)) }?.id, still: true)
+        return one
     }
 
     func open(_ screen: String) { opens(screen) }
@@ -219,6 +240,13 @@ struct ToursSection: View {
     func write(_ text: String, into target: Tour.Target) async {
         guard TourWords.cursorMay(target) == .type, let found, found.target == target else { return }
         await controls.write(text, into: found.control)
+    }
+
+    /// On the screen xdive's icon is on, where the rest of the tour is, and under the menu bar.
+    func something() async -> HandThing? {
+        let place = icon.map { CGPoint(x: $0.midX, y: $0.midY) }
+        guard let screen = screens.first(where: { one in place.map(one.all.contains) ?? false }) ?? screens.first else { return nil }
+        return await HandMarks.something(in: CGRect(x: screen.all.minX, y: screen.free.minY, width: screen.all.width, height: screen.all.maxY - screen.free.minY))
     }
 
     var held: NSEvent.ModifierFlags { NSEvent.modifierFlags }
