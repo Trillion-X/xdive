@@ -1277,7 +1277,7 @@ public final class SecureFieldMask: @unchecked Sendable {
         var fields: [Field]
         public var capped = false  // stopped at its limit: fields past it are not found
         var isPart = false  // something did not say what is in it, or changed right then
-        var isCut = false  // the app stopped answering: nobody knows what else is in it
+        var isCut = false  // the app hangs: nobody knows what else is in it
         var isShort = false  // rows of a list that are out of sight may have been left out
         /// Where the fields are that say they take a password.
         public var rects: [CGRect] { fields.filter(\.isSecure).map(\.rect) }
@@ -1285,10 +1285,10 @@ public final class SecureFieldMask: @unchecked Sendable {
 
     /// Beside the pictures an answer may take a second. Only xdive's own windows are scanned on main.
     static func scanSecure(pid: pid_t, isAll: Bool = false) -> Scan {
-        let isMain = Thread.isMainThread
+        let isMain = Thread.isMainThread, patience = isMain || isAll ? messagingTimeout : 1
         var ax = liveAX
-        if !isMain, !isAll { ax.setTimeout = { AXUIElementSetMessagingTimeout($0, 1) } }
-        return scan(AXUIElementCreateApplication(pid), ax, isAll: isAll, isMain: isMain, field: { field($0, of: pid) },
+        ax.setTimeout = { AXUIElementSetMessagingTimeout($0, patience) }
+        return scan(AXUIElementCreateApplication(pid), ax, isAll: isAll, isMain: isMain, field: { field($0, of: pid, patience) },
                     askForPages: { DispatchQueue.global(qos: .userInteractive).async { askForPages(pid: pid) } })
     }
 
@@ -1299,11 +1299,17 @@ public final class SecureFieldMask: @unchecked Sendable {
     static func scan<E>(_ app: E, _ ax: AXOps<E>, isAll: Bool = false, isMain: Bool = false, most: Int = mostQuestions,
                         field: (E) -> AXRead<Field>, askForPages: () -> Void = {}) -> Scan {
         let end = ax.now() + (isAll || isMain ? 0.3 : .infinity), rounds = isMain ? 1 : 5
-        var out = Scan(fields: []), round = 1, asked = 0, silent = 0, pages = 0
+        var out = Scan(fields: []), round = 1, asked = 0, silent = 0, pages = 0, last = ax.now()
         // (element, role). What doesn't answer in time is asked again when the rest is through. So is a page that nobody ever asked: the
         // first question wakes it, and it says what is in it some 50 ms later.
         var stack: [(E, String)] = [], again: [(E, String?)] = []
-        func heard(_ err: AXError) { (asked, silent) = (asked + 1, err == .cannotComplete ? silent + 1 : 0) }
+        /// No answer comes only after a while. The same error at once means that nobody is there to answer: the program has no
+        /// accessibility, or what drew that part of an app is gone.
+        func heard(_ err: AXError) {
+            let t = ax.now()
+            silent = err != .cannotComplete ? 0 : t - last < 0.5 ? silent : silent + 1
+            (asked, last) = (asked + 1, t)
+        }
         /// An app hangs when it doesn't answer three times in a row.
         func isOver() -> Bool {
             let isEnough = asked >= most || ax.now() >= end, hangs = silent > 2
@@ -1344,13 +1350,13 @@ public final class SecureFieldMask: @unchecked Sendable {
         ax.setTimeout(app)
         let (err, windows) = ax.parts(app, kAXWindowsAttribute)
         heard(err)
-        if err == .cannotComplete { (out.isPart, out.isCut) = (true, true) }
+        if err == .cannotComplete { (out.isPart, out.isCut) = (true, silent > 0) }
         push(windows)
         while !(stack.isEmpty && again.isEmpty), !isOver() {
             guard let (el, role) = stack.popLast() else {
                 guard round < rounds else { break }
-                (round, silent) = (round + 1, 0)
                 usleep(30_000)
+                (round, silent, last) = (round + 1, 0, ax.now())
                 let these = again
                 again = []
                 stack = these.compactMap { el, role in role.map { (el, $0) } }
@@ -1406,12 +1412,15 @@ public final class SecureFieldMask: @unchecked Sendable {
                                 "AXList": [kAXVisibleChildrenAttribute, kAXVisibleRowsAttribute]]
 
     /// This element of an app as a text field. Absent when it has no place now. xdive's own are never asked again: that can wait
-    /// for main while it holds what the next focus check needs.
-    static func field(_ el: AXUIElement, of app: pid_t) -> AXRead<Field> {
-        AXUIElementSetMessagingTimeout(el, messagingTimeout)
+    /// for main while it holds what the next focus check needs. `patience`: so long an answer may take, but only here.
+    static func field(_ el: AXUIElement, of app: pid_t, _ patience: Float = messagingTimeout) -> AXRead<Field> {
+        AXUIElementSetMessagingTimeout(el, patience)
+        defer { AXUIElementSetMessagingTimeout(el, messagingTimeout) }
         let here = now(el)
-        guard case .here(let rect, let isSecure) = here else { return here == .silent ? .failed(.cannotComplete) : .absent }
-        var field = Field(pid: app, drawnBy: pid(el), id: identity(el), isSecure: isSecure, isNamedSo: !isSecure && namesAPassword(el), rect: rect)
+        guard case .here(let rect, let isSecure) = here, let isNamedSo = isSecure ? false : namesAPassword(el) else {
+            return here == .gone ? .absent : .failed(.cannotComplete)
+        }
+        var field = Field(pid: app, drawnBy: pid(el), id: identity(el), isSecure: isSecure, isNamedSo: isNamedSo, rect: rect)
         if app != getpid() { (field.now, field.isSeen) = ({ now(el) }, { isSeen(el, in: app) }) }
         return .value(field)
     }
@@ -1450,11 +1459,11 @@ public final class SecureFieldMask: @unchecked Sendable {
 
     /// The name a page or an app gave a field, in the languages of most sign-in pages. For one that showed its letters before
     /// anybody looked.
-    private static func namesAPassword(_ el: AXUIElement) -> Bool {
+    private static func namesAPassword(_ el: AXUIElement) -> Bool? {
         var read: CFArray?
         let names = ["AXDOMIdentifier", kAXTitleAttribute, kAXDescriptionAttribute, "AXPlaceholderValue"] as CFArray
-        guard AXUIElementCopyMultipleAttributeValues(el, names, [], &read) == .success, let all = read as? [CFTypeRef] else { return false }
-        return namesAPassword(all.compactMap { $0 as? String })
+        guard AXUIElementCopyMultipleAttributeValues(el, names, [], &read) != .cannotComplete else { return nil }  // it didn't say
+        return namesAPassword((read as? [CFTypeRef] ?? []).compactMap { $0 as? String })
     }
 
     static func namesAPassword(_ names: [String]) -> Bool {
