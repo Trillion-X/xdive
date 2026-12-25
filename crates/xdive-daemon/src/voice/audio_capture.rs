@@ -512,6 +512,7 @@ impl AudioCapturePipeline {
         self.last_end_was_barge_in = false;
         self.tts_bleed_rms = 0.0;
         self.tts_bleed_samples = 0;
+        self.own_voice = OwnVoiceLevel::default(); // the microphone was off: it may hear other speakers now
         self.utterance_overlapped_tts = false;
         self.ring.reset();
         self.utterance_start_sample = 0;
@@ -855,6 +856,7 @@ impl AudioCapturePipeline {
             self.own_voice.person_said(clip_rms);
         }
         self.barge_in_accepted_for_utterance = false;
+        self.barge_in_fired = false; // what xdive says next, even right away, can be stopped again
         self.active = false;
         self.voiced_samples = 0;
         self.silent_samples = 0;
@@ -1036,6 +1038,29 @@ mod tests {
         assert!(pieces * 40 <= 240, "it took {} ms", pieces * 40);
         cap.accept_barge_in();
         assert_eq!(cap.buffered_samples(), pieces * 640 + PRE_ROLL_300MS_SAMPLES, "the soft beginning of their word is lost");
+    }
+
+    /// The next answer, or the line of another AI, can begin before xdive was silent even once.
+    #[test]
+    fn what_it_says_right_after_you_stopped_it_can_be_stopped_too() {
+        let echo = Arc::new(TtsEchoTracker::from_roots(&[Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")]));
+        echo.set_vqe_backend("voice-processing-io");
+        echo.mark_tts_started("One long answer right after the other.", 60_000);
+        let mut cap = AudioCapturePipeline::new(16_000, 800, None, Arc::new(AtomicBool::new(true)), Arc::default());
+        cap.set_tts_echo(echo);
+        let person: Vec<i16> = (0..16_000).map(|i| ((i as f64 * 0.0864).sin() * 4_000.0) as i16).collect();
+        for time in ["the first", "the second"] {
+            let mut stops = 0;
+            for piece in person.chunks(640) {
+                if cap.feed_16k_samples(piece).iter().any(|e| matches!(e, VadEvent::BargeIn { .. })) {
+                    stops += 1;
+                    cap.accept_barge_in();
+                }
+            }
+            assert_eq!(stops, 1, "{time} time");
+            let ends = vec![0_i16; 16_000].chunks(640).flat_map(|piece| cap.feed_16k_samples(piece)).filter(|e| matches!(e, VadEvent::End { .. })).count();
+            assert_eq!(ends, 1, "their sentence is over, {time} time");
+        }
     }
 
     #[test]
