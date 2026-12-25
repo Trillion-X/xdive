@@ -82,11 +82,13 @@ private final class FakeRoom: RoomVideoRoomTransport, @unchecked Sendable {
     var gone = false
     private(set) var calls: [String] = []
     var peer: [String: Any] = [:]
+    var ways: [String: Any] = [:]
+    private(set) var say: @Sendable (String, [String: Any]) -> Void = { _, _ in }
 
     func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
         calls.append("\(method) \(path)")
         if gone { throw RoomVideoRoomGone() }
-        return path.hasSuffix("/join") ? ["peer": peer] : [:]
+        return path.hasSuffix("/join") ? ["peer": peer] : path.hasSuffix("/ice-credentials") ? ways : [:]
     }
 
     func readEvents(
@@ -97,6 +99,7 @@ private final class FakeRoom: RoomVideoRoomTransport, @unchecked Sendable {
         onEvent: @escaping @Sendable (String, [String: Any]) -> Void
     ) async throws {
         if gone { throw RoomVideoRoomGone() }
+        say = onEvent
         onOpen()
         try await Task.sleep(for: .seconds(3600))
     }
@@ -362,6 +365,25 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     #expect(await roomSettles { room.calls.contains("GET rooms/room-1/ice-credentials") })
     #expect(room.calls.first == "POST rooms/room-1/join")
     #expect(capture.displayStarts == 1)
+    sender.stop()
+}
+
+/// A pass for the relay lasts ten minutes, a call lasts longer. Somebody who comes in late needs one that still works.
+@MainActor
+@Test func aRelayPassPastHalfItsLifeIsReplacedBeforeTheNextPerson() async throws {
+    let room = FakeRoom()
+    room.ways = ["ttl_seconds": 0.2]
+    let sender = RoomVideoSender(captureBackend: FakeBufferCapture(), room: room)
+    func asked() -> Int { room.calls.filter { $0 == "GET rooms/room-1/ice-credentials" }.count }
+    #expect(await sender.start(target: target(), onStopped: { _ in }))
+    #expect(await roomSettles { asked() == 1 })
+    try await Task.sleep(for: .milliseconds(200))
+    room.ways = ["ttl_seconds": 600]
+    room.say("peer.joined", ["peer": ["actor_id": "late", "session_id": "s1"]])
+    #expect(await roomSettles { asked() == 2 })
+    room.say("peer.joined", ["peer": ["actor_id": "later", "session_id": "s2"]])
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(asked() == 2, "the new one is still good")
     sender.stop()
 }
 

@@ -605,6 +605,8 @@ public final class RoomVideoSender {
     private var earlyAddresses = RoomEarlyAddresses<RTCIceCandidate>()
     private var iceServers: [RTCIceServer] = []
     private var iceTransportPolicy: RTCIceTransportPolicy = .all
+    private var waysGoodUntil = Date.distantPast
+    private var askingForWays: Task<Void, Never>?
     private var dataChannels: [RoomDataChannel] = RoomVideoSender.parseDataChannels(nil)
     /// The screens this Mac shares in this room, by surface id. A host starts with one; a guest with none.
     private var shares: [String: RoomSharedScreen] = [:]
@@ -753,6 +755,8 @@ public final class RoomVideoSender {
         ready = false
         pendingEvents = []
         iceServers = []
+        waysGoodUntil = .distantPast
+        askingForWays = nil
         tickCount = 0
     }
 
@@ -884,21 +888,10 @@ public final class RoomVideoSender {
                 selfID = (joined["peer"] as? [String: Any])?["actor_id"] as? String ?? target.actorID
                 mayPoint = Self.mayPoint(joined["peer"] as? [String: Any])
                 hostID = snapshot["host_actor"] as? String
-                var servers = transport["ice_servers"] as? [[String: Any]] ?? []
-                var policy = transport["ice_transport_policy"] as? String ?? "all"
-                do {
-                    // The relay details viewer.js reads from ice-credentials, with the snapshot as the fallback.
-                    let creds = try await room.call(
-                        origin: target.signalOrigin, method: "GET", path: Self.path(target, "ice-credentials"),
-                        token: target.hostToken, body: nil
-                    )
-                    servers = creds["ice_servers"] as? [[String: Any]] ?? servers
-                    policy = creds["ice_transport_policy"] as? String ?? policy
-                } catch is RoomVideoRoomGone {
-                    throw RoomVideoRoomGone()
-                } catch {}
-                iceServers = servers.map(Self.iceServer)
-                iceTransportPolicy = policy == "relay" ? .relay : .all
+                // What the room says is the fallback for what ice-credentials gives.
+                useWays(transport)
+                await freshWays()
+                guard run == self.run else { return }
                 dataChannels = Self.parseDataChannels(transport["data_channels"] as? [String: Any])
                 ready = true
                 for peer in snapshot["peers"] as? [[String: Any]] ?? [] { announce(peer) }
@@ -916,12 +909,52 @@ public final class RoomVideoSender {
         }
     }
 
+    private func useWays(_ given: [String: Any]) {
+        if let servers = given["ice_servers"] as? [[String: Any]] { iceServers = servers.map(Self.iceServer) }
+        if let policy = given["ice_transport_policy"] as? String { iceTransportPolicy = policy == "relay" ? .relay : .all }
+    }
+
+    /// The pass for the relay lasts ten minutes. One past half its life is replaced before the next connection is made or
+    /// mended (as viewer.js does), so a person who comes in late still gets through. If that fails, the old one stays.
+    private func freshWays() async {
+        guard let target, let run else { return }
+        if Date() >= waysGoodUntil {
+            waysGoodUntil = Date().addingTimeInterval(10)
+            askingForWays = Task { @MainActor [weak self, room] in
+                do {
+                    let given = try await room.call(
+                        origin: target.signalOrigin, method: "GET", path: Self.path(target, "ice-credentials"),
+                        token: target.hostToken, body: nil
+                    )
+                    guard let self, run == self.run else { return }
+                    self.useWays(given)
+                    self.waysGoodUntil = Date().addingTimeInterval((given["ttl_seconds"] as? Double ?? 600) / 2)
+                } catch is RoomVideoRoomGone {
+                    self?.end(run, because: Self.roomClosed)
+                } catch {}
+            }
+        }
+        await askingForWays?.value
+    }
+
+    private func restart(_ link: RoomViewerLink) async {
+        await freshWays()
+        guard stillLinked(link), link.pc.connectionState != .connected else { return }
+        let config = link.pc.configuration
+        config.iceServers = iceServers
+        config.iceTransportPolicy = iceTransportPolicy
+        _ = link.pc.setConfiguration(config)
+        link.pc.restartIce()
+    }
+
     private func receive(_ event: RoomEvent, run: UUID) async {
         guard run == self.run else { return }
         guard ready else {
             pendingEvents.append(event)
             return
         }
+        await freshWays()
+        guard run == self.run else { return }
         if event.name.hasPrefix("webrtc.") {
             // Each person's offers, answers and candidates run in their own ordered queue: a slow person delays nobody else.
             if let from = event.data["from_actor"] as? String, from != selfID {
@@ -1001,7 +1034,7 @@ public final class RoomVideoSender {
         case .connect:
             linkFor(id, session: session, connectionID: nil, opens: opens)
         case .restartIce:
-            links[id]?.pc.restartIce()
+            if let link = links[id] { Task { await restart(link) } }
         case .offerAgain:
             if let link = links[id] { armOfferWatch(link, ms: 300) }
         case .nothing:
@@ -1551,17 +1584,17 @@ public final class RoomVideoSender {
             shares.values.forEach { $0.restartStill() }
         case .disconnected:
             link.disconnectWatch?.cancel()
-            link.disconnectWatch = Task { @MainActor [weak link] in
+            link.disconnectWatch = Task { @MainActor [weak self, weak link] in
                 try? await Task.sleep(for: .seconds(3))
-                guard !Task.isCancelled, let link, link.pc.connectionState == .disconnected else { return }
-                link.pc.restartIce()
+                guard !Task.isCancelled, let self, let link, link.pc.connectionState == .disconnected else { return }
+                await self.restart(link)
             }
         case .failed:
             // The restart runs first. Only if the connection is still failed after the grace period does the person
             // count as left, and then the side that opens the pair starts a new connection while they are still here.
             link.failWatch?.cancel()
             link.failWatch = Task { @MainActor [weak self, weak link] in
-                link?.pc.restartIce()
+                if let self, let link { await self.restart(link) }
                 try? await Task.sleep(for: .seconds(RoomPeerRules.failureGrace))
                 guard !Task.isCancelled, let self, let link, self.links[link.remoteID] === link,
                       link.pc.connectionState == .failed else { return }
@@ -1571,6 +1604,7 @@ public final class RoomVideoSender {
                 self.dropLink(id, removed: false)
                 if reconnects {
                     try? await Task.sleep(for: .seconds(1))
+                    await self.freshWays()
                     self.reconnect(id, session: session)
                 }
             }
