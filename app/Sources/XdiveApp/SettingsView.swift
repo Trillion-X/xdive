@@ -633,7 +633,7 @@ struct SettingsView: View {
             SettingsPrivacyPane(state: state, capabilities: capabilities, onCompactTitleChange: onCompactTitleChange)
         }
         screens.finished("screen:xdive/pane-about") { SettingsAboutPane(state: state, onCompactTitleChange: onCompactTitleChange) }
-        return screens.view(selectedPane.address)
+        return screens.marked(selectedPane.address)
     }
 }
 
@@ -785,19 +785,9 @@ struct SettingsGeneralPane: View {
                         hasCopied = XdiveDataRegistry.callPrompt().map(state.pasteboard.write) ?? false
                     }
                 }
-                SettingsRow(title: "Guided tour", subtitle: state.momentTourNote) {
-                    HStack(spacing: ScreenLookControlMetrics.gap) {
-                        ScreenLookTactileButton(title: "Walk me through this", variant: .secondary) {
-                            Task { await state.startMomentTour() }
-                        }
-                        .disabled(state.isStartingMomentTour)
-                        .accessibilityHint("Builds a live walkthrough tailored to what is on your screen right now.")
-
-                        ScreenLookTactileButton(title: "Start tour", variant: .secondary) { state.openInteractiveGuide() }
-                            .accessibilityHint("Starts the interactive guided walkthrough.")
-                    }
-                }
             }
+
+            ToursSection(tours: state.tours, start: { state.startTour($0) })
         }
     }
 

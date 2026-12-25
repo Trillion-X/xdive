@@ -18,12 +18,14 @@ import XdiveCore
     var somebody: AIHere?
     var chats: (apps: [String], knowMe: Bool) = (["Claude Code", "Codex"], true)
     var voiceToCome = 176_000_000
-    var isWriting = false, hasCircled = false, isInRoom = false
+    var isWriting = false
+    /// What ends the tour that shows them round, while there is one.
+    private(set) var showsRound: (@MainActor () -> Void)?
     var opensAtLogin = false { didSet { did.append(opensAtLogin ? "open at login" : "don't open at login") } }
     var macSwitch: CGRect?
     var macWindows: [CGRect] = []
     private(set) var hears: (([Double]) -> Void)?
-    var keysToTalk = Shortcut.modifierOnly([.control, .option]).keyCaps, keysToTheRoom = StepBack.keys.keyCaps
+    var keysToTalk = Shortcut.modifierOnly([.control, .option]).keyCaps
     var icon: CGRect? = CGRect(x: 1180, y: 5, width: 30, height: 24)
     var popover: CGRect?
     var screens = [CGRect(x: 0, y: 37, width: 1470, height: 860)]
@@ -60,6 +62,10 @@ import XdiveCore
         facts.agreed = true
     }
     func ask(for beat: FirstMinute.Beat) { did.append("ask \(beat)") }
+    func showRound(with pointer: GuideCursor, then: @escaping @MainActor () -> Void) {
+        did.append("show round")
+        showsRound = then
+    }
     func remember(_ beat: FirstMinute.Beat?) { did.append("remember \(beat?.rawValue ?? "nothing")") }
 
     /// The guide as it stands when this card shows, on a stage of this size.
@@ -69,7 +75,7 @@ import XdiveCore
         if then == "ready" { world.here = world.here.map { var app = $0; app.isIn = true; return app } }
         if then == "anew" { world.chats = (["Claude Desktop"], false) }
         if ["comes", "next", "failed"].contains(then) { world.starts = world.here.prefix(then == "next" ? 2 : 1).map(\.id) }
-        if ["voice", "you", "ready", "circle", "room", "bye"].contains(beat) { world.facts = .init(agreed: true, hands: true, eyes: true, ears: true, hasVoices: true) }
+        if ["voice", "you", "ready", "bye"].contains(beat) { world.facts = .init(agreed: true, hands: true, eyes: true, ears: true, hasVoices: true) }
         if ["hi", "voice"].contains(beat) {
             world.somebody = AIHere(name: "Juno", app: "Claude Code", says: beat == "hi" ? "Hi Sam! Nice to see you." : nil, at: CGRect(x: 640, y: 350, width: 190, height: 60))
             world.facts.somebodyIsHere = true
@@ -87,7 +93,6 @@ import XdiveCore
             world.facts.ears = true
             guide.look(now: 0)
         case "done":
-            world.hasCircled = true
             guide.said(to: "Juno")
             guide.look(now: 0)
         case "next", "failed": guide.couldNot("It says: Not logged in. Open it, sign in, and try again.")
@@ -116,9 +121,15 @@ import XdiveCore
         let settings = guide.macWindows.first
         let under = desk == nil ? paint(ShowOwnDesk(size: size, wallpaper: nil, windows: windows.map { .init(frame: $0, app: "", icon: nil) }, isDark: isDark)) : desk
         let over = paint(ZStack(alignment: .topLeading) {
+            // Whoever is here is drawn by the app's own cursors, over the stage.
+            if let somebody = guide.somebody.flatMap({ _ in guide.world.somebody }) {
+                let look: CursorLook = MacLook.current.rows(), tint = Color(hex: guide.look.tints["claude-code"] ?? "")
+                CursorWithCard(pointer: CursorPointer(colour: tint), card: CursorCard(name: somebody.name, says: somebody.says, open: true, faceWidth: look.card.face, light: tint) {
+                    ProviderLogoView(provider: "claude-code", maker: nil, size: look.card.face)
+                }).offset(x: somebody.at.minX, y: somebody.at.minY)
+            }
             StepsView(guide: guide, places: places, isStill: true)
-            FirstMinuteView(guide: guide).environment(\.colorScheme, isDark ? .dark : .light)
-                .offset(x: guide.glide.current.x - FirstMinuteView.tip(onLeft: guide.onLeft).x, y: guide.glide.current.y - FirstMinuteView.tip(onLeft: guide.onLeft).y)
+            GuideView.placed(guide.pointer).environment(\.colorScheme, isDark ? .dark : .light)
         })
         let high = CGFloat(Int(size.height * scale)), all = CGRect(x: 0, y: 0, width: CGFloat(Int(size.width * scale)), height: high)
         guard let space = CGColorSpace(name: CGColorSpace.sRGB), let page = CGContext(data: nil, width: Int(all.width), height: Int(high), bitsPerComponent: 8, bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
@@ -138,7 +149,8 @@ import XdiveCore
     /// Lets it fly until it stands. How long that took.
     @discardableResult static func arrive(_ guide: FirstMinuteGuide, from start: Double = 0) -> Double {
         var now = start
-        while guide.fly(by: 1 / 60, now: now), now - start < 10 { now += 1 / 60 }
+        guide.look(now: now)
+        while guide.pointer.fly(by: 1 / 60, now: now), now - start < 10 { now += 1 / 60 }
         return now
     }
 }

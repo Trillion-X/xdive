@@ -148,10 +148,9 @@ struct SettingsHistoryPane: View {
                         .foregroundStyle(P.ink2)
                         .multilineTextAlignment(.center)
                 }
-                ScreenLookTactileButton(title: "Start interactive tour", variant: .secondary) {
-                    state.openInteractiveGuide()
+                if let tour = state.tours.first {
+                    ScreenLookTactileButton(title: tour.title, variant: .secondary) { state.startTour(tour) }.padding(.top, 2)
                 }
-                .padding(.top, 2)
             }
             .frame(maxWidth: .infinity)
             .padding(.horizontal, SettingsMetrics.rowHorizontalPadding)

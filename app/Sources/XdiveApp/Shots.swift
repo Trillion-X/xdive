@@ -130,6 +130,21 @@ enum Shots {
                 save(picture.map(NSBitmapImageRep.init(cgImage:)), to: card == "all" ? out.appendingPathComponent("\(one).png") : out)
             }
             exit(0)
+        case "tours":
+            // Every step of the tours in `--rows` (crates/xdive-daemon/read-data/tours.json), into the folder `--out`.
+            let rows = option("--rows").flatMap { try? Data(contentsOf: URL(fileURLWithPath: $0)) }.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }?["tours"] as? [[String: Any]] ?? []
+            let desk = option("--desk").flatMap { NSImage(contentsOfFile: $0)?.cgImage(forProposedRect: nil, context: nil, hints: nil) }, sides = option("--size")?.split(separator: "x").compactMap { Double($0) } ?? [1470, 956]
+            Task { @MainActor in
+                for tour in rows {
+                    let id = (tour["id"] as? String ?? "").replacingOccurrences(of: "tour:", with: "")
+                    for (at, step) in (tour["steps"] as? [[String: Any]] ?? []).enumerated() {
+                        let picture = await SampleTour.picture(tour, step: at, on: CGSize(width: sides[0], height: sides[1]), desk: desk, state: state, isDark: isDark)
+                        save(picture.map(NSBitmapImageRep.init(cgImage:)), to: out.appendingPathComponent("\(id)-\(at + 1)-\(step["id"] as? String ?? "").png"))
+                    }
+                }
+                exit(0)
+            }
+            return app.run()
         case "settings-speed":
             app.setActivationPolicy(.accessory) // Gets the processor as soon as the app itself would. Still nothing shows.
             Task { await settingsSpeed(state: state, appearance: appearance, folder: out) }

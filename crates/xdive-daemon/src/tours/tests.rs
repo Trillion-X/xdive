@@ -104,7 +104,7 @@ fn what_no_tour_knows_is_refused_by_name_and_never_dropped() {
         ("/steps/0/advance_condition", tap.clone(), "Say in the advance_condition of step 1 which fact shows that its `act` worked: a click on Go on doesn't."),
         ("/steps/0/advance_condition", json!({ "op": "any-of", "args": { "of": [{ "op": "owner-readback", "args": { "readback_ref": "drawing" } }, tap] } }), "Say in the advance_condition of step 1 which fact shows that its `act` worked: a click on Go on doesn't."),
         ("/steps/1/advance_condition/op", json!("timeout"), "Write as the `op` in the advance_condition of step 2 one of these: tap-next, owner-readback, any-of, all-of."),
-        ("/steps/1/advance_condition/args/readback_ref", json!("mood"), "Write in the advance_condition of step 2 as `readback_ref` one of these facts: open, ais_here, friends_here, link_handed_out, drawing, hands, eyes, wrote_to, answers, drew, was_in_the_room."),
+        ("/steps/1/advance_condition/args/readback_ref", json!("mood"), "Write in the advance_condition of step 2 as `readback_ref` one of these facts: open, ais_here, friends_here, link_handed_out, drawing, hands, eyes, ears, wrote_to, answers, drew, circled, was_in_the_room."),
         ("/steps/1/advance_condition/args", json!({ "readback_ref": "wrote_to", "required_answer_values": [true] }), "Ask for `wrote_to` another way in the advance_condition of step 2: it is a number, so ask with `at_least`, from 1 up."),
         ("/steps/0/advance_condition/args/required_values_present", json!(["screen:xdive/nowhere"]), "Ask for `open` another way in the advance_condition of step 1: it is a list of screens, so ask with `required_values_present`, for screens that things on the list are in."),
         ("/steps/1/keys", json!("fly"), "Write in the `keys` of step 2 which shortcut to show: talk, room, draw."),
@@ -286,16 +286,31 @@ fn a_step_that_is_true_already_is_skipped_and_only_what_happens_in_a_step_ends_i
 
     // The popover is open and two AIs are here. What was written before the tour is no message for this step.
     let shown = begin("tour:first-real-thing", json!({ "open": popover, "ais_here": 2, "wrote_to": 2, "answers": 5 }));
-    assert_eq!(now(&shown), "ask");
-    assert_eq!(now(&tell("ask", json!({ "wrote_to": 0, "answers": 1 }))), "ask");
+    assert_eq!(now(&shown), "look");
+    let sees = |more: Value| {
+        let mut facts = json!({ "eyes": true, "hands": true, "ears": true });
+        facts.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        facts
+    };
+    assert_eq!(now(&tell("look", sees(json!({ "wrote_to": 0, "answers": 1 })))), "look");
     // The answer that came before the message doesn't end the step that waits for one.
-    assert_eq!(now(&tell("ask", json!({ "wrote_to": 1, "answers": 1 }))), "answer");
-    assert_eq!(now(&tell("ask", json!({ "wrote_to": 1, "answers": 1 }))), "answer", "counted for the step before");
-    let shown = tell("answer", json!({ "answers": 1 }));
-    assert_eq!((now(&shown).as_str(), &shown["last"]), ("done", &json!(true)));
+    assert_eq!(now(&tell("look", sees(json!({ "wrote_to": 1, "answers": 1 })))), "answer");
+    assert_eq!(now(&tell("look", sees(json!({ "wrote_to": 1, "answers": 1 })))), "answer", "counted for the step before");
+    assert_eq!(now(&tell("answer", sees(json!({ "answers": 1 })))), "circle");
+    let shown = tell("circle", sees(json!({ "circled": 1 })));
+    assert_eq!((now(&shown).as_str(), &shown["last"]), ("room", &json!(true)));
+    assert_eq!(tell("room", sees(json!({ "was_in_the_room": 1 }))), json!({ "ok": true, "over": true }));
+    assert_eq!(click("room"), json!({ "ok": true, "over": true }), "nothing runs any more");
+
+    // Who lets it see and hear nothing yet is asked for something that needs neither, and has done something real all the same.
+    let shown = begin("tour:first-real-thing", json!({ "open": popover, "ais_here": 1, "hands": false, "eyes": false, "ears": false }));
+    assert_eq!(now(&shown), "ask");
+    assert_eq!(now(&tell("ask", json!({ "wrote_to": 1, "hands": false, "eyes": false }))), "answer");
+    assert_eq!(now(&tell("answer", json!({ "answers": 1, "hands": false, "eyes": false }))), "over");
+    let _ = begin("tour:three-ais", json!({ "open": popover, "ais_here": 9 }));
+    assert_eq!(now(&tell("ask-all", json!({ "wrote_to": 9, "hands": false }))), "done");
     assert_eq!(now(&tell("done", json!({ "open": popover, "ais_here": 9, "answers": 9 }))), "done", "it waits for a click");
     assert_eq!(click("done"), json!({ "ok": true, "over": true }));
-    assert_eq!(click("done"), json!({ "ok": true, "over": true }), "nothing runs any more");
 
     // What isn't there can't be done: the person goes on. The second click of two is for the step before.
     assert_eq!(now(&begin("tour:room-with-friends", json!({}))), "icon");
@@ -317,7 +332,7 @@ fn a_step_that_is_true_already_is_skipped_and_only_what_happens_in_a_step_ends_i
         (json!({ "start": "tour:x" }), "Take an id from the list of tours: there is no \"tour:x\"."),
         (json!({ "start": "tour:three-ais", "step": "icon" }), "Take `step` out: `tour` takes save, remove, start with facts, facts with step and go_on, or stop, one at a time, or nothing for the list."),
         (json!({ "facts": {} }), "Say with `step` which step the facts are about."),
-        (json!({ "facts": { "mood": 1 }, "step": "icon" }), "Take `mood` out of the facts: it takes only open, ais_here, friends_here, link_handed_out, drawing, hands, eyes, wrote_to, answers, drew, was_in_the_room."),
+        (json!({ "facts": { "mood": 1 }, "step": "icon" }), "Take `mood` out of the facts: it takes only open, ais_here, friends_here, link_handed_out, drawing, hands, eyes, ears, wrote_to, answers, drew, circled, was_in_the_room."),
         (json!({ "facts": { "ais_here": true }, "step": "icon" }), "Send the fact `ais_here` as what it is (number): true isn't that."),
     ] {
         assert_eq!(ask(&state, None, asks.clone()).unwrap_err(), said, "{asks}");

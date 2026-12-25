@@ -816,9 +816,9 @@ final class AppState: ObservableObject {
 
     /// The first minute once more (Settings > General). Set by the app delegate.
     var showMeRound: () -> Void = {}
+    var startTour: (Tour) -> Void = { _ in }
 
     /// Opens the interactive guided tour (Settings > General). Set by the app delegate.
-    var openInteractiveGuide: () -> Void = {}
 
     /// Opens the Drawing & Layers toolbar (⌘⇧D). Set by the app delegate.
     var openDrawingAndLayersToolbar: () -> Void = {}
@@ -952,8 +952,10 @@ final class AppState: ObservableObject {
     @Published var activeAttentionSeq: Int = 0
 
     /// Live AI-conjured moment tour launch status (V80-3).
-    @Published var isStartingMomentTour: Bool = false
-    @Published var momentTourNote: String?
+    /// The tours that show the person round.
+    @MainActor private(set) lazy var tours = Tours { [weak self] in await self?.askService($0) }
+    /// How many AIs the person's last message went to and how many went out, and how many things they put on the drawing layer.
+    private(set) var written = (to: 0, times: 0), itemsDrawn = 0
 
     lazy var gazeClicks: EventPoster = reachesDaemon ? CGEventPoster() : RecordingPoster()
     /// The stickers you picked yourself: they make no sound, you know that they are there.
@@ -1476,6 +1478,7 @@ final class AppState: ObservableObject {
         }
         overlay.screenLayer.onBridgeEvent = { [weak self] type, payload in
             guard let self else { return }
+            if type == "item:put" { itemsDrawn += 1 }
             if type == "decision:respond" {
                 if (payload["choice_kind"] as? String) == "jump_to_worker",
                    let workerID = payload["worker_id"] as? String,
@@ -2534,6 +2537,9 @@ final class AppState: ObservableObject {
 
         case "lists:changed":
             MainActor.assumeIsolated { aiList.heard(payload) }
+
+        case "tours:changed":
+            MainActor.assumeIsolated { tours.hear(payload) }
 
         case "ais:doing":
             let rows = AIAtWork.rows(in: payload)
@@ -4562,6 +4568,13 @@ final class AppState: ObservableObject {
         return (reply["value"] as? [String: Any]) ?? reply
     }
 
+    /// Asks the service something. Nil: it doesn't answer. What it refuses has an `error`.
+    func askService(_ request: [String: Any]) async -> [String: Any]? {
+        do { return Self.unwrapSocketPayload(try await controlSocketSend(controlSocketPath, request, 4)) }
+        catch BrainControlSocketError.serverError(let why) { return ["ok": false, "error": why] }
+        catch { return nil }
+    }
+
     /// Sends an inline text steering message to `targetIDs` (empty = broadcast to all live peers)
     /// via `actor_steer` and returns the real delivery receipt from the daemon.
     func steerPeersWithReceipt(targetIDs: [String], text: String) async -> PeerSteerResult {
@@ -4587,6 +4600,7 @@ final class AppState: ObservableObject {
             ?? (inner?["dispatched_count"] as? Int)
             ?? 0
         let err = (reply["error"] as? String) ?? (inner?["error"] as? String)
+        if ok { written = (max(targets.count, dispatchedCount, 1), written.times + 1) }
         return PeerSteerResult(
             ok: ok,
             delivered: delivered,
@@ -4621,8 +4635,9 @@ final class AppState: ObservableObject {
         guard let reply = try? await controlSocketSend(socketPath, payload, 5.0) else {
             return false
         }
-        let inner = Self.unwrapSocketPayload(reply)
-        return (reply["ok"] as? Bool) ?? (inner?["ok"] as? Bool) ?? false
+        let inner = Self.unwrapSocketPayload(reply), ok = (reply["ok"] as? Bool) ?? (inner?["ok"] as? Bool) ?? false
+        if ok { written = (1, written.times + 1) }
+        return ok
     }
 
     /// Where a photo dropped on an AI is kept so the AI can open it.
@@ -5033,127 +5048,6 @@ final class AppState: ObservableObject {
         // Silently filter background voice without cluttering the popover waveform.
         voiceGateNoticeTask?.cancel()
         voiceGateNotice = nil
-    }
-
-    /// Invokes V80-3 AI-conjured live moment tour (`moment_tour_brief` → `moment_tour_publish` with `start_now: true`),
-    /// falling back cleanly to the quickstart tour if dynamic tour generation is unavailable.
-    @MainActor
-    @discardableResult
-    func startMomentTour(activeApp: String? = nil) async -> Bool {
-        guard !isStartingMomentTour else { return false }
-        isStartingMomentTour = true
-        momentTourNote = nil
-        defer { isStartingMomentTour = false }
-
-        let frontApp: String = {
-            if let activeApp, !activeApp.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                return activeApp.trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            if let front = NSWorkspace.shared.frontmostApplication?.localizedName,
-               !front.isEmpty,
-               front.lowercased() != "xdive" {
-                return front
-            }
-            return "your screen"
-        }()
-
-        let socketPath = controlSocketPath
-        let send = controlSocketSend
-
-        do {
-            let briefReply = try await send(
-                socketPath,
-                [
-                    "op": "moment_tour_brief",
-                    "current_context": [
-                        "active_app": frontApp,
-                        "goal": "Walk me through what I'm looking at right now",
-                    ],
-                    "max_demos": 3,
-                ],
-                8.0
-            )
-            let brief = briefReply["brief"] as? [String: Any]
-            let capabilities = brief?["installed_capabilities"] as? [[String: Any]] ?? []
-            let steps = Self.buildMomentTourSteps(activeApp: frontApp, capabilities: capabilities)
-            let publishPayload: [String: Any] = [
-                "op": "moment_tour_publish",
-                "authored_by": "xdive",
-                "start_now": true,
-                "demonstrate": true,
-                "spec": [
-                    "title": "Walkthrough for \(frontApp)",
-                    "summary": "Live guided steps tailored to \(frontApp).",
-                    "category": "onboarding",
-                    "steps": steps,
-                ],
-            ]
-            let pubReply = try await send(socketPath, publishPayload, 8.0)
-            if (pubReply["ok"] as? Bool) == true || pubReply["tour_id"] != nil {
-                momentTourNote = "Started walkthrough for \(frontApp)"
-                return true
-            }
-        } catch {
-            // Fall through to standard interactive tour fallback below.
-        }
-
-        if let fallback = try? await send(
-            socketPath,
-            [
-                "op": "tour",
-                "action": "start",
-                "tour_id": "xdive-quickstart",
-                "demonstrate": true,
-            ],
-            5.0
-        ), (fallback["ok"] as? Bool) == true {
-            momentTourNote = "Started guided walkthrough"
-            return true
-        }
-
-        momentTourNote = "Connect xdive first to start a live walkthrough."
-        return false
-    }
-
-    static func buildMomentTourSteps(activeApp: String, capabilities: [[String: Any]]) -> [[String: Any]] {
-        let picked = capabilities.prefix(2).compactMap { cap -> (title: String, body: String)? in
-            let name = (cap["name"] as? String ?? cap["title"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            let summary = (cap["summary"] as? String ?? cap["description"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !name.isEmpty else { return nil }
-            let cleanBody = summary.isEmpty
-                ? "Try \(name) right here in \(activeApp)."
-                : summary
-            return (title: name, body: cleanBody)
-        }
-
-        var steps: [[String: Any]] = [
-            [
-                "id": "moment-overview",
-                "title": "Look at \(activeApp) together",
-                "body": "Ask xdive about anything visible in \(activeApp), or tap Next to see what you can do right here.",
-                "advance_condition": ["op": "tap-next", "args": [:]],
-            ],
-        ]
-
-        if picked.isEmpty {
-            steps.append([
-                "id": "moment-try-voice",
-                "title": "Speak or point hands-free",
-                "body": "Hold your talk shortcut and ask xdive to highlight, explain, or help with \(activeApp).",
-                "advance_condition": ["op": "tap-next", "args": [:]],
-            ])
-        } else {
-            for (index, item) in picked.enumerated() {
-                steps.append([
-                    "id": "moment-cap-\(index + 1)",
-                    "title": item.title,
-                    "body": item.body,
-                    "advance_condition": ["op": "tap-next", "args": [:]],
-                ])
-            }
-        }
-
-        return steps
     }
 
     /// Presents a clean macOS prompt to rename any teammate chip directly from the popover.

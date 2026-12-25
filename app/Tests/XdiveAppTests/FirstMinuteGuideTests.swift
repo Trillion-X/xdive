@@ -36,18 +36,18 @@ import XdiveCore
     @Test func itFliesOutOfItsIconAndSpeaksWhenItIsThere() throws {
         let guide = FirstMinuteGuide(world: world), icon = try #require(world.icon)
         var moves = 0
-        guide.onMove = { moves += 1 }
+        guide.pointer.onMove = { moves += 1 }
         guide.begin(now: 0)
-        #expect(guide.isHere && moves == 1)
+        #expect(guide.pointer.isHere && moves == 1)
         if !Theme.Motion.reduce {
-            #expect(guide.glide.current == CGPoint(x: icon.midX, y: icon.midY))
+            #expect(guide.pointer.glide.current == CGPoint(x: icon.midX, y: icon.midY))
             #expect(guide.card == nil, "first there, then the words")
         }
         SampleFirstMinute.arrive(guide)
         #expect(guide.card?.id == "hello")
         #expect(guide.card?.words.title == "Look who’s on your Mac." && guide.card?.isOnStage == false)
-        #expect(guide.glide.current == guide.glide.target)
-        #expect(world.screens[0].contains(guide.glide.current))
+        #expect(guide.pointer.glide.current == guide.pointer.glide.target)
+        #expect(world.screens[0].contains(guide.pointer.glide.current))
         #expect(world.did.isEmpty, "nothing is done before you say so")
     }
 
@@ -61,8 +61,8 @@ import XdiveCore
         guide.press()
         #expect(guide.card == nil && ended == 0)
         SampleFirstMinute.arrive(guide)
-        #expect(ended == 1 && !guide.isHere)
-        #expect(guide.glide.current == CGPoint(x: icon.midX, y: icon.midY))
+        #expect(ended == 1 && !guide.pointer.isHere)
+        #expect(guide.pointer.glide.current == CGPoint(x: icon.midX, y: icon.midY))
         #expect(world.did == ["open at login", "remember nothing"], "the switch counts now that you pressed the button under it")
         guide.look(now: 99)
         #expect(ended == 1 && guide.card == nil)
@@ -79,24 +79,24 @@ import XdiveCore
 
     @Test func itStaysWhereYouPutIt() {
         let guide = guide(at: .hello)
-        guide.moved(to: CGPoint(x: 300, y: 400))
+        guide.pointer.moved(to: CGPoint(x: 300, y: 400))
         guide.look(now: 1)
-        #expect(guide.glide.target == CGPoint(x: 300, y: 400) && guide.card?.id == "hello")
+        #expect(guide.pointer.glide.target == CGPoint(x: 300, y: 400) && guide.card?.id == "hello")
         guide.goOn()  // the next card is there too
         SampleFirstMinute.arrive(guide, from: 1)
-        #expect(guide.glide.current == CGPoint(x: 300, y: 400) && guide.card?.id == "call")
+        #expect(guide.pointer.glide.current == CGPoint(x: 300, y: 400) && guide.card?.id == "call")
     }
 
     @Test func itMakesRoomForYourPopover() {
-        let guide = guide(at: .hello), home = guide.glide.current
+        let guide = guide(at: .hello), home = guide.pointer.glide.current
         world.popover = CGRect(x: 1013, y: 33, width: 364, height: 520)
         guide.look(now: 1)
         SampleFirstMinute.arrive(guide, from: 1)
-        #expect(guide.glide.current.x + 300 < 1013 && guide.card?.id == "hello")
+        #expect(guide.pointer.glide.current.x + 300 < 1013 && guide.card?.id == "hello")
         world.popover = nil
         guide.look(now: 3)
         SampleFirstMinute.arrive(guide, from: 3)
-        #expect(guide.glide.current == home)
+        #expect(guide.pointer.glide.current == home)
     }
 
     // MARK: Your AIs
@@ -160,18 +160,18 @@ import XdiveCore
 
     @Test func itStandsBesideThemAndGoesAlongWhenTheyMove() {
         somebodyComes()
-        let guide = guide(at: .hi), first = guide.glide.current
-        #expect(first.x > 610 && abs(first.y - 360) < 1 && !guide.onLeft)
+        let guide = guide(at: .hi), first = guide.pointer.glide.current
+        #expect(first.x > 610 && abs(first.y - 360) < 1 && !guide.pointer.onLeft)
         somebodyComes(at: CGRect(x: 450, y: 330, width: 190, height: 60))
         guide.look(now: 1)
-        #expect(guide.card?.id == "hi" && guide.glide.target.x == first.x + 30, "a little: it goes along and keeps talking")
+        #expect(guide.card?.id == "hi" && guide.pointer.glide.target.x == first.x + 30, "a little: it goes along and keeps talking")
         SampleFirstMinute.arrive(guide, from: 1)
         somebodyComes(at: CGRect(x: 1300, y: 600, width: 150, height: 60))
         guide.look(now: 2)
         if !Theme.Motion.reduce { #expect(guide.card == nil, "far: it flies there first") }
         SampleFirstMinute.arrive(guide, from: 2)
-        #expect(guide.card?.id == "hi" && guide.onLeft, "at the edge its card hangs to the left")
-        #expect(world.screens[0].contains(guide.glide.current))
+        #expect(guide.card?.id == "hi" && guide.pointer.onLeft, "at the edge its card hangs to the left")
+        #expect(world.screens[0].contains(guide.pointer.glide.current))
     }
 
     @Test func aMessageOfYoursCountsAlsoWhenTheyAreGoneMeanwhile() {
@@ -265,7 +265,7 @@ import XdiveCore
 
     @Test func onTheStageTheWordsStandThereAndItsCursorStaysInTheLamp() {
         let guide = guide(at: .hands, onStage: true)
-        #expect(guide.card?.isOnStage == true && guide.card?.shows == .hands && !guide.isHere)
+        #expect(guide.card?.isOnStage == true && guide.card?.shows == .hands && !guide.pointer.isHere)
         guide.press()
         world.macWindows = [CGRect(x: 500, y: 200, width: 300, height: 180)]  // macOS asks first
         guide.look(now: 1)
@@ -273,11 +273,11 @@ import XdiveCore
         (world.macSwitch, world.macWindows) = (CGRect(x: 900, y: 300, width: 38, height: 22), [CGRect(x: 500, y: 200, width: 480, height: 400)])
         guide.look(now: 2)
         SampleFirstMinute.arrive(guide, from: 2)
-        #expect(guide.card?.id == "hands-on" && guide.card?.isOnStage == false && guide.isHere && guide.glide.current.x > 938)
+        #expect(guide.card?.id == "hands-on" && guide.card?.isOnStage == false && guide.pointer.isHere && guide.pointer.glide.current.x > 938)
         world.facts.hands = true
         (world.macSwitch, world.macWindows) = (nil, [])
         guide.look(now: 3)
-        #expect(guide.card?.id == "eyes" && guide.card?.isOnStage == true && !guide.isHere)
+        #expect(guide.card?.id == "eyes" && guide.card?.isOnStage == true && !guide.pointer.isHere)
     }
 
     @Test func whoeverIsHereComesIntoTheLight() {
@@ -330,10 +330,7 @@ import XdiveCore
         var day = 0
         guide.onReady = { day += 1 }
         guide.press()
-        #expect(day == 1 && guide.minute.beat == .circle && !guide.isHere, "while it gets light nobody speaks")
-        guide.stage = nil
-        SampleFirstMinute.arrive(guide, from: 1)
-        #expect(guide.card?.id == "circle" && guide.isHere)
+        #expect(day == 1 && guide.minute.beat == .round && !guide.pointer.isHere, "while it gets light nobody speaks")
     }
 
     @Test(arguments: [FirstMinute.Beat.hello, .hands, .ears]) func whoHasEnoughHasTheirDesktopBackAtOnce(at beat: FirstMinute.Beat) {
@@ -346,11 +343,11 @@ import XdiveCore
             guide.look(now: 1)
         }
         guide.leave()
-        #expect(day == 1 && guide.minute.beat == .bye && guide.card == nil && !guide.isHere)
+        #expect(day == 1 && guide.minute.beat == .bye && guide.card == nil && !guide.pointer.isHere)
         #expect(beat != .ears || world.did.contains("stop listening"), "the microphone closes")
         guide.stage = nil
         SampleFirstMinute.arrive(guide, from: 1)
-        #expect(guide.card?.id == "bye" && guide.isHere)
+        #expect(guide.card?.id == "bye" && guide.pointer.isHere)
     }
 
     @Test func theLightGoesWhereTheTalkIsAndAtTheEndItIsDay() throws {
@@ -389,7 +386,7 @@ import XdiveCore
         guide.press()
         SampleFirstMinute.arrive(guide)
         #expect(world.did == ["ask hands"] && guide.card?.id == "hands-on")
-        #expect(abs(guide.glide.current.y - 311) < 1 && guide.glide.current.x > 938)
+        #expect(abs(guide.pointer.glide.current.y - 311) < 1 && guide.pointer.glide.current.x > 938)
         world.facts.hands = true
         guide.look(now: 1)
         SampleFirstMinute.arrive(guide, from: 1)
@@ -414,38 +411,24 @@ import XdiveCore
         #expect(guide.minute.beat == .you)
     }
 
-    // MARK: What you do with it
+    // MARK: Shown round
 
-    @Test func youCircleSomethingAndStepBackAndThenItIsOver() {
+    /// The tour speaks with the same cursor. Then the first minute has the last word.
+    @Test func aTourShowsYouRoundAndThenItIsOver() {
         world.facts = .init(agreed: true, hands: true, eyes: true, ears: true)
-        let guide = guide(at: .circle)
-        #expect(guide.card?.shows == .keys(world.keysToTalk) && guide.card?.words.text?.contains("and say what") == true)
+        let guide = guide(at: .ready, onStage: true)
+        guide.press()
         guide.look(now: 1)
-        #expect(guide.minute.beat == .circle)
-        world.hasCircled = true
+        #expect(world.showsRound == nil, "it waits until it is day")
+        guide.stage = nil
         guide.look(now: 2)
-        #expect(guide.card?.id == "circle-done" && guide.card?.shows == .nothing)
-        world.hasCircled = false  // it was answered, and the ring went
-        guide.look(now: 5)
-        SampleFirstMinute.arrive(guide, from: 5)
-        #expect(guide.card?.id == "room" && guide.card?.shows == .keys(world.keysToTheRoom))
-        world.isInRoom = true
-        guide.look(now: 6)
-        #expect(guide.card == nil, "it doesn't stand in the room's way")
-        world.isInRoom = false
-        guide.look(now: 7)
-        SampleFirstMinute.arrive(guide, from: 7)
-        #expect(guide.card?.id == "bye" && guide.card?.shows == .login)
-    }
-
-    @Test func aCircleNobodyAsksAboutIsNotWaitedForForever() {
-        world.facts = .init(agreed: true, hands: true, eyes: true, ears: true)
-        world.hasCircled = true
-        let guide = guide(at: .circle)
-        guide.look(now: look.seconds.asks - 1)
-        #expect(guide.minute.beat == .circle)
-        guide.look(now: look.seconds.asks + 1)
-        #expect(guide.minute.beat == .room)
+        #expect(world.did.suffix(2) == ["remember round", "show round"])
+        guide.pointer.say(GuideCard(id: "tour", title: "This is where I live."))
+        guide.look(now: 3)
+        #expect(guide.pointer.card?.id == "tour" && world.did.last == "show round", "it doesn't talk in between, and begins once")
+        world.showsRound?()
+        SampleFirstMinute.arrive(guide, from: 4)
+        #expect(guide.card?.id == "bye" && guide.card?.shows == .login && guide.pointer.card?.choice?.isOn == false)
     }
 
     @Test func theKeysLightUpUnderYourFingers() {
@@ -480,7 +463,7 @@ import XdiveCore
                     continue
                 }
                 for scheme in [ColorScheme.light, .dark] {
-                    let picture = try #require(draw(FirstMinuteView(guide: guide), scheme))
+                    let picture = try #require(draw(GuideView(guide: guide.pointer), scheme))
                     #expect(isFreeAtItsEdges(picture), "\(id) with \(count) apps doesn't fit its window")
                     let name = "first-minute-\(id)\(count == 3 ? "" : "-\(count)")-\(scheme == .dark ? "dark" : "light").png"
                     if let folder { try picture.representation(using: .png, properties: [:])?.write(to: folder.appendingPathComponent(name)) }
@@ -488,20 +471,20 @@ import XdiveCore
             }
         }
     }
+}
 
-    private func draw(_ view: some View, _ scheme: ColorScheme, _ size: CGSize = FirstMinuteView.size) -> NSBitmapImageRep? {
-        let host = NSHostingView(rootView: view.environment(\.colorScheme, scheme).environment(\.livingAvatarStatic, true))
-        host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-        host.frame = NSRect(origin: .zero, size: size)
-        host.layoutSubtreeIfNeeded()
-        guard let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
-        host.cacheDisplay(in: host.bounds, to: picture)
-        return picture
-    }
+@MainActor func draw(_ view: some View, _ scheme: ColorScheme, _ size: CGSize = GuideView.size) -> NSBitmapImageRep? {
+    let host = NSHostingView(rootView: view.environment(\.colorScheme, scheme).environment(\.livingAvatarStatic, true))
+    host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
+    host.frame = NSRect(origin: .zero, size: size)
+    host.layoutSubtreeIfNeeded()
+    guard let picture = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return nil }
+    host.cacheDisplay(in: host.bounds, to: picture)
+    return picture
+}
 
-    private func isFreeAtItsEdges(_ picture: NSBitmapImageRep) -> Bool {
-        let (wide, high) = (picture.pixelsWide, picture.pixelsHigh)
-        func isFree(_ x: Int, _ y: Int) -> Bool { (picture.colorAt(x: x, y: y)?.alphaComponent ?? 0) < 0.02 }
-        return (0..<wide).allSatisfy { isFree($0, 0) && isFree($0, high - 1) } && (0..<high).allSatisfy { isFree(0, $0) && isFree(wide - 1, $0) }
-    }
+func isFreeAtItsEdges(_ picture: NSBitmapImageRep) -> Bool {
+    let (wide, high) = (picture.pixelsWide, picture.pixelsHigh)
+    func isFree(_ x: Int, _ y: Int) -> Bool { (picture.colorAt(x: x, y: y)?.alphaComponent ?? 0) < 0.02 }
+    return (0..<wide).allSatisfy { isFree($0, 0) && isFree($0, high - 1) } && (0..<high).allSatisfy { isFree(0, $0) && isFree(wide - 1, $0) }
 }

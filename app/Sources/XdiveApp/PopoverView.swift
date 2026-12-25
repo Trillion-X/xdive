@@ -369,7 +369,6 @@ struct PopoverView: View {
     @StateObject private var hoverPopoverGroup = ScreenLookHoverPopoverGroup.xdive()
     var openSettings: () -> Void = {}
     var openHarnessesSettings: ((String?) -> Void)? = nil
-    var openGuide: () -> Void = {}
     /// The tallest the box may be on the screen it opens on (`CommandBox.maxHeight`);
     /// nil for previews and `--shot` renders.
     var maximumHeight: CGFloat?
@@ -456,7 +455,6 @@ struct PopoverView: View {
         state: AppState,
         openSettings: @escaping () -> Void = {},
         openHarnessesSettings: ((String?) -> Void)? = nil,
-        openGuide: @escaping () -> Void = {},
         maximumHeight: CGFloat? = nil,
         initialStepsExpanded: Bool = false,
         initialRoomChatExpanded: Bool = false,
@@ -484,7 +482,6 @@ struct PopoverView: View {
         self.state = state
         self.openSettings = openSettings
         self.openHarnessesSettings = openHarnessesSettings
-        self.openGuide = openGuide
         self.maximumHeight = maximumHeight
         self.initialStepsExpanded = initialStepsExpanded
         self.initialRoomChatExpanded = initialRoomChatExpanded

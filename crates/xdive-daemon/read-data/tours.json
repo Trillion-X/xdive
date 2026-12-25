@@ -23,12 +23,26 @@
           "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "ais_here", "at_least": 1 } }
         },
         {
+          "id": "look",
+          "title": "Ask for something real.",
+          "body": "I’ve started it for you. Change the words if you like, then send it.",
+          "target_ref": { "from": "words", "in": "screen:xdive/menu-bar-popover", "query": "Message " },
+          "act": { "do": "type", "text": "Look at my screen. What’s one thing you could do for me right now?" },
+          "advance_condition": { "op": "any-of", "args": { "of": [
+            { "op": "owner-readback", "args": { "readback_ref": "wrote_to", "at_least": 1 } },
+            { "op": "owner-readback", "args": { "readback_ref": "eyes", "required_answer_values": [false] } }
+          ] } }
+        },
+        {
           "id": "ask",
           "title": "Ask for something real.",
           "body": "I’ve started it for you. Change the words if you like, then send it.",
           "target_ref": { "from": "words", "in": "screen:xdive/menu-bar-popover", "query": "Message " },
-          "act": { "do": "type", "text": "Tell me in two lines what you’re working on, and what you need from me." },
-          "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "wrote_to", "at_least": 1 } }
+          "act": { "do": "type", "text": "What’s one thing you could do for me right now?" },
+          "advance_condition": { "op": "any-of", "args": { "of": [
+            { "op": "owner-readback", "args": { "readback_ref": "wrote_to", "at_least": 1 } },
+            { "op": "owner-readback", "args": { "readback_ref": "eyes", "required_answer_values": [true] } }
+          ] } }
         },
         {
           "id": "answer",
@@ -38,11 +52,27 @@
           "advance_condition": { "op": "owner-readback", "args": { "readback_ref": "answers", "at_least": 1 } }
         },
         {
-          "id": "done",
-          "title": "That’s how you work with them.",
-          "body": "Click me up here whenever you need somebody.",
-          "target_ref": { "from": "words", "in": "menu-bar", "query": "xdive" },
-          "advance_condition": { "op": "tap-next" }
+          "id": "circle",
+          "title": "Ask about anything you see.",
+          "body": "Hold these, move your pointer around it, and say what you want to know. Then let go.",
+          "keys": "talk",
+          "advance_condition": { "op": "any-of", "args": { "of": [
+            { "op": "owner-readback", "args": { "readback_ref": "circled", "at_least": 1 } },
+            { "op": "owner-readback", "args": { "readback_ref": "hands", "required_answer_values": [false] } },
+            { "op": "owner-readback", "args": { "readback_ref": "eyes", "required_answer_values": [false] } },
+            { "op": "owner-readback", "args": { "readback_ref": "ears", "required_answer_values": [false] } }
+          ] } }
+        },
+        {
+          "id": "room",
+          "title": "See everybody at once.",
+          "body": "Hold all three. Let go, and you’re back.",
+          "keys": "room",
+          "advance_condition": { "op": "any-of", "args": { "of": [
+            { "op": "owner-readback", "args": { "readback_ref": "was_in_the_room", "at_least": 1 } },
+            { "op": "owner-readback", "args": { "readback_ref": "hands", "required_answer_values": [false] } },
+            { "op": "owner-readback", "args": { "readback_ref": "eyes", "required_answer_values": [false] } }
+          ] } }
         }
       ]
     },

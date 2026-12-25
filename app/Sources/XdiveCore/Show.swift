@@ -263,6 +263,7 @@ public extension Show {
     struct LightNow: Equatable, Sendable {
         public var dark = 0.0, beam = 0.0, pool = 0.0, wide = 120.0
         public var on = CGPoint.zero, lamp = CGPoint.zero
+        public init() {}
     }
 
     struct HalfNow: Equatable, Sendable {
@@ -277,6 +278,7 @@ public extension Show {
         public var seen = 0.0
         /// The tips have touched.
         public var isWhole = false
+        public init() {}
     }
 
     struct PageNow: Equatable, Sendable {

@@ -233,6 +233,12 @@ struct ShowNow {
         }
     }
 
+    /// Nothing but light.
+    init(_ light: Show.LightNow, alive: Double, on stage: ShowStage) {
+        (time, self.alive, self.stage, self.light, metal, name) = (0, alive, stage, light, Show.MetalNow(), "")
+        (rings, seen, glows, ink) = ([], [], [], [])
+    }
+
     /// The stage goes dark, and whoever is on it with it.
     mutating func dim(by part: Double) {
         guard part > 0 else { return }

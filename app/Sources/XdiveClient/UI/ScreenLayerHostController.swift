@@ -190,7 +190,8 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
 
     /// True when the Screen Layer is accepting mouse/keyboard input for drawing, panning, zooming,
     /// managing layers, and interacting with placed items & A2UI widgets. False at rest (100% click-through).
-    public private(set) var isInteractive: Bool = false
+    public private(set) var isInteractive: Bool = false { didSet { if !isInteractive { places = [:] } } }
+    private var places: [String: CGRect] = [:]
     /// Nobody but the person draws: they turned it off for the AIs in Settings. What is there already stays.
     public var isPaused = false
     /// Frames sent to the model include the Screen Layer (default on; Private mode always excludes it).
@@ -749,6 +750,26 @@ public final class ScreenLayerHostController: NSObject, WKNavigationDelegate {
             break
         }
         onBridgeEvent?(type, payload)
+    }
+
+    /// Where something of the drawing bar is, by its name, in the points all screens share. The page is asked again each time, and until
+    /// it answers the place before counts.
+    public func place(of name: String) -> CGRect? {
+        guard isInteractive, let text = Self.encodeJSONString(name) else { return nil }
+        let script = """
+        (() => { for (const one of document.querySelectorAll('[aria-label], button')) {
+          if ((one.getAttribute('aria-label') ?? one.textContent.trim()) !== \(text)) continue;
+          const at = one.getBoundingClientRect(); if (at.width > 4 && at.height > 4) return [at.x, at.y, at.width, at.height];
+        } return null })()
+        """
+        for host in hosts {
+            let corner = OwnControls.shared(host.panel.frame).origin
+            host.webView.evaluateJavaScript(script) { [weak self] found, _ in
+                guard let at = found as? [Double], at.count == 4 else { return }
+                self?.places[name] = CGRect(x: corner.x + at[0], y: corner.y + at[1], width: at[2], height: at[3])
+            }
+        }
+        return places[name]
     }
 
     // MARK: - What the pages are told

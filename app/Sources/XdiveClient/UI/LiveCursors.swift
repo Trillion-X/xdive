@@ -162,7 +162,7 @@ public final class LiveCursor: ObservableObject, Identifiable {
     }
     func covers(_ point: CGPoint, _ look: CursorLook) -> Bool { cardFrame(look).contains(point) || arrowFrame(look).contains(point) }
     /// What takes your click once you rest on it.
-    func touchFrame(_ look: CursorLook) -> CGRect { cardFrame(look).union(arrowFrame(look)) }
+    public func touchFrame(_ look: CursorLook) -> CGRect { cardFrame(look).union(arrowFrame(look)) }
 
     /// What it says now. A new word opens the card for a while; words never change faster than they can be read. True: it has
     /// taken up something else, and has just said so.

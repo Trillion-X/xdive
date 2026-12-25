@@ -23,10 +23,8 @@ public struct FirstMinute: Equatable, Sendable {
         case you
         /// Everything is there: the lights go up, and it is your desktop again.
         case ready
-        /// Circle something and ask about it.
-        case circle
-        /// Step back to where everybody is.
-        case room
+        /// A tour shows them round: what is said then are the rows of the tour.
+        case round
         case bye
     }
 
@@ -56,9 +54,7 @@ public struct FirstMinute: Equatable, Sendable {
             case .eyes: !agreed || !eyes
             case .ears: !ears || isTrying
             case .voice: hasVoices
-            // Its keys work in every app only with hands, and without eyes there is nothing to ask about and nobody to see.
-            case .circle: wantsRound && hands && eyes && agreed
-            case .room: wantsRound && hands && eyes
+            case .round: wantsRound
             }
         }
     }

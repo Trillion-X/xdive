@@ -10,7 +10,6 @@ struct FirstMinuteLook: LookRows {
         var title: String
         var text, note, press, later: String?
     }
-    struct Place: Codable, Sendable { var x, y, beside, edge: Double }
     struct Seconds: Codable, Sendable { var starts, looks, reads, stays, asks, tries, comes: Double }
     struct Voice: Codable, Sendable, Equatable, Identifiable { var id, name: String }
     /// The light of a step on the stage. What it leaves out stays as the film left it.
@@ -27,11 +26,9 @@ struct FirstMinuteLook: LookRows {
         var words: String
     }
 
-    var colour: LookColour
     /// Said while the voice your AIs speak with is still to come.
     var voice: String
     var cards: [String: Words]
-    var place: Place
     var seconds: Seconds
     /// By beat. A beat without a light is not on the stage: it is said beside what it is about.
     var lights: [String: Light]
@@ -65,8 +62,8 @@ struct AIHere: Equatable {
     var at: CGRect
 }
 
-/// What the first minute sees and does here. The app gives the real one, tests a made-up one. Places are in the points all screens share.
-@MainActor protocol FirstMinuteWorld: AnyObject {
+/// What the first minute sees and does here. The app gives the real one, tests a made-up one.
+@MainActor protocol FirstMinuteWorld: GuideGround {
     var facts: FirstMinute.Facts { get }
     /// The person's first name, if there is one. Setting it is what their AIs call them from now on.
     var person: String { get set }
@@ -108,23 +105,18 @@ struct AIHere: Equatable {
     func tidy()
     /// The microphone, while they try it: how loud it is in each band. Nil: it closes.
     func listen(_ hears: (([Double]) -> Void)?)
-    var hasCircled: Bool { get }
-    var isInRoom: Bool { get }
     var keysToTalk: [String] { get }
-    var keysToTheRoom: [String] { get }
     /// What the switch on the last card says, and what you left it at.
     var opensAtLogin: Bool { get set }
-    /// Its icon in the menu bar, the popover while it is open, and what may be covered of each screen.
-    var icon: CGRect? { get }
-    var popover: CGRect? { get }
-    var screens: [CGRect] { get }
+    /// A tour shows them round with this cursor. `then`: it is over.
+    func showRound(with pointer: GuideCursor, then: @escaping @MainActor () -> Void)
     /// Where it stopped. Nil: it is over.
     func remember(_ beat: FirstMinute.Beat?)
 }
 
 /// The steps after the film. What is asked stands on the stage in big words, under what it is about. Beside a switch of macOS, and
-/// when the lights are up again, xdive's own cursor says it: it flies out of the lamp or its icon and stands where something is to be
-/// seen. What it says comes from what is true now, looked at again and again, so it never waits for a click that isn't needed any more.
+/// when the lights are up again, xdive's own cursor says it (`GuideCursor`). What it says comes from what is true now, looked at again
+/// and again, so it never waits for a click that isn't needed any more.
 @MainActor final class FirstMinuteGuide: ObservableObject {
     struct Card: Equatable {
         enum Shows: Equatable { case nothing, apps, app(String), hands, windows, wave, keys([String]), voices, name, login }
@@ -135,19 +127,14 @@ struct AIHere: Equatable {
         var isOnStage = false
     }
 
-    /// Nil while it flies, and while you do what it asked for.
-    @Published private(set) var card: Card?
-    /// Its cursor is to be seen.
-    @Published private(set) var isHere = false
-    /// Its card hangs to the left of it.
-    @Published private(set) var onLeft = false
-    @Published private(set) var plays: MotionCall?
+    /// Nil while its cursor flies, and while you do what it asked for.
+    @Published private(set) var card: Card? { didSet { tell() } }
     @Published private(set) var apps: [AIApp] = []
     @Published private(set) var leftOut: Set<String> = []
     @Published private(set) var joined: Set<String> = []
-    @Published private(set) var isBusy = false
+    @Published private(set) var isBusy = false { didSet { tell() } }
     /// The keys that are down, while it shows you some.
-    @Published private(set) var held: Set<String> = []
+    @Published private(set) var held: Set<String> = [] { didSet { tell() } }
     /// Your voice, while you try it.
     @Published private(set) var bands: [Double] = []
     /// The voice you picked, and the one that speaks now.
@@ -156,11 +143,10 @@ struct AIHere: Equatable {
     /// What your AIs call you. It counts when you press the button there.
     @Published var name = ""
     /// The switch on the last card. It counts when you press the button there.
-    @Published var opensAtLogin = false
+    @Published var opensAtLogin = false { didSet { tell() } }
 
-    /// Where it points, now and in the end.
-    private(set) var glide: CursorGlideState
-    var onMove: (() -> Void)?
+    /// Its cursor, for what isn't said on the stage.
+    let pointer: GuideCursor
     var onEnd: (() -> Void)?
     /// A step is done, or somebody is in: something to hear and see. `at`: where, if not where the light is.
     var onDone: ((FirstMinute.Beat, _ app: String?) -> Void)?
@@ -172,12 +158,10 @@ struct AIHere: Equatable {
 
     let world: any FirstMinuteWorld
     let look: FirstMinuteLook
-    private let cursor: CursorLook
     private(set) var minute: FirstMinute
     private var hasBegun = false
     /// You pressed the button of this beat: the words are copied, or macOS was asked.
     private var hasPressed = false
-    private var wasInRoom = false, isFlying = false
     /// Whom you wrote to, and what stood at their cursor then: what comes after it is their answer.
     private var said: (to: String, before: String?)?
     private var trouble: String?
@@ -188,26 +172,31 @@ struct AIHere: Equatable {
     private var lastSeen: (who: AIHere, when: Double)?
     /// How long they have been heard while they try their voice. Nil: they don't.
     private var heard: Double?, lastHeard = 0.0
-    /// They want to be shown round when the lights are up.
-    private var wantsRound = false
-    /// Where you put it.
-    private var chosen: CGPoint?
+    /// They want to be shown round when the lights are up, and that has begun.
+    private var wantsRound = false, isShown = false
     private var now = 0.0
 
-    init(world: any FirstMinuteWorld, saved: String? = nil, look: FirstMinuteLook = MacLook.current.rows(), cursor: CursorLook = MacLook.current.rows()) {
-        (self.world, self.look, self.cursor) = (world, look, cursor)
-        wantsRound = [.circle, .room].contains(saved.flatMap(FirstMinute.Beat.init))
+    init(world: any FirstMinuteWorld, saved: String? = nil, look: FirstMinuteLook = MacLook.current.rows()) {
+        (self.world, self.look, pointer) = (world, look, GuideCursor(on: world))
+        wantsRound = saved == FirstMinute.Beat.round.rawValue
         var facts = world.facts
         facts.wantsRound = wantsRound
         minute = FirstMinute(saved: saved, facts)
-        glide = CursorGlideState(initialPoint: .zero)
+        speak()
+    }
+
+    /// Its cursor speaks for it.
+    private func speak() {
+        pointer.onArrive = { [weak self] in self?.arrived() }
+        (pointer.onPress, pointer.onLater) = ({ [weak self] in self?.press() }, { [weak self] in self?.goOn() })
+        pointer.onChoose = { [weak self] in self?.opensAtLogin = $0 }
     }
 
     // MARK: What it does
 
     /// Out of the lamp, or out of its icon.
     func begin(now: Double = BuddyModel.now) {
-        glide = CursorGlideState(initialPoint: stage?.lamp ?? world.icon.map { CGPoint(x: $0.midX, y: $0.midY) } ?? home)
+        pointer.begin(from: stage?.lamp, now: now)
         (apps, opensAtLogin, name) = (world.apps(), world.opensAtLogin, world.person)
         joined = Set(apps.filter(\.isIn).map(\.id))
         (self.now, hasBegun) = (now, true)
@@ -227,9 +216,16 @@ struct AIHere: Equatable {
         if before == .ears, hasPressed, heard == nil, facts.ears { tryVoice() }
         minute.look(self.facts)
         if minute.beat == before, isOver(before) { minute.goOn(from: before, self.facts) }
-        wasInRoom = world.isInRoom
         if minute.beat != before { began(after: before) }
         if minute.beat == .hi, !world.isWriting, let stage { world.lead(to: stage.middle) }
+        // The tour has a light of its own, so it waits until the stage is gone.
+        if minute.beat == .round, stage == nil, !isShown {
+            isShown = true
+            world.showRound(with: pointer) { [weak self] in
+                self?.speak()
+                if self?.minute.beat == .round { self?.goOn() }
+            }
+        }
         show()
     }
 
@@ -246,8 +242,6 @@ struct AIHere: Equatable {
         switch beat {
         case .hi: said != nil && (hasWaited(look.seconds.asks) || answered.map { now - $0 >= look.seconds.reads } ?? false)
         case .ears: heard.map { $0 >= look.seconds.tries || hasWaited(look.seconds.asks) } ?? false
-        case .circle: world.hasCircled ? hasWaited(look.seconds.asks) : since != nil
-        case .room: wasInRoom && !world.isInRoom
         case .bye: hasWaited(look.seconds.asks)
         default: false
         }
@@ -295,8 +289,9 @@ struct AIHere: Equatable {
 
     private func end() {
         // Back into its icon, where you find it from now on.
-        fly(to: world.icon.map { CGPoint(x: $0.midX, y: $0.midY) } ?? home)
-        onMove?()
+        card = nil
+        pointer.fly(to: pointer.iconPoint, now: now)
+        pointer.onMove?()
     }
 
     /// The one button.
@@ -399,7 +394,7 @@ struct AIHere: Equatable {
     func said(to name: String) {
         guard minute.beat == .hi else { return }
         said = (name, world.somebody?.says)
-        play("cheer")
+        pointer.play("cheer")
         onDone?(.hi, nil)
         look(now: now)
     }
@@ -408,7 +403,7 @@ struct AIHere: Equatable {
     var somebody: CGRect? { [.call, .hi, .voice].contains(minute.beat) ? world.somebody?.at : nil }
 
     /// You asked for it from somewhere else: here it is.
-    func wave() { play("wave") }
+    func wave() { pointer.play("wave") }
 
     // MARK: Your voice, their voice
 
@@ -439,7 +434,8 @@ struct AIHere: Equatable {
     // MARK: What it says, and where
 
     private func show() {
-        guard let beat = minute.beat else { return }
+        // While a tour shows them round, that one speaks.
+        guard let beat = minute.beat, beat != .round || stage != nil else { return }
         let isAsking = !macWindows.isEmpty
         let id: String? = switch beat {
         case .hello: apps.isEmpty ? "hello-none" : coming.isEmpty && !isBusy ? "hello-ready" : "hello"
@@ -447,20 +443,30 @@ struct AIHere: Equatable {
         case .hi: said != nil ? "hi-done" : world.isWriting ? nil : "hi"
         case .ears where heard != nil: "ears-done"
         case .hands, .eyes, .ears: macSwitch != nil ? "\(beat.rawValue)-on" : isAsking ? nil : beat.rawValue
-        case .circle: world.isWriting ? nil : world.hasCircled ? "circle-done" : "circle"
-        case .room: world.isInRoom ? nil : "room"
         case .voice, .you, .ready, .bye: beat.rawValue
+        case .round: nil
         }
         let isOnStage = stage != nil && isLit(beat) && !isAsking
         // What is said without the stage waits until it is day.
         let isDawn = stage != nil && !isLit(beat)
-        stand(at: isOnStage ? (home, false) : spot(beat))
+        pointer.stand(at: isOnStage || isDawn ? (stage?.lamp ?? pointer.home, false) : spot(beat), now: now)
         let next = isDawn ? nil : id.flatMap { id in look.cards[id].map { Card(id: id, words: filled($0), shows: shows(beat), isOnStage: isOnStage) } }
         // It says nothing while it flies: first there, then the words. On the stage nobody has to fly anywhere.
-        let arrives = isFlying && !isOnStage ? nil : next
+        let arrives = pointer.isFlying && !isOnStage ? nil : next
         if card != arrives { card = arrives }
-        let isSeen = !isOnStage && !isDawn && (stage == nil || arrives != nil || isFlying)
-        if isHere != isSeen { isHere = isSeen }
+        pointer.show(!isOnStage && !isDawn && (stage == nil || arrives != nil || pointer.isFlying))
+    }
+
+    /// The card at its cursor: what stands on the stage isn't said twice.
+    private func tell() {
+        guard minute.beat != .round || stage != nil else { return }
+        pointer.say(card.flatMap { card in
+            guard !card.isOnStage else { return nil }
+            var says = GuideCard(id: card.id, title: card.words.title, text: card.words.text, note: card.words.note, press: card.words.press, later: card.words.later, isBusy: isBusy)
+            if case .keys(let keys) = card.shows { (says.keys, says.held) = (keys, held) }
+            if card.shows == .login { says.choice = .init(title: "Open xdive when I log in", isOn: opensAtLogin) }
+            return says
+        })
     }
 
     private var call: String {
@@ -488,8 +494,6 @@ struct AIHere: Equatable {
         case .ears where macSwitch == nil: .keys(world.keysToTalk)
         case .voice: .voices
         case .you: .name
-        case .circle where !world.hasCircled: .keys(world.keysToTalk)
-        case .room: .keys(world.keysToTheRoom)
         case .bye: .login
         default: .nothing
         }
@@ -515,7 +519,6 @@ struct AIHere: Equatable {
             "{them}": coming.count == 1 ? "it" : "them",
             "{chat}": apps.isEmpty ? "a chat with your AI" : "a chat in " + apps,
             "{apps}": apps,
-            "{say}": world.facts.ears ? "say" : "write",
             "{sent}": world.sent,
             "{voice}": bytes == 0 ? "" : voice,
         ]
@@ -529,89 +532,22 @@ struct AIHere: Equatable {
         return names.count < 2 ? names.first ?? "" : names.dropLast().joined(separator: ", ") + " or " + names[names.endIndex - 1]
     }
 
-    /// Where it stands: beside what it means, else where it lives.
+    /// Where its cursor stands: beside what it means, else where it lives.
     private func spot(_ beat: FirstMinute.Beat) -> (tip: CGPoint, onLeft: Bool) {
         let thing = beat == .hi ? lastSeen?.who.at : [.hands, .eyes, .ears].contains(beat) ? macSwitch : nil
-        guard let thing else { return (home, false) }
-        let screen = screen(of: thing), place = look.place, wide = cursor.card(of: CGSize(width: cursor.ask.width, height: 0), onLeft: false).maxX + place.edge
-        // On its right the arrow points at it, and so it does from below. Without room for either it stands on its left.
-        let onRight = thing.maxX + place.beside + wide <= screen.maxX, below = thing.maxY + place.beside + Self.tallest <= screen.maxY
-        let y = min(max(onRight || !below ? thing.midY : thing.maxY + place.beside, screen.minY + place.edge), screen.maxY - Self.tallest)
-        if onRight { return (CGPoint(x: thing.maxX + place.beside, y: y), false) }
-        let x = below ? thing.midX : thing.minX - place.beside - cursor.arrow.width
-        return (CGPoint(x: min(max(x, screen.minX + wide), screen.maxX - cursor.arrow.width - place.edge), y: y), true)
+        return thing.map(pointer.spot) ?? (stage?.lamp ?? pointer.home, false)
     }
 
-    private var home: CGPoint {
-        if let stage { return stage.lamp }
-        if let chosen { return chosen }
-        let screen = world.icon.map(screen) ?? world.screens.first ?? .zero, place = look.place
-        let icon = world.icon ?? CGRect(x: screen.maxX - 200, y: screen.minY, width: 0, height: 0)
-        let wide = cursor.card(of: CGSize(width: cursor.ask.width, height: 0), onLeft: false).maxX + place.edge
-        var tip = CGPoint(x: min(icon.midX + place.x, screen.maxX - wide), y: icon.midY + place.y)
-        // Your popover comes first: it makes room for it.
-        if let popover = world.popover, popover.intersects(CGRect(x: tip.x, y: tip.y, width: wide, height: Self.tallest)) { tip.x = popover.minX - wide }
-        return CGPoint(x: max(tip.x, screen.minX + place.edge), y: tip.y)
-    }
-
-    private func screen(of thing: CGRect) -> CGRect {
-        world.screens.first { $0.contains(CGPoint(x: thing.midX, y: thing.midY)) } ?? world.screens.first ?? .zero
-    }
-
-    /// The room its tallest card needs under its arrow.
-    private static let tallest = 260.0
-
-    /// What it stands beside may move a little (a window you drag, a card that opens): then it goes along and keeps talking.
-    private static let goesAlong = 140.0
-
-    private func stand(at spot: (tip: CGPoint, onLeft: Bool)) {
-        let far = hypot(spot.tip.x - glide.target.x, spot.tip.y - glide.target.y)
-        guard far > 1 || spot.onLeft != onLeft else { return }
-        if far <= Self.goesAlong, spot.onLeft == onLeft, isHere {
-            glide.follow(to: spot.tip, behind: cursor.motion.follow.window)
-        } else {
-            fly(to: spot.tip)
-            onLeft = spot.onLeft
-        }
-        onMove?()
-    }
-
-    private func fly(to tip: CGPoint) {
-        if card?.isOnStage == false { card = nil }
-        glide.glide(to: tip, at: now)
-        isFlying = glide.isMoving
-    }
-
-    /// Once a frame while it flies. False: it is there.
-    func fly(by seconds: Double, now: Double = BuddyModel.now) -> Bool {
-        self.now = now
-        glide.advance(dt: seconds, now: now)
-        guard !glide.isMoving else { return true }
-        if minute.beat == nil {
-            isHere = false
-            onEnd?()
-        } else if isFlying {
-            isFlying = false
-            play("bounce", much: 0.5)
-            show()
-        }
-        return false
-    }
-
-    /// You carried it away: it lives there from now on.
-    func moved(to tip: CGPoint) {
-        glide = CursorGlideState(initialPoint: tip)
-        chosen = tip
-    }
-
-    private func play(_ motion: String, much: Double = 1) {
-        plays = MotionCall(motion, much: much, run: (plays?.run ?? 0) + 1)
+    /// Its cursor is there: now the words. Or it is back in its icon, and all is said.
+    private func arrived() {
+        if minute.beat != nil { return show() }
+        pointer.show(false)
+        onEnd?()
     }
 
     /// Which keys are down, while it shows you some: they light up under your fingers.
     func keysAre(_ flags: NSEvent.ModifierFlags) {
-        let down = Shortcut.modifierOnly(Set([(NSEvent.ModifierFlags.control, Shortcut.Modifier.control), (.option, .option), (.shift, .shift), (.command, .cmd)]
-            .filter { flags.contains($0.0) }.map(\.1))).keyCaps
-        if held != Set(down) { held = Set(down) }
+        let down = GuideCard.down(flags)
+        if held != down { held = down }
     }
 }

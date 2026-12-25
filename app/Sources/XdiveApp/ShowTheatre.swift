@@ -23,7 +23,7 @@ import XdiveCore
     private let model: ShowModel
     private let guide: FirstMinuteGuide
     private let isCalm: Bool
-    private let layer = CAMetalLayer()
+    private let floor: ShowFloor
     private let screen: NSScreen
     private var stage: ShowStage
     private var clock: ShowClock
@@ -50,6 +50,7 @@ import XdiveCore
         stage = ShowStage(size: screen.frame.size, pointer: Self.pointer(on: screen), windows: desktop.windows.map(\.frame))
         (self.show, self.guide, self.screen, self.isCalm) = (show, guide, screen, isCalm)
         light = ShowLight(source: Bundle.xdiveApp.url(forResource: "ShowLight", withExtension: "metal"))
+        floor = ShowFloor(on: screen, light)
         sound = ShowSound(isOn: hasSound) { Bundle.xdiveApp.url(forResource: "show-\($0.rawValue)", withExtension: "m4a") }
         clock = ShowClock(show, began: .infinity)
         model = ShowModel(now: ShowNow(show, at: 0, on: stage, name: name), hasSound: hasSound)
@@ -72,12 +73,6 @@ import XdiveCore
             let window = ShowPanel(contentRect: one.frame, floatingLevel: Self.film, resizable: false)
             window.setFrame(one.frame, display: false)
             if one == screen {
-                let floor = NSView(frame: NSRect(origin: .zero, size: one.frame.size))
-                floor.wantsLayer = true
-                (layer.device, layer.pixelFormat, layer.isOpaque, layer.frame) = (light?.device, ShowLight.onScreen, false, floor.bounds)
-                (layer.wantsExtendedDynamicRangeContent, layer.colorspace) = (true, CGColorSpace(name: CGColorSpace.extendedSRGB))
-                (layer.contentsScale, layer.drawableSize) = (one.backingScaleFactor, CGSize(width: one.frame.width * one.backingScaleFactor, height: one.frame.height * one.backingScaleFactor))
-                floor.layer?.addSublayer(layer)
                 let front = NSHostingView(rootView: ShowFront(show: show, faces: .shipped, model: model, guide: guide, places: places, press: { [weak self] in self?.press() }, listen: { [weak self] in self?.listen() }))
                 front.frame = floor.bounds
                 front.autoresizingMask = [.width, .height]
@@ -157,7 +152,7 @@ import XdiveCore
         sound.go(by: passed)
         let picture = steps == nil ? film(at: now, passed) : step(at: now, passed)
         last = now
-        light?.draw(picture, on: layer, scale: layer.contentsScale, above: screen.maximumExtendedDynamicRangeColorComponentValue)
+        light?.draw(picture, on: floor.paper, scale: floor.paper.contentsScale, above: screen.maximumExtendedDynamicRangeColorComponentValue)
         windows.dropFirst().forEach { $0.alphaValue = picture.light.dark }
         if let rises = steps?.rises, now - rises.at > StepsLight.day { end() }
     }
@@ -279,6 +274,23 @@ import XdiveCore
         }
         onEnd?()
     }
+}
+
+/// The whole of one screen, for the light to fall on.
+final class ShowFloor: NSView {
+    let paper = CAMetalLayer()
+
+    @MainActor init(on screen: NSScreen, _ light: ShowLight?) {
+        super.init(frame: NSRect(origin: .zero, size: screen.frame.size))
+        wantsLayer = true
+        let scale = screen.backingScaleFactor
+        (paper.device, paper.pixelFormat, paper.isOpaque, paper.frame) = (light?.device, ShowLight.onScreen, false, bounds)
+        (paper.wantsExtendedDynamicRangeContent, paper.colorspace) = (true, CGColorSpace(name: CGColorSpace.extendedSRGB))
+        (paper.contentsScale, paper.drawableSize) = (scale, CGSize(width: frame.width * scale, height: frame.height * scale))
+        layer?.addSublayer(paper)
+    }
+
+    required init?(coder: NSCoder) { nil }
 }
 
 /// A window of the theatre. It takes the keys and clicks of the person, never those of an AI.

@@ -21,9 +21,11 @@
     { "id": "drawing", "is": "yes or no", "says": "The pens are out: true or false." },
     { "id": "hands", "is": "yes or no", "says": "macOS lets xdive click, and hear its keys in every app: true or false." },
     { "id": "eyes", "is": "yes or no", "says": "macOS lets xdive see the screen: true or false." },
+    { "id": "ears", "is": "yes or no", "says": "macOS lets xdive hear the person: true or false." },
     { "id": "wrote_to", "is": "number", "since": "step", "says": "How many AIs the person's last message went to." },
     { "id": "answers", "is": "number", "since": "step", "says": "How many answers came back." },
     { "id": "drew", "is": "number", "since": "step", "says": "How many things the person drew." },
+    { "id": "circled", "is": "number", "since": "step", "says": "How often the person circled something on their screen and asked about it." },
     { "id": "was_in_the_room", "is": "number", "since": "step", "says": "How often the person went to the room and came back." }
   ],
   "keys": ["talk", "room", "draw"]

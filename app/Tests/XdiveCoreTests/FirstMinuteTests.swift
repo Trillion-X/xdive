@@ -30,7 +30,7 @@ import Testing
 
     @Test func aNewPersonMeetsTheirAIsBeforeAnythingIsAskedOfThem() {
         let facts = Facts(somebodyIsHere: true, hasVoices: true)
-        #expect(walk(FirstMinute(facts), facts, then: allows) == [.hello, .hi, .hands, .eyes, .ears, .voice, .you, .ready, .circle, .room, .bye])
+        #expect(walk(FirstMinute(facts), facts, then: allows) == [.hello, .hi, .hands, .eyes, .ears, .voice, .you, .ready, .round, .bye])
     }
 
     @Test func whoWantsNoRoundIsDoneWhenTheLightsAreUp() {
@@ -56,19 +56,16 @@ import Testing
 
     @Test func whatIsAllowedAlreadyIsNotAsked() {
         let all = Facts(somebodyIsHere: true, agreed: true, hands: true, eyes: true, ears: true)
-        #expect(walk(FirstMinute(all), all, then: allows) == [.hello, .hi, .you, .ready, .circle, .room, .bye])
+        #expect(walk(FirstMinute(all), all, then: allows) == [.hello, .hi, .you, .ready, .round, .bye])
         // The Mac allows it, but nobody was told yet who gets the pictures.
         var facts = all
         facts.agreed = false
-        #expect(walk(FirstMinute(facts), facts, then: allows) == [.hello, .hi, .eyes, .you, .ready, .circle, .room, .bye])
+        #expect(walk(FirstMinute(facts), facts, then: allows) == [.hello, .hi, .eyes, .you, .ready, .round, .bye])
     }
 
     @Test func laterLeavesOutWhatNeedsIt() {
         let nothing = Facts(somebodyIsHere: true)
         #expect(walk(FirstMinute(nothing), nothing) == [.hello, .hi, .hands, .eyes, .ears, .you, .ready, .bye])
-        let noHands = Facts(somebodyIsHere: true, agreed: true, eyes: true, ears: true)
-        let round = walk(FirstMinute(noHands), noHands) { beat, facts in if beat == .ready { facts.wantsRound = true } }
-        #expect(round == [.hello, .hi, .hands, .you, .ready, .bye], "nothing to circle and nobody to see without hands")
     }
 
     @Test func afterMacOSClosedItItGoesOnWhereItWas() {

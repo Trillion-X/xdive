@@ -5,11 +5,10 @@ import XdiveCore
 
 /// The first minute on this computer. Until the person agreed to what is sent, only the service runs, without a key: no session is
 /// open, so nothing is captured and nothing is sent.
-@MainActor final class FirstMinuteInApp: FirstMinuteWorld {
+@MainActor final class FirstMinuteInApp: GroundInApp, FirstMinuteWorld {
     private let state: AppState
-    private let statusItem: () -> NSStatusItem?
-    private let openPopover: () -> NSWindow?
-    private let room: () -> StepBack?
+    /// The window its cursor flies in, for a tour that shows them round with it.
+    var window: () -> GuideWindow? = { nil }
     private let look: CursorLook = MacLook.current.rows()
     private var follows: String?
     private var isLive = false, hadHands = AXIsProcessTrusted()
@@ -27,9 +26,10 @@ import XdiveCore
     private var hadSettings = false
     private var stopsListening: (() -> Void)?
 
-    init(state: AppState, statusItem: @escaping () -> NSStatusItem? = { nil }, popover: @escaping () -> NSWindow? = { nil }, room: @escaping () -> StepBack? = { nil }) {
-        (self.state, self.statusItem, openPopover, self.room) = (state, statusItem, popover, room)
+    init(state: AppState, statusItem: @escaping () -> NSStatusItem? = { nil }, popover: @escaping () -> NSWindow? = { nil }) {
+        self.state = state
         send = state.overlay.actorActions.onSendMessage
+        super.init(statusItem: statusItem, popover: popover)
         isLive = state.session != nil
         if !isLive { state.serveOnly() }
         // Whoever has just come and chose nothing yet is heard only while they hold the keys.
@@ -238,19 +238,15 @@ import XdiveCore
 
     // MARK: What the person does with it
 
-    var hasCircled: Bool { !state.overlay.hand.rings.isEmpty }
-    var isInRoom: Bool { room()?.isOpen == true }
     var keysToTalk: [String] { state.companion.talk.keyCaps }
-    var keysToTheRoom: [String] { StepBack.keys.keyCaps }
 
-    // MARK: Where it is
-
-    var icon: CGRect? { statusItem()?.button?.window.map { Self.shared($0.frame) } }
-    var popover: CGRect? { openPopover().map { Self.shared($0.frame) } }
-    var screens: [CGRect] { NSScreen.screens.map { Self.shared($0.visibleFrame) } }
-    /// From AppKit's corner to the one all screens share here.
-    private static func shared(_ frame: CGRect) -> CGRect {
-        CGRect(x: frame.minX, y: Displays.main.heightPt - frame.maxY, width: frame.width, height: frame.height)
+    /// The tour that has the trigger `first-minute-ended`. By then they agreed to what is sent, or not: that is the tour's to look at.
+    func showRound(with pointer: GuideCursor, then: @escaping @MainActor () -> Void) {
+        Task {
+            if state.tours.first == nil { await state.tours.refresh() }
+            guard let tour = state.tours.first else { return then() }
+            await state.tours.start(tour, with: pointer, in: window(), then: then)
+        }
     }
 
     func remember(_ beat: FirstMinute.Beat?) {
