@@ -718,6 +718,16 @@ public enum ActorSurfaceWindowMatcher {
         }
     }
 
+    /// The window a person means by an app's name: one they see, and one of real size before a thin strip.
+    /// With none on the screen, the largest. macOS lists hidden helper windows too, sometimes first.
+    static func window(of app: String, in candidates: [ActorSurfaceWindowCandidate]) -> ActorSurfaceWindowCandidate? {
+        guard !app.isEmpty else { return nil }
+        let own = candidates.filter { $0.appName.localizedCaseInsensitiveCompare(app) == .orderedSame }
+        let seen = own.filter(\.isOnScreen)
+        return seen.first { $0.bounds.width >= minimumWidth && $0.bounds.height >= minimumHeight } ?? seen.first
+            ?? own.max { $0.bounds.width * $0.bounds.height < $1.bounds.width * $1.bounds.height }
+    }
+
     /// Computes a deterministic match score between `actor` and an already-eligible `candidate` (`>= 30` qualifies).
     public static func matchScore(for actor: ActorSeen, candidate: ActorSurfaceWindowCandidate) -> Int {
         let context = contextLabel(for: actor).lowercased()

@@ -31,6 +31,7 @@ private final class MockCaptureBackend: ActorSurfaceCaptureBackend, @unchecked S
 
     var openWindows: [ActorSurfaceWindowCandidate] = []
     private(set) var windowEnded: (@Sendable (String) -> Void)?
+    private(set) var sharedWindow: CGWindowID?
     private(set) var displayEnded: (@Sendable (String) -> Void)?
 
     func listWindowCandidates() async -> [ActorSurfaceWindowCandidate] { openWindows }
@@ -44,6 +45,7 @@ private final class MockCaptureBackend: ActorSurfaceCaptureBackend, @unchecked S
         onEnded: @escaping @Sendable (String) -> Void
     ) async -> ActorSurfaceStreamToken? {
         windowEnded = onEnded
+        sharedWindow = candidate.windowID
         return openWindows.isEmpty ? nil : ActorSurfaceStreamToken {}
     }
 
@@ -584,5 +586,27 @@ private final class RecordingFrameUploader: LiveShareFrameUploader, @unchecked S
         screen.windowEnded?("window closed")
         #expect(try await nothingSent(), "the screen was sent after the window closed")
         #expect(ended.text != nil)
+    }
+
+    /// macOS lists an app's hidden helper windows too, sometimes first. A friend saw nothing then.
+    @Test func sharingOneAppShowsTheWindowThePersonSees() async throws {
+        func window(_ id: CGWindowID, _ width: CGFloat, _ height: CGFloat, seen: Bool) -> ActorSurfaceWindowCandidate {
+            .init(windowID: id, appName: "Notes", title: "", bounds: CGRect(x: 0, y: 0, width: width, height: height), isOnScreen: seen)
+        }
+        let hidden = window(1, 500, 500, seen: false), strip = window(2, 500, 24, seen: true)
+        let page = window(3, 800, 600, seen: true), small = window(4, 160, 100, seen: true)
+        let away = window(5, 1320, 860, seen: false), band = window(6, 1728, 33, seen: false)
+        for (open, shared) in [([hidden, strip, page], 3), ([hidden, small], 4), ([strip, hidden], 2), ([band, hidden, away], 5)] as [([ActorSurfaceWindowCandidate], CGWindowID)] {
+            let screen = MockCaptureBackend()
+            screen.openWindows = open
+            let producer = LiveShareFrameProducer(captureBackend: screen, uploader: RecordingFrameUploader())
+            #expect(try await producer.start(target: .init(
+                signalOrigin: try #require(URL(string: "https://join.example")),
+                roomID: "room", surfaceID: "s", actorID: "host", hostToken: "h",
+                e2eeRootKey: LiveShareE2EECrypto.generateRootKey(), scopeID: "window", scopeTarget: "Notes"
+            )))
+            #expect(screen.sharedWindow == shared)
+            producer.stop()
+        }
     }
 }
