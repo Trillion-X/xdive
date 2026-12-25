@@ -1,7 +1,6 @@
 import SwiftUI
 
-/// One line from xDive and one button only the person presses. It stands on the main screen whether the orb is shown or
-/// not, and stays until they answer.
+/// One line from xDive and one button only the person presses. It stays until they answer.
 public struct PersonNotice: Equatable {
     public let text: String
     public let button: String
@@ -13,6 +12,7 @@ public struct PersonNotice: Equatable {
 extension BuddyModel {
     public func tell(_ text: String, button: String, press: @escaping () -> Void) {
         notice = PersonNotice(text: text, button: button, shown: clock(), press: press)
+        cardDisplay = Displays.containing(Displays.pointer)?.id ?? CGMainDisplayID()
         Announcer.shared.announce(text, high: true)
     }
 
@@ -28,7 +28,7 @@ extension BuddyModel {
     }
 }
 
-struct NoticeFrameKey: PreferenceKey {
+struct CardFrameKey: PreferenceKey {
     static let defaultValue: CGRect = .null
     static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
         let next = nextValue()

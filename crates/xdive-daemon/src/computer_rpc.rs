@@ -22,7 +22,10 @@ use crate::target_resolver::{
 pub use looks::FrameSnapshot;
 use crate::voice::session_ws::realtime::base64_encode;
 use serde_json::{json, Map, Value};
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
+use std::os::unix::net::UnixStream;
 use std::sync::atomic::AtomicU64;
 use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard, OnceLock, Weak};
 use std::time::Duration;
@@ -37,6 +40,30 @@ fn held_by_the_person(picked: &str) -> Option<&'static str> {
 const HOW_THE_PERSON_ENDS_IT: &str =
     "Only the person can change this, in xDive's Settings, General, Input mode, by choosing \"Keep mouse\". Ask them.";
 pub(crate) const NOT_OPEN: &str = "xDive is not open on this computer. Ask the person to open it, then try again.";
+thread_local! {
+    /// The connection whose request this thread answers. When it ends, nobody waits for the answer any more.
+    static CALLER: RefCell<Option<UnixStream>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn answering<T>(caller: &UnixStream, answer: impl FnOnce() -> T) -> T {
+    CALLER.with(|kept| *kept.borrow_mut() = caller.try_clone().ok());
+    let answered = answer();
+    CALLER.with(|kept| kept.borrow_mut().take());
+    answered
+}
+
+/// A caller sends one request and then only reads: an end where more could come means it hung up.
+fn caller_is_gone() -> bool {
+    CALLER.with(|kept| {
+        kept.borrow_mut().as_mut().is_some_and(|stream| {
+            let _ = stream.set_nonblocking(true);
+            let gone = matches!(stream.read(&mut [0u8; 1]), Ok(0));
+            let _ = stream.set_nonblocking(false);
+            gone
+        })
+    })
+}
+
 const NO_PICTURE_YET: &str =
     "There is no picture of the screen yet. Check that xDive is open on this computer and allowed to see the screen, then try again.";
 const SUPPORTED_MODES: &[&str] = &["dry-run", "background", "drive", "guide"];

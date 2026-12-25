@@ -78,8 +78,8 @@ import XdiveCore
         #expect(b.answers.map(\.1) == [nil], "nobody said no")
         let reply = ConfirmReply(confirmID: "c1", approved: nil)
         #expect(!reply.approved && reply.unanswered == true && ConfirmReply(confirmID: "c1", approved: false).unanswered == nil)
-        #expect(BuddyModel.confirmWords("Press Send", seconds: 10)
-            == "xdive wants your OK to press send. It is canceled in 10 seconds if you do nothing.")
+        #expect(BuddyModel.confirmWords("Claude wants to press \"Send\" in Mail", seconds: 10)
+            == "xdive needs your OK. Claude wants to press \"Send\" in Mail. It is canceled in 10 seconds if you do nothing.")
     }
 
     /// Return still on its way from the agent's typed line must not press Allow:

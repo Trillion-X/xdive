@@ -69,6 +69,8 @@ public enum EventType {
     public static let safetyStarted = "computer.safety.started"
     public static let safetyFinished = "computer.safety.finished"
     public static let confirmRequest = "confirm.request"
+    /// The AI that asked is gone or no longer waits.
+    public static let confirmWithdrawn = "confirm.withdrawn"
     public static let inkDraw = "ink.draw"
     public static let say = "say"
     public static let taskUpdated = "task.updated"
@@ -1394,6 +1396,8 @@ public struct ConfirmRequest: Codable, Equatable, Sendable {
     public var confirm_id: String
     public var cmd_id: String?
     public var summary: String
+    /// The AI that asks, by the name the person knows.
+    public var who: String?
     public var countdown_s: Double
     public var confirmation_tier: String?
     public init(

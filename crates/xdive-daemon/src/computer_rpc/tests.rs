@@ -28,6 +28,10 @@ struct Pretended {
     pointer: Option<(i32, i32)>,
     /// `{on, return}`: what has the keyboard, and the button Return presses.
     keyboard: Value,
+    /// Who asked last, as the person's card says it.
+    asked_by: Value,
+    /// How many questions were taken back.
+    taken_back: usize,
     /// What the person says when they are asked. `None`: nobody is there.
     allows: Option<bool>,
     /// What it answers to the next commands, instead of that they worked.
@@ -195,6 +199,7 @@ impl Pretended {
             }
             "confirm.request" => {
                 self.seen.push(format!("{}?", data["summary"].as_str().unwrap()));
+                self.asked_by = data["who"].clone();
                 if !self.is_busy {
                     hub.resolve_confirm_reply(data["confirm_id"].as_str().unwrap(), self.allows);
                 }
@@ -215,6 +220,7 @@ impl Pretended {
                     hub.resolve_command_results(&json!({ "results": [answer] }));
                 }
             }
+            "confirm.withdrawn" => self.taken_back += 1,
             "mark.show" => {
                 let marks: Vec<Value> = data["marks"].as_array().unwrap().iter().map(|mark| {
                     self.seen.push(drawn(mark));
@@ -432,6 +438,32 @@ fn a_risky_button_asks_however_it_is_pressed_and_so_does_what_has_no_name() {
     }
     app.is().allows = Some(true);
     assert_eq!(app.act("click \"Delete account\""), "(ok, \"Delete account\", a button)");
+}
+
+#[test]
+fn a_question_says_which_ai_asks() {
+    let app = App::open(bank());
+    app.state.register_present("claude-code", &Map::new()).unwrap();
+    app.state.rename_peer_identity("claude-code", json!({ "name": "Rosa" }).as_object().unwrap()).unwrap();
+    app.act("click \"Delete account\"");
+    assert_eq!(app.is().asked_by, "Rosa");
+}
+
+/// Allow comes after the AI hung up: nothing is pressed, and the question goes away.
+#[test]
+fn a_yes_presses_nothing_once_its_ai_is_gone() {
+    for stays in [true, false] {
+        let app = App::open(bank());
+        app.is().allows = Some(true);
+        let (ai, here) = UnixStream::pair().unwrap();
+        let ai = Some(ai).filter(|_| stays);
+        let ask = json!({ "client": "claude-code", "lines": ["click \"Delete account\""] });
+        let said = answering(&here, || app.call(ask));
+        assert_eq!(said[0].as_str().unwrap().contains("(ok"), stays, "{said}");
+        assert_eq!(app.seen().len(), if stays { 2 } else { 1 });
+        assert_eq!(app.is().taken_back, usize::from(!stays));
+        drop(ai);
+    }
 }
 
 /// Words can go to another app than the AI thinks. It hears where they went.

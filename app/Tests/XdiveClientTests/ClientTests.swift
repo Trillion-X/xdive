@@ -951,7 +951,7 @@ import Testing
         c.hoverStart = start + 1
         #expect(abs(c.remaining(at: start + 2.5) - 2) < 0.01)  // paused while hovered
         m.advance(pointer: .zero, now: start + 3.5)
-        #expect(answers == [nil])  // time-out means no
+        #expect(answers == [nil])  // nobody answered, which counts as no
         #expect(m.confirm == nil)
     }
 
@@ -966,7 +966,7 @@ import Testing
         #expect(ClientSession(config: cfg).confirmCountdown == 3)
     }
 
-    @Test func leavingTheWaitingStateAnswersNoOnce() {
+    @Test func aStopAnswersNoOnce() {
         let m = BuddyModel()
         var t = 100.0
         m.clock = { t }
@@ -974,9 +974,9 @@ import Testing
         var answers: [(String, Bool?)] = []
         m.onConfirm = { id, ok in answers.append((id, ok)) }
         m.requestConfirm(id: "c1", summary: "Press Send", countdown: 10)
-        m.showError("Brain disconnected")
+        m.dropQuestions()
         #expect(m.confirm == nil)
-        #expect(answers.count == 1 && answers[0].0 == "c1" && answers[0].1 == nil)
+        #expect(answers.count == 1 && answers[0].0 == "c1" && answers[0].1 == false)
         // A user answer is sent once, not followed by a second "no".
         m.requestConfirm(id: "c2", summary: "Press Send", countdown: 10)
         t += 1  // past the first half second

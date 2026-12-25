@@ -2,6 +2,7 @@
 //! (`things.rs`), judged, and only then handed to the app. The first that does not work ends the call, because each step
 //! builds on the one before.
 
+use super::desks::LONGEST_QUESTION;
 use super::line::{self, Key, Line, On};
 use super::things::{Asking, NoThing, MAY_TAKE};
 use super::{
@@ -20,9 +21,8 @@ use std::time::{Duration, Instant};
 
 /// How long the first step after a rest waits for a picture of how the screen is before it.
 const WAITS_FOR_THE_SCREEN: Duration = Duration::from_secs(1);
-/// How long one line may take, and how long the person has for a question.
+/// How long one line may take.
 const MS_FOR_A_LINE: u64 = 5_000;
-const MS_FOR_THE_PERSON: u64 = 60_000;
 const ONLY_PLANNED: &str = "only planned: xDive is in Preview, so nothing was clicked or typed";
 const LOOK_FIRST: &str = "Twice in a row this did not work. Look at the screen with xdive_observe or xdive_elements before you try again.";
 
@@ -421,7 +421,7 @@ impl Call<'_> {
             reason = format!("your rule: {rule}");
         }
 
-        let finished = |outcome: &str, reason: &str| json!({ "cmd_id": id, "outcome": outcome, "risk": risk, "reason": reason, "withdrawn": outcome == "block" && reason == DECLINED });
+        let finished = |outcome: &str, reason: &str| json!({ "cmd_id": id, "outcome": outcome, "risk": risk, "reason": reason, "withdrawn": outcome == "block" && [DECLINED, NOBODY_ANSWERED].contains(&reason) });
         if action == "deny" {
             self.tell("computer.safety.finished", finished("block", &reason));
             return Ok(Some(Did::not(format!("blocked: {reason}"))));
@@ -436,7 +436,7 @@ impl Call<'_> {
             let tier = judged["confirmation_tier"].as_str().unwrap_or("standard");
             let answer = if self.allowed.as_ref() == Some(&question) { Some(true) } else { self.ask(id, &question, tier) };
             if answer != Some(true) {
-                self.tell("computer.safety.finished", finished("block", DECLINED));
+                self.tell("computer.safety.finished", finished("block", if answer.is_some() { DECLINED } else { NOBODY_ANSWERED }));
                 let why = self.stopped.get().map_or_else(|| not_allowed(&question, answer), |why| why.to_string());
                 return Ok(Some(Did::not(why)));
             }
@@ -448,8 +448,9 @@ impl Call<'_> {
 
     /// Asks the person and waits for the answer. None: there was none.
     fn ask(&self, id: &str, question: &str, tier: &str) -> Option<bool> {
-        let ms = self.req.get("confirm_timeout_ms").and_then(Value::as_u64).unwrap_or(MS_FOR_THE_PERSON).clamp(250, 120_000);
-        self.hub.ask_the_person(client(self.req), id, question, tier, Duration::from_millis(ms))
+        let may_take = self.req.get("confirm_timeout_ms").and_then(Value::as_u64).map_or(LONGEST_QUESTION, |ms| Duration::from_millis(ms.clamp(250, 120_000)));
+        let me = self.state.whoami(client(self.req));
+        self.hub.ask_the_person(client(self.req), me["name"].as_str().or(me["kind"].as_str()), id, question, tier, may_take)
     }
 
     /// Gives it to the app and waits until it is done.
@@ -519,6 +520,7 @@ impl Call<'_> {
 }
 
 const DECLINED: &str = "declined by user";
+const NOBODY_ANSWERED: &str = "nobody answered";
 
 /// What an AI hears when it may not: what the person was asked, and whether they said no or were not there.
 fn not_allowed(question: &str, answer: Option<bool>) -> String {

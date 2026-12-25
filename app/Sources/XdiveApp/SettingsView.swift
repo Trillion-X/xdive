@@ -842,7 +842,7 @@ struct SettingsSafetyPane: View {
                 ) {
                     SettingsStepperControl(
                         value: $state.countdown,
-                        range: 1...10,
+                        range: AppState.countdownRange,
                         valueText: "\(state.countdown) s",
                         accessibilityLabel: "Confirmation countdown"
                     )
