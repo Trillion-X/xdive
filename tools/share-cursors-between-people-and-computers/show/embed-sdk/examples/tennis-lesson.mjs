@@ -1,7 +1,7 @@
 /**
- * Ethos School of Tennis — Live Coaching Embed Example (`@trillion/xdive-embed`, V80-19 #12).
+ * A tennis lesson — Embed Example (`@trillion/xdive-embed`, V80-19 #12).
  *
- * Demonstrates how Ethos embeds `xdive` onto a student's video playback screen in ~5 lines,
+ * Demonstrates how a tennis school embeds `xdive` onto a student's video playback screen in ~5 lines,
  * allowing a human coach and a local-device biomechanics AI to drop live swing-plane
  * annotations, contact-point markers, and structured voice cues over zero-COGS Tailscale P2P
  * (or optional cloud failover) — while keeping heavy vision/STT/TTS strictly on-device.
@@ -12,32 +12,32 @@ import {
   mountXdiveLayer,
 } from '../xdive-embed.mjs';
 
-export async function runEthosLiveCoachingSession({
+export async function runTennisLesson({
   container = null,
   document = null,
   transportMode = 'tailscale_p2p',
-  roomSecret = 'ethos-court-1-hmac-secret',
+  roomSecret = 'court-1-hmac-secret',
   coachAddress = '100.64.10.21:7777',
   studentAddress = '100.64.10.42:7777',
   cloudStoreAdapter = null,
   onStudentApproval = null,
 } = {}) {
   const sharedCloud = cloudStoreAdapter || new InMemoryCloudStoreAdapter();
-  const roomId = 'room:ethos-court-1-forehand';
+  const roomId = 'room:court-1-forehand';
 
   const actors = [
     { actorId: 'student:alex', actorKind: 'person', label: 'Alex (Student)', color: '#38bdf8', role: 'owner' },
-    { actorId: 'coach:jibran', actorKind: 'person', label: 'Coach Jibran', color: '#22c55e', role: 'member' },
-    { actorId: 'ai:ethos-biomech', actorKind: 'ai', label: 'Ethos Swing AI', color: '#f59e0b', role: 'member' },
+    { actorId: 'coach:ana', actorKind: 'person', label: 'Coach Ana', color: '#22c55e', role: 'member' },
+    { actorId: 'ai:biomech', actorKind: 'ai', label: 'Swing AI', color: '#f59e0b', role: 'member' },
   ];
 
-  // 1. Mount xdive directly onto the student's Ethos video player container (~5 lines)
+  // 1. Mount xdive directly onto the student's video player container (~5 lines)
   const studentLayer = mountXdiveLayer({
     container,
     document,
     transport: transportMode,
     roomId,
-    spaceId: 'space:ethos-school-of-tennis',
+    spaceId: 'space:tennis-school',
     secret: transportMode === 'local_only' ? null : roomSecret,
     localAddress: studentAddress,
     localActor: actors[0],
@@ -57,7 +57,7 @@ export async function runEthosLiveCoachingSession({
     container: null,
     transport: transportMode,
     roomId,
-    spaceId: 'space:ethos-school-of-tennis',
+    spaceId: 'space:tennis-school',
     secret: transportMode === 'local_only' ? null : roomSecret,
     localAddress: coachAddress,
     localActor: actors[1],
@@ -72,7 +72,7 @@ export async function runEthosLiveCoachingSession({
     container: null,
     transport: transportMode,
     roomId,
-    spaceId: 'space:ethos-school-of-tennis',
+    spaceId: 'space:tennis-school',
     secret: transportMode === 'local_only' ? null : roomSecret,
     localAddress: '127.0.0.1:7779',
     localActor: actors[2],
@@ -107,7 +107,7 @@ export async function runEthosLiveCoachingSession({
     });
     studentLayer.transport.addPeer({
       peerId: 'peer:coach-mac',
-      actorId: 'coach:jibran',
+      actorId: 'coach:ana',
       actorKind: 'person',
       address: coachAddress,
       sendFn: (envelope) => coachLayer.transport.receiveP2PEnvelope(envelope, {
@@ -119,19 +119,19 @@ export async function runEthosLiveCoachingSession({
 
   // 3. Coach activates coaching layer & moves cursor smoothly to contact point
   await coachLayer.addLayer({
-    layerId: 'layer:ethos-forehand-plane',
+    layerId: 'layer:forehand-plane',
     title: 'Forehand Swing Plane',
     kind: 'coaching_overlay',
     metadata: { stroke: 'forehand', court: 'Court 1' },
   });
 
-  await coachLayer.updateCursor({ x: 320, y: 460, label: 'Coach Jibran' });
-  await coachLayer.updateCursor({ x: 610, y: 290, label: 'Coach Jibran', pinched: true });
+  await coachLayer.updateCursor({ x: 320, y: 460, label: 'Coach Ana' });
+  await coachLayer.updateCursor({ x: 610, y: 290, label: 'Coach Ana', pinched: true });
 
   // 4. Coach drops live swing-plane line annotation onto student's screen
   const swingPlaneCard = await coachLayer.pinCard({
     cardId: 'card:swing-plane-1',
-    layerId: 'layer:ethos-forehand-plane',
+    layerId: 'layer:forehand-plane',
     kind: 'swing_plane',
     title: 'Low-to-High Swing Plane (+24°)',
     body: 'Drop racket head 10cm below ball before unit turn acceleration.',
@@ -150,7 +150,7 @@ export async function runEthosLiveCoachingSession({
   // 5. Local biomechanics AI (vision ran strictly on local_device) drops contact-point ring
   const contactCard = await aiLayer.pinCard({
     cardId: 'card:contact-zone-1',
-    layerId: 'layer:ethos-forehand-plane',
+    layerId: 'layer:forehand-plane',
     kind: 'annotation',
     title: 'Contact Point 14cm Out Front',
     body: 'Shoulder rotation synced; keep non-dominant hand extended through contact.',
@@ -179,7 +179,7 @@ export async function runEthosLiveCoachingSession({
 
   // 7. Inline Allow / Stop approval gate before coach changes student's playback speed
   const approval = await studentLayer.requestApproval({
-    actorId: 'coach:jibran',
+    actorId: 'coach:ana',
     actorKind: 'person',
     action: 'set_playback_slowmo',
     summary: 'Slow forehand clip to 0.25x for swing-plane breakdown?',

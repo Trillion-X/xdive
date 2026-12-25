@@ -39,7 +39,7 @@ import {
   mountXdiveLayer,
 } from '../show/embed-sdk/xdive-embed.mjs';
 
-import { runEthosLiveCoachingSession } from '../show/embed-sdk/examples/ethos-live-coaching.mjs';
+import { runTennisLesson } from '../show/embed-sdk/examples/tennis-lesson.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const POLICY_JSON_PATH = path.resolve(__dirname, '../read-data/sync-policies.json');
@@ -176,7 +176,7 @@ test('Tailscale CGNAT (100.64.0.0/10), MagicDNS, IPv6, RFC1918 LAN, and loopback
     ['100.127.255.254:7777', 'tailscale_cgnat'],
     ['ws://100.100.42.9:8080/sync', 'tailscale_cgnat'],
     ['macbook-pro.tail42abc.ts.net', 'tailscale_magicdns'],
-    ['wss://coach-ipad.ethos.ts.net:9443', 'tailscale_magicdns'],
+    ['wss://coach-ipad.example.ts.net:9443', 'tailscale_magicdns'],
     ['[fd7a:115c:a1e0::42]:7777', 'tailscale_ipv6'],
     ['10.0.0.5', 'lan_rfc1918'],
     ['172.16.0.1', 'lan_rfc1918'],
@@ -229,8 +229,8 @@ test('signed capability tokens and envelopes verify cleanly and reject 1-byte ta
 
   const token = issueRoomCapabilityToken({
     roomId: 'room:court-1',
-    spaceId: 'space:ethos',
-    actorId: 'coach:jibran',
+    spaceId: 'space:tennis-school',
+    actorId: 'coach:ana',
     actorKind: 'person',
     role: 'member',
     capabilities: ['read', 'write'],
@@ -245,7 +245,7 @@ test('signed capability tokens and envelopes verify cleanly and reject 1-byte ta
     requiredCapability: 'write',
     now: now + 1000,
   });
-  assert.equal(claims.actorId, 'coach:jibran');
+  assert.equal(claims.actorId, 'coach:ana');
 
   // Expired token rejected
   assert.throws(
@@ -263,7 +263,7 @@ test('signed capability tokens and envelopes verify cleanly and reject 1-byte ta
   // Valid signed envelope
   const env = signSyncEnvelope(
     { op: 'update_cursor', payload: { x: 412, y: 220, pinched: false } },
-    { secret, roomId: 'room:court-1', spaceId: 'space:ethos', actorId: 'coach:jibran', seq: 1, sentAt: now, capabilityToken: token }
+    { secret, roomId: 'room:court-1', spaceId: 'space:tennis-school', actorId: 'coach:ana', seq: 1, sentAt: now, capabilityToken: token }
   );
   assert.equal(verifySyncEnvelope(env, { secret, expectedRoomId: 'room:court-1', requireCapabilityToken: true, now }).ok, true);
 
@@ -284,7 +284,7 @@ test('signed capability tokens and envelopes verify cleanly and reject 1-byte ta
   // Read-only capability token cannot send write deltas
   const roToken = issueRoomCapabilityToken({
     roomId: 'room:court-1',
-    spaceId: 'space:ethos',
+    spaceId: 'space:tennis-school',
     actorId: 'viewer:1',
     role: 'read-only',
     capabilities: ['read'],
@@ -294,7 +294,7 @@ test('signed capability tokens and envelopes verify cleanly and reject 1-byte ta
   });
   const roEnv = signSyncEnvelope(
     { op: 'pin_card', payload: { cardId: 'c1', title: 'Hijack' } },
-    { secret, roomId: 'room:court-1', spaceId: 'space:ethos', actorId: 'viewer:1', seq: 1, sentAt: now, capabilityToken: roToken }
+    { secret, roomId: 'room:court-1', spaceId: 'space:tennis-school', actorId: 'viewer:1', seq: 1, sentAt: now, capabilityToken: roToken }
   );
   assert.throws(
     () => verifySyncEnvelope(roEnv, { secret, expectedRoomId: 'room:court-1', requireCapabilityToken: true, now }),
@@ -341,7 +341,7 @@ test('tailscale_p2p delivers signed deltas over Tailscale mesh, tracks peer RTT,
 
   const peerA = new TailscaleP2PTransport({
     roomId: 'room:mesh',
-    actorId: 'jibran',
+    actorId: 'ana',
     secret,
     localAddress: '100.64.1.10:7777',
   });
@@ -364,7 +364,7 @@ test('tailscale_p2p delivers signed deltas over Tailscale mesh, tracks peer RTT,
     peerId: 'alec-mac',
     actorId: 'alec',
     address: '100.64.1.20:7777',
-    sendFn: (env) => peerB.receiveEnvelope(env, { fromAddress: '100.64.1.10:7777', fromPeerId: 'jibran-mac' }),
+    sendFn: (env) => peerB.receiveEnvelope(env, { fromAddress: '100.64.1.10:7777', fromPeerId: 'ana-mac' }),
     pingFn: async () => 4.2,
   });
 
@@ -414,10 +414,10 @@ test('cloud_sync supports provider-agnostic InMemory, HTTP Relay, and Postgres (
   // PostgresRelayStoreAdapter generates parameterized queries & DDL without vendor lock-in
   const pgQueries = [];
   const pgAdapter = new PostgresRelayStoreAdapter({
-    tablePrefix: 'ethos_sync',
+    tablePrefix: 'tennis_sync',
     query: async (sql, params) => {
       pgQueries.push({ sql, params });
-      if (sql.startsWith('INSERT INTO ethos_sync_deltas')) {
+      if (sql.startsWith('INSERT INTO tennis_sync_deltas')) {
         return { rows: [{ seq: 7, stored_at: 123456 }] };
       }
       if (sql.startsWith('SELECT seq')) {
@@ -427,8 +427,8 @@ test('cloud_sync supports provider-agnostic InMemory, HTTP Relay, and Postgres (
     },
   });
   const ddl = pgAdapter.ensureSchemaSql();
-  assert.match(ddl, /CREATE TABLE IF NOT EXISTS ethos_sync_deltas/);
-  assert.match(ddl, /CREATE TABLE IF NOT EXISTS ethos_sync_snapshots/);
+  assert.match(ddl, /CREATE TABLE IF NOT EXISTS tennis_sync_deltas/);
+  assert.match(ddl, /CREATE TABLE IF NOT EXISTS tennis_sync_snapshots/);
   const pgCloud = new CloudSyncTransport({ roomId: 'room:pg', actorId: 'coach', secret, storeAdapter: pgAdapter });
   const pgRes = await pgCloud.sendDelta({ op: 'add_layer', payload: { layerId: 'l1', title: 'Court' } });
   assert.equal(pgRes.seq, 7);
@@ -459,7 +459,7 @@ test('hybrid_failover prefers zero-COGS tailscale_p2p, fails over cleanly to clo
   const hybrid = createSyncTransport({
     mode: 'hybrid_failover',
     roomId: 'room:hybrid-1',
-    actorId: 'jibran',
+    actorId: 'ana',
     secret,
     localAddress: '100.64.2.1:7777',
     cloudStoreAdapter: sharedCloud,
@@ -525,7 +525,7 @@ test('local_only privacy enforcement blocks peers, cloud adapters, and network e
     LocalOnlyPrivacyError
   );
 
-  const local = createSyncTransport({ mode: 'local_only', roomId: 'room:private', actorId: 'jibran' });
+  const local = createSyncTransport({ mode: 'local_only', roomId: 'room:private', actorId: 'ana' });
   assert.throws(() => local.addPeer({ peerId: 'p1', address: '100.64.0.2' }), LocalOnlyPrivacyError);
   await assert.rejects(() => local.pullCloudDeltas(), LocalOnlyPrivacyError);
   await assert.rejects(() => local.saveCloudSnapshot({}), LocalOnlyPrivacyError);
@@ -585,7 +585,7 @@ test('B2B SDK mount/unmount, pointer-events:none overlay, N x N visibility matri
     transport: 'local_only',
     localActor: { actorId: 'student:alex', actorKind: 'person', label: 'Alex', color: '#38bdf8' },
     actors: [
-      { actorId: 'coach:jibran', actorKind: 'person', label: 'Coach', color: '#22c55e' },
+      { actorId: 'coach:ana', actorKind: 'person', label: 'Coach', color: '#22c55e' },
       { actorId: 'ai:biomech', actorKind: 'ai', label: 'Swing AI', color: '#f59e0b' },
     ],
     autoStartLoop: false,
@@ -601,11 +601,11 @@ test('B2B SDK mount/unmount, pointer-events:none overlay, N x N visibility matri
   layer.on('gesture', (g) => events.push(g));
   layer.on('voice:state', (v) => events.push(v));
 
-  await layer.updateCursor({ actorId: 'coach:jibran', x: 200, y: 150, timestamp: clock });
+  await layer.updateCursor({ actorId: 'coach:ana', x: 200, y: 150, timestamp: clock });
   await layer.updateCursor({ actorId: 'ai:biomech', x: 400, y: 300, timestamp: clock });
   await layer.pinCard({
     cardId: 'card:coach',
-    actorId: 'coach:jibran',
+    actorId: 'coach:ana',
     title: 'Split Step',
     body: 'Land before opponent contact',
     x: 210,
@@ -626,22 +626,22 @@ test('B2B SDK mount/unmount, pointer-events:none overlay, N x N visibility matri
   // N x N per-actor visibility matrix: student hides AI, while coach STILL sees AI!
   layer.setActorVisibility('student:alex', 'ai:biomech', false);
   assert.equal(layer.isActorVisible('student:alex', 'ai:biomech'), false);
-  assert.equal(layer.isActorVisible('coach:jibran', 'ai:biomech'), true);
+  assert.equal(layer.isActorVisible('coach:ana', 'ai:biomech'), true);
   assert.equal(layer.getCards('student:alex').length, 1);
   assert.equal(layer.getCards('student:alex')[0].cardId, 'card:coach');
-  assert.equal(layer.getCards('coach:jibran').length, 2);
+  assert.equal(layer.getCards('coach:ana').length, 2);
   assert.equal(layer.getCursors('student:alex').length, 1);
 
   const matrix = layer.getVisibilityMatrix();
   assert.equal(matrix['student:alex']['ai:biomech'], false);
-  assert.equal(matrix['coach:jibran']['ai:biomech'], true);
+  assert.equal(matrix['coach:ana']['ai:biomech'], true);
 
   // Shorthand setActorVisibility(targetId, true) re-enables for localActor
   layer.setActorVisibility('ai:biomech', true);
   assert.equal(layer.getCards('student:alex').length, 2);
 
   // Voice & gesture event bus
-  await layer.emitVoiceState({ actorId: 'coach:jibran', state: 'speaking', cue: 'Good recovery step!', level: 0.8 });
+  await layer.emitVoiceState({ actorId: 'coach:ana', state: 'speaking', cue: 'Good recovery step!', level: 0.8 });
   layer.emitGesture({ actorId: 'student:alex', gesture: 'pinch_zoom', x: 300, y: 200 });
   assert.equal(events.length, 2);
 
@@ -672,13 +672,13 @@ test('B2B SDK mount/unmount, pointer-events:none overlay, N x N visibility matri
 
   // Dissolve actor removes their cursor & cards immediately
   await layer.dissolveActor('ai:biomech', { reason: 'session_ended' });
-  assert.equal(layer.isActorVisible('coach:jibran', 'ai:biomech'), false);
-  assert.equal(layer.getCards('coach:jibran').length, 1);
+  assert.equal(layer.isActorVisible('coach:ana', 'ai:biomech'), false);
+  assert.equal(layer.getCards('coach:ana').length, 1);
 
   // Fail-closed: dangling approval resolves to 'stop' on unmount and DOM is cleaned up
   const danglingPromise = layer.requestApproval({
     requestId: 'req-dangling',
-    actorId: 'coach:jibran',
+    actorId: 'coach:ana',
     action: 'export_clip',
     summary: 'Export clip?',
   });
@@ -691,10 +691,10 @@ test('B2B SDK mount/unmount, pointer-events:none overlay, N x N visibility matri
   await assert.rejects(() => layer.pinCard({ title: 'After unmount' }), /unmounted/);
 });
 
-test('Ethos School of Tennis live coaching embed example runs end-to-end on tailscale_p2p, cloud_sync, and hybrid_failover', async () => {
+test('The tennis lesson of the embed kit runs end-to-end on tailscale_p2p, cloud_sync, and hybrid_failover', async () => {
   for (const mode of ['tailscale_p2p', 'cloud_sync', 'hybrid_failover']) {
     const { doc, body } = createMockDom();
-    const session = await runEthosLiveCoachingSession({
+    const session = await runTennisLesson({
       container: body,
       document: doc,
       transportMode: mode,
@@ -717,7 +717,7 @@ test('Ethos School of Tennis live coaching embed example runs end-to-end on tail
 
       // Coach cursor & voice cue arrived on student's screen
       const voiceStates = session.studentLayer.getVoiceStates();
-      assert.ok(voiceStates.some((v) => v.actorId === 'coach:jibran' && v.cue.includes('Unit turn')));
+      assert.ok(voiceStates.some((v) => v.actorId === 'coach:ana' && v.cue.includes('Unit turn')));
 
       // Approval gate approved slow-mo playback change cleanly
       assert.equal(session.approval.decision, 'allow');

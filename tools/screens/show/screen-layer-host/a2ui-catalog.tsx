@@ -429,7 +429,7 @@ const QR_VERSIONS_L = [
 ];
 
 function encodeQrMatrix(input: string): boolean[][] {
-  const utf8 = new TextEncoder().encode(input || 'https://app.trillionxpursuits.com/');
+  const utf8 = new TextEncoder().encode(input || 'https://goxdive.com/');
   const maxBytes = QR_VERSIONS_L[QR_VERSIONS_L.length - 1]!.dataBytes - 2;
   const payload = utf8.length > maxBytes ? utf8.slice(0, maxBytes) : utf8;
   const spec = QR_VERSIONS_L.find((v) => payload.length + 2 <= v.dataBytes) ?? QR_VERSIONS_L[QR_VERSIONS_L.length - 1]!;
@@ -2907,7 +2907,7 @@ const xdiveBuiltinCatalogDefinitions = {
   },
 
   CanvasCameraAuditCard: {
-    description: 'Single graph-canvas camera architecture audit & explicit confirmation prompt for Jibran (graph-canvas-camera-question).',
+    description: 'Single graph-canvas camera architecture audit, with one question the person answers (graph-canvas-camera-question).',
     props: z.object({
       title: CommonSchemas.DynamicString.optional(),
       cameraModule: z.string().optional(),
@@ -5742,7 +5742,7 @@ const xdiveBuiltinCatalogRenderers = {
     },
 
     QrHandoffCard: ({ props, dispatch }) => {
-      const targetUrl = toText(props.url ?? 'https://app.trillionxpursuits.com/');
+      const targetUrl = toText(props.url ?? 'https://goxdive.com/');
       const matrix = useMemo(() => encodeQrMatrix(targetUrl), [targetUrl]);
       const quiet = 2;
       const size = matrix.length + quiet * 2;
@@ -9673,7 +9673,7 @@ const xdiveBuiltinCatalogRenderers = {
       >
         <div className="sl-a2ui-widget-head">
           <div className="sl-a2ui-card-title">{toText(props.title ?? 'Graph-Canvas Single Camera Audit')}</div>
-          <span className="sl-a2ui-badge is-tone-warning">Awaiting Jibran Answer</span>
+          <span className="sl-a2ui-badge is-tone-warning">Waiting for your answer</span>
         </div>
         <div className="sl-a2ui-muted sl-a2ui-mono">{String(props.cameraModule ?? 'tools/graph-canvas/show/camera-math.ts')}</div>
         <div className="sl-a2ui-text">{toText(props.question ?? '')}</div>

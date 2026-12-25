@@ -18,7 +18,7 @@
  * value its parent gave the same name.
  */
 /*
- * Equal-corner-inset prerequisite (Rule 20, Jibran Dec 20 2026):
+ * Equal-corner-inset prerequisite (Rule 20, Dec 20 2026):
  * At any nested corner, leading/horizontal inset MUST equal vertical inset (`px == py == p`) —
  * otherwise no inner radius can be concentric. With equal corner inset:
  *   R_inner = max(0px, R_outer - p)   (`--sl-radius-inner` / `--corner-in`)

@@ -2206,7 +2206,7 @@
         "read-data/sync-policies.json": "e817704641c23aef7e7a2ebe691e9d405a249f8b6178fa148b5834e9642c43a7",
         "read-data/workspace-cursor-policy.json": "22fcc3d47e2b7a5c0bcbfbab08ec4c6ff5fa4cebeb15d8307fe5229fd8b07989",
         "show/embed-sdk/README.md": "04ae8f0da673dff587edff99f2db70d5014c6df87d0dc9a3668a4cc66635dcd3",
-        "show/embed-sdk/examples/ethos-live-coaching.mjs": "fc3c2e2bdbdb1f53e174ba10a5a9d6c379b119fd3b6b6c7253369a2732d32d99",
+        "show/embed-sdk/examples/tennis-lesson.mjs": "fc3c2e2bdbdb1f53e174ba10a5a9d6c379b119fd3b6b6c7253369a2732d32d99",
         "show/embed-sdk/package.json": "fe697d1b5b1aafde70e7619e3c424be1d766faf1f75d723b191d9dae9eadd2e8",
         "show/embed-sdk/xdive-embed.d.ts": "576eefbf3b46b647be221bb97a236740a767e0288011b2cba401b74c9386e530",
         "show/embed-sdk/xdive-embed.mjs": "90213e6bbd543496c0ff3f4beedd9a13ceba861901fab8f7bb2c96f8ee01e141",
