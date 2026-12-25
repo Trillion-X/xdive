@@ -61,7 +61,9 @@ import Testing
         #expect(state.start == .work)
         state.firstMinuteBeat = "eyes"  // also when they ended it in the middle after asking for it
         #expect(state.start == .work)
-        // What they agreed to still counts, and only another company brings a question.
+        // What they agreed to still counts, and only another company brings a question. Here OpenAI speaks what xdive answers.
+        state.voiceEngine = .openai
+        #expect(state.recipients == ["OpenAI"])
         state.consent = Disclosure.Consent(accepted: Set(state.recipients))
         state.ensureBrain = { _, _ in }
         var asked = 0
