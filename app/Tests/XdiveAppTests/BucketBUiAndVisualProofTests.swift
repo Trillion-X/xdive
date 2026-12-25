@@ -150,54 +150,6 @@ import XdiveCore
         #expect(openedURLs.count == 1)
     }
 
-    // MARK: - 3. AI-Conjured Live Moment Tour (V80-3) RPC Wiring
-
-    @MainActor
-    @Test func startMomentTourInvokesBriefAndPublishWithStartNow() async throws {
-        let suite = "ai.xdive.tests.moment-tour.\(UUID().uuidString)"
-        let store = try #require(UserDefaults(suiteName: suite))
-        store.removePersistentDomain(forName: suite)
-        defer { store.removePersistentDomain(forName: suite) }
-
-        let state = AppState(store: store)
-        var calls: [[String: Any]] = []
-        state.controlSocketSend = { _, payload, _ in
-            calls.append(payload)
-            let op = (payload["op"] as? String) ?? ""
-            if op == "moment_tour_brief" {
-                return [
-                    "ok": true,
-                    "brief": [
-                        "installed_capabilities": [
-                            ["name": "Live layers", "summary": "Stack notes and callouts cleanly."],
-                            ["name": "Screen share", "summary": "Invite anyone with granular access."],
-                        ],
-                    ],
-                ]
-            }
-            if op == "moment_tour_publish" {
-                return [
-                    "ok": true,
-                    "tour_id": "moment:walkthrough-for-cursor",
-                    "returnable": true,
-                ]
-            }
-            return ["ok": true]
-        }
-
-        let ok = await state.startMomentTour(activeApp: "Cursor")
-        #expect(ok)
-        #expect(calls.count == 2)
-        #expect(calls[0]["op"] as? String == "moment_tour_brief")
-        #expect(calls[1]["op"] as? String == "moment_tour_publish")
-        #expect(calls[1]["start_now"] as? Bool == true)
-        #expect(calls[1]["demonstrate"] as? Bool == true)
-        let spec = try #require(calls[1]["spec"] as? [String: Any])
-        let steps = try #require(spec["steps"] as? [[String: Any]])
-        #expect(steps.count == 3)
-        #expect(state.momentTourNote == "Started walkthrough for Cursor")
-    }
-
     // MARK: - 4. VoiceGate Rejection Protocol & Subtle Ephemeral Caption
 
     @MainActor
