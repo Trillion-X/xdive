@@ -631,7 +631,7 @@ public protocol ActorSurfaceBufferCaptureBackend: Sendable {
 }
 
 /// Where the adapter sends each complete frame.
-private enum ActorSurfaceOutput {
+enum ActorSurfaceOutput {
     /// For this person's own eyes: a CGImage for the hub, or the pixel buffer itself.
     case images(@Sendable (ActorSurfaceFrame) -> Void)
     case own(@Sendable (CVPixelBuffer) -> Void)
@@ -644,7 +644,7 @@ private enum ActorSurfaceOutput {
 
 /// Dedicated `SCStream` output + delegate that converts only `.complete` dirty frames
 /// off-main-thread and never activates, raises, or focuses any target window.
-private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let actorID: String
     private let providerID: String
     private let appName: String
@@ -726,7 +726,11 @@ private final class IsolatedSCStreamAdapter: NSObject, SCStreamOutput, SCStreamD
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        guard type == .screen else { return }
+        if type == .screen { take(sampleBuffer) }
+    }
+
+    /// One for others goes out only through the check for passwords (`safe`).
+    func take(_ sampleBuffer: CMSampleBuffer) {
         lock.lock()
         let isStopped = stopped
         lock.unlock()

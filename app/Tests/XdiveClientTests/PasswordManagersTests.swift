@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Testing
 @testable import XdiveClient
@@ -47,5 +48,45 @@ import Testing
         #expect(ScreenKeepOutStore.loadShownManagers(suite).isEmpty)
         ScreenKeepOutStore.saveShownManagers(["com.example.safe"], suite)
         #expect(ScreenKeepOutStore.loadShownManagers(suite) == ["com.example.safe"])
+    }
+
+    /// The windows there are, whose each is, and which apps the pictures are made without.
+    final class Windows: @unchecked Sendable {
+        var all: [CGWindowID: pid_t] = [1: 5, 2: 8], leftOut: Set<pid_t> = [5], asked: [CGWindowID] = [], isKnown = true, isUnknown = false
+        lazy var watch = ManagerWatch(windows: { [unowned self] in isKnown ? all.keys.sorted() : nil }, owner: { [unowned self] in asked.append($0); return isUnknown ? nil : all[$0] },
+                                      isOne: { [5, 7].contains($0) }, isLeftOut: { [unowned self] in leftOut.contains($0) })
+    }
+
+    @Test func noPictureGoesOutBetweenAManagersFirstWindowAndTheFilterThatFollows() {
+        let now = Windows()
+        #expect(!now.watch.mayShowOne(), "one runs already, and the pictures are made without it")
+        now.all[3] = 8
+        now.all[4] = 5
+        #expect(!now.watch.mayShowOne(), "it opens another window, and so does an ordinary app")
+        // One is started while the screen is shared.
+        now.all[6] = 7
+        #expect(now.watch.mayShowOne())
+        #expect(now.watch.mayShowOne(), "until the filter has followed")
+        now.leftOut = [5, 7]
+        #expect(!now.watch.mayShowOne())
+        now.all[9] = 7
+        #expect(!now.watch.mayShowOne(), "and with every window it opens later")
+        #expect(now.asked == [1, 2, 3, 4, 6, 9], "nobody asks about the same window twice")
+        // macOS doesn't say whose a window is.
+        now.isUnknown = true
+        now.all[10] = 11
+        #expect(!now.watch.mayShowOne())
+        now.isUnknown = false
+        now.all[10] = 7
+        now.leftOut = [5]
+        #expect(now.watch.mayShowOne(), "it is asked about again until macOS does")
+        now.isKnown = false
+        #expect(now.watch.mayShowOne(), "nobody can say what is there")
+    }
+
+    @Test func macOSSaysWhichWindowsThereAreAndWhoseTheyAre() throws {
+        let all = try #require(ManagerWatch.allWindows())
+        for id in all.prefix(3) { #expect(ManagerWatch.owner(id).map { $0 > 0 } ?? true) }
+        #expect(!ManagerWatch(isLeftOut: { _ in true }).mayShowOne())
     }
 }

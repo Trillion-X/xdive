@@ -12,6 +12,7 @@ import XdiveCore
 
 private final class MockCaptureBackend: ActorSurfaceCaptureBackend, ActorSurfaceBufferCaptureBackend, @unchecked Sendable {
     var hasScreenRecordingAccess: Bool = true
+    var hidesPasswords = true
     private let lock = NSLock()
     private var _startedDisplayCalls = 0
     private var _stoppedCalls = 0
@@ -376,6 +377,27 @@ private let roomKey = String(repeating: "A", count: 43)
         #expect(!share.isSharing && !share.isStreamingMedia && share.shareLink == nil)
         #expect(screen.stoppedCalls == 1, "the screen is still captured")
         #expect(share.statusNote == "Sharing stopped because the room closed. Start again for a new link.")
+    }
+
+    /// Without Accessibility nobody can say where a password is. The link that was made for it is closed again.
+    @MainActor
+    @Test func nothingIsSharedWhenPasswordsCannotBeHidden() async throws {
+        let screen = MockCaptureBackend()
+        screen.hidesPasswords = false
+        var closed = 0
+        let share = LiveSurfaceShareController(
+            videoSender: RoomVideoSender(captureBackend: screen, room: QuietRoom()),
+            transport: { payload in
+                if payload["op"] as? String == "surface_stop" { closed += 1 }
+                return ["ok": true, "room_id": "room-1", "signal_url": "https://join.example", "host_token": "h", "stopped": true, "revoked": true,
+                        "public_url": "https://join.example/r/room-1#t=p", "reach_scope": "global", "e2ee_key": roomKey]
+            }
+        )
+        _ = await share.startSharing()
+        for _ in 0..<40 where share.isSharing { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(!share.isSharing && !share.isStreamingMedia && share.shareLink == nil && closed == 1)
+        #expect(screen.startedDisplayCalls == 0 && !share.videoSender.isRunning)
+        #expect(share.statusNote?.hasPrefix("Nothing was shared.") == true, "\(share.statusNote ?? "no words")")
     }
 
     /// The owner adds a window to the room beside the screen, and stops only that one.

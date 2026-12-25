@@ -19,6 +19,8 @@ private final class FakeBufferCapture: ActorSurfaceBufferCaptureBackend, @unchec
     private(set) var stops = 0
     private(set) var ends: [@Sendable (String) -> Void] = []
     var windows: [ActorSurfaceWindowCandidate] = []
+    /// Without Accessibility nobody can say where a password is. And macOS may give no recording.
+    var hidesPasswords = true, givesNone = false
     /// The keep-out choice each display start was given, and each update the running stream got.
     private(set) var displayKeepOut: [ScreenKeepOutInputs] = []
     private(set) var keepOutUpdates: [ScreenKeepOutInputs] = []
@@ -59,6 +61,7 @@ private final class FakeBufferCapture: ActorSurfaceBufferCaptureBackend, @unchec
         ends.append(onEnded)
         lock.unlock()
         await onDisplayStart?()
+        if givesNone { return nil }
         let token = stopCounting()
         token.attachKeepOut({ [weak self] inputs in
             self?.lock.lock()
@@ -79,14 +82,17 @@ private final class FakeBufferCapture: ActorSurfaceBufferCaptureBackend, @unchec
 }
 
 private final class FakeRoom: RoomVideoRoomTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var all: [String] = []
     var gone = false
-    private(set) var calls: [String] = []
+    /// Several can come at the same time.
+    var calls: [String] { lock.withLock { all } }
     var peer: [String: Any] = [:]
     var ways: [String: Any] = [:]
     private(set) var say: @Sendable (String, [String: Any]) -> Void = { _, _ in }
 
     func call(origin: URL, method: String, path: String, token: String, body: [String: Any]?) async throws -> [String: Any] {
-        calls.append("\(method) \(path)")
+        lock.withLock { all.append("\(method) \(path)") }
         if gone { throw RoomVideoRoomGone() }
         return path.hasSuffix("/join") ? ["peer": peer] : path.hasSuffix("/ice-credentials") ? ways : [:]
     }
@@ -104,6 +110,8 @@ private final class FakeRoom: RoomVideoRoomTransport, @unchecked Sendable {
         try await Task.sleep(for: .seconds(3600))
     }
 }
+
+private let notes = ActorSurfaceWindowCandidate(windowID: 7, appName: "Mail", title: "Notes from the meeting", bounds: CGRect(x: 0, y: 0, width: 800, height: 600))
 
 private final class Reasons: @unchecked Sendable {
     var values: [String] = []
@@ -345,6 +353,64 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     #expect(room.calls.isEmpty)
 }
 
+/// Without Accessibility nobody can say where a password is.
+@MainActor
+@Test func nothingIsRecordedForOthersWhenPasswordsCannotBeHidden() async throws {
+    let capture = FakeBufferCapture()
+    let room = FakeRoom()
+    let sender = RoomVideoSender(captureBackend: capture, room: room)
+    capture.windows = [notes]
+    capture.hidesPasswords = false
+    #expect(await !sender.start(target: target(), onStopped: { _ in }))
+    #expect(await !sender.start(target: target(scope: "window", name: "7"), onStopped: { _ in }))
+    #expect(!sender.isRunning && room.calls.isEmpty)
+    // One more screen in a call that runs already.
+    room.peer = ["actor_id": "ben", "acl_mode": "draw"]
+    sender.join(try RoomFragmentLink.parse("https://room.example/r/room-1#t=pass&k=\(vectorRootKey)"), onStopped: { _ in })
+    #expect(await roomSettles { sender.mayPoint && room.calls.contains("GET rooms/room-1/ice-credentials") })
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(await sender.share(scopeID: "entire_screen", scopeTarget: nil, title: "Screen", onEnded: { _ in }) == nil)
+    #expect(capture.displayStarts == 0 && capture.windowStarts == 0 && sender.isRunning)
+    sender.stop()
+}
+
+/// macOS gives no recording, or ends one while somebody shares, for example while the screen sleeps.
+@MainActor
+@Test func withoutAStreamNothingOfTheScreenGoesOut() async throws {
+    let capture = FakeBufferCapture(), sender = RoomVideoSender(captureBackend: capture, room: FakeRoom()), reasons = Reasons()
+    sender.retryGap = 0.02
+    capture.givesNone = true
+    #expect(await !sender.start(target: target(), onStopped: { _ in }))
+    #expect(!sender.isRunning)
+
+    // It comes back by itself, with what the owner chose meanwhile, and at once, also when nothing moves on the screen.
+    capture.givesNone = false
+    #expect(await sender.start(target: target(), onStopped: { reasons.values.append($0) }))
+    let chosen = ScreenKeepOutInputs(bundleIDs: ["com.example.bank"]), before = capture.displayStarts, stills = capture.stills
+    capture.givesNone = true
+    capture.ends[capture.ends.count - 1]("Virtual display disconnected")
+    #expect(await roomSettles { capture.displayStarts > before + 1 })
+    sender.setKeepOut(chosen)
+    capture.givesNone = false
+    #expect(await roomSettles { capture.stills > stills })
+    #expect(sender.isRunning && reasons.values.isEmpty && capture.displayKeepOut.last == chosen)
+
+    // It doesn't come back.
+    capture.givesNone = true
+    capture.ends[capture.ends.count - 1]("Virtual display disconnected")
+    #expect(await roomSettles { !sender.isRunning })
+    #expect(reasons.values == [RoomVideoSender.noPicture])
+
+    // The person stopped it with macOS's own button. It never begins again by itself.
+    capture.givesNone = false
+    #expect(await sender.start(target: target(), onStopped: { reasons.values.append($0) }))
+    let last = capture.displayStarts
+    capture.ends[capture.ends.count - 1](ScreenCaptureKitSurfaceBackend.stoppedInMacOS)
+    #expect(await roomSettles { !sender.isRunning })
+    try await Task.sleep(for: .milliseconds(80))
+    #expect(reasons.values.last == ScreenCaptureKitSurfaceBackend.stoppedInMacOS && capture.displayStarts == last)
+}
+
 @MainActor
 @Test func aWindowThatIsNotOpenSendsNothingAndNeverBecomesTheWholeScreen() async {
     let capture = FakeBufferCapture()
@@ -412,7 +478,7 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     #expect(await sender.start(target: target(), onStopped: { _ in }))
     earlierEnd("Virtual display disconnected")
     try await Task.sleep(for: .milliseconds(50))
-    #expect(sender.isRunning, "the older stream ending must not stop the newer share")
+    #expect(sender.isRunning && capture.displayStarts == 2, "the older stream ending must not stop the newer share, nor start a third")
     sender.stop()
 }
 
@@ -421,11 +487,12 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     let capture = FakeBufferCapture()
     let sender = RoomVideoSender(captureBackend: capture, room: FakeRoom())
     let reasons = Reasons()
-    #expect(await sender.start(target: target(), onStopped: { reasons.values.append($0) }))
+    capture.windows = [notes]
+    #expect(await sender.start(target: target(scope: "window", name: "7"), onStopped: { reasons.values.append($0) }))
     capture.ends[0]("Attached window closed or unavailable")
     #expect(await roomSettles { !sender.isRunning })
     #expect(reasons.values == ["Attached window closed or unavailable"])
-    #expect(capture.stops == 1, "the capture is stopped")
+    #expect(capture.stops == 1 && capture.displayStarts == 0, "the capture is stopped")
 }
 
 @MainActor
@@ -448,15 +515,16 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     room.peer = ["actor_id": "ben", "acl_mode": "draw"]
     let sender = RoomVideoSender(captureBackend: capture, room: room)
     let link = try RoomFragmentLink.parse("https://room.example/r/room-1#t=pass&k=\(vectorRootKey)")
-    func share() async -> String? {
-        await sender.share(scopeID: "entire_screen", scopeTarget: nil, title: "Screen", onEnded: { _ in ended += 1 })
+    capture.windows = [notes]
+    func share(_ window: String? = nil) async -> String? {
+        await sender.share(scopeID: window == nil ? "entire_screen" : "window", scopeTarget: window, title: "Screen", onEnded: { _ in ended += 1 })
     }
     var ended = 0
     #expect(await share() == nil && capture.displayStarts == 0, "in no room")
     sender.join(link, onStopped: { _ in })
     #expect(await roomSettles { sender.mayPoint && room.calls.contains("GET rooms/room-1/ice-credentials") })
     try await Task.sleep(for: .milliseconds(20))
-    let first = try #require(await share()), second = try #require(await share())
+    let first = try #require(await share()), second = try #require(await share("7"))
     #expect(first != second && room.calls.filter { $0 == "POST rooms/room-1/surfaces" }.count == 2)
     sender.stopSharing(first)
     #expect(await roomSettles { room.calls.contains("DELETE rooms/room-1/surfaces/\(first)") })
@@ -469,7 +537,7 @@ private func vectorAnswer(sdp: String = vectorAnswerSdp) -> RoomSdpMessage {
     room.peer["acl_mode"] = "view"
     sender.join(link, onStopped: { _ in })
     try await Task.sleep(for: .milliseconds(100))
-    #expect(await share() == nil && capture.displayStarts == 2, "a link that only lets them watch")
+    #expect(await share() == nil && capture.displayStarts == 1, "a link that only lets them watch")
     sender.stop()
 }
 
