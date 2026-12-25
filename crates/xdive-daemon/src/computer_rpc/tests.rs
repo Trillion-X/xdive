@@ -466,6 +466,31 @@ fn a_yes_presses_nothing_once_its_ai_is_gone() {
     }
 }
 
+/// The list of one app has the things of all its windows, and doesn't say which window is in front.
+#[test]
+fn a_click_by_its_place_asks_when_anything_that_lies_there_is_risky() {
+    let window = |name: &str, x: i32| thing("AXWindow", name, x, 0, 600, 500);
+    let (delete, link) = (thing("AXButton", "Delete account", 90, 100, 200, 30), thing("AXLink", "More", 100, 100, 40, 30));
+    let click = |things: Vec<Value>, name: Option<&'static str>, line: &str| {
+        let app = App::open(things);
+        app.is().name = name;
+        (app.act(line), app.seen())
+    };
+    let asked = |question: &str| (declined(question), vec![format!("{question}?")]);
+    // The harmless link behind it is smaller, so it was the one that was judged.
+    let both = vec![window("Terms", 0), delete, window("News", 50), link.clone()];
+    assert_eq!(click(both.clone(), Some("Bank"), "click 110 115"), asked("Press \"Delete account\" in Bank"));
+    // What lies in front isn't in the list at all, and two windows are there.
+    let two = vec![window("Terms", 0), window("News", 50), link.clone()];
+    assert_eq!(click(two.clone(), Some("Bank"), "click 110 115"), asked("Press something without a name in Bank"));
+    // One window, a place only one of them has, or the whole screen, where what is covered isn't listed: as before.
+    for (things, name) in [(vec![window("Delete account", 0), link.clone()], Some("Bank")), (vec![window("Terms", 0), window("News", 700), link.clone()], Some("Bank")), (two, None)] {
+        assert_eq!(click(things, name, "click 110 115").1, ["click 110 115"]);
+    }
+    // By its name, only that thing counts.
+    assert!(click(both, Some("Bank"), "click \"More\"").0.starts_with("(ok"));
+}
+
 /// Words can go to another app than the AI thinks. It hears where they went.
 #[test]
 fn an_ai_hears_where_its_keys_went() {

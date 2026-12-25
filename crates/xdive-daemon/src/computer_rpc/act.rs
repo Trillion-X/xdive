@@ -11,7 +11,7 @@ use super::{
 };
 use crate::action_ladder::{load_ladder_config, resolve_ladder};
 use crate::element_store::{AxElementRecord, AxSnapshotTable};
-use crate::look_up::{is_nameless, is_written_in, quoted, said, takes_a_press, thing_at, For};
+use crate::look_up::{is_nameless, is_written_in, quoted, said, takes_a_press, things_at, For};
 use crate::state::{now_epoch_ms, DaemonError, DaemonState};
 use crate::target_resolver::{load_target_resolver_policy, AttemptReceipt, TargetResolverPolicy};
 use serde_json::{json, Map, Value};
@@ -304,12 +304,19 @@ impl Call<'_> {
         }
         let holds_the_mouse = line.verb == "hold" && line.keys.first().is_some_and(|key| key == "mouse");
         let presses = holds_the_mouse || line.keys.is_empty() && line.is(&["click", "double", "right_click", "press"]);
+        let mut lies_over_another = false;
         if on.is_empty() && (presses || line.verb == "drag") {
             // What lies there is asked of the app right before it is pressed. The mouse button goes down where the pointer is.
             let (list, is_now) = self.hub.things(None, MAY_TAKE);
             if let Some(list) = list.filter(|_| is_now) {
                 let at = if holds_the_mouse { list.pointer } else { places.last().copied() }; // a drag counts by where it ends
-                on.extend(at.and_then(|(x, y)| thing_at((x.into(), y.into()), &list, &self.policy)).cloned());
+                // Any of them can be the one in front, so the riskiest is judged.
+                let check = line.for_the_check(&line.for_places(&places));
+                let here = at.map(|(x, y)| things_at((x.into(), y.into()), &list, &self.policy)).unwrap_or_default();
+                if let Some((el, is_risky)) = self.riskiest(&here, |_| check.clone()) {
+                    lies_over_another = !is_risky && at.is_some_and(|at| list.lies_over_another(at));
+                    on.push(el.clone());
+                }
             }
         }
         if line.verb == "scroll" && places.is_empty() {
@@ -323,7 +330,7 @@ impl Call<'_> {
         });
         let is_unknown = match &key {
             Some(ByKey::Presses(el)) => is_nameless(el, &self.policy),
-            _ => presses && on.first().is_none_or(|el| is_nameless(el, &self.policy)),
+            _ => presses && (lies_over_another || on.first().is_none_or(|el| is_nameless(el, &self.policy))),
         };
         let place = places.first().copied();
         let handle = handle.filter(|_| line.takes_a_thing());
@@ -332,6 +339,30 @@ impl Call<'_> {
             None => (line.for_places(&places), ""),
         };
         Ok(Aim { wire, handle, action, on, key, is_unknown, place })
+    }
+
+    /// What xDive's own check says about something that is done to these things.
+    fn check(&self, does: Value, to: &[Value]) -> Result<Value, DaemonError> {
+        self.state.evaluate_action_gate(&json!({
+            "cmd": does,
+            "targets": to,
+            "platform": "macos",
+            "mode": "mutating",
+            "confirmations": self.confirmations,
+            "held": self.held,
+            "app": self.apps.first(),
+            "use_local_fallback": true,
+        }))
+    }
+
+    /// The first of some things that would ask, else the first of them, and whether it would. `does`: what is done to one.
+    fn riskiest<'e>(&self, of: &[&'e AxElementRecord], does: impl Fn(&Value) -> Value) -> Option<(&'e AxElementRecord, bool)> {
+        let asks = |el: &&&AxElementRecord| {
+            let known = el.to_safe_json(&self.policy.redact_secure_roles);
+            is_nameless(el, &self.policy) || !self.check(does(&known), &[known]).is_ok_and(|said| said["verdict"]["action"] == "allow")
+        };
+        let risky = of.iter().find(asks);
+        risky.or(of.first()).map(|el| (*el, risky.is_some()))
     }
 
     /// Whether it may be done: xDive's own check first, then the person's rules, which nothing loosens. None: go ahead.
@@ -354,16 +385,7 @@ impl Call<'_> {
             check["element"] = known.clone();
             check["has_element"] = json!(true);
         }
-        let judged = self.state.evaluate_action_gate(&json!({
-            "cmd": check,
-            "targets": known,
-            "platform": "macos",
-            "mode": "mutating",
-            "confirmations": self.confirmations,
-            "held": self.held,
-            "app": self.apps.first(),
-            "use_local_fallback": true,
-        }))?;
+        let judged = self.check(check, &known)?;
         let mut action = judged["verdict"]["action"].as_str().unwrap_or("confirm").to_string();
         let mut reason = judged["verdict"]["reason"].as_str().unwrap_or("").to_string();
         let risk = &judged["verdict"]["risk"];

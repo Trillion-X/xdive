@@ -90,11 +90,17 @@ pub fn same_thing<'a>(then: &AxElementRecord, known: &[AxElementRecord], table: 
 
 /// What a click at a place lands on: the smallest thing there, and a button before the text or picture on it. That it is
 /// somewhere in a window says nothing.
-pub fn thing_at<'a>((x, y): (f64, f64), table: &'a AxSnapshotTable, policy: &TargetResolverPolicy) -> Option<&'a AxElementRecord> {
+pub fn thing_at<'a>(place: (f64, f64), table: &'a AxSnapshotTable, policy: &TargetResolverPolicy) -> Option<&'a AxElementRecord> {
+    things_at(place, table, policy).first().copied()
+}
+
+/// Everything that lies at a place, in that order.
+pub fn things_at<'a>((x, y): (f64, f64), table: &'a AxSnapshotTable, policy: &TargetResolverPolicy) -> Vec<&'a AxElementRecord> {
     let within = |at: f64, from: i32, size: i32| at >= f64::from(from) && at < f64::from(from + size);
     let is = |el: &AxElementRecord, test: fn(&Kind) -> bool| kind_of(el, policy).is_some_and(test);
-    let here = table.elements.iter().filter(|el| within(x, el.x, el.w) && within(y, el.y, el.h) && !is(el, |kind| kind.area));
-    here.min_by_key(|el| (is(el, |kind| kind.plain), i64::from(el.w) * i64::from(el.h)))
+    let mut here: Vec<_> = table.elements.iter().filter(|el| within(x, el.x, el.w) && within(y, el.y, el.h) && !is(el, |kind| kind.area)).collect();
+    here.sort_by_key(|el| (is(el, |kind| kind.plain), i64::from(el.w) * i64::from(el.h)));
+    here
 }
 
 /// It does something, and nobody can tell what: a button, a link or a switch without a name of its own.

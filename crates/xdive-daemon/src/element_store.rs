@@ -175,6 +175,9 @@ pub struct AxSnapshotTable {
     pub elements: Vec<AxElementRecord>,
     /// The app keeps this list too, so it knows a thing by its number here.
     pub is_kept: bool,
+    /// The things of one app, also those its own windows cover. Else it is the whole screen, as far as it is seen.
+    #[serde(default)]
+    pub is_one_app: bool,
     /// The window in front: `[x, y, width, height]`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub front: Option<[i32; 4]>,
@@ -189,6 +192,12 @@ pub struct AxSnapshotTable {
 }
 
 impl AxSnapshotTable {
+    /// Two windows of the app lie at this place. The list doesn't say which is in front, and what is may not be in it.
+    pub fn lies_over_another(&self, (x, y): (i32, i32)) -> bool {
+        let here = |el: &&AxElementRecord| el.role == "AXWindow" && (el.x..el.x + el.w).contains(&x) && (el.y..el.y + el.h).contains(&y);
+        self.is_one_app && self.elements.iter().filter(here).count() > 1
+    }
+
     /// The middle of the window in front, else of the picture.
     pub fn middle(&self) -> Option<(i32, i32)> {
         let [x, y, w, h] = self.front.unwrap_or([0, 0, self.width as i32, self.height as i32]);
@@ -492,6 +501,7 @@ impl ElementTableStore {
             ts_ms,
             elements,
             is_kept,
+            is_one_app: app.is_some(),
             front: numbers(&data["windows"][0]).and_then(|rect| rect.try_into().ok()),
             pointer: numbers(&data["pointer"]).and_then(|at| Some((*at.first()?, *at.get(1)?))),
             has_keyboard: keyboard("on"),
