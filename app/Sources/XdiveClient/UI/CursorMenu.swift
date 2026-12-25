@@ -31,7 +31,7 @@ final class CursorMenu: NSMenu, NSMenuDelegate {
         menu.add("Hide \(name)", "eye.slash") {
             cursors.change("\(name) is hidden", at: cursor) { $0.change(cursor.key) { $0.show = CursorSettings.Show.none } }
         }
-        menu.add("Hide more", nil, menu.hideMore(cursor))
+        menu.add("Hide more", "person.2.slash", menu.hideMore(cursor))
         menu.add("Character…", "face.smiling") { cursors.onTouch?(cursor, .character) }
         menu.add("Size", "arrow.up.left.and.arrow.down.right", menu.sizes(cursor))
         menu.add("Show", "eye", menu.parts(cursor))

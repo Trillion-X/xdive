@@ -75,13 +75,15 @@ struct LiveCursorFigure: View {
         let colour = look.cursorColour(cursor.colour)
         let open = cursor.open || chosen
         // Which program it lives in is said with its name. Closed there is only its face.
+        // Everybody with a cursor is at work, so a ring for that says nothing. It comes when one needs you, or speaks.
         let face = ActorIdentityStack(actorId: cursor.name, size: card.face, status: cursor.status,
-                                      provider: cursor.isPerson ? nil : ActiveActors.provider(for: cursor.actor), showsLogos: open)
+                                      provider: cursor.isPerson ? nil : ActiveActors.provider(for: cursor.actor), showsLogos: open, bareLogos: true,
+                                      showsRing: cursor.status == .needsYou || cursor.status == .speaking)
         CursorWithCard(
             pointer: cursor.parts.contains(.arrow) ? CursorPointer(colour: colour, plays: cursor.arrow, clicks: cursor.clicks) : nil,
             card: CursorCard(name: cursor.name, word: cursor.word.isEmpty ? nil : cursor.word, says: cursor.says, lines: cursor.lines, past: cursor.past,
                              open: open, showsName: cursor.parts.contains(.name), faceWidth: cursor.parts.contains(.face) ? face.totalWidth : 0,
-                             onLeft: cursor.onLeft, chosen: chosen ? colour : nil, plays: cursor.face, light: colour) {
+                             onLeft: cursor.onLeft, plays: cursor.face, light: colour) {
                 face.environment(\.livingAvatarStatic, !cursor.awake)
             },
             size: cursor.size,

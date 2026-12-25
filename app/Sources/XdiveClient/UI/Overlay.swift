@@ -993,6 +993,7 @@ public final class OverlayController {
         marks.pen = { [cursors] in cursors.pen($0, at: $1) }
         marks.who = { [cursors] in cursors.look(of: $0) }
         cursors.talkingTo = { [weak self] in self?._actorHoverGlance.flatMap { $0.isPresented ? $0.state.actor?.id : nil } }
+        ActorHoverGlanceCard.isAtWork = { [weak cursors] in cursors?.isAtWork($0) ?? false }
         cursors.onTouch = { [weak self] cursor, touch in
             guard let self else { return }
             presentActorHoverGlance(for: cursor.actor, anchorRect: cursor.cardFrame(MacLook.current.rows()), expandMessage: touch == .write, openPanelWindow: opensWindows)

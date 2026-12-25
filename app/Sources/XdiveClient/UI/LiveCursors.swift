@@ -604,6 +604,8 @@ public final class LiveCursors: ObservableObject {
         }
     }
 
+    func isAtWork(_ actor: ActorSeen) -> Bool { everybodyAtWork(now: lastStep).contains { $0.actor.id == actor.id } }
+
     private func everybodyAtWork(now: Double) -> [Working] {
         guard !seen.isEmpty || !friends.isEmpty else { return [] }
         var taken = Set<String>()

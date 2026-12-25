@@ -15,8 +15,6 @@ public struct CursorCard<Face: View>: View {
     /// Zero: there is no face.
     public var faceWidth: Double
     public var onLeft: Bool
-    /// Their colour around the card while you talk to them.
-    public var chosen: Color?
     /// What the face does now.
     public var plays: MotionCall?
     public var light: Color
@@ -28,7 +26,7 @@ public struct CursorCard<Face: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     public init(name: String, word: String? = nil, says: String? = nil, lines: [String] = [], past: [String] = [], open: Bool = false,
-                showsName: Bool = false, faceWidth: Double, onLeft: Bool = false, chosen: Color? = nil, plays: MotionCall? = nil, light: Color = .white,
+                showsName: Bool = false, faceWidth: Double, onLeft: Bool = false, plays: MotionCall? = nil, light: Color = .white,
                 @ViewBuilder face: () -> Face) {
         self.name = name
         self.word = says == nil ? word : nil
@@ -39,7 +37,6 @@ public struct CursorCard<Face: View>: View {
         self.showsName = showsName
         self.faceWidth = faceWidth
         self.onLeft = onLeft
-        self.chosen = chosen
         self.plays = plays
         self.light = light
         self.face = face()
@@ -55,7 +52,7 @@ public struct CursorCard<Face: View>: View {
             if isThere, !onLeft { words(rows) }
         }
         .padding(card.padding)
-        .modifier(CursorCardSurface(rows: card, isThere: isThere, chosen: chosen))
+        .modifier(CursorCardSurface(rows: card, isThere: isThere))
         // Over the card, not in it: a face that hops is never cut off.
         .overlay(alignment: onLeft ? .topTrailing : .topLeading) {
             if faceWidth > 0 {
@@ -204,6 +201,7 @@ public struct CursorNote: View {
 struct CursorCardSurface: ViewModifier {
     var rows: CursorCardRows
     var isThere = true
+    /// Its edge in a colour, for the words at a mark.
     var chosen: Color?
 
     @Environment(\.macLook) private var look
