@@ -1809,6 +1809,7 @@ fn handle_text_frame(
                     sess.target_app.as_deref(),
                     data.get("drive_consent").and_then(|v| v.as_bool()),
                 );
+                state.computer_rpc().sync_share(data.get("capture").and_then(|v| v.as_str()), sess.target_app.as_deref());
                 if let Some(asked) = data.get("confirmations").and_then(|v| v.as_bool()) {
                     if asked || sess.is_owner {
                         state.computer_rpc().sync_confirmations(asked);

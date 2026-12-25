@@ -4,7 +4,7 @@ import Testing
 @testable import XdiveClient
 @testable import XdiveCore
 
-/// Preview and Guide promise that nothing is clicked. Only the person ends them.
+/// Preview and Guide promise that nothing is clicked, and "One app" that nothing else is seen. Only the person ends them.
 @Suite(.serialized) @MainActor struct TheModeIsThePersonsTests {
     private func heard(_ json: String) throws -> Envelope { try Envelope.decode(json) }
     private func change(to mode: String) throws -> Envelope {
@@ -29,10 +29,46 @@ import Testing
         }
     }
 
-    private func session(_ mode: InputMode) -> ClientSession {
+    @Test func aMessageNeverShowsMoreThanTheOneAppThePersonPicked() throws {
+        func ask(_ session: ClientSession, _ data: String) throws { session.handle(try heard(#"{"type":"session.configure","id":"evt_1","ts":1,"data":\#(data)}"#)) }
+        for picked in ["Notes", nil] {
+            let session = self.session(.background, .app, picked)
+            var sent = [Envelope]()
+            session.connection.sentTap = { sent.append($0) }
+            for more in [#"{"clear_target_app":true,"capture_mode":"screen"}"#, #"{"target_app":"Mail","capture_mode":"app"}"#, #"{"target_app":"Notes","capture_mode":"screen"}"#,
+                         #"{"capture_mode":"screen"}"#, #"{"surface":"virtual_display","actor_id":"a","place_app_on_virtual":"Mail"}"#, #"{"detach_virtual":true,"actor_id":"a"}"#] {
+                try ask(session, more)
+                #expect(session.config.captureMode == .app && session.config.targetApp == picked && session.executor.targetApp == picked, "\(more)")
+                let capture = session.configCapture()
+                #expect(capture.mode == .app && capture.targetApp == picked, "\(more)")
+            }
+            #expect(sent.first { $0.type == EventType.sessionSurface }?.data["error"]?.string == "only_one_app")
+        }
+        // Of the whole screen an AI may look at one app only, and go back.
+        let session = self.session(.background)
+        for (wanted, app) in [(#"{"target_app":"Mail","capture_mode":"app"}"#, "Mail"), (#"{"target_app":"Notes","capture_mode":"app"}"#, "Notes"), (#"{"clear_target_app":true}"#, nil)] {
+            try ask(session, wanted)
+            #expect(session.config.targetApp == app && session.config.captureMode == (app == nil ? .screen : .app))
+        }
+    }
+
+    @Test func whatThePersonPicksInSettingsBeginsAtOnce() {
+        let (state, starts) = app(.background)
+        state.consent.accept(state.shownRecipients)
+        (state.privateApp, state.captureMode) = ("Notes", .app)
+        for change in [{ state.captureMode = .screen }, { state.captureMode = .app }, { state.privateApp = "Mail" }] {
+            state.session = session(.background, .app, "Notes")
+            let before = starts()
+            change()
+            #expect(starts() == before + 1)
+        }
+    }
+
+    private func session(_ mode: InputMode, _ capture: CaptureMode = .screen, _ app: String? = nil) -> ClientSession {
         var config = SessionConfig()
         config.mode = mode
         config.driveConsent = true
+        (config.captureMode, config.targetApp, config.captureEnabled) = (capture, app, false)
         return ClientSession(config: config)
     }
 

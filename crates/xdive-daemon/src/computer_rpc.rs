@@ -216,6 +216,8 @@ fn caller_is_gone() -> bool {
     })
 }
 
+const HOW_THE_PERSON_SHOWS_MORE: &str =
+    "Only the person can change this, in xDive's Settings, Privacy, Share. Ask them.";
 const NO_PICTURE_YET: &str =
     "There is no picture of the screen yet. Check that xDive is open on this computer and allowed to see the screen, then try again.";
 const SUPPORTED_MODES: &[&str] = &["dry-run", "background", "drive", "guide"];
@@ -292,6 +294,8 @@ struct ComputerRpcInner {
     label: String,
     target_app: Option<String>,
     capture_mode: String,
+    /// The one app the person lets AIs see, while they have "One app" picked. Empty: they have not chosen it yet.
+    only_app: Option<String>,
     virtual_surfaces: BTreeMap<String, Value>,
     tasks: BTreeMap<u64, SessionTaskRecord>,
     pending_cmd_waiters: HashMap<String, mpsc::Sender<Value>>,
@@ -308,6 +312,13 @@ impl ComputerRpcInner {
         let Some(name) = held_by_the_person(&self.picked_mode).filter(|_| wanted != self.picked_mode) else { return Ok(()) };
         self.tell_the_person();
         Err(DaemonError::Forbidden(format!("xDive is in {name}, so nothing is clicked or typed. {HOW_THE_PERSON_ENDS_IT}")))
+    }
+
+    /// "One app" is the person's word that AIs see nothing else. An AI may name that app, and nothing beside it.
+    fn may_look_at(&self, app: Option<&str>) -> Result<(), DaemonError> {
+        let Some(only) = self.only_app.as_deref().filter(|only| !app.is_some_and(|app| app.eq_ignore_ascii_case(only))) else { return Ok(()) };
+        let what = if only.is_empty() { "one app, and has not chosen it yet" } else { only };
+        Err(DaemonError::Forbidden(format!("The person lets AIs see only {what}. {HOW_THE_PERSON_SHOWS_MORE}")))
     }
 
     /// An AI was held back by the mode they picked. Their app shows it once.
@@ -340,6 +351,7 @@ impl Default for ComputerRpcInner {
             label: "Listening".to_string(),
             target_app: None,
             capture_mode: "screen".to_string(),
+            only_app: None,
             virtual_surfaces: BTreeMap::new(),
             tasks: BTreeMap::new(),
             pending_cmd_waiters: HashMap::new(),
@@ -393,7 +405,7 @@ impl ComputerRpcHub {
                 return;
             }
             if g.active_session.as_ref().is_none_or(|before| before.session_id != session_id) {
-                g.target_app = None; // the last session's
+                (g.target_app, g.only_app, g.capture_mode) = (None, None, "screen".to_string()); // the last session's
             }
             g.active_session = Some(ActiveSessionSlot {
                 session_id: session_id.to_string(),
@@ -688,6 +700,15 @@ impl ComputerRpcHub {
             }
         }
         drive_consent_revoked
+    }
+
+    /// What the person lets AIs see, as their app says it when a session begins. An older app names only the app.
+    pub fn sync_share(&self, capture: Option<&str>, app: Option<&str>) {
+        if let Ok(mut g) = self.inner.lock() {
+            let is_one = capture.map_or(app.is_some(), |capture| capture == "app");
+            g.only_app = is_one.then(|| app.unwrap_or_default().trim().to_string());
+            g.capture_mode = if is_one { "app" } else { "screen" }.to_string();
+        }
     }
 
     pub fn sync_confirmations(&self, confirmations: bool) {
@@ -2595,6 +2616,7 @@ impl ComputerRpcHub {
             .filter(|s| !s.is_empty())
             .map(String::from)
             .unwrap_or_else(|| if app_name.is_some() { "app".to_string() } else { "screen".to_string() });
+        g.may_look_at(app_name.as_deref().filter(|_| capture_mode == "app"))?;
         g.target_app = app_name.clone();
         g.capture_mode = capture_mode.clone();
         let frame_seq = g.latest_frame.as_ref().map(|f| f.seq).unwrap_or(0);
@@ -2656,6 +2678,7 @@ impl ComputerRpcHub {
                 .inner
                 .lock()
                 .map_err(|_| DaemonError::Internal("computer_rpc lock poisoned".to_string()))?;
+            g.may_look_at(None)?;
             let fseq = g.latest_frame.as_ref().map(|f| f.seq).unwrap_or(0);
             if action == "detach" {
                 g.target_app = None;
@@ -4340,6 +4363,40 @@ mod tests {
         let hub = ComputerRpcHub::default();
         for mode in ["dry-run", "background", "guide", "background"] {
             assert_eq!(hub.op_mode(&json!({ "mode": mode }).as_object().unwrap().clone()).unwrap()["mode"], mode);
+        }
+    }
+
+    /// "One app" is the person's word that AIs see nothing else. An AI hears who can change that, and nothing changes.
+    #[test]
+    fn an_ai_cannot_see_more_than_the_one_app_the_person_picked() {
+        let ask = |ask: Value| ask.as_object().unwrap().clone();
+        let (tell, told) = mpsc::channel::<String>();
+        let hub = ComputerRpcHub::default();
+        let begins = |id: &str, capture: Option<&str>, app: Option<&str>| {
+            hub.attach_session_owned(id, true, tell.clone());
+            hub.sync_session_config(Some("background"), app, None);
+            hub.sync_share(capture, app);
+        };
+        begins("one", Some("app"), Some("Notes"));
+        let more = [json!({}), json!({ "app": null }), json!({ "app": "Mail" }), json!({ "app": "Notes", "capture_mode": "screen" }), json!({ "capture_mode": "screen" })];
+        let screens = [json!({}), json!({ "action": "place_window", "app": "Mail" }), json!({ "action": "detach" })];
+        for refused in more.iter().map(|more| hub.op_set_target(&ask(more.clone()))).chain(screens.iter().map(|screen| hub.op_virtual_display(&ask(screen.clone())))) {
+            let Err(DaemonError::Forbidden(why)) = refused else { panic!("{refused:?}") };
+            assert!(why.contains("only Notes") && why.contains("Settings, Privacy, Share"), "{why}");
+        }
+        assert!(told.try_iter().next().is_none(), "the app was told to change");
+        let same = hub.op_set_target(&ask(json!({ "app": "notes" }))).unwrap();
+        assert_eq!((&same["target_app"], &same["capture_mode"]), (&json!("notes"), &json!("app")));
+        // They have not chosen the app yet, and an older xDive that names only the app.
+        begins("none yet", Some("app"), None);
+        let Err(DaemonError::Forbidden(why)) = hub.op_set_target(&ask(json!({ "app": "Mail" }))) else { panic!() };
+        assert!(why.contains("has not chosen it yet"), "{why}");
+        begins("older", None, Some("Notes"));
+        assert!(hub.op_set_target(&Map::new()).is_err());
+        // The person can, at any time. From the whole screen an AI may go to one app and back.
+        begins("whole", Some("screen"), None);
+        for (app, sees) in [(json!("Mail"), "app"), (json!("Notes"), "app"), (json!(null), "screen")] {
+            assert_eq!(hub.op_set_target(&ask(json!({ "app": app }))).unwrap()["capture_mode"], sees);
         }
     }
 

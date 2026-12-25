@@ -168,8 +168,8 @@ public final class ClientSession {
     var latest: Mapping?
     /// Runs dry-run commands. Internal so tests can read what it recorded.
     let simulation = Executor(mode: .dryRun)
-    /// The mode the session began in: the person's. Another one of theirs begins a new session.
-    let pickedMode: InputMode
+    /// What the person picked in Settings. Another choice of theirs begins a new session, and no message goes beyond this one.
+    let picked: SessionConfig
     /// Changes on every stop. A command checks it on the executor queue right
     /// before it runs, and `halt` changes it before it waits on that queue,
     /// so a command still queued when the user stops never posts input.
@@ -276,7 +276,7 @@ public final class ClientSession {
 
     public init(config: SessionConfig, overlay: OverlayController? = nil) {
         self.config = config
-        pickedMode = config.mode
+        picked = config
         confirmCountdown = config.confirmCountdown
         speakLive = config.speakLive
         self.overlay = overlay
@@ -828,16 +828,25 @@ public final class ClientSession {
         return ok
     }
 
-    func applySessionConfigure(_ c: SessionConfigure) {
-        // Drive moves the real pointer, and Preview and Guide promise that nothing is clicked: only the person's own
-        // setting changes that, never a message.
+    func applySessionConfigure(_ asked: SessionConfigure) {
+        // Drive moves the real pointer, Preview and Guide promise that nothing is clicked, and "One app" that nothing else is
+        // seen: only the person's own setting changes that, never a message.
+        var c = asked
         if let modeRaw = c.mode, let newMode = InputMode(rawValue: modeRaw), newMode != .drive || config.driveConsent,
-           pickedMode.postsInput || newMode == pickedMode {
+           picked.mode.postsInput || newMode == picked.mode {
             config.mode = newMode
             executor.mode = newMode
         }
         var captureNeedsRestart = false
         let actorID = (c.actor_id?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? "default"
+        if picked.captureMode == .app {
+            (c.target_app, c.clear_target_app, c.capture_mode) = (nil, nil, nil)
+            if c.surface == "virtual_display" {
+                c.surface = nil
+                send(EventType.sessionSurface, SessionSurfaceReport(actor_id: actorID, surface: "virtual_display", display_id: 0, x: 0, y: 0, width: 0, height: 0,
+                                                                    available: false, error: "only_one_app"))
+            }
+        }
 
         if c.detach_virtual == true {
             if let existing = virtualDisplays.removeValue(forKey: actorID) {
@@ -960,7 +969,7 @@ public final class ClientSession {
             activeVirtualDisplayID = nil
             activeVirtualActorID = nil
             config.capture.displayID = CGMainDisplayID()
-            config.targetApp = nil
+            config.targetApp = picked.targetApp
             config.captureMode = .screen
         } else if c.surface != "virtual_display",
                   let appName = c.target_app?.trimmingCharacters(in: .whitespacesAndNewlines), !appName.isEmpty {
