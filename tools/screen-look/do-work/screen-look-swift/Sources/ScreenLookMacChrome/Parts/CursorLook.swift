@@ -200,6 +200,9 @@ public struct CursorFigureRows: Codable, Sendable, Equatable {
 public struct CursorMotionRows: Codable, Sendable, Equatable {
     public var open: AnimationLook
     public var close: AnimationLook
+    /// Words come once there is room for them, and are gone before the card closes over them.
+    public var wordsCome: AnimationLook
+    public var wordsGo: AnimationLook
     public var word: AnimationLook
     /// How far a new word comes from, and the old one goes to.
     public var wordTravel: Double

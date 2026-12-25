@@ -90,12 +90,17 @@ public struct CursorCard<Face: View>: View {
                     ForEach(past, id: \.self) { text($0, card.past) }
                 }
                 .padding(.bottom, card.lineBottom - card.padding)
-                .transition(.opacity)
+                .transition(coming(rows.motion))
             }
         }
         .padding(onLeft ? .trailing : .leading, card.wordsLeading)
         .padding(onLeft ? .leading : .trailing, card.wordsTrailing)
-        .transition(.opacity)
+        .transition(coming(rows.motion))
+    }
+
+    private func coming(_ motion: CursorMotionRows) -> AnyTransition {
+        .asymmetric(insertion: .opacity.animation(motion.wordsCome.animation(reduceMotion: reduceMotion)),
+                    removal: .opacity.animation(motion.wordsGo.animation(reduceMotion: reduceMotion)))
     }
 
     private func text(_ words: String, _ rows: CursorTextRows, lines: Int = 1) -> some View {
