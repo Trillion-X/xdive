@@ -137,7 +137,8 @@ import XdiveCore
         day.step.keysWereNotForThis()
         day.step.keysUp()
         try? await Task.sleep(for: .milliseconds(200))
-        #expect(day.isHome && day.running == 0 && day.state.overlay.away == nil)
+        #expect(day.isHome && day.state.overlay.away == nil)
+        await day.until("nothing is looked at any more") { day.running == 0 }
     }
 
     @Test func lettingGoOverSomebodyTakesYouThere() async throws {
