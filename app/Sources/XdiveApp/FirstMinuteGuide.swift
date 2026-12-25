@@ -11,7 +11,21 @@ struct FirstMinuteLook: LookRows {
         var text, note, press, later: String?
     }
     struct Place: Codable, Sendable { var x, y, beside, edge: Double }
-    struct Seconds: Codable, Sendable { var starts, looks, reads, stays, asks: Double }
+    struct Seconds: Codable, Sendable { var starts, looks, reads, stays, asks, tries, comes: Double }
+    struct Voice: Codable, Sendable, Equatable, Identifiable { var id, name: String }
+    /// The light of a step on the stage. What it leaves out stays as the film left it.
+    struct Light: Codable, Sendable, Equatable {
+        var dark, beam, pool, wide: Double?
+        var on: Show.Spot?
+        /// Where the mark is, and how big. Small, it is the lamp.
+        var mark: Show.Spot?
+        var size: Double?
+    }
+    struct Call: Codable, Sendable {
+        /// The AI apps it can start by itself, best first.
+        var apps: [String]
+        var words: String
+    }
 
     var colour: LookColour
     /// Said while the voice your AIs speak with is still to come.
@@ -19,6 +33,13 @@ struct FirstMinuteLook: LookRows {
     var cards: [String: Words]
     var place: Place
     var seconds: Seconds
+    /// By beat. A beat without a light is not on the stage: it is said beside what it is about.
+    var lights: [String: Light]
+    var tints: [String: String]
+    var call: Call
+    var voices: [Voice]
+    /// What a voice says so that you hear it.
+    var sample: String
 }
 
 /// An AI app on this computer that xdive can join.
@@ -27,8 +48,10 @@ struct AIApp: Identifiable, Equatable, Sendable {
     let name: String
     /// Whose logo it has when it has none of its own.
     let maker: String?
+    /// It has xdive already.
+    var isIn = false
 
-    init(_ app: HarnessDefinition) { (id, name, maker) = (app.id, app.name, app.provider) }
+    init(_ app: HarnessDefinition, isIn: Bool = false) { (id, name, maker, self.isIn) = (app.id, app.name, app.provider, isIn) }
 }
 
 /// An AI that is at work here, and its cursor.
@@ -45,15 +68,21 @@ struct AIHere: Equatable {
 /// What the first minute sees and does here. The app gives the real one, tests a made-up one. Places are in the points all screens share.
 @MainActor protocol FirstMinuteWorld: AnyObject {
     var facts: FirstMinute.Facts { get }
-    /// The person's first name, if there is one.
-    var person: String { get }
+    /// The person's first name, if there is one. Setting it is what their AIs call them from now on.
+    var person: String { get set }
     /// What is sent and to whom, word for word: the text of the card `eyes`.
     var sent: String { get }
-    /// The AI apps it hasn't joined yet.
+    /// The AI apps it found here.
     func apps() -> [AIApp]
     /// Nil: it is in. Else why not.
     func join(_ app: AIApp) async -> String?
+    /// Those of `ids` it can start by itself, in that order.
+    func callable(_ ids: [String]) -> [AIApp]
+    /// Starts an AI, which comes by itself. It ends when the AI has said what it was asked to. Nil: it did. Else why not.
+    func call(_ app: AIApp, _ words: String) async -> String?
     var somebody: AIHere? { get }
+    /// Whoever is here comes to this place.
+    func lead(to place: CGPoint)
     /// The AI apps where a line can be pasted that calls one here. `knowMe`: they can do that right away. Else they have to be
     /// opened anew first.
     var chats: (apps: [String], knowMe: Bool) { get }
@@ -62,6 +91,9 @@ struct AIHere: Equatable {
     /// The voice your AIs speak with: how many bytes of it are still to come, and here it comes.
     var voiceToCome: Int { get }
     func bringTheVoice()
+    /// Whoever is here says something in this voice, and has it from now on.
+    func say(_ words: String, in voice: String) async
+    func keep(voice: String)
     /// You write to somebody now.
     var isWriting: Bool { get }
     /// The person agrees to what is sent.
@@ -70,6 +102,12 @@ struct AIHere: Equatable {
     func ask(for beat: FirstMinute.Beat)
     /// The switch, or the window it is in, while macOS shows it.
     var macSwitch: CGRect? { get }
+    /// Everything macOS has put on the screen since it was asked.
+    var macWindows: [CGRect] { get }
+    /// What macOS put there goes away again.
+    func tidy()
+    /// The microphone, while they try it: how loud it is in each band. Nil: it closes.
+    func listen(_ hears: (([Double]) -> Void)?)
     var hasCircled: Bool { get }
     var isInRoom: Bool { get }
     var keysToTalk: [String] { get }
@@ -84,18 +122,22 @@ struct AIHere: Equatable {
     func remember(_ beat: FirstMinute.Beat?)
 }
 
-/// xdive shows you round: its own cursor comes out of its icon, stands where something is to be seen, and says one thing at a time.
-/// What it says comes from what is true now, looked at again and again, so it never waits for a click that isn't needed any more.
+/// The steps after the film. What is asked stands on the stage in big words, under what it is about. Beside a switch of macOS, and
+/// when the lights are up again, xdive's own cursor says it: it flies out of the lamp or its icon and stands where something is to be
+/// seen. What it says comes from what is true now, looked at again and again, so it never waits for a click that isn't needed any more.
 @MainActor final class FirstMinuteGuide: ObservableObject {
     struct Card: Equatable {
-        enum Shows: Equatable { case nothing, apps, keys([String]), login }
+        enum Shows: Equatable { case nothing, apps, app(String), hands, windows, wave, keys([String]), voices, name, login }
         var id: String
         var words: FirstMinuteLook.Words
         var shows = Shows.nothing
+        /// In big words on the stage. Else at its cursor.
+        var isOnStage = false
     }
 
     /// Nil while it flies, and while you do what it asked for.
     @Published private(set) var card: Card?
+    /// Its cursor is to be seen.
     @Published private(set) var isHere = false
     /// Its card hangs to the left of it.
     @Published private(set) var onLeft = false
@@ -106,6 +148,13 @@ struct AIHere: Equatable {
     @Published private(set) var isBusy = false
     /// The keys that are down, while it shows you some.
     @Published private(set) var held: Set<String> = []
+    /// Your voice, while you try it.
+    @Published private(set) var bands: [Double] = []
+    /// The voice you picked, and the one that speaks now.
+    @Published private(set) var voice: String?
+    @Published private(set) var speaks: String?
+    /// What your AIs call you. It counts when you press the button there.
+    @Published var name = ""
     /// The switch on the last card. It counts when you press the button there.
     @Published var opensAtLogin = false
 
@@ -113,6 +162,13 @@ struct AIHere: Equatable {
     private(set) var glide: CursorGlideState
     var onMove: (() -> Void)?
     var onEnd: (() -> Void)?
+    /// A step is done, or somebody is in: something to hear and see. `at`: where, if not where the light is.
+    var onDone: ((FirstMinute.Beat, _ app: String?) -> Void)?
+    /// From here on it is their desktop again.
+    var onReady: (() -> Void)?
+
+    /// The stage while it is there: where its lamp hangs, and its middle.
+    var stage: (lamp: CGPoint, middle: CGPoint)? { didSet { if (stage == nil) != (oldValue == nil), isHere || minute.beat != nil { look(now: now) } } }
 
     let world: any FirstMinuteWorld
     let look: FirstMinuteLook
@@ -124,27 +180,38 @@ struct AIHere: Equatable {
     /// Whom you wrote to, and what stood at their cursor then: what comes after it is their answer.
     private var said: (to: String, before: String?)?
     private var trouble: String?
+    /// The app that is being started, those that were tried, and since when it said it was done and yet nobody came.
+    private var calling: AIApp?, called: Set<String> = [], cameNot: Double?
     /// Since when it only waits a moment before it goes on, and since when their answer is there.
     private var since: Double?, answered: Double?
     private var lastSeen: (who: AIHere, when: Double)?
+    /// How long they have been heard while they try their voice. Nil: they don't.
+    private var heard: Double?, lastHeard = 0.0
+    /// They want to be shown round when the lights are up.
+    private var wantsRound = false
     /// Where you put it.
     private var chosen: CGPoint?
     private var now = 0.0
 
     init(world: any FirstMinuteWorld, saved: String? = nil, look: FirstMinuteLook = MacLook.current.rows(), cursor: CursorLook = MacLook.current.rows()) {
         (self.world, self.look, self.cursor) = (world, look, cursor)
-        minute = FirstMinute(saved: saved, world.facts)
+        wantsRound = [.circle, .room].contains(saved.flatMap(FirstMinute.Beat.init))
+        var facts = world.facts
+        facts.wantsRound = wantsRound
+        minute = FirstMinute(saved: saved, facts)
         glide = CursorGlideState(initialPoint: .zero)
     }
 
     // MARK: What it does
 
-    /// Out of its icon.
+    /// Out of the lamp, or out of its icon.
     func begin(now: Double = BuddyModel.now) {
-        glide = CursorGlideState(initialPoint: world.icon.map { CGPoint(x: $0.midX, y: $0.midY) } ?? home)
-        (apps, opensAtLogin) = (world.apps(), world.opensAtLogin)
+        glide = CursorGlideState(initialPoint: stage?.lamp ?? world.icon.map { CGPoint(x: $0.midX, y: $0.midY) } ?? home)
+        (apps, opensAtLogin, name) = (world.apps(), world.opensAtLogin, world.person)
+        joined = Set(apps.filter(\.isIn).map(\.id))
+        self.now = now
+        starts()
         look(now: now)
-        isHere = true
     }
 
     /// Whatever changed here since the last time. Nothing it says depends on more than this.
@@ -156,10 +223,12 @@ struct AIHere: Equatable {
             if let said, let says = somebody.says, says != said.before { answered = answered ?? now }
         }
         let facts = self.facts
-        minute.look(facts)
-        if minute.beat == before, isOver(before) { minute.goOn(from: before, facts) }
+        if before == .ears, hasPressed, heard == nil, facts.ears { tryVoice() }
+        minute.look(self.facts)
+        if minute.beat == before, isOver(before) { minute.goOn(from: before, self.facts) }
         wasInRoom = world.isInRoom
-        if minute.beat != before { began() }
+        if minute.beat != before { began(after: before) }
+        if minute.beat == .hi, !world.isWriting, let stage { world.lead(to: stage.middle) }
         show()
     }
 
@@ -167,6 +236,7 @@ struct AIHere: Equatable {
         var facts = world.facts
         // Somebody whose work just ended was here a moment ago, and what you do with them still counts.
         if said != nil || world.isWriting || lastSeen.map({ now - $0.when < look.seconds.stays }) ?? false { facts.somebodyIsHere = true }
+        (facts.isTrying, facts.wantsRound) = (heard != nil, wantsRound)
         return facts
     }
 
@@ -174,6 +244,7 @@ struct AIHere: Equatable {
     private func isOver(_ beat: FirstMinute.Beat) -> Bool {
         switch beat {
         case .hi: said != nil && (hasWaited(look.seconds.asks) || answered.map { now - $0 >= look.seconds.reads } ?? false)
+        case .ears: heard.map { $0 >= look.seconds.tries || hasWaited(look.seconds.asks) } ?? false
         case .circle: world.hasCircled ? hasWaited(look.seconds.asks) : since != nil
         case .room: wasInRoom && !world.isInRoom
         case .bye: hasWaited(look.seconds.asks)
@@ -191,14 +262,23 @@ struct AIHere: Equatable {
     func goOn() {
         guard let beat = minute.beat else { return }
         minute.goOn(from: beat, facts)
-        began()
+        began(after: beat)
         show()
     }
 
-    private func began() {
-        (hasPressed, said, trouble, since, answered) = (false, nil, nil, nil, nil)
+    private func began(after before: FirstMinute.Beat) {
+        if heard != nil { world.listen(nil) }
+        if hasPressed, [.hands, .eyes, .ears].contains(before) { world.tidy() }
+        (hasPressed, said, trouble, since, answered, heard, calling, cameNot, bands) = (false, nil, nil, nil, nil, nil, nil, nil, [])
         world.remember(minute.beat)
+        if before == .ready { onReady?() }
+        starts()
         if minute.beat == nil { end() }
+    }
+
+    /// What a step does without being asked.
+    private func starts() {
+        if minute.beat == .call { callTheNext() }
     }
 
     private func end() {
@@ -213,41 +293,50 @@ struct AIHere: Equatable {
         switch beat {
         case .hello:
             world.bringTheVoice()
-            if coming.isEmpty { goOn() } else { Task { await joinThem() } }
+            if coming.isEmpty { done() } else { Task { await joinThem() } }
         case .call:
+            if trouble != nil { return callTheNext() }
             world.copyTheCall()
             hasPressed = true
             show()
         case .hands, .eyes, .ears:
+            if heard != nil { return done() }
             if beat == .eyes {
                 // You agree to the words you read. If they changed just now, you read the new ones first.
                 guard card?.words.text == world.sent else { return show() }
                 world.agree()
             }
-            world.ask(for: beat)
             hasPressed = true
+            world.ask(for: beat)
             look(now: now)
+        case .voice:
+            if let voice { world.keep(voice: voice) }
+            done()
+        case .you:
+            name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !name.isEmpty { world.person = name }
+            done()
+        case .ready:
+            wantsRound = true
+            done()
         case .bye:
             world.opensAtLogin = opensAtLogin
-            goOn()
-        default: goOn()
+            done()
+        default: done()
         }
     }
 
-    /// A message of yours went out to them.
-    func said(to name: String) {
-        guard minute.beat == .hi else { return }
-        said = (name, world.somebody?.says)
-        play("cheer")
-        look(now: now)
+    /// It really happened.
+    private func done() {
+        if let beat = minute.beat { onDone?(beat, nil) }
+        goOn()
     }
 
-    /// You asked for it from somewhere else: here it is.
-    func wave() { play("wave") }
+    // MARK: Your AIs
 
     /// One app more, or one less.
     func leave(_ app: AIApp) {
-        if !isBusy { leftOut.formSymmetricDifference([app.id]) }
+        if !isBusy, !joined.contains(app.id) { leftOut.formSymmetricDifference([app.id]) }
     }
 
     private var coming: [AIApp] { apps.filter { !leftOut.contains($0.id) && !joined.contains($0.id) } }
@@ -256,42 +345,137 @@ struct AIHere: Equatable {
         isBusy = true
         var trouble: String?
         for app in coming {
-            if let why = await world.join(app) { trouble = why } else { joined.insert(app.id) }
+            if let why = await world.join(app) { trouble = why } else {
+                joined.insert(app.id)
+                onDone?(.hello, app.id)
+                // One after another, so that you see each of them come in.
+                try? await Task.sleep(for: .seconds(look.seconds.comes))
+            }
         }
         isBusy = false
-        if trouble == nil { play("jump") }
         self.trouble = trouble
         // What went wrong is said once. Pressed again, it tries those again.
         if trouble == nil { goOn() } else { show() }
+    }
+
+    /// Starts the best AI that wasn't tried yet. Tried all of them, it begins again.
+    private func callTheNext() {
+        let able = world.callable(look.call.apps).filter { !leftOut.contains($0.id) }
+        guard let app = able.first(where: { !called.contains($0.id) }) ?? able.first else { return show() }
+        called = called.contains(app.id) ? [app.id] : called.union([app.id])
+        (calling, trouble, cameNot) = (app, nil, nil)
+        show()
+        Task { [weak self] in
+            guard let words = self?.filled(look.call.words) else { return }
+            let why = await self?.world.call(app, words)
+            guard let self, minute.beat == .call, calling == app else { return }
+            if let why { return couldNot(why) }
+            cameNot = now
+            show()
+        }
+    }
+
+    /// The one that was started doesn't come.
+    func couldNot(_ why: String) {
+        trouble = why
+        show()
+    }
+
+    private var next: AIApp? { world.callable(look.call.apps).first { !leftOut.contains($0.id) && !called.contains($0.id) } }
+
+    /// A message of yours went out to them.
+    func said(to name: String) {
+        guard minute.beat == .hi else { return }
+        said = (name, world.somebody?.says)
+        play("cheer")
+        onDone?(.hi, nil)
+        look(now: now)
+    }
+
+    /// Whoever is here, for the light.
+    var somebody: CGRect? { [.call, .hi, .voice].contains(minute.beat) ? world.somebody?.at : nil }
+
+    /// You asked for it from somewhere else: here it is.
+    func wave() { play("wave") }
+
+    // MARK: Your voice, their voice
+
+    private func tryVoice() {
+        (heard, lastHeard) = (0, now)
+        onDone?(.ears, nil)
+        world.listen { [weak self] in self?.hear($0) }
+    }
+
+    private func hear(_ bands: [Double]) {
+        guard let heard else { return }
+        let at = BuddyModel.now, passed = min(max(at - lastHeard, 0), 0.2)
+        (self.bands, lastHeard) = (bands, at)
+        if (bands.max() ?? 0) > 0.3 { self.heard = heard + passed }
+    }
+
+    /// Lets you hear a voice, and picks it.
+    func hear(voice id: String) {
+        voice = id
+        speaks = id
+        Task { [weak self] in
+            guard let words = self?.filled(look.sample) else { return }
+            await self?.world.say(words, in: id)
+            if let self, speaks == id { speaks = nil }
+        }
     }
 
     // MARK: What it says, and where
 
     private func show() {
         guard let beat = minute.beat else { return }
+        let isAsking = !macWindows.isEmpty
         let id: String? = switch beat {
-        case .hello: apps.isEmpty ? "hello-ready" : "hello"
-        case .call: hasPressed ? "call-on" : world.chats.knowMe ? "call" : "call-anew"
+        case .hello: apps.isEmpty ? "hello-none" : coming.isEmpty && !isBusy ? "hello-ready" : "hello"
+        case .call: call
         case .hi: said != nil ? "hi-done" : world.isWriting ? nil : "hi"
-        case .hands, .eyes, .ears: macSwitch == nil ? beat.rawValue : "\(beat.rawValue)-on"
+        case .ears where heard != nil: "ears-done"
+        case .hands, .eyes, .ears: macSwitch != nil ? "\(beat.rawValue)-on" : isAsking ? nil : beat.rawValue
         case .circle: world.isWriting ? nil : world.hasCircled ? "circle-done" : "circle"
         case .room: world.isInRoom ? nil : "room"
-        case .bye: "bye"
+        case .voice, .you, .ready, .bye: beat.rawValue
         }
-        stand(at: spot(beat))
-        let next = id.flatMap { id in look.cards[id].map { Card(id: id, words: filled($0), shows: shows(beat)) } }
-        // It says nothing while it flies: first there, then the words.
-        let arrives = isFlying ? nil : next
+        let hasLight = look.lights[beat.rawValue] != nil, isOnStage = stage != nil && hasLight && !isAsking
+        // What is said without the stage waits until it is day.
+        let isDawn = stage != nil && !hasLight
+        stand(at: isOnStage ? (home, false) : spot(beat))
+        let next = isDawn ? nil : id.flatMap { id in look.cards[id].map { Card(id: id, words: filled($0), shows: shows(beat), isOnStage: isOnStage) } }
+        // It says nothing while it flies: first there, then the words. On the stage nobody has to fly anywhere.
+        let arrives = isFlying && !isOnStage ? nil : next
         if card != arrives { card = arrives }
+        let isSeen = !isOnStage && !isDawn && (stage == nil || arrives != nil || isFlying)
+        if isHere != isSeen { isHere = isSeen }
+    }
+
+    private var call: String {
+        guard calling != nil else { return hasPressed ? "call-on" : world.chats.knowMe ? "call" : "call-anew" }
+        // It said it was done, and nobody is to be seen: that is a trouble, too.
+        if trouble != nil || cameNot.map({ now - $0 >= look.seconds.stays }) ?? false {
+            trouble = trouble ?? look.cards["call-quiet"]?.text ?? ""
+            return next == nil ? "call-failed" : "call-next"
+        }
+        return "call-comes"
     }
 
     /// The switch of macOS counts only after you asked for it here: its window may still be open from something else.
     private var macSwitch: CGRect? { hasPressed ? world.macSwitch : nil }
+    /// What macOS shows now because you asked for it here. The light opens around it.
+    var macWindows: [CGRect] { hasPressed && [.hands, .eyes, .ears].contains(minute.beat) && heard == nil ? world.macWindows : [] }
 
     private func shows(_ beat: FirstMinute.Beat) -> Card.Shows {
         switch beat {
         case .hello where !apps.isEmpty: .apps
+        case .call: calling.map { .app($0.id) } ?? .nothing
+        case .hands where macSwitch == nil: .hands
+        case .eyes where macSwitch == nil: .windows
+        case .ears where heard != nil: .wave
         case .ears where macSwitch == nil: .keys(world.keysToTalk)
+        case .voice: .voices
+        case .you: .name
         case .circle where !world.hasCircled: .keys(world.keysToTalk)
         case .room: .keys(world.keysToTheRoom)
         case .bye: .login
@@ -300,23 +484,31 @@ struct AIHere: Equatable {
     }
 
     private func filled(_ words: FirstMinuteLook.Words) -> FirstMinuteLook.Words {
-        let who = lastSeen?.who, apps = Self.either(world.chats.apps), bytes = Int64(world.voiceToCome)
+        .init(title: filled(words.title) ?? "", text: (trouble != nil && minute.beat == .hello ? trouble : words.text).flatMap(filled), note: words.note.flatMap(filled),
+              press: words.press.flatMap(filled), later: words.later)
+    }
+
+    private func filled(_ text: String) -> String? {
+        let who = lastSeen?.who, apps = Self.either(world.chats.apps), bytes = Int64(world.voiceToCome), person = name.isEmpty ? world.person : name
         let voice = look.voice.replacingOccurrences(of: "{size}", with: bytes.formatted(.byteCount(style: .file)))
         let means: [String: String] = [
-            "{person}": world.person.isEmpty ? "there" : world.person,
+            "{person}": person.isEmpty ? "there" : person,
+            "{, person}": person.isEmpty ? "" : ", " + person,
             "{who}": said?.to ?? who?.name ?? "",
+            "{who or your AIs}": who?.name ?? "your AIs",
             "{what}": who?.app.map { "your " + $0 } ?? "one of your AIs",
+            "{app}": calling?.name ?? "",
+            "{next}": next?.name ?? "",
+            "{trouble}": trouble ?? "",
+            "{them}": coming.count == 1 ? "it" : "them",
             "{chat}": apps.isEmpty ? "a chat with your AI" : "a chat in " + apps,
             "{apps}": apps,
             "{say}": world.facts.ears ? "say" : "write",
             "{sent}": world.sent,
             "{voice}": bytes == 0 ? "" : voice,
         ]
-        func fill(_ text: String) -> String? {
-            let text = means.reduce(text) { $0.replacingOccurrences(of: $1.key, with: $1.value) }.trimmingCharacters(in: .whitespaces)
-            return text.isEmpty ? nil : text
-        }
-        return .init(title: fill(words.title) ?? "", text: (trouble ?? words.text).flatMap(fill), note: words.note.flatMap(fill), press: words.press, later: words.later)
+        let text = means.reduce(text) { $0.replacingOccurrences(of: $1.key, with: $1.value) }.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
     }
 
     /// "Claude Code, Codex or Cursor". More than three would be a list to read.
@@ -339,6 +531,7 @@ struct AIHere: Equatable {
     }
 
     private var home: CGPoint {
+        if let stage { return stage.lamp }
         if let chosen { return chosen }
         let screen = world.icon.map(screen) ?? world.screens.first ?? .zero, place = look.place
         let icon = world.icon ?? CGRect(x: screen.maxX - 200, y: screen.minY, width: 0, height: 0)
@@ -372,7 +565,7 @@ struct AIHere: Equatable {
     }
 
     private func fly(to tip: CGPoint) {
-        if card != nil { card = nil }
+        if card?.isOnStage == false { card = nil }
         glide.glide(to: tip, at: now)
         isFlying = glide.isMoving
     }

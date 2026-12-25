@@ -1,0 +1,196 @@
+{
+  "_about": "The film a person sees when xdive starts for the first time (XdiveCore/Show.swift says what each row means). One minute: 24 bars of 2.5 seconds, 96 beats a minute, so a beat is 0.625. Everything lands on a beat of the score (Resources/show-score.m4a). Lengths are thousandths of the stage's height, x and y without `of` are shares of the stage. Times: 0 the house goes dark and the lamp finds your pointer, 5 the two halves of the mark dive in, 10 their tips touch, 15 the AIs come, 22.5 they talk, 30 two friends come and draw an X across the desktop, 35 a page opens where the lines cross and everybody does their part on it, 45 the desktop steps back into the room, 55 home, where they draw a ring around your pointer that is not closed yet, 60 it waits for you. Your click draws what is missing. Everybody here does only what an AI or a friend can do on your screen today.",
+  "holds": 60,
+  "ends": 62.4,
+  "stills": [[0, 3.8], [5, 12.8], [15, 21.8], [22.5, 24.4], [25.6, 26.8], [28, 29], [30, 33.9], [35, 43.95], [45, 52], [55, 60]],
+  "size": 2.4,
+  "cast": {
+    "claude": { "name": "Claude", "logo": "anthropic", "colour": "#D97757" },
+    "codex": { "name": "Codex", "logo": "openai", "colour": "#12A150" },
+    "gemini": { "name": "Gemini", "logo": "gemini", "colour": "#8B5CF6" },
+    "jen": { "name": "Jen", "picture": "dimensional-studio/jennifer", "colour": "#EC4899" },
+    "alec": { "name": "Alec", "picture": "dimensional-studio/alec", "colour": "#38BDF8" }
+  },
+  "moves": [
+    { "who": "claude", "at": 15.2, "takes": 1.05, "from": { "of": "middle", "y": -80 }, "to": { "x": 0.2, "y": 0.36 }, "by": [0.42, 0.1], "ease": "swing" },
+    { "who": "codex", "at": 17.7, "takes": 1.05, "from": { "of": "middle", "y": -80 }, "to": { "x": 0.79, "y": 0.55 }, "by": [-0.55, -0.12], "ease": "swing" },
+    { "who": "gemini", "at": 20.2, "takes": 1.05, "from": { "of": "middle", "y": -80 }, "to": { "x": 0.65, "y": 0.2 }, "by": [0.9, 0.2], "ease": "swing" },
+
+    { "who": "jen", "at": 30.0, "takes": 1.25, "from": { "x": 1.02, "y": -0.1 }, "to": { "x": 0.27, "y": 0.69 }, "by": [0.07, -0.07], "ease": "out", "ink": { "until": 35.05, "into": { "of": "page" }, "wide": 3.4 } },
+    { "who": "alec", "at": 32.4, "takes": 0.725, "from": { "x": -0.02, "y": -0.1 }, "to": { "x": 0.73, "y": 0.69 }, "by": [-0.07, 0.07], "ease": "into", "ink": { "until": 35.05, "into": { "of": "page" }, "wide": 3.4 } },
+
+    { "who": "claude", "at": 34.2, "takes": 0.75, "to": { "of": "page", "x": -350, "y": -110 }, "by": [0.1, 0.1] },
+    { "who": "gemini", "at": 34.25, "takes": 0.75, "to": { "of": "page", "x": 292, "y": -190 }, "by": [-0.1, -0.1] },
+    { "who": "codex", "at": 34.3, "takes": 0.75, "to": { "of": "page", "x": 330, "y": 196 }, "by": [0.1, 0.1] },
+    { "who": "jen", "at": 34.35, "takes": 0.75, "to": { "of": "page", "x": -350, "y": 190 }, "by": [-0.1, -0.1] },
+    { "who": "alec", "at": 34.4, "takes": 0.75, "to": { "of": "page", "x": 20, "y": -330 }, "by": [-0.2, -0.2] },
+
+    { "who": "claude", "at": 35.02, "takes": 0.32, "to": { "of": "page", "x": -181, "y": 34 }, "ease": "swing" },
+    { "who": "claude", "at": 35.35, "takes": 0.75, "to": { "of": "page", "x": 132, "y": 34 }, "ease": "linear" },
+    { "who": "claude", "at": 36.25, "takes": 0.6, "to": { "of": "page", "x": -350, "y": -110 }, "by": [0.2, 0.2] },
+
+    { "who": "codex", "at": 36.5625, "takes": 0.9375, "to": { "of": "page", "x": -178, "y": 80 }, "by": [0.34, 0.24], "ease": "swing" },
+    { "who": "codex", "at": 37.6, "takes": 0.26, "to": { "of": "page", "x": 70, "y": 80 }, "ease": "linear" },
+    { "who": "codex", "at": 37.86, "takes": 0.04, "to": { "of": "page", "x": -178, "y": 122 }, "ease": "linear" },
+    { "who": "codex", "at": 37.9, "takes": 0.26, "to": { "of": "page", "x": -48, "y": 122 }, "ease": "linear" },
+    { "who": "codex", "at": 38.16, "takes": 0.04, "to": { "of": "page", "x": -178, "y": 164 }, "ease": "linear" },
+    { "who": "codex", "at": 38.2, "takes": 0.3, "to": { "of": "page", "x": 0, "y": 164 }, "ease": "linear" },
+    { "who": "codex", "at": 38.7, "takes": 0.6, "to": { "of": "page", "x": 330, "y": 196 }, "by": [-0.2, -0.2] },
+
+    { "who": "gemini", "at": 38.75, "takes": 0.625, "to": { "of": "page", "x": 10, "y": -122 }, "by": [0.2, 0.1], "ease": "swing" },
+    { "who": "gemini", "at": 40.1, "takes": 0.6, "to": { "of": "page", "x": 292, "y": -190 }, "by": [0.2, 0.2] },
+
+    { "who": "jen", "at": 40.3125, "takes": 0.9375, "to": { "of": "page", "x": -148, "y": 160, "turn": -75, "far": 46, "flat": 0.6 }, "by": [-0.3, -0.2], "ease": "swing" },
+    { "who": "jen", "at": 41.4, "takes": 0.55, "to": { "of": "page", "x": -148, "y": 160, "turn": 306, "far": 49, "flat": 0.6 }, "ease": "glide", "round": true, "ink": { "until": 46, "wide": 1.25 } },
+    { "who": "jen", "at": 41.98, "takes": 0.42, "to": { "of": "page", "x": 176, "y": 150 }, "ease": "linear" },
+    { "who": "jen", "at": 42.55, "takes": 0.65, "to": { "of": "page", "x": -350, "y": 190 }, "by": [0.2, 0.2] },
+
+    { "who": "claude", "at": 42.5, "takes": 0.625, "to": { "of": "page", "x": -160, "y": 164 }, "by": [-0.2, -0.1], "ease": "swing" },
+    { "who": "claude", "at": 43.3, "takes": 0.42, "to": { "of": "page", "x": -350, "y": -110 }, "by": [0.2, 0.2] },
+
+    { "who": "alec", "at": 43.1, "takes": 0.25, "to": { "of": "page", "x": 122, "y": 206 }, "ease": "into" },
+    { "who": "alec", "at": 43.36, "takes": 0.11, "to": { "of": "page", "x": 160, "y": 250 }, "ease": "linear", "ink": { "until": 46, "wide": 3 } },
+    { "who": "alec", "at": 43.47, "takes": 0.28, "to": { "of": "page", "x": 282, "y": 40 }, "by": [0.05, 0.05], "ease": "out", "ink": { "until": 46, "wide": 3 } },
+
+    { "who": "claude", "at": 55.9, "takes": 1.3, "to": { "of": "gather", "turn": 75, "far": 185 }, "by": [0.2, 0.2], "ease": "swing", "points": true },
+    { "who": "codex", "at": 55.95, "takes": 1.3, "to": { "of": "gather", "turn": 135, "far": 185 }, "by": [0.2, 0.2], "ease": "swing", "points": true },
+    { "who": "gemini", "at": 56.0, "takes": 1.3, "to": { "of": "gather", "turn": 195, "far": 185 }, "by": [0.2, 0.2], "ease": "swing", "points": true },
+    { "who": "jen", "at": 56.05, "takes": 1.3, "to": { "of": "gather", "turn": 255, "far": 185 }, "by": [0.2, 0.2], "ease": "swing", "points": true },
+    { "who": "alec", "at": 56.1, "takes": 1.3, "to": { "of": "gather", "turn": 315, "far": 185 }, "by": [0.2, 0.2], "ease": "swing", "points": true },
+
+    { "who": "claude", "at": 57.5, "takes": 0.3125, "to": { "of": "gather", "turn": 135, "far": 185 }, "ease": "linear", "points": true, "round": true, "ink": { "until": 61.5, "into": { "x": 0.5, "y": 0.05 }, "wide": 2 } },
+    { "who": "codex", "at": 57.8125, "takes": 0.3125, "to": { "of": "gather", "turn": 195, "far": 185 }, "ease": "linear", "points": true, "round": true, "ink": { "until": 61.5, "into": { "x": 0.5, "y": 0.05 }, "wide": 2 } },
+    { "who": "gemini", "at": 58.125, "takes": 0.3125, "to": { "of": "gather", "turn": 255, "far": 185 }, "ease": "linear", "points": true, "round": true, "ink": { "until": 61.5, "into": { "x": 0.5, "y": 0.05 }, "wide": 2 } },
+    { "who": "jen", "at": 58.4375, "takes": 0.3125, "to": { "of": "gather", "turn": 315, "far": 185 }, "ease": "linear", "points": true, "round": true, "ink": { "until": 61.5, "into": { "x": 0.5, "y": 0.05 }, "wide": 2 } },
+    { "who": "alec", "at": 58.75, "takes": 0.45, "to": { "of": "gather", "turn": 373, "far": 185 }, "ease": "out", "points": true, "round": true, "ink": { "until": 61.5, "into": { "x": 0.5, "y": 0.05 }, "wide": 2 } },
+
+    { "who": "you", "at": 60.0, "takes": 0.3, "from": { "of": "gather", "turn": 14, "far": 185 }, "to": { "of": "gather", "turn": 75, "far": 185 }, "ease": "out", "round": true, "ink": { "until": 61.5, "into": { "x": 0.5, "y": 0.05 }, "wide": 2 } },
+    { "who": "claude", "at": 61.1, "takes": 0.75, "to": { "x": 0.5, "y": 0.05 }, "by": [0.3, 0.1], "ease": "into", "goes": true },
+    { "who": "codex", "at": 61.17, "takes": 0.75, "to": { "x": 0.5, "y": 0.05 }, "by": [0.3, 0.1], "ease": "into", "goes": true },
+    { "who": "gemini", "at": 61.24, "takes": 0.75, "to": { "x": 0.5, "y": 0.05 }, "by": [0.3, 0.1], "ease": "into", "goes": true },
+    { "who": "jen", "at": 61.31, "takes": 0.75, "to": { "x": 0.5, "y": 0.05 }, "by": [0.3, 0.1], "ease": "into", "goes": true },
+    { "who": "alec", "at": 61.38, "takes": 0.75, "to": { "x": 0.5, "y": 0.05 }, "by": [0.3, 0.1], "ease": "into", "goes": true }
+  ],
+  "acts": [
+    { "who": "claude", "at": 16.25, "does": "bounce", "ring": true },
+    { "who": "codex", "at": 18.75, "does": "bounce", "ring": true },
+    { "who": "gemini", "at": 21.25, "does": "bounce", "ring": true },
+    { "who": "claude", "at": 23.0, "does": "look-around" },
+    { "who": "codex", "at": 25.5, "does": "hop" },
+    { "who": "gemini", "at": 27.8, "does": "hop" },
+    { "who": "gemini", "at": 30.2, "does": "flinch" },
+    { "who": "codex", "at": 30.35, "does": "flinch" },
+    { "who": "claude", "at": 30.6, "does": "flinch" },
+    { "who": "jen", "at": 31.25, "does": "jiggle", "ring": true },
+    { "who": "alec", "at": 33.125, "does": "bounce", "ring": true },
+    { "who": "jen", "at": 33.4, "does": "wave" },
+    { "who": "codex", "at": 37.5, "does": "bounce", "ring": true },
+    { "who": "gemini", "at": 39.375, "does": "bounce", "ring": true },
+    { "who": "jen", "at": 41.25, "does": "bounce", "ring": true },
+    { "who": "claude", "at": 43.125, "does": "bounce", "ring": true },
+    { "who": "claude", "at": 43.75, "does": "cheer" },
+    { "who": "gemini", "at": 43.75, "does": "cheer" },
+    { "who": "codex", "at": 43.75, "does": "cheer" },
+    { "who": "jen", "at": 43.75, "does": "cheer" },
+    { "who": "alec", "at": 43.75, "does": "cheer", "ring": true },
+    { "who": "codex", "at": 47.5, "does": "bounce" },
+    { "who": "gemini", "at": 48.125, "does": "bounce" },
+    { "who": "claude", "at": 48.75, "does": "bounce" },
+    { "who": "claude", "at": 60.3, "does": "cheer" },
+    { "who": "gemini", "at": 60.3, "does": "cheer" },
+    { "who": "codex", "at": 60.3, "does": "cheer" },
+    { "who": "jen", "at": 60.3, "does": "cheer" },
+    { "who": "alec", "at": 60.3, "does": "cheer" }
+  ],
+  "cards": [
+    { "who": "you", "at": 2.6, "until": 5.0 },
+    { "who": "claude", "at": 16.25, "until": 19.6 },
+    { "who": "codex", "at": 18.75, "until": 22.1 },
+    { "who": "gemini", "at": 21.25, "until": 24.0 },
+    { "who": "claude", "at": 23.0, "until": 25.5, "says": "So, what are we making?", "speaks": 1.5 },
+    { "who": "codex", "at": 25.5, "until": 27.9, "says": "Dinner. This Friday.", "speaks": 1.6 },
+    { "who": "gemini", "at": 27.8, "until": 30.0, "says": "I'll do the pictures.", "speaks": 1.4 },
+    { "who": "jen", "at": 30.3, "until": 32.7, "says": "Wait for me!", "speaks": 0.9 },
+    { "who": "alec", "at": 33.0, "until": 34.4, "says": "Save me a seat.", "speaks": 1.1 },
+    { "who": "codex", "at": 47.5, "until": 55.4 },
+    { "who": "gemini", "at": 48.125, "until": 55.4 },
+    { "who": "claude", "at": 48.75, "until": 55.4 },
+    { "who": "you", "at": 56.6, "until": 61.3 }
+  ],
+  "words": [
+    { "at": 2.9, "until": 5.0, "say": "This is you.", "y": 0.82, "size": 62 },
+    { "at": 10.35, "until": 14.8, "say": "xdive", "y": 0.77, "size": 92, "brand": true },
+    { "at": 16.4, "until": 22.0, "say": "Here come your AIs.", "y": 0.86, "size": 62 },
+    { "at": 31.6, "until": 34.4, "say": "And here come your friends.", "y": 0.925, "size": 62 },
+    { "at": 36.4, "until": 44.3, "say": "Everybody is on the same page.", "y": 0.89, "size": 62 },
+    { "at": 47.6, "until": 54.6, "say": "And in the same room.", "y": 0.9, "size": 62 },
+    { "at": 58.75, "until": 60.35, "say": "Now it's your turn.", "y": 0.81, "size": 72 }
+  ],
+  "button": { "at": 59.375, "until": 60.2, "say": "Bring in my AIs", "y": 0.905, "size": 22 },
+  "page": {
+    "at": 35.0, "until": 46.0, "on": { "x": 0.5, "y": 0.46 }, "size": [400, 502],
+    "parts": [
+      { "part": "title", "at": 35.35, "takes": 0.75 },
+      { "part": "lines", "at": 37.6, "takes": 0.9 },
+      { "part": "picture", "at": 39.375, "takes": 0.6 },
+      { "part": "note", "at": 41.98, "takes": 0.42 },
+      { "part": "eight", "at": 43.125, "takes": 0.3 }
+    ]
+  },
+  "lights": [
+    { "at": 0.0, "takes": 0, "dark": 0, "beam": 0, "pool": 0, "wide": 150, "on": { "of": "pointer" }, "lamp": { "x": 0.5, "y": -0.06 } },
+    { "at": 0.35, "takes": 2.3, "dark": 0.78, "ease": "glide" },
+    { "at": 1.875, "takes": 0.3, "beam": 1, "pool": 1, "ease": "out" },
+    { "at": 4.8, "takes": 1.6, "dark": 0.86, "beam": 0.5, "pool": 0.3, "wide": 250, "on": { "x": 0.5, "y": 0.42 }, "ease": "glide" },
+    { "at": 9.55, "takes": 0.25, "beam": 0.1, "pool": 0.08 },
+    { "at": 10.0, "takes": 0.1, "dark": 0.78, "beam": 1, "pool": 0.8, "wide": 330, "ease": "out" },
+    { "at": 11.5, "takes": 3, "dark": 0.8, "beam": 0.6, "pool": 0.5 },
+    { "at": 21.9, "takes": 1.5, "lamp": { "x": 0.5, "y": 0.05 } },
+    { "at": 22.4, "takes": 0.8, "beam": 0.9, "pool": 0.8, "wide": 230, "on": { "of": "claude", "x": 60, "y": 40 } },
+    { "at": 25.0, "takes": 0.7, "on": { "of": "codex", "x": 60, "y": 40 } },
+    { "at": 27.3, "takes": 0.7, "on": { "of": "gemini", "x": 60, "y": 40 } },
+    { "at": 29.9, "takes": 0.8, "beam": 0.6, "pool": 0.4, "wide": 420, "on": { "of": "page" } },
+    { "at": 34.8, "takes": 0.6, "dark": 0.8, "beam": 0.8, "pool": 0.5, "wide": 400 },
+    { "at": 43.75, "takes": 0.1, "beam": 1, "pool": 0.75, "wide": 560, "ease": "out" },
+    { "at": 44.4, "takes": 0.45, "beam": 0.05, "pool": 0, "dark": 0.97 },
+    { "at": 55.4, "takes": 1.2, "dark": 0.82, "beam": 0.9, "pool": 0.7, "wide": 330, "on": { "of": "gather" } },
+    { "at": 60.25, "takes": 0.1, "dark": 0.7, "beam": 1, "pool": 1, "wide": 420, "ease": "out" },
+    { "at": 60.8, "takes": 1.4, "dark": 0.86, "beam": 0.5, "pool": 0.4, "wide": 300, "on": { "x": 0.5, "y": 0.45 } }
+  ],
+  "metal": {
+    "at": 5.0, "takes": 5.0, "until": 99999, "sways": [17, 7.5],
+    "upper": { "path": [[-7.4, 4.4, 2.6], [1.2, 6.8, 1.6], [2.6, 2.6, -1.8], [0, 0, 0]], "turns": [1.5, 0.4, -0.6] },
+    "lower": { "path": [[7.4, -4.4, 2.6], [-1.2, -6.8, 1.6], [-2.6, -2.6, -1.8], [0, 0, 0]], "turns": [-1.5, -0.4, 0.6] },
+    "poses": [
+      { "at": 5.0, "takes": 0, "on": { "x": 0.5, "y": 0.42 }, "size": 205 },
+      { "at": 21.9, "takes": 1.5, "on": { "x": 0.5, "y": 0.05 }, "size": 27, "ease": "glide" }
+    ],
+    "twists": [
+      { "at": 15.0, "takes": 1.38, "upper": 1, "lower": 0 },
+      { "at": 17.5, "takes": 1.38, "upper": 0, "lower": -1 },
+      { "at": 20.0, "takes": 1.38, "upper": 1, "lower": -1 }
+    ]
+  },
+  "rings": [
+    { "at": 10.0, "takes": 2.0, "from": { "x": 0.5, "y": 0.42 }, "far": 1850, "strong": 1 },
+    { "at": 16.25, "takes": 1.0, "from": { "of": "claude" }, "far": 330, "strong": 0.4 },
+    { "at": 18.75, "takes": 1.0, "from": { "of": "codex" }, "far": 330, "strong": 0.4 },
+    { "at": 21.25, "takes": 1.0, "from": { "of": "gemini" }, "far": 330, "strong": 0.4 },
+    { "at": 31.25, "takes": 1.0, "from": { "of": "jen" }, "far": 330, "strong": 0.4 },
+    { "at": 33.125, "takes": 1.2, "from": { "x": 0.5, "y": 0.46 }, "far": 700, "strong": 0.55 },
+    { "at": 43.75, "takes": 1.2, "from": { "of": "page" }, "far": 900, "strong": 0.6 },
+    { "at": 60.25, "takes": 1.8, "from": { "of": "gather" }, "far": 1700, "strong": 1 }
+  ],
+  "hall": {
+    "at": 44.9, "back": 3.1, "home": 55.0, "until": 56.6, "camera": [0.1, 0.15, 1.86], "looks": [0, -0.09], "drifts": 0.14,
+    "screens": [
+      { "who": "jen", "at": 46.25, "x": -0.93, "y": 0.0, "z": 0.2, "wide": 0.8, "yaw": 32 },
+      { "who": "alec", "at": 46.875, "x": 0.93, "y": 0.0, "z": 0.2, "wide": 0.8, "yaw": -32 }
+    ],
+    "faces": [
+      { "who": "codex", "at": 47.5, "x": -0.44, "y": -0.36, "z": 0.62, "size": 0.86 },
+      { "who": "gemini", "at": 48.125, "x": 0.28, "y": -0.36, "z": 0.62, "size": 0.86 },
+      { "who": "claude", "at": 48.75, "x": -0.08, "y": -0.36, "z": 0.62, "size": 0.86 }
+    ]
+  }
+}

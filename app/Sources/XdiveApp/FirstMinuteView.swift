@@ -4,7 +4,7 @@ import TrillionScreens
 import XdiveClient
 import XdiveCore
 
-/// xdive's own cursor and what it says now, in the small window that flies with it.
+/// xdive's own cursor and what it says beside something, in the small window that flies with it. What stands on the stage is `StepsView`.
 struct FirstMinuteView: View {
     @ObservedObject var guide: FirstMinuteGuide
 
@@ -20,7 +20,7 @@ struct FirstMinuteView: View {
         let rows = look.rows(CursorLook.self), tip = Self.tip(onLeft: guide.onLeft), near = rows.card(of: CGSize(width: rows.ask.width, height: 0), onLeft: guide.onLeft).origin
         ZStack(alignment: .topLeading) {
             Color.clear
-            if let card = guide.card {
+            if let card = guide.card, !card.isOnStage {
                 ask(card)
                     .offset(x: tip.x + near.x, y: tip.y + near.y)
                     .transition(.scale(scale: reduceMotion ? 1 : rows.motion.appearScale, anchor: UnitPoint(x: tip.x / Self.size.width, y: tip.y / Self.size.height)).combined(with: .opacity))
@@ -34,7 +34,7 @@ struct FirstMinuteView: View {
         .animation(rows.motion.open.animation(reduceMotion: reduceMotion), value: guide.card)
         .animation(rows.motion.appear.animation(reduceMotion: reduceMotion), value: guide.isHere)
         .onChange(of: guide.card?.id) {
-            guard let words = guide.card?.words else { return }
+            guard guide.card?.isOnStage == false, let words = guide.card?.words else { return }
             AccessibilityNotification.Announcement([words.title, words.text].compactMap { $0 }.joined(separator: " ")).post()
         }
     }
@@ -43,36 +43,20 @@ struct FirstMinuteView: View {
         CursorAsk(title: card.words.title, text: card.words.text, note: card.words.note, press: card.words.press, later: card.words.later,
                   isBusy: guide.isBusy, onPress: guide.press, onLater: guide.goOn) {
             switch card.shows {
-            case .nothing: EmptyView()
-            case .apps: apps
             case .keys(let keys): HStack(spacing: Theme.Space.s6) { ForEach(keys, id: \.self) { Keycap(text: $0, lit: guide.held.contains($0), raised: true) } }
             case .login:
                 SettingsToggleRow(title: "Open xdive when I log in", isOn: guide.opensAtLogin) { guide.opensAtLogin = $0 }
                     .padding(.horizontal, -CGFloat(look.rows(RowLook.self).horizontalPadding))  // its words start where the others do
+            default: EmptyView()
             }
         }
         .id(card.id)
         .transition(.opacity)
     }
-
-    private var apps: some View {
-        WrapLayout(look: look, spacing: Theme.Space.s8) {
-            ForEach(guide.apps) { app in
-                let isOut = guide.leftOut.contains(app.id), isIn = guide.joined.contains(app.id)
-                Button { guide.leave(app) } label: {
-                    ProviderLogoView(provider: app.id, maker: app.maker, size: 24)
-                        .opacity(isOut ? 0.3 : 1)
-                        .plays(isIn ? MotionCall("hop") : nil)
-                }
-                .buttonStyle(TactilePressStyle(isIcon: true))
-                .iconTooltip(isOut ? "\(app.name) stays out" : app.name)
-                .accessibilityAddTraits(isOut ? [] : .isSelected)
-            }
-        }
-    }
 }
 
-/// The small window that flies. It lies over other windows and under what macOS asks, and takes nobody's keyboard.
+/// The small window that flies. It lies over other windows and under what macOS asks, and takes nobody's keyboard. While the stage is
+/// there it lies over that.
 final class FirstMinuteWindow: KeyablePanel {
     private(set) var guide: FirstMinuteGuide?
     private var frames: CADisplayLink?
@@ -104,12 +88,12 @@ final class FirstMinuteWindow: KeyablePanel {
         guard let guide else { return }
         guide.begin()
         place()
-        // Opened by you just now: Return and Escape are its. Else your keyboard stays where it is.
-        if NSApp.isActive { makeKeyAndOrderFront(nil) } else { orderFrontRegardless() }
+        orderFrontRegardless()
         follow()
         looks = Task { @MainActor [weak self] in
             while !Task.isCancelled, let self, let guide = self.guide {
                 guide.look()
+                self.settle()
                 if case .keys? = guide.card?.shows { guide.keysAre(NSEvent.modifierFlags) }
                 let shows = if case .keys? = guide.card?.shows { true } else { false }
                 try? await Task.sleep(for: .seconds(shows ? 0.05 : guide.look.seconds.looks))
@@ -128,6 +112,14 @@ final class FirstMinuteWindow: KeyablePanel {
     }
 
     // MARK: Where it is
+
+    /// Over the stage, and when that is gone over the other windows. Who has just opened xdive has Return and Escape here.
+    @MainActor private func settle() {
+        let isDark = guide?.stage != nil, high = isDark ? NSWindow.Level(NSWindow.Level.screenSaver.rawValue - 1) : .floating
+        guard level != high else { return }
+        level = high
+        if !isDark, NSApp.isActive { makeKeyAndOrderFront(nil) }
+    }
 
     @MainActor private func place() {
         guard let guide else { return }

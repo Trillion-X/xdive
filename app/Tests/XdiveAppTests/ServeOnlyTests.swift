@@ -111,6 +111,20 @@ import Testing
         #expect(items.calls == ["on", "off"] && !world.opensAtLogin)
     }
 
+    @Test func whoHasJustComeIsHeardOnlyWhileTheyHoldTheKeys() throws {
+        let rows = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("../../Resources/talk-modes.json"), modes = TalkModes.load(shipped: rows, user: URL(fileURLWithPath: "/nonexistent/talk-modes.json"))
+        let (state, _) = newPerson(), hold = try #require(modes.first { $0.stops.contains(.keyUp) })
+        state.talkModes = modes
+        _ = FirstMinuteInApp(state: state)
+        #expect(state.talkMode.id == hold.id && state.talkMode.keeps_listening != true)
+        // What somebody chose stays.
+        let (old, _) = newPerson(), other = try #require(modes.first { $0.id != hold.id })
+        old.talkModes = modes
+        old.companion.talkMode = other.id
+        _ = FirstMinuteInApp(state: old)
+        #expect(old.talkMode.id == other.id)
+    }
+
     @Test func itCallsYouByYourName() {
         #expect(FirstMinuteInApp.name(saved: "Maya Lin", account: "Jordan Rivera") == "Maya Lin")
         #expect(FirstMinuteInApp.name(saved: "Primary Profile", account: " Jordan Rivera ") == "Jordan Rivera")

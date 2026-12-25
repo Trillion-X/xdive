@@ -137,6 +137,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var handOver: HandOver?
     private var stepBack: StepBack?
     private var firstMinute: FirstMinuteWindow?
+    private var theatre: ShowTheatre?
     var isPopoverShown: Bool { popoverPanel?.isVisible == true }
     var windows: [String: NSWindow] = [:]
     lazy var settingsNavigation: SettingsNavigationState = MainActor.assumeIsolated {
@@ -372,8 +373,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// xdive's own cursor comes out of its icon and shows you round. `from`: where it stopped the last time.
+    /// The lights go out, the film plays, and the steps follow on the same stage. `from`: where it stopped the last time; the film was
+    /// seen then.
     @MainActor func beginFirstMinute(from beat: String? = nil) {
+        theatre?.end()
         firstMinute?.end()
         let world = FirstMinuteInApp(state: state, statusItem: { [weak self] in self?.statusItem },
                                      popover: { [weak self] in self?.popoverPanel.flatMap { $0.isVisible ? $0 : nil } }, room: { [weak self] in self?.stepBack })
@@ -384,10 +387,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             world.end()
             self?.firstMinute = nil
         }
-        firstMinute = window
-        Task { @MainActor [weak window] in
+        // Without a screen there is nothing to see, and nobody to ask.
+        guard let theatre = ShowTheatre(name: world.person, guide: guide) else { return }
+        (firstMinute, self.theatre) = (window, theatre)
+        theatre.onSteps = { [weak window] in window?.begin() }
+        theatre.onEnd = { [weak self, weak theatre] in if self?.theatre === theatre { self?.theatre = nil } }
+        Task { @MainActor [weak theatre] in
             try? await Task.sleep(for: .seconds(guide.look.seconds.starts))
-            window?.begin()
+            if beat == nil { theatre?.play() } else { theatre?.goOn() }
         }
     }
 
