@@ -421,9 +421,27 @@ fn find_tts_engine_entry<'a>(manifest: &'a Value, engine_id: &str) -> Option<&'a
         })
 }
 
+fn speech_enabled(cfg: &Value) -> bool {
+    cfg["muted"] != true && cfg.get("speak_replies").or_else(|| cfg.get("tts_enabled")).and_then(Value::as_bool).unwrap_or(false)
+}
+
+fn should_prepare_thinker(cfg: &Value) -> bool {
+    speech_enabled(cfg) && cfg["thinks_with"].is_null()
+}
+
+#[test]
+fn only_the_chosen_thinker_gets_ready_while_speech_is_on() {
+    assert!(should_prepare_thinker(&json!({"speak_replies": true})));
+    for cfg in [json!({}), json!({"speak_replies": false}), json!({"speak_replies": true, "muted": true}),
+                json!({"speak_replies": true, "thinks_with": "other:one"})] {
+        assert!(!should_prepare_thinker(&cfg));
+    }
+}
+
 /// Shared voice runtime owned by `DaemonState`, lazily loading ONNX sessions on first use
 /// so daemon boot stays < 25 ms while keeping steady-state inference warm in-process.
 pub struct VoiceRuntime {
+    pub(crate) this_mac: Arc<crate::litert_coreai::LiteRtHandle>,
     discovery_roots: Vec<PathBuf>,
     config_path: PathBuf,
     tts_echo: Arc<TtsEchoTracker>,
@@ -536,7 +554,8 @@ impl VoiceRuntime {
             .filter(|s| !s.is_empty());
         let initial_mode = resolve_ai_interruption_mode(&discovery_roots, requested_mode);
         let fast_reply = Arc::new(FastReplyClient::new_with_echo(fr_cfg, Arc::clone(&tts_echo)));
-        Self {
+        let runtime = Self {
+            this_mac: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             discovery_roots,
             config_path,
             tts_echo,
@@ -552,6 +571,14 @@ impl VoiceRuntime {
             active_sessions: Mutex::new(HashSet::new()),
             heard: Mutex::default(),
             heard_bell: Condvar::new(),
+        };
+        runtime.prepare_thinker(&cfg_val);
+        runtime
+    }
+
+    fn prepare_thinker(&self, settings: &Value) {
+        if should_prepare_thinker(settings) {
+            self.this_mac.prepare();
         }
     }
 
@@ -1271,6 +1298,9 @@ impl VoiceRuntime {
         }
 
         let merged = merge_coordinator_config_at(&self.config_path, &clean_patch)?;
+        if clean_patch.contains_key("thinks_with") {
+            self.prepare_thinker(&merged);
+        }
 
         // Hot-reload live FastReplyClient config immediately (NO restart!).
         if let Ok(mut fr_guard) = self.fast_reply.write() {
@@ -1471,7 +1501,7 @@ impl VoiceRuntime {
     /// The person's switch "Speak replies". The app shows it as off until somebody turns it on, so until then it is off here too.
     pub fn speaks_replies(&self) -> bool {
         let cfg = read_coordinator_config_at(&self.config_path);
-        cfg.get("speak_replies").or_else(|| cfg.get("tts_enabled")).and_then(Value::as_bool).unwrap_or(false)
+        speech_enabled(&cfg)
     }
 
     pub fn voice_settings_set(&self, patch: &Map<String, Value>) -> Result<Value, String> {
@@ -1501,7 +1531,10 @@ impl VoiceRuntime {
             clean.insert("muted".to_string(), Value::Bool(m));
         }
         if !clean.is_empty() {
-            let _ = merge_coordinator_config_at(&self.config_path, &clean)?;
+            let merged = merge_coordinator_config_at(&self.config_path, &clean)?;
+            if clean.contains_key("speak_replies") || clean.contains_key("muted") {
+                self.prepare_thinker(&merged);
+            }
             if let Some(v) = clean.get("tts_voice").and_then(|x| x.as_str()) {
                 let mut fr_guard = self.fast_reply.write().unwrap_or_else(|e| e.into_inner());
                 let mut next_cfg = fr_guard.config.clone();

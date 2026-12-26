@@ -2176,7 +2176,6 @@ pub struct DaemonState {
     actual_http_port: RwLock<u16>,
     engines: NativeEngines,
     inner: Arc<RwLock<InnerState>>,
-    litert_coreai: Arc<crate::litert_coreai::LiteRtHandle>,
     first_words: crate::voice::first_words::FirstWords,
     tts_echo: Arc<crate::voice::own_voice_echo::TtsEchoTracker>,
     voice_runtime: Arc<crate::voice::VoiceRuntime>,
@@ -2352,7 +2351,6 @@ impl DaemonState {
                 active_profile_id: init_active_profile,
                 voice_gate_enabled: init_voice_gate,
             })),
-            litert_coreai: Arc::new(crate::litert_coreai::LiteRtHandle::discover()),
             first_words: Default::default(),
             tts_echo: Arc::clone(&tts_echo),
             voice_runtime: Arc::new(crate::voice::VoiceRuntime::new_with_config_path(
@@ -2392,7 +2390,7 @@ impl DaemonState {
     }
 
     pub fn litert_coreai(&self) -> &Arc<crate::litert_coreai::LiteRtHandle> {
-        &self.litert_coreai
+        &self.voice_runtime.this_mac
     }
 
     pub fn voice_runtime(&self) -> &Arc<crate::voice::VoiceRuntime> {
@@ -2785,7 +2783,7 @@ impl DaemonState {
             "socket_path": self.config.socket_path.display().to_string(),
             "native_engines": self.engines.summary(),
             "voice_runtime": self.voice_runtime.readiness_summary(),
-            "coreai_npu": self.litert_coreai.status_json(),
+            "coreai_npu": self.litert_coreai().status_json(),
         })
     }
 
@@ -2803,7 +2801,7 @@ impl DaemonState {
             "http_port": self.http_port(),
             "native_engines": self.engines.summary(),
             "voice_runtime": self.voice_runtime.readiness_summary(),
-            "coreai_npu": self.litert_coreai.status_json(),
+            "coreai_npu": self.litert_coreai().status_json(),
         })
     }
 

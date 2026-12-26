@@ -23,6 +23,7 @@ use std::fs;
 use std::os::raw::{c_char, c_int, c_void};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -1317,6 +1318,7 @@ pub struct LiteRtHandle {
     rediscover: bool,
     ready: OnceLock<LiteRtPaths>,
     last_probe: Mutex<Option<Instant>>,
+    preparing: AtomicBool,
     inner: Mutex<HandleInner>,
     status: Arc<Mutex<LiteRtStatus>>,
 }
@@ -1348,6 +1350,7 @@ impl LiteRtHandle {
             rediscover: false,
             ready: OnceLock::new(),
             last_probe: Mutex::new(None),
+            preparing: AtomicBool::new(false),
             inner: Mutex::new(HandleInner {
                 tx: None,
                 thread: None,
@@ -1563,6 +1566,20 @@ impl LiteRtHandle {
         Ok(tx)
     }
 
+    /// Even discovery happens off the startup/settings thread. The same worker
+    /// serializes the load with a question that comes in while it is starting.
+    pub(crate) fn prepare(self: &Arc<Self>) {
+        if self.status().loaded || self.preparing.swap(true, Ordering::AcqRel) { return; }
+        let model = Arc::clone(self);
+        let started = thread::Builder::new().name("xdive-prepare-voice".into()).spawn(move || {
+            if model.is_available() && model.warm().is_err() {
+                eprintln!("[voice] background model load failed");
+            }
+            model.preparing.store(false, Ordering::Release);
+        });
+        if started.is_err() { self.preparing.store(false, Ordering::Release); }
+    }
+
     /// Explicitly load the engine on the worker thread and return warm-boot duration in ms.
     pub fn warm(&self) -> Result<f64, String> {
         let tx = self.ensure_worker()?;
@@ -1654,6 +1671,10 @@ impl LiteRtHandle {
 
     /// Generate text via a fresh CoreAI conversation and wait for stream completion.
     pub fn generate_text(&self, prompt: &str, max_output_tokens: i32) -> Result<String, String> {
+        self.generate_with_progress(prompt, max_output_tokens, || {})
+    }
+
+    pub(crate) fn generate_with_progress(&self, prompt: &str, max_output_tokens: i32, waiting: impl FnOnce()) -> Result<String, String> {
         let tx = self.ensure_worker()?;
         let (reply, rx) = mpsc::channel();
         tx.send(WorkerCmd::GenerateText {
@@ -1663,11 +1684,31 @@ impl LiteRtHandle {
             reply,
         })
         .map_err(|_| "LiteRT worker thread stopped".to_string())?;
-        let (text, _ms) = rx
-            .recv()
-            .map_err(|_| "LiteRT worker dropped reply".to_string())??;
-        Ok(text)
+        wait_for_text(rx, Duration::from_millis(700), || {
+            if !self.status().loaded { waiting(); }
+        })
     }
+}
+
+fn wait_for_text(rx: mpsc::Receiver<Result<(String, f64), String>>, after: Duration, waiting: impl FnOnce()) -> Result<String, String> {
+    let result = match rx.recv_timeout(after) {
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            waiting();
+            rx.recv_timeout(Duration::from_secs(100))
+        }
+        other => other,
+    };
+    result.map_err(|why| format!("Voice worker: {why}"))?.map(|(text, _)| text)
+}
+
+#[test]
+fn a_slow_start_gets_one_update_then_the_original_answer() {
+    let (tx, rx) = mpsc::channel();
+    let answer = wait_for_text(rx, Duration::ZERO, || tx.send(Ok(("Ready".into(), 1.0))).unwrap());
+    assert_eq!(answer.as_deref(), Ok("Ready"));
+    let (tx, rx) = mpsc::channel();
+    tx.send(Ok(("Already awake".into(), 1.0))).unwrap();
+    assert!(wait_for_text(rx, Duration::ZERO, || panic!("already answered")).is_ok());
 }
 
 impl Drop for LiteRtHandle {
