@@ -538,13 +538,13 @@ struct ProfileTriggersSettingsSection: View {
     private func triggerEditorRow(isNew: Bool, itemID: String?) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
-                ScreenLookTextField(placeholder: "Name (e.g. Float bar)", text: $draftLabel)
+                ScreenLookTextField(placeholder: "Name", text: $draftLabel)
                 ScreenLookTextField(placeholder: "Input (e.g. Voice phrase)", text: $draftModality)
                     .frame(width: 156)
             }
             HStack(spacing: 8) {
                 ScreenLookTextField(
-                    placeholder: isSoundModality ? "Sound name (e.g. Single snap)" : "When (e.g. Float bar)",
+                    placeholder: isSoundModality ? "Sound name (e.g. Single snap)" : "What you say or do",
                     text: $draftKey
                 )
                 ScreenLookTextField(placeholder: "Action", text: $draftOperation)

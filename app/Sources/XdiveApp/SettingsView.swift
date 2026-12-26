@@ -1851,6 +1851,10 @@ struct SettingsSidebarProfileRow: View {
     let selected: Bool
     let action: () -> Void
 
+    private var voiceStatus: String {
+        profile.voiceSignature.completed ? "Your voice is set up" : "Your voice isn't set up"
+    }
+
     var body: some View {
         SettingsSidebarRow(selected: selected, cornerInset: SettingsMetrics.sidebarProfileRowCornerInset, action: action) {
             HStack(spacing: 10) {
@@ -1861,10 +1865,12 @@ struct SettingsSidebarProfileRow: View {
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(P.ink)
                         .lineLimit(1)
-                    Text(profile.voiceSignature.completed ? "Your voice is set up" : "Your voice isn't set up")
+                    Text(voiceStatus)
                         .font(.system(size: 10.5))
                         .foregroundStyle(P.ink3)
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 4)
                 Image(systemName: "chevron.right")
@@ -1872,7 +1878,7 @@ struct SettingsSidebarProfileRow: View {
                     .foregroundStyle(P.ink3)
             }
         }
-        .accessibilityLabel("\(profile.active ? "Active profile" : "Profile"): \(profile.name). Open Profiles settings.")
+        .accessibilityLabel("\(profile.active ? "Active profile" : "Profile"): \(profile.name). \(voiceStatus). Open Profiles settings.")
     }
 }
 
