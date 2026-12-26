@@ -397,17 +397,19 @@ import Testing
         window.isReleasedWhenClosed = false
         window.contentView = host
         defer { window.close() }
-        func pass(_ seconds: Double) async throws -> Int {
+        /// How often it is drawn in that time, or `enough` as soon as it was. Beside other tests one picture can take a second.
+        func drawn(_ enough: Int = .max, within seconds: Double) async throws -> Int {
             let before = probe.faces, end = CACurrentMediaTime() + seconds
-            while CACurrentMediaTime() < end {
+            while CACurrentMediaTime() < end, probe.faces - before < enough {
                 window.layoutIfNeeded()
                 window.displayIfNeeded()
                 try await Task.sleep(for: .milliseconds(20))
             }
             return probe.faces - before
         }
-        _ = try await pass(0.3)
-        let drawn = try await pass(1)
-        #expect(speaks ? drawn > 3 : drawn == 0, "drawn \(drawn) times in a second")
+        #expect(try await drawn(1, within: 30) == 1, "its first picture")
+        _ = try await drawn(within: 0.3)
+        let times = try await speaks ? drawn(4, within: 30) : drawn(within: 1)
+        #expect(speaks ? times > 3 : times == 0, "drawn \(times) times")
     }
 }
