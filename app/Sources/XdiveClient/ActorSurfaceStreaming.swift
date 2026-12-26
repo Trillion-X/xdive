@@ -899,7 +899,12 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
                 onEnded: onEnded
             )
 
-            safe?.gate.getNewer = { [weak adapter] in Task { await adapter?.getNewer(filter, config) } }
+            safe?.gate.getNewer = { [weak adapter] isOver in
+                Task {
+                    await adapter?.getNewer(filter, config)
+                    isOver()
+                }
+            }
 
             let stream = SCStream(filter: filter, configuration: config, delegate: adapter)
             try stream.addStreamOutput(adapter, type: .screen, sampleHandlerQueue: queue)
@@ -1118,7 +1123,12 @@ public final class ScreenCaptureKitSurfaceBackend: ActorSurfaceCaptureBackend, A
 
         do {
             let stream = SCStream(filter: filter, configuration: config, delegate: adapter)
-            safe?.gate.getNewer = { [weak adapter] in Task { await adapter?.getNewer(shareState.current().filter, config) } }
+            safe?.gate.getNewer = { [weak adapter] isOver in
+                Task {
+                    await adapter?.getNewer(shareState.current().filter, config)
+                    isOver()
+                }
+            }
             shareState.follow = { [weak adapter, weak stream] in
                 guard let adapter, let stream else { return }
                 if let why = await Self.updateShareFilter(stream: stream, displayID: displayID, ownProcessID: me, last: shareState) { return adapter.end(why) }

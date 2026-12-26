@@ -89,10 +89,12 @@ final class PictureGate {
     var pass: (Picture, _ cover: [LiveArea]) -> Void = { _, _ in }
     /// A picture that nobody will see, so nobody knows what changed in it.
     var lost: () -> Void = {}
-    /// Takes a picture of how it looks now and brings it here. By itself none comes while nothing changes.
-    var getNewer: (() -> Void)?
-    /// How long one that comes by itself is waited for, and how soon it is asked for once more.
-    static let newerAfter = 0.03, newerEvery = 0.1
+    /// Takes a picture of how it looks now and brings it here, and says when that is over. By itself none comes while nothing changes.
+    var getNewer: ((_ isOver: @escaping @Sendable () -> Void) -> Void)?
+    /// How long one that comes by itself is waited for, how soon it is asked for once more, and when one that never came is given up. On a
+    /// busy Mac one takes seconds. Asked for more meanwhile, dozens of whole pictures were in the making at once.
+    static let newerAfter = 0.03, newerEvery = 0.1, newerAtMost = 5.0
+    private var getsNewerSince: Double?
     var now: () -> Double = { ProcessInfo.processInfo.systemUptime }
     var beside = DispatchQueue(label: "ai.xdive.what-to-hide", qos: .userInteractive)
 
@@ -201,7 +203,13 @@ final class PictureGate {
             guard let self else { return }
             self.waitsForNewer = false
             guard self.dropped != nil else { return }
-            self.getNewer?()
+            let asked = self.now()
+            if self.getsNewerSince.map({ asked - $0 >= Self.newerAtMost }) ?? true, let getNewer = self.getNewer {
+                self.getsNewerSince = asked
+                getNewer { [weak self, queue = self.queue] in
+                    queue.async { if self?.getsNewerSince == asked { self?.getsNewerSince = nil } }
+                }
+            }
             self.wait(Self.newerEvery)
         }
     }

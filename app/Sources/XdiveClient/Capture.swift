@@ -322,7 +322,10 @@ public final class ScreenCapturer: NSObject, SCStreamOutput, SCStreamDelegate, @
         let gate = PictureGate(queue: queue, ask: { [weak self] in self?.whatToHide($0, $1, $2) ?? .init(found: .hold(.focusedUnknown)) },
                                fields: { [weak self] in self?.fields(of: $0.verdict) })
         gate.bound = { [weak self] in self?.bound }
-        gate.getNewer = { [weak self] in self?.takeSnapshot { _ in true } }
+        gate.getNewer = { [weak self] isOver in
+            self?.takeSnapshot { _ in true }  // never two at once
+            isOver()
+        }
         gate.mayShow = { [weak self] in
             guard let self, !self.stopped else { return false }
             return self.bound.map(self.boundAlive) ?? !self.options.guardsFrames

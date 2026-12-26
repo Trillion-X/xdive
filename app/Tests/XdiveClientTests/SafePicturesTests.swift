@@ -50,6 +50,7 @@ import Testing
         var windows: [pid_t: [PictureGate.Window]] = [:]
         var moment = PictureGate.Moment(front: 42, isSecret: false)
         var before: UInt64 = 0, now = 100.0, shown = 0.0, leavesOut = false, newer = 0
+        var newerComes = true, isOver: (() -> Void)?
         /// Where a shared window is, each time somebody asks. The last one stays.
         var frames = [CGRect(x: 100, y: 50, width: 64, height: 40)]
         var asked: [SecureFieldMask.Scope] = [], got: [CVPixelBuffer] = []
@@ -66,7 +67,11 @@ import Testing
                                     display: { _ in SafePicturesTests.area }, isFromBefore: { [weak self] in $0 < self?.before ?? 0 },
                                     onPicture: { [weak self] in self?.got.append($0) })
             safe.gate.beside = beside
-            safe.gate.getNewer = { [weak self] in self?.newer += 1 }
+            safe.gate.getNewer = { [weak self] isOver in
+                self?.newer += 1
+                self?.isOver = isOver
+                if self?.newerComes == true { isOver() }
+            }
             safe.gate.rests = 1_000_000
             safe.gate.now = { [weak self] in self?.now ?? 0 }
             safe.gate.moment = { [weak self] in self?.moment ?? .init(front: nil, isSecret: false) }
@@ -146,6 +151,23 @@ import Testing
         road.found.isTooOld = false
         #expect(road.take(at: 4) == nil, "one that took longer than the one after it")
         #expect(Self.light(try #require(road.take(picture, at: 6)))[20][20] == 16)
+    }
+
+    /// On a busy Mac a new picture takes seconds. One was asked for every tenth of a second all the same, and memory grew to a gigabyte.
+    @Test func whileANewerPictureIsOnItsWayNoOtherOneIsAskedFor() {
+        let road = Road()
+        (road.found, road.found.isTooOld, road.newerComes) = (.mask([Self.field]), true, false)
+        func newer(_ enough: Int) -> Int {
+            for _ in 0..<60 where road.queue.sync(execute: { road.newer }) < enough { Thread.sleep(forTimeInterval: 0.01) }
+            return road.queue.sync { road.newer }
+        }
+        #expect(road.take(at: 5) == nil)
+        #expect(newer(2) == 1, "the first one isn't there yet")
+        road.queue.sync { road.isOver }?()
+        #expect(newer(2) == 2, "it brought nothing that may be seen, so one more")
+        // One that never comes doesn't end it.
+        road.queue.sync { road.now += PictureGate.newerAtMost }
+        #expect(newer(3) == 3)
     }
 
     @Test func whileASecretIsTypedNobodyKnowsWhereThatAppIsBlack() throws {

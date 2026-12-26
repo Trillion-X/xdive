@@ -545,7 +545,10 @@ import Testing
         let road = Road(), asked = DispatchSemaphore(value: 0)
         road.take()
         road.settle()
-        road.pictures.gate.getNewer = { asked.signal() }
+        road.pictures.gate.getNewer = { isOver in
+            asked.signal()
+            isOver()
+        }
         (road.found.servesOnce, road.found.isTooOld) = (true, true)
         road.now += 0.2
         road.take(changed: [LiveArea(x: 0, y: 0, w: 8, h: 8)])
