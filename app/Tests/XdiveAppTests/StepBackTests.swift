@@ -119,6 +119,42 @@ import XdiveCore
         await day.until("nothing is looked at any more") { day.mac.running == 0 && day.running == 0 }
     }
 
+    /// A tour opens the room for a moment, to show it. That isn't their own visit, also not once it has flown home: then it is their turn.
+    /// When they hold the keys before that, they are there themselves.
+    @Test func whatATourShowsYouIsNotYourOwnVisit() async {
+        let day = Day(["Nova"]), keys: NSEvent.ModifierFlags = [.control, .option, .command]
+        var held: NSEvent.ModifierFlags = .capsLock
+        let tour = TourInApp(state: day.state, icon: { nil }, click: {}, popover: { nil }, room: { day.step }, held: { held }) {}
+        /// How often they have been in the room themselves, once this is so.
+        func visits(once what: String, _ isSo: () -> Bool) async -> TourFact? {
+            await day.until(what, isSo)
+            return tour.facts["was_in_the_room"]
+        }
+        tour.begins()
+        tour.visit(true)
+        let shown = await visits(once: "the tour shows you the room") { day.room }
+        tour.visit(false)
+        #expect(shown == .number(0) && tour.isVisit, "it stays the tour's until the room has closed")
+        let after = await visits(once: "you are home again") { day.isHome }
+        #expect(after == .number(0) && !tour.isVisit, "now it is your turn")
+        held = keys
+        day.step.keysDown()
+        _ = await visits(once: "you are in the room") { day.room }
+        try? await Task.sleep(for: .milliseconds(200)) // Longer than a short press.
+        held = []
+        day.step.keysUp()
+        let yours = await visits(once: "you are home") { day.isHome }
+        #expect(yours == .number(1))
+        tour.begins()
+        tour.visit(true)
+        _ = await visits(once: "the tour shows it once more") { day.room }
+        held = keys
+        #expect(tour.facts["was_in_the_room"] == .number(0) && !tour.isVisit, "you have taken over")
+        day.step.goHome()
+        let both = await visits(once: "you are home from there") { day.isHome }
+        #expect(both == .number(1))
+    }
+
     @Test func aShortPressStaysUntilYouPressAgain() async {
         let day = Day(["Nova"])
         day.step.keysDown()

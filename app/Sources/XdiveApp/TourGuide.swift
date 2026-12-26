@@ -89,6 +89,8 @@ enum TourFact: Equatable, Sendable {
     func something() async -> HandThing?
     /// The room opens as with its keys, and closes again. It doesn't count as the person's own visit.
     func visit(_ isOpen: Bool)
+    /// It is open for that, or still flies home.
+    var isVisit: Bool { get }
     /// The keycaps of a shortcut, and which modifiers are down now.
     func keys(_ shortcut: String) -> [String]
     var held: NSEvent.ModifierFlags { get }
@@ -196,6 +198,7 @@ enum TourFact: Equatable, Sendable {
         (step, self.isLast, thing, shape, seen, reads, told) = (next, isLast, nil, nil, now, nil, nil)
         (isActing, aims, acted, brought, came, hasOpened, isAsked, goesOn) = (false, nil, nil, nil, nil, false, false, false)
         (stage.says, who) = (nil, nil)  // what was said goes with what it was about
+        pointer.say(nil)
         world.begins()
         pointer.show(true)
         if next.keys != nil, !world.isListening { shows(next) }
@@ -251,7 +254,7 @@ enum TourFact: Equatable, Sendable {
         pointer.stopDrawing()
         // Whoever holds the keys now is in the room by themselves.
         if step?.keys == "room", example?.at == .shows, down.isEmpty { world.visit(false) }
-        example = nil
+        (example, way) = (nil, [])
         stage.down = []
         clear()
     }
@@ -388,7 +391,7 @@ enum TourFact: Equatable, Sendable {
             Task { await self.act(act, on: target, in: step) }
             return
         }
-        guard example == nil || example?.at == .done, step.target == nil || shape != nil || isMissing else { return }
+        guard example == nil || example?.at == .done, !world.isVisit, step.target == nil || shape != nil || isMissing else { return }
         // First what comes of its press, then the words.
         if let acted, step.act?.does == .press, brought == nil, now - acted <= look.seconds.brings { return }
         reads = reads ?? now

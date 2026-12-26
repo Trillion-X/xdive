@@ -303,6 +303,28 @@ import XdiveCore
         #expect(run.pointer.card?.held.count == 1 && run.world.did.count == 2, "and it shows it once")
     }
 
+    /// The step before ended by day, with its card at the cursor. The card goes with that step, the cursor comes to the big keys, and nothing
+    /// is said while the room is open or still flies home.
+    @Test func nothingIsSaidWhileItShowsThemTheRoom() async throws {
+        guard !Theme.Motion.reduce else { return }
+        let run = Run([Self.circle, Self.room]), both = ["open the room", "close the room"]
+        (run.world.thing, run.world.flies) = (Self.photo, true)
+        try await run.begin()
+        for _ in 0..<200 where run.pointer.card == nil { await run.pass(0.1) }
+        #expect(run.pointer.card?.id == "circle", "it is day, and their turn")
+        var said: Set<String> = []
+        run.onFrame = { [unowned run] in if run.guide.step?.id == "room", let card = run.said { said.insert(card.title) } }
+        run.world.facts["circled"] = .number(1)
+        for _ in 0..<60 where run.world.did.isEmpty { await run.pass(0.1) }
+        let last = try #require(run.guide.stage.places.key(2, of: 3)), tip = run.pointer.glide.current
+        #expect(last.insetBy(dx: -4, dy: -4).contains(tip), "it stands at the last of the keys: \(tip), \(last)")
+        await run.pass(look.seconds.visits + 1)
+        #expect(run.world.did == both && said.isEmpty, "it still flies home: \(said)")
+        run.world.isVisit = false
+        await run.pass(1)
+        #expect(said == ["This is room."] && run.guide.stage.says != nil)
+    }
+
     /// The dark is gone the moment somebody tries the keys, also in the middle of being shown them.
     @Test func whoTriesTheKeysSeesTheirScreen() async throws {
         let run = Run([Self.room])

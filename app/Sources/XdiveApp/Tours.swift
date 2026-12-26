@@ -117,20 +117,22 @@ struct ToursSection: View {
     private let state: AppState
     private let click: () -> Void, opens: () -> Void
     private let room: () -> StepBack?
+    private let flags: () -> NSEvent.ModifierFlags
     private let controls = OwnControls()
     private let cursorLook: CursorLook = MacLook.current.rows()
     private var found: (target: Tour.Target, control: OwnControls.Control)?
     /// The card of the cursor a step means.
     private var card: LitThing?
-    /// xdive itself has opened the room, to show it.
-    private var isVisit = false
+    /// xdive itself has opened the room, to show it, and it hasn't closed again yet.
+    private(set) var isVisit = false
     /// What was there when the step began, for what counts since then.
     private var before = (wrote: 0, drew: 0, circled: 0, rooms: 0, says: [String: String]())
     private var circled = 0, hadRings = false, rooms = 0, wasInRoom = false, front: pid_t?
 
     /// `click`: on the icon. `opens`: opens the popover, which holds every screen a tour may point at.
-    init(state: AppState, icon: @escaping () -> CGRect?, click: @escaping () -> Void, popover: @escaping () -> NSWindow?, room: @escaping () -> StepBack?, opens: @escaping () -> Void) {
-        (self.state, self.click, self.room, self.opens) = (state, click, room, opens)
+    init(state: AppState, icon: @escaping () -> CGRect?, click: @escaping () -> Void, popover: @escaping () -> NSWindow?, room: @escaping () -> StepBack?,
+         held flags: @escaping () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }, opens: @escaping () -> Void) {
+        (self.state, self.click, self.room, self.flags, self.opens) = (state, click, room, flags, opens)
         super.init(icon: icon, popover: popover)
         controls.read(true)
     }
@@ -155,8 +157,8 @@ struct ToursSection: View {
     var facts: [String: TourFact] {
         let isCircled = !state.overlay.hand.rings.isEmpty, isInRoom = room()?.isOpen == true
         if hadRings, !isCircled { circled += 1 }  // it was answered, and the ring went
-        if isInRoom, !held.isEmpty { isVisit = false }  // they hold the keys now, so they are there themselves
-        if wasInRoom, !isInRoom { (rooms, isVisit) = (rooms + (isVisit ? 0 : 1), false) }
+        if isInRoom, !GuideCard.down(held).isEmpty { isVisit = false }  // they hold the keys now, so they are there themselves
+        if !isInRoom { (rooms, isVisit) = (rooms + (wasInRoom && !isVisit ? 1 : 0), false) }
         (hadRings, wasInRoom) = (isCircled, isInRoom)
         let ais = cursors.filter { $0.whose == nil }, share = state.surfaceShare
         return [
@@ -259,11 +261,11 @@ struct ToursSection: View {
 
     func visit(_ isOpen: Bool) {
         guard let room = room(), room.isOpen != isOpen else { return }
-        isVisit = isOpen
+        if isOpen { isVisit = true }  // and it stays that until the room has closed: it flies home first
         if isOpen { room.open() } else { room.goHome() }
     }
 
-    var held: NSEvent.ModifierFlags { NSEvent.modifierFlags }
+    var held: NSEvent.ModifierFlags { flags() }
     func keys(_ shortcut: String) -> [String] {
         switch shortcut {
         case "talk": state.companion.talk.keyCaps
