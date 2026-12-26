@@ -848,9 +848,7 @@ final class AppState: ObservableObject {
     /// Lightweight room transcript feed (user messages steered to peers + peer replies).
     @Published var coordinatorMessages: [CoordinatorChatMessage] = []
     /// True while voice was actively heard for the current utterance.
-    @Published var heardVoiceActive: Bool = false {
-        didSet { overlay.model.heardVoiceActive = heardVoiceActive }
-    }
+    @Published var heardVoiceActive: Bool = false
     @Published var lastHeardUtterance: String? = nil
     /// Live partial user spoken transcript shown emanating softly above the voice wavelength bar.
     @Published var liveVoicePartialText: String = ""

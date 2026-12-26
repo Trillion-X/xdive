@@ -2573,6 +2573,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "by": {
+          "type": "string",
+          "description": "The chat or connection that owns this event, absent for xdive itself."
+        },
         "label": {
           "type": "string",
           "description": "\"Listening\" is the resting label: the brain sends it between tasks whether or not the client's microphone is open, and a client drops its pending commands and releases held input on it (as on \"Paused\"). A client shows it as listening only while its microphone is capturing, and as idle otherwise.",
@@ -3368,6 +3372,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "by": {
+          "type": "string",
+          "description": "The chat or connection that owns this event, absent for xdive itself."
+        },
         "cmd_id": {
           "type": "string"
         },
@@ -3631,6 +3639,10 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "by": {
+          "type": "string",
+          "description": "The chat or connection that owns this event, absent for xdive itself."
+        },
         "task_id": {
           "type": [
             "integer",

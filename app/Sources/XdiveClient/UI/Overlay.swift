@@ -481,10 +481,9 @@ struct OverlayRootView: View {
 
     func local(_ p: CGPoint) -> CGPoint { CGPoint(x: p.x - origin.x, y: p.y - origin.y) }
 
-    /// Listening and Paused present ONE unified, serene floating capsule on screen (never stacking
-    /// a duplicate floating orb or circular pause icon above the pill). Other active/resting states show the single companion.
+    /// The companion points when idle. A status or question stands on its own.
     static func showsBuddyOrb(state: BuddyState, hasConfirm: Bool) -> Bool {
-        !((state == .listening || state == .paused) && !hasConfirm)
+        state == .idle && !hasConfirm
     }
 
     /// The floating companion pill is smoothly draggable in every visible pill state (including Paused).
@@ -878,7 +877,7 @@ struct PillContent: View {
 
     var body: some View {
         Group {
-            if model.state == .listening || model.state == .paused || (model.state != .idle && !model.labelText.isEmpty) {
+            if model.state != .idle && model.confirm == nil {
                 LabelPill(
                     state: model.state,
                     text: model.labelText.isEmpty && model.state == .paused ? "Paused" : model.labelText,
@@ -886,9 +885,9 @@ struct PillContent: View {
                     micLevel: model.micLevel,
                     micBands: model.micBands,
                     audioMeter: model.audioMeter,
+                    actor: model.labelActor,
                     speakerName: model.activeSpeakerName,
                     speakerVerified: model.activeSpeakerVerified,
-                    heardVoiceActive: model.heardVoiceActive,
                     onStop: { model.onStop?() },
                     onResume: { model.onResume?() }
                 )

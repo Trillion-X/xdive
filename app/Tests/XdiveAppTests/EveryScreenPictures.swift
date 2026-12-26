@@ -366,9 +366,9 @@ struct EveryScreenPictures {
         // What the companion shows at the foot of the screen, on something like a desktop.
         let desk = LinearGradient(colors: [Color(red: 0.55, green: 0.65, blue: 0.75), Color(red: 0.83, green: 0.78, blue: 0.7)], startPoint: .top, endPoint: .bottom)
         for (name, buddy, words) in [("listening", BuddyState.listening, "Find the invoice from"), ("paused", .paused, ""), ("thinking", .thinking, ""), ("working", .working, "Opening Mail"),
-                                     ("error", .error, "The page didn't answer"), ("done", .done, "Done")] as [(String, BuddyState, String)] {
+                                     ("error", .error, "The page didn't answer"), ("done", .done, "The edit is cut")] as [(String, BuddyState, String)] {
             let model = BuddyModel()
-            model.set(state: buddy, text: words)
+            model.set(state: buddy, text: words, actor: [.working, .thinking, .done, .error].contains(buddy) ? Self.ada : nil)
             if buddy == .listening { model.micLevel = 0.5 }
             try await draw("screen-overlay--\(name)", .none, size: CGSize(width: 560, height: 220)) {
                 VStack(spacing: 8) {

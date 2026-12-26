@@ -1310,6 +1310,11 @@ public final class ClientSession {
 
     // MARK: - Incoming
 
+    private func owner(of by: String?) -> ActorSeen? {
+        guard let by, !by.isEmpty, by != "xdive", let overlay else { return nil }
+        return MainActor.assumeIsolated { overlay.cursors.actors.first { $0.goes(by: by) } }
+    }
+
     func handle(_ env: Envelope) {
         // Before the brain is verified only session.created counts: no
         // command, AX query or confirmation from it runs.
@@ -1346,7 +1351,7 @@ public final class ClientSession {
                     halt(nack: nil)
                 }
                 let label = staysListening?() == true && ["Thinking", "Working", "Idle"].contains(l.label) ? "Listening" : l.label
-                overlay?.model.setLabel(Self.shownLabel(label, microphoneOpen: microphoneCapturing), detail: l.detail)
+                overlay?.model.setLabel(Self.shownLabel(label, microphoneOpen: microphoneCapturing), detail: l.detail, actor: owner(of: l.by))
                 events.label(l)
             }
         case EventType.inputAudioEnded:
@@ -1419,7 +1424,7 @@ public final class ClientSession {
                 // Blocked, or allowed and then not sent after all (stale target,
                 // repeat guard): no click comes, so the Drop goes back now.
                 if s.outcome == "block" || s.withdrawn == true { overlay?.model.cancelPreview() }
-                if s.outcome == "block" { overlay?.model.showError(s.reason ?? "Blocked for safety") }  // showError fits it in 40
+                if s.outcome == "block" { overlay?.model.showError(s.reason ?? "Blocked for safety", actor: owner(of: s.by)) }  // showError fits it in 40
             }
         case EventType.confirmRequest:
             guard !takeoverPending else { return }
@@ -1432,7 +1437,7 @@ public final class ClientSession {
             if let s = try? env.payload(SayEvent.self) { say(s.text) }
         case EventType.taskUpdated:
             if let t = try? env.payload(TaskUpdated.self) {
-                if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done) }
+                if t.state == "done", overlay?.model.state != .error { overlay?.model.set(state: .done, actor: owner(of: t.by)) }
                 events.task(t)
             }
         case EventType.watchLink:

@@ -207,7 +207,7 @@ impl ComputerRpcHub {
         if answer != Some(true) {
             say("confirm.withdrawn", json!({ "confirm_id": asked }));
         }
-        self.tell_app("computer.label.updated", json!({ "label": "Working" }));
+        self.tell_app("computer.label.updated", json!({ "label": "Working", "by": whose }));
         answer
     }
 

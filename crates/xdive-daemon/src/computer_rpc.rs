@@ -941,7 +941,7 @@ impl ComputerRpcHub {
             let _ = tx.send(make_rpc_envelope(
                 "computer.label.updated",
                 Some(sid),
-                json!({ "label": "Thinking" }),
+                json!({ "label": "Thinking", "by": shown_as(state, &who(req)) }),
             ));
         }
 

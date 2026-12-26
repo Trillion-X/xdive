@@ -544,7 +544,7 @@ impl Call<'_> {
             reason = format!("your rule: {rule}");
         }
 
-        let finished = |outcome: &str, reason: &str| json!({ "cmd_id": id, "outcome": outcome, "risk": risk, "reason": reason, "withdrawn": outcome == "block" && [DECLINED, NOBODY_ANSWERED].contains(&reason) });
+        let finished = |outcome: &str, reason: &str| json!({ "by": shown_as(self.state, &self.who), "cmd_id": id, "outcome": outcome, "risk": risk, "reason": reason, "withdrawn": outcome == "block" && [DECLINED, NOBODY_ANSWERED].contains(&reason) });
         if action == "deny" {
             self.tell("computer.safety.finished", finished("block", &reason));
             return Ok(Some(Did::not(format!("blocked: {reason}"))));

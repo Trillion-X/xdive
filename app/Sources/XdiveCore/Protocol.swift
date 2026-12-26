@@ -1323,6 +1323,7 @@ public struct AgentName: Codable, Equatable, Sendable {
 }
 
 public struct LabelUpdated: Codable, Equatable, Sendable {
+    public var by: String?
     public var label: String
     public var detail: String?
     public init(label: String, detail: String? = nil) {
@@ -1397,6 +1398,7 @@ public struct CommandsEvent: Codable, Equatable, Sendable {
 }
 
 public struct SafetyEvent: Codable, Equatable, Sendable {
+    public var by: String?
     public var cmd_id: String
     public var risk: Double?
     public var outcome: String?
@@ -1500,6 +1502,7 @@ public struct WatchLink: Codable, Equatable, Sendable {
 }
 
 public struct TaskUpdated: Codable, Equatable, Sendable {
+    public var by: String?
     public var routine: RoutinePlan? = nil
     public var task_id: String
     public var state: String
@@ -1535,6 +1538,7 @@ public struct TaskUpdated: Codable, Equatable, Sendable {
         } else {
             notes = nil
         }
+        by = try? c.decode(String.self, forKey: .by)
         origin = try? c.decode(String.self, forKey: .origin)
         routine = try? c.decode(RoutinePlan.self, forKey: .routine)
     }

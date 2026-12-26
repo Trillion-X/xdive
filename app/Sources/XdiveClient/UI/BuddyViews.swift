@@ -252,9 +252,9 @@ public struct LabelPill: View {
     public var micLevel: Double = 0
     public var micBands: [Double] = []
     public var audioMeter: AudioSignalMeter? = nil
+    public var actor: ActorSeen?
     public var speakerName: String? = nil
     public var speakerVerified: Bool = false
-    public var heardVoiceActive: Bool = false
     public var onStop: () -> Void
     public var onResume: (() -> Void)?
 
@@ -265,9 +265,9 @@ public struct LabelPill: View {
         micLevel: Double = 0,
         micBands: [Double] = [],
         audioMeter: AudioSignalMeter? = nil,
+        actor: ActorSeen? = nil,
         speakerName: String? = nil,
         speakerVerified: Bool = false,
-        heardVoiceActive: Bool = false,
         onStop: @escaping () -> Void,
         onResume: (() -> Void)? = nil
     ) {
@@ -277,17 +277,20 @@ public struct LabelPill: View {
         self.micLevel = micLevel
         self.micBands = micBands
         self.audioMeter = audioMeter
+        self.actor = actor
         self.speakerName = speakerName
         self.speakerVerified = speakerVerified
-        self.heardVoiceActive = heardVoiceActive
         self.onStop = onStop
         self.onResume = onResume
     }
 
-    private var resolvedText: String {
+    var resolvedText: String {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trimmed.isEmpty { return trimmed }
-        return state == .paused ? "Paused" : state.word
+        let line = trimmed.isEmpty ? state.word : trimmed
+        guard let actor else { return line }
+        let name = ActiveActors.shortName(for: actor.name)
+        let words = line.dropFirst().first?.isLowercase == true ? line.prefix(1).lowercased() + line.dropFirst() : line
+        return "\(name): \(words)"
     }
 
     public var body: some View {
@@ -305,11 +308,14 @@ public struct LabelPill: View {
         }()
 
         HStack(spacing: 8) {
+            if let actor {
+                LivingActorAvatar(actorId: actor.id, size: 20)
+            } else {
+                XdiveLogoShape().fill(Theme.Palette.ink).frame(width: 17, height: 17)
+            }
             if state == .listening {
                 if speakerVerified {
-                    Circle()
-                        .fill(Theme.Palette.landed)
-                        .frame(width: 6, height: 6)
+                    Image(systemName: "checkmark.seal.fill").foregroundStyle(Theme.Palette.landed)
                         .accessibilityLabel(speakerName.map { "Verified voice: \($0)" } ?? "Verified voice")
                 }
                 if let audioMeter {
@@ -326,17 +332,6 @@ public struct LabelPill: View {
                     .frame(width: 84, height: 22)
                 }
             } else {
-                HStack(spacing: 5) {
-                    Circle()
-                        .fill(state == .working || state == .thinking ? Theme.Palette.ink2 : state.dot)  // red says that something is wrong
-                        .frame(width: 6, height: 6)
-                    if heardVoiceActive || speakerVerified {
-                        Image(systemName: speakerVerified ? "checkmark.seal.fill" : "waveform")
-                            .font(.system(size: 9.5, weight: .semibold))
-                            .foregroundStyle(speakerVerified ? Theme.Palette.landed : Theme.Palette.canopy)
-                            .accessibilityHidden(true)
-                    }
-                }
                 labelText
             }
             if state == .paused {
@@ -372,11 +367,11 @@ public struct LabelPill: View {
         .contentShape(Capsule())
         .fixedSize()
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("xdive, \(resolvedText)")
+        .accessibilityLabel(actor == nil ? "xdive, \(resolvedText)" : resolvedText)
     }
 
     @ViewBuilder var labelText: some View {
-        let t = Text(resolvedText).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink)
+        let t = Text(verbatim: resolvedText).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1).frame(maxWidth: 350)
         if state == .thinking && !Theme.Motion.reduce {
             let phase = time.truncatingRemainder(dividingBy: 1.1) / 1.1
             t.overlay(
@@ -477,6 +472,7 @@ struct NoticePill: View {
 
     var body: some View {
         HStack(spacing: Theme.Space.s8) {
+            XdiveLogoShape().fill(Theme.Palette.ink).frame(width: 17, height: 17)
             Text(notice.text).font(Theme.Typography.label).foregroundStyle(Theme.Palette.ink).lineLimit(1)
             Button("Not now") { answer(false) }.buttonStyle(PillTextButton(color: Theme.Palette.ink2, filled: false))
             Button(notice.button) { answer(true) }.buttonStyle(PillTextButton(color: Theme.Palette.ink, filled: true))
