@@ -199,7 +199,8 @@ struct EveryScreenPictures {
         try await panel("menu-bar-popover--live", people: [listener]) { ($0.listening, $0.voiceCaptureMode, $0.overlay.model.micLevel) = (true, .liveDuplex, 0.5) }
         try await panel("floating-command-panel", arrow: false)
         try await panel("connection-notice--failed", people: []) { ($0.status, $0.brainNote) = (.unreachable("xdive isn't running"), "xdive isn't running") }
-        try await panel("connection-notice--port", people: []) { ($0.status, $0.brainNote) = (.unreachable("x"), BrainLaunch.foreignListenerNote(url: "ws://127.0.0.1:8765/v1/session")) }
+        try await panel("connection-notice--port", people: []) { ($0.status, $0.brainNote) = (.unreachable("x"), BrainLaunch.foreignListenerNote()) }
+        try await panel("connection-notice--named", people: []) { ($0.status, $0.brainNote) = (.unreachable("x"), BrainLaunch.foreignListenerNote(program: "Studio")) }
         try await panel("connection-notice--starting", people: [], waits: 1.2) { ($0.status, $0.brainNote) = (.connecting, "Starting xdive") }
         try await panel("talk-moved-notice") { $0.talkMovedNote = "Talk moved to Control and Option, because another app uses Option and Space." }
         try await panel("talk-moved-notice--taken") { $0.shortcutNote = "Another app uses Control and Option." }

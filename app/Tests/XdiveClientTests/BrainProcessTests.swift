@@ -123,6 +123,7 @@ import Testing
         var asked = false
         #expect(ensure(b, port: port, keys: { asked = true; return ["OPENROUTER_API_KEY": Self.syntheticKey] })
             == .alreadyRunning)
+        #expect(b.otherProgram?.isEmpty == false)
         #expect(!asked, "the Keychain must not even be read for a brain we did not start")
         #expect(!b.running && b.process == nil)
         // A remote brain: same.
@@ -150,8 +151,6 @@ import Testing
         #expect(BrainProcess.nextFreePort(after: 8765, count: 10) { $0 == 8776 } == nil, "never past the tenth")
         #expect(BrainProcess.nextFreePort(after: 65535, count: 10) { _ in true } == nil)
         #expect(BrainProcess.fallbackPorts == 10)
-        let why = BrainLaunch.portsTakenMessage(port: 8765, count: 10)
-        #expect(why.contains("Port 8765 and the next 10") && why.contains("lsof -nP -iTCP:8765") && why.contains(BrainLaunch.advanced))
     }
 
     @Test func aPlainListenerOrNothingIsNotAFreefallBrain() {

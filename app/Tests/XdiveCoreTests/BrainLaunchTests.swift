@@ -149,7 +149,7 @@ import Testing
                                     port: 8765, bundled: true).contains("Download xdive again"))
         #expect(BrainLaunch.explain(logTail: "code signature invalid",
                                     port: 8765, bundled: true).contains("Download xdive again"))
-        #expect(BrainLaunch.explain(logTail: "error: port 8765 is already in use.", port: 8765, bundled: true).hasPrefix("Port 8765"))
+        #expect(BrainLaunch.explain(logTail: "error: port 8765 is already in use.", port: 8765, bundled: true) == BrainLaunch.foreignListenerNote())
     }
 
     @Test func theBundledBrainGetsTheVoiceArgumentsToo() throws {
@@ -226,7 +226,7 @@ import Testing
 
     @Test func explainsCommonFailuresInPlainWords() {
         #expect(BrainLaunch.notInstalledMessage.contains("xdive-daemon"))
-        #expect(BrainLaunch.explain(logTail: "error: port 8765 is already in use.", port: 8765).hasPrefix("Port 8765 is taken"))
+        #expect(BrainLaunch.explain(logTail: "error: port 8765 is already in use.", port: 8765) == BrainLaunch.foreignListenerNote())
         #expect(BrainLaunch.explain(logTail: "PermissionError: ~/.xdive must be private (0700)", port: 1).contains("chmod 700"))
         #expect(BrainLaunch.explain(logTail: "boom\nValueError: bad provider\n\n", port: 1) == "xdive's service stopped: ValueError: bad provider")
         #expect(BrainLaunch.explain(logTail: "", port: 1).contains("brain.log"))

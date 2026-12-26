@@ -155,8 +155,9 @@ import Testing
         s.close()
     }
 
-    @Test func aForeignListenerNoteNamesThePortAndTheWayOut() {
-        let note = BrainLaunch.foreignListenerNote(url: "ws://127.0.0.1:8765/v1/session")
-        #expect(note.contains("port 8765") && note.contains(BrainLaunch.startsByItself))
+    @Test func aForeignListenerNoteNamesOnlyAKnownProgram() {
+        let note = BrainLaunch.foreignListenerNote()
+        #expect(note == "Another program is where xdive needs to be. Quit it, then try again.")
+        #expect(BrainLaunch.foreignListenerNote(program: "Studio") == "Another program is where xdive needs to be. Quit Studio, then try again.")
     }
 }

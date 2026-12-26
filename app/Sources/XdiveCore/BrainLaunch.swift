@@ -126,16 +126,9 @@ public enum BrainLaunch {
 
     /// What the app says when another program holds the port of the brain it
     /// would start. That program gets no session.
-    public static func foreignListenerNote(url: String) -> String {
-        let place = localEndpoint(url).map { "port \($0.port)" } ?? "xdive's port"
-        return "Another program uses \(place). Quit it. If it's yours, turn off \(startsByItself) in \(advanced)."
-    }
-
-    /// The brain URL's port and the next `count` are all held by other programs.
-    public static func portsTakenMessage(port: Int, count: Int) -> String {
-        "Port \(port) and the next \(count) are used by other programs, so xdive's service "
-            + "could not start. Quit one of them (to see which: lsof -nP -iTCP:\(port) -sTCP:LISTEN), "
-            + "or set another port in \(advanced)."
+    public static func foreignListenerNote(program: String? = nil) -> String {
+        let name = program?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return "Another program is where xdive needs to be. Quit \(name.isEmpty ? "it" : name), then try again."
     }
 
     /// What the app says when auto-start is on but the brain it started is
@@ -491,7 +484,7 @@ public enum BrainLaunch {
             return "xdive's service is damaged. Download xdive again and replace the app."
         }
         if t.contains("already in use") || t.contains("Address already in use") || t.contains("Errno 48") {
-            return "Port \(port) is taken by another program. Quit it, or set another port in \(advanced)."
+            return foreignListenerNote()
         }
         if t.contains("must be private") {
             return "The folder ~/.xdive is shared with other users. Run: chmod 700 ~/.xdive"

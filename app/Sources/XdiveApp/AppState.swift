@@ -1891,7 +1891,7 @@ final class AppState: ObservableObject {
                 // could be another user's process or a sandboxed app, so it
                 // gets no session. A brain the user runs
                 // on purpose works with "Start xdive's service by itself" off.
-                let why = BrainLaunch.foreignListenerNote(url: url.absoluteString)
+                let why = BrainLaunch.foreignListenerNote(program: self.brain.otherProgram)
                 self.brainNote = why
                 self.status = .unreachable(why)
                 self.failPending(why)

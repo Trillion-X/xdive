@@ -17,6 +17,8 @@ public final class BrainProcess {
         case failed(String)  // plain words for the UI
     }
 
+    /// Updated on the main queue with the matching launch outcome.
+    public private(set) var otherProgram: String?
     public private(set) var process: Process?
     public private(set) var args: [String] = []
     /// The command of the brain this object started last (nil before the first start).
@@ -141,6 +143,22 @@ public final class BrainProcess {
         return r == 0
     }
 
+    /// Only for an occupied local endpoint, on the launch queue. With more than one possible owner, name none.
+    static func listenerName(port: Int) -> String? {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
+        process.arguments = ["-nP", "+c", "0", "-a", "-iTCP:\(port)", "-sTCP:LISTEN", "-Fc"]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.environment = [:]
+        do { try process.run() } catch { return nil }
+        let data = output.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        let names = Set(String(decoding: data, as: UTF8.self).split(separator: "\n").filter { $0.first == "c" }.map { String($0.dropFirst()) })
+        return names.count == 1 ? names.first : nil
+    }
+
     /// Make sure a brain answers at `brainURL`. Starts one when the URL is
     /// local and nothing listens; restarts our own child when a key changed. `keys` (the Keychain read) is called only for
     /// a brain this object starts or already owns. Calls `done` on the main queue.
@@ -171,7 +189,8 @@ public final class BrainProcess {
             if Self.listening(host: ep.host, port: ep.port) {
                 if isXdiveBrain(ep.host, ep.port) {
                     // A xdive brain someone else runs: never given our keys.
-                    DispatchQueue.main.async { done(.alreadyRunning) }
+                    let name = Self.listenerName(port: ep.port)
+                    DispatchQueue.main.async { self.otherProgram = name; done(.alreadyRunning) }
                     return
                 }
                 // Another program holds the port (Docker Desktop, public #1048):
@@ -180,7 +199,7 @@ public final class BrainProcess {
                     !Self.listening(host: ep.host, port: $0)
                 }
                 guard let next else {
-                    let why = BrainLaunch.portsTakenMessage(port: ep.port, count: Self.fallbackPorts)
+                    let why = BrainLaunch.foreignListenerNote(program: Self.listenerName(port: ep.port))
                     DispatchQueue.main.async { done(.failed(why)) }
                     return
                 }
