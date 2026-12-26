@@ -1,0 +1,71 @@
+[
+  {
+    "name": "run",
+    "does": "Runs a program and gives back what it writes as it comes, then how it ended. For a line of shell, run the shell named under here.",
+    "takes": {
+      "type": "object",
+      "properties": {
+        "program": {"type": "string", "description": "Its name or full path."},
+        "args": {"type": "array", "items": {"type": "string"}, "description": "Each one as it is. No shell reads them."},
+        "folder": {"type": "string", "description": "Full path of the folder to start in."},
+        "input": {"type": "boolean", "description": "True keeps its input open for type. Otherwise it has none. Something big or not text goes through a file."}
+      },
+      "required": ["program"],
+      "additionalProperties": false
+    },
+    "gives": "Bytes named output and errors. When the program itself ends: {\"exit\": 0}, or {\"exit\": null, \"signal\": 9}. The answer goes on for as long as something it started still holds its output open.",
+    "example": {"program": "git", "args": ["status"]}
+  },
+  {
+    "name": "terminal",
+    "does": "Runs a program in a live terminal, such as a shell, an editor or anything that asks questions. Type into it with type.",
+    "takes": {
+      "type": "object",
+      "properties": {
+        "program": {"type": "string", "description": "Its name or full path."},
+        "args": {"type": "array", "items": {"type": "string"}},
+        "folder": {"type": "string", "description": "Full path of the folder to start in."},
+        "rows": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "columns": {"type": "integer", "minimum": 0, "maximum": 65535}
+      },
+      "required": ["program", "rows", "columns"],
+      "additionalProperties": false
+    },
+    "gives": "Bytes named output, exactly as a terminal gets them (xterm-256color), then how it ended.",
+    "example": {"program": "bash", "rows": 24, "columns": 80}
+  },
+  {
+    "name": "type",
+    "does": "Types into something this page started with run (and input true) or terminal.",
+    "takes": {
+      "type": "object",
+      "properties": {
+        "ask": {"type": "integer", "description": "The number of the ask that started it."},
+        "text": {"type": "string", "description": "A new line is \\r in a terminal, and \\u0003 is Control C."},
+        "end": {"type": "boolean", "description": "True: nothing more will come. In a terminal this is Control D."}
+      },
+      "required": ["ask"],
+      "additionalProperties": false
+    },
+    "gives": "Nothing. What it does shows in the first ask's answer.",
+    "example": {"ask": 7, "text": "ls\r"},
+    "at_once": true
+  },
+  {
+    "name": "resize",
+    "does": "Changes the size of a live terminal this page started.",
+    "takes": {
+      "type": "object",
+      "properties": {
+        "ask": {"type": "integer", "description": "The number of the ask that started it."},
+        "rows": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "columns": {"type": "integer", "minimum": 0, "maximum": 65535}
+      },
+      "required": ["ask", "rows", "columns"],
+      "additionalProperties": false
+    },
+    "gives": "Nothing.",
+    "example": {"ask": 7, "rows": 50, "columns": 120},
+    "at_once": true
+  }
+]

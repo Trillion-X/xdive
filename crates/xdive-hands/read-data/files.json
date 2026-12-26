@@ -1,0 +1,76 @@
+[
+  {
+    "name": "read",
+    "does": "Reads a file, or a part of it.",
+    "takes": {
+      "type": "object",
+      "properties": {
+        "path": {"type": "string", "description": "Full path."},
+        "from": {"type": "integer", "minimum": 0, "description": "The byte to start at."},
+        "bytes": {"type": "integer", "minimum": 0, "description": "How many bytes. Without it, to the end."}
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    },
+    "gives": "First its real path and size, then bytes named file, then how many came and their sha256.",
+    "example": {"path": "/etc/hosts"}
+  },
+  {
+    "name": "write",
+    "does": "Makes a file, or puts a new one in the place of an old one. Until all of it has arrived, the old one stays as it is.",
+    "takes": {
+      "type": "object",
+      "properties": {
+        "path": {"type": "string", "description": "Full path. Its folder has to be there."},
+        "text": {"type": "string", "description": "The whole new file."},
+        "bytes": {"type": "integer", "minimum": 0, "description": "Instead of text: how many bytes will be sent after this."},
+        "sha256": {"type": "string", "description": "The SHA-256 of all of them, in small hex letters. Nothing lands if they don't fit it."}
+      },
+      "required": ["path"],
+      "additionalProperties": false
+    },
+    "gives": "Its real path, size and sha256, and a number for undo. No number means the old one was too big to keep.",
+    "example": {"path": "/tmp/hello.txt", "text": "Hello\n"},
+    "fed": true
+  },
+  {
+    "name": "change",
+    "does": "Changes one place in a file. The old text has to be in it exactly once, so give enough of what is around it.",
+    "takes": {
+      "type": "object",
+      "properties": {
+        "path": {"type": "string", "description": "Full path."},
+        "old": {"type": "string", "description": "The text to change, exactly as it is."},
+        "new": {"type": "string", "description": "What takes its place."}
+      },
+      "required": ["path", "old", "new"],
+      "additionalProperties": false
+    },
+    "gives": "Its real path, the byte where the change is, and a number for undo.",
+    "example": {"path": "/tmp/hello.txt", "old": "Hello", "new": "Good morning"}
+  },
+  {
+    "name": "list",
+    "does": "Lists what is in a folder.",
+    "takes": {
+      "type": "object",
+      "properties": {"path": {"type": "string", "description": "Full path."}},
+      "required": ["path"],
+      "additionalProperties": false
+    },
+    "gives": "Pieces of up to 100 entries, each with a name, what it is (file, folder, link or other), its size, and when it changed in milliseconds since 1970.",
+    "example": {"path": "/tmp"}
+  },
+  {
+    "name": "undo",
+    "does": "Puts back what your write or change replaced, or takes away a file that was not there before. What it replaces is kept too, so this can itself be undone.",
+    "takes": {
+      "type": "object",
+      "properties": {"undo": {"type": "integer", "description": "The number that write, change or undo gave."}},
+      "required": ["undo"],
+      "additionalProperties": false
+    },
+    "gives": "The path, whether a file is there now, and a number for undo.",
+    "example": {"undo": 3}
+  }
+]

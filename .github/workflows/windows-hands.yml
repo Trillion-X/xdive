@@ -1,0 +1,73 @@
+# Builds and tests xDive's Windows hands crates on GitHub's Windows runners
+# (`windows-latest`, MSVC) before the real Windows 11 laptop is connected.
+# Runs only on `windows/**` branches and manual dispatch; never touches main or releases.
+name: Windows Hands
+
+on:
+  push:
+    branches: ["windows/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-hands-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-hands:
+    name: windows-hands
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust 1.95 toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          rustup default 1.95.0
+          rustc --version
+          cargo --version
+          [System.Environment]::OSVersion.VersionString
+
+      - name: Build and test xdive-hands (door, files, programs, starts)
+        shell: pwsh
+        run: |
+          cargo test --manifest-path crates/xdive-hands/Cargo.toml --no-fail-fast -- --nocapture
+
+      - name: Build and test xdive-real-hand (Windows Hello wrapper)
+        shell: pwsh
+        run: |
+          cargo test --manifest-path crates/xdive-hands/real-hand/Cargo.toml -- --nocapture
+          cargo run --manifest-path crates/xdive-hands/real-hand/Cargo.toml --example ask
+
+      - name: Build and test xdive-hands-screen (Cua platform-windows, lib tests)
+        shell: pwsh
+        run: |
+          cargo test --manifest-path crates/xdive-hands/screen/Cargo.toml --lib -- --nocapture
+
+      - name: Inspect real Windows schtasks XML and Services registry access
+        shell: pwsh
+        run: |
+          Write-Host "=== schtasks /query /xml ONE (first 40 lines) ==="
+          $bytes = & cmd /c "schtasks.exe /query /xml ONE"
+          $bytes | Select-Object -First 40
+          Write-Host "=== Services registry non-readable subkeys check ==="
+          $denied = 0
+          $total = 0
+          $base = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey("SYSTEM\CurrentControlSet\Services")
+          foreach ($name in $base.GetSubKeyNames()) {
+            $total++
+            try {
+              $sub = $base.OpenSubKey($name)
+              if ($null -ne $sub) { $sub.Close() }
+            } catch {
+              $denied++
+              if ($denied -le 10) { Write-Host "DENIED: $name -> $($_.Exception.Message)" }
+            }
+          }
+          Write-Host "Services total=$total denied=$denied"

@@ -1,0 +1,13 @@
+<!doctype html><meta charset=utf-8><title>Shop</title>
+<style>button{height:34px;width:260px;display:block;margin:4px;font-size:17px}#more a{font-size:6px}td button{width:120px}</style>
+<div id=more></div><p>In the cart: <b id=cart>milk</b></p><div id=all></div><table id=rows></table>
+<script>
+const hit=what=>document.title='Shop: '+what
+const button=(name,html)=>{const b=document.createElement('button');b.innerHTML=html||name;b.onclick=()=>hit(b.textContent+' with '+cart.textContent);all.append(b);return b}
+const draw=names=>{rows.innerHTML=names.map(n=>`<tr><td>${n}<td><button onclick="hit('deleted ${n}')">Delete</button>`).join('')}
+const asked=decodeURIComponent(location.hash.slice(1)),names=asked&&asked!='big'?asked.split('|'):['Cancel','Pay']
+if(asked=='big')more.innerHTML=Array.from({length:240},(_,i)=>`<a href="#${i}">n${i}</a> `).join('')
+const milk=button('Buy milk');names.forEach(n=>button(n))
+button('part','Pay <a href="#x" style="display:inline-block;width:120px">later</a>');draw(['Ann','Bob'])
+addEventListener('keydown',e=>{if(e.key==='F9'){cart.textContent='a car';milk.textContent='Buy a car';draw(['Zoe','Ann'])}})
+</script>

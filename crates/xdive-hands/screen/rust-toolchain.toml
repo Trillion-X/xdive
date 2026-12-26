@@ -1,0 +1,4 @@
+# The driver needs it. The rest of xDive is on an older one.
+[toolchain]
+channel = "1.95.0"
+profile = "minimal"

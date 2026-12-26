@@ -1,0 +1,51 @@
+[package]
+name = "xdive-hands-screen"
+publish = false
+version = "0.1.0"
+edition = "2021"
+# The driver's code needs it.
+rust-version = "1.95"
+license = "Apache-2.0"
+description = "Sees, clicks and types on this computer, behind xDive's door. The hands are Cua's driver, unchanged"
+
+[dependencies]
+xdive-hands = { path = ".." }
+# Without its option "portal-input": that one compiles in KDE's keystate.xml, which is LGPL.
+cua-driver-sdk = { git = "https://github.com/trycua/cua", tag = "cua-driver-rs-v0.85.1" }
+cua-driver-core = { git = "https://github.com/trycua/cua", tag = "cua-driver-rs-v0.85.1", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Pictures come out of the driver as text, and go to the guest as bytes.
+base64 = "0.22"
+# Password boxes are painted over in them. The driver brings it anyway.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+
+# Which window has the keyboard, and where the mouse is.
+[target.'cfg(target_os = "linux")'.dependencies]
+platform-linux = { git = "https://github.com/trycua/cua", tag = "cua-driver-rs-v0.85.1" }
+[target.'cfg(target_os = "macos")'.dependencies]
+platform-macos = { git = "https://github.com/trycua/cua", tag = "cua-driver-rs-v0.85.1" }
+[target.'cfg(target_os = "windows")'.dependencies]
+platform-windows = { git = "https://github.com/trycua/cua", tag = "cua-driver-rs-v0.85.1" }
+
+[workspace]
+
+# A picture takes seconds in a build that is not made to be fast, and the tests take many.
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.simd-adler32]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.zune-jpeg]
+opt-level = 3
+[profile.dev.package.xdive-hands-screen]
+opt-level = 1

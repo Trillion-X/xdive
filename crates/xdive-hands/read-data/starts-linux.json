@@ -1,0 +1,253 @@
+{
+  "stop": {
+    "ask": ["/usr/bin/systemctl", "--user", "--no-ask-password", "show", "-p", "LoadState", "-p", "ActiveState", "-p", "BoundBy", "-p", "RequiredBy", "-p", "ConsistsOf", "--", "{file}"],
+    "when": ["LoadState=not-found", "BoundBy=", "RequiredBy=", "ConsistsOf="],
+    "run": ["/usr/bin/systemctl", "--user", "--no-ask-password", "stop", "--", "{file}"],
+    "over": ["ActiveState=inactive", "ActiveState=failed"]
+  },
+  "rows": [
+    {
+      "id": "autostart",
+      "kind": "Opens when you log in",
+      "read": {"files": {"folders": ["~/.config/autostart"], "only": ["*.desktop"], "form": {"keys": ["Exec"]}}},
+      "goes_on": "If it is open now, it goes on until it is closed."
+    },
+    {
+      "id": "autostart-of-all",
+      "kind": "Opens when anybody logs in",
+      "read": {"files": {"folders": ["/etc/xdg/autostart"], "only": ["*.desktop"], "form": {"keys": ["Exec"]}}},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "desktop-scripts",
+      "kind": "Runs when your desktop starts",
+      "read": {"files": {
+        "folders": ["~"],
+        "only": [".xprofile", ".xsessionrc", ".xsession", ".xinitrc", ".xserverrc", ".pam_environment", ".config/i3/config", ".i3/config", ".config/sway/config", ".config/hypr/hyprland.conf", ".config/openbox/autostart", ".config/lxsession/LXDE/autostart", ".config/bspwm/bspwmrc", ".config/sxhkd/sxhkdrc", ".config/awesome/rc.lua", ".config/qtile/config.py", ".config/niri/config.kdl", ".config/river/init", ".config/herbstluftwm/autostart", ".xmonad/xmonad.hs", ".config/xmonad/xmonad.hs", ".config/gtk-3.0/settings.ini", ".config/gtk-4.0/settings.ini", ".config/fcitx5/profile"]
+      }},
+      "goes_on": "What it has started goes on until you log out."
+    },
+    {
+      "id": "desktop-folders",
+      "kind": "Runs when your desktop starts",
+      "read": {"files": {
+        "folders": ["~/.config/autostart-scripts", "~/.config/plasma-workspace/env", "~/.config/plasma-workspace/shutdown", "~/.config/environment.d", "~/.config/sway/config.d", "~/.config/hypr/conf.d", "~/.local/share/fcitx5/addon"],
+        "only": ["*"]
+      }},
+      "goes_on": "What it has started goes on until you log out."
+    },
+    {
+      "id": "desktop-extensions",
+      "kind": "Runs inside your desktop, and can read what you type there",
+      "read": {"files": {
+        "folders": ["~/.local/share/gnome-shell/extensions", "~/.local/share/cinnamon/extensions", "~/.local/share/cinnamon/applets", "~/.local/share/cinnamon/desklets", "~/.local/share/plasma/plasmoids", "~/.local/share/plasma/look-and-feel", "~/.local/share/kwin/scripts", "~/.local/share/kwin/effects"],
+        "only": ["*"]
+      }},
+      "goes_on": "It goes on until you log out."
+    },
+    {
+      "id": "desktop-extensions-on",
+      "kind": "Extensions of your desktop that are on",
+      "read": {"said": {"ask": ["/usr/bin/gsettings", "get", "org.gnome.shell", "enabled-extensions"], "none": "No such schema", "whole": true}},
+      "take": {
+        "run": ["/usr/bin/gsettings", "reset", "org.gnome.shell", "enabled-extensions"],
+        "back": ["/usr/bin/gsettings", "set", "org.gnome.shell", "enabled-extensions", "{text}"],
+        "replaces": true
+      }
+    },
+    {
+      "id": "user-services",
+      "kind": "A service of yours that can start by itself",
+      "read": {"files": {
+        "folders": ["~/.config/systemd/user", "~/.local/share/systemd/user", "~/.config/systemd/user.control", "{runtime}/systemd/user", "{runtime}/systemd/user.control"],
+        "only": ["*.service", "*.timer", "*.socket", "*.path", "*.target", "*.mount", "*.automount", "*.conf"],
+        "deep": true,
+        "form": {"keys": ["Exec", "ExecStart", "ExecStartPre", "ExecStartPost", "ExecCondition", "ExecReload", "ExecStop", "ExecStopPost", "Environment", "EnvironmentFile", "OnBootSec", "OnStartupSec", "OnActiveSec", "OnUnitActiveSec", "OnUnitInactiveSec", "OnCalendar", "Unit", "PathExists", "PathExistsGlob", "PathChanged", "PathModified", "DirectoryNotEmpty", "ListenStream", "ListenDatagram", "ListenFIFO", "Wants", "Requires"]}
+      }},
+      "after": ["/usr/bin/systemctl", "--user", "--no-ask-password", "daemon-reload"],
+      "stops": true,
+      "goes_on": "What it already started goes on until you log out."
+    },
+    {
+      "id": "user-timers-for-now",
+      "kind": "Runs by itself until you log out",
+      "read": {"files": {
+        "folders": ["{runtime}/systemd/transient"],
+        "only": ["*.timer", "*.path", "*.socket"],
+        "form": {"keys": ["Description", "OnBootSec", "OnStartupSec", "OnActiveSec", "OnUnitActiveSec", "OnUnitInactiveSec", "OnCalendar", "PathExists", "PathExistsGlob", "PathChanged", "PathModified", "DirectoryNotEmpty", "ListenStream", "ListenDatagram", "ListenFIFO"]}
+      }},
+      "after": ["/usr/bin/systemctl", "--user", "--no-ask-password", "daemon-reload"],
+      "stops": true,
+      "goes_on": "What it already started goes on until you log out."
+    },
+    {
+      "id": "service-settings",
+      "kind": "Counts for every service you start",
+      "read": {"files": {"folders": ["~/.config/systemd", "~/.config/systemd/user.conf.d"], "only": ["user.conf", "*.conf"]}},
+      "goes_on": "Services that run now keep it until you log out."
+    },
+    {
+      "id": "files-at-log-in",
+      "kind": "Makes or changes files each time you log in",
+      "read": {"files": {"folders": ["~/.config/user-tmpfiles.d", "~/.local/share/user-tmpfiles.d", "{runtime}/user-tmpfiles.d"], "only": ["*.conf"]}},
+      "goes_on": "Files it already made stay where they are."
+    },
+    {
+      "id": "containers",
+      "kind": "A container that can start by itself",
+      "read": {"files": {"folders": ["~/.config/containers/systemd"], "only": ["*"], "deep": true}},
+      "after": ["/usr/bin/systemctl", "--user", "--no-ask-password", "daemon-reload"],
+      "goes_on": "What it already started goes on until you log out."
+    },
+    {
+      "id": "services-of-all",
+      "kind": "A service that can start with the computer",
+      "read": {"files": {
+        "folders": ["/etc/systemd/system", "/etc/systemd/user", "/usr/local/lib/systemd/system", "/usr/local/lib/systemd/user"],
+        "only": ["*.service", "*.timer", "*.socket", "*.path", "*.target", "*.mount", "*.automount", "*.conf"],
+        "deep": true,
+        "form": {"keys": ["ExecStart", "ExecStartPre", "ExecStartPost", "ExecStop", "ExecStopPost", "Environment", "EnvironmentFile", "OnBootSec", "OnStartupSec", "OnActiveSec", "OnUnitActiveSec", "OnCalendar", "Unit", "PathExists", "PathChanged", "PathModified", "ListenStream", "Wants", "Requires"]}
+      }},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "lingering",
+      "kind": "Your services run even when you are not logged in",
+      "read": {"files": {"folders": ["/var/lib/systemd/linger"], "only": ["{user}"]}},
+      "take": {
+        "run": ["/usr/bin/loginctl", "--no-ask-password", "disable-linger", "{user}"],
+        "back": ["/usr/bin/loginctl", "--no-ask-password", "enable-linger", "{user}"]
+      }
+    },
+    {
+      "id": "set-for-all-services",
+      "kind": "Given to every service you start, until you log out",
+      "read": {"said": {"ask": ["/usr/bin/systemctl", "--user", "--no-ask-password", "show-environment"], "each": ["{name}={text}"], "quoted": true}},
+      "take": {
+        "run": ["/usr/bin/systemctl", "--user", "--no-ask-password", "unset-environment", "{name}"],
+        "back": ["/usr/bin/systemctl", "--user", "--no-ask-password", "set-environment", "{name}={text}"],
+        "replaces": true
+      },
+      "goes_on": "Services that run now keep it until they start again."
+    },
+    {
+      "id": "messages",
+      "kind": "Starts when another program asks for it",
+      "read": {"files": {
+        "folders": ["~/.local/share/dbus-1/services", "{runtime}/dbus-1/services"],
+        "only": ["*.service"],
+        "form": {"keys": ["Exec", "SystemdService"]}
+      }},
+      "goes_on": "If it is running right now, it can go on until you log out."
+    },
+    {
+      "id": "cron",
+      "kind": "Your lines of cron, which run on a schedule",
+      "read": {"said": {"ask": ["/usr/bin/crontab", "-l"], "none": "no crontab for", "whole": true}},
+      "take": {"run": ["/usr/bin/crontab", "-r"], "back": ["/usr/bin/crontab", "{text_file}"], "replaces": true},
+      "goes_on": "What it already started goes on until you log out."
+    },
+    {
+      "id": "cron-of-all",
+      "kind": "Runs on a schedule, for the whole computer",
+      "read": {"files": {"folders": ["/etc"], "only": ["crontab", "anacrontab"]}},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "cron-folders",
+      "kind": "Runs on a schedule, for the whole computer",
+      "read": {"files": {"folders": ["/etc/cron.d", "/etc/cron.hourly", "/etc/cron.daily", "/etc/cron.weekly", "/etc/cron.monthly"], "only": ["*"]}},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "at",
+      "kind": "Runs once, later",
+      "read": {"said": {"ask": ["/usr/bin/atq"], "each": ["{name}\t{_} {month} {day} {h}:{m}:{_} {year} {_}"], "text": ["/usr/bin/at", "-c", "{name}"]}},
+      "take": {"run": ["/usr/bin/atrm", "{name}"], "back": ["/usr/bin/at", "-f", "{text_file}", "{h}:{m}", "{month}", "{day}", "{year}"]}
+    },
+    {
+      "id": "shell",
+      "kind": "Runs in every terminal you open",
+      "read": {"files": {
+        "folders": ["~"],
+        "only": [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout", ".profile", ".bash_profile", ".bash_login", ".bashrc", ".bash_aliases", ".bash_logout", ".kshrc", ".cshrc", ".tcshrc", ".login", ".config/fish/config.fish", ".config/powershell/profile.ps1", ".config/powershell/Microsoft.PowerShell_profile.ps1", ".config/nushell/env.nu", ".config/nushell/config.nu", ".config/nushell/login.nu"]
+      }},
+      "goes_on": "Terminals that are open now keep it until they are closed."
+    },
+    {
+      "id": "shell-parts",
+      "kind": "Runs in every terminal you open",
+      "read": {"files": {"folders": ["~/.config/fish/conf.d", "~/.bashrc.d", "~/.config/fish/functions"], "only": ["*"]}},
+      "goes_on": "Terminals that are open now keep it until they are closed."
+    },
+    {
+      "id": "shell-of-all",
+      "kind": "Runs in every terminal on this computer",
+      "read": {"files": {
+        "folders": ["/etc"],
+        "only": ["profile", "bash.bashrc", "bashrc", "environment", "zshenv", "zprofile", "zshrc", "zlogin", "zsh/zshenv", "zsh/zprofile", "zsh/zshrc", "zsh/zlogin"]
+      }},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "shell-parts-of-all",
+      "kind": "Runs in every terminal on this computer",
+      "read": {"files": {"folders": ["/etc/profile.d"], "only": ["*"]}},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "start-of-all",
+      "kind": "Runs when the computer starts, or in every program",
+      "read": {"files": {"folders": ["/etc"], "only": ["rc.local", "ld.so.preload"]}},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "old-services",
+      "kind": "Runs when the computer starts, or when something is plugged in",
+      "read": {"files": {"folders": ["/etc/init.d", "/etc/udev/rules.d"], "only": ["*"]}},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "ssh-keys",
+      "kind": "Keys that can sign in to this computer",
+      "read": {"files": {"folders": ["~/.ssh"], "only": ["authorized_keys", "authorized_keys2"]}},
+      "goes_on": "Whoever is signed in with a key now stays signed in until they leave."
+    },
+    {
+      "id": "ssh-settings",
+      "kind": "Counts when you use SSH, and can run something then",
+      "read": {"files": {"folders": ["~/.ssh"], "only": ["config"], "brings": "include"}},
+      "goes_on": "SSH connections that are open now keep it until they are closed."
+    },
+    {
+      "id": "ssh-sign-in",
+      "kind": "Runs or counts when somebody signs in with SSH",
+      "read": {"files": {"folders": ["~/.ssh"], "only": ["rc", "environment"]}}
+    },
+    {
+      "id": "ssh-of-all",
+      "kind": "Counts for SSH on the whole computer, and can run something",
+      "read": {"files": {
+        "folders": ["/etc/ssh", "/etc/ssh/ssh_config.d", "/etc/ssh/sshd_config.d"],
+        "only": ["ssh_config", "sshd_config", "sshrc", "*.conf"]
+      }},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "administrators",
+      "kind": "Says who may do what an administrator may",
+      "read": {"files": {"folders": ["/etc/sudoers.d"], "only": ["*"]}},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    }
+  ],
+  "cant_see": [
+    "Not looked at: what is more than four folders down in a folder that starts something, and all of a very big one.",
+    "Not looked at: whether a program that already started by itself was changed, or another one put in front of it. Only the program that a job names itself is compared.",
+    "Not looked at: what other programs start by themselves, such as extensions of browsers and editors, plug-ins, git hooks, and input methods of IBus. An input method sees every key.",
+    "Not looked at: files that your shell's start-up files read in turn. A new line in the start-up file itself is seen.",
+    "Not looked at: services that came with the system or a package, in /usr/lib/systemd. That one was turned on is seen.",
+    "Not looked at: a program that systemd runs only until you log out. Its timers are seen.",
+    "Not looked at: other places only an administrator can change, such as who may sign in (/etc/pam.d), generators of systemd, new users, and files that the SSH settings of the whole computer bring in from elsewhere.",
+    "Needs an administrator to see: the schedules (cron and at) of other people on this computer."
+  ]
+}

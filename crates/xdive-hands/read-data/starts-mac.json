@@ -1,0 +1,199 @@
+{
+  "closed": [
+    ["~/Desktop", "your Desktop"],
+    ["~/Documents", "your Documents"],
+    ["~/Downloads", "your Downloads"],
+    ["~/Pictures", "your Pictures"],
+    ["~/Music", "your Music"],
+    ["~/Movies", "your Movies"],
+    ["~/Library/Mobile Documents", "your iCloud Drive"],
+    ["~/Library", "the data of other apps"],
+    ["~/Library/LaunchAgents", ""],
+    ["~/Library/Application Support/iTerm2", ""],
+    ["~/Library/Application Support/nushell", ""],
+    ["/Volumes", "another disk"],
+    ["/System/Volumes/Data/Volumes", "another disk"],
+    ["/Network", "another computer"],
+    ["/net", "another computer"],
+    ["/.vol", "a place without a name"],
+    ["/System/Volumes/Data/.vol", "a place without a name"]
+  ],
+  "rows": [
+    {
+      "id": "launch-agents",
+      "kind": "Starts when you log in, or on its own schedule",
+      "read": {"files": {"folders": ["~/Library/LaunchAgents"], "only": ["*.plist"], "form": "launchd"}}
+    },
+    {
+      "id": "launch-agents-of-all",
+      "kind": "Starts when anybody logs in",
+      "read": {"files": {"folders": ["/Library/LaunchAgents"], "only": ["*.plist"], "form": "launchd"}},
+      "by_hand": "Only shown. It is for the whole Mac, so an administrator has to take it away."
+    },
+    {
+      "id": "launch-daemons",
+      "kind": "Starts with the Mac",
+      "read": {"files": {"folders": ["/Library/LaunchDaemons"], "only": ["*.plist"], "form": "launchd"}},
+      "by_hand": "Only shown. It is for the whole Mac, so an administrator has to take it away."
+    },
+    {
+      "id": "loaded",
+      "kind": "Runs by itself until you log out or restart the Mac",
+      "read": {"said": {
+        "ask": ["/bin/launchctl", "dumpstate"],
+        "each": ["gui/{uid}/{name} = {", "user/{uid}/{name} = {"],
+        "end": "}",
+        "only": ["type = LaunchAgent"],
+        "never": ["path = /System/Library/{_}", "path = /System/Volumes/Preboot/{_}"],
+        "more": ["path = {path}", "program = {program}"],
+        "list": "arguments = {",
+        "with": "environment = {",
+        "runs": "{line}",
+        "of": "{path}"
+      }},
+      "take": {
+        "run": ["/bin/launchctl", "bootout", "{in}/{name}"],
+        "back": ["/bin/launchctl", "bootstrap", "{in}", "{path}"]
+      }
+    },
+    {
+      "id": "submitted",
+      "kind": "Runs by itself until you log out or restart the Mac",
+      "read": {"said": {
+        "ask": ["/bin/launchctl", "dumpstate"],
+        "each": ["gui/{uid}/{name} = {", "user/{uid}/{name} = {"],
+        "end": "}",
+        "only": ["path = (submitted by launchctl{_}"],
+        "more": ["program = {program}"],
+        "list": "arguments = {",
+        "with": "environment = {",
+        "runs": "{line}",
+        "unsure": [["user/{_}"], "We could not bring it back, so we leave it alone. It is gone after you restart the Mac."]
+      }},
+      "take": {
+        "run": ["/bin/launchctl", "bootout", "{in}/{name}"],
+        "back": ["/bin/launchctl", "submit", "-l", "{name}", "-p", "{program}", "--", "{list}"]
+      }
+    },
+    {
+      "id": "app-helpers",
+      "kind": "A part of an app that runs by itself",
+      "read": {"said": {
+        "ask": ["/bin/launchctl", "dumpstate"],
+        "each": ["gui/{uid}/{name} = {"],
+        "end": "}",
+        "only": ["path = (submitted by smd{_}"],
+        "runs": "{name}"
+      }},
+      "by_hand": "Switch it off in System Settings, General, Login Items. Only its app and you can."
+    },
+    {
+      "id": "turned-on",
+      "kind": "Was turned off, and now starts by itself again",
+      "read": {"said": {
+        "ask": ["/bin/launchctl", "print-disabled", "gui/{uid}"],
+        "each": ["\"{name}\" => {state}d"],
+        "runs": "{name}",
+        "of": "{name}",
+        "off": "disable"
+      }},
+      "take": {
+        "run": ["/bin/launchctl", "disable", "gui/{uid}/{name}"],
+        "back": ["/bin/launchctl", "{state}", "gui/{uid}/{name}"],
+        "replaces": true
+      }
+    },
+    {
+      "id": "set-for-all-programs",
+      "kind": "Given to every program you open, until you log out",
+      "read": {"said": {
+        "ask": ["/bin/launchctl", "print", "gui/{uid}"],
+        "part": "\tenvironment = {",
+        "each": ["{name} => {_}"],
+        "never": ["\"{_}"],
+        "text": ["/bin/launchctl", "getenv", "{name}"]
+      }},
+      "take": {
+        "run": ["/bin/launchctl", "unsetenv", "{name}"],
+        "back": ["/bin/launchctl", "setenv", "{name}", "{text}"],
+        "replaces": true
+      },
+      "goes_on": "Programs that are open now keep it until they are closed."
+    },
+    {
+      "id": "cron-of-all",
+      "kind": "Runs on a schedule, for the whole Mac",
+      "read": {"files": {"folders": ["/etc"], "only": ["crontab"]}},
+      "by_hand": "Only shown. It is for the whole Mac, so an administrator has to take it away."
+    },
+    {
+      "id": "shell",
+      "kind": "Runs in every terminal you open",
+      "read": {"files": {
+        "folders": ["~"],
+        "only": [".zshenv", ".zprofile", ".zshrc", ".zlogin", ".zlogout", ".profile", ".bash_profile", ".bash_login", ".bashrc", ".bash_logout", ".kshrc", ".cshrc", ".tcshrc", ".login",
+          ".config/fish/config.fish", ".config/powershell/profile.ps1", ".config/powershell/Microsoft.PowerShell_profile.ps1", ".config/nushell/env.nu", ".config/nushell/config.nu", ".config/nushell/login.nu",
+          "Library/Application Support/nushell/env.nu", "Library/Application Support/nushell/config.nu", "Library/Application Support/nushell/login.nu"]
+      }},
+      "goes_on": "Terminals that are open now keep it until they are closed."
+    },
+    {
+      "id": "shell-parts",
+      "kind": "Runs in every terminal you open",
+      "read": {"files": {"folders": ["~/.config/fish/conf.d", "~/.config/fish/functions", "~/Library/Application Support/nushell/autoload", "~/.config/nushell/autoload"], "only": ["*.fish", "*.nu"]}},
+      "goes_on": "Terminals that are open now keep it until they are closed."
+    },
+    {
+      "id": "shell-of-all",
+      "kind": "Runs in every terminal on this Mac",
+      "read": {"files": {"folders": ["/etc"], "only": ["zshenv", "zprofile", "zshrc", "zlogin", "zlogout", "profile", "bashrc", "bashrc_Apple_Terminal", "zshrc_Apple_Terminal", "csh.cshrc", "csh.login"]}},
+      "by_hand": "Only shown. It is for the whole Mac, so an administrator has to change it."
+    },
+    {
+      "id": "terminal-scripts",
+      "kind": "Runs when iTerm opens",
+      "read": {"files": {"folders": ["~/Library/Application Support/iTerm2/Scripts/AutoLaunch", "~/.config/iterm2/AppSupport/Scripts/AutoLaunch"], "only": ["*"], "deep": true}},
+      "goes_on": "If iTerm is open now, it can go on until you close it."
+    },
+    {
+      "id": "ssh-keys",
+      "kind": "Keys that can sign in to this Mac",
+      "read": {"files": {"folders": ["~/.ssh"], "only": ["authorized_keys", "authorized_keys2"]}},
+      "goes_on": "Whoever is signed in with a key now stays signed in until they leave."
+    },
+    {
+      "id": "ssh-settings",
+      "kind": "Counts when you use SSH, and can run something then",
+      "read": {"files": {"folders": ["~/.ssh"], "only": ["config"], "brings": "include"}},
+      "goes_on": "SSH connections that are open now keep it until they are closed."
+    },
+    {
+      "id": "ssh-sign-in",
+      "kind": "Runs or counts when somebody signs in with SSH",
+      "read": {"files": {"folders": ["~/.ssh"], "only": ["rc", "environment"]}}
+    },
+    {
+      "id": "ssh-of-all",
+      "kind": "Counts for SSH on the whole Mac, and can run something",
+      "read": {"files": {"folders": ["/etc/ssh", "/etc/ssh/ssh_config.d", "/etc/ssh/sshd_config.d"], "only": ["ssh_config", "sshd_config", "sshrc", "*.conf"]}},
+      "by_hand": "Only shown. It is for the whole Mac, so an administrator has to change it."
+    },
+    {
+      "id": "administrators",
+      "kind": "Says who may do what an administrator may",
+      "read": {"files": {"folders": ["/etc/sudoers.d"], "only": ["*"]}},
+      "by_hand": "Only shown. An administrator has to change it."
+    }
+  ],
+  "cant_see": [
+    "Not looked at: what is more than four folders down in a folder that starts something, and all of a very big one.",
+    "Scheduled lines of cron and at aren't looked at on a Mac, because macOS could ask you for a password. To see them, open Terminal and type crontab -l and then atq.",
+    "Not looked at: whether a program that already started by itself was changed, or another one put in front of it. Only the program that a job names itself is compared.",
+    "Needs an administrator's password to see: apps that are set to open when you log in. They are in System Settings, General, Login Items.",
+    "Not looked at: what other programs start by themselves, such as extensions of browsers and editors, plug-ins, folder actions and git hooks.",
+    "Not looked at: files that your shell's start-up files read in turn. A new line in the start-up file itself is seen.",
+    "Not looked at: other places only an administrator can change, such as who may sign in (/etc/pam.d), /etc/periodic, new users, and files that the SSH settings of the whole Mac bring in from elsewhere.",
+    "Needs an administrator to see: what other people on this Mac start, and profiles of an organisation that manages it.",
+    "Not known: a job that a program handed to macOS itself, without a file and without launchctl. It is gone after you log out, or after a restart at the latest."
+  ]
+}

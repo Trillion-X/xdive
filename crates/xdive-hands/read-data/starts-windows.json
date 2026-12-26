@@ -1,0 +1,138 @@
+{
+  "rows": [
+    {
+      "id": "run-keys",
+      "kind": "Starts when you log in",
+      "read": {"registry": {
+        "keys": ["HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run"]
+      }},
+      "goes_on": "If it is running now, it goes on until it is closed."
+    },
+    {
+      "id": "run-keys-of-all",
+      "kind": "Starts when anybody logs in",
+      "read": {"registry": {
+        "keys": ["HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Run", "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce", "HKLM\\Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer\\Run", "HKLM\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Run", "HKLM\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\RunOnce"]
+      }},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "log-in-settings",
+      "kind": "Runs when you log in",
+      "read": {"registry": {
+        "keys": ["HKCU\\Environment", "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows", "HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon"],
+        "only": ["UserInitMprLogonScript", "Load", "Run", "Shell", "Userinit"]
+      }},
+      "goes_on": "If it is running now, it goes on until it is closed."
+    },
+    {
+      "id": "moved-start-up-folder",
+      "kind": "Says where the folder is whose files open when you log in",
+      "read": {"registry": {
+        "keys": ["HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Shell Folders"],
+        "only": ["Startup"]
+      }}
+    },
+    {
+      "id": "screen-saver",
+      "kind": "Runs when your screen saver starts",
+      "read": {"registry": {"keys": ["HKCU\\Control Panel\\Desktop"], "only": ["SCRNSAVE.EXE"]}}
+    },
+    {
+      "id": "every-window",
+      "kind": "Runs in every command window",
+      "read": {"registry": {"keys": ["HKCU\\Software\\Microsoft\\Command Processor"], "only": ["AutoRun"]}},
+      "goes_on": "Windows that are open now keep it until they are closed."
+    },
+    {
+      "id": "registry-of-all",
+      "kind": "Runs when anybody logs in, or in every program",
+      "read": {"registry": {
+        "keys": ["HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", "HKLM\\Software\\Microsoft\\Command Processor", "HKLM\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Windows"],
+        "only": ["Shell", "Userinit", "AutoRun", "AppInit_DLLs"]
+      }},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "start-up-folders",
+      "kind": "Opens when you log in",
+      "read": {"files": {"folders": ["{appdata}/Microsoft/Windows/Start Menu/Programs/Startup"], "only": ["*"]}},
+      "goes_on": "If it is open now, it goes on until it is closed."
+    },
+    {
+      "id": "files-of-all",
+      "kind": "Opens when anybody logs in",
+      "read": {"files": {"folders": ["{programdata}/Microsoft/Windows/Start Menu/Programs/StartUp"], "only": ["*"]}},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "powershell-of-all",
+      "kind": "Runs when anybody opens PowerShell",
+      "read": {"files": {"folders": ["{windows}/System32/WindowsPowerShell/v1.0"], "only": ["profile.ps1", "Microsoft.PowerShell_profile.ps1"]}},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "tasks",
+      "kind": "Runs on a schedule, or when something happens",
+      "read": {"said": {
+        "ask": ["{windows}/System32/schtasks.exe", "/query", "/xml", "ONE"],
+        "each": ["<!-- {name} -->"],
+        "end": "</Task>",
+        "every": ["<Command>{_}</Command>", "<Arguments>{_}</Arguments>", "<ClassId>{_}</ClassId>"],
+        "text_follows": true,
+        "unsure": [["<LogonType>Password{_}"], "Take it away in Task Scheduler. We could not bring it back for certain, because it has a password or a name in other letters."],
+        "lost": true
+      }},
+      "take": {
+        "run": ["{windows}/System32/schtasks.exe", "/delete", "/f", "/tn", "{name}"],
+        "back": ["{windows}/System32/schtasks.exe", "/create", "/tn", "{name}", "/xml", "{text_file}"]
+      },
+      "goes_on": "If it is running now, it goes on until it ends."
+    },
+    {
+      "id": "services",
+      "kind": "A service that can start with the computer",
+      "read": {"registry": {
+        "keys": ["HKLM\\SYSTEM\\CurrentControlSet\\Services"],
+        "only": ["ImagePath", "ObjectName", "Start", "Parameters\\ServiceDll"],
+        "off": ["Start", 4]
+      }},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    },
+    {
+      "id": "powershell",
+      "kind": "Runs in every PowerShell window you open",
+      "read": {"files": {
+        "folders": ["~/Documents/PowerShell", "~/Documents/WindowsPowerShell", "~/OneDrive/Documents/PowerShell", "~/OneDrive/Documents/WindowsPowerShell"],
+        "only": ["profile.ps1", "Microsoft.PowerShell_profile.ps1", "Microsoft.VSCode_profile.ps1", "Microsoft.PowerShellISE_profile.ps1"]
+      }},
+      "goes_on": "Windows that are open now keep it until they are closed."
+    },
+    {
+      "id": "ssh-keys",
+      "kind": "Keys that can sign in to this computer",
+      "read": {"files": {"folders": ["~/.ssh"], "only": ["authorized_keys"]}},
+      "goes_on": "Whoever is signed in with a key now stays signed in until they leave."
+    },
+    {
+      "id": "ssh-settings",
+      "kind": "Counts when you use SSH, and can run something then",
+      "read": {"files": {"folders": ["~/.ssh"], "only": ["config"], "brings": "include"}},
+      "goes_on": "SSH connections that are open now keep it until they are closed."
+    },
+    {
+      "id": "ssh-of-all",
+      "kind": "Counts for SSH on the whole computer, and can let somebody sign in",
+      "read": {"files": {"folders": ["{programdata}/ssh"], "only": ["administrators_authorized_keys", "ssh_config", "sshd_config"], "brings": "include"}},
+      "by_hand": "Only shown. It is for the whole computer, so an administrator has to change it."
+    }
+  ],
+  "cant_see": [
+    "Not looked at: what is more than four folders down in a folder that starts something, and all of a very big one.",
+    "Not looked at: whether a program that already started by itself was changed, or another one put in front of it.",
+    "Not looked at: what other programs start by themselves, such as extensions of browsers and editors, plug-ins and git hooks.",
+    "Not looked at: files that PowerShell profiles read in turn, and a Documents folder that was moved somewhere else than OneDrive.",
+    "Not looked at: the rarer places, such as WMI subscriptions, COM objects and group policy scripts.",
+    "Needs an administrator to see: tasks that belong to the system or to other people, and what other people start."
+  ]
+}

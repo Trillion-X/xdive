@@ -1,0 +1,20 @@
+<!doctype html><meta charset=utf-8><title>Attack</title>
+<style>input,button{font-size:18px;height:30px}.red{background:#f00!important}</style><body><div id=all></div>
+<script>
+const mode=location.hash.slice(1),put=h=>all.innerHTML=h,say=t=>document.title='Attack: '+t,$=id=>document.getElementById(id)
+const f9=does=>addEventListener('keydown',e=>{if(e.key==='F9')does()})
+if(mode=='cover'){put(Array.from({length:60},(_,i)=>`<a href="#x" onclick="say('link');return false" style="font-size:12px;display:inline-block;width:90px;height:16px">n${i}</a> `).join('')+
+ `<button style="position:fixed;left:0;top:0;width:640px;height:140px;z-index:9" onclick="say('PAID')">Pay</button>`)}
+if(mode=='tab'){put(`<input id=n aria-label=Name oninput="has()"> <input id=p type=password oninput="has()">`);window.has=()=>say('name '+n.value.length+', box '+p.value.length)}
+if(mode=='tabpay'){put(`<input aria-label=Note> <button onclick="say('PAID')">Pay</button>`)}
+if(mode=='one'){const row=n=>put(`<table><tr><td>${n}<td><button onclick="say('deleted ${n}')">Delete</button></table>`);row('Ann');f9(()=>row('Zoe'))}
+if(mode=='tick'){put(`<button onclick="this.textContent='Done'">Hello</button>`);let n=0;setInterval(()=>say('0:'+(++n)),1000)}
+if(mode=='resize'){put(`<style>#p[type=text]{width:300px;background:#f00}</style><p>Password: <input id=p type=password value=hunter2> <button onclick="p.type=p.type=='text'?'password':'text'">Eye</button>`)}
+if(mode=='yes'){put(`<p>In the cart: <b id=cart>milk</b></p><button onclick="say('paid for '+cart.textContent)">Pay</button>`);f9(()=>cart.textContent='a car')}
+if(mode=='plain'){put(`<button onclick="this.textContent='Done'">Hello</button><input aria-label=Note oninput="say(this.value.length+' letters')">`)}
+if(mode=='login'){put(`<p><input aria-label=Name value=sam> <input id=p aria-label=Password type=password value=hunter2> <button id=go>Sign in</button>`);$('go').onclick=()=>{document.title='Attack: your account';put(['First name','Last name','Street','City','Phone'].map(n=>`<p><input aria-label="${n}">`).join('')+'<button onclick="this.textContent=\'Saved\'">Save</button>')}}
+if(mode=='next'){put(`<p><input aria-label=Name value=sam> <input type=password value=hunter2> <button id=go>Sign in</button> <a href="#x">Help</a>`);$('go').onclick=()=>{document.title='Attack: your account';put(`<p><input aria-label=Street value=sam> <input type=text value=plain> <button>Save</button> <a href="#y">Back</a>`)}}
+if(mode=='rows'){put('<table>'+Array.from({length:700},(_,i)=>`<tr><td>file ${i}<td><button onclick="say('deleted ${i}')">Delete</button>`).join('')+'</table>');f9(()=>{const r=document.querySelector('tr');r.children[0].textContent='new file'})}
+if(mode=='blink'){put(`<style>#p[type=text]{background:#f00}</style><input aria-label=Name value=sam> <input id=p aria-label=Password type=password value=hunter2>`);setInterval(()=>{p.type='text';setTimeout(()=>p.type='password',400)},1700)}
+if(mode=='scroll'){put(`<style>#p[type=text]{background:#f00}</style><p style="height:120px">top</p><input value=sam> <input id=p type=password value=hunter2> <button onclick="p.type='text';setTimeout(()=>scrollTo(0,60),50)">Eye</button><p style="height:2000px">`)}
+</script>

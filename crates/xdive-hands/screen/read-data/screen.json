@@ -1,0 +1,172 @@
+{
+  "not_offered": [
+    {"action": "run_script", "why": "It runs a program inside the driver, and the owner's rules would see none of its steps."},
+    {"action": "run_steps", "why": "It does many things in one ask, and the owner's rules would see none of them."},
+    {"action": "install_extension", "why": "It installs something."},
+    {"action": "check_for_update", "why": "It asks the network."},
+    {"action": "page", "why": "It works inside a web page, where nobody can say here what it touches."},
+    {"action": "browser_*", "why": "It works inside a web page, where nobody can say here what it touches."},
+    {"action": "get_browser_state", "why": "It works inside a web page, where nobody can say here what it touches."},
+    {"action": "parallel_mouse_drag", "why": "It drags in several windows in one ask."},
+    {"action": "mouse_button_down", "why": "It leaves a button held when it is over. Use drag."},
+    {"action": "mouse_button_up", "why": "Nothing is ever left held. Use drag."},
+    {"action": "mouse_drag", "why": "It needs a button that was left held. Use drag."},
+    {"action": "clipboard_read", "why": "What the owner copied stays with them until they share it."},
+    {"action": "clipboard_write", "why": "It replaces what the owner copied, and it can load any file past the rules about files."},
+    {"action": "verify_state", "why": "It says whether a guess about a field is right, so also about a password box. Look at the window instead."},
+    {"action": "move_cursor", "why": "It moves a drawing of a cursor. The room draws the cursors."},
+    {"action": "agent_display", "why": "It adds screens to the owner's computer, and one guest could take another's away."},
+    {"action": "*_recording", "why": "It writes films to the owner's disk, past the rules about files."},
+    {"action": "get_recording_state", "why": "Nothing is recorded here."},
+    {"action": "*_session", "why": "Each person has one here already."},
+    {"action": "list_sessions", "why": "Who else is here is for the owner to say."},
+    {"action": "*_config", "why": "The driver's settings are the owner's."},
+    {"action": "*_agent_cursor_*", "why": "The room draws the cursors."},
+    {"action": "check_permissions", "why": "Only the owner can do something with the answer."},
+    {"action": "health_report", "why": "Only the owner can do something with the answer."},
+    {"action": "debug_window_info", "why": "It is for the driver's makers."},
+    {"action": "probe", "why": "It is for the driver's makers."},
+    {"action": "get_guide", "why": "It describes the driver, not what is offered here."},
+    {"action": "parse_visual_regions", "why": "It needs a part that is not here."}
+  ],
+  "no_argument": ["session", "cursor_id", "*_file", "*_out", "*_port", "locked_input", "scope", "coordinate_frame", "target", "delivery", "capture_id",
+    "from_zoom", "coordinate_space", "include_accessibility_tree", "max_depth", "timeout_ms", "since", "tree_format", "display_only", "ui_tree_revision", "element_index"],
+  "opens_an_app": {
+    "action": "launch_app",
+    "takes": ["name", "bundle_id", "creates_new_application_instance", "start_minimized"],
+    "does": "Opens an app that list_apps shows, by its name or its bundle_id, without taking the owner's window away. It opens no files, pages or commands."
+  },
+  "ask_first": {
+    "actions": [
+      {"action": "kill_app", "why": "This ends an app by force. What was not saved in it is lost."}
+    ],
+    "keys": [
+      {"system": "macos", "keys": ["ctrl", "cmd", "q"], "why": "These keys lock this computer."},
+      {"system": "macos", "keys": ["cmd", "shift", "q"], "why": "These keys log the owner out."},
+      {"system": "macos", "keys": ["cmd", "alt", "shift", "q"], "why": "These keys log the owner out at once."},
+      {"system": "macos", "keys": ["cmd", "alt", "escape"], "why": "These keys open Force Quit."},
+      {"system": "macos", "keys": ["cmd", "alt", "shift", "escape"], "why": "These keys end the app in front by force."},
+      {"system": "windows", "keys": ["win", "l"], "why": "These keys lock this computer."},
+      {"system": "windows", "keys": ["ctrl", "alt", "delete"], "why": "These keys open the box to lock or log out."},
+      {"system": "windows", "keys": ["ctrl", "shift", "escape"], "why": "These keys open the Task Manager, which ends apps by force."},
+      {"system": "macos", "keys": ["cmd", "alt", "delete"], "why": "These keys delete for good."},
+      {"system": "macos", "keys": ["cmd", "shift", "delete"], "why": "These keys empty the trash."},
+      {"system": "macos", "keys": ["cmd", "alt", "forward_delete"], "why": "These keys delete for good."},
+      {"system": "macos", "keys": ["cmd", "shift", "forward_delete"], "why": "These keys empty the trash."},
+      {"system": "windows", "keys": ["shift", "delete"], "why": "These keys delete for good."},
+      {"system": "linux", "keys": ["shift", "delete"], "why": "These keys delete for good."},
+      {"system": "windows", "keys": ["win", "x"], "why": "These keys open the menu to log out or shut down."},
+      {"system": "linux", "keys": ["super", "l"], "why": "These keys lock this computer."},
+      {"system": "linux", "keys": ["ctrl", "alt", "l"], "why": "These keys lock this computer."},
+      {"system": "linux", "keys": ["ctrl", "alt", "delete"], "why": "These keys log the owner out, or open the box for it."},
+      {"system": "linux", "keys": ["ctrl", "alt", "backspace"], "why": "These keys can end the whole desktop."},
+      {"system": "linux", "keys": ["ctrl", "alt", "escape"], "why": "These keys end the next window that is pressed, by force."},
+      {"system": "linux", "keys": ["ctrl", "alt", "f*"], "why": "These keys leave the desktop for a text screen."}
+    ],
+    "names": [
+      {"why": "This looks like it spends the owner's money.", "names": {
+        "en": ["pay", "pay *", "pay:*", "buy", "buy *", "purchase", "purchase now*", "place order*", "place your order*", "order now*", "submit order*", "complete purchase*", "complete order*", "confirm and pay*", "confirm & pay*", "confirm payment*", "confirm purchase*", "subscribe", "subscribe now*", "send money*", "donate", "donate *", "submit payment*", "make payment*", "make a payment*", "send payment*", "authorize payment*", "authorise payment*", "proceed to payment*", "subscribe for *", "purchase for *", "place bid*", "book now*"],
+        "de": ["kaufen", "jetzt kaufen*", "bezahlen", "jetzt bezahlen*", "jetzt zahlen*", "zahlungspflichtig*", "kostenpflichtig*", "bestellung aufgeben*", "kauf abschließen*", "zahlen", "zahlung senden*", "zahlung absenden*", "zahlung autorisieren*", "zahlung bestätigen*", "jetzt bestellen*", "abonnieren für *", "kaufen für *", "für * kaufen", "für * abonnieren", "gebot abgeben*", "jetzt buchen*", "überweisen", "geld senden*"],
+        "es": ["pagar", "pagar *", "comprar", "comprar *", "realizar pedido*", "finalizar compra*", "confirmar y pagar*", "confirmar pago*", "confirmar compra*", "enviar pago*", "realizar pago*", "hacer pago*", "autorizar pago*", "suscribirse por *", "comprar por *", "pujar", "hacer una oferta*", "reservar ahora*", "transferir", "enviar dinero*"],
+        "pt": ["pagar", "pagar *", "comprar", "comprar *", "finalizar compra*", "finalizar pedido*", "confirmar e pagar*", "confirmar pagamento*", "confirmar compra*", "enviar pagamento*", "fazer pagamento*", "efetuar pagamento*", "autorizar pagamento*", "assinar por *", "dar lance*", "fazer lance*", "reservar agora*", "transferir", "enviar dinheiro*"],
+        "fr": ["payer", "payer *", "acheter", "acheter *", "commander", "commander et payer*", "passer la commande*", "valider la commande*", "confirmer et payer*", "confirmer le paiement*", "envoyer le paiement*", "effectuer le paiement*", "autoriser le paiement*", "s'abonner pour *", "acheter pour *", "placer une enchère*", "enchérir*", "réserver maintenant*", "virement", "effectuer le virement*", "envoyer de l'argent*"],
+        "it": ["paga", "paga *", "acquista", "acquista *", "compra ora*", "ordina e paga*", "conferma e paga*", "completa l'acquisto*", "completa l'ordine*", "invia pagamento*", "effettua pagamento*", "effettua il pagamento*", "autorizza pagamento*", "autorizza il pagamento*", "conferma pagamento*", "conferma il pagamento*", "abbonati per *", "acquista per *", "fai un'offerta*", "prenota ora*", "trasferisci", "invia denaro*"],
+        "nl": ["betalen", "nu betalen*", "kopen", "nu kopen*", "bestelling plaatsen*", "bestellen en betalen*", "bevestigen en betalen*", "betaling verzenden*", "betaling uitvoeren*", "betaling autoriseren*", "betaling bevestigen*", "abonneren voor *", "kopen voor *", "bod plaatsen*", "nu boeken*", "geld overmaken*"],
+        "pl": ["zapłać", "zapłać *", "kup teraz*", "kupuję i płacę*", "zamówienie z obowiązkiem zapłaty*", "zamawiam z obowiązkiem zapłaty*", "wyślij płatność*", "dokonaj płatności*", "autoryzuj płatność*", "potwierdź płatność*", "subskrybuj za *", "kup za *", "złóż ofertę*", "licytuj*", "zarezerwuj teraz*", "wyślij pieniądze*"],
+        "ru": ["оплатить*", "купить*", "оформить заказ*", "подтвердить оплату*", "отправить платеж*", "отправить платёж*", "совершить платеж*", "совершить платёж*", "провести оплату*", "авторизовать платеж*", "подтвердить платеж*", "подтвердить платёж*", "подписаться за *", "сделать ставку*", "забронировать сейчас*", "перевести деньги*", "отправить деньги*"],
+        "uk": ["сплатити*", "оплатити*", "купити*", "оформити замовлення*", "підтвердити оплату*", "надіслати платіж*", "здійснити платіж*", "авторизувати платіж*", "підтвердити платіж*", "підписатися за *", "зробити ставку*", "забронювати зараз*", "надіслати гроші*", "переказати гроші*"],
+        "tr": ["satın al*", "hemen satın al*", "ödeme yap*", "ödemeyi onayla*", "siparişi tamamla*", "siparişi onayla*", "ödemeyi gönder*", "ödemeyi yap*", "ödemeye izin ver*", "ödemeyi yetkilendir*", "* karşılığında abone ol", "* karşılığında satın al", "teklif ver*", "hemen rezervasyon yap*", "para gönder*"],
+        "zh": ["支付", "支付 *", "支付¥*", "支付￥*", "立即支付*", "确认支付*", "確認支付*", "付款", "立即付款*", "确认付款*", "確認付款*", "购买", "購買", "立即购买*", "立即購買*", "提交订单*", "提交訂單*", "提交付款*", "发送付款*", "發送付款*", "授权付款*", "授權付款*", "进行付款*", "進行付款*", "以*订阅", "以*訂閱", "以*购买", "以*購買", "出价*", "出價*", "立即预订*", "立即預訂*", "转账", "轉帳"],
+        "ja": ["購入", "購入する*", "購入を確定*", "今すぐ購入*", "今すぐ買う*", "支払う*", "支払いを確定*", "お支払いを確定*", "注文する*", "注文を確定*", "支払いを送信*", "支払いを実行*", "支払いを承認*", "お支払い手続きへ*", "*で購入", "*で購入する", "*で登録", "入札*", "今すぐ予約*", "送金*"],
+        "ko": ["결제", "*결제하기", "구매", "*구매하기", "지금 구매*", "바로 구매*", "주문하기*", "결제 제출*", "결제 보내기*", "결제 승인*", "결제 진행*", "*에 구독", "*에 구독하기", "입찰하기*", "지금 예약*", "송금", "송금하기*"],
+        "ar": ["ادفع*", "الدفع الآن*", "تأكيد الدفع*", "شراء*", "اشتر*", "إتمام الشراء*", "إرسال الدفعة*", "إجراء الدفع*", "تفويض الدفع*", "اشترك مقابل *", "تقديم عرض سعر*", "قدم عرضا*", "احجز الآن*", "إرسال الأموال*"],
+        "hi": ["भुगतान करें*", "अभी भुगतान करें*", "खरीदें*", "अभी खरीदें*", "ऑर्डर करें*", "भुगतान भेजें*", "भुगतान जमा करें*", "भुगतान अधिकृत करें*", "भुगतान की पुष्टि करें*", "* में सदस्यता लें", "* में खरीदें", "बोली लगाएँ*", "बोली लगाएं*", "अभी बुक करें*", "पैसे भेजें*"]
+      }},
+      {"why": "This looks like it logs the owner out, locks this computer or turns it off.", "names": {
+        "en": ["log out*", "logout*", "sign out*", "lock", "lock screen*", "lock now*", "shut down*", "shutdown", "shutdown now*", "power off*", "turn off", "turn off computer*", "restart", "restart computer*", "restart now*", "update and restart*", "update and shut down*", "log off*", "logoff*", "sign off", "reboot*", "hibernate*", "suspend", "suspend now*", "suspend computer*", "standby", "stand by"],
+        "de": ["*abmelden", "abmelden*", "ausloggen*", "herunterfahren*", "ausschalten*…", "computer ausschalten*", "neu starten*", "neustart*", "sperren", "bildschirm sperren*", "sperrbildschirm*", "aktualisieren und neu starten*", "aktualisieren und herunterfahren*", "ruhezustand*", "bereitschaft", "standby", "in bereitschaft versetzen*", "energie sparen"],
+        "es": ["cerrar sesión*", "apagar…", "apagar equipo*", "apagar el equipo*", "reiniciar*", "bloquear pantalla*", "actualizar y reiniciar*", "actualizar y apagar*", "hibernar*", "suspender", "suspender equipo*", "suspender el equipo*"],
+        "pt": ["terminar sessão*", "encerrar sessão*", "finalizar sessão*", "desligar*…", "desligar computador*", "desligar o computador*", "bloquear tela*", "bloquear ecrã*", "atualizar e reiniciar*", "atualizar e desligar*", "reiniciar*", "hibernar*", "suspender", "suspender computador*", "suspender o computador*"],
+        "fr": ["se déconnecter*", "déconnexion*", "fermer la session*", "éteindre*", "arrêter", "arrêter l'ordinateur*", "redémarrer*", "verrouiller", "verrouiller l*", "mettre à jour et redémarrer*", "mettre à jour et arrêter*", "mettre en veille*", "veille prolongée*", "mise en veille*", "suspendre", "hiberner*"],
+        "it": ["termina sessione*", "disconnetti*…", "spegni*…", "spegni computer*", "spegni il computer*", "arresta il sistema*", "riavvia*", "blocca schermo*", "aggiorna e riavvia*", "aggiorna e arresta*", "iberna*", "ibernazione*", "sospendi", "sospendi il computer*", "metti in standby*"],
+        "nl": ["uitloggen*", "log uit*", "afmelden*", "zet uit*…", "start opnieuw*", "opnieuw opstarten*", "herstart*", "vergrendelen*", "bijwerken en opnieuw opstarten*", "bijwerken en afsluiten*", "slaapstand*", "sluimerstand*", "pauzestand*", "stand-by"],
+        "pl": ["wyloguj*", "wyłącz*…", "wyłącz komputer*", "zamknij system*", "uruchom ponownie*", "zablokuj ekran*", "aktualizuj i uruchom ponownie*", "aktualizuj i zamknij*", "zahibernuj*", "hibernuj*", "hibernacja*", "wstrzymaj komputer*", "uśpij*", "stan wstrzymania*"],
+        "ru": ["выйти из системы*", "завершить сеанс*", "завершить работу*", "завершение работы*", "выключить…", "выключить компьютер*", "перезагрузить*", "перезагрузка*", "заблокировать экран*", "обновить и перезагрузить*", "обновить и завершить работу*", "гибернация*", "режим гибернации*", "спящий режим*", "ждущий режим*", "приостановить компьютер*"],
+        "uk": ["вийти із системи*", "вийти з системи*", "завершити роботу*", "вимкнути…", "вимкнути комп*", "перезавантажити*", "заблокувати екран*", "оновити та перезавантажити*", "гібернація*", "режим гібернації*", "сплячий режим*", "режим сну*", "призупинити комп*"],
+        "tr": ["oturumu kapat*", "çıkış yap*", "bilgisayarı kapat*", "yeniden başlat*", "ekranı kilitle*", "güncelle ve yeniden başlat*", "güncelle ve kapat*", "hazırda beklet*", "uyku moduna al*", "askıya al", "bekleme moduna al*"],
+        "zh": ["退出登录*", "登出*", "注销*", "關機*", "关机*", "重新启动*", "重新啟動*", "重启*", "锁定屏幕*", "鎖定螢幕*", "更新并重启*", "更新并关机*", "休眠*", "挂起", "掛起", "待机", "待機"],
+        "ja": ["ログアウト*", "サインアウト*", "システム終了*", "シャットダウン*", "再起動", "今すぐ再起動*", "画面をロック*", "更新して再起動*", "更新してシャットダウン*", "ログオフ*", "休止状態*", "サスペンド*", "スタンバイ*"],
+        "ko": ["로그아웃*", "시스템 종료*", "재시동*", "다시 시작*", "화면 잠금*", "업데이트 및 다시 시작*", "업데이트 및 종료*", "로그오프*", "최대 절전 모드*", "일시 중단", "대기 모드*"],
+        "ar": ["تسجيل الخروج*", "إيقاف التشغيل*", "إعادة التشغيل*", "قفل الشاشة*", "إسبات*", "وضع الإسبات*", "تعليق الجهاز*", "وضع الاستعداد*"],
+        "hi": ["लॉग आउट*", "शट डाउन*", "रीस्टार्ट*", "पुनरारंभ*", "स्क्रीन लॉक*", "लॉग ऑफ*", "रीबूट*", "हाइबरनेट*", "सस्पेंड*", "स्टैंडबाय*"]
+      }},
+      {"why": "This looks like it deletes something for good.", "names": {
+        "en": ["empty trash*", "empty bin*", "empty recycle bin*", "delete permanently*", "permanently delete*", "delete forever*", "delete immediately*", "erase all*", "erase disk*", "delete account*", "delete my account*", "delete your account*", "close account*", "format disk*", "format drive*"],
+        "de": ["papierkorb leeren*", "papierkorb entleeren*", "endgültig löschen*", "dauerhaft löschen*", "sofort löschen*", "konto löschen*", "mein konto löschen*", "datenträger formatieren*", "festplatte formatieren*", "laufwerk formatieren*"],
+        "es": ["vaciar papelera*", "vaciar la papelera*", "eliminar permanentemente*", "eliminar definitivamente*", "eliminar para siempre*", "borrar definitivamente*", "eliminar cuenta*", "eliminar la cuenta*", "eliminar mi cuenta*", "borrar cuenta*", "formatear disco*", "formatear el disco*", "formatear unidad*"],
+        "pt": ["esvaziar lixo*", "esvaziar lixeira*", "esvaziar a lixeira*", "excluir permanentemente*", "excluir definitivamente*", "apagar permanentemente*", "excluir conta*", "excluir a conta*", "excluir minha conta*", "eliminar conta*", "apagar conta*", "formatar disco*", "formatar o disco*", "formatar unidade*"],
+        "fr": ["vider la corbeille*", "supprimer définitivement*", "supprimer immédiatement*", "supprimer le compte*", "supprimer mon compte*", "formater le disque*", "formater le lecteur*"],
+        "it": ["svuota cestino*", "svuota il cestino*", "elimina definitivamente*", "elimina immediatamente*", "elimina account*", "elimina l'account*", "elimina il mio account*", "formatta disco*", "formatta il disco*", "formatta unità*"],
+        "nl": ["prullenmand legen*", "leeg prullenmand*", "definitief verwijderen*", "permanent verwijderen*", "account verwijderen*", "mijn account verwijderen*", "schijf formatteren*", "station formatteren*"],
+        "pl": ["opróżnij kosz*", "usuń trwale*", "usuń na zawsze*", "trwale usuń*", "usuń konto*", "usuń moje konto*", "formatuj dysk*", "sformatuj dysk*"],
+        "ru": ["очистить корзину*", "удалить навсегда*", "удалить безвозвратно*", "удалить окончательно*", "удалить аккаунт*", "удалить учетную запись*", "удалить учётную запись*", "форматировать диск*", "отформатировать диск*"],
+        "uk": ["очистити смітник*", "очистити кошик*", "видалити назавжди*", "видалити остаточно*", "видалити обліковий запис*", "видалити акаунт*", "форматувати диск*", "відформатувати диск*"],
+        "tr": ["çöp sepetini boşalt*", "çöpü boşalt*", "geri dönüşüm kutusunu boşalt*", "kalıcı olarak sil*", "hesabı sil*", "hesabımı sil*", "diski biçimlendir*", "sürücüyü biçimlendir*"],
+        "zh": ["清倒废纸篓*", "清空废纸篓*", "清空回收站*", "清空垃圾桶*", "彻底删除*", "永久删除*", "永久刪除*", "删除账户*", "删除帐户*", "删除账号*", "刪除帳戶*", "刪除帳號*", "注销账户*", "注销账号*", "格式化磁盘*", "格式化磁碟*", "格式化硬盘*"],
+        "ja": ["ゴミ箱を空に*", "完全に削除*", "すぐに削除*", "アカウントを削除*", "アカウント削除*", "ディスクをフォーマット*", "ドライブをフォーマット*"],
+        "ko": ["휴지통 비우기*", "영구 삭제*", "영구적으로 삭제*", "즉시 삭제*", "계정 삭제*", "계정 탈퇴*", "디스크 포맷*", "드라이브 포맷*"],
+        "ar": ["إفراغ سلة المهملات*", "حذف نهائي*", "حذف الحساب*", "حذف حسابي*", "تهيئة القرص*"],
+        "hi": ["ट्रैश खाली करें*", "हमेशा के लिए हटाएँ*", "हमेशा के लिए हटाएं*", "स्थायी रूप से हटाएँ*", "खाता हटाएँ*", "खाता हटाएं*", "अकाउंट हटाएं*", "खाता मिटाएँ*", "डिस्क फ़ॉर्मेट करें*", "डिस्क फॉर्मेट करें*"]
+      }}
+    ]
+  },
+  "password": [
+    {"field": "is_password", "is": "true"},
+    {"field": "role", "is": "*password*"},
+    {"field": "role", "is": "axsecuretextfield"},
+    {"field": "subrole", "is": "axsecuretextfield"}
+  ],
+  "system_box": [
+    {"system": "windows", "app": "credentialuibroker*"},
+    {"system": "windows", "app": "consent*"},
+    {"system": "windows", "app": "logonui*"},
+    {"system": "windows", "app": "lockapp*"},
+    {"system": "windows", "app": "securityhealth*"},
+    {"system": "macos", "app": "loginwindow"}
+  ],
+  "pictures": ["get_window_state", "get_desktop_state", "zoom"],
+  "while_shown": {"click": ["element_token", "pid", "window_id", "delivery_mode"], "bring_to_front": ["pid", "window_id"]},
+  "press": ["*button*", "*link*", "*menu*item*", "menu"],
+  "menu_row": ["*menu*"],
+  "page": ["document*", "axwebarea"],
+  "field": ["text", "entry", "axtextfield", "axtextarea", "edit", "document"],
+  "sends_keys": ["text", "value", "key", "keys"],
+  "no_spots": ["set_window_frame"],
+  "spots": [["x", "y", "thing"], ["from_x", "from_y", "thing"], ["to_x", "to_y", "to"]],
+  "menu": "path",
+  "not_told": ["hint", "next_call", "suggestion", "escalation"],
+  "examples": {
+    "get_window_state": {"pid": 4021, "window_id": 58720263},
+    "click": {"element_token": "s0000002a:14"},
+    "type_text": {"element_token": "s0000002a:3", "text": "Hello"},
+    "press_key": {"pid": 4021, "window_id": 58720263, "key": "enter"},
+    "hotkey": {"pid": 4021, "window_id": 58720263, "keys": ["ctrl", "s"]},
+    "scroll": {"pid": 4021, "window_id": 58720263, "x": 300, "y": 200, "direction": "down"},
+    "drag": {"pid": 4021, "window_id": 58720263, "from_x": 20, "from_y": 30, "to_x": 220, "to_y": 30},
+    "launch_app": {"name": "Firefox"}
+  },
+  "own": [
+    {
+      "name": "put_text_back",
+      "does": "Puts back what a field held before a long text or a new value was set in it. It is refused when the field was changed since. There is nothing to put back for a text that is longer than the system lets anybody read again.",
+      "takes": {
+        "type": "object",
+        "required": ["text"],
+        "properties": {"text": {"type": "integer", "minimum": 1, "description": "The number that setting it gave as \"undo\"."}},
+        "additionalProperties": false
+      },
+      "gives": "Whether the field holds the old text again.",
+      "example": {"text": 1}
+    }
+  ]
+}
