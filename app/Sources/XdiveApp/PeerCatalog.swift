@@ -1013,7 +1013,7 @@ extension AppState {
             let trimmed = match.name.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { return trimmed }
         }
-        return activeRoomID
+        return activeRoomID == "main" ? "Main" : activeRoomID
     }
 
     /// Loads open-DATA peer catalog groups from `GET /api/peer-catalog`.
@@ -2262,11 +2262,11 @@ struct AddPeerLauncherView: View {
             if let item = activeItem {
                 let ready = isItemReady(item)
                 ScreenLookTactileButton(
-                    title: isSubmitting ? "Adding…" : (ready ? "Add to room" : "Set up \(item.shortName)"),
+                    title: isSubmitting ? "Adding…" : (ready ? "Add to \(activeRoomName)" : "Set up \(item.shortName)"),
                     symbol: ready ? "plus" : "wrench.and.screwdriver",
                     variant: .primary,
                     fillsWidth: true,
-                    accessibilityLabelText: ready ? "Add \(item.displayName) to room" : "Set up \(item.displayName)"
+                    accessibilityLabelText: ready ? "Add \(item.displayName) to \(activeRoomName)" : "Set up \(item.displayName)"
                 ) {
                     if !ready && expandedSetupItemID != item.id {
                         withAnimation(Theme.Motion.snappy) {

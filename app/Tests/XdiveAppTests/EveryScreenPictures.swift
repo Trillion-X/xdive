@@ -255,7 +255,7 @@ struct EveryScreenPictures {
             let share = LiveSurfaceShareController(transport: { _ in ["ok": true] })
             (share.shareLink, share.isOffline) = (link, offline)
             try await draw("invite-popover\(name)", .bubble) {
-                InviteHoverPopoverView(surfaceShare: share, roomDisplayName: "Studio", controlSocketPort: 1, inviteCopied: .constant(false), showShareQRPopover: .constant(false))
+                InviteHoverPopoverView(surfaceShare: share, roomDisplayName: state.activeRoomDisplayName, controlSocketPort: 1, inviteCopied: .constant(false), showShareQRPopover: .constant(false))
             }
         }
         try await draw("share-qr-popover") { ShareQRCodePopoverContent(link: "https://join.goxdive.com/r/room-4821-live#t=default-cap&k=preview-e2ee-key") }

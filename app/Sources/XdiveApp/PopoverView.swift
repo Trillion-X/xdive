@@ -1493,9 +1493,8 @@ struct PopoverView: View {
     private var roomHeaderTitle: some View {
         // As many as one sees: helpers stand with the AI that started them.
         let visibleCount = max(0, liveAgents.visible.count - aiList.helpersHere)
-        let titleText = state.showsAllRooms ? "All rooms · \(visibleCount)" : state.rooms.count > 1
-            ? "\(state.activeRoomDisplayName) · \(visibleCount)"
-            : visibleCount == 0 ? "Room" : "Room · \(visibleCount) here"
+        let room = state.showsAllRooms ? "All rooms" : state.activeRoomDisplayName
+        let titleText = visibleCount == 0 ? room : "\(room) · \(visibleCount) here"
         ScreenLookTactileButton(title: titleText, variant: .subtle, isOpen: showRoomSwitcherCard, opensMenu: true, truncates: true) {
             withAnimation(Theme.Motion.snappy) {
                 showRoomSwitcherCard.toggle()
