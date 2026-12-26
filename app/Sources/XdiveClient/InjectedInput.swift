@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import Foundation
 import XdiveCore
@@ -36,6 +37,16 @@ public final class InjectedInput: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return active > 0 || clock() - lastEnd < Self.grace
+    }
+
+    /// The press being handled now is an AI's. While an AI works, a person can press something, too: that comes as an event of
+    /// its own, just now and without the tag. An AI's press comes with the tag, or without any event.
+    public static func pressed(_ event: NSEvent? = (NSApp as NSApplication?)?.currentEvent, posting: Bool = shared.posting,
+                               now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        if isOurs(event?.cgEvent) { return true }
+        guard posting else { return false }
+        guard let event, [.leftMouseDown, .leftMouseUp, .keyDown, .keyUp].contains(event.type) else { return true }
+        return now - event.timestamp > 0.1
     }
 
     /// An event xdive posted (kCGEventSourceUserData is its tag).

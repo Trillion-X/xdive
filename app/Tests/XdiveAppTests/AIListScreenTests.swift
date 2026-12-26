@@ -76,8 +76,19 @@ private enum Made {
 
 @MainActor private func key(_ i: Int) -> String { AIList.key(of: Made.ai(i)) }
 
+/// A click on an AI opens the microphone. In a test it is never a real one.
+private final class PretendMic: MicrophoneStreaming {
+    var onChunk: ((Data) -> Void)?
+    var onLevel: ((Double) -> Void)?
+    var deviceID: UInt32?
+    private(set) var isOpen = false
+    func start() throws { isOpen = true }
+    func stop() { isOpen = false }
+}
+
 @MainActor private final class Stage {
     let state: AppState
+    let mic = PretendMic()
     let service = ListService()
     let window: UnseenWindow
     /// What this menu draws, and no other.
@@ -93,7 +104,7 @@ private enum Made {
         _ = NSApplication.shared
         UserDefaults.standard.register(defaults: ["NSAutoFillHeuristicsEnabled": false])
         suite = "ai.xdive.ai-list-screen-tests.\(UUID().uuidString)"
-        let state = AppState(store: try #require(UserDefaults(suiteName: suite)))
+        let state = AppState(store: try #require(UserDefaults(suiteName: suite)), mic: mic)
         state.keyIsSaved = { _ in true }
         state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }
         state.status = .connected
@@ -212,6 +223,51 @@ private enum Made {
         try await wait(300)
     }
 
+    /// Everything a click needs before somebody can talk: the yes, the permissions and a service that is there.
+    func letsYouTalk() {
+        state.provider = "OpenAI"
+        state.model = "gpt-6-luna"
+        state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+        state.startAudioWatch = { _ in {} }
+        state.readPermissions = { .init(screenRecording: true, accessibility: true, microphone: .allowed) }
+        state.recordReadiness = { _ in }
+        state.overlay.opensWindows = false
+        state.pressedByAnAI = { false }  // other tests run beside this one, and there an AI may be pressing
+        state.session = ClientSession(config: SessionConfig(), overlay: state.overlay)
+        state.wire(state.session!)
+    }
+
+    /// Presses an AI in the list the way a screen reader does, so no window has to be there for it.
+    func choose(_ i: Int) async throws {
+        try await withAScreenReader {
+            try await wait(100)
+            try XdiveAppTests.press(Made.ai(i).name, in: window.contentView)
+            try await wait(400)
+        }
+    }
+
+    /// The service took this row of its table.
+    func takes(_ row: String) async throws {
+        state.handleRawSessionEnvelope(Envelope(type: "audio.mode.updated", ts: 0, data: ["mode": .string(row)]))
+        try await wait(300)
+    }
+
+    func hears(_ words: String) async throws {
+        state.session?.handle(Envelope(type: EventType.liveTranscript, ts: 0, data: ["role": "user", "text": .string(words), "final": false]))
+        try await wait(100)
+    }
+
+    /// What stands in the message box, or in the place of its words.
+    var box: NSTextField? { found(NSTextField.self, in: window.contentView).first }
+    func says(_ words: String) -> Bool { labels(in: window.contentView).contains(words) }
+
+    func type(_ words: String) async throws {
+        let box = try #require(box)
+        window.makeFirstResponder(box)
+        try #require(window.firstResponder as? NSTextView).insertText(words, replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await wait(300)
+    }
+
     func take(_ id: String, _ share: CGFloat = 0.5) async throws -> CGPoint {
         let from = try point(id, share)
         try mouse(.leftMouseDown, from)
@@ -294,6 +350,137 @@ extension ActorListScrollTests {
         #expect(stage.list.arrangement.row(group)?.isFolded == false, "a click opens the group")
         try await stage.press(try stage.point(group, 0.8))
         #expect(stage.list.arrangement.row(group)?.isFolded == true, "and folds it")
+    }
+
+    @Test func aClickOpensTheMicrophoneAndSaysWhoHearsYou() async throws {
+        let stage = try await Stage(Made.ais(6))
+        defer { stage.close() }
+        stage.letsYouTalk()
+        try await withAScreenReader {
+            let quiet = stage.window.frame.height
+            #expect(stage.says("Message everyone…"))
+            try await stage.choose(0)
+            #expect(stage.mic.isOpen && stage.says("Ada hears you…") && !stage.says("Message Ada…"))
+            try stage.picture("talk-hears-you")
+            try await stage.takes("turn_talk")
+            #expect(stage.mic.isOpen && stage.targets == [[Made.ai(0).id]], "whoever takes turns stays chosen")
+            #expect(stage.says("Ada hears you…") && stage.says("Stop listening") && !stage.says("Dictate message"))
+            #expect(stage.window.frame.height == quiet, "nothing jumps")
+
+            let long = "Can you look at the login page and then at everything else that is slow on a Tuesday, and tell me what you would do about it first"
+            try await stage.hears(long)
+            #expect(stage.says(long) && stage.box?.stringValue == "", "the words so far are never in the draft")
+            #expect(stage.window.frame.height == quiet, "however long it is")
+            try stage.picture("talk-while-speaking")
+            stage.state.session?.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": "Listening"]))
+            try await stage.wait(100)
+            #expect(stage.says("Ada hears you…"), "an um came to nothing, and its words are gone")
+            stage.state.handleCoordinatorActivityEvent(type: "room:message_delivered", payload: [
+                "text": "Can you help?", "modality": "voice", "targets": [Made.ai(0).id], "target_count": 1, "delivered": true,
+            ])
+            try await stage.wait(100)
+            #expect(stage.says("Ada got it: Can you help?"))
+            try stage.picture("talk-got-it")
+
+            try await stage.choose(1)
+            #expect(stage.mic.isOpen && stage.says("Boris hears you…"), "and what somebody else got is no news here")
+            stage.state.setMicMuted(true)
+            try await stage.wait(100)
+            #expect(stage.says("Nobody hears you while the microphone is muted…"))
+            stage.state.setMicMuted(false)
+            stage.state.session?.handle(Envelope(type: EventType.liveState, ts: 0, data: ["on": false, "reason": "quiet"]))
+            try await stage.wait(300)
+            #expect(!stage.mic.isOpen && stage.says("Message Boris…") && stage.says("Dictate message"))
+        }
+    }
+
+    @Test func onlyWhoeverSpeaksWhileListeningStaysInTheOtherMode() async throws {
+        for streams in [false, true] {
+            var ais = Made.ais(6)
+            ais[0].hasStreamSlot = streams
+            let stage = try await Stage(ais)
+            defer { stage.close() }
+            stage.letsYouTalk()
+            try await stage.choose(0)
+            #expect(stage.mic.isOpen && stage.targets == [[Made.ai(0).id]])
+            try await stage.takes("live_duplex")
+            #expect(stage.mic.isOpen && stage.targets.last == (streams ? [Made.ai(0).id] : []))
+            stage.state.setLive(false)
+            try await stage.wait(300)
+            #expect(stage.targets.last == [Made.ai(0).id], "and whoever was left out comes back")
+        }
+    }
+
+    @Test func itSaysHowManyHearYou() {
+        #expect(PopoverView.whoHears([]) == "Say a name, or click somebody…")
+        #expect(PopoverView.whoHears(["Ada"]) == "Ada hears you…")
+        #expect(PopoverView.whoHears(["Ada", "Boris"]) == "2 AIs hear you…")
+    }
+
+    @Test func theFirstLetterClosesTheMicrophoneUnlessYouSpoke() async throws {
+        for hasSpoken in [false, true] {
+            let stage = try await Stage(Made.ais(6))
+            defer { stage.close() }
+            stage.letsYouTalk()
+            try await stage.choose(0)
+            try #require(stage.mic.isOpen)
+            if hasSpoken { try await stage.hears("Can you") }
+            try await stage.type("H")
+            #expect(stage.box?.stringValue == "H" && stage.mic.isOpen == hasSpoken)
+            // What is written already was meant for somebody. A click says for whom.
+            if !hasSpoken {
+                try await stage.choose(0)
+                try await stage.choose(1)
+                #expect(stage.targets.last == [Made.ai(1).id] && !stage.mic.isOpen)
+            }
+        }
+    }
+
+    /// It may choose whom you talk to. Whether you're heard is yours.
+    @Test func anAIsPressNeverTouchesTheMicrophone() async throws {
+        let stage = try await Stage(Made.ais(6))
+        defer { stage.close() }
+        stage.letsYouTalk()
+        for isOpen in [false, true] {
+            if isOpen {
+                stage.state.pressedByAnAI = { false }
+                try await stage.choose(0)
+                try #require(stage.mic.isOpen)
+            }
+            stage.state.pressedByAnAI = { true }
+            try await stage.choose(0)
+            #expect(stage.mic.isOpen == isOpen)
+            try await stage.choose(0)
+            #expect(stage.mic.isOpen == isOpen)
+        }
+        #expect(stage.targets.count == 5, "each press chose, or took the choice back")
+    }
+
+    @Test func oneButtonTurnsAMutedMicrophoneOnAgain() async throws {
+        let stage = try await Stage(Made.ais(6))
+        defer { stage.close() }
+        stage.letsYouTalk()
+        stage.state.setMicMuted(true)
+        try await withAScreenReader {
+            try await stage.choose(0)
+            #expect(!stage.mic.isOpen && stage.state.isMicMuted)
+            #expect(stage.says("You turned the microphone off, so nobody hears you.") && stage.says("Message Ada…"))
+            try stage.picture("talk-turned-off")
+            try XdiveAppTests.press("Turn it on", in: stage.window.contentView)
+            try await stage.wait(300)
+            #expect(stage.mic.isOpen && !stage.state.isMicMuted && stage.says("Ada hears you…") && !stage.says("Turn it on"))
+        }
+    }
+
+    @Test func aSecondClickOnTheSameOneClosesIt() async throws {
+        let stage = try await Stage(Made.ais(6))
+        defer { stage.close() }
+        stage.letsYouTalk()
+        for isOpen in [true, false] {
+            try await stage.choose(0)
+            #expect(stage.mic.isOpen == isOpen)
+        }
+        #expect(stage.targets == [[Made.ai(0).id], []])
     }
 
     /// The list scrolls and nothing around it does, so the search above it and a notice below it can always be seen.

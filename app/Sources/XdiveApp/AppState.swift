@@ -383,11 +383,16 @@ enum AppAppearanceMode: String, CaseIterable, Hashable, Sendable {
     }
 }
 
-/// Strict 3-state voice capture modality separating continuous live duplex from lossless single-turn dictation.
+/// Strict 4-state voice capture modality. While Live is on, the service says which of its two kinds it is.
 enum VoiceCaptureMode: Equatable, Sendable {
     case idle
+    /// Live with AIs that listen and speak at the same time.
     case liveDuplex
+    /// Live with AIs that get a whole thought and answer afterwards.
+    case turnTalk
     case turnDictate
+
+    var isLive: Bool { self == .liveDuplex || self == .turnTalk }
 }
 
 /// Completed single-turn dictation event emitted when `dictation.final` arrives (or dictation finishes offline).
@@ -652,7 +657,7 @@ final class AppState: ObservableObject {
     }
     /// The person switched listening off (paused, muted, or stopped it with the shortcut). Saved, so a talk mode
     /// that always listens stays closed after a restart, a reconnect or a wake, until they switch it on.
-    @Published private(set) var listeningOff: Bool { didSet { defaults.set(listeningOff, forKey: "listeningOff") } }
+    @Published private(set) var listeningOff: Bool { didSet { defaults.set(listeningOff, forKey: "listeningOff"); forgetTurnedOff() } }
     /// Source-compatible alias for `showFloatingVoiceOrb`.
     var showBuddy: Bool {
         get { showFloatingVoiceOrb }
@@ -766,7 +771,7 @@ final class AppState: ObservableObject {
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
     /// Separate microphone mute state (mutes YOUR mic input only — never mutes AI voice or sound effects).
-    @Published var isMicMuted: Bool = false
+    @Published var isMicMuted: Bool = false { didSet { forgetTurnedOff() } }
     /// Global AI voice playback mute (persisted in `defaults`, independent of mic mute and sound effects).
     @Published var voiceMuted: Bool {
         didSet {
@@ -844,7 +849,7 @@ final class AppState: ObservableObject {
     /// Somebody came, for the first time ever or once more.
     var onJoined: ((ActorSeen, Bool) -> Void)?
 
-    /// Strict 3-state modality separation: `.idle`, `.liveDuplex` (streaming peers only), `.turnDictate` (lossless single-turn dictation).
+    /// Strict 4-state modality separation: `.idle`, `.liveDuplex` (streaming peers only), `.turnTalk` (everybody), `.turnDictate` (lossless single-turn dictation).
     @Published var voiceCaptureMode: VoiceCaptureMode = .idle
     /// Live streaming preview for `.turnDictate` written straight into the composer draft (zero popover height bounce).
     @Published var dictationDraftText: String = ""
@@ -891,6 +896,22 @@ final class AppState: ObservableObject {
     /// Crisp 1-line delivery receipt after steering peers (e.g. "Sent to 11 peers" / "Sent to Freya").
     @Published var peerDispatchReceipt: String? = nil
     private var peerDispatchReceiptResetTask: Task<Void, Never>?
+    /// "Ada got it: " and the words, until the next ones come.
+    @Published private(set) var whoGotIt: String?
+    /// Whether xdive listened already when a click on an AI opened the microphone. Nil: no click opened it.
+    private var listenedBeforeTheClick: Bool?
+    /// Something was said since Live opened, so typing closes nothing any more.
+    private var somethingWasSaid = false
+    /// Live went off in the middle of a thought, and that thought is still on its way.
+    private enum LastWords { case none, sent, ended, heard }
+    private var lastWords = LastWords.none
+    /// The line about a missing permission. It goes when the permission is there.
+    private var permissionLine: String?
+    /// An AI's press is never the person's choice to be heard. Replaced in tests.
+    var pressedByAnAI: () -> Bool = { InjectedInput.pressed() }
+    static let turnedOff = "You turned the microphone off, so nobody hears you."
+    static let notYou = "That didn't sound like you, so nobody got it."
+    static let noService = "xDive's service isn't running, so nobody can hear you."
     /// Open-DATA peer catalog fetched from `GET /api/peer-catalog`.
     /// Persistent open/tab state for the inline Add Peer launcher so clicking away never resets it.
     @Published var addPeerLauncherOpen: Bool = false
@@ -1871,6 +1892,8 @@ final class AppState: ObservableObject {
                 answerIsProblem = false
             }
             permissionShown = nil
+            if permissionLine != nil, peerDispatchError == permissionLine { peerDispatchError = nil }
+            permissionLine = nil
         }
     }
 
@@ -2006,6 +2029,7 @@ final class AppState: ObservableObject {
         guard live else { return }
         endLive(notify: false)
         overlay.model.showError("No brain to talk to: Live is off")
+        sayLiveStopped(Self.noService)
     }
 
     /// A key or the model changed: restart the brain we started so it picks them up.
@@ -2145,6 +2169,21 @@ final class AppState: ObservableObject {
             }
             return false
 
+        case "audio.mode.updated":
+            guard live else { return true }
+            let mode: VoiceCaptureMode = env.data["mode"]?.string == "live_duplex" ? .liveDuplex : .turnTalk
+            if voiceCaptureMode != mode {
+                handsFreeEndpointTracker.reset()
+                voiceCaptureMode = mode
+            }
+            return true
+
+        // "I have what you said." They may still go on, so nothing else changes.
+        case "input.audio.heard":
+            somethingWasSaid = true
+            triggerSoundCue(.voiceSent)
+            return true
+
         case "dictation.preview":
             if case .object(let obj) = env.data {
                 let text = (obj["text"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2234,11 +2273,20 @@ final class AppState: ObservableObject {
             self.voices = created.speaks == true ? created.voices ?? [] : []
             self.sendAgentVoices()
             if self.listeningOff { s.setMicPaused(true) }
+            let waited = self.recovery.open && !self.recovery.isDictation
             self.startIfAlwaysListening()
             let queued = self.pendingText
             self.pendingText.removeAll()
             queued.forEach { self.session?.sendText($0.text) }
+            if self.peerDispatchError == Self.noService { self.peerDispatchError = nil }
+            // Before the words that waited, so they reach whoever they were meant for.
+            if self.live {
+                self.sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("live")]))
+            } else if waited {
+                self.sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("live"), "pressed_to_talk": .bool(!self.handsFree)]))
+            }
             self.replayUtterance(to: s)
+            if self.live { self.recovery.finish() }  // from here on every sound goes straight there
             if self.reconnectAttempt > 0 {  // back after a drop: say so
                 self.reconnectAttempt = 0
                 self.notify(.reconnected, state: .done)
@@ -2268,13 +2316,18 @@ final class AppState: ObservableObject {
             self.stopDaemonActivityWebSocket()
             if lost { self.triggerSoundCue(.agentError) }
             self.failPending(why)
-            if self.live || self.voiceCaptureMode == .liveDuplex { self.endLive(notify: false) }
+            if self.live || self.voiceCaptureMode.isLive {
+                self.endLive(notify: false)
+                self.sayLiveStopped("The connection broke off, so xDive stopped listening.", sounds: !lost)
+            }
             if lost { self.recover(after: why) }
         }
         s.events.liveState = { [weak self, weak s] l in
             guard let self, let s, self.session === s else { return }
             self.liveDetail = l.error ?? l.provider.map { "\($0.split(separator: ":").last ?? "") · \(Int((l.fps ?? 1).rounded())) fps" }
-            if !l.on && (self.live || self.voiceCaptureMode == .liveDuplex) { self.endLive(notify: false) }
+            guard !l.on, self.live || self.voiceCaptureMode.isLive else { return }
+            self.endLive(notify: false)
+            if l.reason == "quiet" || l.error != nil { self.sayLiveStopped(l.error) }
         }
         s.events.liveTranscript = { [weak self, weak s] t in
             guard let self, let s, self.session === s else { return }
@@ -2300,6 +2353,8 @@ final class AppState: ObservableObject {
                 self.finalizeActiveVoiceAssistantTurn()
                 self.heardVoiceActive = true
                 if !trimmed.isEmpty {
+                    self.somethingWasSaid = true
+                    if partial { self.whoGotIt = nil } else if self.takesTurns, self.lastWords != .none { self.lastWords = .heard }
                     self.lastHeardUtterance = trimmed
                     if partial {
                         self.liveVoicePartialText = trimmed
@@ -2387,6 +2442,8 @@ final class AppState: ObservableObject {
             guard let self else { return }
             let next = BuddyState(label: l.label)
             if self.label != next { self.label = next }
+            // A cough or an "um": the thought came to nothing, and so did its words.
+            if next == .listening, self.voiceCaptureMode == .turnTalk { self.liveVoicePartialText = "" }
         }
         // The agents connected now, by the name each answers to (else what its client calls itself): the Voices menu.
         s.events.agents = { [weak self, weak s] agents in
@@ -2406,7 +2463,12 @@ final class AppState: ObservableObject {
         s.events.audioEnded = { [weak self, weak s] in
             guard let self, let s, self.session === s else { return }
             self.handsFreeEndpointTracker.noteDaemonEndpointed()
-            self.triggerSoundCue(.voiceSent)
+            if self.lastWords == .sent {
+                self.lastWords = .ended
+            } else if self.voiceCaptureMode != .turnTalk {  // there `input.audio.heard` sounds
+                self.lastWords = .none
+                self.triggerSoundCue(.voiceSent)
+            }
             guard self.listening, self.talkMode.keeps_listening != true else { return }
             self.recovery.finish()  // the brain ended the utterance itself: it has all of it
             self.closeMicrophone()
@@ -2414,6 +2476,7 @@ final class AppState: ObservableObject {
         // The companion shows the brain's resting Listening only while the
         // mic is open; the stall stop (`checkMicrophoneAudio`) closes it too.
         s.microphoneOpen = { [weak self] in self.map { $0.listening || $0.live } ?? false }
+        s.staysListening = { [weak self] in self?.voiceCaptureMode == .turnTalk }
         s.events.task = { [weak self] t in self?.taskUpdated(t) }
         s.events.watchLink = { [weak self] w in self?.watchLink(w) }
         s.events.modeHeld = { [weak self] in self?.modeHeld() }
@@ -2657,41 +2720,24 @@ final class AppState: ObservableObject {
                 }
             }
 
-        case "voice:heard":
-            let text = (payload["text"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            let targetCount = (payload["target_count"] as? Int)
-                ?? (payload["targets"] as? [String])?.count
-                ?? 0
-            if !text.isEmpty {
-                heardVoiceActive = true
-                lastHeardUtterance = text
-                liveVoicePartialText = ""
-                if targetCount > 0 {
-                    setPeerDispatchReceipt("Heard · sent to \(targetCount) \(targetCount == 1 ? "peer" : "peers")")
-                } else {
-                    setPeerDispatchReceipt(nil)
-                    // Never say that no AI is here when peers exist (e.g. turn-only peers during Live).
-                    if visibleRoomActors.isEmpty {
-                        peerDispatchError = "No AI is connected yet. Click + to add one."
-                    } else {
-                        peerDispatchError = nil
-                    }
-                }
-            }
-
         case "room:message_delivered":
             let delivered = (payload["delivered"] as? Bool) ?? false
             let targetCount = (payload["target_count"] as? Int)
                 ?? (payload["targets"] as? [String])?.count
                 ?? 0
+            let isSaid = (payload["modality"] as? String) == "voice" && (voiceCaptureMode == .turnTalk || lastWords != .none)
+            if isSaid { whoGotIt = nil }
             if let problem = payload["error"] as? String {
                 peerDispatchError = problem
             } else if delivered && targetCount > 0 {
                 setPeerDispatchReceipt("Sent to \(targetCount) \(targetCount == 1 ? "peer" : "peers")")
+                if isSaid { showWhoGotIt(payload["targets"] as? [String] ?? [], words: payload["text"] as? String ?? lastHeardUtterance ?? "") }
             } else if !delivered {
                 setPeerDispatchReceipt(nil)
                 if visibleRoomActors.isEmpty {
                     peerDispatchError = "No AI is connected yet. Click + to add one."
+                } else if isSaid {
+                    peerDispatchError = "Nobody got that. Say a name, or click somebody."
                 } else {
                     peerDispatchError = nil
                 }
@@ -3352,7 +3398,7 @@ final class AppState: ObservableObject {
                 if let serverID, !serverID.isEmpty {
                     self.reconcilePersistedEventID(localID: resolvedID, serverID: serverID)
                 }
-                self.peerDispatchError = nil
+                if modality != "voice" { self.peerDispatchError = nil }  // why nobody heard it still stands
             } catch {
                 // Non-fatal transcript mirror error; peer steering uses actor_steer directly.
             }
@@ -3385,7 +3431,7 @@ final class AppState: ObservableObject {
         if let ttsVoice, !ttsVoice.isEmpty { payload["tts_voice"] = ttsVoice }
         if let speechRate { payload["speech_rate"] = speechRate }
         if let muted { payload["muted"] = muted }
-        guard !payload.isEmpty,
+        guard reachesDaemon, !payload.isEmpty,
               let body = try? JSONSerialization.data(withJSONObject: payload, options: [])
         else { return }
         let endpoint = Self.decisionsEndpointURL(base: coordinatorDecisionsBaseURL, path: "api/voice/settings")
@@ -3774,9 +3820,10 @@ final class AppState: ObservableObject {
     }
 
     /// True when the active mic session should auto-endpoint utterances on pause without manual Send.
-    /// Explicitly disabled during `.turnDictate` so silence pauses NEVER chop dictation prematurely.
+    /// Explicitly disabled during `.turnDictate` so silence pauses NEVER chop dictation prematurely, and during `.turnTalk`,
+    /// where the service hears whether a thought is over.
     var isHandsFreeAutoEndpointActive: Bool {
-        guard voiceCaptureMode != .turnDictate, !listeningOff else { return false }
+        guard voiceCaptureMode != .turnDictate, voiceCaptureMode != .turnTalk, !listeningOff else { return false }
         return live || (listening && (handsFree || talkMode.end_on_silence_ms != nil))
     }
 
@@ -3860,6 +3907,7 @@ final class AppState: ObservableObject {
             if live {
                 endLive(notify: true)
                 overlay.model.showError(Self.liveMicStopped)
+                sayLiveStopped("No sound came from the microphone, so xDive stopped listening.")
             } else {
                 stopListening()
                 overlay.model.showError(Self.talkMicStopped)
@@ -3885,6 +3933,86 @@ final class AppState: ObservableObject {
     /// Monotonic token guarding async `mic.startAsync` / `mic.stopAsync` transitions against rapid clicks.
     private var audioTransitionGeneration: UInt64 = 0
 
+    /// The person pressed on somebody in the list, and these are chosen now. One AI: the microphone opens, and they can talk.
+    /// Nobody: it closes. Several: nothing changes.
+    func talk(with ids: [String]) {
+        whoGotIt = nil
+        guard voiceCaptureMode != .turnDictate else { return }  // a message being dictated goes on
+        if ids.isEmpty, voiceCaptureMode == .turnTalk { return stopTalking(keepsLastWords: true) }
+        guard ids.count == 1 else { return }
+        // Whoever turned it off turns it on again. A click on an AI doesn't.
+        guard !isMicMuted, !listeningOff else { return peerDispatchError = Self.turnedOff }
+        peerDispatchError = nil
+        guard !live else { return }
+        let before = listening && handsFree
+        if hearsRepliesFromNowOn() { syncVoiceSettings(speakReplies: true) }  // whoever talks wants to hear the answer
+        setLive(true)
+        if live { listenedBeforeTheClick = before }
+    }
+
+    /// "Turn it on", beside the line that says it is off: whoever is chosen hears them now.
+    func turnMicrophoneOn() {
+        guard !live else { return setMicMuted(false) }
+        isMicMuted = false
+        if hearsRepliesFromNowOn() { syncVoiceSettings(speakReplies: true) }
+        setLive(true)
+    }
+
+    private func forgetTurnedOff() {
+        if !isMicMuted, !listeningOff, peerDispatchError == Self.turnedOff { peerDispatchError = nil }
+    }
+
+    /// The first letter in the empty message box. Whoever clicked somebody and has said nothing yet wanted to write.
+    func startsToWrite() {
+        whoGotIt = nil
+        guard voiceCaptureMode == .turnTalk, listenedBeforeTheClick != nil, !somethingWasSaid else { return }
+        stopTalking(keepsLastWords: false)
+    }
+
+    /// Everything is as it was before the click: whoever always listens goes on.
+    private func stopTalking(keepsLastWords: Bool) {
+        let listened = listenedBeforeTheClick == true
+        endLive(notify: true, keepsLastWords: keepsLastWords)
+        if listened, !listeningOff { startListening() }
+    }
+
+    /// Somebody talks in turns, or did until a moment ago and their last words are still on their way.
+    private var takesTurns: Bool { voiceCaptureMode == .turnTalk || lastWords == .sent || lastWords == .ended }
+
+    private func clearWhoGotIt(after seconds: Double, if stillHolds: @escaping () -> Bool) {
+        let line = whoGotIt
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
+            if self?.whoGotIt == line, stillHolds() { self?.whoGotIt = nil }
+        }
+    }
+
+    private func showWhoGotIt(_ ids: [String], words: String) {
+        let names = ids.compactMap { id in actors.first { $0.id == id || $0.canonicalKey == id }.map { ActiveActors.shortName(for: $0.name) } }
+        let who = names.count == ids.count && ids.count < 3 ? names.joined(separator: " and ") : ids.count == 1 ? "One AI" : "\(ids.count) AIs"
+        whoGotIt = "\(who) got it: \(words)"
+        // Once Live is off, the message box says again after a moment whom you write to.
+        if voiceCaptureMode != .turnTalk { clearWhoGotIt(after: 6) { [weak self] in self?.voiceCaptureMode != .turnTalk } }
+    }
+
+    /// Live stopped by itself or never started: that sounds, and one sentence says why in the panel, where they're looking.
+    private func sayLiveStopped(_ why: String?, sounds: Bool = true) {
+        if let why { peerDispatchError = why }
+        if sounds { triggerSoundCue(.agentError) }
+    }
+
+    private func sayWhichPermission() {
+        guard let problem = permissionShown else { return }
+        let settings = "in System Settings, under Privacy & Security."
+        switch problem.id {
+        case "microphone" where currentPermissions().microphone == .restricted:
+            permissionLine = "xDive can't hear you, because the microphone is blocked on this Mac."
+        case "microphone": permissionLine = "xDive can't hear you until you turn on its microphone \(settings)"
+        case "screen-recording": permissionLine = "xDive can't listen until you turn on Screen Recording for it \(settings)"
+        default: permissionLine = "xDive can't listen until you turn on \(ControlPermission.name()) for it \(settings)"
+        }
+        peerDispatchError = permissionLine
+    }
+
     /// Live on: the mic streams continuously to the live model, which watches
     /// the screen and acts through the same safety gate and modes.
     func setLive(_ on: Bool) {
@@ -3903,7 +4031,7 @@ final class AppState: ObservableObject {
             cancelTurnDictation()
         }
         if live {
-            voiceCaptureMode = .liveDuplex
+            if !voiceCaptureMode.isLive { voiceCaptureMode = .turnTalk }
             return
         }
         // Decoupled transport: when local STT is active (e.g. parakeet:v3), Live runs local
@@ -3918,9 +4046,11 @@ final class AppState: ObservableObject {
                 return
             }
         }
-        if stoppedByPermission(.spoken) { return }
+        if stoppedByPermission(.spoken) { return sayWhichPermission() }
         listeningOff = false
-        if listening { stopListening() }
+        if listening { stopListening(sounds: false) }  // nothing was sent, another way of listening begins
+        somethingWasSaid = false
+        whoGotIt = nil
         if session?.micPaused == true {
             session?.setMicPaused(false)
         }
@@ -3936,29 +4066,32 @@ final class AppState: ObservableObject {
         // Flip UI state immediately (0 ms) so clicking Talk feels instant; Core Audio / VPIO
         // setup runs off the main thread on `MicStreamer.engineQueue`.
         live = true
-        voiceCaptureMode = .liveDuplex
+        voiceCaptureMode = .turnTalk  // until the service says which kind it is
         liveDetail = localCascaded ? "Cascaded Duplex" : "Starting"
         overlay.model.set(state: .listening)
         let provider: String? = localCascaded ? nil : LiveProviders.forApp(liveProvider)
         if let session, status == .connected {
-            sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("live_duplex")]))
+            sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("live")]))
             session.startLive(provider: provider)
         } else if status != .connecting {
             connect()
         }
+        guard audioTransitionGeneration == gen else { return }  // no service, and it said so: the microphone stays shut
         openMicrophone { [weak self] error in
             guard let self else { return }
             guard self.audioTransitionGeneration == gen, self.live else { return }
             if error != nil {
                 self.live = false
-                if self.voiceCaptureMode == .liveDuplex {
+                if self.voiceCaptureMode.isLive {
                     self.voiceCaptureMode = .idle
                 }
+                self.listenedBeforeTheClick = nil
                 self.liveDetail = nil
                 self.endAudioCapture()
                 self.sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("idle")]))
                 self.session?.stopLive()
                 self.overlay.model.showError("Microphone unavailable")
+                self.sayLiveStopped("The microphone didn't open, so nobody can hear you.")
                 return
             }
             self.session?.updateVqeBackend(self.mic.vqeBackend)
@@ -3970,7 +4103,7 @@ final class AppState: ObservableObject {
     func startTurnDictation() {
         session?.stopSpeaking()
         if live {
-            endLive(notify: true)
+            endLive(notify: true, keepsLastWords: false)
         }
         if listening && voiceCaptureMode != .turnDictate {
             cancelListening()
@@ -4113,7 +4246,7 @@ final class AppState: ObservableObject {
         handsFreeEndpointTracker.reset()
         liveVoicePartialText = ""
         if live {
-            endLive(notify: true)
+            endLive(notify: true, keepsLastWords: false)
             if listening {
                 cancelListening()
             }
@@ -4179,14 +4312,18 @@ final class AppState: ObservableObject {
         }
     }
 
-    func endLive(notify: Bool) {
+    /// In `.turnTalk` what they've said so far is still sent, unless they took it back.
+    func endLive(notify: Bool, keepsLastWords: Bool = true) {
         audioTransitionGeneration &+= 1
-        let wasLive = live || voiceCaptureMode == .liveDuplex
+        let wasLive = live || voiceCaptureMode.isLive
+        let tookTurns = voiceCaptureMode == .turnTalk
         live = false
-        if voiceCaptureMode == .liveDuplex {
+        if voiceCaptureMode.isLive {
             voiceCaptureMode = .idle
         }
         liveVoicePartialText = ""
+        whoGotIt = nil
+        listenedBeforeTheClick = nil
         guard wasLive else { return }
         liveDetail = nil
         mic.stopAsync()
@@ -4195,9 +4332,27 @@ final class AppState: ObservableObject {
             sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("idle")]))
             session?.stopLive()
         }
+        if tookTurns { finishThought(isSent: notify && keepsLastWords) }
         overlay.model.setMicLevel(0)
         overlay.model.setMicBands([])
         overlay.model.set(state: .idle)
+    }
+
+    /// After `live.stop`, because that drops every thought that still waits.
+    private func finishThought(isSent: Bool) {
+        if isSent, status == .connecting, recovery.open {
+            recovery.end()  // it goes to the service once that is there (replayUtterance)
+            lastWords = .sent
+            return
+        }
+        recovery.finish()
+        guard let session, status == .connected else { return }
+        if isSent {
+            session.endAudio()
+            lastWords = .sent
+        } else {
+            sendSessionEnvelope("input.audio.cancel", data: .object(["mode": .string("live")]))
+        }
     }
 
     /// Push to talk: hold ⌃⌥ (or the user's chosen shortcut). In Live mode the mic is already open.
@@ -4215,7 +4370,7 @@ final class AppState: ObservableObject {
             session?.setMicPaused(false)
         }
         // The person pressed the key for this, so the service never drops it as someone else's voice.
-        sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("live_duplex"), "pressed_to_talk": .bool(!handsFree)]))
+        sendSessionEnvelope("audio.mode.set", data: .object(["mode": .string("live"), "pressed_to_talk": .bool(!handsFree)]))
         session?.resumeInput()
         handsFreeEndpointTracker.reset()
         mic.deviceID = chosenMicrophone
@@ -4238,10 +4393,10 @@ final class AppState: ObservableObject {
         }
     }
 
-    func stopListening() {
+    func stopListening(sounds: Bool = true) {
         guard listening, !live else { return }
         closeMicrophone()
-        triggerSoundCue(.voiceSent)
+        if sounds { triggerSoundCue(.voiceSent) }
         if let session, status == .connected {
             session.endAudio()
             recovery.finish()
@@ -5132,6 +5287,12 @@ final class AppState: ObservableObject {
         // Silently filter background voice without cluttering the popover waveform.
         voiceGateNoticeTask?.cancel()
         voiceGateNotice = nil
+        guard takesTurns else { return }
+        // No sound: a TV in the room would set it off all the time.
+        if lastWords != .none { lastWords = .heard }
+        liveVoicePartialText = ""
+        whoGotIt = Self.notYou
+        clearWhoGotIt(after: 8) { true }
     }
 
     /// Presents a clean macOS prompt to rename any teammate chip directly from the popover.

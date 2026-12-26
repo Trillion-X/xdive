@@ -230,6 +230,8 @@ public final class ClientSession {
     /// held, or Live on). The app owns the microphone, so it answers; nil
     /// counts Live alone. Read on the main thread, where brain events land.
     public var microphoneOpen: (() -> Bool)?
+    /// The microphone stays open between two thoughts, so the companion goes on saying Listening while an AI thinks.
+    public var staysListening: (() -> Bool)?
     lazy var voice = VoicePlayer()
     var lastState: ClientState?
     var lastFocus: (role: String, title: String, context: String)?
@@ -1414,7 +1416,8 @@ public final class ClientSession {
                     takeoverPending = false
                     halt(nack: nil)
                 }
-                overlay?.model.setLabel(Self.shownLabel(l.label, microphoneOpen: microphoneCapturing), detail: l.detail)
+                let label = staysListening?() == true && ["Thinking", "Working", "Idle"].contains(l.label) ? "Listening" : l.label
+                overlay?.model.setLabel(Self.shownLabel(label, microphoneOpen: microphoneCapturing), detail: l.detail)
                 events.label(l)
             }
         case EventType.inputAudioEnded:

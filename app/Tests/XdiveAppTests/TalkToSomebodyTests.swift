@@ -1,0 +1,424 @@
+import AppKit
+import Foundation
+import Testing
+@testable import XdiveApp
+@testable import XdiveClient
+@testable import XdiveCore
+
+/// Click an AI, talk, and see that it has your words. What the panel draws for it is in `AIListScreenTests`.
+@MainActor @Suite struct TalkToSomebodyTests {
+    private final class StillMic: MicrophoneStreaming {
+        struct Broken: Error {}
+        var onChunk: ((Data) -> Void)?
+        var onLevel: ((Double) -> Void)?
+        var deviceID: UInt32?
+        var opens = true
+        var isOpen = false
+        func start() throws {
+            guard opens else { throw Broken() }
+            isOpen = true
+        }
+        func stop() { isOpen = false }
+    }
+
+    private final class Desk {
+        let state: AppState
+        let mic = StillMic()
+        var sent: [Envelope] = []
+        var cues: [SoundCueEvent] = []
+        var now = 100.0
+        var microphone = InputReadiness.Microphone.allowed
+        private let suite = "ai.xdive.test.talk-to-somebody.\(UUID().uuidString)"
+        private let store: UserDefaults
+
+        @MainActor init(_ modes: [TalkMode]) {
+            _ = NSApplication.shared
+            store = UserDefaults(suiteName: suite)!
+            state = AppState(store: store, mic: mic)
+            state.keyIsSaved = { _ in true }
+            state.provider = "OpenAI"
+            state.model = "gpt-6-luna"
+            state.consent = Disclosure.Consent(accepted: Set(state.recipients(includeLive: true)))
+            state.startAudioWatch = { _ in {} }
+            state.decisionsTransport = { _ in throw URLError(.cannotConnectToHost) }
+            state.controlSocketSend = { _, _, _ in ["ok": true] }
+            state.readPermissions = { [weak self] in .init(screenRecording: true, accessibility: true, microphone: self?.microphone ?? .allowed) }
+            state.recordReadiness = { _ in }
+            state.schedulePermissionCheck = { _ in }
+            state.overlay.opensWindows = false
+            state.talkModes = modes
+            state.onSoundCue = { [weak self] in self?.cues.append($0) }
+            state.audioClock = { [weak self] in self?.now ?? 0 }
+            state.actors = [("ada", "Ada"), ("kai", "Kai"), ("juno", "Juno")].map {
+                ActorSeen(id: $0.0, name: $0.1, voice: nil, working_on: nil, speaking: false, provider: "anthropic", on_call: true)
+            }
+            connects()
+        }
+        deinit { store.removePersistentDomain(forName: suite) }
+
+        @MainActor func connects() {
+            let session = ClientSession(config: SessionConfig(), overlay: state.overlay)
+            state.session = session
+            state.wire(session)
+            session.connection.sentTap = { [weak self] in self?.sent.append($0) }
+            session.events.connected(SessionCreated(session: UUID().uuidString))
+            session.handle(Envelope(type: EventType.micState, ts: 0, data: ["state": .string("open"), "how": .string("session.create")]))
+        }
+
+        // What the service says.
+        @MainActor func takes(_ row: String) {
+            state.handleRawSessionEnvelope(Envelope(type: "audio.mode.updated", ts: 0, data: ["mode": .string(row)]))
+        }
+        @MainActor func hears(_ words: String, isAll: Bool = false) {
+            state.session?.handle(Envelope(type: EventType.liveTranscript, ts: 0, data: ["role": "user", "text": .string(words), "partial": .bool(!isAll), "final": .bool(isAll)]))
+        }
+        @MainActor func hasWhatYouSaid(_ words: String) {
+            state.handleRawSessionEnvelope(Envelope(type: "input.audio.heard", ts: 0, data: ["text": .string(words)]))
+        }
+        @MainActor func thoughtIsOver() { state.session?.handle(Envelope(type: EventType.inputAudioEnded, ts: 0, data: [:])) }
+        @MainActor func label(_ label: String) {
+            state.session?.handle(Envelope(type: EventType.labelUpdated, ts: 0, data: ["label": .string(label)]))
+        }
+        @MainActor func stops(_ data: JSONValue) { state.session?.handle(Envelope(type: EventType.liveState, ts: 0, data: data)) }
+        @MainActor func delivers(_ words: String, to targets: [String], error: String? = nil) {
+            state.handleCoordinatorActivityEvent(type: "room:message_delivered", payload: [
+                "text": words, "modality": "voice", "targets": targets, "target_count": targets.count,
+                "delivered": !targets.isEmpty && error == nil, "error": error as Any? ?? NSNull(),
+            ])
+        }
+
+        var types: [String] { sent.map(\.type) }
+        /// The modes the app asked for.
+        var modes: [String] { sent.filter { $0.type == "audio.mode.set" }.compactMap { $0.data["mode"]?.string } }
+        var isListening: Bool { state.live && mic.isOpen }
+        /// Its end comes after `live.stop`, because that drops whatever still waits.
+        var lastWordsAreSafe: Bool {
+            guard let stop = types.lastIndex(of: EventType.liveStop) else { return false }
+            return types[stop...].filter { $0 == EventType.inputAudioEnd }.count == 1 && !types[..<stop].contains(EventType.inputAudioEnd)
+        }
+    }
+
+    private static let hold = TalkMode(id: "hold", name: "Hold to talk", starts: [.keyDown], stops: [.keyUp])
+    private static let always = TalkMode(id: "always", name: "Always listening", starts: [.connected, .keyDown, .woke], stops: [.keyDown],
+                                         end_on_silence_ms: 800, keeps_listening: true, default: true)
+
+    private func desk(_ mode: TalkMode? = nil, clicked ids: [String] = ["ada"]) -> Desk {
+        let desk = Desk([mode ?? Self.hold])
+        if !ids.isEmpty { desk.state.talk(with: ids) }
+        return desk
+    }
+
+    // MARK: The click
+
+    @Test func aClickOpensTheMicrophoneAndTheServiceDecidesTheRest() {
+        let desk = desk()
+        #expect(desk.isListening && desk.modes == ["live"] && desk.types.contains(EventType.liveStart))
+        #expect(desk.state.voiceCaptureMode == .turnTalk, "nobody is thrown out before the service has spoken")
+        for (row, mode) in [("turn_talk", .turnTalk), ("live_duplex", .liveDuplex), ("turn_talk", .turnTalk), ("new", .turnTalk)] as [(String, VoiceCaptureMode)] {
+            desk.takes(row)
+            #expect(desk.state.voiceCaptureMode == mode && desk.isListening, "\(row)")
+        }
+        desk.state.setLive(false)
+        desk.takes("live_duplex")
+        #expect(desk.state.voiceCaptureMode == .idle && !desk.mic.isOpen, "Live is off, so it changes nothing")
+    }
+
+    @Test func nobodyChosenClosesItAndSeveralChangeNothing() {
+        let one = desk()
+        one.state.talk(with: ["ada", "kai"])
+        #expect(one.isListening && one.modes == ["live"])
+        one.state.talk(with: ["kai"])
+        #expect(one.isListening && one.modes == ["live"], "it is on already")
+        one.state.talk(with: [])
+        #expect(!one.state.live && !one.mic.isOpen && one.state.voiceCaptureMode == .idle)
+
+        let two = desk(clicked: ["ada", "kai"])
+        #expect(!two.state.live && !two.mic.isOpen && two.modes.isEmpty && !two.types.contains(EventType.liveStart))
+        two.state.setLive(true)
+        #expect(two.isListening && two.state.voiceCaptureMode == .turnTalk, "the Live button opens it for several")
+
+        let both = desk()
+        both.takes("live_duplex")
+        both.state.talk(with: [])
+        #expect(both.isListening, "in the other mode choosing nobody ends nothing")
+    }
+
+    @Test func anOldProblemGoesAway() {
+        let desk = desk(clicked: [])
+        desk.state.peerDispatchError = "Kai disconnected."
+        desk.state.talk(with: ["ada"])
+        #expect(desk.state.peerDispatchError == nil && desk.isListening)
+    }
+
+    @Test func whoeverTurnedItOffTurnsItOnAgain() {
+        let off = "You turned the microphone off, so nobody hears you."
+        for mode in [Self.hold, Self.always] {
+            for turnsOff in [{ $0.setMicMuted(true) }, { $0.session?.onMicState?(true) }] as [(AppState) -> Void] {
+                let desk = desk(mode, clicked: [])
+                turnsOff(desk.state)
+                desk.state.cancelListening()
+                let muted = desk.state.isMicMuted
+                desk.state.talk(with: ["ada"])
+                #expect(!desk.state.live && !desk.mic.isOpen && desk.state.isMicMuted == muted && desk.state.listeningOff)
+                #expect(desk.state.peerDispatchError == off)
+                desk.state.turnMicrophoneOn()
+                #expect(desk.isListening && !desk.state.isMicMuted && !desk.state.listeningOff && desk.state.peerDispatchError == nil)
+            }
+        }
+        let talks = desk()
+        talks.state.setMicMuted(true)
+        talks.state.talk(with: ["kai"])
+        #expect(talks.state.live && talks.state.isMicMuted && talks.state.peerDispatchError == off)
+        talks.state.turnMicrophoneOn()
+        #expect(talks.isListening && !talks.state.isMicMuted && talks.state.peerDispatchError == nil)
+    }
+
+    @Test func anAIsPressIsToldFromAPersonsOwn() throws {
+        func press(isTagged: Bool = false) throws -> NSEvent {
+            let event = try #require(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: .zero, mouseButton: .left))
+            if isTagged { event.setIntegerValueField(.eventSourceUserData, value: Xdive.eventTag) }
+            return try #require(NSEvent(cgEvent: event))
+        }
+        let tagged = try press(isTagged: true), own = try press()
+        #expect(InjectedInput.pressed(tagged, posting: false) && InjectedInput.pressed(tagged, posting: true))
+        #expect(InjectedInput.pressed(nil, posting: true), "a press through Accessibility has no event")
+        #expect(!InjectedInput.pressed(nil, posting: false), "a screen reader presses for a person")
+        #expect(!InjectedInput.pressed(own, posting: true, now: own.timestamp + 0.01), "a person may press while an AI works")
+        #expect(InjectedInput.pressed(own, posting: true, now: own.timestamp + 1), "that was another press, long ago")
+    }
+
+    @Test func aMessageBeingDictatedGoesOn() {
+        let desk = desk(clicked: [])
+        desk.state.startTurnDictation()
+        desk.state.talk(with: ["ada"])
+        #expect(desk.state.voiceCaptureMode == .turnDictate && desk.state.listening && !desk.state.live)
+        #expect(!desk.types.contains("input.audio.cancel"))
+    }
+
+    @Test func whatYouDoFirstDecides() {
+        let writes = desk()
+        writes.state.startsToWrite()
+        #expect(!writes.state.live && !writes.mic.isOpen)
+        #expect(!writes.types.contains(EventType.inputAudioEnd) && writes.types.last == "input.audio.cancel", "nothing was said, so nothing is sent")
+
+        let talks = desk()
+        talks.hears("Can you")
+        talks.state.startsToWrite()
+        #expect(talks.isListening)
+        talks.hears("Can you help?", isAll: true)
+        talks.state.startsToWrite()
+        #expect(talks.isListening)
+
+        let button = desk(clicked: [])
+        button.state.setLive(true)
+        button.state.startsToWrite()
+        #expect(button.isListening, "whoever presses Live asked for the microphone itself")
+    }
+
+    @Test func whoeverAlwaysListensGoesOnAsBefore() {
+        for ends in [{ $0.talk(with: []) }, { $0.startsToWrite() }] as [(AppState) -> Void] {
+            let desk = desk(Self.always, clicked: [])
+            #expect(desk.state.listening && desk.cues.isEmpty)
+            desk.state.talk(with: ["ada"])
+            #expect(desk.isListening && !desk.state.listening && desk.cues.isEmpty, "a click is no word that was sent")
+            ends(desk.state)
+            #expect(!desk.state.live && desk.state.listening && desk.mic.isOpen && desk.state.handsFree)
+        }
+    }
+
+    @Test func afterAReconnectTheModeIsSentAgain() throws {
+        let desk = desk()
+        desk.sent = []
+        desk.connects()
+        let mode = try #require(desk.types.firstIndex(of: "audio.mode.set")), start = try #require(desk.types.firstIndex(of: EventType.liveStart))
+        #expect(desk.isListening && desk.modes == ["live"] && mode < start)
+    }
+
+    // MARK: What you hear and see
+
+    @Test func itSoundsWhenTheServiceHasWhatYouSaid() {
+        let desk = desk()
+        desk.thoughtIsOver()
+        #expect(desk.cues.isEmpty, "a cough makes no sound")
+        desk.hears("I looked at it.")
+        desk.hasWhatYouSaid("I looked at it.")
+        #expect(desk.cues == [.voiceSent] && desk.state.liveVoicePartialText == "I looked at it." && desk.state.whoGotIt == nil, "you may go on")
+        desk.hears("I looked at it. Can you help?")
+        desk.hasWhatYouSaid("I looked at it. Can you help?")
+        #expect(desk.cues == [.voiceSent, .voiceSent])
+        desk.thoughtIsOver()
+        desk.hears("I looked at it. Can you help?", isAll: true)
+        desk.delivers("I looked at it. Can you help?", to: ["ada"])
+        #expect(desk.cues == [.voiceSent, .voiceSent], "the end of the thought makes no sound of its own")
+        #expect(desk.state.whoGotIt == "Ada got it: I looked at it. Can you help?")
+        desk.takes("live_duplex")
+        desk.thoughtIsOver()
+        desk.hears("Now", isAll: true)
+        #expect(desk.cues == [.voiceSent, .voiceSent, .voiceSent], "the other mode sounds when the thought ends, as before")
+    }
+
+    @Test func thePanelSaysWhoGotItOrWhyNobodyDid() {
+        let desk = desk()
+        desk.hears("Can you help?", isAll: true)
+        desk.delivers("Can you help?", to: ["ada"])
+        #expect(desk.state.whoGotIt == "Ada got it: Can you help?" && desk.state.peerDispatchError == nil)
+        desk.hears("And")
+        #expect(desk.state.whoGotIt == nil && desk.state.liveVoicePartialText == "And")
+        desk.delivers("And you?", to: ["ada", "kai"])
+        #expect(desk.state.whoGotIt == "Ada and Kai got it: And you?")
+        desk.delivers("All of you", to: ["ada", "kai", "juno"])
+        #expect(desk.state.whoGotIt == "3 AIs got it: All of you")
+        desk.delivers("Hello?", to: ["ada"], error: "Ada didn't get this: it has no command to run.")
+        #expect(desk.state.whoGotIt == nil && desk.state.peerDispatchError == "Ada didn't get this: it has no command to run.")
+        desk.delivers("Hello?", to: [])
+        #expect(desk.state.whoGotIt == nil && desk.state.peerDispatchError == "Nobody got that. Say a name, or click somebody.")
+        desk.state.handleCoordinatorActivityEvent(type: "room:message_delivered", payload: ["text": "Typed", "modality": "typed", "targets": ["ada"], "delivered": true])
+        #expect(desk.state.whoGotIt == nil, "only what was said out loud")
+    }
+
+    @Test func aThoughtThatCameToNothingLeavesNoWords() {
+        let desk = desk()
+        desk.hears("Um")
+        desk.label("Listening")
+        #expect(desk.state.liveVoicePartialText.isEmpty && desk.isListening && desk.cues.isEmpty)
+        desk.hears("Can you help?", isAll: true)
+        desk.delivers("Can you help?", to: ["ada"])
+        desk.label("Listening")
+        #expect(desk.state.whoGotIt == "Ada got it: Can you help?", "what they got stays")
+    }
+
+    @Test func aVoiceThatIsNotYoursIsNamedWithoutASound() {
+        let desk = desk()
+        desk.state.handleVoiceGateRejected()
+        #expect(desk.state.whoGotIt == "That didn't sound like you, so nobody got it." && desk.cues.isEmpty)
+        desk.hears("Can")
+        #expect(desk.state.whoGotIt == nil)
+        desk.takes("live_duplex")
+        desk.state.handleVoiceGateRejected()
+        #expect(desk.state.whoGotIt == nil, "in the other mode everything stays as it is")
+    }
+
+    @Test func theAnswerIsHeardUnlessYouTurnedTheVoiceOff() {
+        func speaks(_ desk: Desk) -> Bool? { desk.sent.last { $0.type == EventType.liveStart }?.data["speak"]?.bool }
+        #expect(speaks(desk()) == true)
+        let quiet = desk(clicked: [])
+        quiet.state.voiceOn = false
+        quiet.state.talk(with: ["ada"])
+        #expect(quiet.isListening && speaks(quiet) == false)
+        let muted = desk(clicked: [])
+        muted.state.voiceMuted = true
+        muted.state.talk(with: ["ada"])
+        #expect(muted.isListening && speaks(muted) == false)
+    }
+
+    @Test func itsOwnClockEndsNoThought() {
+        let desk = desk()
+        for level in [0.8, 0] {
+            for _ in 0 ..< 50 {
+                desk.now += 0.1
+                desk.mic.onChunk?(Data(repeating: 1, count: 480))
+                desk.mic.onLevel?(level)
+                desk.state.checkMicrophoneAudio()
+            }
+        }
+        #expect(desk.isListening && !desk.types.contains(EventType.inputAudioEnd) && desk.cues.isEmpty)
+    }
+
+    @Test func thePillSaysListeningAsLongAsItDoes() {
+        let desk = desk()
+        for label in ["Thinking", "Working", "Idle", "Listening"] {
+            desk.label(label)
+            #expect(desk.state.overlay.model.state == .listening && desk.state.overlay.model.labelText == "Listening", "\(label)")
+        }
+        desk.label("Waiting for you")
+        #expect(desk.state.overlay.model.state == .waiting, "a question is not covered up")
+        desk.takes("live_duplex")
+        desk.label("Thinking")
+        #expect(desk.state.overlay.model.state == .thinking)
+    }
+
+    // MARK: When it stops
+
+    @Test func whenItStopsBecauseItIsQuietThereIsASound() {
+        let desk = desk()
+        desk.stops(["on": false, "reason": "quiet"])
+        #expect(!desk.state.live && !desk.mic.isOpen && desk.state.voiceCaptureMode == .idle && desk.cues == [.agentError])
+        #expect(desk.state.peerDispatchError == nil)
+
+        let yourself = self.desk()
+        yourself.state.setLive(false)
+        yourself.stops(["on": false])
+        #expect(yourself.cues.isEmpty, "you closed it, so you know")
+    }
+
+    @Test func theLastWordsAreStillSent() {
+        let ends: [(AppState) -> Void] = [{ $0.setLive(false) }, { $0.talk(with: []) }, { $0.stopDeskVoice() }]
+        for end in ends {
+            let desk = desk()
+            desk.hears("Can you")
+            end(desk.state)
+            #expect(!desk.state.live && desk.lastWordsAreSafe, "\(desk.types)")
+            desk.thoughtIsOver()
+            #expect(desk.cues.isEmpty)
+            desk.hasWhatYouSaid("Can you help?")
+            desk.hears("Can you help?", isAll: true)
+            desk.delivers("Can you help?", to: ["ada"])
+            #expect(desk.cues == [.voiceSent] && desk.state.whoGotIt == "Ada got it: Can you help?")
+        }
+        let both = desk()
+        both.takes("live_duplex")
+        both.hears("Can you")
+        both.state.setLive(false)
+        #expect(!both.types.contains(EventType.inputAudioEnd), "in the other mode everything stays as it is")
+
+        let dictates = desk()
+        dictates.hears("Can you")
+        dictates.state.startTurnDictation()
+        #expect(dictates.state.voiceCaptureMode == .turnDictate && !dictates.types.contains(EventType.inputAudioEnd))
+    }
+
+    // MARK: What is in the way
+
+    @Test func withoutThePermissionOneSentenceSaysSo() throws {
+        let desk = desk(clicked: [])
+        desk.microphone = .denied
+        desk.state.talk(with: ["ada"])
+        #expect(!desk.state.live && !desk.mic.isOpen)
+        #expect(desk.state.peerDispatchError == "xDive can't hear you until you turn on its microphone in System Settings, under Privacy & Security.")
+        desk.microphone = .allowed
+        desk.state.talk(with: ["ada"])
+        #expect(desk.isListening && desk.state.peerDispatchError == nil)
+    }
+
+    @Test func aMicrophoneThatDoesNotOpenSaysSo() {
+        let desk = desk(clicked: [])
+        desk.mic.opens = false
+        desk.state.talk(with: ["ada"])
+        #expect(!desk.state.live && desk.state.voiceCaptureMode == .idle)
+        #expect(desk.state.peerDispatchError == "The microphone didn't open, so nobody can hear you.")
+    }
+
+    @Test func aMicrophoneThatGoesSilentSaysSo() {
+        let desk = desk()
+        for _ in 0 ..< 30 { desk.now += 0.5; desk.state.checkMicrophoneAudio() }
+        #expect(!desk.state.live && desk.cues == [.agentError])
+        #expect(desk.state.peerDispatchError == "No sound came from the microphone, so xDive stopped listening.")
+    }
+
+    @Test func aLostConnectionAndAMissingServiceSaySo() {
+        let lost = desk()
+        lost.state.session?.events.disconnected("gone")
+        #expect(!lost.state.live && !lost.mic.isOpen && lost.cues == [.agentError])
+        #expect(lost.state.peerDispatchError == "The connection broke off, so xDive stopped listening.")
+
+        let missing = desk(clicked: [])
+        missing.state.session = nil
+        missing.state.status = .off
+        missing.state.ensureBrain = { _, done in done(.failed("It did not start.")) }
+        missing.state.talk(with: ["ada"])
+        #expect(!missing.state.live && !missing.mic.isOpen && missing.cues == [.agentError])
+        #expect(missing.state.peerDispatchError == "xDive's service isn't running, so nobody can hear you.")
+        missing.connects()
+        #expect(missing.state.peerDispatchError == nil, "it runs again")
+    }
+}

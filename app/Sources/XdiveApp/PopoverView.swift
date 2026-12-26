@@ -432,6 +432,7 @@ struct PopoverView: View {
     @ViewState private var focusedActorID: String?
     @ViewState private var targetedActorIDs: [String] = []
     @ViewState private var savedTurnTargets: [String]? = nil
+    @ViewState private var pressed: Task<Void, Never>? = nil
     @ViewState private var selectedKindFilter: String? = nil
     @ViewState private var liveBurstExpanded: Bool = false
     @ViewState private var showAddPeerLauncher: Bool
@@ -1429,8 +1430,8 @@ struct PopoverView: View {
                 }
                 .accessibilityLabel("Adjust AI voice, sound effects, and peer mutes")
 
-                // Mic Mute appears ONLY during active liveDuplex
-                if state.voiceCaptureMode == .liveDuplex {
+                // Mic Mute appears ONLY while Live is on
+                if isLiveOn {
                     ScreenLookTactileButton(
                         symbol: state.isMicMuted ? "mic.slash.fill" : "mic.fill",
                         variant: .subtle,
@@ -1525,6 +1526,34 @@ struct PopoverView: View {
         return "Message everyone…"
     }
 
+    /// In the place of the placeholder while you talk: your words so far, who got the last ones, or who hears you.
+    private var talkLine: String? {
+        guard state.voiceCaptureMode == .turnTalk else { return state.whoGotIt }
+        if !state.liveVoicePartialText.isEmpty { return state.liveVoicePartialText }
+        if let got = state.whoGotIt { return got }
+        if state.isMicMuted { return "Nobody hears you while the microphone is muted…" }
+        if state.listeningOff { return "Nobody hears you while xDive is paused…" }
+        return Self.whoHears(targetedActors.map(\.name))
+    }
+
+    static func whoHears(_ names: [String]) -> String {
+        guard let name = names.first else { return "Say a name, or click somebody…" }
+        if names.count > 1 { return "\(names.count) AIs hear you…" }
+        let short = ActiveActors.shortName(for: name)
+        return "\(short.isEmpty ? name : short) hears you…"
+    }
+
+    /// Whoever writes already meant to write, and the click only says to whom.
+    private func talk(with ids: [String]) {
+        guard !state.pressedByAnAI() else { return }  // an AI may choose somebody, and the microphone stays as it is
+        // The card of an AI chooses it, too, on the way to "Message" and "Open in". Those take this back in the same moment.
+        pressed?.cancel()
+        pressed = Task { @MainActor in
+            guard !Task.isCancelled, ids.count != 1 || inlineChatDraft.isEmpty else { return }
+            state.talk(with: ids)
+        }
+    }
+
     @ViewBuilder
     private var roomHeaderTitle: some View {
         let visibleCount = liveAgents.visible.count
@@ -1569,9 +1598,8 @@ struct PopoverView: View {
                     let isCurrent = !state.showsAllRooms && room.id == state.activeRoomID
                     HStack(spacing: 6) {
                         Button {
+                            clearTargets()
                             withAnimation(Theme.Motion.snappy) {
-                                targetedActorIDs = []
-                                focusedActorID = nil
                                 state.goToRoom(room.id)
                                 showRoomSwitcherCard = false
                             }
@@ -1614,9 +1642,8 @@ struct PopoverView: View {
 
     private var allRoomsRow: some View {
         Button {
+            clearTargets()
             withAnimation(Theme.Motion.snappy) {
-                targetedActorIDs = []
-                focusedActorID = nil
                 state.showsAllRooms = true
                 showRoomSwitcherCard = false
             }
@@ -2018,14 +2045,17 @@ struct PopoverView: View {
                         }
                     },
                     onRequestOpenIn: { actor in
+                        pressed?.cancel()
                         loadInstalledHarnesses(for: actor)
                         openPrimaryHarness(for: actor)
                     },
                     onRequestMessage: { actor in
+                        pressed?.cancel()
                         focusChatHere(for: actor)
                     },
                     onSelectTargets: { nextTargets in
                         syncTargetedActorsToBrain(nextTargets)
+                        talk(with: nextTargets)
                     },
                     onViewSurface: AIDesktops.areOn ? { actor in
                         openSurfaceViewer([actor])
@@ -2042,7 +2072,7 @@ struct PopoverView: View {
                 )
             }
 
-            if isLiveOn && !hasStreamingVoicePeer && !visible.isEmpty {
+            if state.voiceCaptureMode == .liveDuplex && !hasStreamingVoicePeer && !visible.isEmpty {
                 HStack(spacing: 5) {
                     Circle()
                         .fill(P.canopy.opacity(0.75))
@@ -2294,7 +2324,7 @@ struct PopoverView: View {
         let speaker = speakingActor
         let waveActive = (mode != .idle) || state.listening || isLiveOn || speaker != nil
         let canSend = !inlineChatDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        let placeholder = composerPlaceholder
+        let placeholder = talkLine ?? composerPlaceholder
 
         VStack(alignment: .leading, spacing: 6) {
             if let dispatchError = state.peerDispatchError, !dispatchError.isEmpty {
@@ -2308,6 +2338,11 @@ struct PopoverView: View {
                         .foregroundStyle(P.cutaway)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
+                    if dispatchError == AppState.turnedOff {
+                        Spacer(minLength: 0)
+                        Button("Turn it on") { if !state.pressedByAnAI() { state.turnMicrophoneOn() } }
+                            .buttonStyle(LinkButton(color: P.canopy))
+                    }
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
@@ -2333,7 +2368,8 @@ struct PopoverView: View {
             }
             .zIndex(2)
         }
-        .onChange(of: inlineChatDraft) { _, newValue in
+        .onChange(of: inlineChatDraft) { oldValue, newValue in
+            if oldValue.isEmpty && !newValue.isEmpty && !state.pressedByAnAI() { state.startsToWrite() }
             mentionPickerSuppressed = false
             mentionHighlightedIndex = 0
             if InlineMentionParser.activeQuery(in: newValue) == nil {
@@ -2459,10 +2495,11 @@ struct PopoverView: View {
                         Text(inlineChatDraft.isEmpty ? placeholder : inlineChatDraft)
                             .font(.system(size: 13.5, weight: .regular))
                             .foregroundStyle(inlineChatDraft.isEmpty ? P.ink3 : P.ink)
-                            .lineLimit(2)
+                            .lineLimit(talkLine == nil ? 2 : 1)
+                            .truncationMode(talkLineCut)
                             .frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
                     } else {
-                        TextField(placeholder, text: $inlineChatDraft, axis: .vertical)
+                        TextField(talkLine == nil ? placeholder : "", text: $inlineChatDraft, axis: .vertical)
                             .textFieldStyle(.plain)
                             .font(.system(size: 13.5, weight: .regular))
                             .foregroundStyle(P.ink)
@@ -2514,6 +2551,18 @@ struct PopoverView: View {
                                 return .handled
                             }
                             .accessibilityLabel(placeholder)
+                            // One line, however much you say, so nothing jumps.
+                            .overlay(alignment: .leading) {
+                                if let talkLine, inlineChatDraft.isEmpty {
+                                    Text(talkLine)
+                                        .font(.system(size: 13.5, weight: .regular))
+                                        .foregroundStyle(P.ink3)
+                                        .lineLimit(1)
+                                        .truncationMode(talkLineCut)
+                                        .allowsHitTesting(false)
+                                        .accessibilityHidden(true)
+                                }
+                            }
                     }
                 }
                 .padding(.horizontal, 12)
@@ -2554,20 +2603,34 @@ struct PopoverView: View {
                         .accessibilityLabel("Finish dictating and send")
                         .xdiveTooltip("Finish dictating and send")
                     } else {
-                        // Idle composer: [ @ ] Mention — Spacer — [ 🎙 ] Dictate + [ ↑ ] Send
+                        // Idle composer: [ @ ] Mention, space, [ 🎙 ] Dictate + [ ↑ ] Send. While you talk, the wave is in the middle.
                         ScreenLookTactileButton(symbol: "at", variant: .subtle, isActive: isMentionPickerVisible) {
                             toggleMentionPickerButton()
                         }
                         .accessibilityLabel("Mention a peer")
                         .xdiveTooltip("Mention a peer (@)")
 
-                        Spacer(minLength: 6)
+                        if mode == .turnTalk {
+                            PopoverLiveWaveView(
+                                meter: state.overlay.model.audioMeter,
+                                active: true,
+                                shortcutWords: state.companion.talk.words,
+                                reduceMotion: reduceMotion,
+                                shotStatic: shotStatic,
+                                height: ScreenLookControlMetrics.height
+                            ) {
+                                state.setLive(false)
+                            }
+                            .frame(maxWidth: .infinity)
+                        } else {
+                            Spacer(minLength: 6)
 
-                        ScreenLookTactileButton(symbol: "mic.fill", variant: .subtle) {
-                            state.startTurnDictation()
+                            ScreenLookTactileButton(symbol: "mic.fill", variant: .subtle) {
+                                state.startTurnDictation()
+                            }
+                            .accessibilityLabel("Dictate message")
+                            .xdiveTooltip("Dictate a single message (won't send until Done or Send)")
                         }
-                        .accessibilityLabel("Dictate message")
-                        .xdiveTooltip("Dictate a single message (won't send until Done or Send)")
 
                         ScreenLookTactileButton(symbol: "arrow.up", variant: canSend ? .primary : .subtle) {
                             sendInlineChatMessage()
@@ -2585,6 +2648,11 @@ struct PopoverView: View {
             )
             .modifier(ScreenMark(corner: trayRadius))
         }
+    }
+
+    /// Of your own words the newest count, of everything else the beginning.
+    private var talkLineCut: Text.TruncationMode {
+        state.voiceCaptureMode == .turnTalk && !state.liveVoicePartialText.isEmpty ? .head : .tail
     }
 
     // MARK: - Living Signal Ribbon (velvety Siri-silk wave with generous vertical breathing room)

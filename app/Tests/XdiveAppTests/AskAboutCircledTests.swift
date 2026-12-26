@@ -229,7 +229,7 @@ import Testing
         desk.state.talk(.keyDown)
         #expect(desk.state.listening)
         desk.state.talk(.keyUp)
-        #expect(!desk.state.listening && desk.sent.contains { $0.type == EventType.inputAudioEnd } && desk.modes("audio.mode.set") == ["live_duplex"])
+        #expect(!desk.state.listening && desk.sent.contains { $0.type == EventType.inputAudioEnd } && desk.modes("audio.mode.set") == ["live"])
         #expect(!desk.card.isPresented)
     }
 

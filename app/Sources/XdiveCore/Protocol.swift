@@ -348,6 +348,8 @@ public struct LiveState: Codable, Equatable, Sendable {
     public var provider: String?
     public var fps: Double?
     public var error: String?
+    /// Why the service stopped by itself. "quiet": nobody has said anything for a while.
+    public var reason: String?
 }
 
 public struct LiveTranscript: Codable, Equatable, Sendable {
