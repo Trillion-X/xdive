@@ -2276,7 +2276,7 @@ struct AddPeerLauncherView: View {
                         submitCatalogItem(item)
                     }
                 }
-                .disabled(isSubmitting)
+                .disabledWhen(isSubmitting)
             }
         }
     }

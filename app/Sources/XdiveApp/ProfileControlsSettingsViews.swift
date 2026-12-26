@@ -680,7 +680,7 @@ struct ProfileTriggersSettingsSection: View {
                         resetSoundRecording()
                     }
                 }
-                .disabled(draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draftOperation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabledWhen(draftKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draftOperation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
@@ -1140,7 +1140,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                             chimeEventDraft = ""
                             showingAddChime = false
                         }
-                        .disabled(chimeEventDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabledWhen(chimeEventDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }
                 .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
@@ -1226,7 +1226,7 @@ struct ChimesAndSchedulesSettingsSection: View {
                             schedLabelDraft = ""
                             showingAddSchedule = false
                         }
-                        .disabled(
+                        .disabledWhen(
                             schedLabelDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                                 || AvailabilityScheduleWindow.minutes(schedStartDraft) == nil
                                 || AvailabilityScheduleWindow.minutes(schedEndDraft) == nil
@@ -1451,7 +1451,7 @@ struct ToolRulesSettingsSection: View {
                                 ruleLabelDraft = ""
                                 showingAddRule = false
                             }
-                            .disabled(ruleToolDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            .disabledWhen(ruleToolDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }
                     .padding(.horizontal, ScreenLookMetrics.rowHorizontalPadding)
