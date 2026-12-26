@@ -119,7 +119,7 @@ public final class Executor {
     /// click now, front to back, marked when the target owns it; nil when the
     /// target is not running. Replaceable in tests.
     public lazy var windowStack: () -> [StackedWindow]? = { [unowned self] in
-        guard let name = self.targetApp, let pid = Apps.find(name)?.processIdentifier else { return nil }
+        guard let name = self.targetApp, let pid = self.programOf(name) else { return nil }
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             return []
         }
@@ -170,6 +170,8 @@ public final class Executor {
         return (Double(p.x), Double(p.y))
     }
 
+    /// The program of the target app, by its name or id. Replaceable in tests.
+    var programOf: (String) -> pid_t? = { Apps.find($0)?.processIdentifier }
     /// The frontmost app's pid: where drive-mode key events land.
     public var frontmostPID: () -> pid_t? = { Apps.frontmost?.processIdentifier }
     /// Private mode: the process instance capture is bound to (the app the
@@ -181,7 +183,7 @@ public final class Executor {
 
     func keyTarget() -> ProcessIdentity? {
         if let bound = boundTarget() { return bound }
-        return targetApp.flatMap { Apps.find($0)?.processIdentifier }.flatMap { ProcessIdentity.of($0) }
+        return targetApp.flatMap(programOf).flatMap { ProcessIdentity.of($0) }
     }
 
     struct TargetLeftFront: Error {}
@@ -476,7 +478,7 @@ public final class Executor {
             return (there.first { $0.pid == lastPID } ?? there.first)?.pid
         }
         if let name = targetApp {
-            return Apps.find(name)?.processIdentifier
+            return programOf(name)
         }
         if let p = point {
             if let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]],
@@ -1372,7 +1374,7 @@ public final class Executor {
             guard let found = there.first(where: { $0.pid == node.pid })?.pid else { return fail("no_target_app") }
             pid = found
         } else if let name = targetApp {
-            guard let found = Apps.find(name)?.processIdentifier else { return fail("no_target_app") }
+            guard let found = programOf(name) else { return fail("no_target_app") }
             pid = found
         } else {
             guard expected.pid != ownPID else { return fail("off_target_element") }

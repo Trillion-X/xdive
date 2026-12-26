@@ -5,6 +5,17 @@ import Testing
 import XdiveCore
 @testable import XdiveClient
 
+extension Executor {
+    /// No program has this number. What is sent to it only stands in the recorder.
+    static let madeUpApp: pid_t = 999_903
+
+    /// The Finder runs on every Mac, but macOS can lose its list of what runs (second Mac, Dec 25 2026).
+    func aimAtAMadeUpApp() {
+        targetApp = "Made-up Mail"
+        programOf = { $0 == "Made-up Mail" ? Self.madeUpApp : nil }
+    }
+}
+
 /// An AI's hands on its own desktop, while the person may use the same app.
 @Suite struct DesktopHandsTests {
     private let mail = PlacedWindow(windowID: 2, pid: 999_902, appName: "Mail", title: "", frame: CGRect(x: -1280, y: 1149, width: 1280, height: 768))
@@ -40,7 +51,7 @@ import XdiveCore
     @Test func anAppWithoutAWindowIsNotTypedInButStillHearsAShortcut() {
         let (executor, poster, _) = hands(front: 1, pause: 9)
         executor.desktop = nil
-        executor.targetApp = "com.apple.finder"  // always runs
+        executor.aimAtAMadeUpApp()
         executor.hasWindow = { _ in false }
         let out = executor.execute(.type(text: "hi"), mapping: mapping)
         #expect(!out.ok && out.error == Executor.noWindow && poster.log.isEmpty)
@@ -208,7 +219,10 @@ import XdiveCore
     /// The person clicks into their own window of the same app while the AI's long text is on its way.
     @Test(arguments: [true, false]) func longTextStopsWhenTheCursorGoesToAnotherWindowOfTheSameApp(onADesktop: Bool) {
         let (executor, poster, log) = hands(front: 1, pause: 9)
-        if !onADesktop { (executor.desktop, executor.targetApp) = (nil, "com.apple.finder") }
+        if !onADesktop {
+            executor.desktop = nil
+            executor.aimAtAMadeUpApp()
+        }
         executor.hasWindow = { _ in true }
         executor.cursorsWindow = { [mail] _ in
             poster.log.filter { $0.0.kind == .unicode }.count < 3 ? ("Its page", mail.frame, 1) : ("The person's letter", CGRect(x: 200, y: 200, width: 560, height: 448), 2)
@@ -221,7 +235,8 @@ import XdiveCore
 
     /// Seen in the real app: the person clicked into their letter, and from then on it got everything the AI typed.
     @Test(arguments: [InputMode.background, .drive]) func withoutADesktopKeysNeverFollowThePersonIntoAnotherWindow(mode: InputMode) {
-        let poster = RecordingPoster(), executor = Executor(mode: mode, targetApp: mode == .drive ? nil : "com.apple.finder", poster: poster)
+        let poster = RecordingPoster(), executor = Executor(mode: mode, poster: poster)
+        if mode != .drive { executor.aimAtAMadeUpApp() }
         var windows: [(title: String, frame: CGRect, id: CFHashCode)] = [("Its page", mail.frame, 1), ("The person's letter", mail.frame, 2)], cursor = 0
         var frontmost: pid_t = mode == .drive ? 7 : 1
         (executor.preferAX, executor.appKeys, executor.frontmostPID) = (false, AppKeys(), { frontmost })
@@ -273,15 +288,16 @@ import XdiveCore
         _ = executor.inItsWindow(spot, mapping: mapping) { ExecOutcome(ok: true, via: "pid-events") }
         guard mode == .background else { return }
         // The person clicks into theirs in the very moment the AI presses something.
-        #expect(act(.press(keys: ["down"])) { cursor = 1; frontmost = NSWorkspace.shared.runningApplications.first { $0.bundleIdentifier == "com.apple.finder" }!.processIdentifier
+        #expect(act(.press(keys: ["down"])) { cursor = 1; frontmost = Executor.madeUpApp
             executor.personPause = { 0 } } == nil)
         #expect(act(.type(text: "seven")) == why)
     }
 
     /// It waits for its turn in the app. Meanwhile the person goes to another window of it.
     @Test func whereTheCursorIsCountsOnceItsTurnHasCome() {
-        let poster = RecordingPoster(), executor = Executor(mode: .background, targetApp: "com.apple.finder", poster: poster), keys = AppKeys(), other = Executor(mode: .background, poster: RecordingPoster())
+        let poster = RecordingPoster(), executor = Executor(mode: .background, poster: poster), keys = AppKeys(), other = Executor(mode: .background, poster: RecordingPoster())
         let windows: [(title: String, frame: CGRect, id: CFHashCode)] = [("Its page", mail.frame, 1), ("The person's letter", mail.frame, 2)]
+        executor.aimAtAMadeUpApp()
         nonisolated(unsafe) var cursor = 0
         (executor.preferAX, executor.appKeys, executor.frontmostPID, executor.waitsForOthers) = (false, keys, { 1 }, 60)
         (executor.hasWindow, executor.windowsOf, executor.cursorsWindow) = ({ _ in true }, { _ in windows }, { _ in windows[cursor] })

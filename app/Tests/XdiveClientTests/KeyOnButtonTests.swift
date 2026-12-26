@@ -7,7 +7,8 @@ import XdiveCore
 /// Tab to "Delete account", then Return: nobody was asked. A key that presses a button waits until that button is judged.
 @Suite struct KeyOnButtonTests {
     private func hands(_ mode: InputMode, _ now: @escaping () -> KeyOnButton?) -> (Executor, RecordingPoster) {
-        let poster = RecordingPoster(), executor = Executor(mode: mode, targetApp: mode == .drive ? nil : "com.apple.finder", poster: poster)  // it always runs
+        let poster = RecordingPoster(), executor = Executor(mode: mode, poster: poster)
+        if mode != .drive { executor.aimAtAMadeUpApp() }
         executor.preferAX = false
         (executor.hasWindow, executor.frontmostPID) = ({ _ in true }, { 7 })
         executor.cursorsWindow = { _ in ("Bank", .zero, 1) }
