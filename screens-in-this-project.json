@@ -707,6 +707,14 @@
     {
       "symbol": "ToursSection",
       "part_of": "screen:xdive/pane-general"
+    },
+    {
+      "symbol": "PinButton",
+      "part_of": "screen:xdive/menu-bar-popover"
+    },
+    {
+      "symbol": "StepButtons",
+      "part_of": "screen:xdive/menu-bar-popover"
     }
   ],
   "screens": [
