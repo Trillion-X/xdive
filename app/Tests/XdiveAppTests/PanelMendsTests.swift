@@ -28,3 +28,15 @@ extension PanelMendsTests {
         #expect(height(18) == height(36))
     }
 }
+
+extension PanelMendsTests {
+    @Test func liveTakesPrecedenceOverAllWithoutChangingRecipients() {
+        let state = onboardingState()
+        let panel = PopoverView(state: state)
+        #expect(panel.showsAllAsChosen)
+        state.voiceCaptureMode = .liveDuplex
+        #expect(!panel.showsAllAsChosen && state.whoHears == .everybody)
+        state.voiceCaptureMode = .idle
+        #expect(panel.showsAllAsChosen)
+    }
+}
