@@ -1312,11 +1312,16 @@ mod tests {
     #[test]
     fn a_line_waits_for_a_voice_that_is_starting_again() {
         use std::io::{Read, Write};
-        // Answers one line and is gone.
+        // Hears one line to its end, answers and is gone.
         let answers_once = |listener: std::net::TcpListener| {
             std::thread::spawn(move || {
                 let (mut stream, _) = listener.accept().unwrap();
-                let _ = stream.read(&mut [0u8; 4096]);
+                let (mut asked, mut piece) = (Vec::new(), [0u8; 4096]);
+                while !asked.ends_with(b"}") {
+                    let read = stream.read(&mut piece).unwrap();
+                    assert!(read > 0, "the line broke off");
+                    asked.extend_from_slice(&piece[..read]);
+                }
                 stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}").unwrap();
             })
         };
