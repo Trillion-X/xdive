@@ -1,13 +1,15 @@
 import Foundation
 
-/// A place an AI names for a mark: a rectangle in picture pixels, and the thing it is on, when it is on one.
+/// A place an AI names for a mark, in picture pixels or, for a drawing, in the points all screens share.
 public struct MarkSpotWire: Codable, Equatable, Sendable {
     public var x: Double
     public var y: Double
     public var w: Double
     public var h: Double
-    /// How wide and high the picture is that this was measured in. Absent: the newest one.
+    /// How wide and high the picture is that this was measured in. Without of or drawing, use the newest picture.
     public var of: [Double]?
+    /// The name of their drawing. Its rectangle is already in the points all screens share.
+    public var drawing: String?
     /// The table and number of the thing the rectangle is on. The rectangle may be only a part of that thing.
     public var table: String?
     public var n: Int?

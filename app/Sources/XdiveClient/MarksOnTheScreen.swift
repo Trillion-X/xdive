@@ -107,8 +107,12 @@ extension ClientSession {
         }
     }
 
-    /// A spot as this app reads it now: its rectangle (picture pixels to points), and the thing it is on, from the table.
+    /// A spot as this app reads it now: its rectangle in points, and the thing it is on, from the table.
     func markSource(_ spot: MarkSpotWire, _ newest: Mapping) -> MarkSpotSource {
+        if spot.drawing != nil {
+            let rect = CGRect(x: spot.x, y: spot.y, width: spot.w, height: spot.h).standardized
+            return MarkSpotSource(rect: rect, thing: .none, words: spot.words)
+        }
         var mapping = newest
         if let of = spot.of, of.count == 2, of.allSatisfy({ (1...100_000).contains($0) }) { (mapping.shotW, mapping.shotH) = (Int(of[0]), Int(of[1])) }
         let a = mapping.toGlobal(spot.x, spot.y), b = mapping.toGlobal(spot.x + spot.w, spot.y + spot.h)

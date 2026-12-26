@@ -60,6 +60,8 @@ struct Pretended {
     marked: Vec<String>,
     /// How big the picture is that the last mark was measured in.
     measured_in: Value,
+    /// The last marks as the app got them.
+    marks: Value,
     /// The person hasn't let it read names yet.
     reads_no_names: bool,
     /// It has no time to say what is on the screen.
@@ -265,6 +267,7 @@ impl Pretended {
             }
             "confirm.withdrawn" => self.taken_back += 1,
             "mark.show" => {
+                self.marks = data["marks"].clone();
                 let marks: Vec<Value> = data["marks"].as_array().unwrap().iter().map(|mark| {
                     self.seen.push(drawn(mark));
                     self.marked.push(mark["id"].as_str().unwrap().to_string());
@@ -1326,12 +1329,121 @@ fn a_place_says_how_big_the_picture_is_that_it_was_measured_in() {
         let [wide, high] = picture.unwrap_or([1728, 1117]);
         let (told, drew) = app.mark(right_half.clone());
         assert_eq!(drew, [format!("draw {} 0 {} {high} draw \"M 0 0 L 9 9\"", wide / 2, wide / 2)], "{told}");
-        assert_eq!(app.is().measured_in, json!([wide, high]));
+        assert_eq!(app.is().marks[0]["at"][0]["of"], json!([wide, high]));
     }
     // A thing with a name is measured where its name was read.
     let app = App::open(bank());
     assert_eq!(app.mark(json!({ "draw": "M 0 0 L 9 9", "at": "Notes" })).1, ["draw 100 300 200 30 #3 draw \"M 0 0 L 9 9\""]);
     assert_eq!(app.is().measured_in, json!([1000, 800]));
+}
+
+#[test]
+fn a_stroke_on_their_drawing_goes_where_it_is_now() {
+    let app = App::open(bank());
+    let id = "drawing:ab12cd34";
+    let ask = json!({ "at": id, "draw": "M 60 500 L 1200 700", "keep": true });
+    for (x, y) in [(22.5, 50.0), (-1400.5, -30.0)] {
+        app.state.upsert_board_item(json!({ "kind": "drawing", "id": id, "x": x, "y": y, "width": 1239.75, "height": 775.25 }));
+        let (told, drew) = app.mark(ask.clone());
+        assert!(told.starts_with("Drew it over their drawing."), "{told}");
+        assert_eq!(drew.len(), 1);
+        let mark = &app.is().marks[0];
+        assert_eq!(mark["at"], json!([{ "drawing": id, "x": x, "y": y, "w": 1239.75, "h": 775.25 }]));
+        assert_eq!(mark["draw"], ask["draw"]);
+        assert_eq!(mark["view"], json!([1240.0, 775.0]));
+        assert!(mark.get("seconds").is_none());
+    }
+    assert_eq!(app.is().lists, 0);
+    let mut own = ask.clone();
+    own["view"] = json!([2000, 1250]);
+    app.mark(own);
+    assert_eq!(app.is().marks[0]["view"], json!([2000.0, 1250.0]));
+    // Nobody has said yet what an AI may see. What they gave it, it may draw on.
+    app.state.computer_rpc().lock().only_app = Some(String::new());
+    assert_eq!(app.mark(ask).1.len(), 1);
+    let (told, drew) = app.mark(json!({ "at": "Next" }));
+    assert!(told.contains("has not chosen it yet") && drew.is_empty(), "{told}");
+}
+
+#[test]
+fn a_box_counts_from_the_corner_of_their_drawing() {
+    let app = App::open(bank());
+    let id = "drawing:ab12cd34";
+    app.state.upsert_board_item(json!({ "kind": "drawing", "id": id, "x": -900, "y": 50, "width": 800, "height": 600 }));
+    let (_, drew) = app.mark(json!({ "marks": [
+        { "at": [id, "Next"], "box": [50, 25, 50, 50] },
+        { "at": "Next", "to": id, "box": [400, 150, 400, 300] }
+    ] }));
+    assert_eq!(drew.len(), 3);
+    let marks = &app.is().marks;
+    let part = json!({ "drawing": id, "x": -500.0, "y": 200.0, "w": 400.0, "h": 300.0 });
+    assert_eq!(marks[0]["at"][0], part);
+    assert_eq!(marks[1]["at"][0]["of"], json!([1000, 800]));
+    assert_eq!(marks[2]["to"], part);
+    assert_eq!(marks[2]["at"][0]["w"], 80);
+}
+
+#[test]
+fn a_missing_drawing_says_what_show_says_and_sends_nothing() {
+    let app = App::open(bank());
+    let id = "drawing:ab12cd34";
+    for gone in [false, true] {
+        if gone {
+            app.state.upsert_board_item(json!({ "id": id, "kind": "drawing" }));
+            app.state.remove_board_item(id).unwrap();
+            app.state.upsert_board_item(json!({ "id": "drawing:12345678", "kind": "drawing" }));
+        }
+        let show = json!({ "on": id, "page": "https://example.org/" });
+        let why = crate::shown::show(&app.state, show.as_object().unwrap(), "claude-code").unwrap_err();
+        assert_eq!(app.mark(json!({ "at": id, "draw": "M 60 500 L 700 300" })), (format!("no: {}", why.message()), vec![]));
+        assert_eq!(app.is().lists, 0);
+    }
+}
+
+#[test]
+fn a_drawing_name_never_looks_for_a_button() {
+    let app = App::open(bank());
+    for name in ["drawing:", "Drawing:ab12cd34", "drawing:AB12CD34", "drawing:ab12 cd34"] {
+        let (told, drew) = app.mark(json!({ "at": name }));
+        assert!(drew.is_empty() && told.contains("drawing:"), "{told}");
+        assert_eq!(app.is().lists, 0, "{name}");
+    }
+    app.mark(json!({ "at": "Drawing: On" }));
+    assert!(app.is().lists > 0, "a word on the screen");
+}
+
+#[test]
+fn a_drawing_for_someone_else_is_never_suggested_but_can_be_passed_on() {
+    let app = App::open(bank());
+    let id = "drawing:ab12cd34";
+    for to in [json!("another"), Value::Null] {
+        app.state.upsert_board_item(json!({ "kind": "drawing", "id": id, "x": 20, "y": 30, "width": 400, "height": 300,
+                                           "data": { "refs": ["line"], "to_actor_id": to } }));
+        let (told, drew) = app.mark(json!({ "at": "drawing:12345678" }));
+        assert!(!told.contains(id) && drew.is_empty(), "{told}");
+        let show = json!({ "page": "https://example.org/" });
+        let err = crate::shown::show(&app.state, show.as_object().unwrap(), "claude-code").unwrap_err();
+        assert!(!err.message().contains(id), "{}", err.message());
+        assert_eq!(app.mark(json!({ "at": id })).1.len(), 1, "the AI that got it handed the work on");
+    }
+}
+
+#[test]
+fn a_drawing_box_ends_at_the_edge_of_the_picture() {
+    let app = App::open(bank());
+    let id = "drawing:ab12cd34";
+    app.state.upsert_board_item(json!({ "kind": "drawing", "id": id, "x": -400, "y": 30, "width": 400, "height": 300 }));
+    for part in [[0, 0, 0, 1], [401, 30, 20, 20], [0, 300, 400, 20]] {
+        let (told, drew) = app.mark(json!({ "at": id, "box": part }));
+        assert!(drew.is_empty() && told.contains("box"), "{part:?}: {told}");
+    }
+    let whole = app.mark(json!({ "at": id, "box": [0, 200, 400, 100] })).1;
+    assert_eq!(app.mark(json!({ "at": id, "box": [0, 200, 440, 130] })).1, whole);
+    let (told, drew) = app.mark(json!({ "clear": true, "keep": true, "marks": [
+        { "at": id, "box": [0, 0, 400, 300], "draw": "M 0 0 L 400 300" }, { "at": "Next" }
+    ] }));
+    assert_eq!(drew.len(), 3, "{told}");
+    assert!(drew[0].starts_with("clear") && drew[1..].iter().all(|line| line.ends_with(" keep")));
 }
 
 #[test]

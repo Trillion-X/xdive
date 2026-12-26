@@ -32,7 +32,7 @@ export interface Around {
   rest(): void;
 }
 
-/** A picture for an AI is at most this many dots on its longer side. */
+/** The clear picture for cutting out a piece has at most this many dots on its longer side. */
 const MOST_DOTS = 2000;
 /** The room a sheet leaves to what is around it: a little, below for the drawing bar, and at the sides. */
 const ROOM = { near: 11, bottom: 88, side: 0.09 };
@@ -350,7 +350,9 @@ export class Drawings {
   }
 
   private pictureOf(lines: readonly MarkMaterialPath[], [left, top, width, height]: Box, ground: string | null): HTMLCanvasElement {
-    const view: View = { left, top, width, height, scale: Math.min(2, MOST_DOTS / Math.max(width, height)) };
+    // On the first picture an AI draws back, one dot for each point of the drawing.
+    const scale = ground ? 1 : Math.min(2, MOST_DOTS / Math.max(width, height));
+    const view: View = { left, top, width, height, scale };
     const within = inDots(view);
     const picture = el('canvas', '', { width: within.width, height: within.height });
     const draw = pen(picture);

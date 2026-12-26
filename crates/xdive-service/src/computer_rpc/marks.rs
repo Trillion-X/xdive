@@ -81,6 +81,15 @@ pub(super) enum Where {
     Screen,
 }
 
+impl Where {
+    fn drawing(&self) -> Option<&str> {
+        let Self::Thing(On::Name(name)) = self else { return None };
+        let (kind, id) = name.split_once(':')?;
+        // "Drawing: On" is a word on the screen.
+        (kind.trim().eq_ignore_ascii_case("drawing") && !id.starts_with(' ')).then_some(name)
+    }
+}
+
 /// One mark as an AI asks for it.
 struct Asked {
     kind: &'static Kind,
@@ -91,7 +100,7 @@ struct Asked {
     near: Option<String>,
     text: Option<String>,
     path: Option<String>,
-    /// How wide and high the field is that the path was drawn in. 100 by 100 without it.
+    /// How wide and high the field is that the path was drawn in. Without it, the drawing's size or 100 by 100.
     view: Option<[f64; 2]>,
     keep: bool,
     /// There is no such kind.
@@ -154,9 +163,14 @@ impl Asked {
         match kind.needs.iter().find(|field| !asked.has(field)) {
             Some(field) => Err(format!("Give {}.", rows().fields[field])),
             None if asked.path.as_ref().is_some_and(|path| path.len() > LONGEST_PATH || !path.starts_with(['M', 'm'])) => Err(rows().refusals["unreadable"].clone()),
-            None if asked.view.is_none() && asked.path.as_deref().is_some_and(leaves_its_square) => Err(GIVE_VIEW.to_string()),
+            None if asked.view.is_none() && asked.needs_look() && asked.path.as_deref().is_some_and(leaves_its_square) => Err(GIVE_VIEW.to_string()),
             None => Ok(asked),
         }
+    }
+
+    /// One look for everything it names. A note beside nothing needs none, and the board knows where their drawing lies.
+    fn needs_look(&self) -> bool {
+        self.at.iter().chain(&self.to).any(|at| at.drawing().is_none()) || (self.at.is_empty() && self.to.is_empty() && self.path.is_some())
     }
 
     fn has(&self, field: &str) -> bool {
@@ -234,6 +248,8 @@ struct Spot {
     wire: Value,
     said: String,
     app: Option<String>,
+    /// A stroke goes by the whole picture, even when the mark is on a part of it.
+    view: Option<[f64; 2]>,
 }
 
 /// A mark that is ready to be drawn. `did`: what the AI is told then.
@@ -249,6 +265,7 @@ struct Mark {
 struct Drawing<'a> {
     hub: &'a ComputerRpcHub,
     by: Asking<'a>,
+    client: &'a str,
     signs: String,
     list: Option<AxSnapshotTable>,
     /// The number of the last step.
@@ -272,10 +289,9 @@ impl ComputerRpcHub {
         let asked = Asked::all(req).map_err(no)?;
         let policy = load_target_resolver_policy();
         // One look for everything it names. A note that goes beside nothing needs none.
-        // Pure screen/box/coordinate freehand `draw` marks never need a full macOS AX crawl (`things_with`).
-        let on = |mark: &'_ Asked| mark.at.iter().chain(&mark.to).count() > 0 || mark.path.is_some();
+        // Pure screen/box/coordinate freehand `draw` marks and named drawings never need a full macOS AX crawl (`things_with`).
         let needs_ax = asked.iter().any(|mark| {
-            mark.at.iter().chain(&mark.to).any(|where_| match where_ {
+            mark.at.iter().chain(&mark.to).any(|where_| where_.drawing().is_none() && match where_ {
                 Where::Screen => false,
                 Where::Thing(On::Place(..)) if mark.path.is_some() => false,
                 Where::Thing(..) => true,
@@ -283,17 +299,17 @@ impl ComputerRpcHub {
         });
         let is_there = |list: &AxSnapshotTable| {
             asked.iter().all(|mark| {
-                mark.at.iter().chain(&mark.to).all(|on| match on {
+                mark.at.iter().chain(&mark.to).all(|on| on.drawing().is_some() || match on {
                     Where::Thing(On::Place(..)) | Where::Screen => true,
                     Where::Thing(on) => self.wanted(&who, on).map_or(true, |wanted| wanted.is_in(list, mark.near.as_deref(), mark.want(), &policy)),
                 })
             })
         };
-        if asked.iter().any(on) {
+        if asked.iter().any(Asked::needs_look) {
             self.may_look(None)?;
         }
         let list = if needs_ax { self.things_with(Some("*"), &policy, is_there) } else { None };
-        let mut drawing = Drawing { hub: self, by: Asking { state, who: &who, policy: &policy }, signs: signs(state, req), list, step: 0 };
+        let mut drawing = Drawing { hub: self, client: client(req), by: Asking { state, who: &who, policy: &policy }, signs: signs(state, req), list, step: 0 };
         let each: Vec<(&Asked, _)> = asked.iter().flat_map(|mark| mark.each().into_iter().map(move |on| (mark, on))).collect();
         let at_once = rows().at_once;
         let remainder_count = each.len().saturating_sub(at_once);
@@ -424,12 +440,13 @@ impl Drawing<'_> {
         });
         let id = format!("m{}", NEXT_MARK_SEQ.fetch_add(1, Ordering::Relaxed));
         let mut wire = json!({ "id": id, "kind": kind.id, "at": spots[..from].iter().map(|spot| &spot.wire).collect::<Vec<_>>(), "says": did });
+        let view = mark.view.or_else(|| spots.first()?.view);
         for (key, value) in [
             ("to", spots[from..].first().map(|spot| spot.wire.clone())),
             ("text", text.map(|text| json!(text))),
             ("number", kind.counts.then(|| json!(step))),
             ("draw", mark.path.as_ref().map(|path| json!(path))),
-            ("view", mark.view.map(|view| json!(view))),
+            ("view", view.map(|view| json!(view))),
             ("seconds", (!mark.keep).then(|| json!(rows().seconds))),
         ] {
             if let Some(value) = value {
@@ -441,6 +458,35 @@ impl Drawing<'_> {
 
     /// `is_last`: the part that was asked for is a part of this one.
     fn spot(&self, mark: &Asked, on: &Where, is_last: bool) -> Result<Spot, String> {
+        let part = mark.part.filter(|_| is_last);
+        if let Some(id) = on.drawing() {
+            if !crate::shown::drawing_name(id) {
+                return Err("Give the drawing's name as it was sent, like drawing:ab12cd34.".into());
+            }
+            let drawing = crate::shown::drawing(self.by.state, Some(id), self.client).map_err(|why| why.message().to_string())?;
+            let [Some(x), Some(y), Some(w), Some(h)] = ["x", "y", "width", "height"].map(|key| drawing[key].as_f64()) else {
+                return Err("Their drawing has no place on the screen.".into());
+            };
+            let view = [w, h].map(|n| n.round().max(1.0));
+            // Count from the corner of the picture, then put that part where the drawing lies now.
+            let [x, y, w, h] = if let Some(part) = part {
+                let [left, top, wide, high] = part_of([0.0, 0.0, view[0], view[1]], part);
+                // A box that reaches over the edge ends there.
+                let [right, bottom] = [(left + wide).min(view[0]), (top + high).min(view[1])];
+                let [left, top] = [left.max(0.0), top.max(0.0)];
+                let [wide, high] = [right - left, bottom - top];
+                if wide <= 0.0 || high <= 0.0 {
+                    return Err("Give a box inside their drawing.".into());
+                }
+                let (across, down) = (w / view[0], h / view[1]);
+                [x + left * across, y + top * down, wide * across, high * down]
+            } else {
+                [x, y, w, h]
+            };
+            let wire = json!({ "x": x, "y": y, "w": w, "h": h, "drawing": id });
+            let said = if part.is_some() { "that part of their drawing" } else { "their drawing" };
+            return Ok(Spot { wire, said: said.into(), app: None, view: mark.path.as_ref().map(|_| view) });
+        }
         let policy = self.by.policy;
         let (width, height) = self.list.as_ref().map(|list| (list.width, list.height)).filter(|(w, h)| *w > 0 && *h > 0).unwrap_or_else(|| self.hub.latest_frame_dims());
         let around = |x: i32, y: i32| [x - rows().spot / 2, y - rows().spot / 2, rows().spot, rows().spot];
@@ -469,7 +515,7 @@ impl Drawing<'_> {
         if thing.is_some_and(|el| el.is_secure(&policy.redact_secure_roles)) {
             return Err(filled(&rows().refusals["password"], |_| called.clone()));
         }
-        if let Some(part) = mark.part.filter(|_| is_last) {
+        if let Some(part) = part {
             rect = part_of(rect.map(f64::from), part).map(|n| n.round() as i32);
             called = format!("that part of {called}");
         }
@@ -482,7 +528,7 @@ impl Drawing<'_> {
         if let Some(found) = found.as_ref().filter(|found| found.is_part) {
             wire["words"] = json!(found.target_query);
         }
-        Ok(Spot { wire, said: called, app: thing.and_then(|el| el.app.clone()) })
+        Ok(Spot { wire, said: called, app: thing.and_then(|el| el.app.clone()), view: None })
     }
 }
 

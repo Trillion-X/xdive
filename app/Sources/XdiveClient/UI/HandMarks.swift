@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 import ScreenLookMacChrome
 import SwiftUI
 import XdiveCore
@@ -50,8 +51,6 @@ public final class HandMarks: ObservableObject {
     public var layer: (isNew: () -> Bool, drawing: () async -> Drawing?)?
     public var gave: ((_ drawing: String, _ to: String) -> Void)?
     var place: CGRect? { rings.last?.thing.rect ?? drawing?.place }
-    /// All screens, and first the main one, which is the one an AI sees.
-    var drawingScreens = { Displays.all().map(OverlayGeometry.frame(of:)) }
     /// How long your words wait for the drawing, in seconds. A busy Mac needs a while to paint it.
     var drawingComesWithin = 8.0
     private(set) var drawings = 0
@@ -360,26 +359,25 @@ public final class HandMarks: ObservableObject {
     }
 
     private func drawn(_ drawing: Drawing) -> String? {
-        let clear = drawing.clear.map { keep?($0) }
-        guard let picture = keep?(drawing.picture), clear != .some(nil) else { return nil }
+        guard let picture = keep?(drawing.picture) else { return nil }
         let rect = drawing.place
-        // A box counts from the corner of this whole display, including its menu bar.
-        let screens = drawingScreens()
-        let screen = screens.first { $0.contains(CGPoint(x: rect.midX, y: rect.midY)) } ?? screens.first ?? OverlayGeometry.frame(of: Displays.main)
-        let parts = [(rect.minX - screen.minX) / screen.width, (rect.minY - screen.minY) / screen.height,
-                     rect.width / screen.width, rect.height / screen.height]
-        let box = parts.map { String(format: "%.6g", Double($0 * 100)) }.joined(separator: ", ")
-        var text = "[They drew this on their screen: \"\(picture)\", \(Int(rect.width.rounded())) by \(Int(rect.height.rounded())), in box [\(box)]. "
-        if let clear = clear ?? nil { text += "The same on clear ground: \"\(clear)\". " }
+        var text = "[They drew this on their screen: \"\(picture)\", \(Int(rect.width.rounded())) by \(Int(rect.height.rounded())). "
+        if let clear = drawing.clear {
+            guard let file = keep?(clear) else { return nil }
+            text += "The same on clear ground"
+            if let source = CGImageSourceCreateWithData(clear as CFData, nil),
+               let size = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+               let width = size[kCGImagePropertyPixelWidth] as? Int, let height = size[kCGImagePropertyPixelHeight] as? Int {
+                text += ", \(width) by \(height)"
+            }
+            text += ": \"\(file)\". "
+        }
         if let under = drawing.under, let file = keep?(under) { text += "What lies under it: \"\(file)\". " }
         if let page = drawing.page?.filter({ !$0.isNewline }) { text += "It's drawn on this page, change that one: \"\(page)\". " }
         let words = HandThing.plain(drawing.words.joined(separator: " · "))
         if !words.isEmpty { text += "Written into it: “\(words)”. " }
         text += "Its name is \(drawing.id). "
-        // xdive_mark counts on the screen an AI sees. On another one its strokes would land in the wrong place.
-        if screen == screens.first {
-            text += "First draw back: within seconds, one or two strokes that show what you understood, with xdive_mark: draw, view: [\(Int(rect.width.rounded())), \(Int(rect.height.rounded()))], box: [\(box)], keep: true. Then a stroke lies where it lies in the picture. "
-        }
+        text += "First draw back: within seconds, one or two strokes that show what you understood, with xdive_mark, at: \"\(drawing.id)\", draw: in the pixels of the first picture, keep: true. "
         let lay = "lay it there with xdive_show, page: the file you made, or the page itself as HTML, on: \"\(drawing.id)\"."
         if drawing.isOnPaper || drawing.page != nil {
             return text + "Then make it, as a page of that size, and \(lay) What's crooked stays crooked, and one thing stays exactly as they drew it: cut it out of the one on clear ground. They find your page under their sheet and rub it free. It hears how far they are, as message events with { open: 0 to 1 }: be as loud as you're open, and silent at 0.]"

@@ -17,23 +17,28 @@ const MAX_HTML: usize = 2 * 1024 * 1024;
 // Leave room for quotes and newlines escaped in JSON and for the rest of the call.
 pub(crate) const MAX_PAGE_REQUEST: usize = 2 * MAX_HTML + 64 * 1024;
 
-fn drawing(state: &ServiceState, on: Option<&str>, client: &str) -> Result<Value, ServiceError> {
+/// The name the screen gives a drawing, as distinct from other items on the board.
+pub(crate) fn drawing_name(name: &str) -> bool {
+    name.strip_prefix("drawing:").is_some_and(|id| id.len() == 8 && id.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()))
+}
+
+pub(crate) fn drawing(state: &ServiceState, on: Option<&str>, client: &str) -> Result<Value, ServiceError> {
+    let mut names = state.chats().names_of_listener(None, Some(client));
+    names.push(client.to_owned());
+    names.extend(state.session_of(client));
+    let mine = |item: &Value| names.iter().any(|name| !name.is_empty() && item["data"]["to_actor_id"] == name.as_str());
+    // Whoever has the name was given it, also by the AI that got the drawing and hands the work on.
     if let Some(id) = on {
         if let Some(item) = state.get_placed_item(id).filter(|item| item["kind"] == "drawing") {
             return Ok(item);
         }
     }
     let items = state.snapshot_placed_items();
-    let drawings = items.iter().filter(|item| item["kind"] == "drawing");
+    // A drawing sent to another chat doesn't turn up in a list of suggestions.
+    let drawings = items.iter().filter(|item| item["kind"] == "drawing" && (!item["id"].as_str().is_some_and(drawing_name) || mine(item)));
     if on.is_none() {
-        let mut names = state.chats().names_of_listener(None, Some(client));
-        names.push(client.to_owned());
-        names.extend(state.session_of(client));
         // The drawing may have moved since it was given. The screen dates each handoff in UTC.
-        let mine = drawings.clone().filter(|item| {
-            let to = &item["data"]["to_actor_id"];
-            names.iter().any(|name| to == name.as_str())
-        });
+        let mine = drawings.clone().filter(|item| mine(item));
         if let Some(item) = mine.max_by(|a, b| a["data"]["given_at"].as_str().cmp(&b["data"]["given_at"].as_str())) {
             return Ok(item.clone());
         }
@@ -44,9 +49,9 @@ fn drawing(state: &ServiceState, on: Option<&str>, client: &str) -> Result<Value
         None => "No drawing was given to you.".into(),
     };
     let next = if ids.is_empty() {
-        "Ask the person to send you a drawing, then pass its name as `on`.".into()
+        "Ask the person to send you one.".into()
     } else {
-        format!("Choose a drawing and pass its name as `on`. The drawings here are {}.", ids.join(", "))
+        format!("The drawings here are {}. Give the name of the one you mean.", ids.join(", "))
     };
     Err(ServiceError::NotFound(format!("{why} {next}")))
 }

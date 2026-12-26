@@ -296,22 +296,25 @@ import XdiveCore
     private static let drawing = Drawing(id: "drawing:ab12cd34", place: CGRect(x: 22, y: 50, width: 1240, height: 775),
                                          isOnPaper: false, picture: Data([1]), words: ["Send”]\n\u{202E}"])
 
-    @Test func aDrawingOnAPageNamesThePageAndBothPictures() async {
+    @Test func aDrawingOnAPageNamesThePageAndBothPictures() async throws {
         let hand = Desk().hand
         var drawing = Self.drawing
-        hand.drawingScreens = { [CGRect(x: 0, y: 0, width: 2000, height: 1000)] }
-        drawing.clear = Data([3])
+        let bitmap = try #require(CGContext(data: nil, width: 2000, height: 1250, bitsPerComponent: 8, bytesPerRow: 0,
+                                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        let image = try #require(bitmap.makeImage())
+        let clear = try #require(NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]))
+        drawing.clear = clear
         drawing.under = Data([2])
         drawing.page = "/sites/[slug]/my page.html"
         hand.look = { _, _, _ in Issue.record("The page already gave its picture") }
-        hand.keep = { $0 == Data([1]) ? "my drawing.png" : $0 == Data([3]) ? "clear.png" : "page.png" }
+        hand.keep = { $0 == Data([1]) ? "my drawing.png" : $0 == clear ? "clear.png" : "page.png" }
         hand.give(drawing)
         #expect(hand.called == "your drawing" && hand.place == drawing.place)
         let said = await hand.saying("Please", about: hand.drawing)
         #expect(said == """
         Please
 
-        [They drew this on their screen: "my drawing.png", 1240 by 775, in box [1.1, 5, 62, 77.5]. The same on clear ground: "clear.png". What lies under it: "page.png". It's drawn on this page, change that one: "/sites/[slug]/my page.html". Written into it: “Send')”. Its name is drawing:ab12cd34. First draw back: within seconds, one or two strokes that show what you understood, with xdive_mark: draw, view: [1240, 775], box: [1.1, 5, 62, 77.5], keep: true. Then a stroke lies where it lies in the picture. Then make it, as a page of that size, and lay it there with xdive_show, page: the file you made, or the page itself as HTML, on: "drawing:ab12cd34". What's crooked stays crooked, and one thing stays exactly as they drew it: cut it out of the one on clear ground. They find your page under their sheet and rub it free. It hears how far they are, as message events with { open: 0 to 1 }: be as loud as you're open, and silent at 0.]
+        [They drew this on their screen: "my drawing.png", 1240 by 775. The same on clear ground, 2000 by 1250: "clear.png". What lies under it: "page.png". It's drawn on this page, change that one: "/sites/[slug]/my page.html". Written into it: “Send')”. Its name is drawing:ab12cd34. First draw back: within seconds, one or two strokes that show what you understood, with xdive_mark, at: "drawing:ab12cd34", draw: in the pixels of the first picture, keep: true. Then make it, as a page of that size, and lay it there with xdive_show, page: the file you made, or the page itself as HTML, on: "drawing:ab12cd34". What's crooked stays crooked, and one thing stays exactly as they drew it: cut it out of the one on clear ground. They find your page under their sheet and rub it free. It hears how far they are, as message events with { open: 0 to 1 }: be as loud as you're open, and silent at 0.]
         """)
     }
 
@@ -441,16 +444,14 @@ import XdiveCore
         }
         hand.keep = { $0.starts(with: [0xff, 0xd8]) ? "screen.jpg" : "lines.png" }
         hand.give(Self.drawing)
-        let (here, beside) = (CGRect(x: 0, y: -50, width: 2000, height: 1000), CGRect(x: -1000, y: 0, width: 1000, height: 900))
-        // An AI's own strokes would miss it on a screen it doesn't see.
-        hand.drawingScreens = { [beside, here] }
-        #expect(await hand.saying("Here", about: hand.drawing)?.contains("First draw back") == false)
-        hand.drawingScreens = { [here, beside] }
+        var beside = Self.drawing
+        beside.place.origin.x = -1400
+        #expect(await hand.saying("Here", about: beside)?.contains("First draw back:") == true)
         let said = await hand.saying("Here", about: hand.drawing)
         #expect(said == """
         Here
 
-        [They drew this on their screen: "lines.png", 1240 by 775, in box [1.1, 10, 62, 77.5]. What lies under it: "screen.jpg". Written into it: “Send')”. Its name is drawing:ab12cd34. First draw back: within seconds, one or two strokes that show what you understood, with xdive_mark: draw, view: [1240, 775], box: [1.1, 10, 62, 77.5], keep: true. Then a stroke lies where it lies in the picture. When you have made what they want and it's something to see, lay it there with xdive_show, page: the file you made, or the page itself as HTML, on: "drawing:ab12cd34".]
+        [They drew this on their screen: "lines.png", 1240 by 775. What lies under it: "screen.jpg". Written into it: “Send')”. Its name is drawing:ab12cd34. First draw back: within seconds, one or two strokes that show what you understood, with xdive_mark, at: "drawing:ab12cd34", draw: in the pixels of the first picture, keep: true. When you have made what they want and it's something to see, lay it there with xdive_show, page: the file you made, or the page itself as HTML, on: "drawing:ab12cd34".]
         """)
     }
 }

@@ -5431,7 +5431,7 @@
       }
     },
     "MarkSpot": {
-      "description": "A place an AI names for a mark: a rectangle in picture pixels, and the thing it is on, when it is on one.",
+      "description": "A place an AI names for a mark, in picture pixels or, for a drawing, in the points all screens share.",
       "type": "object",
       "required": [
         "x",
@@ -5471,7 +5471,7 @@
           ]
         },
         "of": {
-          "description": "How wide and high the picture is that this was measured in. Absent: the newest one.",
+          "description": "How wide and high the picture is that this was measured in. Without of or drawing, use the newest picture.",
           "type": [
             "array",
             "null"
@@ -5481,8 +5481,24 @@
           },
           "minItems": 2,
           "maxItems": 2
+        },
+        "drawing": {
+          "description": "The name of their drawing. Its rectangle is already in the points all screens share.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
-      }
+      },
+      "examples": [
+        {
+          "x": -1400.5,
+          "y": 50,
+          "w": 1240,
+          "h": 775,
+          "drawing": "drawing:ab12cd34"
+        }
+      ]
     },
     "Mark": {
       "description": "One mark as an AI asked for it. Without seconds it stays. says is the sentence for somebody who cannot see the mark.",

@@ -159,7 +159,7 @@
       "service_action": "mark",
       "mcp_exposed": true,
       "unasked": true,
-      "description": "Draws on the person's screen to show them what you mean. Put the words you see on the thing in at, like \"Send\", and your cursor circles it. kind gives another shape, to draws an arrow to a second thing, text adds words. To draw on a picture you got, give its size in view and its place on the screen in box, and every line lies where it lies in the picture. The mark stays on its thing when that moves, and goes away after 6 seconds unless you set keep. It never presses anything. The answer says what was marked, or why nothing was, with the closest names.",
+      "description": "Draws on the person's screen to show them what you mean. Put the words you see on the thing in at, like \"Send\", and your cursor circles it. kind gives another shape, to draws an arrow to a second thing, text adds words. To draw on something they drew, give its name in at, like drawing:ab12cd34, and draw in the pixels of the picture you got. Every line lies where it lies there. The mark stays on its thing when that moves, and goes away after 6 seconds unless you set keep. It never presses anything. The answer says what was marked, or why nothing was, with the closest names.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -175,7 +175,7 @@
                 }
               }
             ],
-            "description": "What to mark: the words on it, like \"Send\", a number like \"#7\", or a place like \"640 400\", x y from the picture. A list marks several."
+            "description": "What to mark: words like \"Send\", a number like \"#7\", a place like \"640 400\" in the picture, or drawing:ab12cd34. A list marks several."
           },
           "kind": {
             "type": "string",
@@ -195,7 +195,7 @@
           },
           "to": {
             "type": "string",
-            "description": "The words on a second thing. Draws an arrow from at to it, or only to it without at."
+            "description": "A second thing or drawing, named as in at. Draws an arrow from at to it, or only to it without at."
           },
           "text": {
             "type": "string",
@@ -214,18 +214,18 @@
             "items": {
               "type": "number"
             },
-            "description": "Only a part of at, or of the screen: left, top, width, height in percent. [50, 0, 50, 100] is the right half."
+            "description": "Part of at or the screen: left, top, width, height in percent. A number above 100 means pixels of the picture."
           },
           "draw": {
             "type": "string",
-            "description": "Your own shape as an SVG path, like \"M 0 0 L 100 50\", in a field of 100 by 100. The field lies in the middle of at or box, as big as fits."
+            "description": "An SVG path like \"M 0 0 L 100 50\". Draw in the pixels of their drawing, or in a field of 100 by 100 elsewhere. It fits inside at or box."
           },
           "view": {
             "type": "array",
             "items": {
               "type": "number"
             },
-            "description": "The width and height of the field you drew in, like [1180, 764], when it is not 100 by 100."
+            "description": "The width and height you drew in, like [1180, 764]. Without it, the size of their drawing or 100 by 100 elsewhere."
           },
           "marks": {
             "type": "array",

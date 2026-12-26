@@ -386,6 +386,18 @@ final class MarkCount: @unchecked Sendable {
         #expect(try isTheRightHalf(#"{ "x": 640, "y": 0, "w": 640, "h": 827 }"#), "in the newest picture, when it doesn't say")
     }
 
+    @Test func aDrawingOnTheLeftScreenKeepsItsPoints() throws {
+        let text = #"{ "x": -1400.5, "y": 50, "w": 1240, "h": 775, "drawing": "drawing:ab12cd34" }"#
+        let spot = try JSONDecoder().decode(MarkSpotWire.self, from: Data(text.utf8))
+        let session = ClientSession(config: SessionConfig())
+        let screen = DisplayGeometry(id: 1, x: 0, y: 0, widthPt: 1728, heightPt: 1117, scale: 2)
+        #expect(spot.drawing == "drawing:ab12cd34" && spot.of == nil)
+        for (width, height) in [(1280, 827), (3456, 2234)] {
+            let newest = Mapping(shotW: width, shotH: height, display: screen)
+            #expect(session.markSource(spot, newest).rect == CGRect(x: -1400.5, y: 50, width: 1240, height: 775))
+        }
+    }
+
     @Test func theMarkClearExampleOfTheContractDecodes() throws {
         let text = #"{ "cmd_id": "c_1", "by": "chat-Ada", "ids": ["m12"] }"#
         let clear = try JSONDecoder().decode(MarkClear.self, from: Data(text.utf8))

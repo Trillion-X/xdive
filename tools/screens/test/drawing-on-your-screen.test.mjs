@@ -39,8 +39,8 @@ let browser;
 const emptyService = (also = {}) => ({ ops: [], items: [], posts: [], away: 0, ...also });
 
 /** The drawing page of one screen, opened as the app opens it. */
-async function open({ screen, service = emptyService(), query = '', interactive = true } = {}) {
-  const context = await browser.newContext({ viewport: SCREEN });
+async function open({ screen, service = emptyService(), query = '', interactive = true, deviceScaleFactor = 1 } = {}) {
+  const context = await browser.newContext({ viewport: SCREEN, deviceScaleFactor });
   const page = await context.newPage();
   page.setDefaultTimeout(5000);
   const broken = [];
@@ -137,9 +137,9 @@ async function open({ screen, service = emptyService(), query = '', interactive 
   return panel;
 }
 
-async function inApp(service, interactive = true) {
+async function inApp(service, { interactive = true, deviceScaleFactor = 1 } = {}) {
   const whole = [0, 0, SCREEN.width, SCREEN.height];
-  const panel = await open({ screen: { here: whole, main: true, all: [whole] }, service, interactive });
+  const panel = await open({ screen: { here: whole, main: true, all: [whole] }, service, interactive, deviceScaleFactor });
   await panel.state(() => window.xdiveLayerBridge.setReceiver({ id: 'juno', name: 'Juno', face: '' }));
   return panel;
 }
@@ -151,7 +151,7 @@ async function give(panel) {
   return (await panel.told('drawing:give')).at(-1);
 }
 
-/** The picture can be cropped and twice as big. Ask about the same places as on the screen. */
+/** The picture is cropped to the drawing. Ask about the same places as on the screen. */
 function paintedIn(panel, { picture, place }, ...spots) {
   return panel.page.evaluate(async ({ picture, place, spots }) => {
     const image = new Image();
@@ -274,7 +274,7 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
 
   it('a waiting question lies above the other cards while the pen is away', async () => {
     const cover = note('cover', 60, 40, { width: 500, height: 400, z_index: 900 });
-    const panel = await inApp(emptyService({ items: [question(), cover] }), false);
+    const panel = await inApp(emptyService({ items: [question(), cover] }), { interactive: false });
     const tea = panel.page.locator(card('ask', '[data-decision-choice="Tea"]'));
     await tea.waitFor();
     const isAbove = () => panel.page.evaluate(() => {
@@ -290,7 +290,7 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
   });
 
   it('a question holds your pointer only while somebody takes the answer', async () => {
-    const panel = await inApp(emptyService({ items: [question()] }), false);
+    const panel = await inApp(emptyService({ items: [question()] }), { interactive: false });
     const held = async () => (await panel.told('decision:places')).at(-1)?.cards.length;
     await panel.page.locator(card('ask', '[data-decision-choice="Tea"]')).waitFor();
     assert.equal(await held(), 1);
@@ -308,7 +308,7 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
 
   it('names the maker on both lines as soon as the app knows, with the pen away', async () => {
     const item = question({ worker_id: 'worker_123', made_by: 'mcp_rust_01234_56789' });
-    const panel = await inApp(emptyService({ items: [item] }), false);
+    const panel = await inApp(emptyService({ items: [item] }), { interactive: false });
     const lines = async () => [
       await panel.page.locator(card('ask', '.sl-item-meta')).innerText(),
       await panel.page.locator(card('ask', '.sl-a2ui-decision-subtitle')).innerText(),
@@ -352,7 +352,7 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
     // 1. A tiny 160x160 question grows to at least 280x200 and reports its drawn size.
     {
       const tiny = { ...question({ summary: 'Tea or coffee?' }), width: 160, height: 160 };
-      const panel = await inApp(emptyService({ items: [tiny, note('small-note', 500, 60, { width: 160, height: 160 })] }), false);
+      const panel = await inApp(emptyService({ items: [tiny, note('small-note', 500, 60, { width: 160, height: 160 })] }), { interactive: false });
       await panel.page.locator(card('ask', '[data-decision-choice="Tea"]')).waitFor();
       const seen = await inspect(panel);
       assert.ok(seen.card.width >= 280 && seen.card.height >= 200, `drawn at ${seen.card.width}x${seen.card.height}`);
@@ -380,7 +380,7 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
     {
       const summary = 'This question has many details that scroll above its answers. '.repeat(40);
       const longOne = { ...question({ summary }), width: 360, height: 240 };
-      const panel = await inApp(emptyService({ items: [longOne] }), false);
+      const panel = await inApp(emptyService({ items: [longOne] }), { interactive: false });
       await panel.page.locator(card('ask', '[data-decision-choice="Tea"]')).waitFor();
       for (const label of ['before scroll', 'after scroll']) {
         const seen = await inspect(panel);
@@ -400,7 +400,7 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
       const choices = Array.from({ length: 20 }, (_, i) => `Option ${i + 1}`);
       for (const [summary, share] of [['Pick one of these.', 0.5], ['Pick one of these options. '.repeat(40), 0.38]]) {
         const many = { ...question({ summary, choices }), width: 360, height: 240 };
-        const panel = await inApp(emptyService({ items: [many] }), false);
+        const panel = await inApp(emptyService({ items: [many] }), { interactive: false });
         await panel.page.locator(card('ask', '[data-decision-choice="Option 1"]')).waitFor();
         const seen = await inspect(panel);
         assertReachable(seen, '20 answers');
@@ -420,7 +420,7 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
     // 4. Resizing a waiting question by hand while drawing starts from its drawn size and updates reported places.
     {
       const tiny = { ...question({ summary: 'Tea or coffee?' }), width: 160, height: 160 };
-      const panel = await inApp(emptyService({ items: [tiny] }), true);
+      const panel = await inApp(emptyService({ items: [tiny] }), { interactive: true });
       await panel.page.locator(card('ask', '[data-decision-choice="Tea"]')).waitFor();
       const corner = await panel.page.locator(card('ask', '.sl-item-resize')).boundingBox();
       await panel.stroke([corner.x + 5, corner.y + 5], [corner.x + 45, corner.y + 35]);
@@ -657,6 +657,23 @@ describe('Drawing on your screen', { concurrency: true, skip: !chromium && 'set 
     const next = await panel.state(() => window.xdiveLayerBridge.drawing());
     assert.ok(next.id !== id && next.place.x > 450, 'and only that');
     await panel.close();
+  });
+
+  it('gives one dot per point to draw back on and a sharper copy to cut from', async () => {
+    for (const deviceScaleFactor of [1, 2]) {
+      const panel = await inApp(undefined, { deviceScaleFactor });
+      await panel.stroke([150, 200], [650, 400]);
+      const { picture, clear, place } = await give(panel);
+      const sizes = await panel.page.evaluate((links) => Promise.all(links.map(async (link) => {
+        const image = new Image();
+        image.src = link;
+        await image.decode();
+        return [image.naturalWidth, image.naturalHeight];
+      })), [picture, clear]);
+      const size = (scale) => [Math.round(place.width * scale), Math.round(place.height * scale)];
+      assert.deepEqual(sizes, [size(1), size(2)], `screen scale ${deviceScaleFactor}`);
+      await panel.close();
+    }
   });
 
   it('leaves the words you hid out of both the picture and the words it gives away', async () => {
